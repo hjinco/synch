@@ -17,6 +17,7 @@ import {
 	type ProductCapabilities,
 } from "./deployment-profile";
 import { resolveOriginBinding, resolveUrlBinding } from "./env";
+import { readOidcBindings, type OidcBindings } from "./oidc";
 
 export type CloudflareRuntimeEnv = Omit<
 	Env,
@@ -28,7 +29,7 @@ export type CloudflareRuntimeEnv = Omit<
 	| "VAULT_PURGE_QUEUE"
 	| "RETENTION_NOTIFICATION_QUEUE"
 	| "ADMIN_TOKEN"
-> & {
+> & OidcBindings & {
 	AUTH_ALLOWED_EMAILS?: string;
 	GOOGLE_CLIENT_ID?: string;
 	GOOGLE_CLIENT_SECRET?: string;
@@ -49,12 +50,6 @@ export type CloudflareRuntimeEnv = Omit<
 	VAULT_PURGE_QUEUE?: Queue<VaultPurgeMessage>;
 	RETENTION_NOTIFICATION_QUEUE?: Queue<VaultRetentionEmailMessage>;
 	ADMIN_TOKEN?: string;
-	OIDC_DISCOVERY_URL?: string;
-	OIDC_CLIENT_ID?: string;
-	OIDC_CLIENT_SECRET?: string;
-	OIDC_PROVIDER_NAME?: string;
-	OIDC_SCOPES?: string;
-	OIDC_ACCOUNT_ISSUER?: string;
 	AUTH_EMAIL_PASSWORD?: string;
 };
 
@@ -97,14 +92,7 @@ export function parseCloudflareHttpConfig(
 	// unfixed; the de-duplicated diagnostic bounds that to one entry per outage
 	// while the throw itself (and the resulting 500) still happens every time, so
 	// the operator sees the missing variable names without the log volume.
-	const oidc = parseOidcProviderConfigWithDiagnostic({
-		discoveryUrl: env.OIDC_DISCOVERY_URL,
-		clientId: env.OIDC_CLIENT_ID,
-		clientSecret: env.OIDC_CLIENT_SECRET,
-		displayName: env.OIDC_PROVIDER_NAME,
-		scopes: env.OIDC_SCOPES,
-		accountIssuer: env.OIDC_ACCOUNT_ISSUER,
-	});
+	const oidc = parseOidcProviderConfigWithDiagnostic(readOidcBindings(env));
 
 	if (
 		requiresSignUpAllowlist(capabilities, emailAndPassword) &&

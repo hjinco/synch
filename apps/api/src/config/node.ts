@@ -3,6 +3,7 @@ import { z } from "zod";
 import { parseOidcProviderConfig, type OidcProviderConfig } from "../auth/policies/oidc";
 import { requiresSignUpAllowlist } from "../auth/policies/sign-up-allowlist";
 import { capabilitiesFor, NODE_COMMUNITY_PROFILE } from "./deployment-profile";
+import { readOidcBindings } from "./oidc";
 
 const optionalNonBlankString = z.preprocess(
 	(value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
@@ -106,14 +107,7 @@ export function parseNodeServerConfig(
 		? new URL(parseUrl("CORS_ORIGIN", env.CORS_ORIGIN)).origin
 		: undefined;
 
-	const oidc = parseOidcProviderConfig({
-		discoveryUrl: env.OIDC_DISCOVERY_URL,
-		clientId: env.OIDC_CLIENT_ID,
-		clientSecret: env.OIDC_CLIENT_SECRET,
-		displayName: env.OIDC_PROVIDER_NAME,
-		scopes: env.OIDC_SCOPES,
-		accountIssuer: env.OIDC_ACCOUNT_ISSUER,
-	});
+	const oidc = parseOidcProviderConfig(readOidcBindings(env));
 
 	return {
 		host: env.HOST,
