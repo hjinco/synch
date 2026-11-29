@@ -73,3 +73,24 @@ Server/account provisioning and real transport are shared through
 `@synch/sync-testkit`. E2E-specific wire capture and fault injection remain in
 this suite. System performance measurements live in `benchmarks/sync`; E2E
 assertion and scenario lifecycles are not reused as benchmark timing boundaries.
+
+## Self-hosted Docker upgrade
+
+API CI also runs a separate upgrade test before publishing the candidate image.
+The first device writes an encrypted note to the currently published API. The test
+stops that container and starts the candidate on the same Docker volume and URL.
+A fresh device unlocks the vault with its password, reads the note, and edits it.
+The original device reconnects and must receive the edit.
+
+With Docker running, execute these commands from the repository root:
+
+```sh
+docker pull ghcr.io/hjinco/synch-api:latest
+docker build -f apps/api/Dockerfile -t synch-api:ci .
+pnpm -C tests/sync-e2e test:docker-upgrade
+```
+
+To replay a specific pair, set `SYNC_UPGRADE_FROM_IMAGE` and
+`SYNC_UPGRADE_TO_IMAGE` to locally available image references. The pull step
+in API CI logs the digest of the published baseline. Each run creates and removes
+its own containers and data volume.

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test:e2e": "vitest run",
+    "test:docker-upgrade": "vitest run --config docker/vitest.config.ts",
     "typecheck": "tsgo --noEmit"
   },
   "devDependencies": {

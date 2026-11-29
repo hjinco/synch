@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "apps/api/**"
+      - "tests/sync-e2e/**"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -20,6 +21,7 @@ on:
       - main
     paths:
       - "apps/api/**"
+      - "tests/sync-e2e/**"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -42,6 +44,7 @@ jobs:
 
     outputs:
       api-affected: ${{ steps.affected.outputs.affected }}
+      upgrade-affected: ${{ steps.upgrade.outputs.affected }}
 
     steps:
       - uses: actions/checkout@v6
@@ -57,6 +60,11 @@ jobs:
         with:
           package-dir: apps/api
           full-run-paths: .github/scripts/promote-api-image*.mjs .github/workflows/api-ci.yml .github/workflows/api-image.yml .dockerignore .github/actions/detect-affected/action.yml packages/vault-crypto scripts/sync-api-lockfile.mjs
+
+      - id: upgrade
+        uses: ./.github/actions/detect-affected
+        with:
+          package-dir: tests/sync-e2e
 
   checks:
     needs: detect
@@ -140,7 +148,7 @@ jobs:
 
   build:
     needs: detect
-    if: needs.detect.outputs.api-affected == 'true'
+    if: needs.detect.outputs.api-affected == 'true' || needs.detect.outputs.upgrade-affected == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -216,6 +224,12 @@ jobs:
           docker logs synch-api-smoke
           exit 1
 
+      - name: Verify encrypted sync across a Docker upgrade
+        run: |
+          docker pull ghcr.io/hjinco/synch-api:latest
+          pnpm -C tests/sync-e2e typecheck
+          pnpm -C tests/sync-e2e test:docker-upgrade
+
   # Preserve the existing api check name while collecting every parallel result.
   api:
     needs: [detect, checks, node-e2e, cloudflare-integration, build]
@@ -227,9 +241,14 @@ jobs:
         env:
           DETECT_RESULT: ${{ needs.detect.result }}
           API_AFFECTED: ${{ needs.detect.outputs.api-affected }}
+          UPGRADE_AFFECTED: ${{ needs.detect.outputs.upgrade-affected }}
+          BUILD_RESULT: ${{ needs.build.result }}
           CHECK_RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           test "$DETECT_RESULT" = success
+          if [ "$UPGRADE_AFFECTED" = true ]; then
+            test "$BUILD_RESULT" = success
+          fi
           if [ "$API_AFFECTED" = false ]; then
             echo "API is unaffected."
             exit 0
