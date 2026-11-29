@@ -42,7 +42,7 @@ it("reads and edits an existing encrypted note after upgrading the API image", a
   }
 
   const path = "Notes/upgrade.md";
-  const original = "업그레이드 전 작성한 노트\n";
+  const original = "A note written before the upgrade.\n";
   const edited = original + "An edit from the new device.\n";
   try {
     const { remote, first } = await withServer(
