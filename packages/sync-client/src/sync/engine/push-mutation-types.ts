@@ -22,8 +22,7 @@ import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/por
 
 export interface PushMutationCommitterDeps extends SyncContentRuntimeDeps {
   diagnostics?: SyncDiagnostics;
-  getRemoteVaultKey: () => Uint8Array;
-  getSyncCryptoContext?: () => SyncCryptoContext;
+  syncCryptoContext: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata" | "encryptBlob">;
   isDeviceMutationExcluded?: (path: string) => boolean;
   assertUploadAllowed?: (path: string) => void;
   fileReader: LocalFileReader;

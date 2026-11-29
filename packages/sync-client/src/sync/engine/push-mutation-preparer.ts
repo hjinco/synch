@@ -9,12 +9,8 @@ import {
 import {
   type SyncContentRuntime,
 } from "../core/content-runtime";
-import {
-  createSyncCryptoContext,
-  encryptedSyncBlobSize,
-  type SyncCryptoContext,
-} from "../core/crypto";
-import { queueLocalUpsertMutation } from "../core/mutation-queue";
+import { encryptedSyncBlobSize } from "../core/crypto";
+import { buildLocalUpsertMutation } from "../core/mutation-queue";
 import type { SyncTokenResponse } from "../remote/client";
 import type { PendingMutationRow } from "../store/store";
 import type {
@@ -31,7 +27,6 @@ import { isPortableVaultPath } from "../core/portable-path";
 export class PushMutationPreparer {
   private readonly blobClient: Pick<SyncBlobClient, "uploadBlob">;
   private readonly contentRuntime: SyncContentRuntime;
-  private fallbackCryptoContext: SyncCryptoContext | null = null;
 
   constructor(private readonly deps: PushMutationCommitterDeps) {
     this.blobClient = deps.blobClient;
@@ -45,7 +40,7 @@ export class PushMutationPreparer {
     maxFileSizeBytes: number,
     onMetadataReady?: (metadata: SyncedEntryMetadata) => void,
   ): Promise<PreparePushMutationResult> {
-    const syncCrypto = this.getSyncCryptoContext();
+    const syncCrypto = this.deps.syncCryptoContext;
     const metadata = await syncCrypto.decryptMetadata(
       mutation.encryptedMetadata,
       metadataContextFromPendingMutation(mutation),
@@ -212,15 +207,6 @@ export class PushMutationPreparer {
     return (await store.getEntryById(mutation.entryId))?.localSize ?? null;
   }
 
-  private getSyncCryptoContext(): SyncCryptoContext {
-    if (this.deps.getSyncCryptoContext) {
-      return this.deps.getSyncCryptoContext();
-    }
-
-    this.fallbackCryptoContext ??= createSyncCryptoContext(this.deps.getRemoteVaultKey());
-    return this.fallbackCryptoContext;
-  }
-
   private async blockOversizedUpsert(
     store: PushMutationStore,
     mutation: PendingMutationRow,
@@ -270,8 +256,8 @@ export class PushMutationPreparer {
       const existing = await store.getEntryById(mutation.entryId);
       const remote = await store.getRemoteStateById(mutation.entryId);
       const local = await store.getLocalStateById(mutation.entryId);
-      const queued = await queueLocalUpsertMutation(store, {
-        remoteVaultKey: this.deps.getRemoteVaultKey(),
+      const queued = await buildLocalUpsertMutation({
+        metadataCrypto: this.deps.syncCryptoContext,
         path,
         entryId: mutation.entryId,
         base: remote ?? {
@@ -284,6 +270,7 @@ export class PushMutationPreparer {
         hash,
       });
 
+      await store.replaceDirtyEntry(queued.mutation);
       await store.applyLocalState({
         entryId: queued.entryId,
         path: local?.path && local.path !== path && await this.deps.fileReader.areSameFilePaths?.(local.path, path)

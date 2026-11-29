@@ -9,6 +9,7 @@ import {
   buildLocalDeleteMutation,
   buildLocalUpsertMutation,
   pathForLocalEdit,
+  planServerBackedDelete,
 } from "../core/mutation-queue";
 import type {
   LocalSyncEntryRow,
@@ -225,7 +226,8 @@ export class SyncLocalReconcileService {
       }
 
       const remote = remoteById.get(entry.entryId) ?? null;
-      if (!remote || remote.revision === 0) {
+      const deletion = planServerBackedDelete(remote, entry.path);
+      if (!deletion) {
         updates.push({
           entryId: entry.entryId,
           clearDirty: true,
@@ -234,26 +236,10 @@ export class SyncLocalReconcileService {
         continue;
       }
 
-      const deletedPath = entry.path;
-      const mutation = await buildLocalDeleteMutation({
-        metadataCrypto,
-        entryId: entry.entryId,
-        base: remote,
-        path: deletedPath,
-      });
       updates.push({
         entryId: entry.entryId,
-        dirty: mutation,
-        local: {
-          entryId: entry.entryId,
-          path: null,
-          blobId: null,
-          hash: null,
-          deleted: true,
-          updatedAt: Date.now(),
-          localMtime: null,
-          localSize: null,
-        },
+        dirty: await buildLocalDeleteMutation({ ...deletion.mutation, metadataCrypto }),
+        local: deletion.local,
       });
       filesQueuedForDelete += 1;
     }

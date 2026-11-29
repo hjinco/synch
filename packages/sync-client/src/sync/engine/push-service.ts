@@ -175,12 +175,8 @@ export class SyncPushService {
     };
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     const syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
-    const mutationCommitter = this.createMutationCommitter(
-      remoteVaultKey,
-      syncCryptoContext,
-      assertUploadAllowed,
-    );
     try {
+      const mutationCommitter = this.createMutationCommitter(syncCryptoContext, assertUploadAllowed);
       for await (const preparedMutations of this.preparePendingMutations(
         mutationCommitter,
         store,
@@ -455,13 +451,11 @@ export class SyncPushService {
   }
 
   private createMutationCommitter(
-    remoteVaultKey: Uint8Array,
     syncCryptoContext: SyncCryptoContext,
     assertUploadAllowed: (path: string) => void,
   ): PushMutationCommitter {
     return new PushMutationCommitter({
-      getRemoteVaultKey: () => remoteVaultKey,
-      getSyncCryptoContext: () => syncCryptoContext,
+      syncCryptoContext,
       isDeviceMutationExcluded: this.deps.isDeviceFileExcluded,
       assertUploadAllowed,
       fileReader: this.deps.fileReader,

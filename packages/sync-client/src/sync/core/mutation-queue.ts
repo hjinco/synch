@@ -2,7 +2,7 @@ import { metadataContextFromPendingMutation } from "./mutation-metadata";
 import { createSyncCryptoContext, decryptSyncMetadata, type SyncCryptoContext } from "./crypto";
 import type { SyncVaultPathAliases } from "../vault/ports";
 import type { SyncMutationStore } from "../store/ports";
-import type { PendingMutationRow } from "../store/store";
+import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../store/store";
 
 export type PendingMutationWriter = Pick<SyncMutationStore, "replaceDirtyEntry">;
 
@@ -116,6 +116,23 @@ export interface QueueLocalDeleteMutationInput {
   entryId: string;
   base: MutationBase;
   path: string;
+}
+
+/** A local-only file can be discarded without queuing a remote deletion. */
+export function planServerBackedDelete(base: RemoteSyncEntryRow | null, path: string) {
+  if (!base || base.revision === 0) return null;
+
+  const local: LocalSyncEntryRow = {
+    entryId: base.entryId,
+    path: null,
+    blobId: null,
+    hash: null,
+    deleted: true,
+    updatedAt: Date.now(),
+    localMtime: null,
+    localSize: null,
+  };
+  return { local, mutation: { entryId: base.entryId, base, path } };
 }
 
 export async function queueLocalDeleteMutation(

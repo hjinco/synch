@@ -1,5 +1,5 @@
 import { createTestContentRuntime } from "../../../test-support/content-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { encodeUtf8, hashBytes } from "../../core/content";
 import { createTestSyncStore } from "../../../test-support/in-memory-sync-store";
@@ -61,9 +61,11 @@ describe("PushMutationPreparer encrypted payload retention", () => {
         createdAt: 1,
       };
       let uploadedBytes: Uint8Array | null = null;
+      const syncCryptoContext = createSyncCryptoContext(TEST_VAULT_KEY);
+      onTestFinished(() => syncCryptoContext.dispose());
       const preparer = new PushMutationPreparer({
         contentRuntime: createTestContentRuntime(),
-        getRemoteVaultKey: () => TEST_VAULT_KEY,
+        syncCryptoContext,
         fileReader: {
           async readBytes(readPath) {
             expect(readPath).toBe(path);
@@ -220,8 +222,7 @@ async function createRetryFixture(path: string, cacheMaxBytes?: number) {
   const encrypt = vi.spyOn(crypto, "encryptBlob");
   const upload = vi.fn(async () => {});
   const preparer = new PushMutationPreparer({
-    getRemoteVaultKey: () => TEST_VAULT_KEY,
-    getSyncCryptoContext: () => crypto,
+    syncCryptoContext: crypto,
     contentRuntime,
     fileReader: { readBytes: async () => bytes },
     blobClient: { uploadBlob: upload },

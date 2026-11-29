@@ -6,6 +6,7 @@ import {
 import { decryptSyncMetadata } from "../core/crypto";
 import type { SyncEventGateLike } from "./event-gate";
 import {
+  planServerBackedDelete,
   queueLocalDeleteMutation,
   queueLocalUpsertMutation,
   pathForLocalEdit,
@@ -290,28 +291,16 @@ export class SyncEventRecorder {
     await store.markEntryClean(existing.entryId);
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    if (!remote || remote.revision === 0) {
+    const deletion = planServerBackedDelete(remote, path);
+    if (!deletion) {
       await store.deleteEntry(existing.entryId);
       return false;
     }
 
-    await store.applyLocalState(
-      buildLocalEntrySnapshot(await store.getLocalStateById(existing.entryId), {
-        entryId: existing.entryId,
-        path: null,
-        blobId: null,
-        hash: null,
-        deleted: true,
-        updatedAt: Date.now(),
-        localMtime: null,
-        localSize: null,
-      }),
-    );
+    await store.applyLocalState(deletion.local);
     await queueLocalDeleteMutation(store, {
+      ...deletion.mutation,
       remoteVaultKey: this.deps.getRemoteVaultKey(),
-      entryId: existing.entryId,
-      base: remote,
-      path,
     });
     return true;
   }
