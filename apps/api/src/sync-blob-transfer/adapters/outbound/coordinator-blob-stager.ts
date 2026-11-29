@@ -1,3 +1,4 @@
+import { BLOB_SIZE_HEADER } from "../../../platform/http/blob-size";
 import { BlobTransferApplicationError } from "../../application/errors/blob-transfer-errors";
 import type {
 	BlobStageInput,
@@ -16,7 +17,7 @@ export class CoordinatorBlobStagerAdapter implements CoordinatorBlobStager {
 	constructor(private readonly namespace: CoordinatorNamespace) {}
 
 	async stageBlob(input: BlobStageInput): Promise<void> {
-		const headers = new Headers({ "x-blob-size": String(input.sizeBytes) });
+		const headers = new Headers({ [BLOB_SIZE_HEADER]: String(input.sizeBytes) });
 		if (input.token) {
 			headers.set("authorization", `Bearer ${input.token}`);
 		}

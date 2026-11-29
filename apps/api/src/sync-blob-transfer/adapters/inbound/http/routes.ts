@@ -5,7 +5,7 @@ import { z } from "zod";
 import { parseBearerToken } from "../../../../sync-access/application";
 import type { DownloadBlob } from "../../../application/ports/inbound/download-blob";
 import type { UploadBlob } from "../../../application/ports/inbound/upload-blob";
-import { BLOB_SIZE_HEADER, parseBlobSizeHeader } from "./body-size";
+import { BLOB_SIZE_HEADER, parseBlobSizeHeader } from "../../../../platform/http/blob-size";
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const safeIdSchema = z.string().trim().min(1).regex(SAFE_ID_PATTERN);

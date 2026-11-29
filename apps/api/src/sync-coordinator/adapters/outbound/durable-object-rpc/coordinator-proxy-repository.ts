@@ -1,3 +1,4 @@
+import { BLOB_SIZE_HEADER } from "../../../../platform/http/blob-size";
 import type {
 	VerifiedVaultAccess,
 	VaultAccessDecision,
@@ -145,7 +146,7 @@ export class CoordinatorProxyRepository {
 		if (authorizationHeader) {
 			headers.set("authorization", authorizationHeader);
 		}
-		headers.set("x-blob-size", String(sizeBytes));
+		headers.set(BLOB_SIZE_HEADER, String(sizeBytes));
 
 		return await stub.fetch(
 			new Request(
