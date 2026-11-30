@@ -4,4 +4,12 @@
 
 ## Changed
 
+- Synch loads faster when opening Obsidian on a slow connection. Server and sign-in checks run in the background before sync starts.
+
 ## Fixed
+
+- Files renamed and edited during startup keep their version history across sign-in, plugin reloads, and temporary read errors.
+- Switching vaults during startup no longer lets a delayed response interrupt the new connection.
+- Manual sync can share the startup scan while still picking up recent changes in included hidden folders and vault settings.
+- Restored version history keeps its place when startup finishes and respects paused sync.
+- Diagnostic logs retain the previous session after a quick plugin reload and can be cleared when device storage is unavailable.

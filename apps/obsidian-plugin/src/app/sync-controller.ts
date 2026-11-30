@@ -92,7 +92,19 @@ export interface SyncControllerDeps {
   isOffline?: OfflineDetector;
 }
 
+interface RealtimeSyncRequest {
+  startAutoSync: boolean;
+  forceSync: boolean;
+  done: Promise<void>;
+}
+
+interface RealtimeSyncScope {
+  queued?: RealtimeSyncRequest;
+  scanning?: RealtimeSyncRequest;
+}
+
 export class SyncController {
+  private realtimeSync: RealtimeSyncScope = {};
   private syncStatus: UserVisibleSyncState = "not_ready";
   private reconcileCount = 0;
   private changingFileRules = false;
@@ -172,6 +184,7 @@ export class SyncController {
   }
 
   async initializeStore(remoteVaultId: string, signal: AbortSignal): Promise<void> {
+    this.realtimeSync = {};
     let openingStore: SyncStore | undefined;
     try {
       await this.syncEngine.closeStore();
@@ -369,38 +382,7 @@ export class SyncController {
 
     const wasPeriodic = this.periodicSyncEnabled;
     await this.stopPeriodicSyncAndWait();
-    this.recordSyncStarted("startup");
-    try {
-      this.syncEngine.setStorageStatusWatching(true);
-      const reconcile = await this.syncEngine.reconcileOnce();
-      this.recordSyncReconciled("startup", reconcile);
-      await this.syncEngine.waitForLocalMutationWork();
-      await this.syncEngine.startAutoSync();
-      if (this.serverPaused) return;
-      if (wasPeriodic) {
-        if (await this.syncEngine.syncNow()) {
-          this.recordSyncCompleted("startup");
-        }
-        return;
-      }
-      const hasPendingMutations = await this.syncEngine.hasPendingMutations();
-      if (
-        hasPendingMutations ||
-        reconcile.filesQueuedForUpsert > 0 ||
-        reconcile.filesQueuedForDelete > 0
-      ) {
-        if (await this.syncEngine.syncNow()) {
-          this.recordSyncCompleted("startup");
-        }
-        return;
-      }
-      this.recordSyncCompleted("startup");
-    } catch (error) {
-      this.syncEngine.setStorageStatusWatching(false);
-      this.syncEngine.setPresenceWatching(false);
-      this.setStorageStatus(null);
-      await this.handleSyncError(error, "auto_sync_initialization");
-    }
+    await this.requestRealtimeSync("startup", wasPeriodic);
   }
 
   async resumeAutoSync(): Promise<void> {
@@ -481,11 +463,7 @@ export class SyncController {
       return;
     }
 
-    try {
-      await this.runSyncCycle("manual");
-    } catch (error) {
-      await this.handleSyncError(error, "auto_sync");
-    }
+    await this.requestRealtimeSync("manual", true);
   }
 
   updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
@@ -497,6 +475,7 @@ export class SyncController {
         this.pendingFileRuleChange = Symbol();
         this.changingFileRules = true;
         this.clearPeriodicSyncTimer();
+        this.forgetRealtimeScans();
         this.syncEngine.invalidateDeviceFileRules();
       });
       if (changed && !syncEnabled) this.pendingFileRuleChange = null;
@@ -532,6 +511,7 @@ export class SyncController {
   }
 
   async reconcileAfterFileRuleChange(): Promise<void> {
+    this.forgetRealtimeScans();
     if (!this.deps.hasActiveRemoteVaultSession() || !this.syncEngine.hasStore()) {
       return;
     }
@@ -705,24 +685,93 @@ export class SyncController {
     }
   }
 
-  private async runSyncCycle(source: "manual" | "periodic"): Promise<void> {
-    await this.reconcileForSync(source);
-    if (await this.syncEngine.syncNow()) {
-      this.recordSyncCompleted(source);
+  private requestRealtimeSync(source: "startup" | "manual", forceSync: boolean): Promise<void> {
+    const scope = this.realtimeSync;
+    // A scan already in progress may have passed a hidden folder or config file.
+    // Those sources have no vault events to fill the gap for a later manual request.
+    const shared = scope.scanning && (source === "startup" || !this.syncEngine.hasPolledReconcileSources())
+      ? scope.scanning
+      : scope.queued;
+    if (shared) {
+      shared.startAutoSync ||= source === "startup";
+      shared.forceSync ||= forceSync;
+      return shared.done;
+    }
+
+    const previous = scope.scanning?.done ?? Promise.resolve();
+    const run = () => this.runRealtimeSync(scope, request, source);
+    const request: RealtimeSyncRequest = {
+      startAutoSync: source === "startup",
+      forceSync,
+      done: previous.then(run, run),
+    };
+    scope.queued = request;
+    return request.done;
+  }
+
+  private forgetRealtimeScans(): void {
+    this.realtimeSync.scanning = undefined;
+    this.realtimeSync.queued = undefined;
+  }
+
+  private async runRealtimeSync(
+    scope: RealtimeSyncScope,
+    request: RealtimeSyncRequest,
+    source: "startup" | "manual",
+  ): Promise<void> {
+    try {
+      if (scope !== this.realtimeSync) return;
+      if (scope.queued === request) {
+        scope.queued = undefined;
+        scope.scanning = request;
+      }
+      const reconcile = await this.reconcileForSync(source);
+      if (scope !== this.realtimeSync) return;
+
+      // A manual request received during the network phase needs a fresh scan.
+      if (scope.scanning === request) scope.scanning = undefined;
+      if (request.startAutoSync) {
+        this.syncEngine.setStorageStatusWatching(true);
+        await this.syncEngine.startAutoSync();
+      }
+      if (scope !== this.realtimeSync || this.serverPaused) return;
+
+      const shouldSync =
+        request.forceSync ||
+        reconcile.filesQueuedForUpsert > 0 ||
+        reconcile.filesQueuedForDelete > 0 ||
+        await this.syncEngine.hasPendingMutations();
+      if (scope !== this.realtimeSync || this.serverPaused) return;
+      if (shouldSync && !await this.syncEngine.syncNow()) return;
+      if (scope === this.realtimeSync) this.recordSyncCompleted(source);
+    } catch (error) {
+      if (scope !== this.realtimeSync) return;
+      if (request.startAutoSync) {
+        this.syncEngine.setStorageStatusWatching(false);
+        this.syncEngine.setPresenceWatching(false);
+        this.setStorageStatus(null);
+      }
+      await this.handleSyncError(error, request.startAutoSync ? "auto_sync_initialization" : "auto_sync");
+    } finally {
+      if (scope.scanning === request) scope.scanning = undefined;
     }
   }
 
-  private async reconcileForSync(source: "manual" | "periodic" | "local_change"): Promise<void> {
+  private async reconcileForSync(
+    source: "startup" | "manual" | "periodic" | "local_change",
+  ): Promise<ReconcileOnceResult> {
     this.recordSyncStarted(source);
-    this.setSyncStatus("syncing");
+    if (source !== "startup") this.setSyncStatus("syncing");
     const reconcile = await this.syncEngine.reconcileOnce();
     this.recordSyncReconciled(source, reconcile);
     await this.syncEngine.waitForLocalMutationWork();
+    return reconcile;
   }
 
   private async runPeriodicSyncCycle(): Promise<void> {
     try {
-      await this.runSyncCycle("periodic");
+      await this.reconcileForSync("periodic");
+      if (await this.syncEngine.syncNow()) this.recordSyncCompleted("periodic");
     } catch (error) {
       if (!this.periodicSyncEnabled) {
         return;
@@ -744,6 +793,7 @@ export class SyncController {
   }
 
   private stopSyncAndClearSubscriptions(): void {
+    this.realtimeSync = {};
     this.stopPeriodicSync();
     this.syncEngine.setStorageStatusWatching(false);
     this.syncEngine.setPresenceWatching(false);

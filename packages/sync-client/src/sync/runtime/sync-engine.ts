@@ -489,6 +489,13 @@ export class SyncEngine {
     this.startHiddenFolderReconcileTimer();
   }
 
+  hasPolledReconcileSources(): boolean {
+    return (
+      this.deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
+      this.deps.getVaultConfigSyncRules().enabled
+    );
+  }
+
   refreshHiddenFolderReconcileTimer(): void {
     if (this.hasPolledReconcileSources()) {
       this.startHiddenFolderReconcileTimer();
@@ -675,13 +682,6 @@ export class SyncEngine {
     } catch (error) {
       void this.deps.onSyncError(error, "hidden_folder_scan");
     }
-  }
-
-  private hasPolledReconcileSources(): boolean {
-    return (
-      this.deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
-      this.deps.getVaultConfigSyncRules().enabled
-    );
   }
 
   private decideVaultPathSync(path: string) {
