@@ -8,6 +8,7 @@ import {
 } from "@synch/sync-client/engine";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
+import type { VaultEventReadiness } from "./startup-vault-changes";
 import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncEngineDeps = Omit<
@@ -20,6 +21,7 @@ export type ObsidianSyncEngineDeps = Omit<
   | "createWebSocket"
 > & {
   plugin: Plugin;
+  vaultEvents: VaultEventReadiness;
 };
 
 export function createObsidianSyncEngine(
@@ -45,6 +47,7 @@ export function createObsidianSyncEngine(
     changeSource: new ObsidianSyncChangeSource({
       plugin: deps.plugin,
       vaultAdapter,
+      readiness: deps.vaultEvents,
     }),
   });
 }

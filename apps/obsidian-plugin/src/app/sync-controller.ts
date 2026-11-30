@@ -35,7 +35,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "../adapters/dexie-store";
-import type { SyncConnection } from "@synch/sync-client/store";
+import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-client/store";
 import {
   type ReconcileOnceResult,
   type SyncDeletedEntriesPage,
@@ -49,6 +49,7 @@ import {
   type UserVisibleSyncState,
 } from "@synch/sync-client/engine";
 
+import { VaultEventReadiness } from "../adapters/startup-vault-changes";
 import { createObsidianSyncEngine } from "../adapters/sync-engine";
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
@@ -102,7 +103,9 @@ export class SyncController {
     completedEntries: 0,
     totalEntries: 0,
   };
+  private readonly vaultEvents = new VaultEventReadiness(this.deps.plugin);
   private readonly syncEngine = createObsidianSyncEngine({
+    vaultEvents: this.vaultEvents,
     plugin: this.deps.plugin,
     getApiBaseUrl: () => this.deps.getApiBaseUrl(),
     getSyncToken: async () => await this.deps.getSyncToken(),
@@ -168,17 +171,26 @@ export class SyncController {
     return await readDexieSyncStoreConnection(this.deps.plugin);
   }
 
-  async initializeStore(remoteVaultId: string): Promise<void> {
+  async initializeStore(remoteVaultId: string, signal: AbortSignal): Promise<void> {
+    let openingStore: SyncStore | undefined;
     try {
       await this.syncEngine.closeStore();
-      this.syncEngine.setStore(await createDexieSyncStore(this.deps.plugin));
+      if (signal.aborted) return;
+      openingStore = await createDexieSyncStore(this.deps.plugin);
+      if (signal.aborted) return;
+      await getOrCreateStoredLocalVaultId(openingStore, remoteVaultId);
+      if (signal.aborted) return;
+      this.syncEngine.setStore(openingStore);
+      openingStore = undefined;
       this.syncEngine.invalidateDeviceFileRules();
-      await this.syncEngine.getOrCreateLocalVaultId(remoteVaultId);
       await this.syncEngine.refreshSyncProgress();
     } catch (error) {
+      if (signal.aborted) return;
       this.setSyncStatus("attention_needed");
       await this.handleSyncError(error, "store_initialization");
       throw error;
+    } finally {
+      await openingStore?.close();
     }
   }
 
@@ -434,6 +446,22 @@ export class SyncController {
     } catch (error) {
       await this.handleSyncError(error, "auto_sync_resume");
     }
+  }
+
+  activateVaultEvents(signal: AbortSignal): Promise<void> {
+    return this.vaultEvents.activate(signal);
+  }
+
+  restartVaultEvents(): void {
+    this.vaultEvents.restart();
+  }
+
+  suspendVaultEvents(): void {
+    this.vaultEvents.suspend();
+  }
+
+  discardVaultEvents(): void {
+    this.vaultEvents.discard();
   }
 
   registerVaultEvents(): void {

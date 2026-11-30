@@ -1,3 +1,4 @@
+import type { SynchPluginController } from "../plugin-controller";
 import type { Plugin } from "obsidian";
 import { vi } from "vitest";
 
@@ -97,4 +98,8 @@ export function storedConnection(): SyncConnection {
     remoteVaultId: "vault-1",
     lastPulledCursor: 0,
   };
+}
+
+export async function initializePluginController(controller: SynchPluginController): Promise<void> {
+  await controller.initialize();
 }

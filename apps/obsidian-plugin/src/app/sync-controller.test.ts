@@ -1,8 +1,9 @@
+import { TFile } from "obsidian";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, encryptSyncBlob, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
 import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
@@ -19,6 +20,112 @@ describe("SyncController", () => {
     vi.useRealTimers();
   });
 
+  it.each(["startup", "reload", "read retry", "deleted destination"] as const)(
+    "preserves the synced entry ID after a rename and edit during %s",
+    async (scenario) => {
+      const plugin = createTestPlugin();
+      const vault = plugin.app.vault;
+      const file = Object.assign(new TFile(), { path: "original.md", stat: { size: 4, mtime: 1, ctime: 1 } });
+      const callbacks = new Map<string, (file: TFile, oldPath?: string) => void>();
+      Object.assign(plugin, { registerEvent: vi.fn() });
+      Object.assign(vault, {
+        on: (name: string, callback: (file: TFile, oldPath?: string) => void) => callbacks.set(name, callback),
+        getFiles: () => [file],
+        getAbstractFileByPath: (path: string) => path === file.path ? file : null,
+        readBinary: (current: TFile) => vault.adapter.readBinary(current.path),
+      });
+      const deps = createDeps({ plugin });
+      let controller = new SyncController(deps);
+      let connection = new AbortController();
+      const store = await createDexieSyncStore(plugin);
+      try {
+        await vault.adapter.write(file.path, "seed");
+        const base = new Uint8Array(await vault.readBinary(file));
+        const baseHash = await hashBytes(base);
+        await store.putBlob({
+          blobId: "old-blob", hash: baseHash, cachedAt: 1,
+          encryptedBytes: await encryptSyncBlob(deps.getRemoteVaultKey(), base, { blobId: "old-blob" }),
+        });
+        await store.upsertEntry({
+          entryId: "synced-note", path: file.path, revision: 3, blobId: "old-blob",
+          hash: baseHash,
+          deleted: false, updatedAt: 1, localMtime: 1, localSize: 4,
+        });
+        controller.registerVaultEvents();
+
+        const rename = async (nextPath: string) => {
+          const oldPath = file.path;
+          await vault.adapter.rename(oldPath, nextPath);
+          file.path = nextPath;
+          callbacks.get("rename")?.(file, oldPath);
+        };
+        if (scenario === "deleted destination") {
+          const replaced = Object.assign(new TFile(), { path: "final.md", stat: file.stat });
+          await store.upsertEntry({
+            entryId: "removed-note", path: replaced.path, revision: 5, blobId: "old-blob", hash: baseHash,
+            deleted: false, updatedAt: 1, localMtime: 1, localSize: 4,
+          });
+          callbacks.get("delete")?.(replaced);
+        }
+        await rename("temporary.md");
+        await controller.initializeStore("vault-1", connection.signal);
+        await rename("final.md");
+        await vault.adapter.write(file.path, "edited");
+        Object.assign(file.stat, { size: 6, mtime: 2 });
+        callbacks.get("modify")?.(file);
+        expect(await store.listDirtyEntries()).toEqual([]);
+
+        if (scenario === "reload") {
+          connection.abort();
+          controller.suspendVaultEvents();
+          await controller.stop();
+          controller = new SyncController(deps);
+          connection = new AbortController();
+          controller.registerVaultEvents();
+          await controller.initializeStore("vault-1", connection.signal);
+        }
+        if (scenario === "read retry") {
+          vi.spyOn(vault, "readBinary").mockRejectedValueOnce(new Error("Temporary read failure"));
+          await expect(controller.activateVaultEvents(connection.signal)).rejects.toThrow("Temporary read failure");
+          expect(await store.listDirtyEntries()).toEqual([]);
+        }
+        await controller.activateVaultEvents(connection.signal);
+        expect(deps.notifyError).not.toHaveBeenCalled();
+        expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note" });
+        await controller.syncNow();
+
+        const hash = await hashBytes(new Uint8Array(await vault.readBinary(file)));
+        expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note", hash });
+        const dirty = await store.listDirtyEntries();
+        expect(dirty).toHaveLength(scenario === "deleted destination" ? 2 : 1);
+        expect(dirty).toContainEqual(expect.objectContaining({ entryId: "synced-note", op: "upsert", baseRevision: 3, hash }));
+        if (scenario === "deleted destination") {
+          expect(dirty).toContainEqual(expect.objectContaining({ entryId: "removed-note", op: "delete", baseRevision: 5 }));
+        }
+        expect(deps.notifyError).not.toHaveBeenCalled();
+      } finally {
+        connection.abort();
+        await controller.stop();
+        await store.close();
+      }
+    },
+  );
+
+  it("publishes the local store only after verifying its remote vault", async () => {
+    const controller = new SyncController(createDeps());
+    const { signal } = new AbortController();
+    try {
+      await controller.initializeStore("original", signal);
+      await expect(controller.initializeStore("other", signal)).rejects.toThrow("different remote vault");
+      expect(controller.hasStore()).toBe(false);
+      expect(await controller.readStoredConnection()).toMatchObject({ remoteVaultId: "original" });
+      await controller.initializeStore("original", signal);
+      expect(controller.hasStore()).toBe(true);
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it("reconciles a reused source path against its original remote revision when excluding a pending rename", async () => {
     const plugin = createTestPlugin();
     const vault = new InMemoryVaultAdapter();
@@ -26,7 +133,7 @@ describe("SyncController", () => {
     const controller = new SyncController(createDeps({ plugin, getSyncFileRules: () => rules }));
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async () =>
       (await vault.listFiles()).filter(file => controller.shouldSyncPath(file.path)));
-    await controller.initializeStore("vault-1");
+    await controller.initializeStore("vault-1", new AbortController().signal);
     const store = await createDexieSyncStore(plugin);
     try {
       const path = "a.pdf";

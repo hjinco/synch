@@ -11,6 +11,7 @@ import { t } from "../i18n";
 import { SyncController } from "./sync-controller";
 import { SynchPluginController } from "./plugin-controller";
 import {
+  initializePluginController,
   createConnectedPlugin,
   mockOnlineReadinessRequests,
   storedConnection,
@@ -38,7 +39,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await expect(new ObsidianAuthSessionTokenStore(plugin).read()).resolves.toBe("stored-token");
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toEqual({
@@ -76,7 +77,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(t("network.requiredDesc"));
@@ -107,7 +108,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(
@@ -118,7 +119,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("vault.loaded", { label: "Recovered" }),
     );
     expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
-    expect(initializeStore).toHaveBeenCalledWith("vault-1");
+    expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(startSync).not.toHaveBeenCalled();
   });
@@ -138,7 +139,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       emitUiEvent,
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     emitUiEvent.mockClear();
     await controller.ensureAutoSyncState();
 
@@ -202,7 +203,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     expect(controller.getSyncState()).toBe("offline");
 
@@ -218,7 +219,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("vault.loaded", { label: "Recovered" }),
     );
     expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
-    expect(initializeStore).toHaveBeenCalledWith("vault-1");
+    expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(startSync).toHaveBeenCalledTimes(1);
   });
 
@@ -243,7 +244,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     controller.queueAutoSyncResume();
     await flushPromises();
@@ -313,7 +314,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     await controller.signOutDevice();
 
@@ -368,7 +369,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.hasConnectedRemoteVault()).toBe(false);
@@ -444,7 +445,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     await expect(controller.getSyncTokenForActiveRemoteVault()).rejects.toThrow(
       "vault access denied",

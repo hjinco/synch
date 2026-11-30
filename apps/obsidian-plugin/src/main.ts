@@ -47,6 +47,9 @@ export default class SynchPlugin extends Plugin {
       (leaf) => new SynchConflictView(leaf, controller),
     );
 
+    this.app.workspace.onLayoutReady(() => {
+      if (this.controller === controller) controller.registerVaultEvents();
+    });
     await controller.initialize();
 
     this.registerObsidianProtocolHandler("synch-device-login", () => {
@@ -83,7 +86,6 @@ export default class SynchPlugin extends Plugin {
     this.refreshUi();
 
     this.app.workspace.onLayoutReady(() => {
-      controller.registerVaultEvents();
       this.registerConflictViewEvents(controller);
       void controller.ensureAutoSyncState();
       void controller.ensureVersionHistoryPane();
@@ -93,7 +95,9 @@ export default class SynchPlugin extends Plugin {
   }
 
   onunload(): void {
-    void this.controller?.stop();
+    const controller = this.controller;
+    this.controller = null;
+    void controller?.stop();
   }
 
   private registerQuitGrace(controller: SynchPluginController): void {
