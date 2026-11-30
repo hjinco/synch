@@ -306,11 +306,7 @@ export class SynchPluginController implements SynchSettingsController {
   async stop(): Promise<void> {
     this.diagnosticsUnsubscribe?.();
     this.diagnosticsUnsubscribe = null;
-    try {
-      await this.syncController.stop();
-    } finally {
-      await this.diagnostics.close();
-    }
+    await this.diagnostics.close(this.syncController.stop());
   }
 
   queueQuitInFlightSyncWait(
