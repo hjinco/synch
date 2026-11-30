@@ -7,150 +7,61 @@ import { createEnsureAuthenticatedSession } from "../../../../platform/http/auth
 import {
 	SUBSCRIPTION_BILLING_INTERVALS,
 	SUBSCRIPTION_PLAN_IDS,
-	type SubscriptionBillingInterval,
-	type SubscriptionPlanId,
 } from "../../../../subscription/application";
 import type { BillingService } from "../../../application";
 
-const checkoutRequestSchema = z.object({
-	organizationId: z.string().min(1).optional(),
-	billingInterval: z.enum(SUBSCRIPTION_BILLING_INTERVALS).optional(),
-	planId: z.enum(SUBSCRIPTION_PLAN_IDS).optional(),
-}).strict();
-
-const changeRequestSchema = z.object({
-	organizationId: z.string().min(1).optional(),
-	billingInterval: z.enum(SUBSCRIPTION_BILLING_INTERVALS),
-	planId: z.enum(SUBSCRIPTION_PLAN_IDS),
-}).strict();
-
-const portalRequestSchema = z.object({
-	organizationId: z.string().min(1).optional(),
-	returnPath: z.string().optional(),
-}).strict();
+const organizationId = z.string().min(1).optional();
+const billingInterval = z.enum(SUBSCRIPTION_BILLING_INTERVALS);
+const planId = z.enum(SUBSCRIPTION_PLAN_IDS);
+const changeRequest = z.strictObject({ organizationId, billingInterval, planId });
+const checkoutRequest = z.strictObject({
+	organizationId,
+	billingInterval: billingInterval.default("monthly"),
+	planId: planId.default("starter"),
+});
+const portalRequest = z.strictObject({ organizationId, returnPath: z.string().default("/billing") });
 
 export function registerBillingRoutes(
 	app: Hono,
-	deps: { sessionReader: SessionReader; billingService: BillingService },
+	{ sessionReader, billingService }: { sessionReader: SessionReader; billingService: BillingService },
 ): void {
-	const ensureAuthenticatedSession = createEnsureAuthenticatedSession(deps.sessionReader);
+	const signedIn = createEnsureAuthenticatedSession(sessionReader);
 
-	app.post("/v1/billing/checkout", ensureAuthenticatedSession, async (c) => {
-		const user = c.var.user;
-		const { billingInterval, planId, organizationId } = await readCheckoutRequestPlanId(c.req.raw);
-		const checkout = await deps.billingService.createCheckout({
-			userId: user.id,
-			organizationId,
-			email: user.email,
-			planId,
-			billingInterval,
-		});
-
-		return c.json(checkout);
+	app.post("/v1/billing/checkout", signedIn, async (c) => {
+		const plan = await readBillingRequest(c.req.raw, checkoutRequest, "invalid checkout request", true);
+		const { id, email } = c.var.user;
+		return c.json(await billingService.createCheckout({ userId: id, email, ...plan }));
 	});
 
-	app.post("/v1/billing/change", ensureAuthenticatedSession, async (c) => {
-		const user = c.var.user;
-		const { billingInterval, planId, organizationId } = await readChangeRequest(c.req.raw);
-		const status = await deps.billingService.changeSubscriptionPlan({
-			userId: user.id,
-			organizationId,
-			planId,
-			billingInterval,
-		});
-
-		return c.json(status);
+	app.post("/v1/billing/change", signedIn, async (c) => {
+		const plan = await readBillingRequest(c.req.raw, changeRequest, "invalid billing change request");
+		return c.json(await billingService.changeSubscriptionPlan({ userId: c.var.user.id, ...plan }));
 	});
 
-	app.get("/v1/billing/status", ensureAuthenticatedSession, async (c) => {
-		const user = c.var.user;
-		const status = await deps.billingService.readBillingStatus(user.id, c.req.query("organizationId"));
+	app.get("/v1/billing/status", signedIn, async (c) =>
+		c.json(await billingService.readBillingStatus(c.var.user.id, c.req.query("organizationId"))),
+	);
 
-		return c.json(status);
-	});
-
-	app.post("/v1/billing/portal", ensureAuthenticatedSession, async (c) => {
-		const user = c.var.user;
-		const { returnPath, organizationId } = await readPortalRequest(c.req.raw);
-		const portal = await deps.billingService.createCustomerPortalSession(
-			user.id,
-			returnPath,
-			organizationId ?? c.req.query("organizationId"),
+	app.post("/v1/billing/portal", signedIn, async (c) => {
+		const { organizationId, returnPath } = await readBillingRequest(
+			c.req.raw, portalRequest, "invalid billing portal request", true,
 		);
-
-		return c.json(portal);
+		if (!returnPath.startsWith("/") || returnPath.startsWith("//")) {
+			throw apiError(400, "bad_request", "invalid billing portal return path");
+		}
+		return c.json(await billingService.createCustomerPortalSession(
+			c.var.user.id, returnPath, organizationId ?? c.req.query("organizationId"),
+		));
 	});
 }
 
-async function readPortalRequest(request: Request): Promise<{ returnPath: string; organizationId?: string }> {
-	if (!request.headers.get("content-type")) {
-		return { returnPath: "/billing" };
-	}
-
-	let json: unknown;
-	try {
-		json = await request.json();
-	} catch {
-		throw apiError(400, "bad_request", "invalid billing portal request");
-	}
-
-	const parsed = portalRequestSchema.safeParse(json);
-	if (!parsed.success) {
-		throw apiError(400, "bad_request", "invalid billing portal request");
-	}
-
-	const returnPath = parsed.data.returnPath ?? "/billing";
-	if (!returnPath.startsWith("/") || returnPath.startsWith("//")) {
-		throw apiError(400, "bad_request", "invalid billing portal return path");
-	}
-
-	return { returnPath, organizationId: parsed.data.organizationId };
-}
-
-async function readChangeRequest(request: Request): Promise<{
-	organizationId?: string;
-	billingInterval: SubscriptionBillingInterval;
-	planId: SubscriptionPlanId;
-}> {
-	let json: unknown;
-	try {
-		json = await request.json();
-	} catch {
-		throw apiError(400, "bad_request", "invalid billing change request");
-	}
-
-	const parsed = changeRequestSchema.safeParse(json);
-	if (!parsed.success) {
-		throw apiError(400, "bad_request", "invalid billing change request");
-	}
-
+async function readBillingRequest<T>(
+	request: Request, schema: z.ZodType<T>, message: string, allowEmpty = false,
+): Promise<T> {
+	const body: unknown = allowEmpty && !request.headers.get("content-type")
+		? {}
+		: await request.json().catch(() => null);
+	const parsed = schema.safeParse(body);
+	if (!parsed.success) throw apiError(400, "bad_request", message);
 	return parsed.data;
-}
-
-async function readCheckoutRequestPlanId(request: Request): Promise<{
-	organizationId?: string;
-	billingInterval: SubscriptionBillingInterval;
-	planId: SubscriptionPlanId;
-}> {
-	if (!request.headers.get("content-type")) {
-		return { planId: "starter", billingInterval: "monthly" };
-	}
-
-	let json: unknown;
-	try {
-		json = await request.json();
-	} catch {
-		throw apiError(400, "bad_request", "invalid checkout request");
-	}
-
-	const parsed = checkoutRequestSchema.safeParse(json);
-	if (!parsed.success) {
-		throw apiError(400, "bad_request", "invalid checkout request");
-	}
-
-	return {
-		planId: parsed.data.planId ?? "starter",
-		organizationId: parsed.data.organizationId,
-		billingInterval: parsed.data.billingInterval ?? "monthly",
-	};
 }

@@ -58,31 +58,25 @@ export class DrizzleSharingStore implements SharingStore {
 			.orderBy(asc(s.member.createdAt));
 	}
 	async membership(organizationId: string, userId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.member)
-					.where(
-						and(
-							eq(s.member.organizationId, organizationId),
-							eq(s.member.userId, userId),
-						),
-					)
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.member)
+			.where(
+				and(
+					eq(s.member.organizationId, organizationId),
+					eq(s.member.userId, userId),
+				),
+			)
+			.limit(1);
+		return row ?? null;
 	}
 	async user(userId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.user)
-					.where(eq(s.user.id, userId))
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.user)
+			.where(eq(s.user.id, userId))
+			.limit(1);
+		return row ?? null;
 	}
 	async members(organizationId: string) {
 		return this.db
@@ -97,15 +91,12 @@ export class DrizzleSharingStore implements SharingStore {
 			.where(eq(s.member.organizationId, organizationId));
 	}
 	async organization(organizationId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.organization)
-					.where(eq(s.organization.id, organizationId))
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.organization)
+			.where(eq(s.organization.id, organizationId))
+			.limit(1);
+		return row ?? null;
 	}
 	async rename(organizationId: string, name: string) {
 		await this.db
@@ -114,15 +105,12 @@ export class DrizzleSharingStore implements SharingStore {
 			.where(eq(s.organization.id, organizationId));
 	}
 	async vault(vaultId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.vault)
-					.where(and(eq(s.vault.id, vaultId), isNull(s.vault.deletedAt)))
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.vault)
+			.where(and(eq(s.vault.id, vaultId), isNull(s.vault.deletedAt)))
+			.limit(1);
+		return row ?? null;
 	}
 	async vaults(organizationId: string) {
 		return this.db
@@ -148,20 +136,17 @@ export class DrizzleSharingStore implements SharingStore {
 			.where(eq(s.vaultMembership.vaultId, vaultId));
 	}
 	async grant(vaultId: string, userId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.vaultMembership)
-					.where(
-						and(
-							eq(s.vaultMembership.vaultId, vaultId),
-							eq(s.vaultMembership.userId, userId),
-						),
-					)
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.vaultMembership)
+			.where(
+				and(
+					eq(s.vaultMembership.vaultId, vaultId),
+					eq(s.vaultMembership.userId, userId),
+				),
+			)
+			.limit(1);
+		return row ?? null;
 	}
 	async invitations(organizationId: string) {
 		return this.db
@@ -172,15 +157,12 @@ export class DrizzleSharingStore implements SharingStore {
 			.limit(100);
 	}
 	async invitation(invitationId: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.invitation)
-					.where(eq(s.invitation.id, invitationId))
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.invitation)
+			.where(eq(s.invitation.id, invitationId))
+			.limit(1);
+		return row ?? null;
 	}
 	async audit(
 		organizationId: string,
@@ -349,15 +331,12 @@ export class DrizzleSharingStore implements SharingStore {
 			.orderBy(asc(s.vaultKeyRequest.createdAt));
 	}
 	async keyRequest(id: string) {
-		return (
-			(
-				await this.db
-					.select()
-					.from(s.vaultKeyRequest)
-					.where(eq(s.vaultKeyRequest.id, id))
-					.limit(1)
-			)[0] ?? null
-		);
+		const [row] = await this.db
+			.select()
+			.from(s.vaultKeyRequest)
+			.where(eq(s.vaultKeyRequest.id, id))
+			.limit(1);
+		return row ?? null;
 	}
 	async createKeyRequest(input: KeyRequest) {
 		await this.db.batch([

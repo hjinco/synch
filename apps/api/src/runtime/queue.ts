@@ -4,15 +4,15 @@ import {
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
 import { isCommunityEdition } from "../config/deployment-profile";
-import {
-	createSubscriptionFeature,
-	createSubscriptionRefreshFeature,
-	type SubscriptionRefreshFeature,
-} from "../composition/features/create-subscription-feature";
-import {
-	createVaultFeature,
-	type VaultFeature,
-} from "../composition/features/create-vault-feature";
+import { createSubscriptionService } from "../composition/features/create-subscription-feature";
+import { createVaultPurgeService } from "../composition/features/create-vault-feature";
+import { CoordinatorVaultPolicyWriter } from "../subscription/adapters/outbound/coordinator-vault-policy-writer";
+import { SubscriptionPolicyRefreshConsumer } from "../subscription/adapters/inbound/queue/subscription-policy-refresh-consumer";
+import { VaultPurgeConsumer } from "../vault/adapters/inbound/queue/purge-consumer";
+import { VaultRetentionEmailConsumer } from "../vault/adapters/inbound/queue/retention-email-consumer";
+import { DrizzleVaultStore } from "../vault/adapters/outbound/drizzle-vault-store";
+import { EmailRetentionNotificationSender } from "../vault/adapters/outbound/email-retention-notification-sender";
+import { CloudflareVaultRetentionEmailQueue } from "../vault/adapters/outbound/retention-queue";
 import { createDb } from "../db/client";
 import type { SubscriptionPolicyRefreshMessage } from "../subscription/application";
 import { CoordinatorProxyRepository } from "../sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
@@ -30,37 +30,29 @@ export function createQueueConsumer(env: CloudflareRuntimeEnv): QueueConsumer {
 	const profile = readCloudflareProfile(env);
 	const db = createDb(env.DB);
 	const coordinatorProxyRepository = new CoordinatorProxyRepository(env.SYNC_COORDINATOR);
-	const subscriptionFeature = createSubscriptionFeature(db, {
+	const vaults = new DrizzleVaultStore(db);
+	const subscriptions = createSubscriptionService(db, {
 		selfHosted: isCommunityEdition(profile),
 		productIdsByPlanId: readPolarProductIdsByPlanId(env),
+		vaultReader: vaults,
+		vaultPolicyWriter: new CoordinatorVaultPolicyWriter(coordinatorProxyRepository),
 	});
-	const vaultFeature = createVaultFeature({
-		db,
-		policyReader: subscriptionFeature.policyReader,
-		coordinatorPurgeTransport: coordinatorProxyRepository,
-		retentionEmailQueue: env.RETENTION_NOTIFICATION_QUEUE,
-		email: env.EMAIL,
-		emailFrom: env.AUTH_EMAIL_FROM,
-	});
-	const subscriptionRefreshFeature = createSubscriptionRefreshFeature({
-		db,
-		selfHosted: isCommunityEdition(profile),
-		productIdsByPlanId: readPolarProductIdsByPlanId(env),
-		vaultReader: vaultFeature.organizationReader,
-		vaultPolicyTransport: coordinatorProxyRepository,
-	});
+	const notifications = env.RETENTION_NOTIFICATION_QUEUE
+		? new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE)
+		: undefined;
+
 	return new QueueConsumer(
-		vaultFeature.purgeConsumer,
-		subscriptionRefreshFeature.consumer,
-		vaultFeature.retentionEmailConsumer,
+		new VaultPurgeConsumer(createVaultPurgeService(vaults, coordinatorProxyRepository), notifications),
+		new SubscriptionPolicyRefreshConsumer(subscriptions),
+		new VaultRetentionEmailConsumer(new EmailRetentionNotificationSender(env.EMAIL, env.AUTH_EMAIL_FROM)),
 	);
 }
 
 export class QueueConsumer {
 	constructor(
-		private readonly vaultPurgeConsumer: VaultFeature["purgeConsumer"],
-		private readonly policyRefreshConsumer: SubscriptionRefreshFeature["consumer"],
-		private readonly retentionEmailConsumer: VaultFeature["retentionEmailConsumer"],
+		private readonly vaultPurgeConsumer: VaultPurgeConsumer,
+		private readonly policyRefreshConsumer: SubscriptionPolicyRefreshConsumer,
+		private readonly retentionEmailConsumer: VaultRetentionEmailConsumer,
 	) {}
 
 	async handleBatch(batch: MessageBatch<QueueMessage>): Promise<void> {

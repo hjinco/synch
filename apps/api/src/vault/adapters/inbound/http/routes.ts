@@ -1,11 +1,12 @@
+import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 
 import type { SessionReader } from "../../../../auth/session";
 import { createEnsureAuthenticatedSession } from "../../../../platform/http/authenticated-session";
-import type { VaultService } from "../../../application";
+import { vaultParams } from "../../../../platform/http/vault-params";
+import type { VaultKeyWrapperRecord, VaultRecord, VaultService } from "../../../application";
 import { vaultKeyEnvelopeSchema } from "../../../application/dto/vault-key-envelope";
-import { Hono } from "hono";
 
 export function registerVaultRoutes(
 	app: Hono,
@@ -20,11 +21,7 @@ export function registerVaultRoutes(
 
 		return c.json({
 			vaults: vaults.map((vault) => ({
-				id: vault.id,
-				organizationId: vault.organizationId,
-				name: vault.name,
-				activeKeyVersion: vault.activeKeyVersion,
-				createdAt: vault.createdAt.toISOString(),
+				...vaultSummary(vault),
 				deletedAt: vault.deletedAt?.toISOString() ?? null,
 				deletionStatus: vault.purgeStatus,
 				deletionError: vault.purgeError,
@@ -51,53 +48,22 @@ export function registerVaultRoutes(
 			const body = c.req.valid("json");
 			const created = await deps.vaultService.createVault(user.id, body.name, body.initialWrapper, body.organizationId);
 
-			return c.json(
-				{
-					vault: {
-						id: created.id,
-						organizationId: created.organizationId,
-						name: created.name,
-						activeKeyVersion: created.activeKeyVersion,
-						createdAt: created.createdAt.toISOString(),
-					},
-				},
-				201,
-			);
+			return c.json({ vault: vaultSummary(created) }, 201);
 		},
 	);
 
 	app.get(
 		"/v1/vaults/:vaultId/bootstrap",
 		ensureAuthenticatedSession,
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const user = c.var.user;
 			const { vaultId } = c.req.valid("param");
 			const bootstrap = await deps.vaultService.getVaultBootstrap(user.id, vaultId);
 
 			return c.json({
-				vault: {
-					id: bootstrap.vault.id,
-					organizationId: bootstrap.vault.organizationId,
-					name: bootstrap.vault.name,
-					activeKeyVersion: bootstrap.vault.activeKeyVersion,
-					createdAt: bootstrap.vault.createdAt.toISOString(),
-				},
-				wrappers: bootstrap.wrappers.map((wrapper) => ({
-					id: wrapper.id,
-					vaultId: wrapper.vaultId,
-					keyVersion: wrapper.keyVersion,
-					kind: wrapper.kind,
-					userId: wrapper.userId,
-					envelope: wrapper.envelope,
-					createdAt: wrapper.createdAt.toISOString(),
-					revokedAt: wrapper.revokedAt?.toISOString() ?? null,
-				})),
+				vault: vaultSummary(bootstrap.vault),
+				wrappers: bootstrap.wrappers.map(publicWrapper),
 			});
 		},
 	);
@@ -105,38 +71,20 @@ export function registerVaultRoutes(
 	app.delete(
 		"/v1/vaults/:vaultId",
 		ensureAuthenticatedSession,
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const user = c.var.user;
 			const { vaultId } = c.req.valid("param");
 			const result = await deps.vaultService.deleteVault(user.id, vaultId);
 
-			return c.json(
-				{
-					vault: {
-						id: result.vaultId,
-						deletionStatus: result.deletionStatus,
-					},
-				},
-				202,
-			);
+			return c.json({ vault: { id: result.vaultId, deletionStatus: result.deletionStatus } }, 202);
 		},
 	);
 
 	app.put(
 		"/v1/vaults/:vaultId/password-wrapper",
 		ensureAuthenticatedSession,
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		zValidator(
 			"json",
 			z.object({
@@ -154,18 +102,21 @@ export function registerVaultRoutes(
 			);
 
 			return c.json({
-				wrapper: {
-					id: wrapper.id,
-					vaultId: wrapper.vaultId,
-					keyVersion: wrapper.keyVersion,
-					kind: wrapper.kind,
-					userId: wrapper.userId,
-					envelope: wrapper.envelope,
-					createdAt: wrapper.createdAt.toISOString(),
-					revokedAt: wrapper.revokedAt?.toISOString() ?? null,
-				},
+				wrapper: publicWrapper(wrapper),
 			});
 		},
 	);
+}
 
+function vaultSummary({ id, organizationId, name, activeKeyVersion, createdAt }: VaultRecord) {
+	return { id, organizationId, name, activeKeyVersion, createdAt: createdAt.toISOString() };
+}
+
+function publicWrapper(wrapper: VaultKeyWrapperRecord) {
+	const { id, vaultId, keyVersion, kind, userId, envelope, createdAt, revokedAt } = wrapper;
+	return {
+		id, vaultId, keyVersion, kind, userId, envelope,
+		createdAt: createdAt.toISOString(),
+		revokedAt: revokedAt?.toISOString() ?? null,
+	};
 }

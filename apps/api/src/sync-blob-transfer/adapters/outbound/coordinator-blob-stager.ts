@@ -1,32 +1,18 @@
-import { BLOB_SIZE_HEADER } from "../../../platform/http/blob-size";
+import type { CoordinatorProxyRepository } from "../../../sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
 import { BlobTransferApplicationError } from "../../application/errors/blob-transfer-errors";
 import type {
 	BlobStageInput,
 	CoordinatorBlobStager,
 } from "../../application/ports/outbound/coordinator-blob-stager";
 
-type CoordinatorStub = {
-	fetch(request: Request): Promise<Response>;
-};
-
-export type CoordinatorNamespace = {
-	getByName(name: string): CoordinatorStub;
-};
+type BlobStageTransport = Pick<CoordinatorProxyRepository, "stageBlob" | "abortStagedBlob">;
 
 export class CoordinatorBlobStagerAdapter implements CoordinatorBlobStager {
-	constructor(private readonly namespace: CoordinatorNamespace) {}
+	constructor(private readonly coordinator: BlobStageTransport) {}
 
 	async stageBlob(input: BlobStageInput): Promise<void> {
-		const headers = new Headers({ [BLOB_SIZE_HEADER]: String(input.sizeBytes) });
-		if (input.token) {
-			headers.set("authorization", `Bearer ${input.token}`);
-		}
-		const response = await this.namespace.getByName(input.vaultId).fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(input.vaultId)}/blobs/${encodeURIComponent(input.blobId)}/stage`,
-				{ method: "PUT", headers },
-			),
-		);
+		const authorization = input.token ? `Bearer ${input.token}` : undefined;
+		const response = await this.coordinator.stageBlob(input.vaultId, input.blobId, input.sizeBytes, authorization);
 		if (!response.ok) {
 			throw await stageRejection(response);
 		}
@@ -37,12 +23,7 @@ export class CoordinatorBlobStagerAdapter implements CoordinatorBlobStager {
 	): Promise<void> {
 		// Only callable through the internal coordinator namespace. The public
 		// upload was authenticated before staging; compensation outlives its JWT.
-		const response = await this.namespace.getByName(input.vaultId).fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(input.vaultId)}/blobs/${encodeURIComponent(input.blobId)}/stage`,
-				{ method: "DELETE" },
-			),
-		);
+		const response = await this.coordinator.abortStagedBlob(input.vaultId, input.blobId);
 		if (!response.ok) throw new Error(`staged upload cleanup failed: ${response.status}`);
 	}
 }

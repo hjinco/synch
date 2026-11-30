@@ -9,10 +9,6 @@ export class VaultPurgeConsumer {
 		private readonly retentionEmailQueue?: RetentionEmailQueue,
 	) {}
 
-	async purgeVault(vaultId: string): Promise<void> {
-		await this.purgeVaultService.purgeVault(vaultId);
-	}
-
 	async handleMessage(message: Message<VaultPurgeMessage>): Promise<void> {
 		const body = message.body;
 		if (body?.type !== "vault_purge" || !body.vaultId.trim()) {
@@ -21,7 +17,7 @@ export class VaultPurgeConsumer {
 		}
 
 		try {
-			await this.purgeVault(body.vaultId);
+			await this.purgeVaultService.purgeVault(body.vaultId);
 			if (body.reason === "inactivity" && isDeliverableNotice(body.notice)) {
 				await this.retentionEmailQueue?.enqueueDeletionNotice({
 					vaultId: body.vaultId,
@@ -35,11 +31,6 @@ export class VaultPurgeConsumer {
 		}
 	}
 
-	async handleBatch(batch: MessageBatch<VaultPurgeMessage>): Promise<void> {
-		for (const message of batch.messages) {
-			await this.handleMessage(message);
-		}
-	}
 }
 
 function isDeliverableNotice(

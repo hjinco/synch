@@ -1,3 +1,4 @@
+import type { SocketSession } from "../sync-coordinator/application/dto/types";
 import { LEGACY_PAUSE_QUOTA_COMPATIBILITY } from "../sync-access/domain/legacy-pause-compatibility";
 import { SharingError } from "../sharing/application/types";
 import { DrizzleSharingStore } from "../sharing/adapters/drizzle-sharing-store";
@@ -10,8 +11,8 @@ import {
 	isCommunityEdition,
 	type DeploymentProfile,
 } from "../config/deployment-profile";
-import { createSubscriptionFeature } from "./features/create-subscription-feature";
-import { createVaultOrganizationReader } from "./features/create-vault-feature";
+import { createSubscriptionService } from "./features/create-subscription-feature";
+import { DrizzleVaultStore } from "../vault/adapters/outbound/drizzle-vault-store";
 import { createSyncTokenFeature } from "./features/create-sync-access-feature";
 import {
 	blobObjectKey,
@@ -57,7 +58,7 @@ export type CoordinatorApplicationDependencies = {
 	socketGateway: SocketGateway & {
 		openSocket(
 			request: Request,
-			session: import("../sync-coordinator/application/dto/types").SocketSession,
+			session: SocketSession,
 		): Promise<Response>;
 	};
 	socketCounter: CoordinatorSocketCounter;
@@ -89,15 +90,15 @@ export function createCoordinatorApplication(
 		deps.storageHandle,
 		deps.socketCounter,
 	);
-	const subscriptionFeature = createSubscriptionFeature(deps.db, {
+	const subscriptions = createSubscriptionService(deps.db, {
 		selfHosted: isCommunityEdition(config.profile),
 		productIdsByPlanId: config.productIdsByPlanId,
 		selfHostedVersionHistoryRetentionDays: config.selfHostedVersionHistoryRetentionDays,
 	});
-	const vaultOrganizationReader = createVaultOrganizationReader(deps.db);
+	const vaultOrganizationReader = new DrizzleVaultStore(deps.db);
 	const syncStatusRepository = new VaultSyncStatusRepository(deps.db);
 	const sharingStore = new DrizzleSharingStore(deps.db);
-	const sharingAccess = new SharingAccess(sharingStore, subscriptionFeature.policyReader);
+	const sharingAccess = new SharingAccess(sharingStore, subscriptions);
 	const syncAccess = new CoordinatorSyncAccessService(
 		new SqliteSyncAccessStore(deps.storageHandle),
 		deps.socketGateway,
@@ -119,7 +120,7 @@ export function createCoordinatorApplication(
 			}
 		},
 	);
-	const syncTokenFeature = createSyncTokenFeature({
+	const { tokenVerifier: syncTokenService } = createSyncTokenFeature({
 		syncTokenSecret: config.syncTokenSecret,
 		accessVerifier: async (claims) => syncAccess.require({
 			vaultId: claims.vaultId,
@@ -127,7 +128,6 @@ export function createCoordinatorApplication(
 			accessVersion: claims.accessVersion ?? 1,
 		}),
 	});
-	const syncTokenService = syncTokenFeature.tokenVerifier;
 	const objectKeyBuilder = { blobObjectKey, blobObjectKeyPrefix };
 	const healthService = new HealthService(
 		healthStore,
@@ -186,10 +186,7 @@ export function createCoordinatorApplication(
 					});
 				}
 
-				const policy =
-					await subscriptionFeature.policyReader.readOrganizationPolicy(
-						organizationId,
-					);
+				const policy = await subscriptions.readOrganizationPolicy(organizationId);
 				return policy.limits;
 			},
 		},
@@ -197,15 +194,16 @@ export function createCoordinatorApplication(
 		unitOfWork,
 		blobGcService,
 	);
+	const requireSessionAccess = (session: SocketSession) => syncAccess.require({
+		vaultId: session.vaultId,
+		userId: session.userId,
+		accessVersion: session.accessVersion ?? 1,
+	});
 	const socketConnectionService = new SocketConnectionService(
 		syncTokenService,
 		vaultService,
 		healthService,
-		(session) => syncAccess.require({
-			vaultId: session.vaultId,
-			userId: session.userId,
-			accessVersion: session.accessVersion ?? 1,
-		}),
+		requireSessionAccess,
 	);
 	const maintenanceService = new MaintenanceService(
 		deps.maintenanceScheduler,
@@ -231,13 +229,7 @@ export function createCoordinatorApplication(
 		healthService,
 		connections,
 		undefined,
-		(session) => {
-			syncAccess.require({
-				userId: session.userId,
-				vaultId: session.vaultId,
-				accessVersion: session.accessVersion ?? 1,
-			});
-		},
+		requireSessionAccess,
 	);
 
 	return {

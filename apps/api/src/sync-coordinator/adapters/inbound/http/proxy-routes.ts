@@ -1,5 +1,4 @@
-import { zValidator } from "@hono/zod-validator";
-import { z } from "zod";
+import { vaultParams } from "../../../../platform/http/vault-params";
 
 import type { CoordinatorProxyRepository } from "../../outbound/durable-object-rpc/coordinator-proxy-repository";
 import type { SyncTokenClaims } from "../../../../sync-access/application";
@@ -18,12 +17,7 @@ export function registerCoordinatorProxyRoutes(
 ): void {
 	app.get(
 		"/v1/vaults/:vaultId/socket",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const request = c.req.raw;
 			const { vaultId } = c.req.valid("param");

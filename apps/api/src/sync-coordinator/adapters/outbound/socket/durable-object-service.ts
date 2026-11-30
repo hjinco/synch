@@ -1,4 +1,4 @@
-import { SYNC_WEBSOCKET_PROTOCOL } from "../../../../sync-access/application";
+import { selectSyncWebSocketProtocol } from "../../../../sync-access/adapters/inbound/http/request-auth";
 import type {
 	PolicyUpdatedMessage,
 	PresenceAvailabilityMessage,
@@ -231,13 +231,6 @@ export class CoordinatorSocketService implements SocketGateway {
 
 function readSerializedAttachment(socket: WebSocket): unknown {
 	return socket.deserializeAttachment() as unknown;
-}
-
-function selectSyncWebSocketProtocol(request: Request): string | null {
-	const header = request.headers.get("sec-websocket-protocol");
-	return header?.split(",").map((value) => value.trim()).includes(SYNC_WEBSOCKET_PROTOCOL)
-		? SYNC_WEBSOCKET_PROTOCOL
-		: null;
 }
 
 function isClosedWebSocketSendError(error: unknown): boolean {

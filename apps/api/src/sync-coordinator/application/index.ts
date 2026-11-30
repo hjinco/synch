@@ -1,4 +1,3 @@
-export type { CoordinatorApplicationPort } from "./ports/inbound/coordinator";
 export type {
 	ClientControlMessage,
 	CommitMutationMessage,

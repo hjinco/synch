@@ -1,3 +1,4 @@
+import { formatLogError } from "../platform/logging";
 import type { VerifiedVaultAccess } from "../sync-coordinator/application/services/sync-access-service";
 import type Database from "better-sqlite3";
 
@@ -11,7 +12,7 @@ import { NodeSocketGateway } from "../sync-coordinator/adapters/outbound/socket/
 import { SqliteCoordinatorStorageHandle } from "../sync-coordinator/adapters/outbound/sqlite/storage-handle";
 import { SqliteCoordinatorStorage } from "../sync-coordinator/adapters/outbound/sqlite/storage-lifecycle";
 import { VaultLockRegistry } from "../sync-coordinator/adapters/outbound/sqlite/vault-lock";
-import type { ClientControlMessage } from "../sync-coordinator/application/dto/protocol-types";
+import type { ClientControlMessage } from "../sync-coordinator/application/dto/protocol";
 import type { SocketSession } from "../sync-coordinator/application/dto/types";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
@@ -146,15 +147,3 @@ export function createNodeCoordinatorRuntime(
 export type NodeCoordinatorRuntime = ReturnType<
 	typeof createNodeCoordinatorRuntime
 >;
-
-function formatLogError(error: unknown): Record<string, unknown> {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			cause: error.cause,
-		};
-	}
-	return { message: String(error) };
-}

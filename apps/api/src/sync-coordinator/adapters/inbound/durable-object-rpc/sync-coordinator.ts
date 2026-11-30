@@ -4,72 +4,34 @@ import type {
 } from "../../../application/services/sync-access-service";
 import { DurableObject } from "cloudflare:workers";
 import { apiError } from "../../../../errors";
-import type {
-	CommitMutationMessage,
-	CommitMutationResult,
-	CommitMutationsMessage,
-	CommitMutationsResult,
-	DeletedEntriesListedMessage,
-	DeletedEntriesPurgeResult,
-	EntryStatesListedMessage,
-	EntryVersionsListedMessage,
-	ListDeletedEntriesMessage,
-	ListEntryStatesMessage,
-	ListEntryVersionsMessage,
-	PurgeDeletedEntriesMessage,
-	RestoreEntryVersionMessage,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsMessage,
-	RestoreEntryVersionsResult,
-	SocketSession,
-} from "../../../application/dto/types";
-import type { CoordinatorApplicationPort } from "../../../application/ports/inbound/coordinator";
-import type { CoordinatorSocketMessageHandler } from "../websocket/socket-message-handler";
-import type { SyncRepairResult } from "../../../application/dto/sync-repair";
+import type { CoordinatorApi } from "../../../application/services/bind-coordinator-api";
+import { formatLogError, formatRequestForLog } from "../../../../platform/logging";
 import { SyncCoordinatorApplicationError } from "../../../application/errors/coordinator-errors";
 import { createCoordinatorRuntime } from "../../../../runtime";
-import {
-	formatClientControlMessageError,
-	parseClientControlMessage,
-} from "../websocket/protocol";
+import { decodeSocketMessage } from "../websocket/protocol";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
 export class SyncCoordinator extends DurableObject {
-	private readonly authorizeVerified: ReturnType<
-		typeof createCoordinatorRuntime
-	>["authorizeSyncAccess"];
-	private readonly app: ReturnType<typeof createCoordinatorRuntime>["app"];
-	private readonly services: CoordinatorApplicationPort;
-	private readonly socketMessageHandler: CoordinatorSocketMessageHandler;
-	private readonly socketGateway: ReturnType<
-		typeof createCoordinatorRuntime
-	>["socketGateway"];
-	private readonly ready: Promise<void>;
+	private readonly runtime: ReturnType<typeof createCoordinatorRuntime>;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
-		const runtime = createCoordinatorRuntime(ctx, env);
-		this.app = runtime.app;
-		this.authorizeVerified = runtime.authorizeSyncAccess;
-		this.services = runtime.services;
-		this.socketMessageHandler = runtime.socketMessageHandler;
-		this.socketGateway = runtime.socketGateway;
-		this.ready = runtime.ready;
+		this.runtime = createCoordinatorRuntime(ctx, env);
 	}
 
 	// This method is exposed only on the internal namespace binding, never HTTP.
 	async authorizeSyncAccess(
 		input: VerifiedVaultAccess,
 	): Promise<VaultAccessDecision> {
-		await this.ready;
-		return this.authorizeVerified(input);
+		await this.runtime.ready;
+		return this.runtime.authorizeSyncAccess(input);
 	}
 
 	async fetch(request: Request): Promise<Response> {
 		try {
-			await this.ready;
-			return await this.app.fetch(request);
+			await this.runtime.ready;
+			return await this.runtime.app.fetch(request);
 		} catch (error) {
 			this.logError("fetch", error, request);
 			return internalErrorResponse();
@@ -82,138 +44,73 @@ export class SyncCoordinator extends DurableObject {
 	): Promise<void> {
 		let connectionId: string | null = null;
 		try {
-			connectionId = this.socketGateway.connectionIdFor(ws);
-			await this.ready;
+			connectionId = this.runtime.socketGateway.connectionIdFor(ws);
+			await this.runtime.ready;
 			if (!connectionId) return;
-			if (typeof message !== "string") {
-				this.socketGateway.sendSocketMessage(connectionId, {
-					type: "session_error",
-					code: "invalid_message",
-					message: "binary websocket messages are not supported",
-				});
+			const parsed = decodeSocketMessage(message);
+			if (parsed.type === "session_error") {
+				this.runtime.socketGateway.sendSocketMessage(connectionId, parsed);
 				return;
 			}
-
-			let parsedMessage: unknown;
-			try {
-				parsedMessage = JSON.parse(message) as unknown;
-			} catch {
-				this.socketGateway.sendSocketMessage(connectionId, {
-					type: "session_error",
-					code: "invalid_json",
-					message: "websocket message must be valid json",
-				});
-				return;
-			}
-
-			const result = parseClientControlMessage(parsedMessage);
-			if (!result.success) {
-				this.socketGateway.sendSocketMessage(connectionId, {
-					type: "session_error",
-					code: "invalid_message",
-					message: formatClientControlMessageError(result.error),
-				});
-				return;
-			}
-			await this.socketMessageHandler.handle(connectionId, result.data);
+			await this.runtime.socketMessageHandler.handle(connectionId, parsed);
 		} catch (error) {
 			this.logError("webSocketMessage", error);
 			if (connectionId) this.sendInternalSocketError(connectionId);
 		}
 	}
 
-	async commitMutations(
-		session: SocketSession,
-		message: CommitMutationsMessage,
-	): Promise<CommitMutationsResult> {
-		return await this.withRpcError("commitMutations", () =>
-			this.services.commitMutations(session, message),
-		);
+	commitMutations(...args: Parameters<CoordinatorApi["commitMutations"]>) {
+		return this.withRpcError("commitMutations", () => this.runtime.services.commitMutations(...args));
 	}
 
-	async commitMutation(
-		session: SocketSession,
-		message: CommitMutationMessage,
-	): Promise<CommitMutationResult> {
-		return await this.withRpcError("commitMutation", () =>
-			this.services.commitMutation(session, message),
-		);
+	commitMutation(...args: Parameters<CoordinatorApi["commitMutation"]>) {
+		return this.withRpcError("commitMutation", () => this.runtime.services.commitMutation(...args));
 	}
 
-	async listEntryStates(
-		session: SocketSession,
-		message: ListEntryStatesMessage,
-	): Promise<EntryStatesListedMessage> {
-		return await this.withRpcError("listEntryStates", async () =>
-			this.services.listEntryStates(session, message),
-		);
+	listEntryStates(...args: Parameters<CoordinatorApi["listEntryStates"]>) {
+		return this.withRpcError("listEntryStates", () => this.runtime.services.listEntryStates(...args));
 	}
 
-	async listEntryVersions(
-		session: SocketSession,
-		message: ListEntryVersionsMessage,
-	): Promise<EntryVersionsListedMessage> {
-		return await this.withRpcError("listEntryVersions", () =>
-			this.services.listEntryVersions(session, message),
-		);
+	listEntryVersions(...args: Parameters<CoordinatorApi["listEntryVersions"]>) {
+		return this.withRpcError("listEntryVersions", () => this.runtime.services.listEntryVersions(...args));
 	}
 
-	async listDeletedEntries(
-		session: SocketSession,
-		message: ListDeletedEntriesMessage,
-	): Promise<DeletedEntriesListedMessage> {
-		return await this.withRpcError("listDeletedEntries", () =>
-			this.services.listDeletedEntries(session, message),
-		);
+	listDeletedEntries(...args: Parameters<CoordinatorApi["listDeletedEntries"]>) {
+		return this.withRpcError("listDeletedEntries", () => this.runtime.services.listDeletedEntries(...args));
 	}
 
-	async restoreEntryVersion(
-		session: SocketSession,
-		message: RestoreEntryVersionMessage,
-	): Promise<RestoreEntryVersionResult> {
-		return await this.withRpcError("restoreEntryVersion", () =>
-			this.services.restoreEntryVersion(session, message),
-		);
+	restoreEntryVersion(...args: Parameters<CoordinatorApi["restoreEntryVersion"]>) {
+		return this.withRpcError("restoreEntryVersion", () => this.runtime.services.restoreEntryVersion(...args));
 	}
 
-	async restoreEntryVersions(
-		session: SocketSession,
-		message: RestoreEntryVersionsMessage,
-	): Promise<RestoreEntryVersionsResult> {
-		return await this.withRpcError("restoreEntryVersions", () =>
-			this.services.restoreEntryVersions(session, message),
-		);
+	restoreEntryVersions(...args: Parameters<CoordinatorApi["restoreEntryVersions"]>) {
+		return this.withRpcError("restoreEntryVersions", () => this.runtime.services.restoreEntryVersions(...args));
 	}
 
-	async purgeDeletedEntries(
-		session: SocketSession,
-		message: PurgeDeletedEntriesMessage,
-	): Promise<DeletedEntriesPurgeResult> {
-		return await this.withRpcError("purgeDeletedEntries", () =>
-			this.services.purgeDeletedEntries(session, message),
-		);
+	purgeDeletedEntries(...args: Parameters<CoordinatorApi["purgeDeletedEntries"]>) {
+		return this.withRpcError("purgeDeletedEntries", () => this.runtime.services.purgeDeletedEntries(...args));
 	}
 
 	async runGc(): Promise<void> {
-		await this.withRpcError("runGc", () => this.services.runGc());
+		await this.withRpcError("runGc", () => this.runtime.services.runGc());
 	}
 
-	async repairSyncState(vaultId: string): Promise<SyncRepairResult> {
-		return await this.withRpcError("repairSyncState", () =>
-			this.services.repairSyncState(vaultId),
+	repairSyncState(vaultId: string) {
+		return this.withRpcError("repairSyncState", () =>
+			this.runtime.services.repairSyncState(vaultId),
 		);
 	}
 
 	async flushHealthSummary(): Promise<void> {
 		await this.withRpcError("flushHealthSummary", () =>
-			this.services.flushHealthSummary(),
+			this.runtime.services.flushHealthSummary(),
 		);
 	}
 
 	async alarm(alarmInfo?: AlarmInvocationInfo): Promise<void> {
 		try {
-			await this.ready;
-			await this.services.handleAlarm();
+			await this.runtime.ready;
+			await this.runtime.services.handleAlarm();
 		} catch (error) {
 			console.error("[sync-coordinator] durable object alarm failed", {
 				objectId: this.ctx.id.toString(),
@@ -258,10 +155,10 @@ export class SyncCoordinator extends DurableObject {
 
 	private async withRpcError<T>(
 		operationName: string,
-		operation: () => Promise<T>,
+		operation: () => T | Promise<T>,
 	): Promise<T> {
 		try {
-			await this.ready;
+			await this.runtime.ready;
 			return await operation();
 		} catch (error) {
 			const mappedError = mapCoordinatorRpcError(error);
@@ -278,13 +175,13 @@ export class SyncCoordinator extends DurableObject {
 	): Promise<void> {
 		let connectionId: string | null = null;
 		try {
-			connectionId = this.socketGateway.connectionIdFor(ws);
+			connectionId = this.runtime.socketGateway.connectionIdFor(ws);
 		} catch (error) {
 			this.logError(operationName + ":connection", error);
 		}
 
 		try {
-			await this.ready;
+			await this.runtime.ready;
 		} catch (error) {
 			this.logError(operationName + ":ready", error);
 			return;
@@ -292,14 +189,14 @@ export class SyncCoordinator extends DurableObject {
 
 		if (connectionId) {
 			try {
-				this.socketMessageHandler.handleDisconnect(connectionId);
+				this.runtime.socketMessageHandler.handleDisconnect(connectionId);
 			} catch (error) {
 				this.logError(operationName + ":disconnect", error);
 			}
 		}
 
 		try {
-			await this.services.handleSocketClose();
+			await this.runtime.services.handleSocketClose();
 		} catch (error) {
 			this.logError(operationName + ":cleanup", error);
 		}
@@ -307,7 +204,7 @@ export class SyncCoordinator extends DurableObject {
 
 	private sendInternalSocketError(connectionId: string): void {
 		try {
-			this.socketGateway.sendSocketMessage(connectionId, {
+			this.runtime.socketGateway.sendSocketMessage(connectionId, {
 				type: "session_error",
 				code: "internal_error",
 				message: "unexpected server error",
@@ -334,17 +231,6 @@ function internalErrorResponse(): Response {
 		},
 		{ status: 500 },
 	);
-}
-
-function formatRequestForLog(request: Request): {
-	method: string;
-	path: string;
-} {
-	const url = new URL(request.url);
-	return {
-		method: request.method,
-		path: url.pathname,
-	};
 }
 
 function mapCoordinatorRpcError(error: unknown): unknown {
@@ -399,18 +285,4 @@ function rpcPublicCode(code: string): string {
 		default:
 			return code;
 	}
-}
-
-function formatLogError(error: unknown): Record<string, unknown> {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			cause: error.cause,
-		};
-	}
-	return {
-		message: String(error),
-	};
 }

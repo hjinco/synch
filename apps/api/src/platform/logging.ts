@@ -6,36 +6,22 @@ export function logServerError(source: string, error: unknown, request?: Request
 	});
 }
 
-function formatRequestForLog(request: Request): { method: string; path: string } {
-	const url = new URL(request.url);
+export function formatRequestForLog(request: Request): { method: string; path: string } {
+	return { method: request.method, path: new URL(request.url).pathname };
+}
 
-	return {
-		method: request.method,
-		path: url.pathname,
-	};
+function errorFields({ name, message, stack }: Error) {
+	return { name, message, stack };
 }
 
 function formatErrorForLog(error: unknown): unknown {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			cause: formatErrorCauseForLog(error.cause),
-		};
-	}
-
-	return error;
+	if (!(error instanceof Error)) return error;
+	const cause = error.cause instanceof Error ? errorFields(error.cause) : error.cause;
+	return { ...errorFields(error), cause };
 }
 
-function formatErrorCauseForLog(cause: unknown): unknown {
-	if (cause instanceof Error) {
-		return {
-			name: cause.name,
-			message: cause.message,
-			stack: cause.stack,
-		};
-	}
-
-	return cause;
+export function formatLogError(error: unknown): Record<string, unknown> {
+	return error instanceof Error
+		? { ...errorFields(error), cause: error.cause }
+		: { message: String(error) };
 }

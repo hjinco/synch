@@ -195,6 +195,10 @@ describe("coordinator entry version history", () => {
 				requestId: "request-restore-batch",
 				restores: [
 					{
+						entryId: "entry-1", versionId: "version-1", baseRevision: 1,
+						op: "upsert", blobId: "blob-1", encryptedMetadata: "stale-metadata",
+					},
+					{
 						entryId: "entry-1",
 						versionId: "version-1",
 						baseRevision: 2,
@@ -210,6 +214,11 @@ describe("coordinator entry version history", () => {
 				requestId: "request-restore-batch",
 				cursor: 42,
 				results: [
+					{
+						status: "rejected", entryId: "entry-1", versionId: "version-1",
+						code: "stale_revision", message: "expected base revision 2 but received 1",
+						expectedBaseRevision: 2, receivedBaseRevision: 1,
+					},
 					{
 						status: "accepted",
 						entryId: "entry-1",

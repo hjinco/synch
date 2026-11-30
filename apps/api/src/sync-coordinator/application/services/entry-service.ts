@@ -1,11 +1,10 @@
 import { SyncCoordinatorApplicationError } from "../errors/coordinator-errors";
 import {
 	decideDeletedEntryPurge,
-	isCurrentRevision,
 	isRestorePayloadCompatible,
 } from "../../domain/entry-policy";
 import type {
-	CommitMutationsMessage,
+	CommitMutationPayload,
 	DeletedEntriesPurgeResult,
 	DeletedEntriesListedMessage,
 	EntryStatesListedMessage,
@@ -29,6 +28,18 @@ import type { MutationService } from "./mutation-service";
 const MAX_HISTORY_BATCH = 100;
 const MAX_DELETED_ENTRIES_BATCH = 100;
 const MAX_ENTRY_STATE_BATCH = 500;
+
+type RestoreInput = RestoreEntryVersionsMessage["restores"][number];
+type RejectedRestore = Extract<RestoreEntryVersionBatchResult, { status: "rejected" }>;
+type PurgeOutcome = { result: PurgeDeletedEntryBatchResult; candidateBlobIds: string[] };
+
+type PreparedRestore = RejectedRestore | {
+	status: "ready";
+	entryId: string;
+	versionId: string;
+	sourceRevision: number;
+	mutation: CommitMutationPayload;
+};
 
 export class EntryService {
 	constructor(
@@ -176,94 +187,64 @@ export class EntryService {
 		};
 	}
 
+	private prepareRestore(restore: RestoreInput, now: number): PreparedRestore {
+		const { entryId, versionId, baseRevision, op, blobId, encryptedMetadata } = restore;
+		const current = this.unitOfWork.stores.entries.readEntry(entryId);
+		if (!current) return rejectedRestore(restore, "not_found", "entry not found");
+
+		const target = this.unitOfWork.stores.versions.readEntryVersion(entryId, versionId, now);
+		if (!target) return rejectedRestore(restore, "not_found", "requested version was not found");
+
+		if (current.revision !== baseRevision) {
+			return {
+				status: "rejected", entryId, versionId, code: "stale_revision",
+				message: `expected base revision ${current.revision} but received ${baseRevision}`,
+				expectedBaseRevision: current.revision,
+				receivedBaseRevision: baseRevision,
+			};
+		}
+		if (!isRestorePayloadCompatible({
+			targetOp: target.op_type, targetBlobId: target.blob_id, restoreOp: op, restoreBlobId: blobId,
+		})) {
+			return rejectedRestore(restore, "version_mismatch", "restore payload does not match the requested version");
+		}
+		return {
+			status: "ready", entryId, versionId, sourceRevision: target.source_revision,
+			mutation: { mutationId: crypto.randomUUID(), entryId, baseRevision, op, blobId, encryptedMetadata },
+		};
+	}
+
 	async restoreEntryVersion(
 		session: SocketSession,
 		message: RestoreEntryVersionMessage,
 	): Promise<RestoreEntryVersionResult> {
-		const now = Date.now();
-
-		const current = this.unitOfWork.stores.entries.readEntry(message.entryId);
-		if (!current) {
-			throw new SyncCoordinatorApplicationError("not_found", {
-				message: "entry not found",
-			});
+		const restore = this.prepareRestore(message, Date.now());
+		if (restore.status === "rejected") {
+			const details = restore.code === "stale_revision"
+				? { expectedBaseRevision: restore.expectedBaseRevision, receivedBaseRevision: restore.receivedBaseRevision }
+				: { message: restore.message };
+			throw new SyncCoordinatorApplicationError(restore.code, details);
 		}
 
-		const target = this.unitOfWork.stores.versions.readEntryVersion(
-			message.entryId,
-			message.versionId,
-			now,
-		);
-		if (!target) {
-			throw new SyncCoordinatorApplicationError("not_found", {
-				message: "requested version was not found",
-			});
-		}
-
-		if (!isCurrentRevision(current.revision, message.baseRevision)) {
-			throw new SyncCoordinatorApplicationError("stale_revision", {
-				expectedBaseRevision: current.revision,
-				receivedBaseRevision: message.baseRevision,
-			});
-		}
-
-		if (
-			!isRestorePayloadCompatible({
-				targetOp: target.op_type,
-				targetBlobId: target.blob_id,
-				restoreOp: message.op,
-				restoreBlobId: message.blobId,
-			})
-		) {
-			throw new SyncCoordinatorApplicationError("version_mismatch", {
-				message: "restore payload does not match the requested version",
-			});
-		}
-
-		const committed = await this.mutationService.commitMutation(
+		const { message: result, broadcastCursor } = await this.mutationService.commitMutation(
 			session,
-			{
-				type: "commit_mutation",
-				requestId: message.requestId,
-				mutation: {
-					mutationId: crypto.randomUUID(),
-					entryId: message.entryId,
-					op: message.op,
-					baseRevision: message.baseRevision,
-					blobId: message.blobId,
-					encryptedMetadata: message.encryptedMetadata,
-				},
-			},
-			{
-				forcedHistoryBefore: "before_restore",
-			},
+			{ type: "commit_mutation", requestId: message.requestId, mutation: restore.mutation },
+			{ forcedHistoryBefore: "before_restore" },
 		);
-
-		if (committed.message.type !== "commit_accepted") {
-			throw new SyncCoordinatorApplicationError(
-				"code" in committed.message
-					? committed.message.code
-					: "restore_commit_failed",
-				{
-					message:
-						"message" in committed.message
-							? committed.message.message
-							: "entry version restore could not be committed",
-				},
-			);
+		if (result.type === "commit_rejected") {
+			throw new SyncCoordinatorApplicationError(result.code, { message: result.message });
 		}
-
 		return {
 			message: {
 				type: "entry_version_restored",
 				requestId: message.requestId,
-				entryId: message.entryId,
-				restoredFromVersionId: message.versionId,
-				restoredFromRevision: target.source_revision,
-				cursor: committed.message.cursor,
-				revision: committed.message.revision,
+				entryId: restore.entryId,
+				restoredFromVersionId: restore.versionId,
+				restoredFromRevision: restore.sourceRevision,
+				cursor: result.cursor,
+				revision: result.revision,
 			},
-			broadcastCursor: committed.broadcastCursor,
+			broadcastCursor,
 		};
 	}
 
@@ -272,146 +253,44 @@ export class EntryService {
 		message: RestoreEntryVersionsMessage,
 	): Promise<RestoreEntryVersionsResult> {
 		const now = Date.now();
-		const results: RestoreEntryVersionBatchResult[] = [];
-		const mutationIndexes: number[] = [];
-		const restoredFromRevisions: number[] = [];
-		const mutations: CommitMutationsMessage["mutations"] = [];
-
-		for (const restore of message.restores) {
-			const current = this.unitOfWork.stores.entries.readEntry(restore.entryId);
-			if (!current) {
-				results.push(rejectedRestore(restore, "not_found", "entry not found"));
-				continue;
-			}
-
-			const target = this.unitOfWork.stores.versions.readEntryVersion(
-				restore.entryId,
-				restore.versionId,
-				now,
-			);
-			if (!target) {
-				results.push(
-					rejectedRestore(
-						restore,
-						"not_found",
-						"requested version was not found",
-					),
-				);
-				continue;
-			}
-
-			if (!isCurrentRevision(current.revision, restore.baseRevision)) {
-				results.push({
-					status: "rejected",
-					entryId: restore.entryId,
-					versionId: restore.versionId,
-					code: "stale_revision",
-					message: `expected base revision ${current.revision} but received ${restore.baseRevision}`,
-					expectedBaseRevision: current.revision,
-					receivedBaseRevision: restore.baseRevision,
-				});
-				continue;
-			}
-
-			if (
-				!isRestorePayloadCompatible({
-					targetOp: target.op_type,
-					targetBlobId: target.blob_id,
-					restoreOp: restore.op,
-					restoreBlobId: restore.blobId,
-				})
-			) {
-				results.push(
-					rejectedRestore(
-						restore,
-						"version_mismatch",
-						"restore payload does not match the requested version",
-					),
-				);
-				continue;
-			}
-
-			mutationIndexes.push(results.length);
-			restoredFromRevisions.push(target.source_revision);
-			results.push({
-				status: "rejected",
-				entryId: restore.entryId,
-				versionId: restore.versionId,
-				code: "restore_commit_pending",
-				message: "entry version restore has not been committed",
-			});
-			mutations.push({
-				mutationId: crypto.randomUUID(),
-				entryId: restore.entryId,
-				op: restore.op,
-				baseRevision: restore.baseRevision,
-				blobId: restore.blobId,
-				encryptedMetadata: restore.encryptedMetadata,
-			});
-		}
-
-		if (mutations.length === 0) {
-			return {
-				message: {
-					type: "entry_versions_restored",
-					requestId: message.requestId,
-					cursor: this.unitOfWork.stores.state.currentCursor(),
-					results,
-				},
-				broadcastCursor: null,
-			};
-		}
-
-		const committed = await this.mutationService.commitMutations(
+		const prepared = message.restores.map((restore) => this.prepareRestore(restore, now));
+		const mutations = prepared.flatMap((restore) => restore.status === "ready" ? [restore.mutation] : []);
+		const batch = mutations.length ? await this.mutationService.commitMutations(
 			session,
-			{
-				type: "commit_mutations",
-				requestId: message.requestId,
-				mutations,
-			},
-			{
-				forcedHistoryBefore: "before_restore",
-			},
-		);
+			{ type: "commit_mutations", requestId: message.requestId, mutations },
+			{ forcedHistoryBefore: "before_restore" },
+		) : null;
 
-		for (let i = 0; i < committed.message.results.length; i += 1) {
-			const commitResult = committed.message.results[i];
-			const resultIndex = mutationIndexes[i];
-			const restore = message.restores[resultIndex];
-			if (!commitResult || resultIndex === undefined || !restore) {
-				continue;
+		// The commit returns one result per submitted mutation, in submission order.
+		const commits = batch?.message.results.values();
+		const results = prepared.map((restore): RestoreEntryVersionBatchResult => {
+			if (restore.status === "rejected") return restore;
+			const commit = commits?.next().value;
+			if (!commit) return rejectedRestore(restore, "restore_commit_pending", "entry version restore has not been committed");
+			if (commit.status === "rejected") {
+				return {
+					...rejectedRestore(restore, commit.code, commit.message),
+					expectedBaseRevision: commit.expectedBaseRevision,
+					receivedBaseRevision: commit.receivedBaseRevision,
+				};
 			}
-
-			results[resultIndex] =
-				commitResult.status === "accepted"
-					? {
-							status: "accepted",
-							entryId: restore.entryId,
-							restoredFromVersionId: restore.versionId,
-							restoredFromRevision:
-								restoredFromRevisions[i] ?? restore.baseRevision,
-							cursor: commitResult.cursor,
-							revision: commitResult.revision,
-						}
-					: {
-							status: "rejected",
-							entryId: restore.entryId,
-							versionId: restore.versionId,
-							code: commitResult.code,
-							message: commitResult.message,
-							expectedBaseRevision: commitResult.expectedBaseRevision,
-							receivedBaseRevision: commitResult.receivedBaseRevision,
-						};
-		}
-
+			return {
+				status: "accepted",
+				entryId: restore.entryId,
+				restoredFromVersionId: restore.versionId,
+				restoredFromRevision: restore.sourceRevision,
+				cursor: commit.cursor,
+				revision: commit.revision,
+			};
+		});
 		return {
 			message: {
 				type: "entry_versions_restored",
 				requestId: message.requestId,
-				cursor: committed.message.cursor,
+				cursor: batch?.message.cursor ?? this.unitOfWork.stores.state.currentCursor(),
 				results,
 			},
-			broadcastCursor: committed.broadcastCursor,
+			broadcastCursor: batch?.broadcastCursor ?? null,
 		};
 	}
 
@@ -423,100 +302,47 @@ export class EntryService {
 		const results: PurgeDeletedEntryBatchResult[] = [];
 		const candidateBlobIds = new Set<string>();
 		for (const entry of message.entries) {
-			const outcome = this.unitOfWork.run((stores) => {
+			const outcome = this.unitOfWork.run((stores): PurgeOutcome => {
 				if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
-				const current = stores.entries.readMutationEntry(entry.entryId);
-				const facts = {
-					current,
-					hasRestorableHistory: stores.versions.hasRestorableHistory(
-						entry.entryId,
-						now,
-					),
-				};
+				const { entryId, revision } = entry;
 				const decision = decideDeletedEntryPurge({
-					current: facts.current,
-					receivedRevision: entry.revision,
-					hasRestorableHistory: facts.hasRestorableHistory,
+					current: stores.entries.readMutationEntry(entryId),
+					receivedRevision: revision,
+					hasRestorableHistory: stores.versions.hasRestorableHistory(entryId, now),
 				});
-				switch (decision.kind) {
-					case "not_found":
-						return {
-							result: {
-								status: "rejected",
-								entryId: entry.entryId,
-								code: "not_found",
-								message: "entry not found",
-							} satisfies PurgeDeletedEntryBatchResult,
-							candidateBlobIds: [],
-						};
-					case "not_deleted":
-						return {
-							result: {
-								status: "rejected",
-								entryId: entry.entryId,
-								code: "not_deleted",
-								message: "entry is not deleted",
-							} satisfies PurgeDeletedEntryBatchResult,
-							candidateBlobIds: [],
-						};
-					case "stale_revision":
-						return {
-							result: {
-								status: "rejected",
-								entryId: entry.entryId,
-								code: "stale_revision",
-								message: `expected revision ${decision.expectedRevision} but received ${entry.revision}`,
-								expectedRevision: decision.expectedRevision,
-							} satisfies PurgeDeletedEntryBatchResult,
-							candidateBlobIds: [],
-						};
-					case "no_history":
-						return {
-							result: {
-								status: "rejected",
-								entryId: entry.entryId,
-								code: "no_history",
-								message: "deleted entry has no restorable history",
-							} satisfies PurgeDeletedEntryBatchResult,
-							candidateBlobIds: [],
-						};
-					case "accepted": {
-						const candidateBlobIds = stores.versions.listBlobIds(entry.entryId);
-						stores.versions.deleteEntryVersions(entry.entryId);
-						return {
-							result: {
-								status: "accepted",
-								entryId: entry.entryId,
-							} satisfies PurgeDeletedEntryBatchResult,
-							candidateBlobIds,
-						};
-					}
+				if (decision.kind === "accepted") {
+					const blobIds = stores.versions.listBlobIds(entryId);
+					stores.versions.deleteEntryVersions(entryId);
+					return { result: { status: "accepted", entryId }, candidateBlobIds: blobIds };
 				}
+				const code = decision.kind;
+				const result: PurgeDeletedEntryBatchResult = code === "stale_revision"
+					? {
+						status: "rejected", entryId, code, expectedRevision: decision.expectedRevision,
+						message: `expected revision ${decision.expectedRevision} but received ${revision}`,
+					}
+					: { status: "rejected", entryId, code, message: purgeRejectionMessages[code] };
+				return { result, candidateBlobIds: [] };
 			});
 			results.push(outcome.result);
 			for (const blobId of outcome.candidateBlobIds) {
 				candidateBlobIds.add(blobId);
 			}
 		}
-		const purged = {
-			results,
-			candidateBlobIds: [...candidateBlobIds],
-		};
-		await this.blobGcService.collectPurgedBlobs(
-			session.vaultId,
-			purged.candidateBlobIds,
-		);
-
+		const blobIds = [...candidateBlobIds];
+		await this.blobGcService.collectPurgedBlobs(session.vaultId, blobIds);
 		return {
-			message: {
-				type: "deleted_entries_purged",
-				requestId: message.requestId,
-				results: purged.results,
-			},
-			candidateBlobIds: purged.candidateBlobIds,
+			message: { type: "deleted_entries_purged", requestId: message.requestId, results },
+			candidateBlobIds: blobIds,
 		};
 	}
 }
+
+const purgeRejectionMessages = {
+	not_found: "entry not found",
+	not_deleted: "entry is not deleted",
+	no_history: "deleted entry has no restorable history",
+};
 
 function validateCursorRange(
 	message: ListEntryStatesMessage,
@@ -560,10 +386,10 @@ class EntrySyncRequestError extends Error {
 }
 
 function rejectedRestore(
-	restore: RestoreEntryVersionsMessage["restores"][number],
+	restore: Pick<RestoreInput, "entryId" | "versionId">,
 	code: string,
 	message: string,
-): RestoreEntryVersionBatchResult {
+): RejectedRestore {
 	return {
 		status: "rejected",
 		entryId: restore.entryId,

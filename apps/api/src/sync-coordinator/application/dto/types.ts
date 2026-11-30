@@ -1,29 +1,7 @@
 import type { EntryVersionCaptureReason } from "../../domain/entry-policy";
-import type { PresenceSelection } from "./protocol-types";
+import type { PresenceSelection } from "./protocol";
 
-export type {
-	ClientControlMessage,
-	CommitMutationMessage,
-	CommitMutationPayload,
-	CommitMutationsMessage,
-	DetachLocalVaultMessage,
-	HeartbeatMessage,
-	HelloMessage,
-	ListDeletedEntriesMessage,
-	ListEntryStatesMessage,
-	ListEntryVersionsMessage,
-	PurgeDeletedEntriesMessage,
-	PresencePosition,
-	PresenceSelection,
-	RestoreEntryVersionMessage,
-	RestoreEntryVersionsMessage,
-	UnwatchPresenceMessage,
-	UnwatchStorageStatusMessage,
-	PresenceUpdateMessage,
-	PresenceClearMessage,
-	WatchPresenceMessage,
-	WatchStorageStatusMessage,
-} from "./protocol-types";
+export type * from "./protocol";
 
 export type HelloAckMessage = {
 	type: "hello_ack";
@@ -140,13 +118,6 @@ export type CommitMutationsCommittedMessage = {
 	results: CommitMutationBatchResult[];
 };
 
-export type CommitMutationsFailedMessage = {
-	type: "commit_mutations_failed";
-	requestId: string;
-	code: string;
-	message: string;
-};
-
 export type EntryStatePageCursor = {
 	updatedSeq: number;
 	entryId: string;
@@ -169,13 +140,6 @@ export type EntryStatesListedMessage = {
 		updatedSeq: number;
 		updatedAt: number;
 	}>;
-};
-
-export type EntryStatesListFailedMessage = {
-	type: "entry_states_list_failed";
-	requestId: string;
-	code: string;
-	message: string;
 };
 
 export type EntryVersionPageCursor = {
@@ -205,13 +169,6 @@ export type EntryVersionsListedMessage = {
 	nextBefore: EntryVersionPageCursor | null;
 };
 
-export type EntryVersionsListFailedMessage = {
-	type: "entry_versions_list_failed";
-	requestId: string;
-	code: string;
-	message: string;
-};
-
 export type DeletedEntriesListedMessage = {
 	type: "deleted_entries_listed";
 	requestId: string;
@@ -223,13 +180,6 @@ export type DeletedEntriesListedMessage = {
 	}>;
 	hasMore: boolean;
 	nextBefore: DeletedEntryPageCursor | null;
-};
-
-export type DeletedEntriesListFailedMessage = {
-	type: "deleted_entries_list_failed";
-	requestId: string;
-	code: string;
-	message: string;
 };
 
 export type EntryVersionRestoredMessage = {
@@ -287,22 +237,15 @@ export type DeletedEntriesPurgedMessage = {
 	results: PurgeDeletedEntryBatchResult[];
 };
 
-export type DeletedEntriesPurgeFailedMessage = {
-	type: "deleted_entries_purge_failed";
-	requestId: string;
-	code: string;
-	message: string;
-};
-
-export type EntryRestoreFailedMessage = {
-	type: "entry_restore_failed";
-	requestId: string;
-	code: string;
-	message: string;
-};
-
 export type SessionErrorMessage = {
 	type: "session_error";
+	code: string;
+	message: string;
+};
+
+type RequestFailedMessage<Type extends string> = {
+	type: Type;
+	requestId: string;
 	code: string;
 	message: string;
 };
@@ -317,18 +260,18 @@ export type ServerControlMessage =
 	| HeartbeatAckMessage
 	| CommitRejectedMessage
 	| CommitMutationsCommittedMessage
-	| CommitMutationsFailedMessage
+	| RequestFailedMessage<"commit_mutations_failed">
 	| EntryStatesListedMessage
-	| EntryStatesListFailedMessage
+	| RequestFailedMessage<"entry_states_list_failed">
 	| EntryVersionsListedMessage
-	| EntryVersionsListFailedMessage
+	| RequestFailedMessage<"entry_versions_list_failed">
 	| DeletedEntriesListedMessage
-	| DeletedEntriesListFailedMessage
+	| RequestFailedMessage<"deleted_entries_list_failed">
 	| EntryVersionRestoredMessage
 	| EntryVersionsRestoredMessage
 	| DeletedEntriesPurgedMessage
-	| DeletedEntriesPurgeFailedMessage
-	| EntryRestoreFailedMessage
+	| RequestFailedMessage<"deleted_entries_purge_failed">
+	| RequestFailedMessage<"entry_restore_failed">
 	| SessionErrorMessage
 	| PresenceUpdatedMessage
 	| PresenceClearedMessage
@@ -353,7 +296,7 @@ export type VaultStateLimits = {
 };
 
 export type CommitMutationResult = {
-	message: ServerControlMessage;
+	message: CommitAcceptedMessage | CommitRejectedMessage;
 	broadcastCursor: number | null;
 };
 

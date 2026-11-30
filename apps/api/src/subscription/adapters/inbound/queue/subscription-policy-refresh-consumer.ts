@@ -6,12 +6,6 @@ export class SubscriptionPolicyRefreshConsumer {
 		private readonly refreshOrganizationPolicyService: RefreshOrganizationPolicy,
 	) {}
 
-	async refreshOrganizationPolicy(organizationId: string): Promise<void> {
-		await this.refreshOrganizationPolicyService.refreshOrganizationPolicy(
-			organizationId,
-		);
-	}
-
 	async handleMessage(message: Message<SubscriptionPolicyRefreshMessage>): Promise<void> {
 		const body = message.body;
 		if (
@@ -23,7 +17,7 @@ export class SubscriptionPolicyRefreshConsumer {
 		}
 
 		try {
-			await this.refreshOrganizationPolicy(body.organizationId);
+			await this.refreshOrganizationPolicyService.refreshOrganizationPolicy(body.organizationId);
 			message.ack();
 		} catch {
 			message.retry();

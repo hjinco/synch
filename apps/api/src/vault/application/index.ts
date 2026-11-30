@@ -18,6 +18,5 @@ export type {
 	VaultRetentionEmailMessage,
 } from "./dto/queue-messages";
 export type { VaultService } from "./ports/inbound/vault-service";
-export type { VaultOrganizationReader } from "./ports/inbound/vault-organization-reader";
 export type { PurgeVault } from "./ports/inbound/purge-vault";
 export type { RunVaultRetention } from "./ports/inbound/run-vault-retention";

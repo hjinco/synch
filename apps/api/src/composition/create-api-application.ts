@@ -7,12 +7,13 @@ import {
 	isCommunityEdition,
 	type DeploymentProfile,
 } from "../config/deployment-profile";
-import { createSubscriptionFeature } from "./features/create-subscription-feature";
+import { createSubscriptionService } from "./features/create-subscription-feature";
 import { createAuthFeature } from "./features/create-auth-feature";
-import { createVaultFeature } from "./features/create-vault-feature";
+import { createVaultService } from "./features/create-vault-feature";
 import { createBillingFeature } from "./features/create-billing-feature";
 import { createSyncAccessFeature } from "./features/create-sync-access-feature";
-import { createSyncBlobTransferFeature } from "./features/create-sync-blob-transfer-feature";
+import { BlobTransferService } from "../sync-blob-transfer/application/services/blob-transfer-service";
+import { CoordinatorBlobStagerAdapter } from "../sync-blob-transfer/adapters/outbound/coordinator-blob-stager";
 import type { AppDb } from "../db/client";
 import type { SubscriptionProductIdsByPlanId } from "../subscription/application";
 import {
@@ -20,10 +21,7 @@ import {
 	type CoordinatorNamespace,
 } from "../sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
 import type { BlobObjectStorage } from "../sync-blob-transfer/application/ports/outbound/blob-object-storage";
-import {
-	blobObjectKey,
-	blobObjectKeyPrefix,
-} from "../platform/blob/object-key";
+import { blobObjectKey } from "../platform/blob/object-key";
 import type { VaultPurgeMessage } from "../vault/application";
 
 export type ApiApplicationDependencies = {
@@ -58,14 +56,14 @@ export function createApiApplication(
 	const coordinatorProxyRepository = new CoordinatorProxyRepository(
 		deps.coordinatorNamespace,
 	);
-	const subscriptionFeature = createSubscriptionFeature(deps.db, {
+	const subscriptions = createSubscriptionService(deps.db, {
 		selfHosted: isCommunityEdition(config.profile),
 		productIdsByPlanId: config.productIdsByPlanId,
 		selfHostedVersionHistoryRetentionDays: config.selfHostedVersionHistoryRetentionDays,
 	});
-	const vaultFeature = createVaultFeature({
+	const vaultService = createVaultService({
 		db: deps.db,
-		policyReader: subscriptionFeature.policyReader,
+		policyReader: subscriptions,
 		coordinatorPurgeTransport: coordinatorProxyRepository,
 		vaultPurgeQueue: deps.vaultPurgeQueue,
 	});
@@ -76,7 +74,7 @@ export function createApiApplication(
 			? { ...config.billing, productIdsByPlanId: config.productIdsByPlanId }
 			: undefined,
 		productIdsByPlanId: config.productIdsByPlanId,
-		subscriptionAccessReader: subscriptionFeature.accessReader,
+		subscriptionAccessReader: subscriptions,
 	});
 	const authFeature = createAuthFeature(
 		deps.db,
@@ -88,7 +86,7 @@ export function createApiApplication(
 	);
 	const sharingFeature = createSharingFeature({
 		db: deps.db,
-		policyReader: subscriptionFeature.policyReader,
+		policyReader: subscriptions,
 		invalidator: coordinatorProxyRepository,
 	}, {
 		baseURL: config.auth.baseURL,
@@ -100,20 +98,20 @@ export function createApiApplication(
 		emailFrom: config.auth.emailFrom,
 	});
 	const syncAccessFeature = createSyncAccessFeature({
-		vaultService: vaultFeature.service,
+		vaultService,
 		accessReader: (userId, vaultId) => sharingFeature.access.require(userId, vaultId),
 		accessVerifier: async (claims, token) =>
 			coordinatorProxyRepository.authorizeSync(claims.vaultId, token, claims),
-		coordinatorNamespace: deps.coordinatorNamespace,
+		coordinator: coordinatorProxyRepository,
 		syncTokenSecret: config.syncTokenSecret,
 		syncTokenTtlSeconds: config.syncTokenTtlSeconds,
 	});
-	const syncBlobTransferFeature = createSyncBlobTransferFeature({
-		objectStorage: deps.blobStorage,
-		coordinatorNamespace: deps.coordinatorNamespace,
-		tokenVerifier: syncAccessFeature.tokenVerifier,
-		objectKeyBuilder: { blobObjectKey, blobObjectKeyPrefix },
-	});
+	const blobTransfer = new BlobTransferService(
+		syncAccessFeature.tokenVerifier,
+		new CoordinatorBlobStagerAdapter(coordinatorProxyRepository),
+		deps.blobStorage,
+		{ blobObjectKey },
+	);
 	return {
 		flushSharingRefreshes: () => sharingFeature.service.flushRefreshes(),
 		app: createApp(
@@ -123,11 +121,11 @@ export function createApiApplication(
 				sessionReader: authFeature.sessionReader,
 				syncTokenIssuer: syncAccessFeature.tokenIssuer,
 				syncTokenRequestVerifier: syncAccessFeature.requestTokenVerifier,
-				uploadBlob: syncBlobTransferFeature.uploadBlob,
-				downloadBlob: syncBlobTransferFeature.downloadBlob,
-				vaultService: vaultFeature.service,
+				uploadBlob: blobTransfer,
+				downloadBlob: blobTransfer,
+				vaultService,
 				coordinatorProxyRepository,
-				subscriptionPolicyService: subscriptionFeature.policyReader,
+				subscriptionPolicyService: subscriptions,
 				billingService: billingFeature.service,
 			},
 			{

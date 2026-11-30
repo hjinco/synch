@@ -1,11 +1,11 @@
 import type { VaultPurgeQueue } from "../../application/ports/outbound/vault-purge-queue";
-import type { VaultPurgeConsumer } from "../inbound/queue/purge-consumer";
+import type { PurgeVault } from "../../application/ports/inbound/purge-vault";
 
 export class InlineVaultPurgeQueue implements VaultPurgeQueue {
-	constructor(private readonly consumer: VaultPurgeConsumer) {}
+	constructor(private readonly service: PurgeVault) {}
 
 	async enqueueVaultPurge(vaultId: string): Promise<void> {
-		await this.consumer.purgeVault(vaultId);
+		await this.service.purgeVault(vaultId);
 	}
 
 	async enqueueInactiveVaultPurge(): Promise<void> {

@@ -1,17 +1,10 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type RawData } from "ws";
 
-import {
-	parseBearerToken,
-	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-	SYNC_WEBSOCKET_PROTOCOL,
-} from "../sync-access/application";
-import {
-	formatClientControlMessageError,
-	parseClientControlMessage,
-} from "../sync-coordinator/adapters/inbound/websocket/protocol";
-import type { ClientControlMessage } from "../sync-coordinator/application/dto/protocol-types";
+import { SYNC_WEBSOCKET_PROTOCOL } from "../sync-access/application";
+import { readSyncTokenFromRequest } from "../sync-access/adapters/inbound/http/request-auth";
+import { decodeSocketMessage } from "../sync-coordinator/adapters/inbound/websocket/protocol";
 import type { NodeRuntime } from "./node";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
@@ -29,9 +22,10 @@ function toFetchRequest(req: IncomingMessage, url: URL): Request {
 	return new Request(url, { method: req.method ?? "GET", headers });
 }
 
-function toArrayBuffer(data: unknown): ArrayBuffer {
-	const buffer = Buffer.isBuffer(data) ? data : Buffer.concat(data as Buffer[]);
-	return new Uint8Array(buffer).buffer;
+function decodeText(data: RawData): string {
+	if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+	if (Buffer.isBuffer(data)) return data.toString("utf8");
+	return Buffer.from(data).toString("utf8");
 }
 
 /**
@@ -45,11 +39,8 @@ export function createNodeWebSocketUpgradeHandler(runtime: NodeRuntime, publicUr
 	let closing = false;
 	const wss = new WebSocketServer({
 		noServer: true,
-		handleProtocols: (protocols, request) => {
-			const url = new URL(request.url ?? "/", publicUrl);
-			const selected = selectSyncWebSocketProtocol(toFetchRequest(request, url));
-			return selected && protocols.has(selected) ? selected : false;
-		},
+		handleProtocols: (protocols) =>
+			protocols.has(SYNC_WEBSOCKET_PROTOCOL) ? SYNC_WEBSOCKET_PROTOCOL : false,
 	});
 
 	async function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -72,7 +63,7 @@ export function createNodeWebSocketUpgradeHandler(runtime: NodeRuntime, publicUr
 		let session;
 		try {
 			session = await coordinator.socketConnectionService.prepareSocketSession(
-				readSyncToken(request),
+				readSyncTokenFromRequest(request),
 				vaultId,
 			);
 			coordinator.socketConnectionService.assertSessionAccess(session);
@@ -91,37 +82,9 @@ export function createNodeWebSocketUpgradeHandler(runtime: NodeRuntime, publicUr
 			const connectionId = coordinator.socketGateway.registerSocket(ws, session);
 
 			ws.on("message", (data, isBinary) => {
-				const message = isBinary
-					? toArrayBuffer(data)
-					: (Buffer.isBuffer(data) ? data : Buffer.concat(data as Buffer[])).toString(
-							"utf8",
-						);
-			let parsed: ClientControlMessage;
-				try {
-					if (typeof message !== "string") {
-						coordinator.socketGateway.sendSocketMessage(connectionId, {
-							type: "session_error",
-							code: "invalid_message",
-							message: "binary websocket messages are not supported",
-						});
-						return;
-					}
-					const result = parseClientControlMessage(JSON.parse(message) as unknown);
-					if (!result.success) {
-						coordinator.socketGateway.sendSocketMessage(connectionId, {
-							type: "session_error",
-							code: "invalid_message",
-							message: formatClientControlMessageError(result.error),
-						});
-						return;
-					}
-					parsed = result.data;
-				} catch {
-					coordinator.socketGateway.sendSocketMessage(connectionId, {
-						type: "session_error",
-						code: "invalid_json",
-						message: "websocket message must be valid json",
-					});
+				const parsed = decodeSocketMessage(isBinary ? null : decodeText(data));
+				if (parsed.type === "session_error") {
+					coordinator.socketGateway.sendSocketMessage(connectionId, parsed);
 					return;
 				}
 				track(coordinator.socketMessageHandler.handle(connectionId, parsed))
@@ -208,31 +171,4 @@ export function createNodeWebSocketUpgradeHandler(runtime: NodeRuntime, publicUr
 		close,
 		terminate,
 	};
-}
-
-function selectSyncWebSocketProtocol(request: Request): string | null {
-	const header = request.headers.get("sec-websocket-protocol");
-	if (!header) {
-		return null;
-	}
-	return header
-		.split(",")
-		.map((value) => value.trim())
-		.includes(SYNC_WEBSOCKET_PROTOCOL)
-		? SYNC_WEBSOCKET_PROTOCOL
-		: null;
-}
-
-function readSyncToken(request: Request): string | null {
-	const bearer = parseBearerToken(request.headers.get("authorization"));
-	if (bearer) return bearer;
-	for (const protocol of (request.headers.get("sec-websocket-protocol") ?? "")
-		.split(",")
-		.map((value) => value.trim())) {
-		if (protocol.startsWith(SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX)) {
-			const token = protocol.slice(SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX.length);
-			if (token) return token;
-		}
-	}
-	return null;
 }

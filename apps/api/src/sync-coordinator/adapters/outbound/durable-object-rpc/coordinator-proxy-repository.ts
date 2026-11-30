@@ -1,3 +1,4 @@
+import { SyncAccessApplicationError } from "../../../../sync-access/application/errors/sync-access-errors";
 import { BLOB_SIZE_HEADER } from "../../../../platform/http/blob-size";
 import type {
 	VerifiedVaultAccess,
@@ -28,25 +29,36 @@ export type CoordinatorNamespace = {
 };
 
 export class CoordinatorProxyRepository {
-	async setSyncPause(vaultId: string, reason: string | null): Promise<Response> {
-		return this.fetch(vaultId, new Request(
-			`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/${reason === null ? "sync-resume" : "sync-pause"}`,
-			{ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason }) },
-		));
-	}
-
 	constructor(private readonly namespace: CoordinatorNamespace) {}
 
+	fetch(vaultId: string, request: Request): Promise<Response> {
+		return this.namespace.getByName(vaultId).fetch(request);
+	}
+
+	private async request(vaultId: string, path: string, init?: RequestInit): Promise<Response> {
+		const url = `https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/${path}`;
+		return this.fetch(vaultId, new Request(url, init));
+	}
+
+	setSyncPause(vaultId: string, reason: string | null) {
+		return this.request(vaultId, reason === null ? "sync-resume" : "sync-pause", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ reason }),
+		});
+	}
+
+	async resumeSync(vaultId: string): Promise<void> {
+		const response = await this.request(vaultId, "sync-resume", { method: "POST" });
+		if (response.status === 409) throw new SyncAccessApplicationError("sync_paused");
+		if (!response.ok) throw new Error(`failed to resume sync: ${response.status}`);
+	}
+
 	async refreshSharingAccess(vaultId: string): Promise<void> {
-		const result = await this.fetch(
-			vaultId,
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/sharing-refresh`,
-				{ method: "POST" },
-			),
-		);
+		const result = await this.request(vaultId, "sharing-refresh", { method: "POST" });
 		if (!result.ok) throw new Error("Unable to apply sharing access changes");
 	}
+
 	async authorizeSync(
 		vaultId: string,
 		token: string,
@@ -75,13 +87,10 @@ export class CoordinatorProxyRepository {
 			return;
 		}
 		// Fetch-only transports retain the fully authenticated internal HTTP route.
-		const result = await this.fetch(
-			vaultId,
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/authorize`,
-				{ method: "POST", headers: { authorization: `Bearer ${token}` } },
-			),
-		);
+		const result = await this.request(vaultId, "authorize", {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
 		if (!result.ok) {
 			const body = (await result.json().catch(() => null)) as {
 				error?: string;
@@ -94,127 +103,43 @@ export class CoordinatorProxyRepository {
 			);
 		}
 	}
-	async fetch(vaultId: string, request: Request): Promise<Response> {
-		const stub = this.namespace.getByName(vaultId);
-		return await stub.fetch(request);
-	}
 
 	async readSyncPause(vaultId: string): Promise<SyncPauseState | null> {
-		const stub = this.namespace.getByName(vaultId);
-		const response = await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/sync-state`,
-			),
-		);
-		if (!response.ok) {
-			throw new Error(
-				`failed to read sync state for vault ${vaultId}: ${response.status}`,
-			);
-		}
-
-		const body = await response.json<{
-			syncPause: SyncPauseState | null;
-		}>();
+		const response = await this.request(vaultId, "sync-state");
+		if (!response.ok) throw new Error(`failed to read sync state for vault ${vaultId}: ${response.status}`);
+		const body = await response.json<{ syncPause: SyncPauseState | null }>();
 		return body.syncPause;
 	}
 
 	async repairSyncState(vaultId: string): Promise<SyncRepairResult> {
-		const stub = this.namespace.getByName(vaultId);
-		const response = await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/sync-repair`,
-				{ method: "POST" },
-			),
-		);
-		if (!response.ok) {
-			throw new Error(
-				`failed to repair sync state for vault ${vaultId}: ${response.status}`,
-			);
-		}
-
-		return await response.json<SyncRepairResult>();
+		const response = await this.request(vaultId, "sync-repair", { method: "POST" });
+		if (!response.ok) throw new Error(`failed to repair sync state for vault ${vaultId}: ${response.status}`);
+		return response.json<SyncRepairResult>();
 	}
 
-	async stageBlob(
-		vaultId: string,
-		blobId: string,
-		sizeBytes: number,
-		authorizationHeader?: string | null,
-	): Promise<Response> {
-		const stub = this.namespace.getByName(vaultId);
-		const headers = new Headers();
-		if (authorizationHeader) {
-			headers.set("authorization", authorizationHeader);
-		}
-		headers.set(BLOB_SIZE_HEADER, String(sizeBytes));
-
-		return await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}/stage`,
-				{
-					method: "PUT",
-					headers,
-				},
-			),
-		);
+	stageBlob(vaultId: string, blobId: string, sizeBytes: number, authorization?: string | null) {
+		const headers = new Headers({ [BLOB_SIZE_HEADER]: String(sizeBytes) });
+		if (authorization) headers.set("authorization", authorization);
+		return this.request(vaultId, `blobs/${encodeURIComponent(blobId)}/stage`, { method: "PUT", headers });
 	}
 
-	async abortStagedBlob(
-		vaultId: string,
-		blobId: string,
-		authorizationHeader?: string | null,
-	): Promise<Response> {
-		const stub = this.namespace.getByName(vaultId);
-		const headers = new Headers();
-		if (authorizationHeader) {
-			headers.set("authorization", authorizationHeader);
-		}
-
-		return await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}/stage`,
-				{
-					method: "DELETE",
-					headers,
-				},
-			),
-		);
+	abortStagedBlob(vaultId: string, blobId: string, authorization?: string | null) {
+		return this.request(vaultId, `blobs/${encodeURIComponent(blobId)}/stage`, {
+			method: "DELETE",
+			headers: authorization ? { authorization } : undefined,
+		});
 	}
 
-	async applyVaultPolicy(
-		vaultId: string,
-		limits: SubscriptionPlanPolicy["limits"],
-	): Promise<Response> {
-		const stub = this.namespace.getByName(vaultId);
-		return await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/policy`,
-				{
-					method: "PUT",
-					headers: {
-						"content-type": "application/json",
-					},
-					body: JSON.stringify({
-						limits: {
-							storageLimitBytes: limits.storageLimitBytes,
-							maxFileSizeBytes: limits.maxFileSizeBytes,
-							versionHistoryRetentionDays: limits.versionHistoryRetentionDays,
-						},
-					}),
-				},
-			),
-		);
+	applyVaultPolicy(vaultId: string, limits: SubscriptionPlanPolicy["limits"]) {
+		const { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } = limits;
+		return this.request(vaultId, "policy", {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ limits: { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } }),
+		});
 	}
 
-	async purgeVault(vaultId: string): Promise<Response> {
-		const stub = this.namespace.getByName(vaultId);
-		return await stub.fetch(
-			new Request(
-				`https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/purge`,
-				{
-					method: "POST",
-				},
-			),
-		);
+	purgeVault(vaultId: string) {
+		return this.request(vaultId, "purge", { method: "POST" });
 	}
 }

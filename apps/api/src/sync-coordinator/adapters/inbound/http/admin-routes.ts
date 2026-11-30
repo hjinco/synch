@@ -1,3 +1,4 @@
+import { vaultParams } from "../../../../platform/http/vault-params";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -29,7 +30,7 @@ export function registerCoordinatorAdminRoutes(
 	);
 	app.post(
 		"/admin/v1/vaults/:vaultId/sync-repair",
-		zValidator("param", z.object({ vaultId: z.string().trim().min(1) })),
+		vaultParams,
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			const result = await deps.coordinatorProxyRepository.repairSyncState(vaultId);

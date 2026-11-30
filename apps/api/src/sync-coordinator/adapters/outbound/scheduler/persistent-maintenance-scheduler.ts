@@ -1,3 +1,4 @@
+import { formatLogError } from "../../../../platform/logging";
 import type {
 	MaintenanceJobHandlers,
 	MaintenanceJobKey,
@@ -281,18 +282,4 @@ function logMaintenanceJobError(
 		nextDueAt: failedJob.nextDueAt,
 		error: formatLogError(error),
 	});
-}
-
-function formatLogError(error: unknown): Record<string, unknown> {
-	if (error instanceof Error) {
-		return {
-			name: error.name,
-			message: error.message,
-			stack: error.stack,
-			cause: error.cause,
-		};
-	}
-	return {
-		message: String(error),
-	};
 }

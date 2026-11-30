@@ -13,18 +13,12 @@ import type {
 } from "../dto/vault-types";
 import { VaultApplicationError } from "../errors/vault-errors";
 import type { VaultService } from "../ports/inbound/vault-service";
-import type { VaultAuthorizationStore } from "../ports/outbound/vault-authorization-store";
-import type { VaultCatalogStore } from "../ports/outbound/vault-catalog-store";
-import type { VaultKeyStore } from "../ports/outbound/vault-key-store";
-import type { VaultLifecycleStore } from "../ports/outbound/vault-lifecycle-store";
+import type { VaultStore } from "../ports/outbound/vault-store";
 import type { VaultPurgeQueue } from "../ports/outbound/vault-purge-queue";
 
 export class VaultApplicationService implements VaultService {
 	constructor(
-		private readonly authorizationStore: VaultAuthorizationStore,
-		private readonly catalogStore: VaultCatalogStore,
-		private readonly keyStore: VaultKeyStore,
-		private readonly lifecycleStore: VaultLifecycleStore,
+		private readonly store: VaultStore,
 		private readonly policyReader: SubscriptionPolicyReader,
 		private readonly purgeQueue: VaultPurgeQueue,
 		private readonly canCreateInOrganization?: (userId: string, organizationId: string) => Promise<boolean>,
@@ -34,7 +28,7 @@ export class VaultApplicationService implements VaultService {
 		userId: string,
 		options: { includeDeleting?: boolean } = {},
 	): Promise<VaultRecord[]> {
-		return await this.catalogStore.listVaultsForUser(userId, options);
+		return await this.store.listVaultsForUser(userId, options);
 	}
 
 	async createVault(
@@ -43,7 +37,7 @@ export class VaultApplicationService implements VaultService {
 		initialWrapper: VaultKeyWrapperInput,
 		selectedOrganizationId?: string,
 	): Promise<VaultRecord> {
-		const organizationId = selectedOrganizationId ?? await this.catalogStore.readDefaultOrganizationIdForUser(userId);
+		const organizationId = selectedOrganizationId ?? await this.store.readDefaultOrganizationIdForUser(userId);
 		if (!organizationId) {
 			throw new VaultApplicationError("organization_required");
 		}
@@ -51,7 +45,7 @@ export class VaultApplicationService implements VaultService {
 		if (this.canCreateInOrganization && !await this.canCreateInOrganization(userId, organizationId)) throw new VaultApplicationError("forbidden");
 		const policy = await this.policyReader.readOrganizationPolicy(organizationId);
 		const existingVaultCount =
-			await this.catalogStore.countVaultsForOrganization(organizationId);
+			await this.store.countVaultsForOrganization(organizationId);
 		if (
 			policy.limits.syncedVaults > 0 &&
 			existingVaultCount >= policy.limits.syncedVaults
@@ -63,7 +57,7 @@ export class VaultApplicationService implements VaultService {
 		}
 
 		if (
-			await this.catalogStore.vaultNameExistsForOrganization(
+			await this.store.vaultNameExistsForOrganization(
 				organizationId,
 				name,
 			)
@@ -71,17 +65,17 @@ export class VaultApplicationService implements VaultService {
 			throw new VaultApplicationError("vault_name_exists");
 		}
 
-		return await this.keyStore.createVaultForUser(
+		return await this.store.createVaultForUser(
 			userId,
 			organizationId,
 			name,
 			initialWrapper,
-            policy.limits.syncedVaults,
+			policy.limits.syncedVaults,
 		);
 	}
 
 	async getVaultBootstrap(userId: string, vaultId: string): Promise<VaultBootstrapRecord> {
-		const bootstrap = await this.catalogStore.readVaultBootstrapForUser(userId, vaultId);
+		const bootstrap = await this.store.readVaultBootstrapForUser(userId, vaultId);
 		if (!bootstrap) {
 			throw new VaultApplicationError("forbidden");
 		}
@@ -97,10 +91,10 @@ export class VaultApplicationService implements VaultService {
 		if (!(await this.userCanAccessVault(userId, vaultId))) {
 			throw new VaultApplicationError("forbidden");
 		}
-		const vault = await this.catalogStore.readAccessibleVaultForUser(userId, vaultId);
+		const vault = await this.store.readAccessibleVaultForUser(userId, vaultId);
 		if (!vault || envelope.keyVersion !== vault.activeKeyVersion || (envelope.version === 2 && (envelope.binding?.userId !== userId || envelope.binding?.vaultId !== vaultId))) throw new VaultApplicationError("forbidden");
 
-		return await this.keyStore.upsertPasswordWrapperForUser(
+		return await this.store.upsertPasswordWrapperForUser(
 			userId,
 			vaultId,
 			envelope,
@@ -108,7 +102,7 @@ export class VaultApplicationService implements VaultService {
 	}
 
 	async userCanAccessVault(userId: string, vaultId: string): Promise<boolean> {
-		const facts = await this.authorizationStore.readVaultAuthorizationFacts(
+		const facts = await this.store.readVaultAuthorizationFacts(
 			userId,
 			vaultId,
 		);
@@ -116,11 +110,11 @@ export class VaultApplicationService implements VaultService {
 	}
 
 	async getAccessibleVault(userId: string, vaultId: string): Promise<VaultRecord | null> {
-		return await this.catalogStore.readAccessibleVaultForUser(userId, vaultId);
+		return await this.store.readAccessibleVaultForUser(userId, vaultId);
 	}
 
 	async userCanManageVault(userId: string, vaultId: string): Promise<boolean> {
-		const facts = await this.authorizationStore.readVaultAuthorizationFacts(
+		const facts = await this.store.readVaultAuthorizationFacts(
 			userId,
 			vaultId,
 		);
@@ -132,12 +126,12 @@ export class VaultApplicationService implements VaultService {
 			throw new VaultApplicationError("forbidden");
 		}
 
-		await this.lifecycleStore.markVaultDeletionQueued(vaultId);
+		await this.store.markVaultDeletionQueued(vaultId);
 		try {
 			await this.purgeQueue.enqueueVaultPurge(vaultId);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			await this.lifecycleStore.markVaultDeletionQueueFailed(vaultId, message);
+			await this.store.markVaultDeletionQueueFailed(vaultId, message);
 			throw error;
 		}
 

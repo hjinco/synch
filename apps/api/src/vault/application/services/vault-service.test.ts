@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { getSubscriptionPlanPolicy } from "../../../subscription/domain/policy";
-import type { VaultAuthorizationStore } from "../ports/outbound/vault-authorization-store";
-import type { VaultCatalogStore } from "../ports/outbound/vault-catalog-store";
-import type { VaultKeyStore } from "../ports/outbound/vault-key-store";
-import type { VaultLifecycleStore } from "../ports/outbound/vault-lifecycle-store";
+import type { VaultStore } from "../ports/outbound/vault-store";
 import { VaultApplicationError } from "../errors/vault-errors";
 import { VaultApplicationService } from "./vault-service";
 
@@ -51,8 +48,12 @@ function setup(overrides: Record<string, unknown> = {}) {
 		})),
 		markVaultDeletionQueued: vi.fn(async () => true),
 		markVaultDeletionQueueFailed: vi.fn(async () => {}),
+		listVaultsForUser: vi.fn(),
+		readAccessibleVaultForUser: vi.fn(),
+		readVaultBootstrapForUser: vi.fn(),
+		upsertPasswordWrapperForUser: vi.fn(),
 		...overrides,
-	};
+	} satisfies VaultStore;
 	const policyReader = {
 		readOrganizationPolicy: vi.fn(async () => getSubscriptionPlanPolicy("free")),
 	};
@@ -65,10 +66,7 @@ function setup(overrides: Record<string, unknown> = {}) {
 		policyReader,
 		purgeQueue,
 		service: new VaultApplicationService(
-			store as unknown as VaultAuthorizationStore,
-			store as unknown as VaultCatalogStore,
-			store as unknown as VaultKeyStore,
-			store as unknown as VaultLifecycleStore,
+			store,
 			policyReader,
 			purgeQueue,
 		),

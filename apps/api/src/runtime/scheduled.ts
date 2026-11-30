@@ -6,7 +6,7 @@ import {
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
 import { isCommunityEdition } from "../config/deployment-profile";
-import { createSubscriptionFeature } from "../composition/features/create-subscription-feature";
+import { createSubscriptionService } from "../composition/features/create-subscription-feature";
 import { createVaultRetentionFeature } from "../composition/features/create-vault-feature";
 import { createDb } from "../db/client";
 import { flushSharingRefreshes } from "../sharing/application/refresh";
@@ -44,13 +44,13 @@ export async function runVaultRetentionSchedule(
 	}
 
 	const db = createDb(env.DB);
-	const subscriptionFeature = createSubscriptionFeature(db, {
+	const subscriptions = createSubscriptionService(db, {
 		selfHosted: false,
 		productIdsByPlanId: readPolarProductIdsByPlanId(env),
 	});
 	const retention = createVaultRetentionFeature({
 		db,
-		policyReader: subscriptionFeature.policyReader,
+		policyReader: subscriptions,
 		vaultPurgeQueue: env.VAULT_PURGE_QUEUE,
 	});
 	await retention.run(now);

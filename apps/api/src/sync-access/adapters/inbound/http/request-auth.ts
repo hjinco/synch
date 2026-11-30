@@ -1,6 +1,7 @@
 import type { VerifySyncToken } from "../../../application/ports/inbound/verify-sync-token";
 import {
 	parseBearerToken,
+	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 } from "../../../application/dto/token";
 
@@ -24,7 +25,7 @@ export function readSyncTokenFromRequest(request: Request): string | null {
 
 export function selectSyncWebSocketProtocol(request: Request): string | null {
 	const protocols = readRequestedWebSocketProtocols(request);
-	return protocols.includes("synch.v1") ? "synch.v1" : null;
+	return protocols.includes(SYNC_WEBSOCKET_PROTOCOL) ? SYNC_WEBSOCKET_PROTOCOL : null;
 }
 
 export function createRequestTokenVerifier(verifier: VerifySyncToken) {

@@ -6,9 +6,11 @@ import { parseBearerToken } from "../../../../sync-access/application";
 import type { DownloadBlob } from "../../../application/ports/inbound/download-blob";
 import type { UploadBlob } from "../../../application/ports/inbound/upload-blob";
 import { BLOB_SIZE_HEADER, parseBlobSizeHeader } from "../../../../platform/http/blob-size";
+import { SAFE_ID_PATTERN } from "../../../domain/id-policy";
 
-const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const safeIdSchema = z.string().trim().min(1).regex(SAFE_ID_PATTERN);
+
+const safeBlobParams = zValidator("param", z.object({ vaultId: safeIdSchema, blobId: safeIdSchema }));
 
 export function registerBlobTransferRoutes(
 	app: Hono,
@@ -16,10 +18,7 @@ export function registerBlobTransferRoutes(
 ): void {
 	app.put(
 		"/v1/vaults/:vaultId/blobs/:blobId",
-		zValidator(
-			"param",
-			z.object({ vaultId: safeIdSchema, blobId: safeIdSchema }),
-		),
+		safeBlobParams,
 		async (c) => {
 			const request = c.req.raw;
 			const { vaultId, blobId } = c.req.valid("param");
@@ -70,10 +69,7 @@ export function registerBlobTransferRoutes(
 
 	app.get(
 		"/v1/vaults/:vaultId/blobs/:blobId",
-		zValidator(
-			"param",
-			z.object({ vaultId: safeIdSchema, blobId: safeIdSchema }),
-		),
+		safeBlobParams,
 		async (c) => {
 			const request = c.req.raw;
 			const { vaultId, blobId } = c.req.valid("param");

@@ -1,24 +1,9 @@
 import { SharingError } from "../../../../sharing/application/types";
 import type {
-	CommitMutationsMessage,
-	CommitMutationsResult,
-	ClientControlMessage,
-	DeletedEntriesListedMessage,
-	DeletedEntriesPurgeResult,
-	EntryStatesListedMessage,
-	EntryVersionsListedMessage,
-	ListDeletedEntriesMessage,
-	ListEntryStatesMessage,
-	ListEntryVersionsMessage,
-	PurgeDeletedEntriesMessage,
-	RestoreEntryVersionMessage,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsMessage,
-	RestoreEntryVersionsResult,
-	SocketSession,
-	PresenceUpdatedMessage,
+	ClientControlMessage, CommitMutationsResult, PresenceSelection, PresenceUpdatedMessage,
+	RestoreEntryVersionResult, RestoreEntryVersionsResult, ServerControlMessage, SocketSession,
 } from "../../../application/dto/types";
-import type { PresenceSelection } from "../../../application/dto/protocol-types";
+import type { CoordinatorApi } from "../../../application/services/bind-coordinator-api";
 import type {
 	LocalVaultConnectionStore,
 	HealthStateStore,
@@ -28,37 +13,10 @@ import type {
 import type { CoordinatorSocketMessageHandler } from "./socket-message-handler";
 import { PresenceStore } from "../../outbound/socket/presence-store";
 
-export type CoordinatorControlMessageServices = {
-	detachLocalVault(session: SocketSession): Promise<void>;
-	commitMutations(
-		session: SocketSession,
-		message: CommitMutationsMessage,
-	): Promise<CommitMutationsResult>;
-	listEntryStates(
-		session: SocketSession,
-		message: ListEntryStatesMessage,
-	): EntryStatesListedMessage;
-	listEntryVersions(
-		session: SocketSession,
-		message: ListEntryVersionsMessage,
-	): Promise<EntryVersionsListedMessage>;
-	listDeletedEntries(
-		session: SocketSession,
-		message: ListDeletedEntriesMessage,
-	): Promise<DeletedEntriesListedMessage>;
-	restoreEntryVersion(
-		session: SocketSession,
-		message: RestoreEntryVersionMessage,
-	): Promise<RestoreEntryVersionResult>;
-	restoreEntryVersions(
-		session: SocketSession,
-		message: RestoreEntryVersionsMessage,
-	): Promise<RestoreEntryVersionsResult>;
-	purgeDeletedEntries(
-		session: SocketSession,
-		message: PurgeDeletedEntriesMessage,
-	): Promise<DeletedEntriesPurgeResult>;
-};
+export type CoordinatorControlMessageServices = Pick<CoordinatorApi,
+	| "detachLocalVault" | "commitMutations" | "listEntryStates" | "listEntryVersions"
+	| "listDeletedEntries" | "restoreEntryVersion" | "restoreEntryVersions" | "purgeDeletedEntries"
+>;
 
 export class CoordinatorControlMessageHandler
 	implements CoordinatorSocketMessageHandler
@@ -114,36 +72,13 @@ export class CoordinatorControlMessageHandler
 			const authorization = this.authorize?.(session);
 			if (authorization) await authorization;
 		} catch (error) {
-			const paused = error instanceof SharingError && error.code === "sync_paused";
-			const revoked =
-				error instanceof SharingError && error.code === "vault_access_denied";
-			const suspended =
-				error instanceof SharingError && error.code === "sharing_suspended";
+			const failure = socketAccessFailure(error);
 			this.socketService.sendSocketMessage(connectionId, {
 				type: "session_error",
-				code: paused
-					? "sync_paused"
-					: suspended
-					? "sharing_suspended"
-					: revoked
-						? "unauthorized"
-						: "access_unavailable",
-				message:
-					error instanceof Error
-						? error.message
-						: "Vault access could not be verified",
+				code: failure.code,
+				message: error instanceof Error ? error.message : "Vault access could not be verified",
 			});
-			this.socketService.closeSocket(
-				connectionId,
-				revoked ? 4403 : 1013,
-				paused
-					? "sync paused for vault repair"
-					: suspended
-					? "shared sync paused"
-					: revoked
-						? "vault access denied"
-						: "vault access temporarily unavailable",
-			);
+			this.socketService.closeSocket(connectionId, failure.closeCode, failure.reason);
 			return;
 		}
 		if (parsed.type === "hello") {
@@ -214,17 +149,7 @@ export class CoordinatorControlMessageHandler
 					this.services.listEntryStates(session, parsed),
 				);
 			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"entry_states_list_failed",
-					"entry states list failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "entry_states_list_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
+				this.sendRequestError(connectionId, parsed.requestId, "entry_states_list_failed", "entry states list failed", error);
 			}
 			return;
 		}
@@ -236,17 +161,7 @@ export class CoordinatorControlMessageHandler
 					await this.services.listEntryVersions(session, parsed),
 				);
 			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"entry_versions_list_failed",
-					"entry history failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "entry_versions_list_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
+				this.sendRequestError(connectionId, parsed.requestId, "entry_versions_list_failed", "entry history failed", error);
 			}
 			return;
 		}
@@ -258,63 +173,19 @@ export class CoordinatorControlMessageHandler
 					await this.services.listDeletedEntries(session, parsed),
 				);
 			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"deleted_entries_list_failed",
-					"deleted entries list failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "deleted_entries_list_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
+				this.sendRequestError(connectionId, parsed.requestId, "deleted_entries_list_failed", "deleted entries list failed", error);
 			}
 			return;
 		}
 
-		if (parsed.type === "restore_entry_version") {
-			let result: RestoreEntryVersionResult;
+		if (parsed.type === "restore_entry_version" || parsed.type === "restore_entry_versions") {
+			let result: RestoreEntryVersionResult | RestoreEntryVersionsResult;
 			try {
-				result = await this.services.restoreEntryVersion(session, parsed);
+				result = parsed.type === "restore_entry_version"
+					? await this.services.restoreEntryVersion(session, parsed)
+					: await this.services.restoreEntryVersions(session, parsed);
 			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"entry_restore_failed",
-					"entry restore failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "entry_restore_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
-				return;
-			}
-
-			this.socketService.sendSocketMessage(connectionId, result.message);
-			if (result.broadcastCursor !== null) {
-				this.broadcastCursorExcept(connectionId, result.broadcastCursor);
-			}
-			return;
-		}
-
-		if (parsed.type === "restore_entry_versions") {
-			let result: RestoreEntryVersionsResult;
-			try {
-				result = await this.services.restoreEntryVersions(session, parsed);
-			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"entry_restore_failed",
-					"entry restore failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "entry_restore_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
+				this.sendRequestError(connectionId, parsed.requestId, "entry_restore_failed", "entry restore failed", error);
 				return;
 			}
 
@@ -330,17 +201,7 @@ export class CoordinatorControlMessageHandler
 				const result = await this.services.purgeDeletedEntries(session, parsed);
 				this.socketService.sendSocketMessage(connectionId, result.message);
 			} catch (error) {
-				const details = websocketRequestError(
-					error,
-					"deleted_entries_purge_failed",
-					"deleted entries purge failed",
-				);
-				this.socketService.sendSocketMessage(connectionId, {
-					type: "deleted_entries_purge_failed",
-					requestId: parsed.requestId,
-					code: details.code,
-					message: details.message,
-				});
+				this.sendRequestError(connectionId, parsed.requestId, "deleted_entries_purge_failed", "deleted entries purge failed", error);
 			}
 			return;
 		}
@@ -392,7 +253,7 @@ export class CoordinatorControlMessageHandler
 		}
 
 		if (parsed.type === "watch_presence") {
-			const presenceWatchEntryIds = uniquePresenceEntryIds(parsed.entryIds);
+			const presenceWatchEntryIds = [...new Set(parsed.entryIds)];
 			const newlyWatchedEntryIds = presenceWatchEntryIds.filter(
 				(entryId) => !session.presenceWatchEntryIds.includes(entryId),
 			);
@@ -418,17 +279,7 @@ export class CoordinatorControlMessageHandler
 				return;
 			}
 			for (const entryId of newlyWatchedEntryIds) {
-				for (const snapshot of this.presenceStore.listByEntryId(
-					entryId,
-					connectionId,
-				)) {
-					this.pushPresenceUpdated(
-						snapshot.presenceId,
-						snapshot.entryId,
-						snapshot.selection,
-						connectionId,
-					);
-				}
+				this.sendPresenceSnapshots(entryId, connectionId);
 			}
 			return;
 		}
@@ -488,17 +339,7 @@ export class CoordinatorControlMessageHandler
 			}
 			this.pushPresenceUpdated(connectionId, parsed.entryId, parsed.selection);
 			if (!previous || previous.entryId !== parsed.entryId) {
-				for (const snapshot of this.presenceStore.listByEntryId(
-					parsed.entryId,
-					connectionId,
-				)) {
-					this.pushPresenceUpdated(
-						snapshot.presenceId,
-						snapshot.entryId,
-						snapshot.selection,
-						connectionId,
-					);
-				}
+				this.sendPresenceSnapshots(parsed.entryId, connectionId);
 			}
 			return;
 		}
@@ -520,11 +361,29 @@ export class CoordinatorControlMessageHandler
 		}
 	}
 
+	private sendRequestError(
+		connectionId: string,
+		requestId: string,
+		type: Extract<ServerControlMessage["type"], `${string}_failed`>,
+		fallback: string,
+		error: unknown,
+	): void {
+		this.socketService.sendSocketMessage(connectionId, {
+			type, requestId, ...websocketRequestError(error, type, fallback),
+		});
+	}
+
 	private broadcastPresenceCleared(entryId: string, presenceId: string): void {
 		this.socketService.broadcastPresenceToWatchers(entryId, presenceId, {
 			type: "presence_cleared",
 			presenceId,
 		});
+	}
+
+	private sendPresenceSnapshots(entryId: string, connectionId: string): void {
+		for (const snapshot of this.presenceStore.listByEntryId(entryId, connectionId)) {
+			this.pushPresenceUpdated(snapshot.presenceId, snapshot.entryId, snapshot.selection, connectionId);
+		}
 	}
 
 	private pushPresenceUpdated(
@@ -570,8 +429,17 @@ export class CoordinatorControlMessageHandler
 	}
 }
 
-function uniquePresenceEntryIds(entryIds: string[]): string[] {
-	return [...new Set(entryIds)];
+function socketAccessFailure(error: unknown) {
+	switch (error instanceof SharingError ? error.code : undefined) {
+		case "sync_paused":
+			return { code: "sync_paused", closeCode: 1013, reason: "sync paused for vault repair" };
+		case "sharing_suspended":
+			return { code: "sharing_suspended", closeCode: 1013, reason: "shared sync paused" };
+		case "vault_access_denied":
+			return { code: "unauthorized", closeCode: 4403, reason: "vault access denied" };
+		default:
+			return { code: "access_unavailable", closeCode: 1013, reason: "vault access temporarily unavailable" };
+	}
 }
 
 function websocketRequestError(
@@ -579,7 +447,8 @@ function websocketRequestError(
 	fallbackCode: string,
 	fallbackMessage: string,
 ): { code: string; message: string } {
-	const code = extractErrorCode(error) ?? fallbackCode;
+	const cause = error && typeof error === "object" && "cause" in error ? error.cause : undefined;
+	const code = errorCode(error) ?? errorCode(cause) ?? fallbackCode;
 	const message =
 		error instanceof Error && error.message.trim()
 			? error.message
@@ -587,27 +456,7 @@ function websocketRequestError(
 	return { code, message };
 }
 
-function extractErrorCode(error: unknown): string | null {
-	if (!error || typeof error !== "object") {
-		return null;
-	}
-
-	if ("code" in error && typeof error.code === "string" && error.code.trim()) {
-		return error.code;
-	}
-
-	if ("cause" in error) {
-		const cause = error.cause;
-		if (
-			cause &&
-			typeof cause === "object" &&
-			"code" in cause &&
-			typeof cause.code === "string" &&
-			cause.code.trim()
-		) {
-			return cause.code;
-		}
-	}
-
-	return null;
+function errorCode(error: unknown): string | undefined {
+	if (error && typeof error === "object" && "code" in error &&
+		typeof error.code === "string" && error.code.trim()) return error.code;
 }

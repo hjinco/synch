@@ -67,13 +67,6 @@ export function decideEntryMutation(input: {
 	};
 }
 
-export function isCurrentRevision(
-	currentRevision: number,
-	receivedBaseRevision: number,
-): boolean {
-	return currentRevision === receivedBaseRevision;
-}
-
 export function isRestorePayloadCompatible(input: {
 	targetOp: "upsert" | "delete";
 	targetBlobId: string | null;

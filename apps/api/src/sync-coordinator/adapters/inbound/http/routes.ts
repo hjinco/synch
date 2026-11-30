@@ -1,3 +1,4 @@
+import { vaultParams, blobParams } from "../../../../platform/http/vault-params";
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
@@ -8,42 +9,15 @@ import {
 	BLOB_SIZE_HEADER,
 	parseBlobSizeHeader,
 } from "../../../../platform/http/blob-size";
-import {
-	parseBearerToken,
-	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "../../../../sync-access/application";
-import type {
-	SyncPauseState,
-	SyncRepairResult,
-} from "../../../application/dto/sync-repair";
-import type {
-	SocketSession,
-	VaultStateLimits,
-} from "../../../application/dto/types";
+import { readSyncTokenFromRequest } from "../../../../sync-access/adapters/inbound/http/request-auth";
+import type { CoordinatorApi } from "../../../application/services/bind-coordinator-api";
+import type { SocketSession } from "../../../application/dto/types";
 
-export interface CoordinatorHttpServices {
-	setSyncPause(vaultId: string, reason: string | null): { syncPause: SyncPauseState | null };
-	repairSyncState(vaultId: string): Promise<SyncRepairResult>;
-	readSyncPause(vaultId: string): SyncPauseState | null;
-	stageBlob(
-		token: string | null,
-		vaultId: string,
-		blobId: string,
-		sizeBytes: number,
-	): Promise<void>;
-	abortStagedBlob(vaultId: string, blobId: string): Promise<void>;
-	applyVaultPolicy(
-		vaultId: string,
-		limits: VaultStateLimits,
-	): Promise<{ applied: boolean }>;
-	purgeVault(vaultId: string): Promise<void>;
-	prepareSocketSession(
-		token: string | null,
-		vaultId: string,
-	): Promise<SocketSession>;
-	completeSocketOpen(): Promise<void>;
-	assertSessionAccess(session: SocketSession): void;
-}
+export type CoordinatorHttpServices = Pick<CoordinatorApi,
+	| "setSyncPause" | "repairSyncState" | "readSyncPause"
+	| "stageBlob" | "abortStagedBlob" | "applyVaultPolicy" | "purgeVault"
+	| "prepareSocketSession" | "completeSocketOpen" | "assertSessionAccess"
+>;
 
 export type CoordinatorSocketHandshake = {
 	openSocket(request: Request, session: SocketSession): Promise<Response>;
@@ -72,7 +46,7 @@ export function createCoordinatorApp(deps: {
 	);
 	app.post("/internal/v1/vaults/:vaultId/authorize", async (c) => {
 		if (!deps.authorize) return c.json({ error: "access_unavailable" }, 503);
-		await deps.authorize(readSyncToken(c.req.raw), c.req.param("vaultId"));
+		await deps.authorize(readSyncTokenFromRequest(c.req.raw), c.req.param("vaultId"));
 		return c.json({ ok: true });
 	});
 	app.post("/internal/v1/vaults/:vaultId/sharing-refresh", async (c) => {
@@ -82,12 +56,7 @@ export function createCoordinatorApp(deps: {
 
 	app.post(
 		"/internal/v1/vaults/:vaultId/sync-repair",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			return c.json(await deps.services.repairSyncState(vaultId));
@@ -96,12 +65,7 @@ export function createCoordinatorApp(deps: {
 
 	app.get(
 		"/internal/v1/vaults/:vaultId/sync-state",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			return c.json({ syncPause: deps.services.readSyncPause(vaultId) });
@@ -110,13 +74,7 @@ export function createCoordinatorApp(deps: {
 
 	app.put(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-				blobId: z.string().trim().min(1),
-			}),
-		),
+		blobParams,
 		async (c) => {
 			const { vaultId, blobId } = c.req.valid("param");
 			const sizeBytes = parseBlobSizeHeader(
@@ -132,7 +90,7 @@ export function createCoordinatorApp(deps: {
 				);
 			}
 			await deps.services.stageBlob(
-				readSyncToken(c.req.raw),
+				readSyncTokenFromRequest(c.req.raw),
 				vaultId,
 				blobId,
 				sizeBytes,
@@ -143,13 +101,7 @@ export function createCoordinatorApp(deps: {
 
 	app.delete(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-				blobId: z.string().trim().min(1),
-			}),
-		),
+		blobParams,
 		async (c) => {
 			const { vaultId, blobId } = c.req.valid("param");
 			await deps.services.abortStagedBlob(vaultId, blobId);
@@ -159,12 +111,7 @@ export function createCoordinatorApp(deps: {
 
 	app.put(
 		"/internal/v1/vaults/:vaultId/policy",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		zValidator(
 			"json",
 			z.object({
@@ -184,12 +131,7 @@ export function createCoordinatorApp(deps: {
 
 	app.post(
 		"/internal/v1/vaults/:vaultId/purge",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			await deps.services.purgeVault(vaultId);
@@ -199,12 +141,7 @@ export function createCoordinatorApp(deps: {
 
 	app.get(
 		"/v1/vaults/:vaultId/socket",
-		zValidator(
-			"param",
-			z.object({
-				vaultId: z.string().trim().min(1),
-			}),
-		),
+		vaultParams,
 		async (c) => {
 			const request = c.req.raw;
 			if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -219,7 +156,7 @@ export function createCoordinatorApp(deps: {
 
 			const { vaultId } = c.req.valid("param");
 			const session = await deps.services.prepareSocketSession(
-				readSyncToken(request),
+				readSyncTokenFromRequest(request),
 				vaultId,
 			);
 			deps.services.assertSessionAccess(session);
@@ -244,17 +181,4 @@ export function createCoordinatorApp(deps: {
 	);
 
 	return app;
-}
-
-function readSyncToken(request: Request): string | null {
-	const bearer = parseBearerToken(request.headers.get("authorization"));
-	if (bearer) return bearer;
-	const protocols = request.headers.get("sec-websocket-protocol") ?? "";
-	for (const protocol of protocols.split(",").map((value) => value.trim())) {
-		if (protocol.startsWith(SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX)) {
-			const token = protocol.slice(SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX.length);
-			if (token) return token;
-		}
-	}
-	return null;
 }

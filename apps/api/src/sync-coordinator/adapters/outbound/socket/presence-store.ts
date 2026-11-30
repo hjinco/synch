@@ -1,4 +1,4 @@
-import type { PresenceSelection } from "../../../application/dto/protocol-types";
+import type { PresenceSelection } from "../../../application/dto/protocol";
 
 export const MIN_PRESENCE_UPDATE_INTERVAL_MS = 200;
 export type PresenceStoreDecision = "ok" | "throttled";

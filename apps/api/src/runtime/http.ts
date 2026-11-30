@@ -4,7 +4,7 @@ import {
 	parseCloudflareHttpConfig,
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
-import { createSubscriptionPolicyRefreshQueue } from "../composition/features/create-subscription-feature";
+import { CloudflareSubscriptionPolicyRefreshQueue } from "../subscription/adapters/outbound/cloudflare-subscription-policy-refresh-queue";
 import { createDb } from "../db/client";
 import { R2BlobObjectStorage } from "../sync-blob-transfer/adapters/outbound/r2-object-storage";
 import type { SubscriptionPolicyRefreshMessage } from "../subscription/application";
@@ -64,7 +64,7 @@ export function createRuntimeApp(env: CloudflareRuntimeEnv, request: Request) {
 				publicBaseUrl: config.authBaseUrl,
 				wwwBaseUrl: config.corsOrigin,
 				onSubscriptionUpsert: async (organizationId) => {
-					const queue = createSubscriptionPolicyRefreshQueue(
+					const queue = new CloudflareSubscriptionPolicyRefreshQueue(
 						requireBinding<Queue<SubscriptionPolicyRefreshMessage>>(
 							env.POLICY_REFRESH_QUEUE,
 							"POLICY_REFRESH_QUEUE",
