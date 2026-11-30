@@ -86,6 +86,83 @@ async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncSt
 }
 
 describe("SyncAutoLoop lifecycle", () => {
+  it("finishes queued history reads before starting sync, even if the first read fails", async () => {
+    const { autoLoop, sessions } = createLoop();
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const first = autoLoop.withHistorySession(async () => {
+      reading.resolve();
+      await release.promise;
+      throw new Error("history read failed");
+    });
+    await reading.promise;
+    const second = autoLoop.withHistorySession(async (session) => session);
+    const starting = autoLoop.start();
+    const activeRead = autoLoop.withHistorySession(async (session) => session);
+    const failure = expect(first).rejects.toThrow("history read failed");
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const openedDuringFirstRead = sessions.length;
+    release.resolve();
+    const [, isolated, , active] = await Promise.all([failure, second, starting, activeRead]);
+
+    expect(openedDuringFirstRead).toBe(1);
+    expect(sessions).toHaveLength(3);
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    expect(isolated).toBe(sessions[1]);
+    expect(isolated.close).toHaveBeenCalledOnce();
+    expect(active).toBe(sessions[2]);
+    expect(active.close).not.toHaveBeenCalled();
+  });
+
+  it("waits for a stopped auto-sync handshake before opening paused history", async () => {
+    const handshaking = deferred<void>();
+    const finishHandshake = deferred<void>();
+    const closeOldSocket = vi.fn();
+    const client = createRealtimeClient();
+    const open = vi.spyOn(client, "openSession").mockImplementationOnce(async (...args) => {
+      handshaking.resolve();
+      await finishHandshake.promise;
+      const session = await createRealtimeClient().openSession(...args);
+      session.close = closeOldSocket;
+      return session;
+    });
+    const { autoLoop } = createLoop({ realtimeClient: client });
+    const starting = autoLoop.start();
+    await handshaking.promise;
+    autoLoop.stop("auto-sync");
+
+    const history = autoLoop.withHistorySession(async () => {
+      expect(closeOldSocket).toHaveBeenCalledOnce();
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const opensBeforeHandshakeFinished = open.mock.calls.length;
+    finishHandshake.resolve();
+    await Promise.all([starting, history]);
+    expect(opensBeforeHandshakeFinished).toBe(1);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels queued history on disconnect before admitting a new connection", async () => {
+    const { autoLoop, sessions } = createLoop();
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const first = autoLoop.withHistorySession(async () => {
+      reading.resolve();
+      await release.promise;
+    });
+    await reading.promise;
+    const oldWork = vi.fn();
+    const queued = autoLoop.withHistorySession(oldWork);
+    const canceled = [first, queued].map(request => expect(request).rejects.toThrow("Sync session was stopped."));
+    autoLoop.stop();
+    const next = autoLoop.withHistorySession(async (session) => session);
+    release.resolve();
+    await Promise.all(canceled);
+    expect(await next).toBe(sessions[1]);
+    expect(sessions).toHaveLength(2);
+    expect(oldWork).not.toHaveBeenCalled();
+  });
+
   it("waits for connection initialization before completing manual sync", async () => {
     const enteredUnblock = deferred<void>();
     const finishUnblock = deferred<void>();

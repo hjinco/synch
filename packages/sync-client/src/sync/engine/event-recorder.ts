@@ -41,7 +41,7 @@ export interface SyncEventRecorderStore
     >,
     Pick<
       SyncRemoteEntryStore,
-      "getRemoteStateById" | "getRemoteStateByPath"
+      "getRemoteStateById"
     >,
     Pick<
       SyncMutationStore,
@@ -281,9 +281,10 @@ export class SyncEventRecorder {
     }
 
     const store = this.requireStore();
-    const existing =
-      (await store.getLocalStateByPath(path)) ??
-      (this.deps.requireLocalStateForDelete ? null : await store.getRemoteStateByPath(path));
+    // A remote path can still point to an entry that was renamed locally.
+    const existing = this.deps.requireLocalStateForDelete
+      ? await store.getLocalStateByPath(path)
+      : await store.getEntryByPath(path);
     if (!existing) {
       return false;
     }

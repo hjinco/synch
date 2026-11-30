@@ -21,7 +21,7 @@ describe("SyncController", () => {
     vi.useRealTimers();
   });
 
-  it.each(["startup", "reload", "read retry", "deleted destination"] as const)(
+  it.each(["startup", "reload", "read retry", "deleted destination", "reused source"] as const)(
     "preserves the synced entry ID after a rename and edit during %s",
     async (scenario) => {
       const plugin = createTestPlugin();
@@ -69,6 +69,13 @@ describe("SyncController", () => {
           callbacks.get("delete")?.(replaced);
         }
         await rename("temporary.md");
+        if (scenario === "reused source") {
+          const scratch = Object.assign(new TFile(), { path: "original.md", stat: file.stat });
+          await vault.adapter.write(scratch.path, "scratch");
+          callbacks.get("create")?.(scratch);
+          await vault.adapter.remove(scratch.path);
+          callbacks.get("delete")?.(scratch);
+        }
         await controller.initializeStore("vault-1", connection.signal);
         await rename("final.md");
         await vault.adapter.write(file.path, "edited");

@@ -71,6 +71,8 @@ export interface SyncAutoLoopDeps {
   onStorageQuotaExceeded?: () => void | Promise<void>;
 }
 
+export type SyncStopScope = "auto-sync" | "all-sessions";
+
 export type SyncTerminalStopReason =
   | { type: "sync_paused"; error: Error }
   | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
@@ -86,7 +88,8 @@ export class SyncAutoLoop {
   private realtimeSession: SyncRealtimeSession | null = null;
   private connectAttempt: { generation: number; promise: Promise<void> } | null = null;
   private connectionGeneration = 0;
-  private readonly historyRequests = new Set<AbortController>();
+  private historyLifetime = new AbortController();
+  private historyQueue: Promise<void> | null = null;
   private drainPromise: Promise<void> | null = null;
   private pullOnlyPromise: Promise<void> | null = null;
   private readonly timers = new AutoSyncTimers();
@@ -121,9 +124,9 @@ export class SyncAutoLoop {
     return true;
   }
 
-  stop(): void {
+  stop(scope: SyncStopScope = "all-sessions"): void {
     this.state.stop();
-    for (const request of this.historyRequests) request.abort();
+    if (scope === "all-sessions") this.cancelIsolatedHistory();
     this.connectionGeneration += 1;
     const session = this.realtimeSession;
     this.realtimeSession = null;
@@ -202,7 +205,7 @@ export class SyncAutoLoop {
    */
   async pullOnlyOnce(): Promise<void> {
     this.assertNoPullOnlySession();
-    if (this.isActive() || this.connectAttempt || this.drainPromise || this.historyRequests.size) {
+    if (this.isActive() || this.connectAttempt || this.drainPromise || this.historyQueue) {
       throw new Error(
         "Pull-only sync requires the auto-sync loop and all in-flight sync work to be stopped.",
       );
@@ -259,6 +262,7 @@ export class SyncAutoLoop {
 
   async ensureRealtimeSession(): Promise<void> {
     const run = this.state.generation;
+    if (this.historyQueue) await this.historyQueue;
     while (this.state.isCurrent(run)) {
       // The socket is assigned before initialization finishes. Every caller
       // must join that initialization before treating the session as ready.
@@ -281,22 +285,37 @@ export class SyncAutoLoop {
     }
   }
 
+  cancelIsolatedHistory(): void {
+    if (!this.historyQueue) return;
+    this.historyLifetime.abort();
+    this.historyLifetime = new AbortController();
+  }
+
   async withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
     if (this.isActive()) return this.withRealtimeSession(work);
     this.assertNoPullOnlySession();
     const store = this.deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
 
-    const request = new AbortController();
-    this.historyRequests.add(request);
-    try {
+    // The server allows one socket per device and vault. Also wait for any
+    // handshake that was still in flight when the previous auto loop stopped.
+    const previous = this.historyQueue ?? this.connectAttempt?.promise;
+    const { signal } = this.historyLifetime;
+    const open = async () => {
+      if (signal.aborted) throw new Error("Sync session was stopped.");
       const cursor = await store.getCursor();
-      return await withIsolatedSession(this.deps, cursor, (session) => {
+      return withIsolatedSession(this.deps, cursor, (session) => {
         assertServerCursor(cursor, session.serverCursor);
         return work(session);
-      }, request.signal);
+      }, signal);
+    };
+    const request = previous ? previous.then(open, open) : open();
+    const done = request.then(() => {}, () => {});
+    this.historyQueue = done;
+    try {
+      return await request;
     } finally {
-      this.historyRequests.delete(request);
+      if (this.historyQueue === done) this.historyQueue = null;
     }
   }
 

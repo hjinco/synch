@@ -51,6 +51,7 @@ export class SynchReadinessCoordinator {
 
   connectionChanged(change: "vault" | "authentication"): void {
     this.connection.lifetime.abort();
+    this.deps.syncController.stopAutoSyncAndMarkNotReady();
     if (change === "authentication") this.deps.syncController.restartVaultEvents();
     else this.deps.syncController.discardVaultEvents();
     this.connection = new ConnectionReadiness();

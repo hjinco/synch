@@ -38,6 +38,7 @@ import {
 import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-client/store";
 import {
   type ReconcileOnceResult,
+  type SyncStopScope,
   type SyncDeletedEntriesPage,
   type SyncDeletedEntriesRestoreResult,
   type SyncDeletedEntriesPurgeResult,
@@ -269,7 +270,7 @@ export class SyncController {
   }
 
   stopAutoSyncAndMarkPaused(): void {
-    this.stopSyncAndClearSubscriptions();
+    this.stopSyncAndClearSubscriptions("auto-sync");
     this.setSyncStatus("paused");
   }
 
@@ -792,12 +793,12 @@ export class SyncController {
     }, intervalMs);
   }
 
-  private stopSyncAndClearSubscriptions(): void {
+  private stopSyncAndClearSubscriptions(scope: SyncStopScope = "all-sessions"): void {
     this.realtimeSync = {};
     this.stopPeriodicSync();
     this.syncEngine.setStorageStatusWatching(false);
     this.syncEngine.setPresenceWatching(false);
-    this.syncEngine.stopAutoSync();
+    this.syncEngine.stopAutoSync(scope);
     this.setStorageStatus(null);
   }
 

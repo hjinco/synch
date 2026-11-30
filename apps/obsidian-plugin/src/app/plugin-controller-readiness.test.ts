@@ -80,8 +80,34 @@ describe("SynchPluginController readiness reconciliation", () => {
       await store.close();
     }
     mockOnlineReadinessRequests();
+    const pageRequested = Promise.withResolvers<void>();
+    const sendPage = Promise.withResolvers<void>();
     const openSocket = vi.fn();
-    vi.stubGlobal("WebSocket", openSocket);
+    class HistorySocket extends EventTarget {
+      constructor() {
+        super();
+        openSocket();
+        queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      }
+      send(data: string): void {
+        const { type, requestId } = JSON.parse(data);
+        const reply = (body: object) => this.dispatchEvent(new MessageEvent("message", {
+          data: JSON.stringify({ ...body, requestId }),
+        }));
+        if (type === "hello") {
+          queueMicrotask(() => reply({ type: "hello_ack", cursor: 0,
+            policy: { storageLimitBytes: 1000, maxFileSizeBytes: 100 },
+            storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000 } }));
+        } else if (type === "list_entry_versions") {
+          pageRequested.resolve();
+          void sendPage.promise.then(() => reply({ type: "entry_versions_listed", versions: [], hasMore: false, nextBefore: null }));
+        }
+      }
+      close(): void {
+        this.dispatchEvent(new Event("close"));
+      }
+    }
+    vi.stubGlobal("WebSocket", HistorySocket);
     const list = vi.spyOn(SyncEngine.prototype, "listEntryVersionsForPath");
     const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
     try {
@@ -95,8 +121,15 @@ describe("SynchPluginController readiness reconciliation", () => {
       expect(list).not.toHaveBeenCalled();
       expect(openSocket).not.toHaveBeenCalled();
 
+      const page = view.refresh("manual");
+      await pageRequested.promise;
+      const pause = vi.spyOn(SyncController.prototype, "stopAutoSyncAndMarkPaused");
+      controller.queueAutoSyncResume();
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      sendPage.resolve();
+      await page;
+      expect(getCreatedElementTexts()).toContain(t("version.empty"));
       list.mockResolvedValue(null);
-      await view.refresh("manual");
       expect(list).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
       expect(controller.isSyncEnabled()).toBe(false);
       await view.refresh();
@@ -106,6 +139,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       await controller.setSyncEnabled(true);
       expect(list).toHaveBeenCalledTimes(2);
     } finally {
+      sendPage.resolve();
       await controller.stop();
       vi.unstubAllGlobals();
     }
