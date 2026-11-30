@@ -251,8 +251,12 @@ export class SyncController {
     return await this.syncEngine.readLocalVaultId();
   }
 
+  private hasAuthenticatedVaultSession(): boolean {
+    return this.deps.hasActiveRemoteVaultSession() && this.deps.hasAuthenticatedSession();
+  }
+
   async detachLocalVaultFromServer(): Promise<void> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return;
     }
 
@@ -353,7 +357,7 @@ export class SyncController {
 
   async ensureAutoSyncState(): Promise<void> {
     this.serverPaused = false;
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       this.stopSyncAndClearSubscriptions();
       if (this.shouldShowOfflineBeforeReady()) {
         this.setSyncStatus("offline");
@@ -389,7 +393,7 @@ export class SyncController {
   async resumeAutoSync(): Promise<void> {
     this.serverPaused = false;
     try {
-      if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+      if (!this.hasAuthenticatedVaultSession()) {
         if (this.shouldShowOfflineBeforeReady()) {
           this.setSyncStatus("offline");
         }
@@ -407,10 +411,7 @@ export class SyncController {
         if (this.periodicSyncTimer || this.periodicSyncPromise) {
           return;
         }
-        const started = await this.syncEngine.startAutoSync();
-        if (!started) {
-          await this.syncEngine.resumeAutoSyncConnection();
-        }
+        await this.startOrResumeConnection();
         if (this.serverPaused) return;
         await this.runPeriodicSyncAndSchedule();
         return;
@@ -419,15 +420,18 @@ export class SyncController {
       const wasPeriodic = this.periodicSyncEnabled;
       await this.stopPeriodicSyncAndWait();
       this.syncEngine.setStorageStatusWatching(true);
-      const started = await this.syncEngine.startAutoSync();
-      if (!started) {
-        await this.syncEngine.resumeAutoSyncConnection();
-      }
+      await this.startOrResumeConnection();
       if (wasPeriodic) {
         await this.syncEngine.syncNow();
       }
     } catch (error) {
       await this.handleSyncError(error, "auto_sync_resume");
+    }
+  }
+
+  private async startOrResumeConnection(): Promise<void> {
+    if (!await this.syncEngine.startAutoSync()) {
+      await this.syncEngine.resumeAutoSyncConnection();
     }
   }
 
@@ -454,7 +458,7 @@ export class SyncController {
   async syncNow(): Promise<void> {
     await this.fileRuleUpdates;
     if (this.serverPaused) return;
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return;
     }
 
@@ -547,7 +551,7 @@ export class SyncController {
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return [];
     }
 
@@ -559,9 +563,7 @@ export class SyncController {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEngineEntryVersionsPage | null> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before viewing version history.");
-    }
+    this.requireVaultSession("viewing version history");
     return await this.syncEngine.listEntryVersionsForPath(path, before, limit);
   }
 
@@ -569,16 +571,12 @@ export class SyncController {
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before previewing version history.");
-    }
+    this.requireVaultSession("previewing version history");
     return await this.syncEngine.previewEntryVersionForPath(path, version);
   }
 
   async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before restoring version history.");
-    }
+    this.requireVaultSession("restoring version history");
     await this.syncEngine.restoreEntryVersionForPath(path, version);
   }
 
@@ -586,27 +584,21 @@ export class SyncController {
     before: DeletedEntryPageCursor | null,
     limit: number,
   ): Promise<SyncDeletedEntriesPage> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before viewing deleted files.");
-    }
+    this.requireVaultSession("viewing deleted files");
     return await this.syncEngine.listDeletedEntries(before, limit);
   }
 
   async restoreDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesRestoreResult> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before restoring deleted files.");
-    }
+    this.requireVaultSession("restoring deleted files");
     return await this.syncEngine.restoreDeletedEntries(entries);
   }
 
   async purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before purging deleted files.");
-    }
+    this.requireVaultSession("purging deleted files");
     return await this.syncEngine.purgeDeletedEntries(entries);
   }
 
@@ -614,10 +606,14 @@ export class SyncController {
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before previewing deleted files.");
-    }
+    this.requireVaultSession("previewing deleted files");
     return await this.syncEngine.previewDeletedEntry(entryId, fallbackPath);
+  }
+
+  private requireVaultSession(action: string): void {
+    if (!this.hasAuthenticatedVaultSession()) {
+      throw new Error(`Connect and sign in before ${action}.`);
+    }
   }
 
   private setSyncStatus(status: UserVisibleSyncState): void {

@@ -86,6 +86,19 @@ async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncSt
 }
 
 describe("SyncAutoLoop lifecycle", () => {
+  it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
+    const close = vi.fn();
+    const { autoLoop, pullOnce, pushPendingMutations } = createLoop({
+      realtimeClient: createRealtimeClient(undefined, session => { session.close = close; }, 1),
+    });
+    expect(await autoLoop.withHistorySession(async session => session.serverCursor)).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    autoLoop.notifyLocalChange();
+    expect(await autoLoop.syncNow()).toBe(false);
+    expect(pullOnce).not.toHaveBeenCalled();
+    expect(pushPendingMutations).not.toHaveBeenCalled();
+  });
+
   it("finishes queued history reads before starting sync, even if the first read fails", async () => {
     const { autoLoop, sessions } = createLoop();
     const reading = deferred<void>();
@@ -155,12 +168,14 @@ describe("SyncAutoLoop lifecycle", () => {
     const queued = autoLoop.withHistorySession(oldWork);
     const canceled = [first, queued].map(request => expect(request).rejects.toThrow("Sync session was stopped."));
     autoLoop.stop();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
     const next = autoLoop.withHistorySession(async (session) => session);
     release.resolve();
     await Promise.all(canceled);
     expect(await next).toBe(sessions[1]);
     expect(sessions).toHaveLength(2);
     expect(oldWork).not.toHaveBeenCalled();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
   });
 
   it("waits for connection initialization before completing manual sync", async () => {

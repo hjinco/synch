@@ -23,7 +23,7 @@ import { SyncAutoLoopState, type SyncConnectionState } from "./auto-sync-state";
 import { SyncSessionSubscriptions } from "./auto-sync-subscriptions";
 import { AutoSyncTimers } from "./auto-sync-timers";
 import { PendingSyncWorkQueue } from "./auto-sync-work-queue";
-import { pullWithReadOnlySession, withIsolatedSession } from "./pull-only-session";
+import { assertServerCursor, pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
 import type { PullMode } from "./pull-entry-state-internal";
 
 const DEFAULT_PUSH_DEBOUNCE_MS = 100;
@@ -304,10 +304,7 @@ export class SyncAutoLoop {
     const open = async () => {
       if (signal.aborted) throw new Error("Sync session was stopped.");
       const cursor = await store.getCursor();
-      return withIsolatedSession(this.deps, cursor, (session) => {
-        assertServerCursor(cursor, session.serverCursor);
-        return work(session);
-      }, signal);
+      return withIsolatedSession(this.deps, cursor, work, { signal });
     };
     const request = previous ? previous.then(open, open) : open();
     const done = request.then(() => {}, () => {});
@@ -858,15 +855,6 @@ function guardRealtimeCallbacks(
 
 function isRealtimeConnectionError(error: unknown): boolean {
   return error instanceof SyncRealtimeConnectionError;
-}
-
-function assertServerCursor(cursor: number, serverCursor: number): void {
-  if (cursor > serverCursor) {
-    throw new SyncRealtimeError(
-      "cursor_ahead_of_server",
-      "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
-    );
-  }
 }
 
 function isCursorAheadOfServerError(error: unknown): error is SyncRealtimeError {

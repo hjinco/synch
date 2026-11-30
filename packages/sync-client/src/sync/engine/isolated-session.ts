@@ -31,14 +31,8 @@ export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promis
   }
 
   const cursor = await store.getCursor();
-  await withIsolatedSession(deps, cursor, async (session) => {
-    if (cursor > session.serverCursor) {
-      throw new SyncRealtimeError(
-        "cursor_ahead_of_server",
-        "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
-      );
-    }
-    await deps.pullOnce(session, "read-only");
+  await withIsolatedSession(deps, cursor, session => deps.pullOnce(session, "read-only"), {
+    cursorMismatchMessage: "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
   });
 }
 
@@ -47,7 +41,7 @@ export async function withIsolatedSession<T>(
   deps: Pick<PullOnlySessionDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">,
   cursor: number,
   work: (session: SyncRealtimeSession) => Promise<T>,
-  signal?: AbortSignal,
+  { signal, cursorMismatchMessage }: { signal?: AbortSignal; cursorMismatchMessage?: string } = {},
 ): Promise<T> {
   let sessionError: Error | null = null;
   const throwIfSessionFailed = () => {
@@ -86,6 +80,7 @@ export async function withIsolatedSession<T>(
   signal?.addEventListener("abort", close, { once: true });
   try {
     throwIfSessionFailed();
+    assertServerCursor(cursor, session.serverCursor, cursorMismatchMessage);
     const result = await work(session);
     throwIfSessionFailed();
     return result;
@@ -93,4 +88,12 @@ export async function withIsolatedSession<T>(
     signal?.removeEventListener("abort", close);
     close();
   }
+}
+
+export function assertServerCursor(
+  cursor: number,
+  serverCursor: number,
+  message = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
+): void {
+  if (cursor > serverCursor) throw new SyncRealtimeError("cursor_ahead_of_server", message);
 }

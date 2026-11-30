@@ -3,7 +3,7 @@ import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, encryptSyncBlob, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
 import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
@@ -11,6 +11,7 @@ import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
 
 import { createTestPlugin } from "../test-support/test-plugin";
 import { t } from "../i18n";
+import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
 import { SyncEngine } from "@synch/sync-client/engine";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
@@ -26,61 +27,30 @@ describe("SyncController", () => {
     async (scenario) => {
       const plugin = createTestPlugin();
       const vault = plugin.app.vault;
-      const file = Object.assign(new TFile(), { path: "original.md", stat: { size: 4, mtime: 1, ctime: 1 } });
-      const callbacks = new Map<string, (file: TFile, oldPath?: string) => void>();
-      Object.assign(plugin, { registerEvent: vi.fn() });
-      Object.assign(vault, {
-        on: (name: string, callback: (file: TFile, oldPath?: string) => void) => callbacks.set(name, callback),
-        getFiles: () => [file],
-        getAbstractFileByPath: (path: string) => path === file.path ? file : null,
-        readBinary: (current: TFile) => vault.adapter.readBinary(current.path),
-      });
       const deps = createDeps({ plugin });
       let controller = new SyncController(deps);
       let connection = new AbortController();
       const store = await createDexieSyncStore(plugin);
       try {
-        await vault.adapter.write(file.path, "seed");
-        const base = new Uint8Array(await vault.readBinary(file));
-        const baseHash = await hashBytes(base);
-        await store.putBlob({
-          blobId: "old-blob", hash: baseHash, cachedAt: 1,
-          encryptedBytes: await encryptSyncBlob(deps.getRemoteVaultKey(), base, { blobId: "old-blob" }),
-        });
-        await store.upsertEntry({
-          entryId: "synced-note", path: file.path, revision: 3, blobId: "old-blob",
-          hash: baseHash,
-          deleted: false, updatedAt: 1, localMtime: 1, localSize: 4,
-        });
+        const { file, entry, emit, rename, edit } = await seedStartupNote(plugin, store, deps.getRemoteVaultKey());
         controller.registerVaultEvents();
 
-        const rename = async (nextPath: string) => {
-          const oldPath = file.path;
-          await vault.adapter.rename(oldPath, nextPath);
-          file.path = nextPath;
-          callbacks.get("rename")?.(file, oldPath);
-        };
         if (scenario === "deleted destination") {
           const replaced = Object.assign(new TFile(), { path: "final.md", stat: file.stat });
-          await store.upsertEntry({
-            entryId: "removed-note", path: replaced.path, revision: 5, blobId: "old-blob", hash: baseHash,
-            deleted: false, updatedAt: 1, localMtime: 1, localSize: 4,
-          });
-          callbacks.get("delete")?.(replaced);
+          await store.upsertEntry({ ...entry, entryId: "removed-note", path: replaced.path, revision: 5 });
+          emit("delete", replaced);
         }
         await rename("temporary.md");
         if (scenario === "reused source") {
           const scratch = Object.assign(new TFile(), { path: "original.md", stat: file.stat });
           await vault.adapter.write(scratch.path, "scratch");
-          callbacks.get("create")?.(scratch);
+          emit("create", scratch);
           await vault.adapter.remove(scratch.path);
-          callbacks.get("delete")?.(scratch);
+          emit("delete", scratch);
         }
         await controller.initializeStore("vault-1", connection.signal);
         await rename("final.md");
-        await vault.adapter.write(file.path, "edited");
-        Object.assign(file.stat, { size: 6, mtime: 2 });
-        callbacks.get("modify")?.(file);
+        await edit("edited");
         expect(await store.listDirtyEntries()).toEqual([]);
 
         if (scenario === "reload") {

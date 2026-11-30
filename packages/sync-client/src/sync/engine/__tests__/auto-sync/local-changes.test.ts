@@ -13,64 +13,6 @@ import type {
 } from "../../../remote/realtime-client";
 
 describe("SyncAutoLoop local changes", () => {
-  it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
-    const store = createTestSyncStore();
-    const close = vi.fn();
-    const pullOnce = vi.fn();
-    const pushPendingMutations = vi.fn(async () => createPushResult());
-    const loop = new SyncAutoLoop({
-      getApiBaseUrl: () => "http://127.0.0.1:8787",
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      pullOnce,
-      pushPendingMutations,
-      realtimeClient: createRealtimeClient(undefined, (session) => { session.close = close; }, 1),
-    });
-    try {
-      expect(await loop.withHistorySession(async (session) => session.serverCursor)).toBe(1);
-      expect(close).toHaveBeenCalledOnce();
-      loop.notifyLocalChange();
-      expect(await loop.syncNow()).toBe(false);
-      expect(pullOnce).not.toHaveBeenCalled();
-      expect(pushPendingMutations).not.toHaveBeenCalled();
-    } finally {
-      loop.stop();
-      await store.close();
-    }
-  });
-
-  it("cancels an isolated history request when its loop is stopped", async () => {
-    const store = createTestSyncStore();
-    const close = vi.fn();
-    let signalStart!: () => void;
-    let finishWork!: () => void;
-    const workStarted = new Promise<void>((resolve) => { signalStart = resolve; });
-    const pendingWork = new Promise<void>((resolve) => { finishWork = resolve; });
-    const loop = new SyncAutoLoop({
-      getApiBaseUrl: () => "http://127.0.0.1:8787",
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      pullOnce: vi.fn(),
-      pushPendingMutations: vi.fn(),
-      realtimeClient: createRealtimeClient(undefined, (session) => { session.close = close; }),
-    });
-    const request = loop.withHistorySession(async () => {
-      signalStart();
-      await pendingWork;
-    });
-    try {
-      await workStarted;
-      loop.stop();
-      expect(close).toHaveBeenCalledOnce();
-      finishWork();
-      await expect(request).rejects.toThrow("Sync session was stopped.");
-      expect(close).toHaveBeenCalledOnce();
-    } finally {
-      finishWork();
-      await store.close();
-    }
-  });
-
   it("keeps local changes pending until a periodic sync is requested", async () => {
     const store = createTestSyncStore();
     const pushPendingMutations = vi.fn(async () => createPushResult());

@@ -22,8 +22,7 @@ function isChange(value: unknown): value is StartupVaultChange {
 /** The first scan recovers ordinary edits. Record path changes in event order
  * until the local store can apply them, including deletes that vacate a path. */
 export class VaultEventReadiness {
-  private capturing = true;
-  private signal?: AbortSignal;
+  private state: "capturing" | "suspended" | AbortSignal = "capturing";
   private replay?: Replay;
   private pending?: StartupVaultChange[];
   private storageKey?: string;
@@ -36,11 +35,12 @@ export class VaultEventReadiness {
   }
 
   get activeConnection(): AbortSignal | null {
-    return this.signal && !this.signal.aborted ? this.signal : null;
+    if (typeof this.state === "string" || this.state.aborted) return null;
+    return this.state;
   }
 
   capture(change: StartupVaultChange, file: TFile): void {
-    if (!this.capturing) return;
+    if (this.state !== "capturing") return;
     this.changes().push(change);
     this.observedFiles.set(change, file);
     this.persist();
@@ -50,30 +50,8 @@ export class VaultEventReadiness {
     if (signal.aborted) return;
     const host: ReplayHost = this.plugin.app;
     const previous = host[replayKey];
-    const replay = async () => {
-      if (previous) await previous.catch(() => {});
-      while (!signal.aborted && this.replay && this.changes().length) {
-        const change = this.changes()[0];
-        const file = change.operation === "rename" ? this.resolveRenamedFile(change) : null;
-        await this.replay(change, file, signal);
-        if (signal.aborted) return;
-        // A crash after applying this operation can repeat only this head:
-        // no subsequent operation may claim either path until it is removed.
-        const pending = this.changes();
-        pending.shift();
-        try {
-          this.persist();
-        } catch (error) {
-          pending.unshift(change);
-          throw error;
-        }
-      }
-      if (!signal.aborted) {
-        this.signal = signal;
-        this.capturing = false;
-      }
-    };
-    const done = replay();
+    const replay = () => this.replayPending(signal);
+    const done = previous ? previous.then(replay, replay) : replay();
     host[replayKey] = done;
     try {
       await done;
@@ -83,13 +61,11 @@ export class VaultEventReadiness {
   }
 
   restart(): void {
-    this.signal = undefined;
-    this.capturing = true;
+    this.state = "capturing";
   }
 
   suspend(): void {
-    this.signal = undefined;
-    this.capturing = false;
+    this.state = "suspended";
   }
 
   discard(): void {
@@ -98,6 +74,26 @@ export class VaultEventReadiness {
     if (this.storageKey) this.plugin.app.saveLocalStorage(this.storageKey, null);
     this.pending = undefined;
     this.storageKey = undefined;
+  }
+
+  private async replayPending(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted && this.replay && this.changes().length) {
+      const change = this.changes()[0];
+      const file = change.operation === "rename" ? this.resolveRenamedFile(change) : null;
+      await this.replay(change, file, signal);
+      if (signal.aborted) return;
+
+      // Persist each acknowledgement before another change can claim the path.
+      const pending = this.changes();
+      pending.shift();
+      try {
+        this.persist();
+      } catch (error) {
+        pending.unshift(change);
+        throw error;
+      }
+    }
+    if (!signal.aborted) this.state = signal;
   }
 
   private changes(): StartupVaultChange[] {

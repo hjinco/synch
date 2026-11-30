@@ -1,4 +1,4 @@
-import { TFile, type Plugin } from "obsidian";
+import { TFile, type Plugin, type TAbstractFile } from "obsidian";
 
 import type { SyncChangeSourceContext } from "@synch/sync-client/engine";
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
@@ -20,33 +20,12 @@ export class SyncVaultEventHandler {
     const { plugin, readiness } = this.deps;
     readiness.registerReplay((change, file, signal) => this.applyPathChange(change, file, signal));
 
-    plugin.registerEvent(
-      plugin.app.vault.on("create", (file) => {
-        const syncableFile = this.deps.vaultAdapter.asSyncableFile(file);
-        const path = syncableFile?.path;
-        if (!syncableFile || !path) {
-          return;
-        }
-
-        void this.run({ operation: "create", path }, async () => {
-          await this.recordUpsert("create", path, syncableFile);
-        });
-      }),
-    );
-
-    plugin.registerEvent(
-      plugin.app.vault.on("modify", (file) => {
-        const syncableFile = this.deps.vaultAdapter.asSyncableFile(file);
-        const path = syncableFile?.path;
-        if (!syncableFile || !path) {
-          return;
-        }
-
-        void this.run({ operation: "modify", path }, async () => {
-          await this.recordUpsert("modify", path, syncableFile);
-        });
-      }),
-    );
+    plugin.registerEvent(plugin.app.vault.on("create", file => {
+      void this.fileChanged("create", file);
+    }));
+    plugin.registerEvent(plugin.app.vault.on("modify", file => {
+      void this.fileChanged("modify", file);
+    }));
 
     plugin.registerEvent(
       plugin.app.vault.on("rename", (file, oldPath) => {
@@ -114,18 +93,20 @@ export class SyncVaultEventHandler {
     this.notifyLocalChangeIfNeeded(changed, { operation, path, oldPath });
   }
 
-  private async run(
-    event: VaultFileEvent,
-    work: () => Promise<void>,
-  ): Promise<void> {
-    const connection = this.deps.readiness.activeConnection;
-    if (!connection || !this.deps.hasActiveRemoteVaultSession()) {
-      return;
-    }
+  private async fileChanged(operation: "create" | "modify", file: TAbstractFile): Promise<void> {
+    const syncableFile = this.deps.vaultAdapter.asSyncableFile(file);
+    if (!syncableFile?.path) return;
 
+    const connection = this.deps.readiness.activeConnection;
+    if (!connection || !this.deps.hasActiveRemoteVaultSession()) return;
+
+    // Obsidian can rename the same TFile while the mutation is queued.
+    const path = syncableFile.path;
     await this.deps.runLocalMutationWork(async () => {
-      if (this.deps.readiness.activeConnection === connection) await work();
-    }, event.operation).catch(error => this.reportError(event, error, connection));
+      if (this.deps.readiness.activeConnection === connection) {
+        await this.recordUpsert(operation, path, syncableFile);
+      }
+    }, operation).catch(error => this.reportError({ operation, path }, error, connection));
   }
 
   private reportError(event: VaultFileEvent, error: unknown, connection: AbortSignal): void {
