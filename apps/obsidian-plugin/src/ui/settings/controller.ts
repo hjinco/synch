@@ -35,7 +35,7 @@ export interface SynchSettingsController {
   retrySubscriptionStatusCheck(): Promise<void>;
   openBillingManagementPage(): void;
   openUpgradePage(): void;
-  getAuthReadiness(): AuthReadiness;
+  getAuthReadiness(): AuthReadiness | { state: "checking" };
   getAuthStatusLabel(): string;
   getSyncState(): SynchSyncState;
   getSyncPercent(): number;

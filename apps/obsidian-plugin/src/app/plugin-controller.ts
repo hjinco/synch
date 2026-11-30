@@ -43,7 +43,7 @@ import { SynchConflictController } from "../ui/conflicts/conflict-controller";
 import type { ConflictAction } from "../ui/conflicts/conflict-files";
 import type { ConflictPreview } from "../ui/conflicts/conflict-preview";
 import type { SynchUiEvent } from "../ui/ui-events";
-import type { VersionHistoryViewState } from "../ui/version-history/version-history-view";
+import type { HistoryRequestSource, VersionHistoryViewState } from "../ui/version-history/version-history-view";
 import type {
   SynchDeletedFile,
   SynchDeletedFileCursor,
@@ -88,6 +88,7 @@ export interface SynchPluginControllerDeps {
 
 export class SynchPluginController implements SynchSettingsController {
   private readonly lifetime = new AbortController();
+  private startup: Promise<void> | null = null;
   private readonly plugin = this.deps.plugin;
   private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
   private diagnosticsUnsubscribe: (() => void) | null = null;
@@ -240,6 +241,8 @@ export class SynchPluginController implements SynchSettingsController {
     remoteVaultManager: this.remoteVaultManager,
     sessionStore: this.sessionStore,
     signal: this.lifetime.signal,
+    onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
+    waitForStartup: () => this.waitForStartup(),
     isPluginUpdateRequired: () => this.updateService.isPluginUpdateRequired(),
     refreshAuthReadiness: async () => await this.authManager.refreshReadiness(),
     isSyncEnabled: () => this.isSyncEnabled(),
@@ -256,6 +259,7 @@ export class SynchPluginController implements SynchSettingsController {
   private readonly versionHistoryController = new SynchVersionHistoryController({
     plugin: this.plugin,
     syncController: this.syncController,
+    isSyncEnabled: () => this.isSyncEnabled(),
     getSyncFileRules: () => this.getSyncFileRules(),
     hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
@@ -294,8 +298,8 @@ export class SynchPluginController implements SynchSettingsController {
     });
   }
 
-  async initialize(): Promise<void> {
-    await this.diagnostics.initialize();
+  async initialize(layoutReady: Promise<void>): Promise<void> {
+    void this.diagnostics.initialize();
     await this.pluginDataStore.initialize();
     await this.sessionStore.migrateLegacySecrets();
     await this.sessionStore.loadStoredRemoteVaultKeySecret();
@@ -304,9 +308,28 @@ export class SynchPluginController implements SynchSettingsController {
     this.sessionStore.setStoredRemoteVaultId(storedConnection?.remoteVaultId ?? null);
     if (!this.hasConnectedRemoteVault()) this.syncController.discardVaultEvents();
     if (!this.lifetime.signal.aborted) {
-      await this.updateService.checkServerCompatibility(this.lifetime.signal);
-      if (!this.lifetime.signal.aborted) await this.authManager.initialize();
+      this.startup = this.finishStartup(layoutReady);
     }
+  }
+
+  /** Vault operations need the loaded file index and the initial server checks. */
+  async waitForStartup(): Promise<boolean> {
+    await this.startup;
+    return !this.lifetime.signal.aborted;
+  }
+
+  private async finishStartup(layoutReady: Promise<void>): Promise<void> {
+    const stopped = new Promise<void>((resolve) => {
+      this.lifetime.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    const checks = Promise.all([
+      layoutReady,
+      this.updateService.checkServerCompatibility(this.lifetime.signal),
+      this.authManager.initialize(),
+    ]);
+    await Promise.race([checks, stopped]);
+    this.startup = null;
+    this.refreshUi();
   }
 
   async stop(): Promise<void> {
@@ -389,15 +412,15 @@ export class SynchPluginController implements SynchSettingsController {
   }
 
   getAuthStatusLabel(): string {
-    return formatAuthStatusLabel(this.authManager.getAuthStatus());
+    return this.startup ? t("loading") : formatAuthStatusLabel(this.authManager.getAuthStatus());
   }
 
-  getAuthReadiness(): AuthReadiness {
-    return this.authManager.getReadiness();
+  getAuthReadiness(): AuthReadiness | { state: "checking" } {
+    return this.startup ? { state: "checking" } : this.authManager.getReadiness();
   }
 
   hasAuthenticatedSession(): boolean {
-    return this.authManager.hasAuthenticatedSession();
+    return !this.startup && this.authManager.hasAuthenticatedSession();
   }
 
   isDeviceLoginInProgress(): boolean {
@@ -458,6 +481,7 @@ export class SynchPluginController implements SynchSettingsController {
 
   async setSyncEnabled(enabled: boolean): Promise<void> {
     const request = ++this.syncEnabledRequest;
+    if (enabled && (!await this.waitForStartup() || request !== this.syncEnabledRequest)) return;
     if (enabled && this.updateService.isPluginUpdateRequired()) {
       new Notice(this.updateService.getPluginUpdateRequiredMessage());
       this.syncController.stopAutoSyncAndMarkNotReady();
@@ -501,6 +525,7 @@ export class SynchPluginController implements SynchSettingsController {
       this.refreshUi();
     }
     await this.ensureAutoSyncState();
+    if (changed && this.isSyncEnabled()) this.versionHistoryController.refreshWaitingViews();
   }
 
   getConflictPolicy(): SyncConflictPolicy {
@@ -811,8 +836,9 @@ export class SynchPluginController implements SynchSettingsController {
   async listActiveFileVersions(
     before: SynchEntryVersionCursor | null,
     limit: number,
+    source: HistoryRequestSource,
   ): Promise<VersionHistoryViewState> {
-    return await this.versionHistoryController.listActiveFileVersions(before, limit);
+    return await this.versionHistoryController.listActiveFileVersions(before, limit, source);
   }
 
   async previewActiveFileVersion(versionId: string): Promise<SynchVersionPreview> {
@@ -854,6 +880,10 @@ export class SynchPluginController implements SynchSettingsController {
     files: SynchDeletedFile[],
   ): Promise<SynchDeletedFilesPurgeResult> {
     return await this.versionHistoryController.purgeDeletedFiles(files);
+  }
+
+  finishVersionHistoryStartup(): void {
+    this.versionHistoryController.updateStoreAvailability("unavailable");
   }
 
   refreshVersionHistoryViews(): void {

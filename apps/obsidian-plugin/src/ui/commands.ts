@@ -22,80 +22,56 @@ export function registerSynchCommands(
   plugin.addCommand({
     id: "sync-now",
     name: t("sync.now"),
-    callback: async () => {
-      await controller.syncNow();
-    },
+    callback: () => controller.syncNow(),
   });
-
-  plugin.addCommand({
-    id: "sign-in-on-this-device",
-    name: t("auth.signInOnThisDevice"),
-    callback: async () => {
-      await controller.beginDeviceLogin();
-    },
-  });
-
-  plugin.addCommand({
-    id: "sign-out-on-this-device",
-    name: t("auth.signOut"),
-    callback: async () => {
-      await controller.signOutDevice();
-    },
-  });
-
   plugin.addCommand({
     id: "show-auth-status",
     name: t("auth.showStatus"),
-    callback: () => {
-      new Notice(controller.getAuthStatusLabel());
-    },
+    callback: () => { new Notice(controller.getAuthStatusLabel()); },
   });
-
-  plugin.addCommand({
-    id: "create-vault",
-    name: t("vault.create"),
-    callback: async () => {
-      await controller.createRemoteVaultFromPrompt();
-    },
-  });
-
-  plugin.addCommand({
-    id: "connect-vault",
-    name: t("vault.connect"),
-    callback: async () => {
-      await controller.connectRemoteVaultFromPrompt();
-    },
-  });
-
-  plugin.addCommand({
-    id: "disconnect-vault",
-    name: t("vault.disconnect"),
-    callback: async () => {
-      await controller.disconnectRemoteVault();
-    },
-  });
-
   plugin.addCommand({
     id: "show-vault-status",
     name: t("vault.showStatus"),
-    callback: () => {
-      new Notice(controller.getRemoteVaultStatusLabel());
-    },
+    callback: () => { new Notice(controller.getRemoteVaultStatusLabel()); },
   });
-
   plugin.addCommand({
     id: "open-version-history",
     name: t("version.header"),
-    callback: async () => {
-      await controller.openVersionHistoryPane();
-    },
+    callback: () => controller.openVersionHistoryPane(),
   });
 
   plugin.addCommand({
     id: "open-conflicts",
     name: t("conflict.openPane"),
-    callback: async () => {
-      await controller.openConflictPane();
-    },
+    callback: () => controller.openConflictPane(),
+  });
+}
+
+/** Account mutations become available once the saved session has been checked. */
+export function registerSynchAccountCommands(plugin: Plugin, controller: SynchCommandController): void {
+  plugin.addCommand({
+    id: "sign-in-on-this-device",
+    name: t("auth.signInOnThisDevice"),
+    callback: () => controller.beginDeviceLogin(),
+  });
+  plugin.addCommand({
+    id: "sign-out-on-this-device",
+    name: t("auth.signOut"),
+    callback: () => controller.signOutDevice(),
+  });
+  plugin.addCommand({
+    id: "create-vault",
+    name: t("vault.create"),
+    callback: () => controller.createRemoteVaultFromPrompt(),
+  });
+  plugin.addCommand({
+    id: "connect-vault",
+    name: t("vault.connect"),
+    callback: () => controller.connectRemoteVaultFromPrompt(),
+  });
+  plugin.addCommand({
+    id: "disconnect-vault",
+    name: t("vault.disconnect"),
+    callback: () => controller.disconnectRemoteVault(),
   });
 }

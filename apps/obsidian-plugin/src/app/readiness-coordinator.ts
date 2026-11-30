@@ -18,12 +18,14 @@ export interface SynchReadinessCoordinatorDeps {
   remoteVaultManager: RemoteVaultManager;
   sessionStore: SynchPluginSessionStore;
   signal: AbortSignal;
+  waitForStartup: () => Promise<boolean>;
   isPluginUpdateRequired: () => boolean;
   refreshAuthReadiness: () => Promise<AuthReadiness>;
   isSyncEnabled: () => boolean;
   clearSyncTokenState: () => void;
   notifyError: (error: unknown, contextKey: SynchErrorContextKey) => void;
   emitUiEvent: (event: SynchUiEvent) => void;
+  onStoreReady: () => void;
 }
 
 class ConnectionReadiness {
@@ -138,7 +140,7 @@ export class SynchReadinessCoordinator {
   ): Promise<void> {
     const connection = this.connection;
     const { signal } = connection.lifetime;
-    if (signal.aborted) return;
+    if (!await this.deps.waitForStartup() || signal.aborted) return;
     if (this.deps.isPluginUpdateRequired()) {
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
       return;
@@ -217,6 +219,7 @@ export class SynchReadinessCoordinator {
       await syncController.activateVaultEvents(signal);
       if (signal.aborted) return false;
       this.deps.emitUiEvent({ type: "file-size-blocked-changed" });
+      this.deps.onStoreReady();
       return true;
     });
   }

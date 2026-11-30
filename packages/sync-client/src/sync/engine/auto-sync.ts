@@ -23,7 +23,7 @@ import { SyncAutoLoopState, type SyncConnectionState } from "./auto-sync-state";
 import { SyncSessionSubscriptions } from "./auto-sync-subscriptions";
 import { AutoSyncTimers } from "./auto-sync-timers";
 import { PendingSyncWorkQueue } from "./auto-sync-work-queue";
-import { pullWithReadOnlySession } from "./pull-only-session";
+import { pullWithReadOnlySession, withIsolatedSession } from "./pull-only-session";
 import type { PullMode } from "./pull-entry-state-internal";
 
 const DEFAULT_PUSH_DEBOUNCE_MS = 100;
@@ -86,6 +86,7 @@ export class SyncAutoLoop {
   private realtimeSession: SyncRealtimeSession | null = null;
   private connectAttempt: { generation: number; promise: Promise<void> } | null = null;
   private connectionGeneration = 0;
+  private readonly historyRequests = new Set<AbortController>();
   private drainPromise: Promise<void> | null = null;
   private pullOnlyPromise: Promise<void> | null = null;
   private readonly timers = new AutoSyncTimers();
@@ -122,6 +123,7 @@ export class SyncAutoLoop {
 
   stop(): void {
     this.state.stop();
+    for (const request of this.historyRequests) request.abort();
     this.connectionGeneration += 1;
     const session = this.realtimeSession;
     this.realtimeSession = null;
@@ -200,7 +202,7 @@ export class SyncAutoLoop {
    */
   async pullOnlyOnce(): Promise<void> {
     this.assertNoPullOnlySession();
-    if (this.isActive() || this.connectAttempt || this.drainPromise) {
+    if (this.isActive() || this.connectAttempt || this.drainPromise || this.historyRequests.size) {
       throw new Error(
         "Pull-only sync requires the auto-sync loop and all in-flight sync work to be stopped.",
       );
@@ -276,6 +278,25 @@ export class SyncAutoLoop {
       if (attempt.generation === this.connectionGeneration || this.timers.has("reconnect")) {
         return;
       }
+    }
+  }
+
+  async withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
+    if (this.isActive()) return this.withRealtimeSession(work);
+    this.assertNoPullOnlySession();
+    const store = this.deps.getSyncStore();
+    if (!store) throw new Error("Sync store is not initialized.");
+
+    const request = new AbortController();
+    this.historyRequests.add(request);
+    try {
+      const cursor = await store.getCursor();
+      return await withIsolatedSession(this.deps, cursor, (session) => {
+        assertServerCursor(cursor, session.serverCursor);
+        return work(session);
+      }, request.signal);
+    } finally {
+      this.historyRequests.delete(request);
     }
   }
 
@@ -393,12 +414,7 @@ export class SyncAutoLoop {
       }
 
       this.realtimeSession = session;
-      if (cursor > session.serverCursor) {
-        throw new SyncRealtimeError(
-          "cursor_ahead_of_server",
-          "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
-        );
-      }
+      assertServerCursor(cursor, session.serverCursor);
       this.reconnectAttempt = 0;
       this.timers.clear("reconnect");
       this.subscriptions.restore(session);
@@ -823,6 +839,15 @@ function guardRealtimeCallbacks(
 
 function isRealtimeConnectionError(error: unknown): boolean {
   return error instanceof SyncRealtimeConnectionError;
+}
+
+function assertServerCursor(cursor: number, serverCursor: number): void {
+  if (cursor > serverCursor) {
+    throw new SyncRealtimeError(
+      "cursor_ahead_of_server",
+      "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
+    );
+  }
 }
 
 function isCursorAheadOfServerError(error: unknown): error is SyncRealtimeError {

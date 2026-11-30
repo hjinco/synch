@@ -397,7 +397,7 @@ export class SyncEngine {
       getRemoteVaultKey: () => this.deps.getRemoteVaultKey(),
       blobClient: this.syncBlobClient,
       contentRuntime: this.contentRuntime,
-      withRealtimeSession: async (work) => await this.withRealtimeSession(work),
+      withRealtimeSession: (work) => this.syncAutoLoop.withHistorySession(work),
       runLocalMutationWork: async (work) => {
         await this.ensureFileRulesScanned();
         return await this.runLocalMutationWork(work);

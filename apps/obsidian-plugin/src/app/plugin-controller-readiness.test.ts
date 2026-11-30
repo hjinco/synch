@@ -1,7 +1,12 @@
+import { TFile, WorkspaceLeaf } from "obsidian";
+import { SyncEngine } from "@synch/sync-client/engine";
+import { createDexieSyncStore } from "../adapters/dexie-store";
+import { SynchVersionHistoryView } from "../ui/version-history/version-history-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getNotices,
+  getCreatedElementTexts,
   resetObsidianMocks,
   setRequestUrlMock,
 } from "../test-stubs/obsidian";
@@ -54,6 +59,56 @@ describe("SynchPluginController readiness reconciliation", () => {
     expect(controller.getRemoteVaultStatusLabel()).toBe(
       t("vault.loaded", { label: "Recovered" }),
     );
+  });
+
+  it("keeps a restored history pane offline while paused and loads it when sync is enabled", async () => {
+    const plugin = await createConnectedPlugin({ syncEnabled: false, syncIntervalMs: 0 });
+    const file = Object.assign(new TFile(), { path: "note.md" });
+    const leaf = new WorkspaceLeaf();
+    Object.assign(plugin.app, {
+      workspace: { getActiveFile: () => file, getLeavesOfType: () => [leaf] },
+      vault: { configDir: ".obsidian", getFiles: () => [file] },
+    });
+    const store = await createDexieSyncStore(plugin);
+    try {
+      await store.writeSyncConnection({ ...storedConnection(), localVaultId: await store.readLocalVaultId() });
+      await store.upsertEntry({
+        entryId: "entry-1", path: file.path, revision: 1, blobId: "blob", hash: "hash",
+        deleted: false, localMtime: 1, localSize: 2, updatedAt: 1,
+      });
+    } finally {
+      await store.close();
+    }
+    mockOnlineReadinessRequests();
+    const openSocket = vi.fn();
+    vi.stubGlobal("WebSocket", openSocket);
+    const list = vi.spyOn(SyncEngine.prototype, "listEntryVersionsForPath");
+    const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
+    try {
+      await initializePluginController(controller);
+      const view = new SynchVersionHistoryView(leaf, controller);
+      leaf.view = view;
+      await view.onOpen();
+      await controller.ensureAutoSyncState();
+      await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("sync.paused")));
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(list).not.toHaveBeenCalled();
+      expect(openSocket).not.toHaveBeenCalled();
+
+      list.mockResolvedValue(null);
+      await view.refresh("manual");
+      expect(list).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+      expect(controller.isSyncEnabled()).toBe(false);
+      await view.refresh();
+      expect(list).toHaveBeenCalledOnce();
+
+      vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
+      await controller.setSyncEnabled(true);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps startup offline as offline instead of treating the stored token as rejected", async () => {

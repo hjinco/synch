@@ -101,5 +101,6 @@ export function storedConnection(): SyncConnection {
 }
 
 export async function initializePluginController(controller: SynchPluginController): Promise<void> {
-  await controller.initialize();
+  await controller.initialize(Promise.resolve());
+  await controller.waitForStartup();
 }

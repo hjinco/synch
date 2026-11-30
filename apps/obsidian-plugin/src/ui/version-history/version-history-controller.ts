@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 
 import type {
@@ -15,6 +16,7 @@ import {
   SYNCH_VERSION_HISTORY_VIEW_TYPE,
   SynchVersionHistoryView,
   type VersionHistoryViewController,
+  type HistoryRequestSource,
   type VersionHistoryViewState,
 } from "./version-history-view";
 import { shouldSyncPath, type SyncFileRules } from "@synch/sync-client/core";
@@ -28,6 +30,7 @@ export interface SynchVersionHistoryControllerDeps {
   getSyncFileRules: () => SyncFileRules;
   hasAuthenticatedSession: () => boolean;
   hasConnectedRemoteVault: () => boolean;
+  isSyncEnabled: () => boolean;
   refreshUi: () => void;
 }
 
@@ -35,8 +38,24 @@ export class SynchVersionHistoryController
   implements VersionHistoryViewController
 {
   private readonly activeFileVersionsById = new Map<string, EntryVersion>();
+  private storeAvailability: "checking" | "unavailable" | "ready" = "checking";
+  private refreshOnStoreChange = false;
 
   constructor(private readonly deps: SynchVersionHistoryControllerDeps) {}
+
+  updateStoreAvailability(status: "unavailable" | "ready"): void {
+    // Startup can finish after a history pane has already loaded from the store.
+    if (status === "unavailable" && this.storeAvailability !== "checking") return;
+    this.storeAvailability = status;
+    this.refreshWaitingViews();
+  }
+
+  refreshWaitingViews(): void {
+    if (this.refreshOnStoreChange) {
+      this.refreshOnStoreChange = false;
+      this.refreshViews();
+    }
+  }
 
   async ensurePane(): Promise<void> {
     await this.getOrCreatePaneLeaf({ active: false, reveal: false });
@@ -76,14 +95,29 @@ export class SynchVersionHistoryController
   async listActiveFileVersions(
     before: SynchEntryVersionCursor | null,
     limit: number,
+    source: HistoryRequestSource = "automatic",
   ): Promise<VersionHistoryViewState> {
-    if (!this.deps.hasAuthenticatedSession() || !this.deps.hasConnectedRemoteVault()) {
+    if (this.storeAvailability === "checking") {
+      this.refreshOnStoreChange = true;
+      return { status: "waiting_for_store" };
+    }
+    if (
+      this.storeAvailability === "unavailable" ||
+      !this.deps.hasAuthenticatedSession() ||
+      !this.deps.hasConnectedRemoteVault()
+    ) {
+      this.refreshOnStoreChange = true;
       return {
         status: "not_connected",
         message: "Connect and sign in before viewing version history.",
       };
     }
 
+    if (source === "automatic" && !this.deps.isSyncEnabled()) {
+      this.refreshOnStoreChange = true;
+      return { status: "paused", message: t("sync.paused") };
+    }
+    this.refreshOnStoreChange = false;
     const file = this.deps.plugin.app.workspace.getActiveFile();
     if (!(file instanceof TFile)) {
       return {
