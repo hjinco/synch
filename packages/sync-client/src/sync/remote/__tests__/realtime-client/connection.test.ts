@@ -6,6 +6,7 @@ import {
 } from "../../realtime-client";
 import {
   createMutation,
+  MockWebSocket,
   openRealtimeSession,
   waitForSentMessage,
 } from "./helpers";
@@ -26,6 +27,14 @@ describe("SyncRealtimeClient connection health", () => {
     expect(session.storageUsedBytes).toBe(24_300_000);
     expect(session.storageLimitBytes).toBe(100_000_000);
     session.close();
+  });
+
+  it("rejects the handshake and closes the socket when hello_ack omits the policy", async () => {
+    const socket = new MockWebSocket();
+    const close = vi.spyOn(socket, "close");
+
+    await expect(openRealtimeSession({ socket, helloPolicy: "omitted" })).rejects.toThrow(/policy/i);
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("uses the fresh policy storage limit when the stored status is stale", async () => {

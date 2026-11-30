@@ -165,6 +165,23 @@ describe("local edits overlapping remote sync", () => {
     expect(write.mock.calls).toEqual([["note.md", "Remote title\n\nlocal line\n"]]);
   });
 
+  it("uses the host's key method to merge an edit the watcher has not recorded", async () => {
+    const test = await fixture();
+    const host = {
+      ...test.deps,
+      vaultAdapter: test.adapter,
+      blobClient: test.blobClient,
+      getSyncToken: async () => createToken(),
+      vaultKey: TEST_VAULT_KEY,
+      getRemoteVaultKey() { return this.vaultKey; },
+    };
+    await test.adapter.writeText("note.md", test.local);
+    await new SyncPullService(host).pullOnce(test.session());
+
+    await expectMerged(test);
+    expect(await test.store.getCursor()).toBe(90);
+  });
+
   it.each(["rename", "delete"] as const)("protects an unrecorded edit before a remote %s", async (op) => {
     const test = await fixture();
     const deleted = op === "delete";

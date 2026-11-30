@@ -1,5 +1,23 @@
 import type { SyncDiagnostics, SyncDiagnosticFileDirection, TransferStage } from "./types";
 
+type FileSyncEvent = { operation: "upsert" | "delete"; path: string };
+
+export interface FileSyncCallbacks {
+  onFileSyncStarted?: (event: FileSyncEvent) => void;
+  onFileSyncCompleted?: (event: FileSyncEvent & { revision: number }) => void;
+  onFileSyncFailed?: (event: FileSyncEvent & { reason: string }) => void;
+}
+
+export function fileSyncDiagnostics(
+  diagnostics: SyncDiagnostics, direction: SyncDiagnosticFileDirection,
+): FileSyncCallbacks {
+  return {
+    onFileSyncStarted: (event) => diagnostics.record({ type: "file_sync_started", direction, ...event }),
+    onFileSyncCompleted: (event) => diagnostics.record({ type: "file_sync_completed", direction, ...event }),
+    onFileSyncFailed: (event) => diagnostics.record({ type: "file_sync_failed", direction, ...event }),
+  };
+}
+
 let nextOperation = 0;
 const CHECKPOINT_BYTES = 8 * 1024 ** 2;
 

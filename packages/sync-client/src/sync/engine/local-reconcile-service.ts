@@ -19,7 +19,7 @@ import type {
 } from "../store/store";
 import type { SyncReconcileStore, SyncLocalEntryStore } from "../store/ports";
 import type { SyncVaultFile, SyncVaultScanner } from "../vault/ports";
-import { isAutoMergeTextPath } from "./text-merge-policy";
+import { shouldRequireBaseBlob } from "./text-merge-policy";
 
 const DEFAULT_RECONCILE_HASH_CONCURRENCY = 8;
 
@@ -512,13 +512,6 @@ async function applyReconcileUpdatesInChunks(
       updates.slice(index, index + RECONCILE_UPDATE_CHUNK_SIZE),
     );
   }
-}
-
-function shouldRequireBaseBlob(
-  path: string,
-  remote: RemoteSyncEntryRow | null,
-): boolean {
-  return !!remote && !remote.deleted && !!remote.blobId && isAutoMergeTextPath(path);
 }
 
 async function mapWithConcurrency<T, U>(

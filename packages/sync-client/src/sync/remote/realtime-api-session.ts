@@ -13,24 +13,12 @@ import type {
   PurgeDeletedEntryPayload,
   RealtimeSessionState,
   RestoreEntryVersionPayload,
-  SyncPolicy,
   SyncRealtimeSession,
-  SyncStorageStatus,
 } from "./realtime-types";
 import { SyncRealtimeError } from "./realtime-types";
 import type { EntryStatePageCursor, ListEntryStatesResponse } from "./changes";
 import type { SyncRealtimeSocketSession } from "./realtime-socket-session";
 import type { PresenceSelection } from "../core/presence";
-
-export function applySessionStorageLimit(
-  status: SyncStorageStatus,
-  storageLimitBytes: number,
-): SyncStorageStatus {
-  return {
-    storageUsedBytes: status.storageUsedBytes,
-    storageLimitBytes,
-  };
-}
 
 export class SyncRealtimeApiSession implements SyncRealtimeSession {
   readonly serverCursor: number;
@@ -55,16 +43,6 @@ export class SyncRealtimeApiSession implements SyncRealtimeSession {
 
   get maxFileSizeBytes(): number {
     return this.state.policy.maxFileSizeBytes;
-  }
-
-  applyPolicyUpdate(policy: SyncPolicy, storageStatus: SyncStorageStatus): SyncStorageStatus {
-    this.state.policy = policy;
-    const nextStatus = applySessionStorageLimit(
-      storageStatus,
-      policy.storageLimitBytes,
-    );
-    this.state.storageStatus = nextStatus;
-    return nextStatus;
   }
 
   watchStorageStatus(): void {

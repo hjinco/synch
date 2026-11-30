@@ -1,3 +1,5 @@
+import { PushMutationPreparer } from "./push-mutation-preparer";
+import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "./device-file-rules-version";
 import { withSyncState } from "./sync-state-coordinator";
@@ -6,14 +8,8 @@ import { SyncWorkProgress } from "./work-progress";
 import type { SyncOperationProgress } from "../runtime/user-visible-status";
 import type { SyncBlobClient } from "../remote/blob-client";
 import type { ConflictFileWriter } from "../core/conflict-file";
-import {
-  type SyncContentRuntime,
-  type SyncContentRuntimeDeps,
-} from "../core/content-runtime";
-import {
-  createSyncCryptoContext,
-  type SyncCryptoContext,
-} from "../core/crypto";
+import type { SyncContentRuntimeDeps } from "../core/content-runtime";
+import { createSyncCryptoContext } from "../core/crypto";
 import type { SyncTokenResponse } from "../remote/client";
 import type {
   CommitMutationBatchResult,
@@ -28,21 +24,17 @@ import type {
   SyncCursorStore,
   SyncMutationStore,
 } from "../store/ports";
-import {
-  type LocalFileReader,
-  PushMutationCommitter,
-  type PushConflictEvent,
-  type PushMutationStore,
-  type PreparedPushMutation,
-  type PreparePushMutationResult,
-} from "./push-mutation-committer";
+import { PushMutationCommitter } from "./push-mutation-committer";
+import type {
+  LocalFileReader, PushConflictEvent, PushMutationStore, PreparedPushMutation, PreparePushMutationResult,
+} from "./push-mutation-types";
 import { PushBlobRetryCache } from "./push-blob-retry-cache";
 
 // CPU/task fan-out stays separate from the shared source-byte budget and
 // adaptive network concurrency. Prepared results retain their byte reservation.
 const DEFAULT_PUSH_PREPARE_CONCURRENCY = 12;
 
-export interface SyncPushServiceDeps extends SyncContentRuntimeDeps {
+export interface SyncPushServiceDeps extends SyncContentRuntimeDeps, FileSyncCallbacks {
   diagnostics?: SyncDiagnostics;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPushStore | null;
@@ -56,20 +48,6 @@ export interface SyncPushServiceDeps extends SyncContentRuntimeDeps {
   onProgress?: (progress: SyncOperationProgress) => Promise<void>;
   onConflict?: (event: PushConflictEvent) => void;
   onBlockedSyncFilesChange?: () => void;
-  onFileSyncStarted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-  }) => void;
-  onFileSyncCompleted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    revision: number;
-  }) => void;
-  onFileSyncFailed?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    reason: string;
-  }) => void;
   now?: () => number;
 }
 
@@ -104,11 +82,9 @@ export interface PushPendingMutationsResult {
 export class SyncPushService {
   private readonly remotelyStagedBlobIds = new Set<string>();
   private readonly blobRetryCache: PushBlobRetryCache;
-  private readonly contentRuntime: SyncContentRuntime;
 
   constructor(private readonly deps: SyncPushServiceDeps) {
-    this.contentRuntime = deps.contentRuntime;
-    this.blobRetryCache = new PushBlobRetryCache(this.contentRuntime);
+    this.blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
   }
 
   async pushPendingMutations(
@@ -176,9 +152,23 @@ export class SyncPushService {
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     const syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
     try {
-      const mutationCommitter = this.createMutationCommitter(syncCryptoContext, assertUploadAllowed);
+      const mutationDeps = {
+        fileReader: this.deps.fileReader,
+        conflictFileWriter: this.deps.conflictFileWriter,
+        blobClient: this.deps.blobClient,
+        diagnostics: this.deps.diagnostics,
+        contentRuntime: this.deps.contentRuntime,
+        onConflict: this.deps.onConflict,
+        now: this.deps.now,
+        syncCryptoContext,
+        assertUploadAllowed,
+        isDeviceMutationExcluded: this.deps.isDeviceFileExcluded,
+        remotelyStagedBlobIds: this.remotelyStagedBlobIds,
+        blobRetryCache: this.blobRetryCache,
+      };
+      const mutationCommitter = new PushMutationCommitter(mutationDeps);
       for await (const preparedMutations of this.preparePendingMutations(
-        mutationCommitter,
+        new PushMutationPreparer(mutationDeps),
         store,
         token,
         session,
@@ -189,7 +179,7 @@ export class SyncPushService {
         deferredIds,
       )) {
         const committable: Array<{
-          mutation: (typeof preparedMutations)[number]["mutation"];
+          mutation: PendingMutationRow;
           prepared: PreparedPushMutation;
           path: string;
         }> = [];
@@ -253,13 +243,8 @@ export class SyncPushService {
         );
 
         const acceptedPushMutations: AcceptedPushMutationRow[] = [];
-        const acceptedFiles: Array<{
-          operation: "upsert" | "delete";
-          path: string;
-          revision: number;
-        }> = [];
         const rejectedPushMutations: Array<{
-          mutation: (typeof committable)[number]["mutation"];
+          mutation: PendingMutationRow;
           result: Extract<CommitMutationBatchResult, { status: "rejected" }>;
           path: string;
         }> = [];
@@ -287,11 +272,6 @@ export class SyncPushService {
             }
             cursor = Math.max(cursor, batchResult.cursor);
             acceptedCursors.push(batchResult.cursor);
-            acceptedFiles.push({
-              operation: mutation.op,
-              path,
-              revision: batchResult.revision,
-            });
             filesCreatedOrUpdated += mutation.op === "upsert" ? 1 : 0;
             filesDeleted += mutation.op === "delete" ? 1 : 0;
             mutationsPushed += 1;
@@ -312,26 +292,23 @@ export class SyncPushService {
             }));
           }
         } catch (error) {
-          for (const accepted of acceptedFiles) {
+          for (const { mutation, metadata } of acceptedPushMutations) {
             this.deps.onFileSyncFailed?.({
-              operation: accepted.operation,
-              path: accepted.path,
+              operation: mutation.op,
+              path: metadata.path,
               reason: "local_commit_failed",
             });
           }
           throw error;
         }
         progress.complete(acceptedPushMutations.map(({ mutation }) => mutation.mutationId));
-        for (const accepted of acceptedFiles) {
-          this.deps.onFileSyncCompleted?.(accepted);
+        for (const { mutation, metadata, acceptedRevision } of acceptedPushMutations) {
+          this.deps.onFileSyncCompleted?.({ operation: mutation.op, path: metadata.path, revision: acceptedRevision });
         }
 
-        mutationCommitter.forgetRemotelyStagedBlobsIfMissing(
-          rejectedPushMutations.map(({ mutation, result }) => ({
-            blobId: mutation.blobId,
-            error: result,
-          })),
-        );
+        for (const { mutation, result } of rejectedPushMutations) {
+          mutationCommitter.forgetRemotelyStagedBlobIfMissing(result, mutation.blobId);
+        }
 
         for (const { mutation, result: batchResult, path } of rejectedPushMutations) {
           let result;
@@ -349,10 +326,8 @@ export class SyncPushService {
             });
             throw error;
           }
-          conflictsCreated += result.conflictsCreated;
-          shouldPullAfterPush = shouldPullAfterPush || result.shouldPullAfterPush;
-
           if (result.status === "stale") {
+            shouldPullAfterPush = true;
             staleMutations.push({ entryId: mutation.entryId, baseRevision: mutation.baseRevision });
             this.deps.onFileSyncFailed?.({
               operation: mutation.op,
@@ -362,15 +337,9 @@ export class SyncPushService {
             mutationsRequeued += 1;
             recordRequeue(mutation.entryId);
             stopAfterCurrentBatch = true;
-            continue;
-          }
-          if (result.status === "conflict") {
-            this.deps.onFileSyncFailed?.({
-              operation: mutation.op,
-              path,
-              reason: "conflict",
-            });
-            continue;
+          } else {
+            conflictsCreated += result.conflictsCreated;
+            this.deps.onFileSyncFailed?.({ operation: mutation.op, path, reason: "conflict" });
           }
         }
         await onProgress(progress.snapshot());
@@ -450,28 +419,8 @@ export class SyncPushService {
     return unblocked;
   }
 
-  private createMutationCommitter(
-    syncCryptoContext: SyncCryptoContext,
-    assertUploadAllowed: (path: string) => void,
-  ): PushMutationCommitter {
-    return new PushMutationCommitter({
-      syncCryptoContext,
-      isDeviceMutationExcluded: this.deps.isDeviceFileExcluded,
-      assertUploadAllowed,
-      fileReader: this.deps.fileReader,
-      conflictFileWriter: this.deps.conflictFileWriter,
-      blobClient: this.deps.blobClient,
-      remotelyStagedBlobIds: this.remotelyStagedBlobIds,
-      blobRetryCache: this.blobRetryCache,
-      diagnostics: this.deps.diagnostics,
-      contentRuntime: this.contentRuntime,
-      onConflict: this.deps.onConflict,
-      now: this.deps.now,
-    });
-  }
-
   private preparePendingMutations(
-    mutationCommitter: PushMutationCommitter,
+    preparer: PushMutationPreparer,
     store: SyncPushStore,
     token: SyncTokenResponse,
     session: SyncRealtimeSession,
@@ -510,7 +459,7 @@ export class SyncPushService {
         progress.register([mutation.mutationId]);
         let path = "<unavailable>";
         try {
-          const prepared = await mutationCommitter.prepareMutationForCommit(
+          const prepared = await preparer.prepareMutationForCommit(
             store,
             token,
             mutation,

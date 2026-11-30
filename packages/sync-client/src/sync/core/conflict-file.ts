@@ -1,3 +1,5 @@
+import { ensureParentDirectories } from "../vault/vault-writer";
+
 export interface ConflictFileWriter {
   exists(path: string): Promise<boolean>;
   mkdir(path: string): Promise<void>;
@@ -30,24 +32,6 @@ export async function getAvailableConflictCopyPath(
   }
 
   return conflictPath;
-}
-
-async function ensureParentDirectories(
-  writer: Pick<ConflictFileWriter, "exists" | "mkdir">,
-  path: string,
-): Promise<void> {
-  const parts = path.split("/").slice(0, -1);
-  let current = "";
-  for (const part of parts) {
-    if (!part) {
-      continue;
-    }
-
-    current = current ? `${current}/${part}` : part;
-    if (!(await writer.exists(current))) {
-      await writer.mkdir(current);
-    }
-  }
 }
 
 function buildConflictCopyPath(

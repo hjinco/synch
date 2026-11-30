@@ -7,7 +7,9 @@ import type {
   TextMergeIntent,
 } from "../store/store";
 
-export const DEFAULT_PREPARE_CONCURRENCY = 25;
+// Group preparation is byte-budgeted; retain a separate work/network cap for
+// small files and legacy servers that do not advertise encrypted blob sizes.
+export const DEFAULT_PREPARE_CONCURRENCY = 10;
 
 export type PullMode = "bidirectional" | "read-only";
 

@@ -1,3 +1,4 @@
+import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../engine/device-file-rules-version";
 import type { SyncConflictPolicy } from "../core/conflict-policy";
 import {
@@ -48,7 +49,6 @@ import type { SyncStore } from "../store/store";
 import { getOrCreateStoredLocalVaultId } from "../store/connection";
 import type { UserVisibleSyncState } from "./user-visible-status";
 import type {
-  SyncOperationProgress,
   UserVisibleSyncProgress,
 } from "./user-visible-status";
 import type { SyncChangeSource } from "./change-source";
@@ -65,10 +65,7 @@ import {
   listBlockedSyncFiles,
   type SyncBlockedSyncFile,
 } from "../engine/file-size-blocked";
-import {
-  SyncActivityReporter,
-  type SyncActivityKind,
-} from "./sync-activity-reporter";
+import { SyncActivityReporter } from "./sync-activity-reporter";
 import { reapplyAllowedRemoteVaultConfig } from "../engine/vault-config-reapply";
 
 const HIDDEN_FOLDER_RECONCILE_INTERVAL_MS = 60_000;
@@ -139,7 +136,6 @@ export class SyncEngine {
   private readonly contentRuntime: SyncContentRuntime;
   private readonly ownsContentRuntime: boolean;
   private readonly syncEventRecorder: SyncEventRecorder;
-  private readonly syncRequestClient: SyncAuthorizedRequestClient;
   private readonly syncBlobClient: SyncBlobClient;
   private readonly transferScheduler = new TransferScheduler();
   private readonly syncPushService: SyncPushService;
@@ -171,13 +167,13 @@ export class SyncEngine {
       contentRuntime: this.contentRuntime,
     });
 
-    this.syncRequestClient = new SyncAuthorizedRequestClient({
+    const requestClient = new SyncAuthorizedRequestClient({
       getApiBaseUrl: () => this.deps.getApiBaseUrl(),
       getSyncToken: async () => await this.deps.getSyncToken(),
       invalidateSyncToken: () => this.deps.invalidateSyncToken(),
       httpClient: this.deps.httpClient,
     });
-    this.syncBlobClient = new SyncBlobClient(this.syncRequestClient, this.transferScheduler);
+    this.syncBlobClient = new SyncBlobClient(requestClient, this.transferScheduler);
     this.syncPushService = new SyncPushService({
       isDeviceFileExcluded,
       getDeviceFileRulesVersion: () => this.fileRulesVersion,
@@ -190,30 +186,8 @@ export class SyncEngine {
       blobClient: this.syncBlobClient,
       contentRuntime: this.contentRuntime,
       onConflict: (event) => this.deps.notifySyncConflict(event),
-      onBlockedSyncFilesChange: () => {
-        this.deps.onBlockedSyncFilesChange?.();
-      },
-      onFileSyncStarted: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_started",
-          direction: "upload",
-          ...event,
-        });
-      },
-      onFileSyncCompleted: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_completed",
-          direction: "upload",
-          ...event,
-        });
-      },
-      onFileSyncFailed: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_failed",
-          direction: "upload",
-          ...event,
-        });
-      },
+      onBlockedSyncFilesChange: () => this.deps.onBlockedSyncFilesChange?.(),
+      ...fileSyncDiagnostics(deps.diagnostics, "upload"),
     });
     this.syncLocalReconcileService = new SyncLocalReconcileService({
       isDeviceFileExcluded,
@@ -250,14 +224,14 @@ export class SyncEngine {
             : new WebSocket(url, protocols),
       }),
       pushPendingMutations: async (session, shouldYield, options) =>
-        await this.withSyncActivity("push", async (report) => {
+        await this.activityReporter.run("push", async (report) => {
           await this.ensureFileRulesScanned();
           this.assertFileRulesScanned();
           await this.syncPullService.recoverPendingWrites();
           return await this.syncPushService.pushPendingMutations(session, report, shouldYield, options);
         }),
       unblockFileSizeBlockedMutations: async (session) =>
-        await this.withSyncActivity("local", async () => {
+        await this.activityReporter.run("local", async () => {
           const unblocked = await this.syncPushService.unblockFileSizeBlockedMutations(
             session.maxFileSizeBytes,
           );
@@ -267,12 +241,12 @@ export class SyncEngine {
           return unblocked;
         }),
       pullOnce: async (session, mode) =>
-        await this.withSyncActivity("pull", async (report) => {
+        await this.activityReporter.run("pull", async (report) => {
           if (mode !== "read-only") await this.ensureFileRulesScanned();
           return await this.syncPullService.pullOnce(session, report, mode);
         }),
       recoverEntryStates: async (session, entryIds) =>
-        await this.withSyncActivity("pull", async (report) => {
+        await this.activityReporter.run("pull", async (report) => {
           await this.ensureFileRulesScanned();
           await this.syncPullService.recoverEntryStates(session, entryIds, report);
         }),
@@ -291,21 +265,11 @@ export class SyncEngine {
           this.setOnlineSyncStatus("syncing");
         }
       },
-      onStorageStatusChange: (status) => {
-        this.deps.setStorageStatus(status);
-      },
-      onPresenceUpdated: (update) => {
-        this.deps.onPresenceUpdated?.(update);
-      },
-      onPresenceCleared: (presenceId) => {
-        this.deps.onPresenceCleared?.(presenceId);
-      },
-      onPresenceAvailabilityChanged: (enabled) => {
-        this.deps.onPresenceAvailabilityChanged?.(enabled);
-      },
-      onPresenceSessionReset: () => {
-        this.deps.onPresenceSessionReset?.();
-      },
+      onStorageStatusChange: (status) => this.deps.setStorageStatus(status),
+      onPresenceUpdated: (update) => this.deps.onPresenceUpdated?.(update),
+      onPresenceCleared: (presenceId) => this.deps.onPresenceCleared?.(presenceId),
+      onPresenceAvailabilityChanged: (enabled) => this.deps.onPresenceAvailabilityChanged?.(enabled),
+      onPresenceSessionReset: () => this.deps.onPresenceSessionReset?.(),
       onSyncScheduled: () => {
         this.deps.diagnostics.record({
           type: "work_scheduled",
@@ -368,27 +332,7 @@ export class SyncEngine {
       contentRuntime: this.contentRuntime,
       onConflict: (event) => this.deps.notifySyncConflict(event),
       onRollbackDetected: (event) => this.deps.notifyRollbackDetected(event),
-      onFileSyncStarted: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_started",
-          direction: "download",
-          ...event,
-        });
-      },
-      onFileSyncCompleted: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_completed",
-          direction: "download",
-          ...event,
-        });
-      },
-      onFileSyncFailed: (event) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_failed",
-          direction: "download",
-          ...event,
-        });
-      },
+      ...fileSyncDiagnostics(deps.diagnostics, "download"),
     });
     this.syncVersionHistoryService = new SyncVersionHistoryService({
       getSyncToken: async () => await this.deps.getSyncToken(),
@@ -402,7 +346,7 @@ export class SyncEngine {
         return await this.runLocalMutationWork(work);
       },
       pullOnce: async (session) => {
-        await this.withSyncActivity("pull", async (report) => {
+        await this.activityReporter.run("pull", async (report) => {
           this.assertFileRulesScanned();
           await this.syncPullService.pullOnce(session, report);
         });
@@ -612,7 +556,7 @@ export class SyncEngine {
       return await reapplyAllowedRemoteVaultConfig({
         store: this.requireStore(),
         rules: this.deps.getVaultConfigSyncRules(),
-        configDir: this.configDir(),
+        configDir: this.deps.getConfigDir(),
         vaultWriter: this.vaultAdapter,
         eventGate: this.syncEventGate,
         blobClient: this.syncBlobClient,
@@ -692,12 +636,8 @@ export class SyncEngine {
     return {
       fileRules: this.deps.getSyncFileRules(),
       vaultConfigRules: this.deps.getVaultConfigSyncRules(),
-      configDir: this.configDir(),
+      configDir: this.deps.getConfigDir(),
     };
-  }
-
-  private configDir(): string {
-    return this.deps.getConfigDir();
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
@@ -772,26 +712,13 @@ export class SyncEngine {
     this.localMutationWorkCount += 1;
     const run = this.localMutationQueue.then(async () => {
       if (recover === "before") await this.syncPullService.recoverPendingWrites();
-      const result = await this.withSyncActivity("local", work);
+      const result = await this.activityReporter.run("local", work);
       if (recover === "after") await this.syncPullService.recoverPendingWrites();
       return result;
     });
-    this.localMutationQueue = run.then(
-      () => {
-        this.localMutationWorkCount -= 1;
-      },
-      () => {
-        this.localMutationWorkCount -= 1;
-      },
-    );
+    const finished = () => { this.localMutationWorkCount -= 1; };
+    this.localMutationQueue = run.then(finished, finished);
     return run;
-  }
-
-  private async withSyncActivity<T>(
-    kind: SyncActivityKind,
-    work: (report: (progress: SyncOperationProgress) => Promise<void>) => Promise<T>,
-  ): Promise<T> {
-    return await this.activityReporter.run(kind, work);
   }
 
   private requireStore(): SyncStore {

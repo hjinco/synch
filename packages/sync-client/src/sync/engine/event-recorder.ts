@@ -23,7 +23,7 @@ import type {
   SyncRemoteEntryStore,
 } from "../store/ports";
 import { withSyncState } from "./sync-state-coordinator";
-import { isAutoMergeTextPath } from "./text-merge-policy";
+import { shouldRequireBaseBlob } from "./text-merge-policy";
 
 export interface SyncEventRecorderDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
   getSyncStore: () => SyncEventRecorderStore | null;
@@ -106,7 +106,7 @@ export class SyncEventRecorder {
       const hash = await readHash();
       return hash === null
         ? await this.recordDeleteWithState(path)
-        : await this.recordUpsertWithHash(path, hash, null, false);
+        : await this.recordUpsertWithHash(path, hash, null, "pull");
     });
   }
 
@@ -114,21 +114,43 @@ export class SyncEventRecorder {
     path: string,
     hash: string,
     localStat: LocalFileStat | null,
-    requireCachedBase = true,
+    source: "edit" | "pull" = "edit",
   ): Promise<boolean> {
-    if (this.isSuppressed(path)) {
-      return false;
-    }
-
+    if (this.isSuppressed(path)) return false;
     const store = this.requireStore();
-    const existing =
-      (await store.getLocalStateByPath(path)) ??
-      (await this.findPendingDeleteLocalEntryByPath(store, path));
+    const existing = await store.getLocalStateByPath(path)
+      ?? await this.findPendingDeleteLocalEntryByPath(store, path);
+    return this.queueFileUpsert(store, path, hash, localStat, existing, source);
+  }
+
+  private async recordRenameWithHash(
+    oldPath: string, path: string, hash: string, localStat: LocalFileStat | null,
+  ): Promise<boolean> {
+    if (this.isSuppressed(oldPath) || this.isSuppressed(path)) return false;
+    const store = this.requireStore();
+    // A scan can queue a delete before the rename event arrives.
+    const existing = await store.getLocalStateByPath(oldPath)
+      ?? await store.getLocalStateByPath(path)
+      ?? await this.findPendingDeleteLocalEntryByPath(store, oldPath);
+    return existing
+      ? this.queueFileUpsert(store, path, hash, localStat, existing, "rename")
+      : this.recordUpsertWithHash(path, hash, localStat);
+  }
+
+  private async queueFileUpsert(
+    store: SyncEventRecorderStore,
+    path: string,
+    hash: string,
+    localStat: LocalFileStat | null,
+    existing: LocalSyncEntryRow | null,
+    source: "edit" | "pull" | "rename",
+  ): Promise<boolean> {
     const remote = existing
       ? await store.getRemoteStateById(existing.entryId)
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
-    if (existing && !existing.deleted && existing.hash === hash) {
+    if (existing && !existing.deleted && existing.hash === hash &&
+        (source !== "rename" || existing.path === path)) {
       const pending = await store.getDirtyEntryMutation(existing.entryId);
       if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
         if (
@@ -147,7 +169,7 @@ export class SyncEventRecorder {
 
     const queued = await queueLocalUpsertMutation(store, {
       remoteVaultKey: this.deps.getRemoteVaultKey(),
-      path: await pathForLocalEdit({
+      path: source === "rename" ? path : await pathForLocalEdit({
         path, localPath: existing?.path, remotePath: remote?.path, vault: this.deps,
         getPending: () => store.getDirtyEntryMutation(entryId), getRemoteVaultKey: this.deps.getRemoteVaultKey,
       }),
@@ -155,9 +177,9 @@ export class SyncEventRecorder {
       base: remote,
       previousLocal: existing,
       hash,
-      requireBaseBlob: requireCachedBase && shouldRequireBaseBlob(path, remote),
+      requireBaseBlob: source !== "pull" && shouldRequireBaseBlob(path, remote),
     });
-    const nextEntry = buildLocalEntrySnapshot(existing, {
+    await store.applyLocalState({
       entryId: queued.entryId,
       path,
       blobId: queued.blobId,
@@ -168,7 +190,6 @@ export class SyncEventRecorder {
       localSize: localStat?.size ?? null,
     });
 
-    await store.applyLocalState(nextEntry);
     return true;
   }
 
@@ -205,67 +226,6 @@ export class SyncEventRecorder {
         return await this.recordRenameWithHash(oldPath, nextPath, hash, localStat);
       }),
     );
-  }
-
-  private async recordRenameWithHash(
-    oldPath: string,
-    nextPath: string,
-    hash: string,
-    localStat: LocalFileStat | null,
-  ): Promise<boolean> {
-    if (this.isSuppressed(oldPath) || this.isSuppressed(nextPath)) {
-      return false;
-    }
-
-    const store = this.requireStore();
-    const existing =
-      (await store.getLocalStateByPath(oldPath)) ??
-      (await store.getLocalStateByPath(nextPath)) ??
-      // A scan or recovery can observe the missing path before the rename event.
-      (await this.findPendingDeleteLocalEntryByPath(store, oldPath));
-    if (!existing) {
-      return await this.recordUpsertWithHash(nextPath, hash, localStat);
-    }
-    const remote = await store.getRemoteStateById(existing.entryId);
-
-    if (existing.path === nextPath && !existing.deleted && existing.hash === hash) {
-      const pending = await store.getDirtyEntryMutation(existing.entryId);
-      if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
-        if (
-          localStat &&
-          (existing.localMtime !== localStat.mtime || existing.localSize !== localStat.size)
-        ) {
-          await store.applyLocalState({
-            ...existing,
-            localMtime: localStat.mtime,
-            localSize: localStat.size,
-          });
-        }
-        return false;
-      }
-    }
-
-    const queued = await queueLocalUpsertMutation(store, {
-      remoteVaultKey: this.deps.getRemoteVaultKey(),
-      path: nextPath,
-      entryId: existing.entryId,
-      base: remote,
-      previousLocal: existing,
-      hash,
-      requireBaseBlob: shouldRequireBaseBlob(nextPath, remote),
-    });
-    await store.applyLocalState(
-      buildLocalEntrySnapshot(existing, {
-        path: nextPath,
-        blobId: queued.blobId,
-        hash,
-        deleted: false,
-        updatedAt: Date.now(),
-        localMtime: localStat?.mtime ?? null,
-        localSize: localStat?.size ?? null,
-      }),
-    );
-    return true;
   }
 
   async recordDelete(path: string): Promise<boolean> {
@@ -346,54 +306,10 @@ export class SyncEventRecorder {
   }
 }
 
-function buildLocalEntrySnapshot(
-  existing: LocalSyncEntryRow | RemoteSyncEntryRow | null,
-  overrides: Partial<LocalSyncEntryRow> & Pick<LocalSyncEntryRow, "updatedAt" | "deleted">,
-): LocalSyncEntryRow {
-  return {
-    entryId: overrides.entryId ?? existing?.entryId ?? crypto.randomUUID(),
-    path: overrides.path !== undefined ? overrides.path : (existing?.path ?? null),
-    blobId: overrides.blobId !== undefined ? overrides.blobId : (existing?.blobId ?? null),
-    hash:
-      overrides.hash !== undefined
-        ? overrides.hash
-        : (existing?.hash ?? null),
-    deleted: overrides.deleted,
-    updatedAt: overrides.updatedAt,
-    localMtime:
-      overrides.localMtime !== undefined
-        ? overrides.localMtime
-        : localMtimeOf(existing),
-    localSize:
-      overrides.localSize !== undefined
-        ? overrides.localSize
-        : localSizeOf(existing),
-  };
-}
-
-function localMtimeOf(
-  entry: LocalSyncEntryRow | RemoteSyncEntryRow | null,
-): number | null {
-  return entry && "localMtime" in entry ? entry.localMtime : null;
-}
-
-function localSizeOf(
-  entry: LocalSyncEntryRow | RemoteSyncEntryRow | null,
-): number | null {
-  return entry && "localSize" in entry ? entry.localSize : null;
-}
-
 async function getVisibleRemoteEntryByPath(
   store: SyncEventRecorderStore,
   path: string,
 ): Promise<RemoteSyncEntryRow | null> {
   const visible = await store.getEntryByPath(path);
   return visible ? await store.getRemoteStateById(visible.entryId) : null;
-}
-
-function shouldRequireBaseBlob(
-  path: string,
-  remote: RemoteSyncEntryRow | null,
-): boolean {
-  return !!remote && !remote.deleted && !!remote.blobId && isAutoMergeTextPath(path);
 }

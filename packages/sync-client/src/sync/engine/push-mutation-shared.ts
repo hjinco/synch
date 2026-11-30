@@ -1,13 +1,6 @@
 import type { CommitMutationPayload } from "../remote/realtime-client";
 import { SyncRealtimeError } from "../remote/realtime-client";
-export function toCommitPayload(mutation: {
-  mutationId: string;
-  entryId: string;
-  op: "upsert" | "delete";
-  baseRevision: number;
-  blobId: string | null;
-  encryptedMetadata: string;
-}): CommitMutationPayload {
+export function toCommitPayload(mutation: CommitMutationPayload): CommitMutationPayload {
   return {
     mutationId: mutation.mutationId,
     entryId: mutation.entryId,
@@ -68,6 +61,6 @@ function isStaleRevisionLike(error: unknown): error is StaleRevisionLike {
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { code?: unknown }).code === "stale_revision"
+    error.code === "stale_revision"
   );
 }

@@ -1,12 +1,7 @@
 import { captureDeviceFileRulesVersion } from "./device-file-rules-version";
 import { DeviceFileSelection } from "./device-file-selection";
 import type { SyncStore } from "../store/store";
-import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncConflictPolicy } from "../core/conflict-policy";
 import type { SyncTokenResponse } from "../remote/client";
-import type { SyncContentRuntimeDeps } from "../core/content-runtime";
-import type { SyncEventGateLike } from "./event-gate";
-import type { SyncBlobClient } from "../remote/blob-client";
 import type { SyncRealtimeSession } from "../remote/realtime-client";
 import type { SyncCursorStore, SyncRemoteEntryStore } from "../store/ports";
 import type { SyncOperationProgress } from "../runtime/user-visible-status";
@@ -14,56 +9,24 @@ import { SyncWorkProgress } from "./work-progress";
 import { loadRecoveryManifest } from "./pull-recovery-manifest";
 import type { PullMode } from "./pull-entry-state-internal";
 import {
-  type PullConflictEvent,
+  type PullEntryStateApplierDeps,
   PullEntryStateApplier,
   type PullEntryStateStore,
   type PullEntryStateManifestItem,
   type PullEntryStateVaultAdapter,
-  type PullRollbackEvent,
 } from "./pull-entry-state-applier";
 
 const DEFAULT_PULL_BATCH = 100;
 const DEFAULT_PULL_APPLY_WINDOW = 100;
-// Group preparation is byte-budgeted; retain a separate work/network cap for
-// small files and legacy servers that do not advertise encrypted blob sizes.
-const DEFAULT_PULL_PREPARE_CONCURRENCY = 10;
 
-export interface SyncPullServiceDeps extends SyncContentRuntimeDeps {
-  diagnostics?: SyncDiagnostics;
+export interface SyncPullServiceDeps extends PullEntryStateApplierDeps {
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPullStore | null;
-  getRemoteVaultKey: () => Uint8Array;
-  getConflictPolicy?: () => SyncConflictPolicy;
   getDeviceFileRulesVersion?: () => number | undefined;
   assertFileRulesScanned?: () => void;
-  isDeviceFileExcluded?: (path: string) => boolean;
-  shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
-  shouldUseLatestRemoteVersion?: (path: string) => boolean;
-  vaultAdapter: PullVaultAdapter;
-  eventGate?: SyncEventGateLike;
-  blobClient: Pick<SyncBlobClient, "downloadBlob">;
-  prepareConcurrency?: number;
   applyWindowSize?: number;
   onProgress?: (progress: SyncOperationProgress) => Promise<void>;
-  onConflict?: (event: PullConflictEvent) => void;
-  onRollbackDetected?: (event: PullRollbackEvent) => void;
   onRemoteStatesChange?: () => void;
-  onLocalMutationQueued?: () => void;
-  onFileSyncStarted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-  }) => void;
-  onFileSyncCompleted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    revision: number;
-  }) => void;
-  onFileSyncFailed?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    reason: string;
-  }) => void;
-  now?: () => number;
 }
 
 export interface SyncPullStore extends SyncCursorStore, PullEntryStateStore, Pick<SyncStore, "deferredFiles">,
@@ -82,27 +45,7 @@ export class SyncPullService {
   private readonly entryStateApplier: PullEntryStateApplier;
 
   constructor(private readonly deps: SyncPullServiceDeps) {
-    this.entryStateApplier = new PullEntryStateApplier({
-      getRemoteVaultKey: () => this.deps.getRemoteVaultKey(),
-      vaultAdapter: this.deps.vaultAdapter,
-      eventGate: this.deps.eventGate,
-      blobClient: this.deps.blobClient,
-      diagnostics: this.deps.diagnostics,
-      contentRuntime: this.deps.contentRuntime,
-      isDeviceFileExcluded: this.deps.isDeviceFileExcluded,
-      shouldApplyRemotePath: this.deps.shouldApplyRemotePath,
-      shouldUseLatestRemoteVersion: this.deps.shouldUseLatestRemoteVersion,
-      getConflictPolicy: this.deps.getConflictPolicy,
-      prepareConcurrency:
-        this.deps.prepareConcurrency ?? DEFAULT_PULL_PREPARE_CONCURRENCY,
-      onLocalMutationQueued: this.deps.onLocalMutationQueued,
-      onConflict: this.deps.onConflict,
-      onRollbackDetected: this.deps.onRollbackDetected,
-      onFileSyncStarted: this.deps.onFileSyncStarted,
-      onFileSyncCompleted: this.deps.onFileSyncCompleted,
-      onFileSyncFailed: this.deps.onFileSyncFailed,
-      now: this.deps.now,
-    });
+    this.entryStateApplier = new PullEntryStateApplier(deps);
   }
 
   async recoverPendingWrites(): Promise<void> {

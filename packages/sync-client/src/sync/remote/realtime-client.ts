@@ -1,9 +1,10 @@
 import type { SyncTokenResponse } from "./client";
-import { SyncRealtimeApiSession, applySessionStorageLimit } from "./realtime-api-session";
+import { SyncRealtimeApiSession } from "./realtime-api-session";
 import { SyncRealtimeSocketSession, waitForOpen } from "./realtime-socket-session";
 import type {
   RealtimeSessionState,
-  ServerMessage,
+  SyncPolicy,
+  SyncStorageStatus,
   SyncRealtimeCallbacks,
   SyncRealtimeClientOptions,
   SyncRealtimeSession,
@@ -83,53 +84,43 @@ export class SyncRealtimeClient {
         maxFileSizeBytes: 0,
       },
     };
-    let apiSession: SyncRealtimeApiSession | null = null;
+    function updateStorage(status: SyncStorageStatus, policy: SyncPolicy): SyncStorageStatus {
+      if (!policy) throw new Error("sync websocket response is missing its policy");
+      state.policy = policy;
+      state.storageStatus = {
+        storageUsedBytes: status.storageUsedBytes,
+        storageLimitBytes: policy.storageLimitBytes,
+      };
+      return state.storageStatus;
+    }
+
     const transport = new SyncRealtimeSocketSession(
       socket,
       {
         ...callbacks,
         onStorageStatusUpdated(status) {
-          const nextStatus = applySessionStorageLimit(
-            status,
-            state.policy.storageLimitBytes,
-          );
-          state.storageStatus = nextStatus;
-          callbacks.onStorageStatusUpdated(nextStatus);
+          callbacks.onStorageStatusUpdated(updateStorage(status, state.policy));
         },
-        onPolicyUpdated(policy, storageStatus) {
-          const nextStatus = apiSession
-            ? apiSession.applyPolicyUpdate(policy, storageStatus)
-            : applySessionStorageLimit(storageStatus, policy.storageLimitBytes);
-          if (!apiSession) {
-            state.policy = policy;
-            state.storageStatus = nextStatus;
-          }
-          callbacks.onPolicyUpdated(policy, nextStatus);
+        onPolicyUpdated(policy, status) {
+          callbacks.onPolicyUpdated(policy, updateStorage(status, policy));
         },
       },
       this.options,
     );
-    let hello: ServerMessage;
     try {
-      hello = await transport.request({
+      const hello = await transport.request({
         type: "hello",
         lastKnownCursor,
       });
       if (hello.type !== "hello_ack") {
         throw new Error("hello did not produce a hello_ack response");
       }
-      state.storageStatus = {
-        storageUsedBytes: hello.storageStatus.storageUsedBytes,
-        storageLimitBytes: hello.policy.storageLimitBytes,
-      };
-      state.policy = hello.policy;
+      updateStorage(hello.storageStatus, hello.policy);
       transport.startHeartbeat();
+      return new SyncRealtimeApiSession(transport, hello, state);
     } catch (error) {
       transport.close();
       throw error;
     }
-
-    apiSession = new SyncRealtimeApiSession(transport, hello, state);
-    return apiSession;
   }
 }

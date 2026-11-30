@@ -246,141 +246,52 @@ export interface SyncRealtimeClientOptions {
   heartbeatTimeoutMs: number;
 }
 
+export interface HelloAckMessage {
+  type: "hello_ack";
+  requestId: string;
+  cursor: number;
+  policy: SyncPolicy;
+  storageStatus: SyncStorageStatus;
+  /** Older servers omit this flag. */
+  presenceSupported?: boolean;
+}
+
+type Reply<Type extends string> = { type: Type; requestId: string };
+
 export type ServerMessage =
-  | {
-      type: "hello_ack";
-      requestId: string;
-      cursor: number;
-      policy: SyncPolicy;
-      storageStatus: SyncStorageStatus;
-      /** Optional so clients can connect to pre-presence servers. */
-      presenceSupported?: boolean;
-    }
-  | {
-      type: "cursor_advanced";
-      cursor: number;
-    }
-  | {
-      type: "storage_status_updated";
-      storageStatus: SyncStorageStatus;
-    }
-  | {
-      type: "policy_updated";
-      policy: SyncPolicy;
-      storageStatus: SyncStorageStatus;
-    }
-  | {
-      type: "presence_updated";
-      presenceId: string;
-      entryId: string;
-      userId: string;
-      displayName: string;
-      selection: PresenceSelection;
-    }
-  | {
-      type: "presence_cleared";
-      presenceId: string;
-    }
-  | {
-      type: "presence_availability";
-      enabled: boolean;
-    }
-  | {
-      type: "commit_accepted";
-      requestId: string;
-      cursor: number;
-      entryId: string;
-      revision: number;
-    }
-  | {
-      type: "commit_rejected";
-      requestId: string;
+  | HelloAckMessage
+  | { type: "cursor_advanced"; cursor: number }
+  | { type: "storage_status_updated"; storageStatus: SyncStorageStatus }
+  | { type: "policy_updated"; policy: SyncPolicy; storageStatus: SyncStorageStatus }
+  | ({ type: "presence_updated" } & PresenceUpdatedPush)
+  | { type: "presence_cleared"; presenceId: string }
+  | { type: "presence_availability"; enabled: boolean }
+  | (Reply<"commit_accepted"> & CommitAcceptedResult)
+  | (Reply<"commit_mutations_committed"> & CommitMutationsResult)
+  | (Reply<"entry_states_listed"> & ListEntryStatesResponse)
+  | (Reply<"entry_versions_listed"> & EntryVersionsResponse)
+  | (Reply<"deleted_entries_listed"> & DeletedEntriesResponse)
+  | (Reply<"entry_version_restored"> & EntryVersionRestoredResponse)
+  | (Reply<"entry_versions_restored"> & EntryVersionsRestoredResponse)
+  | (Reply<"deleted_entries_purged"> & DeletedEntriesPurgedResponse)
+  | Reply<"local_vault_detached">
+  | Reply<"heartbeat_ack">
+  | (Reply<"commit_rejected"> & {
       code: string;
       message: string;
       expectedBaseRevision?: number;
       receivedBaseRevision?: number;
-    }
-  | {
-      type: "commit_mutations_committed";
-      requestId: string;
-      cursor: number;
-      results: CommitMutationBatchResult[];
-    }
-  | {
-      type: "commit_mutations_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-  | ({
-      type: "entry_states_listed";
-      requestId: string;
-    } & ListEntryStatesResponse)
-  | {
-      type: "entry_states_list_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-  | ({
-      type: "entry_versions_listed";
-      requestId: string;
-    } & EntryVersionsResponse)
-  | {
-      type: "entry_versions_list_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-  | ({
-      type: "deleted_entries_listed";
-      requestId: string;
-    } & DeletedEntriesResponse)
-  | {
-      type: "deleted_entries_list_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-  | ({
-      type: "entry_version_restored";
-      requestId: string;
-    } & EntryVersionRestoredResponse)
-  | ({
-      type: "entry_versions_restored";
-      requestId: string;
-    } & EntryVersionsRestoredResponse)
-  | ({
-      type: "deleted_entries_purged";
-      requestId: string;
-    } & DeletedEntriesPurgedResponse)
-  | {
-      type: "entry_restore_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-  | {
-      type: "deleted_entries_purge_failed";
-      requestId: string;
-      code: string;
-      message: string;
-    }
-	  | {
-	      type: "local_vault_detached";
-	      requestId: string;
-	    }
-	  | {
-      type: "heartbeat_ack";
-      requestId: string;
-    }
-  | {
-      type: "session_error";
-      code: string;
-      message: string;
-    };
+    })
+  | (Reply<
+      | "commit_mutations_failed"
+      | "entry_states_list_failed"
+      | "entry_versions_list_failed"
+      | "deleted_entries_list_failed"
+      | "entry_restore_failed"
+      | "deleted_entries_purge_failed"
+    > & { code: string; message: string })
+  | { type: "session_error"; code: string; message: string };
 
-export type HelloAckMessage = Extract<ServerMessage, { type: "hello_ack" }>;
 export type RealtimeSessionState = {
   storageStatus: SyncStorageStatus;
   policy: SyncPolicy;

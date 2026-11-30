@@ -24,7 +24,7 @@ export async function openRealtimeSession(input: {
   helloPolicy?: {
     storageLimitBytes: number;
     maxFileSizeBytes: number;
-  };
+  } | "omitted";
   helloStorageStatus?: {
     storageUsedBytes: number;
     storageLimitBytes: number;
@@ -78,7 +78,7 @@ export async function openRealtimeSession(input: {
     type: "hello_ack",
     requestId: hello.requestId,
     cursor: 0,
-    policy: input.helloPolicy ?? {
+    policy: input.helloPolicy === "omitted" ? undefined : input.helloPolicy ?? {
       storageLimitBytes: 100_000_000,
       maxFileSizeBytes: 3_000_000,
     },

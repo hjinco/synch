@@ -48,16 +48,8 @@ export interface PushConflictEvent {
 }
 
 export type PushMutationRejectionResult =
-  | {
-      status: "conflict";
-      conflictsCreated: number;
-      shouldPullAfterPush: false;
-    }
-  | {
-      status: "stale";
-      conflictsCreated: 0;
-      shouldPullAfterPush: true;
-    };
+  | { status: "conflict"; conflictsCreated: number }
+  | { status: "stale" };
 
 export interface PreparedPushMutation {
   kind: "ready";

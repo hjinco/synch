@@ -1,5 +1,5 @@
+import { requestAuthenticatedJson } from "../../http/authenticated-json";
 import {
-  createApiRequestError,
   stripTrailingSlash,
   type HttpClient,
 } from "../../http/request";
@@ -21,45 +21,15 @@ export class SyncAccessClient {
     input: { vaultId: string; localVaultId: string; resumeSync?: boolean },
   ): Promise<SyncTokenResponse> {
     try {
-      return await this.requestJson<SyncTokenResponse>(
-        `${stripTrailingSlash(apiBaseUrl)}/v1/sync/token`,
-        sessionToken,
-        {
-          method: "POST",
-          body: JSON.stringify(input),
-        },
-      );
+      return await requestAuthenticatedJson<SyncTokenResponse>(this.httpClient, {
+        url: `${stripTrailingSlash(apiBaseUrl)}/v1/sync/token`,
+        token: sessionToken,
+        failureMessage: (status) => `sync access request failed with status ${status}`,
+        method: "POST",
+        body: input,
+      });
     } catch (error) {
       throw remoteVaultUnavailableFromApiError(error, input.vaultId) ?? error;
     }
-  }
-
-  private async requestJson<T>(
-    url: string,
-    sessionToken: string,
-    init: { method?: string; body?: string } = {},
-  ): Promise<T> {
-    const response = await this.httpClient.request({
-      url,
-      method: init.method ?? "GET",
-      headers: {
-        authorization: `Bearer ${sessionToken}`,
-        ...(init.body
-          ? {
-              "content-type": "application/json",
-            }
-          : {}),
-      },
-      body: init.body,
-    });
-
-    if (response.status < 200 || response.status >= 300) {
-      throw createApiRequestError(
-        response,
-        `sync access request failed with status ${response.status}`,
-      );
-    }
-
-    return response.json as T;
   }
 }

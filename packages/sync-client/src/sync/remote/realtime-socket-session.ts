@@ -1,12 +1,10 @@
-import type { EntryStatePageCursor } from "./changes";
 import {
   isPresenceSelection,
   type PresenceSelection,
 } from "../core/presence";
 import type {
   CommitMutationPayload,
-  DeletedEntryPageCursor,
-  EntryVersionPageCursor,
+  SyncRealtimeSession,
   PurgeDeletedEntryPayload,
   RestoreEntryVersionPayload,
   ServerMessage,
@@ -17,89 +15,21 @@ import { isSyncPausedClose } from "./sync-pause";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "./realtime-types";
 import { remoteVaultUnavailableFromWebSocketClose } from "../../remote-vault/unavailable";
 
-type ClientMessage =
-  | {
-      type: "hello";
-      requestId: string;
-      lastKnownCursor: number;
-    }
-  | {
-      type: "commit_mutations";
-      requestId: string;
-      mutations: CommitMutationPayload[];
-    }
-  | {
-      type: "list_entry_states";
-      requestId: string;
-      sinceCursor: number;
-      targetCursor: number | null;
-      after: EntryStatePageCursor | null;
-      limit: number;
-      entryIds?: string[];
-    }
-  | {
-      type: "list_entry_versions";
-      requestId: string;
-      entryId: string;
-      before: EntryVersionPageCursor | null;
-      limit: number;
-    }
-  | {
-      type: "list_deleted_entries";
-      requestId: string;
-      before: DeletedEntryPageCursor | null;
-      limit: number;
-    }
-  | {
-      type: "restore_entry_version";
-      requestId: string;
-    } & RestoreEntryVersionPayload
-  | {
-      type: "restore_entry_versions";
-      requestId: string;
-      restores: RestoreEntryVersionPayload[];
-    }
-  | {
-      type: "purge_deleted_entries";
-      requestId: string;
-      entries: PurgeDeletedEntryPayload[];
-    }
-  | {
-      type: "detach_local_vault";
-      requestId: string;
-    }
-  | {
-      type: "heartbeat";
-      requestId: string;
-    }
-  | {
-      type: "watch_storage_status";
-    }
-  | {
-      type: "unwatch_storage_status";
-    }
-  | {
-      type: "watch_presence";
-      entryIds: string[];
-    }
-  | {
-      type: "unwatch_presence";
-    }
-  | {
-      type: "presence_update";
-      entryId: string;
-      selection: PresenceSelection;
-    }
-  | {
-      type: "presence_clear";
-    };
+type SocketRequest =
+  | { type: "hello"; lastKnownCursor: number }
+  | { type: "commit_mutations"; mutations: CommitMutationPayload[] }
+  | ({ type: "list_entry_states" } & Parameters<SyncRealtimeSession["listEntryStates"]>[0])
+  | ({ type: "list_entry_versions" } & Parameters<SyncRealtimeSession["listEntryVersions"]>[0])
+  | ({ type: "list_deleted_entries" } & Parameters<SyncRealtimeSession["listDeletedEntries"]>[0])
+  | ({ type: "restore_entry_version" } & RestoreEntryVersionPayload)
+  | { type: "restore_entry_versions"; restores: RestoreEntryVersionPayload[] }
+  | { type: "purge_deleted_entries"; entries: PurgeDeletedEntryPayload[] }
+  | { type: "detach_local_vault" | "heartbeat" };
 
-type RequestClientMessage = Extract<ClientMessage, { requestId: string }>;
-type RequestClientMessageInput = RequestClientMessage extends infer Message
-  ? Message extends { requestId: string }
-    ? Omit<Message, "requestId">
-    : never
-  : never;
+type SubscriptionMessage =
+  | { type: "watch_storage_status" | "unwatch_storage_status" | "unwatch_presence" | "presence_clear" }
+  | { type: "watch_presence"; entryIds: string[] }
+  | { type: "presence_update"; entryId: string; selection: PresenceSelection };
 
 type PendingRequest = {
   resolve(message: ServerMessage): void;
@@ -134,32 +64,13 @@ export class SyncRealtimeSocketSession {
     }, this.options.heartbeatIntervalMs);
   }
 
-  async request(
-    message: RequestClientMessageInput,
+  request(
+    message: SocketRequest,
     timeoutMs = this.options.requestTimeoutMs,
     reportConnectionError = false,
   ): Promise<ServerMessage> {
-    return await this.sendAndAwait(
-      {
-        ...message,
-        requestId: this.createRequestId(),
-      },
-      timeoutMs,
-      reportConnectionError,
-    );
-  }
-
-  private createRequestId(): string {
-    this.nextRequestId += 1;
-    return `sync-request-${this.nextRequestId}`;
-  }
-
-  private async sendAndAwait(
-    message: RequestClientMessage,
-    timeoutMs = this.options.requestTimeoutMs,
-    reportConnectionError = false,
-  ): Promise<ServerMessage> {
-    return await new Promise<ServerMessage>((resolve, reject) => {
+    const requestId = `sync-request-${++this.nextRequestId}`;
+    return new Promise<ServerMessage>((resolve, reject) => {
       if (this.closed) {
         reject(new SyncRealtimeConnectionError("sync websocket is not connected"));
         return;
@@ -168,7 +79,7 @@ export class SyncRealtimeSocketSession {
       const timeout =
         timeoutMs > 0
           ? globalThis.setTimeout(() => {
-              if (!this.pendingRequests.has(message.requestId)) {
+              if (!this.pendingRequests.has(requestId)) {
                 return;
               }
 
@@ -178,9 +89,9 @@ export class SyncRealtimeSocketSession {
               );
             }, timeoutMs)
           : null;
-      this.pendingRequests.set(message.requestId, { resolve, reject, timeout });
+      this.pendingRequests.set(requestId, { resolve, reject, timeout });
       try {
-        this.socket.send(JSON.stringify(message));
+        this.socket.send(JSON.stringify({ ...message, requestId }));
       } catch (error) {
         this.failConnection(
           new SyncRealtimeConnectionError(toErrorMessage(error), {
@@ -192,7 +103,7 @@ export class SyncRealtimeSocketSession {
     });
   }
 
-  send(message: ClientMessage): void {
+  send(message: SubscriptionMessage): void {
     if (this.closed) {
       throw new SyncRealtimeConnectionError("sync websocket is not connected");
     }
@@ -213,16 +124,22 @@ export class SyncRealtimeSocketSession {
       return;
     }
 
+    this.finish();
+    this.closeSocket();
+  }
+
+  private finish(error: Error = new SyncRealtimeConnectionError(
+    "sync websocket closed before the request completed",
+  )): void {
     this.closed = true;
     this.stopHeartbeat();
     this.socket.removeEventListener("message", this.handleMessage as EventListener);
     this.socket.removeEventListener("error", this.handleError);
     this.socket.removeEventListener("close", this.handleClose);
-    this.rejectPending(
-      new SyncRealtimeConnectionError(
-        "sync websocket closed before the request completed",
-      ),
-    );
+    this.rejectPending(error);
+  }
+
+  private closeSocket(): void {
     try {
       this.socket.close();
     } catch {
@@ -335,15 +252,8 @@ export class SyncRealtimeSocketSession {
       return;
     }
 
-    this.closed = true;
-    this.stopHeartbeat();
     const sessionError = syncRealtimeErrorFromCloseEvent(event);
-    this.rejectPending(
-      sessionError ??
-        new SyncRealtimeConnectionError(
-          "sync websocket closed before the request completed",
-        ),
-    );
+    this.finish(sessionError ?? undefined);
     if (sessionError && !this.receivedSessionError) {
       this.callbacks.onError(sessionError);
     }
@@ -377,12 +287,7 @@ export class SyncRealtimeSocketSession {
       return;
     }
 
-    this.closed = true;
-    this.stopHeartbeat();
-    this.socket.removeEventListener("message", this.handleMessage as EventListener);
-    this.socket.removeEventListener("error", this.handleError);
-    this.socket.removeEventListener("close", this.handleClose);
-    this.rejectPending(error);
+    this.finish(error);
     if (reportError) {
       this.callbacks.onError(error);
     }
@@ -390,11 +295,7 @@ export class SyncRealtimeSocketSession {
       code: 0,
       reason: error.message,
     });
-    try {
-      this.socket.close();
-    } catch {
-      // The connection may already be closed by the platform.
-    }
+    this.closeSocket();
   }
 
   private rejectPending(error: Error): void {
@@ -437,28 +338,10 @@ export async function waitForOpen(
     };
     const onClose = (event: CloseEvent) => {
       cleanup();
-      const unavailable = remoteVaultUnavailableFromWebSocketClose(
-        {
-          code: event.code,
-          reason: event.reason,
-        },
-        remoteVaultId,
-      );
-      if (unavailable) {
-        reject(unavailable);
-        return;
-      }
-
-      const sessionError = syncRealtimeErrorFromCloseEvent(event);
-      if (sessionError) {
-        reject(sessionError);
-        return;
-      }
-
       reject(
-        new SyncRealtimeConnectionError(
-          "sync websocket closed before the session started",
-        ),
+        remoteVaultUnavailableFromWebSocketClose(event, remoteVaultId) ??
+        syncRealtimeErrorFromCloseEvent(event) ??
+        new SyncRealtimeConnectionError("sync websocket closed before the session started"),
       );
     };
 

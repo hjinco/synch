@@ -1,5 +1,5 @@
+import { requestAuthenticatedJson } from "../http/authenticated-json";
 import {
-  createApiRequestError,
   stripTrailingSlash,
   type HttpClient,
 } from "../http/request";
@@ -19,10 +19,11 @@ export class RemoteVaultClient {
     apiBaseUrl: string,
     sessionToken: string,
   ): Promise<RemoteVaultSummaryResponse> {
-    return await this.requestJson<RemoteVaultSummaryResponse>(
-      `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
-      sessionToken,
-    );
+    return await requestAuthenticatedJson<RemoteVaultSummaryResponse>(this.httpClient, {
+      url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
+      token: sessionToken,
+      failureMessage: vaultRequestFailure,
+    });
   }
 
   async listOrganizations(apiBaseUrl: string, sessionToken: string): Promise<{ id: string; name: string; role: string }[]> {
@@ -34,14 +35,13 @@ export class RemoteVaultClient {
     sessionToken: string,
     input: { name: string; organizationId?: string; initialWrapper: RemoteVaultKeyWrapper },
   ): Promise<CreateRemoteVaultResponse> {
-    return await this.requestJson<CreateRemoteVaultResponse>(
-      `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
-      sessionToken,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return await requestAuthenticatedJson<CreateRemoteVaultResponse>(this.httpClient, {
+      url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
+      token: sessionToken,
+      failureMessage: vaultRequestFailure,
+      method: "POST",
+      body: input,
+    });
   }
 
   async getRemoteVaultBootstrap(
@@ -50,41 +50,17 @@ export class RemoteVaultClient {
     vaultId: string,
   ): Promise<RemoteVaultBootstrapResponse> {
     try {
-      return await this.requestJson<RemoteVaultBootstrapResponse>(
-        `${stripTrailingSlash(apiBaseUrl)}/v1/vaults/${encodeURIComponent(vaultId)}/bootstrap`,
-        sessionToken,
-      );
+      return await requestAuthenticatedJson<RemoteVaultBootstrapResponse>(this.httpClient, {
+        url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults/${encodeURIComponent(vaultId)}/bootstrap`,
+        token: sessionToken,
+        failureMessage: vaultRequestFailure,
+      });
     } catch (error) {
       throw remoteVaultUnavailableFromApiError(error, vaultId) ?? error;
     }
   }
+}
 
-  private async requestJson<T>(
-    url: string,
-    sessionToken: string,
-    init: { method?: string; body?: string } = {},
-  ): Promise<T> {
-    const response = await this.httpClient.request({
-      url,
-      method: init.method ?? "GET",
-      headers: {
-        authorization: `Bearer ${sessionToken}`,
-        ...(init.body
-          ? {
-              "content-type": "application/json",
-            }
-          : {}),
-      },
-      body: init.body,
-    });
-
-    if (response.status < 200 || response.status >= 300) {
-      throw createApiRequestError(
-        response,
-        `vault request failed with status ${response.status}`,
-      );
-    }
-
-    return response.json as T;
-  }
+function vaultRequestFailure(status: number): string {
+  return `vault request failed with status ${status}`;
 }

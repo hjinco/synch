@@ -99,7 +99,7 @@ export class PullLocalFileSnapshots {
       getSyncStore: () => store,
       areSameFilePaths: this.deps.vaultAdapter.areSameFilePaths?.bind(this.deps.vaultAdapter),
       requireLocalStateForDelete: true,
-      getRemoteVaultKey: this.deps.getRemoteVaultKey,
+      getRemoteVaultKey: () => this.deps.getRemoteVaultKey(),
       contentRuntime: this.deps.contentRuntime,
     });
     for (const path of paths) {

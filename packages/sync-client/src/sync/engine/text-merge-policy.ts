@@ -1,3 +1,5 @@
+import type { RemoteSyncEntryRow } from "../store/store";
+
 const AUTO_MERGE_TEXT_EXTENSIONS = new Set([".md"]);
 
 export function isAutoMergeTextPath(path: string): boolean {
@@ -11,4 +13,11 @@ function extensionOf(path: string): string {
     return "";
   }
   return fileName.slice(dotIndex).toLowerCase();
+}
+
+export function shouldRequireBaseBlob(
+  path: string,
+  remote: RemoteSyncEntryRow | null,
+): boolean {
+  return !!remote && !remote.deleted && !!remote.blobId && isAutoMergeTextPath(path);
 }

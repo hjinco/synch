@@ -1,3 +1,4 @@
+import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import { commitTextMerge, PullWriteRecovery } from "./pull-text-merge-journal";
 import type { TextMergeJournal } from "../store/store";
 import type { DeviceFileSelection } from "./device-file-selection";
@@ -49,7 +50,7 @@ import {
   uniqueSyncPaths,
 } from "./pull-entry-state-internal";
 
-export interface PullEntryStateApplierDeps extends SyncContentRuntimeDeps {
+export interface PullEntryStateApplierDeps extends SyncContentRuntimeDeps, FileSyncCallbacks {
   diagnostics?: SyncDiagnostics;
   getRemoteVaultKey: () => Uint8Array;
   getConflictPolicy?: () => SyncConflictPolicy;
@@ -63,20 +64,6 @@ export interface PullEntryStateApplierDeps extends SyncContentRuntimeDeps {
   onLocalMutationQueued?: () => void;
   onConflict?: (event: PullConflictEvent) => void;
   onRollbackDetected?: (event: PullRollbackEvent) => void;
-  onFileSyncStarted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-  }) => void;
-  onFileSyncCompleted?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    revision: number;
-  }) => void;
-  onFileSyncFailed?: (event: {
-    operation: "upsert" | "delete";
-    path: string;
-    reason: string;
-  }) => void;
   now?: () => number;
 }
 
