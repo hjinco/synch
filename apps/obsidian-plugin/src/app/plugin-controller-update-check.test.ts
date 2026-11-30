@@ -8,7 +8,7 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch
 
 import { DEFAULT_SYNCH_PLUGIN_SETTINGS, type SynchPluginSettings } from "../settings/schema";
 import { SynchPluginController } from "./plugin-controller";
-import { createPluginWithSettings } from "./__tests__/readiness-helpers";
+import { createPluginWithSettings, initializePluginController } from "./__tests__/readiness-helpers";
 
 function createOfficialCloudSettings(): SynchPluginSettings {
   return {
@@ -37,7 +37,7 @@ describe("SynchPluginController community plugin update check", () => {
       plugin: createPluginWithSettings(createOfficialCloudSettings()),
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
     setRequestUrlMock(request);
 
     const firstCheck = controller.ensureCommunityPluginUpdateCheck();
@@ -72,7 +72,7 @@ describe("SynchPluginController community plugin update check", () => {
       plugin: createPluginWithSettings(createOfficialCloudSettings()),
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
     setRequestUrlMock(request);
 
     await controller.ensureCommunityPluginUpdateCheck();
@@ -95,7 +95,7 @@ describe("SynchPluginController community plugin update check", () => {
       plugin: createPluginWithSettings(createOfficialCloudSettings()),
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
     setRequestUrlMock(request);
 
     await controller.ensureCommunityPluginUpdateCheck();
@@ -135,7 +135,7 @@ describe("SynchPluginController community plugin update check", () => {
       }),
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
     expect(request).toHaveBeenCalledTimes(1);
 
     await controller.ensureCommunityPluginUpdateCheck();

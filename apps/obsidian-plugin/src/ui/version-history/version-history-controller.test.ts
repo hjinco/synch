@@ -2,9 +2,11 @@ import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
+import { t } from "../../i18n";
+import { getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
 import type { VersionHistorySyncPort } from "./sync-port";
 import { SynchVersionHistoryController } from "./version-history-controller";
-import { SYNCH_VERSION_HISTORY_VIEW_TYPE } from "./version-history-view";
+import { SYNCH_VERSION_HISTORY_VIEW_TYPE, SynchVersionHistoryView } from "./version-history-view";
 
 describe("SynchVersionHistoryController", () => {
   it("creates one right-side history leaf when none exists", async () => {
@@ -65,6 +67,75 @@ describe("SynchVersionHistoryController", () => {
     expect(workspace.leaves).toHaveLength(1);
   });
 
+  it("loads a restored history pane when the store is ready and keeps older pages when startup finishes", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("restored");
+    const workspace = createWorkspaceMock([leaf]);
+    const file = Object.assign(new TFile(), { path: "note.md" });
+    workspace.getActiveFile.mockReturnValue(file);
+    const latestVersion = createEntryVersion();
+    const olderVersion = { ...latestVersion, capturedAt: 0, versionId: "older" };
+    const cursor = { capturedAt: latestVersion.capturedAt, versionId: latestVersion.versionId };
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>(
+      async (path, before) => ({
+        path,
+        dirty: false,
+        versions: [before ? olderVersion : latestVersion],
+        hasMore: !before,
+        nextBefore: before ? null : cursor,
+      }),
+    );
+    const restoreVersion = vi.fn<VersionHistorySyncPort["restoreEntryVersionForPath"]>();
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({
+        listEntryVersionsForPath: listVersions,
+        restoreEntryVersionForPath: restoreVersion,
+      }),
+    });
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+
+    await view.onOpen();
+    expect(getCreatedElementTexts()).toContain(t("version.loadingHistory"));
+    expect(listVersions).not.toHaveBeenCalled();
+
+    controller.updateStoreAvailability("ready");
+    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("loadMore")));
+    await controller.listActiveFileVersions(cursor, 25);
+    controller.updateStoreAvailability("unavailable");
+    controller.updateStoreAvailability("ready");
+
+    expect(listVersions.mock.calls).toEqual([[file.path, null, 25], [file.path, cursor, 25]]);
+    await controller.restoreActiveFileVersion(olderVersion.versionId);
+    expect(restoreVersion).toHaveBeenCalledWith(file.path, olderVersion);
+  });
+
+  it("reloads an open history pane after an offline startup when the store becomes available", async () => {
+    resetObsidianMocks();
+    const leaf = createLeaf("restored");
+    const workspace = createWorkspaceMock([leaf]);
+    const file = Object.assign(new TFile(), { path: "offline.md" });
+    workspace.getActiveFile.mockReturnValue(file);
+    const listVersions = vi.fn<VersionHistorySyncPort["listEntryVersionsForPath"]>()
+      .mockResolvedValue(null);
+    const controller = createController(workspace, {
+      syncController: createSyncControllerMock({ listEntryVersionsForPath: listVersions }),
+    });
+    const view = new SynchVersionHistoryView(leaf, controller);
+    leaf.view = view;
+    await view.onOpen();
+
+    controller.updateStoreAvailability("unavailable");
+    await vi.waitFor(() => {
+      expect(getCreatedElementTexts()).toContain("Connect and sign in before viewing version history.");
+    });
+    expect(listVersions).not.toHaveBeenCalled();
+
+    controller.updateStoreAvailability("ready");
+    await vi.waitFor(() => expect(getCreatedElementTexts()).toContain("This file has not synced yet."));
+    expect(listVersions).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+  });
+
   it("includes current file text when previewing an active text version", async () => {
     const activeFile = Object.assign(new TFile(), { path: "Folder/active.md" });
     const version = createEntryVersion();
@@ -92,6 +163,7 @@ describe("SynchVersionHistoryController", () => {
       vault: { cachedRead },
     });
 
+    controller.updateStoreAvailability("ready");
     await controller.listActiveFileVersions(null, 25);
     const preview = await controller.previewActiveFileVersion(version.versionId);
 
@@ -137,6 +209,7 @@ describe("SynchVersionHistoryController", () => {
       },
     });
 
+    controller.updateStoreAvailability("ready");
     await controller.listActiveFileVersions(null, 25);
     const preview = await controller.previewActiveFileVersion(version.versionId);
 
@@ -187,6 +260,7 @@ function createController(
     getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
     hasAuthenticatedSession: () => true,
     hasConnectedRemoteVault: () => true,
+    isSyncEnabled: () => true,
     refreshUi: vi.fn(),
   });
 }

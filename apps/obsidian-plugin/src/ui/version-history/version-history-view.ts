@@ -13,9 +13,12 @@ import { VersionPreviewModal } from "./version-preview-modal";
 export const SYNCH_VERSION_HISTORY_VIEW_TYPE = "synch-version-history";
 const HISTORY_PAGE_SIZE = 25;
 
+export type HistoryRequestSource = "automatic" | "manual";
+
 export type VersionHistoryViewState =
+  | { status: "waiting_for_store" }
   | {
-      status: "not_connected" | "no_active_file" | "not_syncable" | "not_synced";
+      status: "paused" | "not_connected" | "no_active_file" | "not_syncable" | "not_synced";
       path?: string;
       message: string;
     }
@@ -27,6 +30,7 @@ export interface VersionHistoryViewController {
   listActiveFileVersions(
     before: SynchEntryVersionCursor | null,
     limit: number,
+    source: HistoryRequestSource,
   ): Promise<VersionHistoryViewState>;
   previewActiveFileVersion(versionId: string): Promise<SynchVersionPreview>;
   restoreActiveFileVersion(versionId: string): Promise<void>;
@@ -62,13 +66,13 @@ export class SynchVersionHistoryView extends ItemView {
     await this.refresh();
   }
 
-  async refresh(): Promise<void> {
+  async refresh(source: HistoryRequestSource = "automatic"): Promise<void> {
     this.versions = [];
     this.nextBefore = null;
-    await this.loadPage(null);
+    await this.loadPage(null, source);
   }
 
-  private async loadPage(before: SynchEntryVersionCursor | null): Promise<void> {
+  private async loadPage(before: SynchEntryVersionCursor | null, source: HistoryRequestSource): Promise<void> {
     const requestId = ++this.requestId;
     this.loading = true;
     this.render();
@@ -77,6 +81,7 @@ export class SynchVersionHistoryView extends ItemView {
       const state = await this.controller.listActiveFileVersions(
         before,
         HISTORY_PAGE_SIZE,
+        source,
       );
       if (requestId !== this.requestId) {
         return;
@@ -115,7 +120,7 @@ export class SynchVersionHistoryView extends ItemView {
 
     new Setting(root).setName(t("version.header")).setHeading();
 
-    if (this.loading && !this.state) {
+    if ((this.loading && !this.state) || this.state?.status === "waiting_for_store") {
       root.createEl("p", {
         text: t("version.loadingHistory"),
         cls: "synch-history-muted",
@@ -179,7 +184,7 @@ export class SynchVersionHistoryView extends ItemView {
       });
       more.disabled = this.loading;
       more.addEventListener("click", () => {
-        void this.loadPage(this.nextBefore);
+        void this.loadPage(this.nextBefore, "manual");
       });
     }
     this.renderRefreshButton(actions);
@@ -228,7 +233,7 @@ export class SynchVersionHistoryView extends ItemView {
     });
     refresh.disabled = this.loading;
     refresh.addEventListener("click", () => {
-      void this.refresh();
+      void this.refresh("manual");
     });
   }
 
@@ -247,7 +252,7 @@ export class SynchVersionHistoryView extends ItemView {
     try {
       await this.controller.restoreActiveFileVersion(version.versionId);
       new Notice(t("version.restored"));
-      await this.refresh();
+      await this.refresh("manual");
     } catch (error) {
       new Notice(
         t("version.restoreFailed", {

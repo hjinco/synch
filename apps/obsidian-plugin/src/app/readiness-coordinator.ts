@@ -17,57 +17,79 @@ export interface SynchReadinessCoordinatorDeps {
   syncController: SyncController;
   remoteVaultManager: RemoteVaultManager;
   sessionStore: SynchPluginSessionStore;
+  signal: AbortSignal;
+  waitForStartup: () => Promise<boolean>;
   isPluginUpdateRequired: () => boolean;
   refreshAuthReadiness: () => Promise<AuthReadiness>;
   isSyncEnabled: () => boolean;
   clearSyncTokenState: () => void;
   notifyError: (error: unknown, contextKey: SynchErrorContextKey) => void;
   emitUiEvent: (event: SynchUiEvent) => void;
+  onStoreReady: () => void;
+}
+
+class ConnectionReadiness {
+  readonly lifetime = new AbortController();
+  storeReady = false;
+  preparation?: Promise<boolean>;
+  resume?: Promise<void>;
 }
 
 export class SynchReadinessCoordinator {
-  private resumeAutoSyncPromise: Promise<void> | null = null;
-  private remoteVaultUnavailableDisconnectPromise: Promise<void> | null = null;
+  private connection = new ConnectionReadiness();
+  // Every connection uses the same device database. Only local opens and
+  // resets need to finish in order. Network requests may complete independently.
+  private storeChanges = Promise.resolve();
 
-  constructor(private readonly deps: SynchReadinessCoordinatorDeps) {}
+  constructor(private readonly deps: SynchReadinessCoordinatorDeps) {
+    deps.signal.addEventListener("abort", () => this.connection.lifetime.abort(), { once: true });
+  }
+
+  get connectionSignal(): AbortSignal {
+    return this.connection.lifetime.signal;
+  }
+
+  connectionChanged(change: "vault" | "authentication"): void {
+    this.connection.lifetime.abort();
+    this.deps.syncController.stopAutoSyncAndMarkNotReady();
+    if (change === "authentication") this.deps.syncController.restartVaultEvents();
+    else this.deps.syncController.discardVaultEvents();
+    this.connection = new ConnectionReadiness();
+    if (this.deps.signal.aborted) this.connection.lifetime.abort();
+  }
 
   ensureAutoSyncState(): Promise<void> {
-    // Startup and reconnect both pass through this readiness pipeline so that
-    // offline auth verification, vault restore, and sync startup stay ordered.
-    return this.reconcileReadiness();
+    return this.runWhenReady(() => this.deps.syncController.ensureAutoSyncState());
   }
 
   queueAutoSyncResume(): void {
-    if (this.resumeAutoSyncPromise) {
-      return;
-    }
-
-    this.resumeAutoSyncPromise = this.resumeAutoSyncWhenPossible()
+    const connection = this.connection;
+    // Coming online after an offline launch must also scan edits made before
+    // the store opened. Later foreground events only need to resume transport.
+    const resume = connection.storeReady
+      ? () => this.deps.syncController.resumeAutoSync()
+      : () => this.deps.syncController.ensureAutoSyncState();
+    connection.resume ??= this.runWhenReady(resume)
       .catch((error) => {
-        this.notifyUnlessOffline(error, "error.autoSyncResume");
+        if (!connection.lifetime.signal.aborted) this.notifyUnlessOffline(error, "error.autoSyncResume");
       })
-      .finally(() => {
-        this.resumeAutoSyncPromise = null;
-      });
+      .finally(() => { connection.resume = undefined; });
   }
 
   async initializeSyncStoreForActiveRemoteVault(): Promise<void> {
-    const remoteVaultId = this.deps.remoteVaultManager.getRemoteVaultId();
-    if (!remoteVaultId) {
-      return;
-    }
+    await this.prepareStore(this.connection);
+  }
 
-    await this.deps.syncController.initializeStore(remoteVaultId);
-    this.deps.sessionStore.setStoredSyncConnection(
-      await this.deps.syncController.readStoredConnection(),
-    );
-    this.deps.emitUiEvent({ type: "file-size-blocked-changed" });
+  private changeStore<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.storeChanges.then(work);
+    this.storeChanges = result.then(() => {}, () => {});
+    return result;
   }
 
   async resetSyncConnection(): Promise<void> {
     try {
-      await this.deps.syncController.resetLocalSyncState();
-      this.deps.sessionStore.setStoredSyncConnection(null);
+      this.deps.sessionStore.setStoredRemoteVaultId(null);
+      await this.changeStore(() => this.deps.syncController.resetLocalSyncState());
     } catch (error) {
       void this.deps.syncController.recordSyncError(error, "local_state_reset");
       this.deps.notifyError(error, "error.localSyncStateReset");
@@ -96,46 +118,37 @@ export class SynchReadinessCoordinator {
   async disconnectUnavailableRemoteVault(
     error: RemoteVaultUnavailableError,
   ): Promise<void> {
-    if (this.remoteVaultUnavailableDisconnectPromise) {
-      await this.remoteVaultUnavailableDisconnectPromise;
-      return;
-    }
+    const manager = this.deps.remoteVaultManager;
+    const vaultId = manager.getRemoteVaultId() ?? this.deps.sessionStore.getStoredRemoteVaultId();
+    if (vaultId !== error.remoteVaultId || !manager.hasConnectedRemoteVault()) return;
 
-    const activeRemoteVaultId = this.deps.remoteVaultManager.getRemoteVaultId();
-    const storedRemoteVaultId = this.deps.sessionStore.getStoredRemoteVaultId();
-    if (
-      activeRemoteVaultId !== error.remoteVaultId &&
-      storedRemoteVaultId !== error.remoteVaultId
-    ) {
-      return;
-    }
+    this.deps.syncController.stopAutoSyncAndMarkNotReady();
+    this.deps.clearSyncTokenState();
+    await Promise.all([
+      manager.disconnectRemoteVault({ notify: false }),
+      this.resetSyncConnection(),
+    ]);
 
-    this.remoteVaultUnavailableDisconnectPromise =
-      this.runUnavailableRemoteVaultDisconnect(error).finally(() => {
-        this.remoteVaultUnavailableDisconnectPromise = null;
-      });
-    await this.remoteVaultUnavailableDisconnectPromise;
-  }
-
-  private async resumeAutoSyncWhenPossible(): Promise<void> {
-    await this.runWhenReady(() => this.deps.syncController.resumeAutoSync());
-  }
-
-  private async reconcileReadiness(): Promise<void> {
-    await this.runWhenReady(() =>
-      this.deps.syncController.ensureAutoSyncState(),
-    );
+    const message =
+      error.reason === "not_found"
+        ? t("vault.remoteRemoved")
+        : t("vault.remoteAccessUnavailable");
+    new Notice(message);
   }
 
   async runWhenReady(
     startAutoSync: () => Promise<void>,
   ): Promise<void> {
+    const connection = this.connection;
+    const { signal } = connection.lifetime;
+    if (!await this.deps.waitForStartup() || signal.aborted) return;
     if (this.deps.isPluginUpdateRequired()) {
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
       return;
     }
 
     const authReadiness = await this.deps.refreshAuthReadiness();
+    if (signal.aborted) return;
 
     if (authReadiness.state === "pending_network") {
       this.deps.syncController.markOffline();
@@ -154,12 +167,13 @@ export class SynchReadinessCoordinator {
 
     let hasActiveRemoteVaultStore = false;
     try {
-      hasActiveRemoteVaultStore = await this.ensureActiveRemoteVaultStore();
+      hasActiveRemoteVaultStore = await this.prepareStore(connection);
     } catch (error) {
-      this.notifyUnlessOffline(error, "error.vaultRestore");
+      if (!signal.aborted) this.notifyUnlessOffline(error, "error.vaultRestore");
       return;
     }
 
+    if (signal.aborted) return;
     if (!hasActiveRemoteVaultStore) {
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
       return;
@@ -173,47 +187,41 @@ export class SynchReadinessCoordinator {
     await startAutoSync();
   }
 
-  private async ensureActiveRemoteVaultStore(): Promise<boolean> {
-    if (!this.hasActiveRemoteVaultSession()) {
-      try {
-        await this.deps.remoteVaultManager.restoreStoredSessionIfNeeded();
-      } catch (error) {
-        if (isRemoteVaultUnavailableError(error)) {
-          await this.disconnectUnavailableRemoteVault(error);
-          return false;
-        }
-        throw error;
-      }
-    }
+  private prepareStore(connection: ConnectionReadiness): Promise<boolean> {
+    if (connection.storeReady) return Promise.resolve(true);
+    connection.preparation ??= this.restoreAndOpenStore(connection.lifetime.signal)
+      .then((ready) => {
+        connection.storeReady = ready;
+        return ready;
+      })
+      .finally(() => { connection.preparation = undefined; });
+    return connection.preparation;
+  }
 
-    if (!this.hasActiveRemoteVaultSession()) {
+  private async restoreAndOpenStore(signal: AbortSignal): Promise<boolean> {
+    const { remoteVaultManager, syncController, sessionStore } = this.deps;
+    if (signal.aborted) return false;
+    try {
+      await remoteVaultManager.restoreStoredSessionIfNeeded(signal);
+    } catch (error) {
+      if (signal.aborted) return false;
+      if (!isRemoteVaultUnavailableError(error)) throw error;
+      await this.disconnectUnavailableRemoteVault(error);
       return false;
     }
+    const vaultId = remoteVaultManager.getRemoteVaultId();
+    if (signal.aborted || !vaultId) return false;
 
-    if (this.deps.syncController.hasStore()) {
+    return this.changeStore(async () => {
+      if (signal.aborted) return false;
+      await syncController.initializeStore(vaultId, signal);
+      if (signal.aborted) return false;
+      sessionStore.setStoredRemoteVaultId(vaultId);
+      await syncController.activateVaultEvents(signal);
+      if (signal.aborted) return false;
+      this.deps.emitUiEvent({ type: "file-size-blocked-changed" });
+      this.deps.onStoreReady();
       return true;
-    }
-
-    await this.initializeSyncStoreForActiveRemoteVault();
-    return this.hasActiveRemoteVaultSession();
-  }
-
-  private hasActiveRemoteVaultSession(): boolean {
-    return this.deps.remoteVaultManager.getActiveSession() !== null;
-  }
-
-  private async runUnavailableRemoteVaultDisconnect(
-    error: RemoteVaultUnavailableError,
-  ): Promise<void> {
-    this.deps.syncController.stopAutoSyncAndMarkNotReady();
-    this.deps.clearSyncTokenState();
-    await this.deps.remoteVaultManager.disconnectRemoteVault({ notify: false });
-    await this.resetSyncConnection();
-
-    const message =
-      error.reason === "not_found"
-        ? t("vault.remoteRemoved")
-        : t("vault.remoteAccessUnavailable");
-    new Notice(message);
+    });
   }
 }

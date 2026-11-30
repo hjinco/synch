@@ -15,6 +15,7 @@ import { SyncController } from "./sync-controller";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import { SynchPluginController } from "./plugin-controller";
 import {
+  initializePluginController,
   createConnectedPlugin,
   createPluginWithSettings,
   mockOnlineReadinessRequests,
@@ -43,7 +44,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await controller.ensureAutoSyncState();
 
@@ -54,7 +55,7 @@ describe("SynchPluginController sync enabled setting", () => {
   it("silently persists automatic sync off after a server pause and preserves the vault key", async () => {
     const plugin = await createConnectedPlugin({ syncEnabled: true });
     const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
-    await controller.initialize();
+    await initializePluginController(controller);
     const keyBefore = await readStoredRemoteVaultKeySecret(plugin);
     const noticesBefore = getNotices().length;
     const runtime = (controller as unknown as {
@@ -87,7 +88,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     const issueToken = vi.spyOn(SyncAccessClient.prototype, "issueSyncToken");
     await controller.setSyncEnabled(true);
@@ -109,7 +110,7 @@ describe("SynchPluginController sync enabled setting", () => {
     vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(storedConnection());
     const ensure = vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
     const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
-    await controller.initialize();
+    await initializePluginController(controller);
     const key = await readStoredRemoteVaultKeySecret(plugin);
     vi.spyOn(SyncAccessClient.prototype, "issueSyncToken").mockRejectedValue(new ApiRequestError(503, "sync_paused", "repair required"));
     await controller.setSyncEnabled(true);
@@ -147,7 +148,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     expect(controller.getSyncState()).toBe("update_required");
     expect(getNotices()).toContainEqual({
@@ -203,7 +204,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     const message = t("plugin.serverIncompatible");
     expect(controller.getSyncState()).toBe("update_required");
@@ -251,7 +252,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     const message = t("plugin.serverIncompatible");
     expect(controller.getSyncState()).toBe("update_required");
@@ -286,7 +287,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await controller.setSyncEnabled(false);
 
@@ -312,7 +313,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     const { syncEngine } = (controller as unknown as {
       syncController: {
@@ -347,7 +348,7 @@ describe("SynchPluginController sync enabled setting", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     const syncController = (controller as unknown as {
       syncController: {
@@ -382,7 +383,7 @@ describe("SynchPluginController sync enabled setting", () => {
       refreshUi,
       emitUiEvent,
     });
-    await controller.initialize();
+    await initializePluginController(controller);
     refreshUi.mockClear();
     emitUiEvent.mockClear();
 

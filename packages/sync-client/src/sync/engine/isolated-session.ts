@@ -30,14 +30,29 @@ export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promis
     );
   }
 
-  const token = await deps.getSyncToken();
   const cursor = await store.getCursor();
+  await withIsolatedSession(deps, cursor, session => deps.pullOnce(session, "read-only"), {
+    cursorMismatchMessage: "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
+  });
+}
+
+/** Opens a socket for one operation without subscribing the automatic sync loop. */
+export async function withIsolatedSession<T>(
+  deps: Pick<PullOnlySessionDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">,
+  cursor: number,
+  work: (session: SyncRealtimeSession) => Promise<T>,
+  { signal, cursorMismatchMessage }: { signal?: AbortSignal; cursorMismatchMessage?: string } = {},
+): Promise<T> {
   let sessionError: Error | null = null;
   const throwIfSessionFailed = () => {
+    if (signal?.aborted) throw new Error("Sync session was stopped.");
     if (sessionError) {
       throw sessionError;
     }
   };
+  throwIfSessionFailed();
+  const token = await deps.getSyncToken();
+  throwIfSessionFailed();
   const session = await deps.realtimeClient.openSession(
     deps.getApiBaseUrl(),
     token,
@@ -56,17 +71,29 @@ export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promis
     },
   );
 
-  try {
-    if (cursor > session.serverCursor) {
-      throw new SyncRealtimeError(
-        "cursor_ahead_of_server",
-        "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
-      );
-    }
-    throwIfSessionFailed();
-    await deps.pullOnce(session, "read-only");
-    throwIfSessionFailed();
-  } finally {
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
     session.close();
+  };
+  signal?.addEventListener("abort", close, { once: true });
+  try {
+    throwIfSessionFailed();
+    assertServerCursor(cursor, session.serverCursor, cursorMismatchMessage);
+    const result = await work(session);
+    throwIfSessionFailed();
+    return result;
+  } finally {
+    signal?.removeEventListener("abort", close);
+    close();
   }
+}
+
+export function assertServerCursor(
+  cursor: number,
+  serverCursor: number,
+  message = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
+): void {
+  if (cursor > serverCursor) throw new SyncRealtimeError("cursor_ahead_of_server", message);
 }

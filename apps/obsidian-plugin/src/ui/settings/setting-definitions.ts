@@ -82,6 +82,10 @@ export function buildSynchSettingDefinitions(
 ): SettingDefinitionItem<SynchSettingControlKey>[] {
   const { controller } = host;
   const authReadiness = controller.getAuthReadiness();
+  if (authReadiness.state === "checking") {
+    return [{ name: t("authentication"), desc: t("loading") }];
+  }
+
   const hasAuthenticatedSession = controller.hasAuthenticatedSession();
   const hasConnectedRemoteVault = controller.hasConnectedRemoteVault();
   const isOfficialCloud =

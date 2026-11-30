@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
 import { SynchPluginController } from "./plugin-controller";
-import { createConnectedPlugin } from "./__tests__/readiness-helpers";
+import { createConnectedPlugin, initializePluginController } from "./__tests__/readiness-helpers";
 
 describe("SynchPluginController subscription status", () => {
   beforeEach(() => {
@@ -51,7 +51,7 @@ describe("SynchPluginController subscription status", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await controller.ensureSubscriptionStatusCheck();
 
@@ -116,7 +116,7 @@ describe("SynchPluginController subscription status", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await controller.ensureSubscriptionStatusCheck();
 
@@ -153,7 +153,7 @@ describe("SynchPluginController subscription status", () => {
       plugin,
       refreshUi: vi.fn(),
     });
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await controller.ensureSubscriptionStatusCheck();
 

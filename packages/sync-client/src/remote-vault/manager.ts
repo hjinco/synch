@@ -124,8 +124,8 @@ export class RemoteVaultManager {
     }
   }
 
-  async restoreStoredSessionIfNeeded(): Promise<void> {
-    if (this.session || !this.deps.hasAuthenticatedSession()) {
+  async restoreStoredSessionIfNeeded(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || this.session || !this.deps.hasAuthenticatedSession()) {
       return;
     }
 
@@ -135,11 +135,14 @@ export class RemoteVaultManager {
       return;
     }
 
-    const bootstrap = await this.remoteVaultClient.getRemoteVaultBootstrap(
-      this.deps.getApiBaseUrl(),
-      this.deps.getAuthSessionToken(),
-      remoteVaultId,
-    );
+    const apiBaseUrl = this.deps.getApiBaseUrl();
+    const token = this.deps.getAuthSessionToken();
+    const bootstrap = await this.remoteVaultClient.getRemoteVaultBootstrap(apiBaseUrl, token, remoteVaultId);
+    if (
+      signal?.aborted || this.session ||
+      remoteVaultId !== this.deps.getStoredRemoteVaultId() ||
+      token !== this.deps.getAuthSessionToken() || apiBaseUrl !== this.deps.getApiBaseUrl()
+    ) return;
 
     this.session = {
       summary: {

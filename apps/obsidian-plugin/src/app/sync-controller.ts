@@ -35,9 +35,10 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "../adapters/dexie-store";
-import type { SyncConnection } from "@synch/sync-client/store";
+import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-client/store";
 import {
   type ReconcileOnceResult,
+  type SyncStopScope,
   type SyncDeletedEntriesPage,
   type SyncDeletedEntriesRestoreResult,
   type SyncDeletedEntriesPurgeResult,
@@ -49,6 +50,7 @@ import {
   type UserVisibleSyncState,
 } from "@synch/sync-client/engine";
 
+import { VaultEventReadiness } from "../adapters/startup-vault-changes";
 import { createObsidianSyncEngine } from "../adapters/sync-engine";
 import type { PresenceRelay } from "../ui/presence/presence-relay";
 
@@ -91,7 +93,19 @@ export interface SyncControllerDeps {
   isOffline?: OfflineDetector;
 }
 
+interface RealtimeSyncRequest {
+  startAutoSync: boolean;
+  forceSync: boolean;
+  done: Promise<void>;
+}
+
+interface RealtimeSyncScope {
+  queued?: RealtimeSyncRequest;
+  scanning?: RealtimeSyncRequest;
+}
+
 export class SyncController {
+  private realtimeSync: RealtimeSyncScope = {};
   private syncStatus: UserVisibleSyncState = "not_ready";
   private reconcileCount = 0;
   private changingFileRules = false;
@@ -102,7 +116,9 @@ export class SyncController {
     completedEntries: 0,
     totalEntries: 0,
   };
+  private readonly vaultEvents = new VaultEventReadiness(this.deps.plugin);
   private readonly syncEngine = createObsidianSyncEngine({
+    vaultEvents: this.vaultEvents,
     plugin: this.deps.plugin,
     getApiBaseUrl: () => this.deps.getApiBaseUrl(),
     getSyncToken: async () => await this.deps.getSyncToken(),
@@ -168,17 +184,27 @@ export class SyncController {
     return await readDexieSyncStoreConnection(this.deps.plugin);
   }
 
-  async initializeStore(remoteVaultId: string): Promise<void> {
+  async initializeStore(remoteVaultId: string, signal: AbortSignal): Promise<void> {
+    this.realtimeSync = {};
+    let openingStore: SyncStore | undefined;
     try {
       await this.syncEngine.closeStore();
-      this.syncEngine.setStore(await createDexieSyncStore(this.deps.plugin));
+      if (signal.aborted) return;
+      openingStore = await createDexieSyncStore(this.deps.plugin);
+      if (signal.aborted) return;
+      await getOrCreateStoredLocalVaultId(openingStore, remoteVaultId);
+      if (signal.aborted) return;
+      this.syncEngine.setStore(openingStore);
+      openingStore = undefined;
       this.syncEngine.invalidateDeviceFileRules();
-      await this.syncEngine.getOrCreateLocalVaultId(remoteVaultId);
       await this.syncEngine.refreshSyncProgress();
     } catch (error) {
+      if (signal.aborted) return;
       this.setSyncStatus("attention_needed");
       await this.handleSyncError(error, "store_initialization");
       throw error;
+    } finally {
+      await openingStore?.close();
     }
   }
 
@@ -225,8 +251,12 @@ export class SyncController {
     return await this.syncEngine.readLocalVaultId();
   }
 
+  private hasAuthenticatedVaultSession(): boolean {
+    return this.deps.hasActiveRemoteVaultSession() && this.deps.hasAuthenticatedSession();
+  }
+
   async detachLocalVaultFromServer(): Promise<void> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return;
     }
 
@@ -244,7 +274,7 @@ export class SyncController {
   }
 
   stopAutoSyncAndMarkPaused(): void {
-    this.stopSyncAndClearSubscriptions();
+    this.stopSyncAndClearSubscriptions("auto-sync");
     this.setSyncStatus("paused");
   }
 
@@ -327,7 +357,7 @@ export class SyncController {
 
   async ensureAutoSyncState(): Promise<void> {
     this.serverPaused = false;
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       this.stopSyncAndClearSubscriptions();
       if (this.shouldShowOfflineBeforeReady()) {
         this.setSyncStatus("offline");
@@ -357,44 +387,13 @@ export class SyncController {
 
     const wasPeriodic = this.periodicSyncEnabled;
     await this.stopPeriodicSyncAndWait();
-    this.recordSyncStarted("startup");
-    try {
-      this.syncEngine.setStorageStatusWatching(true);
-      const reconcile = await this.syncEngine.reconcileOnce();
-      this.recordSyncReconciled("startup", reconcile);
-      await this.syncEngine.waitForLocalMutationWork();
-      await this.syncEngine.startAutoSync();
-      if (this.serverPaused) return;
-      if (wasPeriodic) {
-        if (await this.syncEngine.syncNow()) {
-          this.recordSyncCompleted("startup");
-        }
-        return;
-      }
-      const hasPendingMutations = await this.syncEngine.hasPendingMutations();
-      if (
-        hasPendingMutations ||
-        reconcile.filesQueuedForUpsert > 0 ||
-        reconcile.filesQueuedForDelete > 0
-      ) {
-        if (await this.syncEngine.syncNow()) {
-          this.recordSyncCompleted("startup");
-        }
-        return;
-      }
-      this.recordSyncCompleted("startup");
-    } catch (error) {
-      this.syncEngine.setStorageStatusWatching(false);
-      this.syncEngine.setPresenceWatching(false);
-      this.setStorageStatus(null);
-      await this.handleSyncError(error, "auto_sync_initialization");
-    }
+    await this.requestRealtimeSync("startup", wasPeriodic);
   }
 
   async resumeAutoSync(): Promise<void> {
     this.serverPaused = false;
     try {
-      if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+      if (!this.hasAuthenticatedVaultSession()) {
         if (this.shouldShowOfflineBeforeReady()) {
           this.setSyncStatus("offline");
         }
@@ -412,10 +411,7 @@ export class SyncController {
         if (this.periodicSyncTimer || this.periodicSyncPromise) {
           return;
         }
-        const started = await this.syncEngine.startAutoSync();
-        if (!started) {
-          await this.syncEngine.resumeAutoSyncConnection();
-        }
+        await this.startOrResumeConnection();
         if (this.serverPaused) return;
         await this.runPeriodicSyncAndSchedule();
         return;
@@ -424,16 +420,35 @@ export class SyncController {
       const wasPeriodic = this.periodicSyncEnabled;
       await this.stopPeriodicSyncAndWait();
       this.syncEngine.setStorageStatusWatching(true);
-      const started = await this.syncEngine.startAutoSync();
-      if (!started) {
-        await this.syncEngine.resumeAutoSyncConnection();
-      }
+      await this.startOrResumeConnection();
       if (wasPeriodic) {
         await this.syncEngine.syncNow();
       }
     } catch (error) {
       await this.handleSyncError(error, "auto_sync_resume");
     }
+  }
+
+  private async startOrResumeConnection(): Promise<void> {
+    if (!await this.syncEngine.startAutoSync()) {
+      await this.syncEngine.resumeAutoSyncConnection();
+    }
+  }
+
+  activateVaultEvents(signal: AbortSignal): Promise<void> {
+    return this.vaultEvents.activate(signal);
+  }
+
+  restartVaultEvents(): void {
+    this.vaultEvents.restart();
+  }
+
+  suspendVaultEvents(): void {
+    this.vaultEvents.suspend();
+  }
+
+  discardVaultEvents(): void {
+    this.vaultEvents.discard();
   }
 
   registerVaultEvents(): void {
@@ -443,7 +458,7 @@ export class SyncController {
   async syncNow(): Promise<void> {
     await this.fileRuleUpdates;
     if (this.serverPaused) return;
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return;
     }
 
@@ -453,11 +468,7 @@ export class SyncController {
       return;
     }
 
-    try {
-      await this.runSyncCycle("manual");
-    } catch (error) {
-      await this.handleSyncError(error, "auto_sync");
-    }
+    await this.requestRealtimeSync("manual", true);
   }
 
   updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
@@ -469,6 +480,7 @@ export class SyncController {
         this.pendingFileRuleChange = Symbol();
         this.changingFileRules = true;
         this.clearPeriodicSyncTimer();
+        this.forgetRealtimeScans();
         this.syncEngine.invalidateDeviceFileRules();
       });
       if (changed && !syncEnabled) this.pendingFileRuleChange = null;
@@ -504,6 +516,7 @@ export class SyncController {
   }
 
   async reconcileAfterFileRuleChange(): Promise<void> {
+    this.forgetRealtimeScans();
     if (!this.deps.hasActiveRemoteVaultSession() || !this.syncEngine.hasStore()) {
       return;
     }
@@ -538,7 +551,7 @@ export class SyncController {
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
+    if (!this.hasAuthenticatedVaultSession()) {
       return [];
     }
 
@@ -550,9 +563,7 @@ export class SyncController {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEngineEntryVersionsPage | null> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before viewing version history.");
-    }
+    this.requireVaultSession("viewing version history");
     return await this.syncEngine.listEntryVersionsForPath(path, before, limit);
   }
 
@@ -560,16 +571,12 @@ export class SyncController {
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before previewing version history.");
-    }
+    this.requireVaultSession("previewing version history");
     return await this.syncEngine.previewEntryVersionForPath(path, version);
   }
 
   async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before restoring version history.");
-    }
+    this.requireVaultSession("restoring version history");
     await this.syncEngine.restoreEntryVersionForPath(path, version);
   }
 
@@ -577,27 +584,21 @@ export class SyncController {
     before: DeletedEntryPageCursor | null,
     limit: number,
   ): Promise<SyncDeletedEntriesPage> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before viewing deleted files.");
-    }
+    this.requireVaultSession("viewing deleted files");
     return await this.syncEngine.listDeletedEntries(before, limit);
   }
 
   async restoreDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesRestoreResult> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before restoring deleted files.");
-    }
+    this.requireVaultSession("restoring deleted files");
     return await this.syncEngine.restoreDeletedEntries(entries);
   }
 
   async purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before purging deleted files.");
-    }
+    this.requireVaultSession("purging deleted files");
     return await this.syncEngine.purgeDeletedEntries(entries);
   }
 
@@ -605,10 +606,14 @@ export class SyncController {
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.deps.hasAuthenticatedSession()) {
-      throw new Error("Connect and sign in before previewing deleted files.");
-    }
+    this.requireVaultSession("previewing deleted files");
     return await this.syncEngine.previewDeletedEntry(entryId, fallbackPath);
+  }
+
+  private requireVaultSession(action: string): void {
+    if (!this.hasAuthenticatedVaultSession()) {
+      throw new Error(`Connect and sign in before ${action}.`);
+    }
   }
 
   private setSyncStatus(status: UserVisibleSyncState): void {
@@ -677,24 +682,93 @@ export class SyncController {
     }
   }
 
-  private async runSyncCycle(source: "manual" | "periodic"): Promise<void> {
-    await this.reconcileForSync(source);
-    if (await this.syncEngine.syncNow()) {
-      this.recordSyncCompleted(source);
+  private requestRealtimeSync(source: "startup" | "manual", forceSync: boolean): Promise<void> {
+    const scope = this.realtimeSync;
+    // A scan already in progress may have passed a hidden folder or config file.
+    // Those sources have no vault events to fill the gap for a later manual request.
+    const shared = scope.scanning && (source === "startup" || !this.syncEngine.hasPolledReconcileSources())
+      ? scope.scanning
+      : scope.queued;
+    if (shared) {
+      shared.startAutoSync ||= source === "startup";
+      shared.forceSync ||= forceSync;
+      return shared.done;
+    }
+
+    const previous = scope.scanning?.done ?? Promise.resolve();
+    const run = () => this.runRealtimeSync(scope, request, source);
+    const request: RealtimeSyncRequest = {
+      startAutoSync: source === "startup",
+      forceSync,
+      done: previous.then(run, run),
+    };
+    scope.queued = request;
+    return request.done;
+  }
+
+  private forgetRealtimeScans(): void {
+    this.realtimeSync.scanning = undefined;
+    this.realtimeSync.queued = undefined;
+  }
+
+  private async runRealtimeSync(
+    scope: RealtimeSyncScope,
+    request: RealtimeSyncRequest,
+    source: "startup" | "manual",
+  ): Promise<void> {
+    try {
+      if (scope !== this.realtimeSync) return;
+      if (scope.queued === request) {
+        scope.queued = undefined;
+        scope.scanning = request;
+      }
+      const reconcile = await this.reconcileForSync(source);
+      if (scope !== this.realtimeSync) return;
+
+      // A manual request received during the network phase needs a fresh scan.
+      if (scope.scanning === request) scope.scanning = undefined;
+      if (request.startAutoSync) {
+        this.syncEngine.setStorageStatusWatching(true);
+        await this.syncEngine.startAutoSync();
+      }
+      if (scope !== this.realtimeSync || this.serverPaused) return;
+
+      const shouldSync =
+        request.forceSync ||
+        reconcile.filesQueuedForUpsert > 0 ||
+        reconcile.filesQueuedForDelete > 0 ||
+        await this.syncEngine.hasPendingMutations();
+      if (scope !== this.realtimeSync || this.serverPaused) return;
+      if (shouldSync && !await this.syncEngine.syncNow()) return;
+      if (scope === this.realtimeSync) this.recordSyncCompleted(source);
+    } catch (error) {
+      if (scope !== this.realtimeSync) return;
+      if (request.startAutoSync) {
+        this.syncEngine.setStorageStatusWatching(false);
+        this.syncEngine.setPresenceWatching(false);
+        this.setStorageStatus(null);
+      }
+      await this.handleSyncError(error, request.startAutoSync ? "auto_sync_initialization" : "auto_sync");
+    } finally {
+      if (scope.scanning === request) scope.scanning = undefined;
     }
   }
 
-  private async reconcileForSync(source: "manual" | "periodic" | "local_change"): Promise<void> {
+  private async reconcileForSync(
+    source: "startup" | "manual" | "periodic" | "local_change",
+  ): Promise<ReconcileOnceResult> {
     this.recordSyncStarted(source);
-    this.setSyncStatus("syncing");
+    if (source !== "startup") this.setSyncStatus("syncing");
     const reconcile = await this.syncEngine.reconcileOnce();
     this.recordSyncReconciled(source, reconcile);
     await this.syncEngine.waitForLocalMutationWork();
+    return reconcile;
   }
 
   private async runPeriodicSyncCycle(): Promise<void> {
     try {
-      await this.runSyncCycle("periodic");
+      await this.reconcileForSync("periodic");
+      if (await this.syncEngine.syncNow()) this.recordSyncCompleted("periodic");
     } catch (error) {
       if (!this.periodicSyncEnabled) {
         return;
@@ -715,11 +789,12 @@ export class SyncController {
     }, intervalMs);
   }
 
-  private stopSyncAndClearSubscriptions(): void {
+  private stopSyncAndClearSubscriptions(scope: SyncStopScope = "all-sessions"): void {
+    this.realtimeSync = {};
     this.stopPeriodicSync();
     this.syncEngine.setStorageStatusWatching(false);
     this.syncEngine.setPresenceWatching(false);
-    this.syncEngine.stopAutoSync();
+    this.syncEngine.stopAutoSync(scope);
     this.setStorageStatus(null);
   }
 

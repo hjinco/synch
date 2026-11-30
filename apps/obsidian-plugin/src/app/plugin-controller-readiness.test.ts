@@ -1,7 +1,12 @@
+import { TFile, WorkspaceLeaf } from "obsidian";
+import { SyncEngine } from "@synch/sync-client/engine";
+import { createDexieSyncStore } from "../adapters/dexie-store";
+import { SynchVersionHistoryView } from "../ui/version-history/version-history-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getNotices,
+  getCreatedElementTexts,
   resetObsidianMocks,
   setRequestUrlMock,
 } from "../test-stubs/obsidian";
@@ -11,6 +16,7 @@ import { t } from "../i18n";
 import { SyncController } from "./sync-controller";
 import { SynchPluginController } from "./plugin-controller";
 import {
+  initializePluginController,
   createConnectedPlugin,
   mockOnlineReadinessRequests,
   storedConnection,
@@ -38,7 +44,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
 
     await expect(new ObsidianAuthSessionTokenStore(plugin).read()).resolves.toBe("stored-token");
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toEqual({
@@ -53,6 +59,90 @@ describe("SynchPluginController readiness reconciliation", () => {
     expect(controller.getRemoteVaultStatusLabel()).toBe(
       t("vault.loaded", { label: "Recovered" }),
     );
+  });
+
+  it("keeps a restored history pane offline while paused and loads it when sync is enabled", async () => {
+    const plugin = await createConnectedPlugin({ syncEnabled: false, syncIntervalMs: 0 });
+    const file = Object.assign(new TFile(), { path: "note.md" });
+    const leaf = new WorkspaceLeaf();
+    Object.assign(plugin.app, {
+      workspace: { getActiveFile: () => file, getLeavesOfType: () => [leaf] },
+      vault: { configDir: ".obsidian", getFiles: () => [file] },
+    });
+    const store = await createDexieSyncStore(plugin);
+    try {
+      await store.writeSyncConnection({ ...storedConnection(), localVaultId: await store.readLocalVaultId() });
+      await store.upsertEntry({
+        entryId: "entry-1", path: file.path, revision: 1, blobId: "blob", hash: "hash",
+        deleted: false, localMtime: 1, localSize: 2, updatedAt: 1,
+      });
+    } finally {
+      await store.close();
+    }
+    mockOnlineReadinessRequests();
+    const pageRequested = Promise.withResolvers<void>();
+    const sendPage = Promise.withResolvers<void>();
+    const openSocket = vi.fn();
+    class HistorySocket extends EventTarget {
+      constructor() {
+        super();
+        openSocket();
+        queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      }
+      send(data: string): void {
+        const { type, requestId } = JSON.parse(data);
+        const reply = (body: object) => this.dispatchEvent(new MessageEvent("message", {
+          data: JSON.stringify({ ...body, requestId }),
+        }));
+        if (type === "hello") {
+          queueMicrotask(() => reply({ type: "hello_ack", cursor: 0,
+            policy: { storageLimitBytes: 1000, maxFileSizeBytes: 100 },
+            storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000 } }));
+        } else if (type === "list_entry_versions") {
+          pageRequested.resolve();
+          void sendPage.promise.then(() => reply({ type: "entry_versions_listed", versions: [], hasMore: false, nextBefore: null }));
+        }
+      }
+      close(): void {
+        this.dispatchEvent(new Event("close"));
+      }
+    }
+    vi.stubGlobal("WebSocket", HistorySocket);
+    const list = vi.spyOn(SyncEngine.prototype, "listEntryVersionsForPath");
+    const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
+    try {
+      await initializePluginController(controller);
+      const view = new SynchVersionHistoryView(leaf, controller);
+      leaf.view = view;
+      await view.onOpen();
+      await controller.ensureAutoSyncState();
+      await vi.waitFor(() => expect(getCreatedElementTexts()).toContain(t("sync.paused")));
+      expect(controller.isSyncEnabled()).toBe(false);
+      expect(list).not.toHaveBeenCalled();
+      expect(openSocket).not.toHaveBeenCalled();
+
+      const page = view.refresh("manual");
+      await pageRequested.promise;
+      const pause = vi.spyOn(SyncController.prototype, "stopAutoSyncAndMarkPaused");
+      controller.queueAutoSyncResume();
+      await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
+      sendPage.resolve();
+      await page;
+      expect(getCreatedElementTexts()).toContain(t("version.empty"));
+      list.mockResolvedValue(null);
+      expect(list).toHaveBeenCalledExactlyOnceWith(file.path, null, 25);
+      expect(controller.isSyncEnabled()).toBe(false);
+      await view.refresh();
+      expect(list).toHaveBeenCalledOnce();
+
+      vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
+      await controller.setSyncEnabled(true);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      sendPage.resolve();
+      await controller.stop();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps startup offline as offline instead of treating the stored token as rejected", async () => {
@@ -76,7 +166,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(t("network.requiredDesc"));
@@ -107,7 +197,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(
@@ -118,7 +208,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("vault.loaded", { label: "Recovered" }),
     );
     expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
-    expect(initializeStore).toHaveBeenCalledWith("vault-1");
+    expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(startSync).not.toHaveBeenCalled();
   });
@@ -138,7 +228,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       emitUiEvent,
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     emitUiEvent.mockClear();
     await controller.ensureAutoSyncState();
 
@@ -202,7 +292,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     expect(controller.getSyncState()).toBe("offline");
 
@@ -218,7 +308,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       t("vault.loaded", { label: "Recovered" }),
     );
     expect(controller.getRemoteVaultStatusLabel()).toContain("Recovered");
-    expect(initializeStore).toHaveBeenCalledWith("vault-1");
+    expect(initializeStore).toHaveBeenCalledWith("vault-1", expect.any(AbortSignal));
     expect(startSync).toHaveBeenCalledTimes(1);
   });
 
@@ -243,7 +333,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     controller.queueAutoSyncResume();
     await flushPromises();
@@ -313,7 +403,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     await controller.signOutDevice();
 
@@ -368,7 +458,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
 
     expect(controller.hasConnectedRemoteVault()).toBe(false);
@@ -444,7 +534,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       refreshUi: vi.fn(),
     });
 
-    await controller.initialize();
+    await initializePluginController(controller);
     await controller.ensureAutoSyncState();
     await expect(controller.getSyncTokenForActiveRemoteVault()).rejects.toThrow(
       "vault access denied",

@@ -28,6 +28,78 @@ describe("persistent sync diagnostics", () => {
     await third.close();
   });
 
+  it("orders a clear and a shutdown behind an in-flight history read", async () => {
+    const plugin = createTestPlugin();
+    const previous = new ObsidianSyncDiagnostics(plugin);
+    await previous.initialize();
+    previous.record({ type: "local_file_queued", operation: "modify", path: "previous.md" });
+    await previous.close();
+
+    const logs = new ObsidianSyncDiagnostics(plugin);
+    const restoring = logs.initialize();
+    logs.record({ type: "local_file_queued", operation: "modify", path: "before-clear.md" });
+    const clearing = logs.clear();
+    logs.record({ type: "local_file_queued", operation: "modify", path: "after-clear.md" });
+    await Promise.all([restoring, clearing, logs.close()]);
+    expect(logs.count).toBe(1);
+    expect(logs.getSnapshot().text).toContain("after-clear.md");
+
+    const reopened = new ObsidianSyncDiagnostics(plugin);
+    await reopened.initialize();
+    expect(reopened.count).toBe(2);
+    expect(reopened.getSnapshot().text).toContain("after-clear.md");
+    await reopened.close();
+  });
+
+  it("restores the previous instance's final records across a plugin reload", async () => {
+    const plugin = createTestPlugin();
+    const previous = new ObsidianSyncDiagnostics(plugin);
+    const restoring = previous.initialize();
+    previous.record({ type: "sync_started", source: "manual" });
+    const syncStopped = Promise.withResolvers<void>();
+    const closing = previous.close(syncStopped.promise);
+
+    vi.resetModules();
+    const { ObsidianSyncDiagnostics: ReloadedDiagnostics } = await import("./sync-diagnostics");
+    const nextPlugin = Object.assign(createTestPlugin(), { app: plugin.app });
+    const reloaded = new ReloadedDiagnostics(nextPlugin);
+    const loading = reloaded.initialize();
+    reloaded.record({ type: "sync_started", source: "startup" });
+    previous.record({ type: "sync_completed", source: "manual" });
+    syncStopped.resolve();
+
+    await Promise.all([restoring, closing, loading]);
+    expect(reloaded.count).toBe(5);
+    const text = reloaded.getSnapshot().text;
+    expect(text.match(/session_started|sync_started|sync_completed/g)).toEqual([
+      "session_started", "sync_started", "sync_completed", "session_started", "sync_started",
+    ]);
+    await reloaded.close();
+  });
+
+  it("clears in-memory records when opening the diagnostics database fails", async () => {
+    const plugin = createTestPlugin();
+    const open = vi.spyOn(IDBFactory.prototype, "open").mockImplementation(() => {
+      throw new DOMException("Device database unavailable", "InvalidStateError");
+    });
+    const logs = new ObsidianSyncDiagnostics(plugin);
+    try {
+      const restoring = logs.initialize();
+      logs.record({ type: "sync_started", source: "manual" });
+      const clearing = logs.clear();
+      logs.record({ type: "sync_completed", source: "manual" });
+      await Promise.all([restoring, clearing]);
+      expect(open).toHaveBeenCalled();
+      expect(logs.count).toBe(1);
+      expect(logs.getSnapshot().text).toContain("sync_completed");
+      await logs.clear();
+      expect(logs.count).toBe(0);
+    } finally {
+      open.mockRestore();
+      await logs.close();
+    }
+  });
+
   it("keeps logs on delete failure and preserves new entries during retry", async () => {
     const plugin = createTestPlugin();
     plugin.manifest.version = "test";

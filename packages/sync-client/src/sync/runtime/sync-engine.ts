@@ -10,7 +10,7 @@ import type {
   SyncDiagnostics,
   SyncFailurePhase,
 } from "../diagnostics/types";
-import { SyncAutoLoop, type SyncTerminalStopReason } from "../engine/auto-sync";
+import { SyncAutoLoop, type SyncStopScope, type SyncTerminalStopReason } from "../engine/auto-sync";
 import type { SyncTokenResponse } from "../remote/client";
 import { SyncEventGate } from "../engine/event-gate";
 import { SyncEventRecorder } from "../engine/event-recorder";
@@ -39,7 +39,6 @@ import {
   type EntryVersion,
   type DeletedEntryPageCursor,
   type EntryVersionPageCursor,
-  type SyncRealtimeSession,
   type SyncStorageStatus,
   type PresenceUpdatedPush,
   SyncRealtimeClient,
@@ -397,7 +396,7 @@ export class SyncEngine {
       getRemoteVaultKey: () => this.deps.getRemoteVaultKey(),
       blobClient: this.syncBlobClient,
       contentRuntime: this.contentRuntime,
-      withRealtimeSession: async (work) => await this.withRealtimeSession(work),
+      withRealtimeSession: (work) => this.syncAutoLoop.withHistorySession(work),
       runLocalMutationWork: async (work) => {
         await this.ensureFileRulesScanned();
         return await this.runLocalMutationWork(work);
@@ -464,7 +463,8 @@ export class SyncEngine {
   }
 
   async detachLocalVaultFromServer(): Promise<void> {
-    await this.withRealtimeSession(async (session) => {
+    this.syncAutoLoop.cancelIsolatedHistory();
+    await this.syncAutoLoop.withRealtimeSession(async (session) => {
       await session.detachLocalVault();
     });
   }
@@ -475,9 +475,9 @@ export class SyncEngine {
     return started;
   }
 
-  stopAutoSync(): void {
+  stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
     this.stopHiddenFolderReconcileTimer();
-    this.syncAutoLoop.stop();
+    this.syncAutoLoop.stop(scope);
   }
 
   reconnectAutoSync(): void {
@@ -487,6 +487,13 @@ export class SyncEngine {
   async resumeAutoSyncConnection(): Promise<void> {
     await this.syncAutoLoop.resumeConnection();
     this.startHiddenFolderReconcileTimer();
+  }
+
+  hasPolledReconcileSources(): boolean {
+    return (
+      this.deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
+      this.deps.getVaultConfigSyncRules().enabled
+    );
   }
 
   refreshHiddenFolderReconcileTimer(): void {
@@ -677,13 +684,6 @@ export class SyncEngine {
     }
   }
 
-  private hasPolledReconcileSources(): boolean {
-    return (
-      this.deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
-      this.deps.getVaultConfigSyncRules().enabled
-    );
-  }
-
   private decideVaultPathSync(path: string) {
     return decideVaultPathSync(path, this.vaultPathPolicyRules());
   }
@@ -766,12 +766,6 @@ export class SyncEngine {
 
   async waitForLocalMutationWork(): Promise<void> {
     await this.localMutationQueue;
-  }
-
-  private async withRealtimeSession<T>(
-    work: (session: SyncRealtimeSession) => Promise<T>,
-  ): Promise<T> {
-    return await this.syncAutoLoop.withRealtimeSession(work);
   }
 
   private runLocalMutationWork<T>(work: () => Promise<T>, recover: "before" | "after" = "before"): Promise<T> {

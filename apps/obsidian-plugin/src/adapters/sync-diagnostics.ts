@@ -7,8 +7,13 @@ import {
 } from "@synch/sync-client/diagnostics";
 import { getOrCreateSecretScopeId } from "./secret-scope";
 
+// The vault's App survives plugin reloads, including re-evaluation of this module.
+const closingSessions = Symbol.for("synch.diagnostics.closingSessions");
+type DiagnosticsHost = Plugin["app"] & { [closingSessions]?: Set<Promise<void>> };
+
 /** Kept on this device, outside the vault's synchronized files. */
 export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
+  private readonly host: DiagnosticsHost = this.plugin.app;
   private db?: Dexie;
   private table?: Table<SyncDiagnosticRecord, number>;
   private pending: SyncDiagnosticRecord[] = [];
@@ -19,25 +24,41 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     super(plugin.manifest.version);
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
     try {
       const db = new Dexie(`synch:diagnostics:${getOrCreateSecretScopeId(this.plugin)}`);
       db.version(1).stores({ records: "++" });
       this.db = db;
-      const table = db.table<SyncDiagnosticRecord, number>("records");
-      const previous = await table.reverse().limit(MAX_SYNC_DIAGNOSTIC_ENTRIES).toArray();
-      this.records.unshift(...previous.reverse());
-      this.table = table;
+      this.writing = this.restoreHistory(db);
     } catch {
       // IndexedDB can be unavailable; the current session still has diagnostics.
     }
     this.record({ type: "session_started", pluginVersion: this.plugin.manifest.version });
-    await this.flush();
+    return this.flush();
+  }
+
+  private async restoreHistory(db: Dexie): Promise<void> {
+    const closing = this.host[closingSessions];
+    if (closing) await Promise.allSettled(closing);
+    let previous: SyncDiagnosticRecord[];
+    try {
+      const table = db.table<SyncDiagnosticRecord, number>("records");
+      previous = await table.reverse().limit(MAX_SYNC_DIAGNOSTIC_ENTRIES).toArray();
+      this.table = table;
+    } catch {
+      db.close();
+      this.db = undefined;
+      return;
+    }
+
+    const available = MAX_SYNC_DIAGNOSTIC_ENTRIES - this.records.length;
+    this.records.unshift(...previous.slice(0, available).reverse());
+    if (previous.length) this.notify();
   }
 
   protected override append(record: SyncDiagnosticRecord): void {
     super.append(record);
-    if (!this.table) return;
+    if (!this.db) return;
     this.pending.push(record);
     if (this.pending.length > MAX_SYNC_DIAGNOSTIC_ENTRIES) this.pending.shift();
     this.timer ??= window.setTimeout(() => { void this.flush(); }, 100);
@@ -48,17 +69,19 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     this.timer = undefined;
     const batch = this.pending;
     this.pending = [];
-    const db = this.db;
-    const table = this.table;
-    if (!db || !table || batch.length === 0) return this.writing;
+    if (!batch.length) return this.writing;
 
-    this.writing = this.writing.then(() => Dexie.ignoreTransaction(() =>
-      db.transaction("rw", table, async () => {
-        const lastKey = await table.bulkAdd(batch);
-        // Auto-generated keys increase monotonically, including across clear().
-        await table.where(":id").belowOrEqual(lastKey - MAX_SYNC_DIAGNOSTIC_ENTRIES).delete();
-      })
-    )).catch(() => {
+    this.writing = this.writing.then(() => {
+      const table = this.table;
+      if (!table) return;
+      return Dexie.ignoreTransaction(() =>
+        table.db.transaction("rw", table, async () => {
+          const lastKey = await table.bulkAdd(batch);
+          // Auto-generated keys increase monotonically, including across clear().
+          await table.where(":id").belowOrEqual(lastKey - MAX_SYNC_DIAGNOSTIC_ENTRIES).delete();
+        })
+      );
+    }).catch(() => {
       // Quota or I/O failures must not interrupt vault operations.
     });
     return this.writing;
@@ -66,8 +89,7 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
 
   override async clear(): Promise<void> {
     const lastRecord = this.records[this.records.length - 1];
-    const table = this.table;
-    const cleared = this.flush().then(() => table?.clear());
+    const cleared = this.flush().then(() => this.table?.clear());
     this.writing = cleared.catch(() => {});
     await cleared;
     // Keep records appended while deletion was pending, including after a retry.
@@ -78,9 +100,20 @@ export class ObsidianSyncDiagnostics extends InMemorySyncDiagnostics {
     }
   }
 
-  async close(): Promise<void> {
-    await this.flush();
-    this.table = undefined;
-    this.db?.close();
+  async close(syncStopped?: Promise<void>): Promise<void> {
+    const closing = this.host[closingSessions] ??= new Set();
+    const closed = (syncStopped ?? Promise.resolve()).finally(async () => {
+      await this.flush();
+      this.table = undefined;
+      this.db?.close();
+      this.db = undefined;
+    });
+    closing.add(closed);
+    try {
+      await closed;
+    } finally {
+      closing.delete(closed);
+      if (!closing.size) delete this.host[closingSessions];
+    }
   }
 }

@@ -100,12 +100,13 @@ export class SynchPluginUpdateService {
     this.communityPluginUpdateCheckPromise = null;
   }
 
-  async checkServerCompatibility(): Promise<void> {
+  async checkServerCompatibility(signal: AbortSignal): Promise<void> {
     try {
       const status = await this.serverPluginVersionChecker.check(
         this.deps.getApiBaseUrl(),
         this.deps.getPluginVersion(),
       );
+      if (signal.aborted) return;
       if (status.apiMajor !== SUPPORTED_SYNCH_API_MAJOR) {
         this.serverCompatibilityStatus = {
           state: "incompatible",

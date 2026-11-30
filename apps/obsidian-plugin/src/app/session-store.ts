@@ -8,7 +8,6 @@ import {
   writeStoredRemoteVaultKeySecret,
 } from "../adapters/remote-vault-device-storage";
 import { migrateLegacyAuthSessionToken } from "../adapters/auth-session-storage";
-import type { SyncConnection } from "@synch/sync-client/store";
 
 export interface SynchPluginSessionStoreDeps {
   plugin: Plugin;
@@ -17,7 +16,7 @@ export interface SynchPluginSessionStoreDeps {
 
 export class SynchPluginSessionStore {
   private storedRemoteVaultKeySecret: StoredRemoteVaultKeySecret | null = null;
-  private storedSyncConnection: SyncConnection | null = null;
+  private storedRemoteVaultId: string | null = null;
 
   constructor(private readonly deps: SynchPluginSessionStoreDeps) {}
 
@@ -46,11 +45,11 @@ export class SynchPluginSessionStore {
     this.deps.refreshUi();
   }
 
-  setStoredSyncConnection(connection: SyncConnection | null): void {
-    this.storedSyncConnection = connection;
+  setStoredRemoteVaultId(vaultId: string | null): void {
+    this.storedRemoteVaultId = vaultId;
   }
 
   getStoredRemoteVaultId(): string | null {
-    return this.storedSyncConnection?.remoteVaultId ?? null;
+    return this.storedRemoteVaultId;
   }
 }

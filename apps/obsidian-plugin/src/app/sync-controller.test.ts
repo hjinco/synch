@@ -1,3 +1,4 @@
+import { TFile } from "obsidian";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -6,9 +7,11 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, hashBytes, ty
 import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
+import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
 
 import { createTestPlugin } from "../test-support/test-plugin";
 import { t } from "../i18n";
+import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
 import { SyncEngine } from "@synch/sync-client/engine";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
@@ -19,6 +22,88 @@ describe("SyncController", () => {
     vi.useRealTimers();
   });
 
+  it.each(["startup", "reload", "read retry", "deleted destination", "reused source"] as const)(
+    "preserves the synced entry ID after a rename and edit during %s",
+    async (scenario) => {
+      const plugin = createTestPlugin();
+      const vault = plugin.app.vault;
+      const deps = createDeps({ plugin });
+      let controller = new SyncController(deps);
+      let connection = new AbortController();
+      const store = await createDexieSyncStore(plugin);
+      try {
+        const { file, entry, emit, rename, edit } = await seedStartupNote(plugin, store, deps.getRemoteVaultKey());
+        controller.registerVaultEvents();
+
+        if (scenario === "deleted destination") {
+          const replaced = Object.assign(new TFile(), { path: "final.md", stat: file.stat });
+          await store.upsertEntry({ ...entry, entryId: "removed-note", path: replaced.path, revision: 5 });
+          emit("delete", replaced);
+        }
+        await rename("temporary.md");
+        if (scenario === "reused source") {
+          const scratch = Object.assign(new TFile(), { path: "original.md", stat: file.stat });
+          await vault.adapter.write(scratch.path, "scratch");
+          emit("create", scratch);
+          await vault.adapter.remove(scratch.path);
+          emit("delete", scratch);
+        }
+        await controller.initializeStore("vault-1", connection.signal);
+        await rename("final.md");
+        await edit("edited");
+        expect(await store.listDirtyEntries()).toEqual([]);
+
+        if (scenario === "reload") {
+          connection.abort();
+          controller.suspendVaultEvents();
+          await controller.stop();
+          controller = new SyncController(deps);
+          connection = new AbortController();
+          controller.registerVaultEvents();
+          await controller.initializeStore("vault-1", connection.signal);
+        }
+        if (scenario === "read retry") {
+          vi.spyOn(vault, "readBinary").mockRejectedValueOnce(new Error("Temporary read failure"));
+          await expect(controller.activateVaultEvents(connection.signal)).rejects.toThrow("Temporary read failure");
+          expect(await store.listDirtyEntries()).toEqual([]);
+        }
+        await controller.activateVaultEvents(connection.signal);
+        expect(deps.notifyError).not.toHaveBeenCalled();
+        expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note" });
+        await controller.syncNow();
+
+        const hash = await hashBytes(new Uint8Array(await vault.readBinary(file)));
+        expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: "synced-note", hash });
+        const dirty = await store.listDirtyEntries();
+        expect(dirty).toHaveLength(scenario === "deleted destination" ? 2 : 1);
+        expect(dirty).toContainEqual(expect.objectContaining({ entryId: "synced-note", op: "upsert", baseRevision: 3, hash }));
+        if (scenario === "deleted destination") {
+          expect(dirty).toContainEqual(expect.objectContaining({ entryId: "removed-note", op: "delete", baseRevision: 5 }));
+        }
+        expect(deps.notifyError).not.toHaveBeenCalled();
+      } finally {
+        connection.abort();
+        await controller.stop();
+        await store.close();
+      }
+    },
+  );
+
+  it("publishes the local store only after verifying its remote vault", async () => {
+    const controller = new SyncController(createDeps());
+    const { signal } = new AbortController();
+    try {
+      await controller.initializeStore("original", signal);
+      await expect(controller.initializeStore("other", signal)).rejects.toThrow("different remote vault");
+      expect(controller.hasStore()).toBe(false);
+      expect(await controller.readStoredConnection()).toMatchObject({ remoteVaultId: "original" });
+      await controller.initializeStore("original", signal);
+      expect(controller.hasStore()).toBe(true);
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it("reconciles a reused source path against its original remote revision when excluding a pending rename", async () => {
     const plugin = createTestPlugin();
     const vault = new InMemoryVaultAdapter();
@@ -26,7 +111,7 @@ describe("SyncController", () => {
     const controller = new SyncController(createDeps({ plugin, getSyncFileRules: () => rules }));
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async () =>
       (await vault.listFiles()).filter(file => controller.shouldSyncPath(file.path)));
-    await controller.initializeStore("vault-1");
+    await controller.initializeStore("vault-1", new AbortController().signal);
     const store = await createDexieSyncStore(plugin);
     try {
       const path = "a.pdf";
@@ -162,6 +247,160 @@ describe("SyncController", () => {
       expect.any(Error),
       "auto_sync",
     );
+  });
+
+  it.each(["startup", "manual"] as const)(
+    "scans once and pulls after starting the auto loop when %s requests the shared scan first",
+    async (first) => {
+      const deps = createDeps();
+      const controller = new SyncController(deps);
+      await controller.initializeStore("vault-1", new AbortController().signal);
+
+      const scanStarted = Promise.withResolvers<void>();
+      const finishScan = Promise.withResolvers<void>();
+      const getFiles = vi.spyOn(deps.plugin.app.vault, "getFiles");
+      const listFiles = ObsidianSyncVaultAdapter.prototype.listFiles;
+      vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementationOnce(
+        async function (this: ObsidianSyncVaultAdapter) {
+          scanStarted.resolve();
+          await finishScan.promise;
+          return listFiles.call(this);
+        },
+      );
+      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
+      const pullAndPush = vi.spyOn(SyncEngine.prototype, "syncNow").mockImplementation(async () => {
+        expect(start).toHaveBeenCalledOnce();
+        return true;
+      });
+      try {
+        const initial = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
+        await scanStarted.promise;
+        const concurrent = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
+        finishScan.resolve();
+        await Promise.all([initial, concurrent]);
+        expect(getFiles).toHaveBeenCalledOnce();
+        expect(start).toHaveBeenCalledOnce();
+        expect(pullAndPush).toHaveBeenCalledOnce();
+
+        await controller.syncNow();
+        expect(getFiles).toHaveBeenCalledTimes(2);
+        expect(pullAndPush).toHaveBeenCalledTimes(2);
+      } finally {
+        finishScan.resolve();
+        await controller.stop();
+      }
+    },
+  );
+
+  it.each(["startup", "manual"] as const)(
+    "shares same-turn requests for a vault with polled files when %s is first",
+    async (first) => {
+      const deps = createDeps({
+        getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+      });
+      const controller = new SyncController(deps);
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      const scans = vi.spyOn(deps.plugin.app.vault, "getFiles");
+      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
+      const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+      try {
+        const firstRequest = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
+        const secondRequest = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
+        await Promise.all([firstRequest, secondRequest]);
+        expect(scans).toHaveBeenCalledOnce();
+        expect(start).toHaveBeenCalledOnce();
+        expect(sync).toHaveBeenCalledOnce();
+        expect(start).toHaveBeenCalledBefore(sync);
+      } finally {
+        await controller.stop();
+      }
+    },
+  );
+
+  it.each(["hidden folder", "vault config"] as const)(
+    "shares one fresh scan for manual requests after the %s was listed",
+    async (source) => {
+      const deps = createDeps({
+        getSyncFileRules: () => ({
+          ...DEFAULT_SYNC_FILE_RULES,
+          includedHiddenFolders: source === "hidden folder" ? [".assets"] : [],
+        }),
+        getVaultConfigSyncRules: () => ({
+          ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
+          enabled: source === "vault config",
+        }),
+      });
+      const controller = new SyncController(deps);
+      const { vault } = deps.plugin.app;
+      const folder = source === "hidden folder" ? ".assets" : vault.configDir;
+      const path = `${folder}/${source === "hidden folder" ? "note.md" : "app.json"}`;
+      await vault.adapter.mkdir(folder);
+      await controller.initializeStore("vault-1", new AbortController().signal);
+      const store = await createDexieSyncStore(deps.plugin);
+      const listed = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const listConfig = ObsidianVaultConfigSource.prototype.listFiles;
+      vi.spyOn(ObsidianVaultConfigSource.prototype, "listFiles").mockImplementationOnce(
+        async function (this: ObsidianVaultConfigSource) {
+          const snapshot = await listConfig.call(this);
+          listed.resolve();
+          await release.promise;
+          return snapshot;
+        },
+      );
+      const scans = vi.spyOn(vault, "getFiles");
+      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
+      const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+      try {
+        const startup = controller.ensureAutoSyncState();
+        await listed.promise;
+        await vault.adapter.write(path, "{}");
+        const manual = [controller.syncNow(), controller.syncNow(), controller.syncNow()];
+        release.resolve();
+        await Promise.all([startup, ...manual]);
+        expect(scans).toHaveBeenCalledTimes(2);
+        expect(start).toHaveBeenCalledOnce();
+        expect(sync).toHaveBeenCalledOnce();
+        expect(start).toHaveBeenCalledBefore(sync);
+        const entry = await store.getEntryByPath(path);
+        expect(entry).toMatchObject({ path });
+        expect(await store.listDirtyEntries()).toMatchObject([{ entryId: entry?.entryId, op: "upsert" }]);
+      } finally {
+        release.resolve();
+        await controller.stop();
+        await store.close();
+      }
+    },
+  );
+
+  it("runs the queued manual scan even if reporting the previous failure throws", async () => {
+    const controller = new SyncController(createDeps({
+      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+      notifyError: () => { throw new Error("reporting failed"); },
+    }));
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const scan = vi.spyOn(SyncEngine.prototype, "reconcileOnce")
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        throw new Error("scan failed");
+      })
+      .mockResolvedValue({ filesScanned: 0, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 });
+    const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+    try {
+      const first = controller.syncNow();
+      await started.promise;
+      const queued = controller.syncNow();
+      release.resolve();
+      await expect(first).rejects.toThrow("reporting failed");
+      await queued;
+      expect(scan).toHaveBeenCalledTimes(2);
+      expect(sync).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await controller.stop();
+    }
   });
 
   it("waits for startup sync when persisted pending mutations remain", async () => {
