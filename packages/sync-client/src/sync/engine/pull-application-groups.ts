@@ -2,8 +2,8 @@ import { syncStateKeys, type SyncStateResources } from "./sync-state-coordinator
 import type {
   PlannedEntryState,
   PreparedConflictCopy,
-  PreparedPathBatch,
-  PreparedPendingConflict,
+  PreparedPendingMerge,
+  PreparedVaultWrite,
   PullEntryStateManifestItem,
 } from "./pull-entry-state-internal";
 
@@ -16,10 +16,11 @@ export interface PullApplicationGroup {
 
 export interface PreparedManifestApplication extends PullApplicationGroup {
   supersededPathsToRemove: string[];
-  pathsToWrite: string[];
-  pendingConflicts: PreparedPendingConflict[];
+  pathsToRemove: string[];
+  pendingToClear: string[];
+  localMerges: Map<PlannedEntryState, Extract<PreparedPendingMerge, { kind: "local" | "keep-source" }>>;
   conflictCopies: PreparedConflictCopy[];
-  batches: PreparedPathBatch[];
+  writes: PreparedVaultWrite[];
 }
 
 export class PullApplicationTargets {

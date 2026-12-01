@@ -7,7 +7,8 @@ import {
 import { createSyncCryptoContext, type SyncCryptoContext } from "../core/crypto";
 import {
   buildLocalDeleteMutation,
-  buildLocalUpsertMutation,
+  buildLocalFileUpsert,
+  localStateForMatchingHash,
   pathForLocalEdit,
   planServerBackedDelete,
 } from "../core/mutation-queue";
@@ -151,20 +152,9 @@ export class SyncLocalReconcileService {
       restoredDeletedEntry,
       hash,
     } of hashedFiles) {
-      if (
-        existing &&
-        !existingHasPendingDelete &&
-        !existing.deleted &&
-        existing.hash === hash
-      ) {
-        updates.push({
-          entryId: existing.entryId,
-          local: {
-            ...existing,
-            localMtime: file.mtime,
-            localSize: file.size,
-          },
-        });
+      const matched = localStateForMatchingHash(existing, hash, file);
+      if (matched && !existingHasPendingDelete) {
+        updates.push({ entryId: matched.entryId, local: matched });
         continue;
       }
 
@@ -181,7 +171,7 @@ export class SyncLocalReconcileService {
         : visibleRemoteByPath.get(file.path) ?? null;
       const entryId = entry?.entryId ?? remote?.entryId ?? crypto.randomUUID();
 
-      const queued = await buildLocalUpsertMutation({
+      updates.push(await buildLocalFileUpsert({
         metadataCrypto,
         path: await pathForLocalEdit({
           path: file.path, localPath: existing?.path, remotePath: remote?.path, vault: this.deps.scanner,
@@ -192,22 +182,7 @@ export class SyncLocalReconcileService {
         previousLocal: entry,
         hash,
         requireBaseBlob: shouldRequireBaseBlob(file.path, remote),
-      });
-      updates.push({
-        entryId: queued.entryId,
-        dirty: queued.mutation,
-        requireBaseBlob: shouldRequireBaseBlob(file.path, remote),
-        local: {
-          entryId: queued.entryId,
-          path: file.path,
-          blobId: queued.blobId,
-          hash,
-          deleted: false,
-          updatedAt: Date.now(),
-          localMtime: file.mtime,
-          localSize: file.size,
-        },
-      });
+      }, file.path, file));
       filesQueuedForUpsert += 1;
     }
 

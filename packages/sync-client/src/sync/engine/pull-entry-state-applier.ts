@@ -37,7 +37,6 @@ import { PullManifestPlanner, type PullManifestStore } from "./pull-manifest-pla
 import { PullPendingMutationHandler } from "./pull-pending-mutation-handler";
 import {
   DEFAULT_PREPARE_CONCURRENCY,
-  groupPendingConflictsByPlan,
   mapWithConcurrency,
   metadataContextFromRemoteState,
   pathsToRemoveForPlan,
@@ -46,7 +45,7 @@ import {
   type PullRollbackEvent,
   type PullMode,
   type PlannedEntryState,
-  uniquePendingConflicts,
+  type PreparedPendingMerge,
   uniqueSyncPaths,
 } from "./pull-entry-state-internal";
 
@@ -285,10 +284,11 @@ export class PullEntryStateApplier {
         prepared: {
           ...group,
           supersededPathsToRemove,
-          pathsToWrite: uniqueSyncPaths(group.plans.filter((plan) => !plan.skipVaultWrite).map((plan) => plan.finalPath)),
-          pendingConflicts: [],
+          pathsToRemove: uniqueSyncPaths(group.plans.flatMap(pathsToRemoveForPlan)),
+          pendingToClear: [],
+          localMerges: new Map(),
           conflictCopies: [],
-          batches: [],
+          writes: [],
         },
       });
     }
@@ -331,7 +331,7 @@ export class PullEntryStateApplier {
             const applied = await this.applyPreparedManifest(store, prepared, reservation!, current, options.checkSelection);
             totals.filesDeleted += applied.filesDeleted;
             totals.entriesApplied += prepared.plans.length + prepared.superseded.length;
-            totals.filesWritten += prepared.pathsToWrite.length;
+            totals.filesWritten += applied.filesWritten;
             totals.conflictsCreated += applied.mergeCopies + prepared.plans.filter((plan) => plan.pathConflict?.conflictPath).length
               + prepared.conflictCopies.filter((conflict) => conflict.event?.conflictPath).length;
             for (const item of [...prepared.plans, ...prepared.superseded, ...prepared.skipped]) {
@@ -346,8 +346,8 @@ export class PullEntryStateApplier {
         }
       },
       clear: ({ prepared }) => {
-        prepared.batches.length = 0;
-        prepared.pendingConflicts.length = 0;
+        prepared.writes.length = 0;
+        prepared.localMerges.clear();
         prepared.conflictCopies.length = 0;
       },
     });
@@ -364,29 +364,39 @@ export class PullEntryStateApplier {
     options: PullWindowOptions,
   ): Promise<void> {
     const blobs = await this.blobPreparer.preparePathBatchBlobs(store, token, prepared.plans, reservation, options.checkSelection);
-    prepared.batches.push({
-      plans: prepared.plans,
-      pathsToRemove: uniqueSyncPaths(prepared.plans.flatMap(pathsToRemoveForPlan)),
-      blobs,
-    });
-    if (options.mode === "read-only") return;
     const blobByPlan = new Map(blobs.map((blob) => [blob.plan, blob]));
     const pendingIds = new Set<string>();
+    const readOnly = options.mode === "read-only";
     for (const plan of prepared.plans) {
-      const conflicts = await this.pendingMutations.prepareConflictingPendingMutations(
-        store, plan, blobByPlan.get(plan) ?? null, reservation,
+      const blob = blobByPlan.get(plan);
+      let merge: PreparedPendingMerge | null = null;
+      let pendingMutationId: string | null = null;
+      const conflicts = readOnly ? [] : await this.pendingMutations.prepareConflictingPendingMutations(
+        store, plan, blob ?? null, reservation,
       );
       for (const conflict of conflicts) {
-        if (pendingIds.has(conflict.pending.mutationId)) continue;
-        pendingIds.add(conflict.pending.mutationId);
-        prepared.pendingConflicts.push(conflict);
-        if (conflict.merge?.kind === "already-present" || conflict.merge?.kind === "keep-source") {
-          prepared.pathsToWrite = prepared.pathsToWrite.filter((path) => path !== plan.finalPath);
+        const { pending } = conflict;
+        if (pendingIds.has(pending.mutationId)) continue;
+        pendingIds.add(pending.mutationId);
+        if (pending.entryId === plan.state.entryId) pendingMutationId ??= pending.mutationId;
+        if (conflict.merge) {
+          if (conflict.merge.kind !== "local") prepared.pendingToClear.push(pending.mutationId);
+          if (conflict.merge.kind !== "remote") merge = conflict.merge;
         }
         if (conflict.event) prepared.conflictCopies.push(conflict);
         prepared.targets.includePendingConflict(conflict);
       }
+      if (merge?.kind === "local" || merge?.kind === "keep-source") prepared.localMerges.set(plan, merge);
+      const path = plan.finalPath;
+      if (!blob || !path || plan.skipVaultWrite || merge?.kind === "keep-source") continue;
+      // Only bidirectional pulls capture the destination for interrupted-write recovery.
+      if (!readOnly && !this.deps.vaultAdapter.atomicWrites && (!merge || merge.kind === "remote-text")) {
+        prepared.writes.push({ path, blob, action: { kind: "journal", pendingMutationId, sourceText: merge?.sourceText } });
+      } else {
+        prepared.writes.push({ path, blob, action: merge ?? { kind: "write" } });
+      }
     }
+    if (readOnly) return;
     // A losing managed destination can still have an edited ordinary source.
     for (const { state } of prepared.superseded) {
       const pending = await store.getDirtyEntryMutation(state.entryId);
@@ -488,12 +498,9 @@ export class PullEntryStateApplier {
     reservation: ContentReservation,
     diskHashes: ReadonlyMap<string, string | null>,
     checkSelection?: () => void,
-  ): Promise<{ filesDeleted: number; mergeCopies: number }> {
+  ): Promise<{ filesDeleted: number; filesWritten: number; mergeCopies: number }> {
     const snapshot = await capturePullStoreSnapshot(store, prepared.targets);
     checkSelection?.();
-    const pendingConflictsByPlan = groupPendingConflictsByPlan(prepared.pendingConflicts);
-    const merges = new Map(prepared.pendingConflicts.flatMap(({ plan, merge }) =>
-      merge && merge.kind !== "remote" ? [[plan, merge] as const] : []));
     const fileEvents = prepared.plans.map((plan) => ({
       operation: plan.state.deleted ? "delete" as const : "upsert" as const,
       path: plan.finalPath ?? plan.metadata.path ?? "<unavailable>",
@@ -506,6 +513,8 @@ export class PullEntryStateApplier {
       });
     }
 
+    const pathsToWrite = uniqueSyncPaths(prepared.writes.filter(({ action }) =>
+      action.kind !== "already-present").map(({ path }) => path));
     const downloadJournals = new Set<string>();
     const sourceHashes = new Map(diskHashes);
     let filesDeleted: number;
@@ -514,11 +523,9 @@ export class PullEntryStateApplier {
       filesDeleted = await this.runWithSuppressedPaths(
         [
           ...prepared.supersededPathsToRemove,
-          ...prepared.batches.flatMap((batch) => batch.pathsToRemove),
-          ...prepared.batches.flatMap((batch) =>
-            batch.plans.flatMap((plan) => [plan.vaultMove?.from, plan.vaultMove?.to]),
-          ),
-          ...prepared.pathsToWrite,
+          ...prepared.pathsToRemove,
+          ...prepared.plans.flatMap((plan) => [plan.vaultMove?.from, plan.vaultMove?.to]),
+          ...pathsToWrite,
         ],
         async () => {
           let removedTotal = 0;
@@ -535,107 +542,95 @@ export class PullEntryStateApplier {
             }
             sourceHashes.set(path, null);
           }
-          for (const batch of prepared.batches) {
-            const batchPendingConflicts = uniquePendingConflicts(
-              batch.plans.flatMap((plan) => pendingConflictsByPlan.get(plan) ?? []),
-            );
-            await this.applyAdoptedLocalEntries(store, batch.plans);
-            await this.clearChangingStorePaths(store, batch.plans);
+          await this.applyAdoptedLocalEntries(store, prepared.plans);
+          await this.clearChangingStorePaths(store, prepared.plans);
 
-            const localPaths = new Map<PlannedEntryState, string>();
-            for (const plan of batch.plans) {
-              if (plan.vaultMove) {
-                const { kind, from, to } = plan.vaultMove;
-                if (kind === "alias") {
-                  localPaths.set(plan, await renameAliasedVaultPath(this.deps.vaultAdapter, from, to));
-                } else {
-                  await renameVaultPath(this.deps.vaultAdapter, from, to);
-                }
-                sourceHashes.set(plan.vaultMove.to, sourceHashes.get(plan.vaultMove.from) ?? null);
-                sourceHashes.set(plan.vaultMove.from, null);
-              }
-            }
-
-            let removed = 0;
-            for (const path of batch.pathsToRemove) {
-              if (await removeVaultPathIfExists(this.deps.vaultAdapter, path)) {
-                removed += 1;
-              }
-              sourceHashes.set(path, null);
-            }
-
-            for (const blob of batch.blobs) {
-              const { plan, bytes, transfer } = blob;
-              if (!plan.finalPath || plan.skipVaultWrite) {
-                continue;
-              }
-              const path = plan.finalPath;
-              const merge = merges.get(plan);
-              if (merge?.kind === "keep-source") continue;
-              if (merge?.kind === "already-present") {
-                const current = await this.localFiles.capture([path], reservation);
-                if (current.get(path) !== plan.hash) throw new PullLocalFilesChangedError([path]);
-              } else if ((!merge || merge.kind === "remote-text") &&
-                  !this.deps.vaultAdapter.atomicWrites && diskHashes.has(path)) {
-                // Read-only pulls do not reconcile disk into uploads and have no snapshots.
-                const pending = pendingConflictsByPlan.get(plan)?.find(({ pending }) => pending.entryId === plan.state.entryId);
-                await this.writeRecovery.downloads.install(
-                  store, blob, sourceHashes.get(path) ?? null, pending?.pending.mutationId ?? null,
-                  reservation, merge?.sourceText, localPaths.get(plan),
-                );
-                downloadJournals.add(plan.state.entryId);
-              } else if (merge) {
-                if (merge.kind === "local") await store.textMerges.put(merge.intent);
-                const replacement = merge.kind === "local" ? merge.bytes : bytes;
-                const installed = await transfer.run("write", () =>
-                  replaceVaultTextIfUnchanged(this.deps.vaultAdapter, path, merge.sourceText, replacement),
-                  (written) => written);
-                if (!installed) {
-                  if (merge.kind === "local") await store.textMerges.remove(plan.state.entryId);
-                  throw new PullLocalFilesChangedError([path]);
-                }
-                if (merge.kind === "local") await store.textMerges.put({ ...merge.intent, installed: true });
+          const localPaths = new Map<PlannedEntryState, string>();
+          for (const plan of prepared.plans) {
+            if (plan.vaultMove) {
+              const { kind, from, to } = plan.vaultMove;
+              if (kind === "alias") {
+                localPaths.set(plan, await renameAliasedVaultPath(this.deps.vaultAdapter, from, to));
               } else {
-                await transfer.run("write", () => writeVaultBytes(this.deps.vaultAdapter, path, bytes));
+                await renameVaultPath(this.deps.vaultAdapter, from, to);
               }
-            }
-
-            removedTotal += removed;
-
-            for (const plan of batch.plans) {
-              const merge = merges.get(plan);
-              if (merge?.kind === "keep-source") {
-                await store.textMerges.put(merge.intent);
-                if (await this.writeRecovery.preserveMergeBesideSource(store, merge.intent, merge.merged, reservation)) {
-                  mergeCopies++;
-                }
-                continue;
-              }
-              if (merge?.kind === "local") {
-                await commitTextMerge(store, merge.intent);
-                continue;
-              }
-              // Store the remote spelling and the filesystem's local spelling
-              // together if a shared parent directory could not be renamed.
-              await store.upsertEntry({
-                entryId: plan.state.entryId,
-                path: plan.state.deleted ? plan.metadata.path : plan.finalPath,
-                revision: plan.state.revision,
-                blobId: plan.state.deleted ? null : plan.state.blobId,
-                hash: plan.hash,
-                deleted: plan.state.deleted,
-                updatedAt: plan.state.updatedAt,
-                localMtime: this.localMtimeForAppliedPlan(plan),
-                localSize: this.localSizeForAppliedPlan(plan),
-              }, localPaths.get(plan));
-            }
-            for (const pendingConflict of batchPendingConflicts) {
-              if (pendingConflict.merge && pendingConflict.merge.kind !== "local") {
-                await store.clearDirtyEntryByMutationId(pendingConflict.pending.mutationId);
-              }
+              sourceHashes.set(plan.vaultMove.to, sourceHashes.get(plan.vaultMove.from) ?? null);
+              sourceHashes.set(plan.vaultMove.from, null);
             }
           }
 
+          for (const path of prepared.pathsToRemove) {
+            if (await removeVaultPathIfExists(this.deps.vaultAdapter, path)) {
+              removedTotal += 1;
+            }
+            sourceHashes.set(path, null);
+          }
+
+          for (const { path, blob, action } of prepared.writes) {
+            const { plan, bytes, transfer } = blob;
+            switch (action.kind) {
+              case "already-present": {
+                const current = await this.localFiles.capture([path], reservation);
+                if (current.get(path) !== plan.hash) throw new PullLocalFilesChangedError([path]);
+                break;
+              }
+              case "journal":
+                await this.writeRecovery.downloads.install(
+                  store, blob, sourceHashes.get(path) ?? null, action.pendingMutationId,
+                  reservation, action.sourceText, localPaths.get(plan),
+                );
+                downloadJournals.add(plan.state.entryId);
+                break;
+              case "local":
+              case "remote-text": {
+                if (action.kind === "local") await store.textMerges.put(action.intent);
+                const replacement = action.kind === "local" ? action.bytes : bytes;
+                const installed = await transfer.run("write", () =>
+                  replaceVaultTextIfUnchanged(this.deps.vaultAdapter, path, action.sourceText, replacement),
+                  (written) => written);
+                if (!installed) {
+                  if (action.kind === "local") await store.textMerges.remove(plan.state.entryId);
+                  throw new PullLocalFilesChangedError([path]);
+                }
+                if (action.kind === "local") await store.textMerges.put({ ...action.intent, installed: true });
+                break;
+              }
+              case "write":
+                await transfer.run("write", () => writeVaultBytes(this.deps.vaultAdapter, path, bytes));
+                break;
+            }
+          }
+
+          for (const plan of prepared.plans) {
+            const merge = prepared.localMerges.get(plan);
+            if (merge?.kind === "keep-source") {
+              await store.textMerges.put(merge.intent);
+              if (await this.writeRecovery.preserveMergeBesideSource(store, merge.intent, merge.merged, reservation)) {
+                mergeCopies++;
+              }
+              continue;
+            }
+            if (merge?.kind === "local") {
+              await commitTextMerge(store, merge.intent);
+              continue;
+            }
+            // Store the remote spelling and the filesystem's local spelling
+            // together if a shared parent directory could not be renamed.
+            await store.upsertEntry({
+              entryId: plan.state.entryId,
+              path: plan.state.deleted ? plan.metadata.path : plan.finalPath,
+              revision: plan.state.revision,
+              blobId: plan.state.deleted ? null : plan.state.blobId,
+              hash: plan.hash,
+              deleted: plan.state.deleted,
+              updatedAt: plan.state.updatedAt,
+              localMtime: this.localMtimeForAppliedPlan(plan),
+              localSize: this.localSizeForAppliedPlan(plan),
+            }, localPaths.get(plan));
+          }
+          for (const mutationId of prepared.pendingToClear) {
+            await store.clearDirtyEntryByMutationId(mutationId);
+          }
           return removedTotal;
         },
       );
@@ -659,15 +654,14 @@ export class PullEntryStateApplier {
       throw error;
     }
     try {
-      const localMerges = [...merges.values()].filter((merge) => merge.kind === "local" || merge.kind === "keep-source");
       for (const entryId of downloadJournals) await store.textMerges.remove(entryId);
-      for (const { intent } of localMerges) await store.textMerges.remove(intent.entryId);
-      if (localMerges.length) this.deps.onLocalMutationQueued?.();
+      for (const { intent } of prepared.localMerges.values()) await store.textMerges.remove(intent.entryId);
+      if (prepared.localMerges.size) this.deps.onLocalMutationQueued?.();
     } catch (error) {
       this.writeRecovery.invalidate(store);
       throw error;
     }
-    return { filesDeleted, mergeCopies };
+    return { filesDeleted, filesWritten: pathsToWrite.length, mergeCopies };
   }
 
   private localMtimeForAppliedPlan(plan: PlannedEntryState): number | null {

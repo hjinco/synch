@@ -13,6 +13,31 @@ import {
 } from "./helpers";
 
 describe("SyncLocalReconcileService queueing", () => {
+  it.for(["event", "scan"] as const)("queues the same edited file state via %s", async (source, { store }) => {
+    const path = "Notes/edited.md";
+    const original = encodeUtf8("original");
+    const baseHash = await hashBytes(original);
+    const entry = syncedEntry({ ...testFile("edited", path), revision: 7, hash: baseHash });
+    await store.upsertEntry(entry);
+    await putTestBaseBlob(store, { blobId: "blob-edited", hash: baseHash, bytes: original });
+
+    const bytes = encodeUtf8("updated");
+    const hash = await hashBytes(bytes);
+    const file = localFile(path, bytes);
+    if (source === "event") {
+      await createRecorder(store).recordUpsertFromFile(path, file.readBytes, file);
+    } else {
+      await createReconcileService(store, { scanner: scanFiles(file) }).reconcileOnce();
+    }
+
+    const dirty = await store.getDirtyEntryMutation(entry.entryId);
+    expect(dirty).toMatchObject({ entryId: entry.entryId, op: "upsert", baseRevision: 7, baseHash, hash });
+    await expect(decryptPendingMetadata(dirty)).resolves.toEqual({ path, hash });
+    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({
+      path, hash, blobId: dirty?.blobId, localMtime: file.mtime, localSize: file.size,
+    });
+  });
+
   it("preserves the file receiver when reading bytes for hashing", async ({ store }) => {
     const bytes = encodeUtf8("body from a stateful file adapter");
     const file = {

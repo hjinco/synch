@@ -6,9 +6,11 @@ import {
 import { decryptSyncMetadata } from "../core/crypto";
 import type { SyncEventGateLike } from "./event-gate";
 import {
+  localStateForMatchingHash,
+  type LocalFileStat,
   planServerBackedDelete,
   queueLocalDeleteMutation,
-  queueLocalUpsertMutation,
+  queueLocalFileUpsert,
   pathForLocalEdit,
 } from "../core/mutation-queue";
 import type { SyncVaultPathAliases } from "../vault/ports";
@@ -50,11 +52,6 @@ export interface SyncEventRecorderStore
       | "markEntryClean"
       | "replaceDirtyEntry"
     > {}
-
-export interface LocalFileStat {
-  mtime: number;
-  size: number;
-}
 
 export class SyncEventRecorder {
   private readonly contentRuntime: SyncContentRuntime;
@@ -149,25 +146,16 @@ export class SyncEventRecorder {
       ? await store.getRemoteStateById(existing.entryId)
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
-    if (existing && !existing.deleted && existing.hash === hash &&
-        (source !== "rename" || existing.path === path)) {
-      const pending = await store.getDirtyEntryMutation(existing.entryId);
+    const matched = localStateForMatchingHash(existing, hash, localStat);
+    if (matched && (source !== "rename" || matched.path === path)) {
+      const pending = await store.getDirtyEntryMutation(matched.entryId);
       if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
-        if (
-          localStat &&
-          (existing.localMtime !== localStat.mtime || existing.localSize !== localStat.size)
-        ) {
-          await store.applyLocalState({
-            ...existing,
-            localMtime: localStat.mtime,
-            localSize: localStat.size,
-          });
-        }
+        if (matched !== existing) await store.applyLocalState(matched);
         return false;
       }
     }
 
-    const queued = await queueLocalUpsertMutation(store, {
+    const queued = await queueLocalFileUpsert(store, {
       remoteVaultKey: this.deps.getRemoteVaultKey(),
       path: source === "rename" ? path : await pathForLocalEdit({
         path, localPath: existing?.path, remotePath: remote?.path, vault: this.deps,
@@ -178,18 +166,8 @@ export class SyncEventRecorder {
       previousLocal: existing,
       hash,
       requireBaseBlob: source !== "pull" && shouldRequireBaseBlob(path, remote),
-    });
-    await store.applyLocalState({
-      entryId: queued.entryId,
-      path,
-      blobId: queued.blobId,
-      hash,
-      deleted: false,
-      updatedAt: Date.now(),
-      localMtime: localStat?.mtime ?? null,
-      localSize: localStat?.size ?? null,
-    });
-
+    }, path, localStat);
+    await store.applyLocalState(queued.local);
     return true;
   }
 

@@ -1,6 +1,6 @@
 import { metadataContextFromPendingMutation } from "./mutation-metadata";
 import { createSyncCryptoContext, decryptSyncMetadata, type SyncCryptoContext } from "./crypto";
-import type { SyncVaultPathAliases } from "../vault/ports";
+import type { SyncVaultFile, SyncVaultPathAliases } from "../vault/ports";
 import type { SyncMutationStore } from "../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../store/store";
 
@@ -55,21 +55,39 @@ export interface QueuedLocalUpsertMutation {
   mutation: PendingMutationRow;
 }
 
-export async function queueLocalUpsertMutation(
+export type LocalFileStat = Pick<SyncVaultFile, "mtime" | "size">;
+
+/** Reuse the same row when neither the content nor its cached stat changed. */
+export function localStateForMatchingHash(
+  existing: LocalSyncEntryRow | null, hash: string, stat: LocalFileStat | null,
+): LocalSyncEntryRow | null {
+  if (!existing || existing.deleted || existing.hash !== hash) return null;
+  if (!stat || (existing.localMtime === stat.mtime && existing.localSize === stat.size)) return existing;
+  return { ...existing, localMtime: stat.mtime, localSize: stat.size };
+}
+
+export async function buildLocalFileUpsert(
+  input: BuildLocalUpsertMutationInput, localPath: string, stat: LocalFileStat | null,
+) {
+  const { entryId, blobId, mutation } = await buildLocalUpsertMutation(input);
+  const local: LocalSyncEntryRow = {
+    entryId, path: localPath, blobId, hash: input.hash, deleted: false, updatedAt: Date.now(),
+    localMtime: stat?.mtime ?? null, localSize: stat?.size ?? null,
+  };
+  return { entryId, local, dirty: mutation, requireBaseBlob: input.requireBaseBlob };
+}
+
+export async function queueLocalFileUpsert(
   store: PendingMutationWriter,
   input: QueueLocalUpsertMutationInput,
-): Promise<QueuedLocalUpsertMutation> {
+  localPath = input.path,
+  stat: LocalFileStat | null = null,
+) {
   const metadataCrypto = createSyncCryptoContext(input.remoteVaultKey);
   try {
-    const queued = await buildLocalUpsertMutation({
-      ...input,
-      metadataCrypto,
-    });
-    await store.replaceDirtyEntry(queued.mutation, {
-      requireBaseBlob: input.requireBaseBlob,
-    });
-
-    return queued;
+    const update = await buildLocalFileUpsert({ ...input, metadataCrypto }, localPath, stat);
+    await store.replaceDirtyEntry(update.dirty, { requireBaseBlob: update.requireBaseBlob });
+    return update;
   } finally {
     metadataCrypto.dispose();
   }

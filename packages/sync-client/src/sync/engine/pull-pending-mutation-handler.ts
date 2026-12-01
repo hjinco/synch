@@ -87,7 +87,6 @@ export class PullPendingMutationHandler {
       )
     ) {
       return {
-        plan,
         pending,
         event: null,
         conflictBytes: null,
@@ -105,7 +104,6 @@ export class PullPendingMutationHandler {
     );
     if (merge) {
       return {
-        plan,
         pending,
         event: null,
         conflictBytes: null,
@@ -113,7 +111,7 @@ export class PullPendingMutationHandler {
       };
     }
 
-    return { plan, merge: null, ...await this.prepareConflictCopy(pending, metadata.path, reservation) };
+    return { merge: null, ...await this.prepareConflictCopy(pending, metadata.path, reservation) };
   }
 
   async prepareSupersededConflict(

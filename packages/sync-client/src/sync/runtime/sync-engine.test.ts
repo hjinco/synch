@@ -9,7 +9,7 @@ import { encodeUtf8, hashBytes } from "../core/content";
 import { SyncContentRuntime } from "../core/content-runtime";
 import { encryptSyncBlob } from "../core/crypto";
 import { DEFAULT_SYNC_FILE_RULES } from "../core/file-rules";
-import { queueLocalUpsertMutation } from "../core/mutation-queue";
+import { queueLocalFileUpsert } from "../core/mutation-queue";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../core/vault-config-rules";
 import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import {
@@ -83,7 +83,7 @@ describe("SyncEngine", () => {
   it("lists oversized files and incompatible paths without duplicate warnings", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");
-    const fileSizeBlocked = await queueLocalUpsertMutation(store, {
+    const fileSizeBlocked = await queueLocalFileUpsert(store, {
       remoteVaultKey: TEST_VAULT_KEY,
       path: "Folder/large.md",
       entryId: "entry-large",
@@ -91,13 +91,13 @@ describe("SyncEngine", () => {
       hash: "hash-large",
     });
     await store.updateDirtyEntry({
-      ...fileSizeBlocked.mutation,
+      ...fileSizeBlocked.dirty,
       status: "blocked",
       blockedReason: "file_too_large",
       blockedEncryptedSizeBytes: 12_400_000,
       blockedMaxFileSizeBytes: 10_000_000,
     });
-    const incompatiblePath = await queueLocalUpsertMutation(store, {
+    const incompatiblePath = await queueLocalFileUpsert(store, {
       remoteVaultKey: TEST_VAULT_KEY,
       path: "Folder/bad:name.md",
       entryId: "entry-incompatible-path",
@@ -105,7 +105,7 @@ describe("SyncEngine", () => {
       hash: "hash-incompatible-path",
     });
     await store.updateDirtyEntry({
-      ...incompatiblePath.mutation,
+      ...incompatiblePath.dirty,
       status: "blocked",
       blockedReason: "incompatible_path",
     });
@@ -427,7 +427,7 @@ describe("SyncEngine", () => {
         updatedAt: 10,
       }),
     );
-    const queued = await queueLocalUpsertMutation(store, {
+    const queued = await queueLocalFileUpsert(store, {
       remoteVaultKey: TEST_VAULT_KEY,
       path: `${CONFIG_DIR}/app.json`,
       entryId: "entry-config",
@@ -435,16 +435,7 @@ describe("SyncEngine", () => {
       previousLocal: { deleted: false, blobId: "blob-config-base", hash: baseHash },
       hash: localHash,
     });
-    await store.applyLocalState({
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      blobId: queued.blobId,
-      hash: localHash,
-      deleted: false,
-      updatedAt: 11,
-      localMtime: null,
-      localSize: null,
-    });
+    await store.applyLocalState({ ...queued.local, updatedAt: 11 });
     await store.applyRemoteState({
       entryId: "entry-config",
       path: `${CONFIG_DIR}/app.json`,
