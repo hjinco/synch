@@ -1,6 +1,7 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import type { AppDb } from "../../../db/client";
+import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
 import * as schema from "../../../db/d1";
 import type { OrganizationSubscriptionStatus, PolarSubscriptionUpsertInput } from "../../application/dto/billing";
 import type { BillingAccountStore } from "../../application/ports/outbound/billing-account-store";
@@ -9,17 +10,8 @@ import type { BillingSubscriptionStore } from "../../application/ports/outbound/
 export class DrizzleBillingStore implements BillingAccountStore, BillingSubscriptionStore {
 	constructor(private readonly db: AppDb) {}
 
-	async readDefaultOrganizationIdForUser(userId: string): Promise<string | null> {
-		const rows = await this.db
-			.select({
-				organizationId: schema.member.organizationId,
-			})
-			.from(schema.member)
-			.where(eq(schema.member.userId, userId))
-			.orderBy(asc(schema.member.createdAt))
-			.limit(1);
-
-		return rows[0]?.organizationId ?? null;
+	readDefaultOrganizationIdForUser(userId: string): Promise<string | null> {
+		return readDefaultOrganizationIdForUser(this.db, userId);
 	}
 
 	async readOrganizationRoleForUser(

@@ -2,6 +2,7 @@ import { VaultApplicationError } from "../../application/errors/vault-errors";
 import { and, asc, count, eq, getTableColumns, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "../../../db/client";
+import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
 import * as schema from "../../../db/d1";
 import type {
 	InactiveVaultCandidate,
@@ -184,19 +185,8 @@ export class DrizzleVaultStore implements VaultStore, VaultLifecycleStore {
 		return toVaultRecord(rows[0]);
 	}
 
-	async readDefaultOrganizationIdForUser(
-		userId: string,
-	): Promise<string | null> {
-		const rows = await this.db
-			.select({
-				organizationId: schema.member.organizationId,
-			})
-			.from(schema.member)
-			.where(eq(schema.member.userId, userId))
-			.orderBy(asc(schema.member.createdAt))
-			.limit(1);
-
-		return rows[0]?.organizationId ?? null;
+	readDefaultOrganizationIdForUser(userId: string): Promise<string | null> {
+		return readDefaultOrganizationIdForUser(this.db, userId);
 	}
 
 

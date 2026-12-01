@@ -10,7 +10,7 @@ import {
 	isChangeableSubscriptionStatus,
 	isCheckoutPlanId,
 } from "../../domain/policy";
-import type { BillingApplicationConfig } from "../dto/billing";
+import type { BillingApplicationConfig, BillingStatus } from "../dto/billing";
 import { BillingApplicationError } from "../errors/billing-errors";
 import type { BillingAccountStore } from "../ports/outbound/billing-account-store";
 import type { BillingProvider } from "../ports/outbound/billing-provider";
@@ -18,17 +18,6 @@ import type { BillingSubscriptionStore } from "../ports/outbound/billing-subscri
 import type { BillingService as BillingServicePort } from "../ports/inbound/billing-service";
 
 export type BillingServiceConfig = BillingApplicationConfig;
-
-type BillingStatus = {
-	availablePlusIntervals?: SubscriptionBillingInterval[];
-	planId: SubscriptionPlanId;
-	billingInterval: SubscriptionBillingInterval | null;
-	active: boolean;
-	status: string;
-	cancelAtPeriodEnd: boolean;
-	periodEnd: string | null;
-	canManageBilling: boolean;
-};
 
 type OrganizationBillingStatus = Omit<BillingStatus, "canManageBilling">;
 
@@ -49,22 +38,7 @@ export class BillingApplicationService implements BillingServicePort {
 		billingInterval?: SubscriptionBillingInterval;
 	}): Promise<{ checkoutId: string; url: string }> {
 		const billingInterval = input.billingInterval ?? "monthly";
-		const organizationId =
-			input.organizationId ??
-			(await this.accountStore.readDefaultOrganizationIdForUser(input.userId));
-		if (!organizationId) {
-			throw new BillingApplicationError("organization_required");
-		}
-
-		if (
-			!isBillingManagerRole(
-				await this.accountStore.readOrganizationRoleForUser(
-					input.userId,
-					organizationId,
-				),
-			)
-		)
-			throw new BillingApplicationError("billing_permission_required");
+		const organizationId = await this.requireBillingManager(input.userId, input.organizationId);
 		if (!isCheckoutPlanId(input.planId)) {
 			throw new BillingApplicationError("plan_not_available");
 		}
@@ -101,21 +75,7 @@ export class BillingApplicationService implements BillingServicePort {
 		planId: SubscriptionPlanId;
 		billingInterval: SubscriptionBillingInterval;
 	}): Promise<BillingStatus> {
-		const organizationId =
-			input.organizationId ??
-			(await this.accountStore.readDefaultOrganizationIdForUser(input.userId));
-		if (!organizationId) {
-			throw new BillingApplicationError("organization_required");
-		}
-		const organizationRole =
-			await this.accountStore.readOrganizationRoleForUser(
-				input.userId,
-				organizationId,
-			);
-		if (!isBillingManagerRole(organizationRole)) {
-			throw new BillingApplicationError("billing_permission_required");
-		}
-
+		const organizationId = await this.requireBillingManager(input.userId, input.organizationId);
 		if (!isCheckoutPlanId(input.planId)) {
 			throw new BillingApplicationError("plan_not_available");
 		}
@@ -195,23 +155,10 @@ export class BillingApplicationService implements BillingServicePort {
 		userId: string,
 		selectedOrganizationId?: string,
 	): Promise<BillingStatus> {
-		const organizationId =
-			selectedOrganizationId ??
-			(await this.accountStore.readDefaultOrganizationIdForUser(userId));
-		if (!organizationId) {
-			throw new BillingApplicationError("organization_required");
-		}
-
-		const organizationRole =
-			await this.accountStore.readOrganizationRoleForUser(
-				userId,
-				organizationId,
-			);
-		if (!organizationRole)
-			throw new BillingApplicationError("billing_permission_required");
+		const { organizationId, role } = await this.readMembership(userId, selectedOrganizationId);
 		return {
 			...(await this.readOrganizationBillingStatus(organizationId)),
-			canManageBilling: isBillingManagerRole(organizationRole),
+			canManageBilling: isBillingManagerRole(role),
 			...(this.config.productIdsByPlanId?.plus
 				? {
 						availablePlusIntervals: (["monthly", "annual"] as const).filter(
@@ -227,21 +174,7 @@ export class BillingApplicationService implements BillingServicePort {
 		returnPath = "/billing",
 		selectedOrganizationId?: string,
 	): Promise<{ url: string }> {
-		const organizationId =
-			selectedOrganizationId ??
-			(await this.accountStore.readDefaultOrganizationIdForUser(userId));
-		if (!organizationId) {
-			throw new BillingApplicationError("organization_required");
-		}
-		const organizationRole =
-			await this.accountStore.readOrganizationRoleForUser(
-				userId,
-				organizationId,
-			);
-		if (!isBillingManagerRole(organizationRole)) {
-			throw new BillingApplicationError("billing_permission_required");
-		}
-
+		const organizationId = await this.requireBillingManager(userId, selectedOrganizationId);
 		const polarCustomerId =
 			await this.accountStore.readOrganizationPolarCustomerId(organizationId);
 		if (!polarCustomerId) {
@@ -252,6 +185,21 @@ export class BillingApplicationService implements BillingServicePort {
 			polarCustomerId,
 			returnUrl: new URL(returnPath, this.config.wwwBaseUrl).toString(),
 		});
+	}
+
+	private async readMembership(userId: string, selectedOrganizationId?: string) {
+		const organizationId = selectedOrganizationId ??
+			await this.accountStore.readDefaultOrganizationIdForUser(userId);
+		if (!organizationId) throw new BillingApplicationError("organization_required");
+		const role = await this.accountStore.readOrganizationRoleForUser(userId, organizationId);
+		if (!role) throw new BillingApplicationError("billing_permission_required");
+		return { organizationId, role };
+	}
+
+	private async requireBillingManager(userId: string, selectedOrganizationId?: string) {
+		const { organizationId, role } = await this.readMembership(userId, selectedOrganizationId);
+		if (!isBillingManagerRole(role)) throw new BillingApplicationError("billing_permission_required");
+		return organizationId;
 	}
 
 	private async readOrganizationBillingStatus(

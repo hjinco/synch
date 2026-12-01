@@ -1,21 +1,14 @@
 import type { WebSocket as WsWebSocket } from "ws";
 
-import type {
-	PolicyUpdatedMessage,
-	PresenceAvailabilityMessage,
-	PresenceClearedMessage,
-	PresenceUpdatedMessage,
-	ServerControlMessage,
-	SocketSession,
-	StorageStatusUpdatedMessage,
-} from "../../../application/dto/types";
+import type { ServerControlMessage, SocketSession } from "../../../application/dto/types";
+import { SocketBroadcaster } from "./socket-broadcaster";
 import type { SocketGateway } from "../../../application/ports/outbound";
 import { shouldReplaceSocketSession } from "../../../domain/socket-policy";
 
 type SocketRecord = { id: string; session: SocketSession };
 
 /** Node socket adapter; application code sees only opaque connection IDs. */
-export class NodeSocketGateway implements SocketGateway {
+export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements SocketGateway {
 	private readonly sockets = new Map<WsWebSocket, SocketRecord>();
 
 	async openSocket(): Promise<Response> {
@@ -69,56 +62,12 @@ export class NodeSocketGateway implements SocketGateway {
 		return socket ? this.trySend(socket, JSON.stringify(message)) : false;
 	}
 
-	broadcastStorageStatus(message: StorageStatusUpdatedMessage): void {
-		const encoded = JSON.stringify(message);
-		for (const [socket, record] of this.sockets) {
-			if (record.session.wantsStorageStatus) this.trySend(socket, encoded);
-		}
+	protected socketsForBroadcast() {
+		return this.sockets.keys();
 	}
 
-	broadcastPolicyUpdated(message: PolicyUpdatedMessage): void {
-		const encoded = JSON.stringify(message);
-		for (const socket of this.sockets.keys()) this.trySend(socket, encoded);
-	}
-
-	broadcastPresenceToWatchers(
-		entryId: string,
-		excludedConnectionId: string,
-		message: PresenceUpdatedMessage | PresenceClearedMessage,
-	): void {
-		const encoded = JSON.stringify(message);
-		for (const [socket, record] of this.sockets) {
-			if (record.id === excludedConnectionId) continue;
-			if (
-				record.session.wantsPresence &&
-				record.session.presenceWatchEntryIds.includes(entryId)
-			) {
-				this.trySend(socket, encoded);
-			}
-		}
-	}
-
-	broadcastPresenceAvailability(excludedConnectionId?: string): boolean {
-		const watchers = [...this.sockets].filter(
-			([, record]) =>
-				record.id !== excludedConnectionId && record.session.wantsPresence,
-		);
-		const enabled = watchers.length > 1;
-		const encoded = JSON.stringify({
-			type: "presence_availability",
-			enabled,
-		} satisfies PresenceAvailabilityMessage);
-		for (const [socket] of watchers) {
-			this.trySend(socket, encoded);
-		}
-		return enabled;
-	}
-
-	broadcastExcept(excludedConnectionId: string, message: ServerControlMessage): void {
-		const encoded = JSON.stringify(message);
-		for (const [socket, record] of this.sockets) {
-			if (record.id !== excludedConnectionId) this.trySend(socket, encoded);
-		}
+	protected sessionForBroadcast(socket: WsWebSocket): SocketSession | null {
+		return this.sockets.get(socket)?.session ?? null;
 	}
 
 	closeSocket(connectionId: string, code: number, reason: string): void {
@@ -153,7 +102,7 @@ export class NodeSocketGateway implements SocketGateway {
 		}
 	}
 
-	private trySend(socket: WsWebSocket, encoded: string): boolean {
+	protected trySend(socket: WsWebSocket, encoded: string): boolean {
 		if (socket.readyState !== socket.OPEN) return false;
 		try {
 			socket.send(encoded);

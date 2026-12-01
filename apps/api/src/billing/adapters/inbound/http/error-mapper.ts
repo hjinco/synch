@@ -3,73 +3,48 @@ import {
 	type BillingApplicationErrorCode,
 } from "../../../application/errors/billing-errors";
 
+const billingErrors = {
+	organization_required: { status: 400, message: "user has no organization" },
+	plan_not_available: { status: 400, message: "plan is not available for checkout" },
+	subscription_already_active: { status: 409, message: "paid subscription is already active" },
+	billing_permission_required: { status: 403, message: "organization billing permission is required" },
+	subscription_not_active: { status: 409, message: "no active subscription to change" },
+	subscription_plan_unchanged: { status: 409, message: "subscription already uses the requested plan" },
+	billing_interval_downgrade_not_allowed: { status: 409, message: "switching from annual to monthly billing is not available" },
+	billing_customer_not_found: { status: 404, message: "billing customer was not found" },
+	billing_email_unavailable: {
+		status: 409,
+		message: "This email cannot be used for this organization's billing. Ask an organization owner or admin with a different email to start checkout.",
+	},
+	subscription_canceled: { status: 409, message: "subscription is already canceled" },
+	payment_failed: { status: 402, message: "payment for the plan change failed" },
+	subscription_locked: { status: 409, message: "subscription is already being updated" },
+} satisfies Record<BillingApplicationErrorCode, { status: number; message: string }>;
+
 export function mapBillingApplicationError(error: unknown): Response | undefined {
 	if (!(error instanceof BillingApplicationError) && !isBillingErrorLike(error)) {
 		return undefined;
 	}
-	const billingError = error;
+	// Errors transported across runtimes may carry a code from a newer version.
+	const mapped = isBillingErrorCode(error.code) ? billingErrors[error.code] : undefined;
 	return new Response(
 		JSON.stringify({
-			error: billingError.code,
-			message: billingErrorMessage(billingError.code),
+			error: error.code,
+			message: mapped?.message,
 		}, null, 2),
 		{
-			status: billingErrorStatus(billingError.code),
+			status: mapped?.status ?? 409,
 			headers: { "content-type": "application/json; charset=utf-8" },
 		},
 	);
 }
 
-function isBillingErrorLike(error: unknown): error is BillingApplicationError {
-	return (
-		!!error &&
-		typeof error === "object" &&
-		(error as { name?: unknown }).name === "BillingApplicationError" &&
-		typeof (error as { code?: unknown }).code === "string"
-	);
+function isBillingErrorCode(code: string): code is BillingApplicationErrorCode {
+	return Object.hasOwn(billingErrors, code);
 }
 
-function billingErrorStatus(code: BillingApplicationErrorCode): 400 | 402 | 403 | 404 | 409 {
-	switch (code) {
-		case "payment_failed":
-			return 402;
-		case "billing_permission_required":
-			return 403;
-		case "billing_customer_not_found":
-			return 404;
-		case "organization_required":
-		case "plan_not_available":
-			return 400;
-		default:
-			return 409;
-	}
-}
-
-function billingErrorMessage(code: BillingApplicationErrorCode): string {
-	switch (code) {
-		case "organization_required":
-			return "user has no organization";
-		case "plan_not_available":
-			return "plan is not available for checkout";
-		case "subscription_already_active":
-			return "paid subscription is already active";
-		case "billing_permission_required":
-			return "organization billing permission is required";
-		case "subscription_not_active":
-			return "no active subscription to change";
-		case "subscription_plan_unchanged":
-			return "subscription already uses the requested plan";
-		case "billing_interval_downgrade_not_allowed":
-			return "switching from annual to monthly billing is not available";
-		case "billing_customer_not_found":
-			return "billing customer was not found";
-		case "billing_email_unavailable":
-			return "This email cannot be used for this organization's billing. Ask an organization owner or admin with a different email to start checkout.";
-		case "subscription_canceled":
-			return "subscription is already canceled";
-		case "payment_failed":
-			return "payment for the plan change failed";
-		case "subscription_locked":
-			return "subscription is already being updated";
-	}
+function isBillingErrorLike(error: unknown): error is { code: string } {
+	return typeof error === "object" && error !== null &&
+		"name" in error && error.name === "BillingApplicationError" &&
+		"code" in error && typeof error.code === "string";
 }
