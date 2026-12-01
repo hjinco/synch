@@ -1,35 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
-
 import { createTestContentRuntime } from "../../../../test-support/content-runtime";
+import { createDeferred } from "../../../../test-support/deferred";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { queueMutation } from "../../../../test-support/sync-fixtures";
 import { encodeUtf8, hashBytes } from "../../../core/content";
 import { SyncAutoLoop } from "../../auto-sync";
 import { PushNoProgressError, SyncPushService } from "../../push-service";
 import { createRealtimeClient } from "../auto-sync/helpers";
-import {
-  createPushSession, createToken, encryptMutationMetadata,
-  ignoreProgress, TEST_VAULT_KEY,
-} from "./helpers";
-
-function gate() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
-}
+import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
 
 async function fixture(count: number) {
   const store = createTestSyncStore();
   const body = encodeUtf8("body");
   const hash = await hashBytes(body);
   for (let index = 0; index < count; index++) {
-    await store.markEntryDirty({
-      mutationId: `mutation-${index}`, entryId: `entry-${index}`,
-      op: "upsert", baseRevision: 0, blobId: `blob-${index}`, hash,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: `entry-${index}`, baseRevision: 0, op: "upsert",
-        blobId: `blob-${index}`, path: `file-${index}.md`, hash,
-      }),
+    await queueMutation(store, {
+      mutationId: `mutation-${index}`,
+      entryId: `entry-${index}`,
+      blobId: `blob-${index}`,
+      hash,
       createdAt: index,
+      path: `file-${index}.md`,
     });
   }
   let cursor = 0;
@@ -49,7 +40,7 @@ async function fixture(count: number) {
 describe("continuous push", () => {
   it("replenishes beyond the first 100 entries before a slow upload finishes", async () => {
     const { store, session, deps } = await fixture(125);
-    const slow = gate();
+    const slow = createDeferred();
     let active = 0;
     let maxActive = 0;
     let owned = 0;
@@ -80,59 +71,62 @@ describe("continuous push", () => {
     await store.close();
   });
 
-  it.each(["pull", "stop"] as const)("joins started work before %s and preserves the remaining queue", async (action) => {
-    const { store, session, deps } = await fixture(125);
-    const uploads = gate();
-    let started = 0;
-    let completed = 0;
-    let pulled = false;
-    const service = new SyncPushService({
-      ...deps,
-      blobClient: {
-        async uploadBlob() {
-          started++;
-          await uploads.promise;
+  it.each(["pull", "stop"] as const)(
+    "joins started work before %s and preserves the remaining queue",
+    async (action) => {
+      const { store, session, deps } = await fixture(125);
+      const uploads = createDeferred();
+      let started = 0;
+      let completed = 0;
+      let pulled = false;
+      const service = new SyncPushService({
+        ...deps,
+        blobClient: {
+          async uploadBlob() {
+            started++;
+            await uploads.promise;
+          },
         },
-      },
-      onFileSyncCompleted() { completed++; },
-    });
-    const loop = new SyncAutoLoop({
-      ...deps,
-      getApiBaseUrl: () => "http://127.0.0.1:8787",
-      realtimeClient: createRealtimeClient(undefined, (next) => {
-        next.commitMutations = session.commitMutations;
-      }),
-      pushPendingMutations: (next, shouldYield) =>
-        service.pushPendingMutations(next, ignoreProgress, shouldYield),
-      async pullOnce() {
-        expect(started).toBe(12);
-        expect(completed).toBe(12);
-        expect(await store.getCursor()).toBe(12);
-        expect(await store.listDirtyEntries()).toHaveLength(113);
-        pulled = true;
-      },
-    });
-    await loop.start();
-    loop.notifyLocalChange();
-    loop.flushDebouncedPush();
-    const drain = loop.waitForInFlightDrain();
-    try {
-      await vi.waitFor(() => expect(started).toBe(12));
-      if (action === "pull") loop.requestPull(13);
-      else loop.stop();
-      expect(pulled).toBe(false);
-      uploads.resolve();
-      await drain;
-      expect(pulled).toBe(action === "pull");
-      expect(completed).toBe(action === "pull" ? 125 : 12);
-      expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 113);
-    } finally {
-      uploads.resolve();
-      loop.stop();
-      await drain;
-      await store.close();
-    }
-  });
+        onFileSyncCompleted() { completed++; },
+      });
+      const loop = new SyncAutoLoop({
+        ...deps,
+        getApiBaseUrl: () => "http://127.0.0.1:8787",
+        realtimeClient: createRealtimeClient(undefined, (next) => {
+          next.commitMutations = session.commitMutations;
+        }),
+        pushPendingMutations: (next, shouldYield) =>
+          service.pushPendingMutations(next, ignoreProgress, shouldYield),
+        async pullOnce() {
+          expect(started).toBe(12);
+          expect(completed).toBe(12);
+          expect(await store.getCursor()).toBe(12);
+          expect(await store.listDirtyEntries()).toHaveLength(113);
+          pulled = true;
+        },
+      });
+      await loop.start();
+      loop.notifyLocalChange();
+      loop.flushDebouncedPush();
+      const drain = loop.waitForInFlightDrain();
+      try {
+        await vi.waitFor(() => expect(started).toBe(12));
+        if (action === "pull") loop.requestPull(13);
+        else loop.stop();
+        expect(pulled).toBe(false);
+        uploads.resolve();
+        await drain;
+        expect(pulled).toBe(action === "pull");
+        expect(completed).toBe(action === "pull" ? 125 : 12);
+        expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 113);
+      } finally {
+        uploads.resolve();
+        loop.stop();
+        await drain;
+        await store.close();
+      }
+    },
+  );
 
   it("yields without starting files when pull is already pending", async () => {
     const { store, session, deps } = await fixture(1);
@@ -146,7 +140,7 @@ describe("continuous push", () => {
 
   it("does not start a store selection if pull arrives during its read", async () => {
     const { store, session, deps } = await fixture(1);
-    const selection = gate();
+    const selection = createDeferred();
     let reading = false;
     let yielding = false;
     const list = store.listDirtyEntries.bind(store);
@@ -172,8 +166,16 @@ describe("continuous push", () => {
     let reads = 0;
     const service = new SyncPushService({
       ...deps,
-      fileReader: { async readBytes() { return encodeUtf8(`edit-${++reads}`); } },
-      blobClient: { async uploadBlob() { throw new Error("changed content must be requeued"); } },
+      fileReader: {
+        async readBytes() {
+          return encodeUtf8(`edit-${++reads}`);
+        },
+      },
+      blobClient: {
+        async uploadBlob() {
+          throw new Error("changed content must be requeued");
+        },
+      },
     });
     await expect(service.pushPendingMutations(session)).rejects.toBeInstanceOf(PushNoProgressError);
     expect(reads).toBeLessThan(10);

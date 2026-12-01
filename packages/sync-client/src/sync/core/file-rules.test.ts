@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-
 import {
   DEFAULT_SYNC_FILE_RULES,
   getConflictOriginalPath,
@@ -16,8 +15,9 @@ describe("shouldSyncPath", () => {
   });
 
   it("excludes hidden paths and folders", () => {
-    expect(shouldSyncPath(".obsidian/workspace.json", DEFAULT_SYNC_FILE_RULES)).toBe(false);
-    expect(shouldSyncPath("Notes/.trash/daily.md", DEFAULT_SYNC_FILE_RULES)).toBe(false);
+    for (const path of [".obsidian/workspace.json", "Notes/.trash/daily.md"]) {
+      expect(shouldSyncPath(path, DEFAULT_SYNC_FILE_RULES)).toBe(false);
+    }
   });
 
   it("syncs allowlisted hidden folders while keeping reserved paths blocked", () => {
@@ -30,34 +30,30 @@ describe("shouldSyncPath", () => {
       ".obsidian",
     );
 
-    expect(shouldSyncPath(".assets/image.png", rules, ".obsidian")).toBe(true);
-    expect(shouldSyncPath("Notes/.attachments/data.json", rules, ".obsidian")).toBe(
-      true,
-    );
-    expect(shouldSyncPath(".unlisted/file.md", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath(".obsidian/app.json", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath(".git/config", rules, ".obsidian")).toBe(false);
+    for (const path of [".assets/image.png", "Notes/.attachments/data.json"]) {
+      expect(shouldSyncPath(path, rules, ".obsidian")).toBe(true);
+    }
+    for (const path of [".unlisted/file.md", ".obsidian/app.json", ".git/config"]) {
+      expect(shouldSyncPath(path, rules, ".obsidian")).toBe(false);
+    }
   });
 
   it("excludes Obsidian configuration files even when other files are enabled", () => {
     const rules = normalizeSyncFileRules(
-      {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeOtherFiles: true,
-      },
+      { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true },
       ".obsidian",
     );
 
-    expect(shouldSyncPath(".obsidian/app.json", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath(".obsidian/workspace.json", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath(".obsidian/snippets/tweaks.css", rules, ".obsidian")).toBe(
-      false,
-    );
-    expect(
-      shouldSyncPath(".obsidian/plugins/calendar/data.json", rules, ".obsidian"),
-    ).toBe(false);
-    expect(shouldSyncPath(".git/config", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath("Notes/.trash/daily.md", rules, ".obsidian")).toBe(false);
+    for (const path of [
+      ".obsidian/app.json",
+      ".obsidian/workspace.json",
+      ".obsidian/snippets/tweaks.css",
+      ".obsidian/plugins/calendar/data.json",
+      ".git/config",
+      "Notes/.trash/daily.md",
+    ]) {
+      expect(shouldSyncPath(path, rules, ".obsidian")).toBe(false);
+    }
   });
 
   it("does not sync the active config folder through included hidden folders", () => {
@@ -71,44 +67,35 @@ describe("shouldSyncPath", () => {
     );
 
     expect(rules.includedHiddenFolders).toEqual([".assets"]);
-    expect(shouldSyncPath(".obsidian/app.json", rules, ".obsidian")).toBe(false);
-    expect(shouldSyncPath(".obsidian/workspace.json", rules, ".obsidian")).toBe(false);
-    expect(
-      shouldSyncPath(".obsidian/plugins/synch/data.json", rules, ".obsidian"),
-    ).toBe(false);
+    for (const path of [
+      ".obsidian/app.json",
+      ".obsidian/workspace.json",
+      ".obsidian/plugins/synch/data.json",
+    ]) {
+      expect(shouldSyncPath(path, rules, ".obsidian")).toBe(false);
+    }
     expect(shouldSyncPath(".assets/image.png", rules, ".obsidian")).toBe(true);
   });
 
   it("can sync an inactive config folder when it is explicitly included", () => {
     const rules = normalizeSyncFileRules(
-      {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeOtherFiles: true,
-        includedHiddenFolders: [".obsidian"],
-      },
+      { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, includedHiddenFolders: [".obsidian"] },
       ".obsidian-mobile",
     );
 
     expect(rules.includedHiddenFolders).toEqual([".obsidian"]);
     expect(shouldSyncPath(".obsidian/app.json", rules, ".obsidian-mobile")).toBe(true);
-    expect(
-      shouldSyncPath(".obsidian-mobile/app.json", rules, ".obsidian-mobile"),
-    ).toBe(false);
+    expect(shouldSyncPath(".obsidian-mobile/app.json", rules, ".obsidian-mobile")).toBe(false);
   });
 
   it("excludes generated sync conflict copies", () => {
-    expect(shouldSyncPath("Welcomed.sync-conflict-20260424-001419.md", DEFAULT_SYNC_FILE_RULES)).toBe(
-      false,
-    );
-    expect(
-      shouldSyncPath("Folder/note.sync-conflict-20260424-001419-2.md", DEFAULT_SYNC_FILE_RULES),
-    ).toBe(false);
-    expect(
-      shouldSyncPath(
-        ".obsidian/plugins/calendar/data.sync-conflict-20260424-001419.json",
-        DEFAULT_SYNC_FILE_RULES,
-      ),
-    ).toBe(false);
+    for (const path of [
+      "Welcomed.sync-conflict-20260424-001419.md",
+      "Folder/note.sync-conflict-20260424-001419-2.md",
+      ".obsidian/plugins/calendar/data.sync-conflict-20260424-001419.json",
+    ]) {
+      expect(shouldSyncPath(path, DEFAULT_SYNC_FILE_RULES)).toBe(false);
+    }
   });
 
   it("respects attachment category toggles", () => {
@@ -121,21 +108,19 @@ describe("shouldSyncPath", () => {
       excludedFolders: [],
     });
 
-    expect(shouldSyncPath("Attachments/image.png", rules)).toBe(false);
-    expect(shouldSyncPath("Attachments/sound.mp3", rules)).toBe(false);
-    expect(shouldSyncPath("Attachments/movie.mp4", rules)).toBe(false);
+    for (const path of ["Attachments/image.png", "Attachments/sound.mp3", "Attachments/movie.mp4"]) {
+      expect(shouldSyncPath(path, rules)).toBe(false);
+    }
     expect(shouldSyncPath("Attachments/guide.pdf", rules)).toBe(true);
     expect(shouldSyncPath("Attachments/archive.zip", rules)).toBe(false);
   });
 
   it("respects the catch-all other file toggle", () => {
-    const rules = normalizeSyncFileRules({
-      ...DEFAULT_SYNC_FILE_RULES,
-      includeOtherFiles: true,
-    });
+    const rules = normalizeSyncFileRules({ ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true });
 
-    expect(shouldSyncPath("Data/archive.zip", rules)).toBe(true);
-    expect(shouldSyncPath("Data/no-extension", rules)).toBe(true);
+    for (const path of ["Data/archive.zip", "Data/no-extension"]) {
+      expect(shouldSyncPath(path, rules)).toBe(true);
+    }
   });
 
   it("excludes explicitly selected folders", () => {
@@ -144,8 +129,9 @@ describe("shouldSyncPath", () => {
       excludedFolders: ["Archive", "Attachments/raw"],
     });
 
-    expect(shouldSyncPath("Archive/note.md", rules)).toBe(false);
-    expect(shouldSyncPath("Attachments/raw/image.png", rules)).toBe(false);
+    for (const path of ["Archive/note.md", "Attachments/raw/image.png"]) {
+      expect(shouldSyncPath(path, rules)).toBe(false);
+    }
     expect(shouldSyncPath("Attachments/kept/image.png", rules)).toBe(true);
   });
 });
@@ -154,36 +140,21 @@ describe("normalizeIncludedHiddenFolders", () => {
   it("keeps hidden folders, deduplicates them, and removes reserved folders", () => {
     expect(
       normalizeIncludedHiddenFolders(
-        [
-          " .assets ",
-          "/.assets/",
-          "Notes/.attachments",
-          ".obsidian",
-          ".git",
-          "Regular",
-        ],
+        [" .assets ", "/.assets/", "Notes/.attachments", ".obsidian", ".git", "Regular"],
         ".obsidian",
       ),
     ).toEqual([".assets", "Notes/.attachments"]);
   });
 
   it("removes descendants when their ancestor is also included", () => {
-    expect(normalizeIncludedHiddenFolders([".assets/raw", ".assets"])).toEqual([
-      ".assets",
-    ]);
+    expect(normalizeIncludedHiddenFolders([".assets/raw", ".assets"])).toEqual([".assets"]);
   });
 });
 
 describe("normalizeExcludedFolders", () => {
   it("normalizes, deduplicates, and removes hidden folders", () => {
     expect(
-      normalizeExcludedFolders([
-        " Archive ",
-        "/Archive/",
-        "Attachments/raw",
-        ".obsidian",
-        ".git",
-      ]),
+      normalizeExcludedFolders([" Archive ", "/Archive/", "Attachments/raw", ".obsidian", ".git"]),
     ).toEqual(["Archive", "Attachments/raw"]);
   });
 
@@ -196,17 +167,11 @@ describe("normalizeExcludedFolders", () => {
   });
 
   it("collapses multi-level descendants under the topmost ancestor", () => {
-    expect(normalizeExcludedFolders(["A", "A/B", "A/B/C", "D"])).toEqual([
-      "A",
-      "D",
-    ]);
+    expect(normalizeExcludedFolders(["A", "A/B", "A/B/C", "D"])).toEqual(["A", "D"]);
   });
 
   it("does not treat lookalike siblings as descendants", () => {
-    expect(normalizeExcludedFolders(["Foo", "Foobar"])).toEqual([
-      "Foo",
-      "Foobar",
-    ]);
+    expect(normalizeExcludedFolders(["Foo", "Foobar"])).toEqual(["Foo", "Foobar"]);
   });
 
   it("prunes regardless of input order", () => {
@@ -235,13 +200,12 @@ describe("getConflictOriginalPath", () => {
     expect(getConflictOriginalPath(input)).toBe(expected);
   });
 
-  it.each([
-    ["note.md"],
-    ["note.sync-conflict.md"],
-    [""],
-  ])("returns null for a path that is not a conflict copy: %s", (input) => {
-    expect(getConflictOriginalPath(input)).toBeNull();
-  });
+  it.each([["note.md"], ["note.sync-conflict.md"], [""]])(
+    "returns null for a path that is not a conflict copy: %s",
+    (input) => {
+      expect(getConflictOriginalPath(input)).toBeNull();
+    },
+  );
 });
 
 describe("isImagePath", () => {

@@ -1,15 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { InMemorySyncDiagnostics, MAX_SYNC_DIAGNOSTIC_ENTRIES } from "./in-memory";
 
-import {
-  MAX_SYNC_DIAGNOSTIC_ENTRIES,
-  InMemorySyncDiagnostics,
-} from "./in-memory";
+const createDiagnostics = () =>
+  new InMemorySyncDiagnostics("0.3.3", { now: () => new Date("2026-08-07T00:00:00.000Z") });
 
 describe("InMemorySyncDiagnostics", () => {
   it("records typed events and formats a stable snapshot", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
 
     diagnostics.record({ type: "sync_started", source: "manual" });
     diagnostics.record({
@@ -34,15 +31,9 @@ describe("InMemorySyncDiagnostics", () => {
   });
 
   it("records file paths and per-file sync flow", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
 
-    diagnostics.record({
-      type: "local_file_queued",
-      operation: "modify",
-      path: "Projects/plan.md",
-    });
+    diagnostics.record({ type: "local_file_queued", operation: "modify", path: "Projects/plan.md" });
     diagnostics.record({
       type: "file_sync_started",
       direction: "upload",
@@ -58,21 +49,15 @@ describe("InMemorySyncDiagnostics", () => {
     });
 
     const text = diagnostics.getSnapshot().text;
-    expect(text).toContain(
-      'local_file_queued operation="modify" path="Projects/plan.md"',
-    );
-    expect(text).toContain(
-      'file_sync_started direction="upload" operation="upsert" path="Projects/plan.md"',
-    );
+    expect(text).toContain('local_file_queued operation="modify" path="Projects/plan.md"');
+    expect(text).toContain('file_sync_started direction="upload" operation="upsert" path="Projects/plan.md"');
     expect(text).toContain(
       'file_sync_completed direction="upload" operation="upsert" path="Projects/plan.md" revision=12',
     );
   });
 
   it("records a bounded error message while redacting credentials", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
     const error = Object.assign(
       new Error(
         "request failed accessToken=access-secret refreshToken=refresh-secret clientSecret=client-secret path=Folder/note.md",
@@ -85,10 +70,7 @@ describe("InMemorySyncDiagnostics", () => {
       },
     );
 
-    diagnostics.recordError({
-      phase: "auto_sync",
-      error,
-    });
+    diagnostics.recordError({ phase: "auto_sync", error });
 
     const text = diagnostics.getSnapshot().text;
     expect(text).toContain('name="Error"');
@@ -107,9 +89,7 @@ describe("InMemorySyncDiagnostics", () => {
   });
 
   it("normalizes and truncates diagnostic error messages", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
 
     diagnostics.recordError({
       phase: "auto_sync",
@@ -124,9 +104,7 @@ describe("InMemorySyncDiagnostics", () => {
   });
 
   it("redacts authorization credentials and JWTs from error messages", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
 
     diagnostics.recordError({
       phase: "auto_sync",
@@ -144,9 +122,7 @@ describe("InMemorySyncDiagnostics", () => {
   });
 
   it("preserves standard Web Crypto error names", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
     const error = new Error("The operation failed for an operation-specific reason");
     error.name = "OperationError";
 
@@ -182,9 +158,7 @@ describe("InMemorySyncDiagnostics", () => {
   });
 
   it("clears recorded diagnostics and notifies subscribers", () => {
-    const diagnostics = new InMemorySyncDiagnostics("0.3.3", {
-      now: () => new Date("2026-08-07T00:00:00.000Z"),
-    });
+    const diagnostics = createDiagnostics();
     const listener = vi.fn();
     diagnostics.subscribe(listener);
 
@@ -193,11 +167,7 @@ describe("InMemorySyncDiagnostics", () => {
 
     expect(diagnostics.getSnapshot()).toEqual({
       count: 0,
-      text: [
-        "Synch sync diagnostics",
-        'pluginVersion="0.3.3"',
-        "entries=0",
-      ].join("\n"),
+      text: ["Synch sync diagnostics", 'pluginVersion="0.3.3"', "entries=0"].join("\n"),
     });
     expect(listener).toHaveBeenCalledTimes(2);
 

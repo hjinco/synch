@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-
 import { encodeUtf8 } from "./content";
-import {
-  Sha256WorkerPool,
-  type Sha256WorkerLike,
-} from "./sha256-worker-pool";
+import { Sha256WorkerPool, type Sha256WorkerLike } from "./sha256-worker-pool";
 
 type HashMessage = { id: number; buffer: ArrayBuffer };
 type HashResponse =
@@ -73,13 +69,7 @@ class FakeHashWorker implements Sha256WorkerLike {
 
     const digest = await crypto.subtle.digest("SHA-256", message.buffer);
     this.tracker.active -= 1;
-    const event = {
-      data: {
-        id: message.id,
-        digest,
-        buffer: message.buffer,
-      },
-    } as MessageEvent<HashResponse>;
+    const event = { data: { id: message.id, digest, buffer: message.buffer } } as MessageEvent<HashResponse>;
     for (const listener of this.messageListeners) {
       listener(event);
     }
@@ -93,10 +83,7 @@ class FakeHashWorker implements Sha256WorkerLike {
 
     this.tracker.active -= 1;
     const event = {
-      data: {
-        id: job.id,
-        error: { name: "HashError", message },
-      },
+      data: { id: job.id, error: { name: "HashError", message } },
     } as MessageEvent<HashResponse>;
     for (const listener of this.messageListeners) {
       listener(event);
@@ -116,18 +103,23 @@ class FakeHashWorker implements Sha256WorkerLike {
   }
 }
 
+function workerPool(concurrency: number) {
+  const tracker: WorkerTracker = { active: 0, maxActive: 0 };
+  const workers: FakeHashWorker[] = [];
+  const pool = new Sha256WorkerPool({
+    concurrency,
+    createWorker() {
+      const worker = new FakeHashWorker(tracker);
+      workers.push(worker);
+      return worker;
+    },
+  });
+  return { tracker, workers, pool };
+}
+
 describe("Sha256WorkerPool", () => {
   it("keeps hashing bounded and continues queued jobs", async () => {
-    const tracker: WorkerTracker = { active: 0, maxActive: 0 };
-    const workers: FakeHashWorker[] = [];
-    const pool = new Sha256WorkerPool({
-      concurrency: 2,
-      createWorker: () => {
-        const worker = new FakeHashWorker(tracker);
-        workers.push(worker);
-        return worker;
-      },
-    });
+    const { tracker, workers, pool } = workerPool(2);
 
     const first = pool.hashAndReturnBytes(encodeUtf8("one"));
     const second = pool.hashAndReturnBytes(encodeUtf8("two"));
@@ -157,44 +149,21 @@ describe("Sha256WorkerPool", () => {
   });
 
   it("propagates a worker response error to the right request", async () => {
-    const tracker: WorkerTracker = { active: 0, maxActive: 0 };
-    const workers: FakeHashWorker[] = [];
-    const pool = new Sha256WorkerPool({
-      concurrency: 1,
-      createWorker: () => {
-        const worker = new FakeHashWorker(tracker);
-        workers.push(worker);
-        return worker;
-      },
-    });
+    const { workers, pool } = workerPool(1);
 
     const failed = pool.hash(encodeUtf8("failed"));
     const continued = pool.hash(encodeUtf8("continued"));
     await Promise.resolve();
     workers[0]?.failNextResponse();
 
-    await expect(failed).rejects.toMatchObject({
-      name: "HashError",
-      message: "hash failed",
-    });
+    await expect(failed).rejects.toMatchObject({ name: "HashError", message: "hash failed" });
     await workers[0]?.completeNext();
-    await expect(continued).resolves.toBe(
-      "0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea",
-    );
+    await expect(continued).resolves.toBe("0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea");
     pool.dispose();
   });
 
   it("replaces a failed worker so queued requests do not remain pending", async () => {
-    const tracker: WorkerTracker = { active: 0, maxActive: 0 };
-    const workers: FakeHashWorker[] = [];
-    const pool = new Sha256WorkerPool({
-      concurrency: 1,
-      createWorker: () => {
-        const worker = new FakeHashWorker(tracker);
-        workers.push(worker);
-        return worker;
-      },
-    });
+    const { workers, pool } = workerPool(1);
 
     const failed = pool.hash(encodeUtf8("failed"));
     const continued = pool.hash(encodeUtf8("continued"));
@@ -204,9 +173,7 @@ describe("Sha256WorkerPool", () => {
     await expect(failed).rejects.toThrow("worker failed");
     expect(workers).toHaveLength(2);
     await workers[1]?.completeNext();
-    await expect(continued).resolves.toBe(
-      "0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea",
-    );
+    await expect(continued).resolves.toBe("0dec6069d55174d6223c08b49a7cfc291aefc5cd366d7c8f7b0606325e92e6ea");
     pool.dispose();
   });
 });

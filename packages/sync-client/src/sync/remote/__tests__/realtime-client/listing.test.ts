@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-
-import {
-  openRealtimeSession,
-  waitForSentMessage,
-} from "./helpers";
+import { openRealtimeSession, replyToRequest } from "./helpers";
 
 describe("SyncRealtimeClient listing", () => {
   it("sends entry IDs when recovering old states", async () => {
@@ -11,13 +7,18 @@ describe("SyncRealtimeClient listing", () => {
     const pending = session.listEntryStates({
       sinceCursor: 0, targetCursor: null, after: null, limit: 100, entryIds: ["old-entry"],
     });
-    await waitForSentMessage(socket, 1);
-    const message = socket.sentMessageAt(1);
-    expect(message).toMatchObject({ entryIds: ["old-entry"], sinceCursor: 0 });
-    socket.emitMessage({
-      type: "entry_states_listed", requestId: message.requestId,
-      targetCursor: 100, totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
-    });
+    await replyToRequest(
+      socket,
+      {
+        type: "entry_states_listed",
+        targetCursor: 100,
+        totalEntries: 0,
+        entries: [],
+        hasMore: false,
+        nextAfter: null,
+      },
+      { entryIds: ["old-entry"], sinceCursor: 0 },
+    );
     await pending;
     session.close();
   });
@@ -31,34 +32,28 @@ describe("SyncRealtimeClient listing", () => {
       after: null,
       limit: 100,
     });
-    await waitForSentMessage(socket, 1);
-    const list = socket.sentMessageAt(1);
-    expect(list).toMatchObject({
-      type: "list_entry_states",
-      sinceCursor: 3,
-      targetCursor: null,
-      after: null,
-      limit: 100,
-    });
-    socket.emitMessage({
-      type: "entry_states_listed",
-      requestId: list.requestId,
-      targetCursor: 10,
-      totalEntries: 1,
-      hasMore: false,
-      nextAfter: null,
-      entries: [
-        {
-          entryId: "entry-1",
-          revision: 2,
-          blobId: "blob-1",
-          encryptedMetadata: "metadata",
-          deleted: false,
-          updatedSeq: 10,
-          updatedAt: 10,
-        },
-      ],
-    });
+    await replyToRequest(
+      socket,
+      {
+        type: "entry_states_listed",
+        targetCursor: 10,
+        totalEntries: 1,
+        hasMore: false,
+        nextAfter: null,
+        entries: [
+          {
+            entryId: "entry-1",
+            revision: 2,
+            blobId: "blob-1",
+            encryptedMetadata: "metadata",
+            deleted: false,
+            updatedSeq: 10,
+            updatedAt: 10,
+          },
+        ],
+      },
+      { type: "list_entry_states", sinceCursor: 3, targetCursor: null, after: null, limit: 100 },
+    );
 
     await expect(statesPromise).resolves.toMatchObject({
       targetCursor: 10,
@@ -71,37 +66,28 @@ describe("SyncRealtimeClient listing", () => {
   it("lists entry history over the realtime session", async () => {
     const { socket, session } = await openRealtimeSession();
 
-    const historyPromise = session.listEntryVersions({
-      entryId: "entry-1",
-      before: null,
-      limit: 100,
-    });
-    await waitForSentMessage(socket, 1);
-    const history = socket.sentMessageAt(1);
-    expect(history).toMatchObject({
-      type: "list_entry_versions",
-      entryId: "entry-1",
-      before: null,
-      limit: 100,
-    });
-    socket.emitMessage({
-      type: "entry_versions_listed",
-      requestId: history.requestId,
-      entryId: "entry-1",
-      versions: [
-        {
-          versionId: "version-1",
-          sourceRevision: 2,
-          op: "upsert",
-          blobId: "blob-1",
-          encryptedMetadata: "metadata",
-          reason: "auto",
-          capturedAt: 4,
-        },
-      ],
-      hasMore: false,
-      nextBefore: null,
-    });
+    const historyPromise = session.listEntryVersions({ entryId: "entry-1", before: null, limit: 100 });
+    await replyToRequest(
+      socket,
+      {
+        type: "entry_versions_listed",
+        entryId: "entry-1",
+        versions: [
+          {
+            versionId: "version-1",
+            sourceRevision: 2,
+            op: "upsert",
+            blobId: "blob-1",
+            encryptedMetadata: "metadata",
+            reason: "auto",
+            capturedAt: 4,
+          },
+        ],
+        hasMore: false,
+        nextBefore: null,
+      },
+      { type: "list_entry_versions", entryId: "entry-1", before: null, limit: 100 },
+    );
 
     await expect(historyPromise).resolves.toMatchObject({
       entryId: "entry-1",
@@ -117,36 +103,22 @@ describe("SyncRealtimeClient listing", () => {
       before: { deletedAt: 10, entryId: "entry-older-than" },
       limit: 25,
     });
-    await waitForSentMessage(socket, 1);
-    const deleted = socket.sentMessageAt(1);
-    expect(deleted).toMatchObject({
-      type: "list_deleted_entries",
-      before: { deletedAt: 10, entryId: "entry-older-than" },
-      limit: 25,
-    });
-    socket.emitMessage({
-      type: "deleted_entries_listed",
-      requestId: deleted.requestId,
-      entries: [
-        {
-          entryId: "entry-deleted",
-          revision: 3,
-          encryptedMetadata: "delete-metadata",
-          deletedAt: 9,
-        },
-      ],
-      hasMore: false,
-      nextBefore: null,
-    });
+    await replyToRequest(
+      socket,
+      {
+        type: "deleted_entries_listed",
+        entries: [
+          { entryId: "entry-deleted", revision: 3, encryptedMetadata: "delete-metadata", deletedAt: 9 },
+        ],
+        hasMore: false,
+        nextBefore: null,
+      },
+      { type: "list_deleted_entries", before: { deletedAt: 10, entryId: "entry-older-than" }, limit: 25 },
+    );
 
     await expect(deletedPromise).resolves.toEqual({
       entries: [
-        {
-          entryId: "entry-deleted",
-          revision: 3,
-          encryptedMetadata: "delete-metadata",
-          deletedAt: 9,
-        },
+        { entryId: "entry-deleted", revision: 3, encryptedMetadata: "delete-metadata", deletedAt: 9 },
       ],
       hasMore: false,
       nextBefore: null,

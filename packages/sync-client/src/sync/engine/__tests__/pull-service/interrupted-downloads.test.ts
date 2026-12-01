@@ -4,8 +4,14 @@ import { createTestSyncStore } from "../../../../test-support/in-memory-sync-sto
 import { SyncEventRecorder } from "../../event-recorder";
 import { SyncPullService } from "../../pull-service";
 import {
-  createBlobClient, createCommit, createRealtimeSession, createToken, createVaultAdapter,
-  encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
+  createBlobClient,
+  createToken,
+  createVaultAdapter,
+  encryptTestBlob,
+  hashText,
+  remoteCommit,
+  singlePageSession,
+  TEST_VAULT_KEY,
 } from "./helpers";
 
 const encode = (value: string) => new TextEncoder().encode(value);
@@ -36,9 +42,13 @@ async function fixture(path: string, create = false) {
       encryptedBytes: await encryptTestBlob("base", encode(base)),
     });
   }
-  const commit = createCommit({
-    entryId: "entry", cursor: 3, revision: 3, blobId: "remote",
-    encryptedMetadata: await encryptRemoteMetadata({ entryId: "entry", path, revision: 3, blobId: "remote", hash }),
+  const commit = await remoteCommit({
+    entryId: "entry",
+    cursor: 3,
+    revision: 3,
+    blobId: "remote",
+    path,
+    hash,
   });
   const deps = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
@@ -46,39 +56,48 @@ async function fixture(path: string, create = false) {
     blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } }),
   };
   return {
-    store, adapter, service: () => new SyncPullService(deps), recorder: new SyncEventRecorder(deps),
-    session: () => createRealtimeSession({ pages: [{ cursor: 3, hasMore: false, commits: [commit] }] }),
+    store,
+    adapter,
+    service: () => new SyncPullService(deps),
+    recorder: new SyncEventRecorder(deps),
+    session: () => singlePageSession(3, [commit]),
   };
 }
 
 describe("interrupted download recovery", () => {
-  it.each(["create", "update", "remote-text"])("recovers a truncated Markdown %s before a scan or push", async (kind) => {
-    const path = "note.md";
-    const t = await fixture(path, kind === "create");
-    if (kind === "remote-text") {
-      t.adapter.files.set(path, encode(local));
-      await t.recorder.recordUpsert(path, encode(local));
-    }
-    const interrupt = async () => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted write");
-    };
-    if (kind === "create") vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
-    else vi.spyOn(t.adapter, "writeText").mockImplementationOnce(interrupt);
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
-    expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
+  it.each(["create", "update", "remote-text"])(
+    "recovers a truncated Markdown %s before a scan or push",
+    async (kind) => {
+      const path = "note.md";
+      const t = await fixture(path, kind === "create");
+      if (kind === "remote-text") {
+        t.adapter.files.set(path, encode(local));
+        await t.recorder.recordUpsert(path, encode(local));
+      }
+      const interrupt = async () => {
+        t.adapter.files.set(path, encode(partial));
+        throw new Error("interrupted write");
+      };
+      if (kind === "create") vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
+      else vi.spyOn(t.adapter, "writeText").mockImplementationOnce(interrupt);
+      await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
+      expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
 
-    const restarted = t.service();
-    await restarted.recoverPendingWrites();
-    expect(t.adapter.text(path)).toBe(remote);
-    expect(await t.store.getRemoteStateById("entry")).toMatchObject({ revision: 3, hash: await hashText(remote) });
-    expect(await t.store.listDirtyEntries()).toEqual([]);
-    const copies = [...t.adapter.files.keys()].filter((name) => name.includes(".sync-conflict-"));
-    expect(copies.map((name) => t.adapter.text(name))).toEqual([partial]);
-    await restarted.pullOnce(t.session());
-    expect(await t.store.getCursor()).toBe(3);
-    expect(await t.store.listDirtyEntries()).toEqual([]);
-  });
+      const restarted = t.service();
+      await restarted.recoverPendingWrites();
+      expect(t.adapter.text(path)).toBe(remote);
+      expect(await t.store.getRemoteStateById("entry")).toMatchObject({
+        revision: 3,
+        hash: await hashText(remote),
+      });
+      expect(await t.store.listDirtyEntries()).toEqual([]);
+      const copies = t.adapter.conflictPaths();
+      expect(copies.map((name) => t.adapter.text(name))).toEqual([partial]);
+      await restarted.pullOnce(t.session());
+      expect(await t.store.getCursor()).toBe(3);
+      expect(await t.store.listDirtyEntries()).toEqual([]);
+    },
+  );
 
   it.each(["interrupt", "save"])("preserves a binary recovery competing with another %s", async (action) => {
     const path = "picture.bin";
@@ -120,9 +139,9 @@ describe("interrupted download recovery", () => {
     await restarted.pullOnce(t.session());
     expect(t.adapter.text(path)).toBeNull();
     expect(t.adapter.text(renamed)).toBe(remote);
-    expect(await t.store.listDirtyEntries()).toMatchObject([{
-      entryId: "entry", op: "upsert", baseRevision: 3, hash: await hashText(remote),
-    }]);
+    expect(await t.store.listDirtyEntries()).toMatchObject([
+      { entryId: "entry", op: "upsert", baseRevision: 3, hash: await hashText(remote) },
+    ]);
     expect(await t.store.getLocalStateById("entry")).toMatchObject({ path: renamed });
   });
 

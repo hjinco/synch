@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-
-import { SyncTokenManager } from "./token-manager";
-import type { SyncAccessClientLike } from "./token-manager";
 import type { SyncTokenResponse } from "./client";
+import type { SyncAccessClientLike } from "./token-manager";
+import { SyncTokenManager } from "./token-manager";
 
 describe("SyncTokenManager", () => {
   it("issues a token for the active vault", async () => {
@@ -12,24 +11,15 @@ describe("SyncTokenManager", () => {
       vaultId: "vault-1",
       localVaultId: "local-vault-1",
     }));
-    const manager = createManager({
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
-    });
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
 
     const token = await manager.getTokenForActiveRemoteVault();
 
     expect(token.token).toBe("sync-token-1");
-    expect(issueSyncToken).toHaveBeenCalledWith(
-      "http://127.0.0.1:8787",
-      "session-token",
-      {
-        vaultId: "vault-1",
-        localVaultId: "local-vault-1",
-      },
-    );
+    expect(issueSyncToken).toHaveBeenCalledWith("http://127.0.0.1:8787", "session-token", {
+      vaultId: "vault-1",
+      localVaultId: "local-vault-1",
+    });
   });
 
   it("reuses a cached token before expiry", async () => {
@@ -39,12 +29,7 @@ describe("SyncTokenManager", () => {
       vaultId: "vault-1",
       localVaultId: "local-vault-1",
     }));
-    const manager = createManager({
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
-    });
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
 
     const first = await manager.getTokenForActiveRemoteVault();
     const second = await manager.getTokenForActiveRemoteVault();
@@ -56,24 +41,19 @@ describe("SyncTokenManager", () => {
   it("refreshes when the cached token is near expiry", async () => {
     const issueSyncToken = vi.fn();
     issueSyncToken.mockResolvedValueOnce({
-        token: "sync-token-1",
-        expiresAt: 1_010,
-        vaultId: "vault-1",
-        localVaultId: "local-vault-1",
-      });
-    issueSyncToken.mockResolvedValueOnce({
-        token: "sync-token-2",
-        expiresAt: 1_120,
-        vaultId: "vault-1",
-        localVaultId: "local-vault-1",
-      });
-
-    const manager = createManager({
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
+      token: "sync-token-1",
+      expiresAt: 1_010,
+      vaultId: "vault-1",
+      localVaultId: "local-vault-1",
     });
+    issueSyncToken.mockResolvedValueOnce({
+      token: "sync-token-2",
+      expiresAt: 1_120,
+      vaultId: "vault-1",
+      localVaultId: "local-vault-1",
+    });
+
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
 
     const first = await manager.getTokenForActiveRemoteVault();
     const second = await manager.getTokenForActiveRemoteVault();
@@ -83,78 +63,45 @@ describe("SyncTokenManager", () => {
     expect(issueSyncToken).toHaveBeenCalledTimes(2);
   });
 
-  it("refreshes when the active vault changes", async () => {
-    let vaultId = "vault-1";
-    const issueSyncToken = vi.fn(async (
-      _apiBaseUrl: string,
-      _sessionToken: string,
-      input: { vaultId: string; localVaultId: string },
-    ): Promise<SyncTokenResponse> => ({
-      token: `sync-token-${input.vaultId}`,
-      expiresAt: 1_120,
-      vaultId: input.vaultId,
-      localVaultId: input.localVaultId,
-    }));
-    const manager = createManager({
-      getRemoteVaultId: () => vaultId,
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
+  for (const { title, key, initial, next } of [
+    { title: "refreshes when the active vault changes", key: "vaultId", initial: "vault-1", next: "vault-2" },
+    {
+      title: "refreshes when the local vault id changes",
+      key: "localVaultId",
+      initial: "local-vault-1",
+      next: "local-vault-2",
+    },
+  ] as const) {
+    it(title, async () => {
+      const ids = { vaultId: "vault-1", localVaultId: "local-vault-1" };
+      const issueSyncToken = vi.fn<SyncAccessClientLike["issueSyncToken"]>(async (_url, _token, input) => ({
+        ...input,
+        token: `sync-token-${input[key]}`,
+        expiresAt: 1_120,
+      }));
+      const manager = createManager({
+        getRemoteVaultId: () => ids.vaultId,
+        getLocalVaultId: async () => ids.localVaultId,
+        syncAccessClient: { issueSyncToken },
+      });
+      const first = await manager.getTokenForActiveRemoteVault();
+      ids[key] = next;
+      const second = await manager.getTokenForActiveRemoteVault();
+      expect(first[key]).toBe(initial);
+      expect(second[key]).toBe(next);
+      expect(issueSyncToken).toHaveBeenCalledTimes(2);
     });
-
-    const first = await manager.getTokenForActiveRemoteVault();
-    vaultId = "vault-2";
-    const second = await manager.getTokenForActiveRemoteVault();
-
-    expect(first.vaultId).toBe("vault-1");
-    expect(second.vaultId).toBe("vault-2");
-    expect(issueSyncToken).toHaveBeenCalledTimes(2);
-  });
-
-  it("refreshes when the local vault id changes", async () => {
-    let localVaultId = "local-vault-1";
-    const issueSyncToken = vi.fn(async (
-      _apiBaseUrl: string,
-      _sessionToken: string,
-      input: { vaultId: string; localVaultId: string },
-    ): Promise<SyncTokenResponse> => ({
-      token: `sync-token-${input.localVaultId}`,
-      expiresAt: 1_120,
-      vaultId: input.vaultId,
-      localVaultId: input.localVaultId,
-    }));
-    const manager = createManager({
-      getLocalVaultId: async () => localVaultId,
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
-    });
-
-    const first = await manager.getTokenForActiveRemoteVault();
-    localVaultId = "local-vault-2";
-    const second = await manager.getTokenForActiveRemoteVault();
-
-    expect(first.localVaultId).toBe("local-vault-1");
-    expect(second.localVaultId).toBe("local-vault-2");
-    expect(issueSyncToken).toHaveBeenCalledTimes(2);
-  });
+  }
 
   it("clears cached tokens explicitly", async () => {
     const issueSyncToken = vi.fn();
     issueSyncToken.mockResolvedValue({
-        token: "sync-token",
-        expiresAt: 1_120,
-        vaultId: "vault-1",
-        localVaultId: "local-vault-1",
-      });
-    const manager = createManager({
-      now: () => 1_000_000,
-      syncAccessClient: {
-        issueSyncToken,
-      },
+      token: "sync-token",
+      expiresAt: 1_120,
+      vaultId: "vault-1",
+      localVaultId: "local-vault-1",
     });
+    const manager = createManager({ syncAccessClient: { issueSyncToken } });
 
     await manager.getTokenForActiveRemoteVault();
     manager.clear();
@@ -164,29 +111,19 @@ describe("SyncTokenManager", () => {
   });
 
   it("rejects when there is no auth session", async () => {
-    const manager = createManager({
-      getAuthSessionToken: () => " ",
-    });
+    const manager = createManager({ getAuthSessionToken: () => " " });
 
-    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({
-      code: "not_signed_in",
-    });
+    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ code: "not_signed_in" });
   });
 
   it("rejects when there is no active vault", async () => {
-    const manager = createManager({
-      getRemoteVaultId: () => null,
-    });
+    const manager = createManager({ getRemoteVaultId: () => null });
 
-    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({
-      code: "no_active_vault",
-    });
+    await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({ code: "no_active_vault" });
   });
 
   it("rejects when the local vault id is missing", async () => {
-    const manager = createManager({
-      getLocalVaultId: async () => " ",
-    });
+    const manager = createManager({ getLocalVaultId: async () => " " });
 
     await expect(manager.getTokenForActiveRemoteVault()).rejects.toMatchObject({
       code: "missing_local_vault_id",

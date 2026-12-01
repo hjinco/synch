@@ -1,13 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import {
-  SyncRealtimeConnectionError,
-  type SyncRealtimeCallbacks,
-  type SyncRealtimeSession,
-} from "../../../remote/realtime-client";
-import { SyncAutoLoop } from "../../auto-sync";
-import { createPushResult, createRealtimeClient, createToken } from "./helpers";
+import { SyncRealtimeConnectionError, type SyncRealtimeSession } from "../../../remote/realtime-client";
+import { createAutoLoop, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -15,36 +9,23 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-function createSubscriptionsTest(
-  prepareSession?: (session: SyncRealtimeSession, index: number) => void,
-) {
+function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession, index: number) => void) {
   const store = createTestSyncStore();
-  const sessions: SyncRealtimeSession[] = [];
-  const callbacks: SyncRealtimeCallbacks[] = [];
   const onStorageStatusChange = vi.fn();
   const onPresenceAvailabilityChanged = vi.fn();
   const onPresenceSessionReset = vi.fn();
   const onError = vi.fn();
-  const autoLoop = new SyncAutoLoop({
-    getApiBaseUrl: () => "http://127.0.0.1:8787",
-    getSyncToken: async () => createToken(),
-    getSyncStore: () => store,
-    pullOnce: vi.fn(async () => {}),
-    pushPendingMutations: vi.fn(async () => createPushResult()),
-    realtimeClient: createRealtimeClient(
-      (nextCallbacks) => callbacks.push(nextCallbacks),
-      (session) => {
-        session.watchStorageStatus = vi.fn();
-        session.unwatchStorageStatus = vi.fn();
-        session.watchPresence = vi.fn();
-        session.unwatchPresence = vi.fn();
-        session.updatePresence = vi.fn();
-        session.clearPresence = vi.fn();
-        session.close = vi.fn();
-        prepareSession?.(session, sessions.length);
-        sessions.push(session);
-      },
-    ),
+  const { callbacks, sessions, realtimeClient } = observeSessions((session, index) => {
+    session.watchStorageStatus = vi.fn();
+    session.unwatchStorageStatus = vi.fn();
+    session.watchPresence = vi.fn();
+    session.unwatchPresence = vi.fn();
+    session.updatePresence = vi.fn();
+    session.clearPresence = vi.fn();
+    prepareSession?.(session, index);
+  });
+  const autoLoop = createAutoLoop(store, {
+    realtimeClient,
     onStorageStatusChange,
     onPresenceAvailabilityChanged,
     onPresenceSessionReset,
@@ -77,9 +58,7 @@ describe("SyncAutoLoop subscriptions", () => {
     autoLoop.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(1);
 
-    autoLoop.updatePresence("entry-1", {
-      anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 },
-    });
+    autoLoop.updatePresence("entry-1", { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 } });
     autoLoop.clearPresence();
     autoLoop.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(2);

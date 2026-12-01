@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { SyncContentRuntime } from "../../../core/content-runtime";
-import { BytesInFlightBudget } from "../../../core/bytes-in-flight";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { queueMutation } from "../../../../test-support/sync-fixtures";
+import { BytesInFlightBudget } from "../../../core/bytes-in-flight";
 import { hashBytes } from "../../../core/content";
-import { SyncPushService } from "../../push-service";
-import { createPushSession, createToken, encryptMutationMetadata, TEST_VAULT_KEY } from "./helpers";
+import { SyncContentRuntime } from "../../../core/content-runtime";
+import { createPushService, createPushSession } from "./helpers";
 
 async function fixture(failCommit: boolean) {
   const store = createTestSyncStore();
@@ -16,18 +16,19 @@ async function fixture(failCommit: boolean) {
     const bytes = new Uint8Array(size).fill(65 + i);
     files.set(path, bytes);
     const hash = await hashBytes(bytes);
-    await store.markEntryDirty({
-      mutationId: `mutation-${i}`, entryId: `entry-${i}`, op: "upsert", baseRevision: 0,
-      blobId: `blob-${i}`, hash, createdAt: i,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: `entry-${i}`, baseRevision: 0, op: "upsert", blobId: `blob-${i}`, path, hash,
-      }),
+    await queueMutation(store, {
+      mutationId: `mutation-${i}`,
+      entryId: `entry-${i}`,
+      blobId: `blob-${i}`,
+      hash,
+      createdAt: i,
+      path,
     });
   }
   const reads: string[] = [];
-  const service = new SyncPushService({
-    contentRuntime: runtime, getSyncStore: () => store, getSyncToken: async () => createToken(),
-    getRemoteVaultKey: () => TEST_VAULT_KEY, prepareConcurrency: 4,
+  const service = createPushService(store, {
+    contentRuntime: runtime,
+    prepareConcurrency: 4,
     fileReader: {
       getFileSize: async (path) => files.get(path)!.byteLength,
       readBytes: async (path) => {
@@ -38,7 +39,12 @@ async function fixture(failCommit: boolean) {
         return bytes.slice();
       },
     },
-    blobClient: { uploadBlob: async () => { expect(budget.bytesInFlight).toBeGreaterThan(0); } },
+    blobClient: {
+      uploadBlob: async () => {
+        expect(budget.bytesInFlight).toBeGreaterThan(0);
+      },
+    },
+    onProgress: undefined,
   });
   let cursor = 0;
   const session = createPushSession(async (mutation) => {
@@ -59,7 +65,10 @@ describe("push source-byte budget", () => {
       expect([...f.reads].sort()).toEqual(["0.md", "1.md", "2.md", "3.md"]);
       expect(f.budget.bytesInFlight).toBe(0);
       expect(f.budget.pendingReservations).toBe(0);
-    } finally { await f.runtime.dispose(); await f.store.close(); }
+    } finally {
+      await f.runtime.dispose();
+      await f.store.close();
+    }
   });
   it("releases ready results before joining blocked preparation after a commit failure", async () => {
     const f = await fixture(true);

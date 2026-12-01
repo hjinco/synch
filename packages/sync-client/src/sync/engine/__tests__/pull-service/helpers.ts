@@ -1,23 +1,28 @@
-
-import type { FileTransferLog } from "../../../diagnostics/file-transfer";
-import type { SyncTokenResponse } from "../../../remote/client";
-import type { ListEntryStatesResponse } from "../../../remote/changes";
-import { encryptSyncBlob, encryptSyncMetadata } from "../../../core/crypto";
+import {
+  createBlobClient,
+  encryptedBlobs,
+  encryptTestBlob,
+  hashText,
+} from "../../../../test-support/blob-client";
+import { createTestContentRuntime } from "../../../../test-support/content-runtime";
+import { testSession } from "../../../../test-support/realtime-session";
+import {
+  createToken,
+  encryptTestMetadata,
+  queueMutation,
+  syncedEntry,
+  TEST_VAULT_KEY,
+} from "../../../../test-support/sync-fixtures";
 import { hashBytes } from "../../../core/content";
-import type { SyncEventGateLike } from "../../event-gate";
-import type { SyncBlobClient } from "../../../remote/blob-client";
+import type { SyncMetadataCryptoContext } from "../../../core/crypto";
+import type { ListEntryStatesResponse } from "../../../remote/changes";
 import type { SyncRealtimeSession } from "../../../remote/realtime-client";
 import type { SyncStore } from "../../../store/store";
+import type { SyncEventGateLike } from "../../event-gate";
+import type { PullOnceResult } from "../../pull-service";
+import { SyncPullService, type SyncPullServiceDeps } from "../../pull-service";
 
-export const TEST_VAULT_KEY = new Uint8Array(
-  Array.from({ length: 32 }, (_, index) => index + 1),
-);
-
-type TestChangePage = {
-  cursor: number;
-  hasMore: boolean;
-  commits: ReturnType<typeof createCommit>[];
-};
+type TestChangePage = { cursor: number; hasMore: boolean; commits: ReturnType<typeof createCommit>[] };
 
 export type PullConflictSummary = {
   entryId: string;
@@ -25,15 +30,6 @@ export type PullConflictSummary = {
   originalPath: string;
   conflictPath: string | null;
 };
-
-export function createToken(): SyncTokenResponse {
-  return {
-    token: "sync-token",
-    expiresAt: 1_000,
-    vaultId: "vault-1",
-    localVaultId: "local-vault-1",
-  };
-}
 
 export function createCommit(
   overrides: Partial<{
@@ -56,71 +52,18 @@ export function createCommit(
     baseRevision: overrides.baseRevision ?? 0,
     blobId: overrides.blobId ?? null,
     ...(overrides.blobSize === undefined ? {} : { blobSize: overrides.blobSize }),
-    encryptedMetadata:
-      overrides.encryptedMetadata ??
-      JSON.stringify({
-        path: "Folder/file.md",
-      }),
-    committedAt: overrides.committedAt ?? (overrides.cursor ?? 1),
+    encryptedMetadata: overrides.encryptedMetadata ?? JSON.stringify({ path: "Folder/file.md" }),
+    committedAt: overrides.committedAt ?? overrides.cursor ?? 1,
     committedByUserId: "user-1",
     committedByLocalVaultId: "local-vault-1",
   };
 }
 
-export async function encryptRemoteMetadata(input: {
-  entryId: string;
-  revision: number;
-  deleted?: boolean;
-  blobId: string | null;
-  path: string;
-  hash?: string;
-}) {
-  const hash = input.deleted ? null : requireHash(input.hash);
-  return await encryptSyncMetadata(
-    TEST_VAULT_KEY,
-    {
-      path: input.path,
-      hash,
-    },
-    {
-      entryId: input.entryId,
-      revision: input.revision,
-      op: input.deleted ? "delete" : "upsert",
-      blobId: input.blobId,
-    },
-  );
-}
-
-export async function encryptPendingMetadata(input: {
-  entryId: string;
-  baseRevision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-  path: string;
-  hash?: string;
-}) {
-  const hash = input.op === "delete" ? null : requireHash(input.hash);
-  return await encryptSyncMetadata(
-    TEST_VAULT_KEY,
-    {
-      path: input.path,
-      hash,
-    },
-    {
-      entryId: input.entryId,
-      revision: input.baseRevision + 1,
-      op: input.op,
-      blobId: input.blobId,
-    },
-  );
-}
-
-export async function encryptTestBlob(blobId: string, bytes: Uint8Array) {
-  return await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
-}
-
-export async function hashText(value: string): Promise<string> {
-  return await hashBytes(new TextEncoder().encode(value));
+export function encryptRemoteMetadata({
+  deleted,
+  ...file
+}: Omit<SyncMetadataCryptoContext, "op"> & { deleted?: boolean; path: string; hash?: string }) {
+  return encryptTestMetadata({ ...file, op: deleted ? "delete" : "upsert" });
 }
 
 export async function ignoreProgress(): Promise<void> {}
@@ -140,103 +83,50 @@ export async function arrangePendingUpsertWithCachedBase(
     mutationId?: string;
   },
 ): Promise<void> {
-  await store.upsertEntry({
-    entryId: input.entryId,
-    path: input.path,
-    revision: input.baseRevision,
-    blobId: input.baseBlobId,
-    hash: input.baseHash,
-    deleted: false,
-    updatedAt: 1,
-    localMtime: null,
-    localSize: null,
-  });
+  const { path, entryId, baseRevision, baseBlobId, baseHash, baseBytes, localBlobId, localHash, createdAt } =
+    input;
+  await store.upsertEntry(
+    syncedEntry({ entryId, path, revision: baseRevision, blobId: baseBlobId, hash: baseHash }),
+  );
   await store.putBlob({
-    blobId: input.baseBlobId,
-    hash: input.baseHash,
-    encryptedBytes: await encryptTestBlob(input.baseBlobId, input.baseBytes),
+    blobId: baseBlobId,
+    hash: baseHash,
+    encryptedBytes: await encryptTestBlob(baseBlobId, baseBytes),
     role: "base",
-    refEntryId: input.entryId,
+    refEntryId: entryId,
     cachedAt: 1,
   });
   await store.applyLocalState({
-    entryId: input.entryId,
-    path: input.path,
-    blobId: input.localBlobId,
-    hash: input.localHash,
+    entryId,
+    path,
+    blobId: localBlobId,
+    hash: localHash,
     deleted: false,
     updatedAt: 2,
     localMtime: null,
     localSize: null,
   });
-  await store.markEntryDirty(
+  await queueMutation(
+    store,
     {
-      mutationId: input.mutationId ?? `mutation-${input.entryId}`,
-      entryId: input.entryId,
-      op: "upsert",
-      baseRevision: input.baseRevision,
-      baseBlobId: input.baseBlobId,
-      baseHash: input.baseHash,
-      blobId: input.localBlobId,
-      hash: input.localHash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: input.entryId,
-        baseRevision: input.baseRevision,
-        op: "upsert",
-        blobId: input.localBlobId,
-        path: input.path,
-        hash: input.localHash,
-      }),
-      createdAt: input.createdAt,
+      entryId,
+      path,
+      baseRevision,
+      baseBlobId,
+      baseHash,
+      blobId: localBlobId,
+      hash: localHash,
+      createdAt,
+      mutationId: input.mutationId ?? `mutation-${entryId}`,
     },
     { requireBaseBlob: true },
   );
 }
 
-function requireHash(hash: string | undefined): string {
-  if (!hash) {
-    throw new Error("test metadata hash is required for upserts");
-  }
-
-  return hash;
-}
-
-export function createBlobClient(input: {
-  blobs?: Record<string, string | Uint8Array>;
-}): SyncBlobClient {
-  return {
-    async downloadBlob(
-      _vaultId: string,
-      blobId: string,
-      transfer?: FileTransferLog,
-    ): Promise<Uint8Array> {
-      const value = input.blobs?.[blobId];
-      if (value === undefined) {
-        throw new Error(`missing blob fixture for ${blobId}`);
-      }
-
-      const read = async () => typeof value === "string" ? new TextEncoder().encode(value) : value;
-      return transfer ? transfer.run("download", read) : read();
-    },
-  } as SyncBlobClient;
-}
-
-export function createRealtimeSession(input: {
-  pages: Array<TestChangePage | Error>;
-}): SyncRealtimeSession {
+export function createRealtimeSession(input: { pages: Array<TestChangePage | Error> }): SyncRealtimeSession {
   let pageIndex = 0;
 
-  return {
-    serverCursor: 0,
-    storageUsedBytes: 0,
-    storageLimitBytes: 100_000_000,
-    maxFileSizeBytes: 3_000_000,
-    watchStorageStatus() {},
-    unwatchStorageStatus() {},
-    watchPresence() {},
-    unwatchPresence() {},
-    updatePresence() {},
-    clearPresence() {},
+  return testSession({
     async listEntryStates(): Promise<ListEntryStatesResponse> {
       const page = input.pages[pageIndex];
       pageIndex += 1;
@@ -257,17 +147,13 @@ export function createRealtimeSession(input: {
       return {
         targetCursor: page.cursor,
         totalEntries: input.pages.reduce(
-          (total, changePage) =>
-            changePage instanceof Error ? total : total + changePage.commits.length,
+          (total, changePage) => (changePage instanceof Error ? total : total + changePage.commits.length),
           0,
         ),
         hasMore: page.hasMore,
         nextAfter: page.hasMore
           ? lastEntry
-            ? {
-                updatedSeq: lastEntry.cursor,
-                entryId: lastEntry.entryId,
-              }
+            ? { updatedSeq: lastEntry.cursor, entryId: lastEntry.entryId }
             : null
           : null,
         entries: entries.map((commit) => ({
@@ -282,30 +168,7 @@ export function createRealtimeSession(input: {
         })),
       };
     },
-    async listEntryVersions() {
-      throw new Error("pull tests should not list entry versions");
-    },
-    async listDeletedEntries() {
-      throw new Error("pull tests should not list deleted entries");
-    },
-    async restoreEntryVersion() {
-      throw new Error("pull tests should not restore entry versions");
-    },
-    async restoreEntryVersions() {
-      throw new Error("pull tests should not restore entry versions");
-    },
-    async purgeDeletedEntries() {
-      throw new Error("pull tests should not purge deleted entries");
-    },
-	    async detachLocalVault() {},
-	    async commitMutation() {
-      throw new Error("pull tests should not commit mutations");
-    },
-    async commitMutations() {
-      throw new Error("pull tests should not commit mutations");
-    },
-    close() {},
-  };
+  });
 }
 
 export function createEventGate(calls: string[][]): SyncEventGateLike {
@@ -337,6 +200,9 @@ export function createVaultAdapter(initialFiles: Record<string, string | Uint8Ar
     renames,
     removes,
     writes,
+    conflictPaths() {
+      return [...files.keys()].filter((path) => path.includes(".sync-conflict-"));
+    },
     text(path: string): string | null {
       const bytes = files.get(path);
       return bytes ? new TextDecoder().decode(bytes) : null;
@@ -394,4 +260,126 @@ export function createVaultAdapter(initialFiles: Record<string, string | Uint8Ar
       directories.delete(path);
     },
   };
+}
+
+export function createPullService(
+  store: NonNullable<ReturnType<SyncPullServiceDeps["getSyncStore"]>>,
+  vaultAdapter: SyncPullServiceDeps["vaultAdapter"],
+  options: Partial<Omit<SyncPullServiceDeps, "vaultAdapter">> = {},
+) {
+  return new SyncPullService({
+    vaultAdapter,
+    getSyncStore: () => store,
+    contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    getSyncToken: async () => createToken(),
+    blobClient: createBlobClient({}),
+    onProgress: ignoreProgress,
+    ...options,
+  });
+}
+
+type RemoteChange = Omit<NonNullable<Parameters<typeof createCommit>[0]>, "encryptedMetadata"> & {
+  entryId: string;
+  path: string;
+} & ({ hash?: string; text?: never } | { text: string; hash?: never });
+
+export async function remotePage(cursor: number, changes: RemoteChange[]) {
+  return remotePages([{ cursor, changes }]);
+}
+
+export async function remoteCommit({
+  path,
+  hash,
+  text,
+  entryId,
+  revision = 1,
+  blobId = null,
+  op = "upsert",
+  ...commit
+}: RemoteChange) {
+  const encryptedMetadata = await encryptRemoteMetadata({
+    entryId,
+    revision,
+    blobId,
+    path,
+    deleted: op === "delete",
+    hash: text === undefined ? hash : await hashText(text),
+  });
+  return createCommit({ ...commit, entryId, revision, blobId, op, encryptedMetadata });
+}
+
+export function singlePageSession(cursor: number, commits: TestChangePage["commits"]) {
+  return createRealtimeSession({ pages: [{ cursor, hasMore: false, commits }] });
+}
+
+export const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
+
+export function collectConflicts(conflicts: PullConflictSummary[]) {
+  return ({ entryId, reason, originalPath, conflictPath }: PullConflictSummary) => {
+    conflicts.push({ entryId, reason, originalPath, conflictPath });
+  };
+}
+
+export { createToken, TEST_VAULT_KEY };
+
+export function pullResult(changes: Partial<PullOnceResult> = {}): PullOnceResult {
+  return { cursor: 0, entriesApplied: 0, filesWritten: 0, filesDeleted: 0, conflictsCreated: 0, ...changes };
+}
+
+export async function seedPendingEdit(
+  store: SyncStore,
+  base: string | Uint8Array,
+  localHash: string,
+  overrides: Partial<Parameters<typeof arrangePendingUpsertWithCachedBase>[1]> = {},
+) {
+  const baseBytes = typeof base === "string" ? new TextEncoder().encode(base) : base;
+  await arrangePendingUpsertWithCachedBase(store, {
+    entryId: "entry-note",
+    path: "Folder/note.md",
+    baseRevision: 2,
+    baseBlobId: "blob-base",
+    localBlobId: "blob-local",
+    baseBytes,
+    baseHash: await hashBytes(baseBytes),
+    localHash,
+    createdAt: 3,
+    ...overrides,
+  });
+}
+
+export {
+  createBlobClient,
+  encryptedBlobs,
+  encryptTestBlob,
+  hashText,
+} from "../../../../test-support/blob-client";
+
+type DownloadableChange = Omit<RemoteChange, "text" | "hash" | "blobId"> & {
+  blobId: string;
+  body: string | Uint8Array;
+  hash?: string;
+};
+
+export async function servePage(cursor: number, files: DownloadableChange[]) {
+  const blobs: Record<string, string | Uint8Array> = {};
+  const changes: RemoteChange[] = [];
+  for (const { body, hash, ...change } of files) {
+    blobs[change.blobId] = body;
+    changes.push({
+      ...change,
+      hash: hash ?? (typeof body === "string" ? await hashText(body) : await hashBytes(body)),
+    });
+  }
+  return { session: await remotePage(cursor, changes), blobClient: await encryptedBlobs(blobs) };
+}
+
+export async function remotePages(pages: { cursor: number; changes: RemoteChange[] }[]) {
+  const result: TestChangePage[] = [];
+  for (const [index, { cursor, changes }] of pages.entries()) {
+    const commits = [];
+    for (const change of changes) commits.push(await remoteCommit({ cursor, ...change }));
+    result.push({ cursor, hasMore: index < pages.length - 1, commits });
+  }
+  return createRealtimeSession({ pages: result });
 }

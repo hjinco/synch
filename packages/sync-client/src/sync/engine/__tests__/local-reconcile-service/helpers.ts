@@ -1,10 +1,6 @@
-
-import { decryptSyncMetadata, encryptSyncMetadata } from "../../../core/crypto";
-import type { SyncStore } from "../../../store/store";
-
-export const TEST_VAULT_KEY = new Uint8Array(
-  Array.from({ length: 32 }, (_, index) => index + 1),
-);
+import { createTestContentRuntime } from "../../../../test-support/content-runtime";
+import { TEST_VAULT_KEY } from "../../../../test-support/sync-fixtures";
+import { SyncLocalReconcileService, type SyncLocalReconcileServiceDeps } from "../../local-reconcile-service";
 
 export function localFile(path: string, bytes: Uint8Array) {
   return {
@@ -17,75 +13,29 @@ export function localFile(path: string, bytes: Uint8Array) {
   };
 }
 
-export function decryptPendingMetadata(
-  pending:
-    | {
-        entryId: string;
-        baseRevision: number;
-        op: "upsert" | "delete";
-        blobId: string | null;
-        encryptedMetadata: string;
-      }
-    | null
-    | undefined,
+export function createReconcileService(
+  store: NonNullable<ReturnType<SyncLocalReconcileServiceDeps["getSyncStore"]>>,
+  options: Partial<SyncLocalReconcileServiceDeps> & Pick<SyncLocalReconcileServiceDeps, "scanner">,
 ) {
-  if (!pending) {
-    throw new Error("missing pending mutation");
-  }
-
-  return decryptSyncMetadata(TEST_VAULT_KEY, pending.encryptedMetadata, {
-    entryId: pending.entryId,
-    revision: pending.baseRevision + 1,
-    op: pending.op,
-    blobId: pending.blobId,
+  return new SyncLocalReconcileService({
+    getSyncStore: () => store,
+    contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    shouldSyncPath: () => true,
+    ...options,
   });
 }
 
-export async function encryptTestMetadata(input: {
-  entryId: string;
-  revision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-  path: string;
-  hash?: string;
-}) {
-  const hash = input.op === "delete" ? null : requireHash(input.hash);
-  return await encryptSyncMetadata(
-    TEST_VAULT_KEY,
-    {
-      path: input.path,
-      hash,
-    },
-    {
-      entryId: input.entryId,
-      revision: input.revision,
-      op: input.op,
-      blobId: input.blobId,
-    },
-  );
-}
+export { TEST_VAULT_KEY };
 
-export async function putTestBaseBlob(
-  store: SyncStore,
-  input: {
-    blobId: string;
-    hash: string;
-    bytes?: Uint8Array;
-  },
-): Promise<void> {
-  await store.putBlob({
-    blobId: input.blobId,
-    hash: input.hash,
-    encryptedBytes: input.bytes ?? new Uint8Array(),
-    role: "base",
-    cachedAt: 1,
-  });
-}
+export {
+  decryptPendingMetadata,
+  encryptTestMetadata,
+  putTestBaseBlob,
+} from "../../../../test-support/sync-fixtures";
 
-function requireHash(hash: string | undefined): string {
-  if (!hash) {
-    throw new Error("test metadata hash is required for upserts");
-  }
-
-  return hash;
+export function scanFiles(
+  ...files: Awaited<ReturnType<SyncLocalReconcileServiceDeps["scanner"]["listFiles"]>>
+) {
+  return { listFiles: async () => files };
 }

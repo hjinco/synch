@@ -1,59 +1,38 @@
-import { InMemorySyncDiagnostics } from "../../../diagnostics/in-memory";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { describe, expect, it } from "vitest";
-
+import { describe, expect } from "vitest";
+import { it } from "../../../../test-support/store-test";
+import { queueMutation } from "../../../../test-support/sync-fixtures";
 import { encodeUtf8, hashBytes } from "../../../core/content";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../../core/crypto";
+import { InMemorySyncDiagnostics } from "../../../diagnostics/in-memory";
 import type { CommitMutationPayload } from "../../../remote/realtime-client";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { SyncPushService } from "../../push-service";
 import {
+  createPushService,
   createPushSession,
-  createToken,
-  encryptMutationMetadata,
-  ignoreProgress,
   metadataContextFromPayload,
+  pushResult,
   TEST_VAULT_KEY,
-  unusedBlobClient,
 } from "./helpers";
 
 describe("SyncPushService drain: basic queue", () => {
-  it("flushes queued mutations and updates the local store", async () => {
-    const store = createTestSyncStore();
+  it("flushes queued mutations and updates the local store", async ({ store }) => {
     const upsertHash = await hashBytes(encodeUtf8("new body"));
     const upsertBlobId = "blob-upsert-uuid";
-    await store.markEntryDirty({
+    await queueMutation(store, {
       mutationId: "mutation-upsert",
       entryId: "entry-upsert",
-      op: "upsert",
-      baseRevision: 0,
       blobId: upsertBlobId,
       hash: upsertHash,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-upsert",
-        baseRevision: 0,
-        op: "upsert",
-        blobId: upsertBlobId,
-        path: "Folder/new.md",
-        hash: upsertHash,
-      }),
-      createdAt: 1,
+      path: "Folder/new.md",
     });
-    await store.markEntryDirty({
+    await queueMutation(store, {
       mutationId: "mutation-delete",
       entryId: "entry-deleted",
       op: "delete",
       baseRevision: 2,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-deleted",
-        baseRevision: 2,
-        op: "delete",
-        blobId: null,
-        path: "Folder/deleted.md",
-      }),
       createdAt: 2,
+      path: "Folder/deleted.md",
     });
 
     const committed: Array<CommitMutationPayload> = [];
@@ -64,19 +43,11 @@ describe("SyncPushService drain: basic queue", () => {
     const session = createPushSession(async (mutation) => {
       committed.push(mutation);
       nextCursor += 1;
-      return {
-        cursor: nextCursor,
-        entryId: mutation.entryId,
-        revision: mutation.baseRevision + 1,
-      };
+      return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
     const diagnostics = new InMemorySyncDiagnostics("test");
-    const service = new SyncPushService({
+    const service = createPushService(store, {
       diagnostics,
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
       fileReader: {
         async readBytes(path) {
           if (path === "Folder/new.md") {
@@ -115,38 +86,28 @@ describe("SyncPushService drain: basic queue", () => {
       );
     }
 
-
-    expect(result).toEqual({
-      cursor: 12,
-      mutationsPushed: 2,
-      mutationsRequeued: 0,
-      filesCreatedOrUpdated: 1,
-      filesDeleted: 1,
-      conflictsCreated: 0,
-      shouldPullAfterPush: true,
-      hasMore: false,
-    });
-    expect(progressUpdates[progressUpdates.length - 1]).toEqual({ direction: "push", totalKnown: true, completedEntries: 2, totalEntries: 2 });
-    expect(committed.map(({ entryId, op, baseRevision }) => ({ entryId, op, baseRevision }))).toEqual(
-      [
-        {
-          entryId: "entry-upsert",
-          op: "upsert",
-          baseRevision: 0,
-        },
-        {
-          entryId: "entry-deleted",
-          op: "delete",
-          baseRevision: 2,
-        },
-      ],
+    expect(result).toEqual(
+      pushResult({
+        cursor: 12,
+        mutationsPushed: 2,
+        filesCreatedOrUpdated: 1,
+        filesDeleted: 1,
+        shouldPullAfterPush: true,
+      }),
     );
+    expect(progressUpdates[progressUpdates.length - 1]).toEqual({
+      direction: "push",
+      totalKnown: true,
+      completedEntries: 2,
+      totalEntries: 2,
+    });
+    expect(committed.map(({ entryId, op, baseRevision }) => ({ entryId, op, baseRevision }))).toEqual([
+      { entryId: "entry-upsert", op: "upsert", baseRevision: 0 },
+      { entryId: "entry-deleted", op: "delete", baseRevision: 2 },
+    ]);
     expect(uploaded).toHaveLength(1);
     expect(fileSyncEvents.slice(0, 2)).toEqual(
-      expect.arrayContaining([
-        "started:upsert:Folder/new.md",
-        "started:delete:Folder/deleted.md",
-      ]),
+      expect.arrayContaining(["started:upsert:Folder/new.md", "started:delete:Folder/deleted.md"]),
     );
     expect(fileSyncEvents.slice(2)).toEqual([
       "completed:upsert:Folder/new.md:1",
@@ -165,10 +126,7 @@ describe("SyncPushService drain: basic queue", () => {
         committed[0]?.encryptedMetadata ?? "",
         metadataContextFromPayload(committed[0]),
       ),
-    ).resolves.toEqual({
-      path: "Folder/new.md",
-      hash: upsertHash,
-    });
+    ).resolves.toEqual({ path: "Folder/new.md", hash: upsertHash });
     expect(uploaded[0]?.blobId).toBe(upsertBlobId);
     expect(await store.getCursor()).toBe(0);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -194,43 +152,28 @@ describe("SyncPushService drain: basic queue", () => {
       localMtime: null,
       localSize: null,
     });
-    await store.close();
   });
 
-  it("checkpoints accepted push cursors when they are contiguous with the last pull", async () => {
-    const store = createTestSyncStore();
+  it("checkpoints accepted push cursors when they are contiguous with the last pull", async ({ store }) => {
     await store.setCursor(10);
-    await store.markEntryDirty({
+    await queueMutation(store, {
       mutationId: "mutation-delete-a",
       entryId: "entry-a",
       op: "delete",
       baseRevision: 1,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-a",
-        baseRevision: 1,
-        op: "delete",
-        blobId: null,
-        path: "Folder/a.md",
-      }),
-      createdAt: 1,
+      path: "Folder/a.md",
     });
-    await store.markEntryDirty({
+    await queueMutation(store, {
       mutationId: "mutation-delete-b",
       entryId: "entry-b",
       op: "delete",
       baseRevision: 2,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-b",
-        baseRevision: 2,
-        op: "delete",
-        blobId: null,
-        path: "Folder/b.md",
-      }),
       createdAt: 2,
+      path: "Folder/b.md",
     });
 
     const cursors = [11, 12];
@@ -239,52 +182,24 @@ describe("SyncPushService drain: basic queue", () => {
       entryId: mutation.entryId,
       revision: mutation.baseRevision + 1,
     }));
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      fileReader: {
-        async readBytes() {
-          throw new Error("delete mutations should not read bytes");
-        },
-      },
-      blobClient: unusedBlobClient,
-      onProgress: ignoreProgress,
-    });
+    const service = createPushService(store);
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual({
-      cursor: 12,
-      mutationsPushed: 2,
-      mutationsRequeued: 0,
-      filesCreatedOrUpdated: 0,
-      filesDeleted: 2,
-      conflictsCreated: 0,
-      shouldPullAfterPush: false,
-      hasMore: false,
-    });
+    await expect(service.pushPendingMutations(session)).resolves.toEqual(
+      pushResult({ cursor: 12, mutationsPushed: 2, filesDeleted: 2 }),
+    );
     expect(await store.getCursor()).toBe(12);
-    await store.close();
   });
 
-  it("keeps accepted push cursors out of the checkpoint when they leave a gap", async () => {
-    const store = createTestSyncStore();
+  it("keeps accepted push cursors out of the checkpoint when they leave a gap", async ({ store }) => {
     await store.setCursor(10);
-    await store.markEntryDirty({
+    await queueMutation(store, {
       mutationId: "mutation-delete-gap",
       entryId: "entry-gap",
       op: "delete",
       baseRevision: 1,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-gap",
-        baseRevision: 1,
-        op: "delete",
-        blobId: null,
-        path: "Folder/gap.md",
-      }),
-      createdAt: 1,
+      path: "Folder/gap.md",
     });
 
     const session = createPushSession(async (mutation) => ({
@@ -292,67 +207,23 @@ describe("SyncPushService drain: basic queue", () => {
       entryId: mutation.entryId,
       revision: mutation.baseRevision + 1,
     }));
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      fileReader: {
-        async readBytes() {
-          throw new Error("delete mutations should not read bytes");
-        },
-      },
-      blobClient: unusedBlobClient,
-      onProgress: ignoreProgress,
-    });
+    const service = createPushService(store);
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual({
-      cursor: 12,
-      mutationsPushed: 1,
-      mutationsRequeued: 0,
-      filesCreatedOrUpdated: 0,
-      filesDeleted: 1,
-      conflictsCreated: 0,
-      shouldPullAfterPush: true,
-      hasMore: false,
-    });
+    await expect(service.pushPendingMutations(session)).resolves.toEqual(
+      pushResult({ cursor: 12, mutationsPushed: 1, filesDeleted: 1, shouldPullAfterPush: true }),
+    );
     expect(await store.getCursor()).toBe(10);
-    await store.close();
   });
 
-  it("returns without using the realtime session when the queue is empty", async () => {
-    const store = createTestSyncStore();
+  it("returns without using the realtime session when the queue is empty", async ({ store }) => {
     let committed = false;
     const session = createPushSession(async () => {
       committed = true;
       throw new Error("should not commit");
     });
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      fileReader: {
-        async readBytes() {
-          throw new Error("should not read bytes");
-        },
-      },
-      blobClient: unusedBlobClient,
-      onProgress: ignoreProgress,
-    });
+    const service = createPushService(store);
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual({
-      cursor: 0,
-      mutationsPushed: 0,
-      mutationsRequeued: 0,
-      filesCreatedOrUpdated: 0,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-      shouldPullAfterPush: false,
-      hasMore: false,
-    });
+    await expect(service.pushPendingMutations(session)).resolves.toEqual(pushResult());
     expect(committed).toBe(false);
-    await store.close();
   });
-
 });

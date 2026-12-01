@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { createDeferred } from "../../../../test-support/deferred";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import {
-  SyncRealtimeError,
-  type SyncRealtimeCallbacks,
-  type SyncRealtimeSession,
-} from "../../../remote/realtime-client";
-import { SyncAutoLoop, type SyncAutoLoopDeps } from "../../auto-sync";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../../../remote/realtime-client";
+import { type SyncAutoLoopDeps } from "../../auto-sync";
 import type { PushPendingMutationsResult } from "../../push-service";
-import { createPushResult, createRealtimeClient, createToken } from "./helpers";
+import {
+  createAutoLoop,
+  createPushResult,
+  createRealtimeClient,
+  createToken,
+  observeSessions,
+} from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -16,17 +18,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
 function createLoop(overrides: Partial<SyncAutoLoopDeps> = {}) {
   const store = createTestSyncStore();
-  const callbacks: SyncRealtimeCallbacks[] = [];
-  const sessions: SyncRealtimeSession[] = [];
+  const { callbacks, sessions, realtimeClient } = observeSessions();
   const pullOnce = vi.fn(async () => {});
   const pushPendingMutations = vi.fn(async () => createPushResult());
   const onError = vi.fn();
@@ -35,19 +29,10 @@ function createLoop(overrides: Partial<SyncAutoLoopDeps> = {}) {
   const onStorageStatusChange = vi.fn();
   const onPresenceAvailabilityChanged = vi.fn();
   const onStorageQuotaExceeded = vi.fn();
-  const autoLoop = new SyncAutoLoop({
-    getApiBaseUrl: () => "http://127.0.0.1:8787",
-    getSyncToken: async () => createToken(),
-    getSyncStore: () => store,
+  const autoLoop = createAutoLoop(store, {
     pullOnce,
     pushPendingMutations,
-    realtimeClient: createRealtimeClient(
-      (nextCallbacks) => callbacks.push(nextCallbacks),
-      (session) => {
-        session.close = vi.fn();
-        sessions.push(session);
-      },
-    ),
+    realtimeClient,
     onError,
     onIdle,
     onTerminalStop,
@@ -89,9 +74,15 @@ describe("SyncAutoLoop lifecycle", () => {
   it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
     const close = vi.fn();
     const { autoLoop, pullOnce, pushPendingMutations } = createLoop({
-      realtimeClient: createRealtimeClient(undefined, session => { session.close = close; }, 1),
+      realtimeClient: createRealtimeClient(
+        undefined,
+        (session) => {
+          session.close = close;
+        },
+        1,
+      ),
     });
-    expect(await autoLoop.withHistorySession(async session => session.serverCursor)).toBe(1);
+    expect(await autoLoop.withHistorySession(async (session) => session.serverCursor)).toBe(1);
     expect(close).toHaveBeenCalledOnce();
     autoLoop.notifyLocalChange();
     expect(await autoLoop.syncNow()).toBe(false);
@@ -101,8 +92,8 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("finishes queued history reads before starting sync, even if the first read fails", async () => {
     const { autoLoop, sessions } = createLoop();
-    const reading = deferred<void>();
-    const release = deferred<void>();
+    const reading = createDeferred<void>();
+    const release = createDeferred<void>();
     const first = autoLoop.withHistorySession(async () => {
       reading.resolve();
       await release.promise;
@@ -128,8 +119,8 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("waits for a stopped auto-sync handshake before opening paused history", async () => {
-    const handshaking = deferred<void>();
-    const finishHandshake = deferred<void>();
+    const handshaking = createDeferred<void>();
+    const finishHandshake = createDeferred<void>();
     const closeOldSocket = vi.fn();
     const client = createRealtimeClient();
     const open = vi.spyOn(client, "openSession").mockImplementationOnce(async (...args) => {
@@ -157,8 +148,8 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("cancels queued history on disconnect before admitting a new connection", async () => {
     const { autoLoop, sessions } = createLoop();
-    const reading = deferred<void>();
-    const release = deferred<void>();
+    const reading = createDeferred<void>();
+    const release = createDeferred<void>();
     const first = autoLoop.withHistorySession(async () => {
       reading.resolve();
       await release.promise;
@@ -166,7 +157,9 @@ describe("SyncAutoLoop lifecycle", () => {
     await reading.promise;
     const oldWork = vi.fn();
     const queued = autoLoop.withHistorySession(oldWork);
-    const canceled = [first, queued].map(request => expect(request).rejects.toThrow("Sync session was stopped."));
+    const canceled = [first, queued].map((request) =>
+      expect(request).rejects.toThrow("Sync session was stopped."),
+    );
     autoLoop.stop();
     expect(sessions[0].close).toHaveBeenCalledOnce();
     const next = autoLoop.withHistorySession(async (session) => session);
@@ -179,8 +172,8 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("waits for connection initialization before completing manual sync", async () => {
-    const enteredUnblock = deferred<void>();
-    const finishUnblock = deferred<void>();
+    const enteredUnblock = createDeferred<void>();
+    const finishUnblock = createDeferred<void>();
     const uploaded: string[] = [];
     const context = createLoop({
       shouldDeferSyncWork: () => true,
@@ -220,56 +213,59 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(await context.store.listDirtyEntries()).toEqual([]);
   });
 
-  it.each(["initialization", "policy update"])("keeps durable unblock notifications across reconnect during %s", async (phase) => {
-    const changedStore = deferred<void>();
-    const finishUnblock = deferred<void>();
-    const uploaded: string[] = [];
-    const context = createLoop({
-      syncRetryBaseDelayMs: 10,
-      unblockFileSizeBlockedMutations: async () => {
-        const blocked = await context.store.listBlockedDirtyEntriesByReason("file_too_large");
-        await context.store.unblockDirtyEntriesByReason("file_too_large");
-        if (blocked.length > 0) {
-          changedStore.resolve();
-          await finishUnblock.promise;
-        }
-        return blocked.length;
-      },
-      pushPendingMutations: async () => {
-        for (const mutation of await context.store.listDirtyEntries()) {
-          uploaded.push(mutation.entryId);
-          await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
-        }
-        return createPushResult();
-      },
-    });
-    if (phase === "initialization") await seedSizeBlockedMutation(context.store);
-    const starting = context.autoLoop.start();
-    if (phase === "policy update") {
-      await starting;
-      await seedSizeBlockedMutation(context.store);
-      context.callbacks[0]!.onPolicyUpdated(
-        { storageLimitBytes: 1_000, maxFileSizeBytes: 300 },
-        { storageUsedBytes: 0, storageLimitBytes: 1_000 },
-      );
-    }
-    await changedStore.promise;
-    try {
-      expect(await context.store.listDirtyEntries()).toHaveLength(1);
-      context.autoLoop.reconnectNow();
-      const reconnected = context.autoLoop.ensureRealtimeSession();
-      finishUnblock.resolve();
-      await Promise.all([starting, reconnected]);
-      await context.autoLoop.resumeConnection();
-      await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
-      await context.autoLoop.waitForInFlightDrain();
-      expect(await context.store.listDirtyEntries()).toEqual([]);
-      expect(context.sessions).toHaveLength(2);
-    } finally {
-      finishUnblock.resolve();
-      await starting;
-    }
-  });
+  it.each(["initialization", "policy update"])(
+    "keeps durable unblock notifications across reconnect during %s",
+    async (phase) => {
+      const changedStore = createDeferred<void>();
+      const finishUnblock = createDeferred<void>();
+      const uploaded: string[] = [];
+      const context = createLoop({
+        syncRetryBaseDelayMs: 10,
+        unblockFileSizeBlockedMutations: async () => {
+          const blocked = await context.store.listBlockedDirtyEntriesByReason("file_too_large");
+          await context.store.unblockDirtyEntriesByReason("file_too_large");
+          if (blocked.length > 0) {
+            changedStore.resolve();
+            await finishUnblock.promise;
+          }
+          return blocked.length;
+        },
+        pushPendingMutations: async () => {
+          for (const mutation of await context.store.listDirtyEntries()) {
+            uploaded.push(mutation.entryId);
+            await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
+          }
+          return createPushResult();
+        },
+      });
+      if (phase === "initialization") await seedSizeBlockedMutation(context.store);
+      const starting = context.autoLoop.start();
+      if (phase === "policy update") {
+        await starting;
+        await seedSizeBlockedMutation(context.store);
+        context.callbacks[0]!.onPolicyUpdated(
+          { storageLimitBytes: 1_000, maxFileSizeBytes: 300 },
+          { storageUsedBytes: 0, storageLimitBytes: 1_000 },
+        );
+      }
+      await changedStore.promise;
+      try {
+        expect(await context.store.listDirtyEntries()).toHaveLength(1);
+        context.autoLoop.reconnectNow();
+        const reconnected = context.autoLoop.ensureRealtimeSession();
+        finishUnblock.resolve();
+        await Promise.all([starting, reconnected]);
+        await context.autoLoop.resumeConnection();
+        await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
+        await context.autoLoop.waitForInFlightDrain();
+        expect(await context.store.listDirtyEntries()).toEqual([]);
+        expect(context.sessions).toHaveLength(2);
+      } finally {
+        finishUnblock.resolve();
+        await starting;
+      }
+    },
+  );
 
   it("clears reconnect backoff when manual sync opens a replacement session", async () => {
     vi.useFakeTimers();
@@ -283,7 +279,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("stays stopped when connection initialization finishes after stop", async () => {
-    const unblocked = deferred<number>();
+    const unblocked = createDeferred<number>();
     const unblockFileSizeBlockedMutations = vi.fn(() => unblocked.promise);
     const { autoLoop, onIdle, pushPendingMutations } = createLoop({ unblockFileSizeBlockedMutations });
     const start = autoLoop.start();
@@ -300,7 +296,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("does not open a socket when token acquisition finishes after stop", async () => {
-    const token = deferred<ReturnType<typeof createToken>>();
+    const token = createDeferred<ReturnType<typeof createToken>>();
     const { autoLoop, sessions } = createLoop({ getSyncToken: () => token.promise });
     const start = autoLoop.start();
     autoLoop.stop();
@@ -312,7 +308,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("acquires fresh credentials when restarted during token acquisition", async () => {
-    const token = deferred<ReturnType<typeof createToken>>();
+    const token = createDeferred<ReturnType<typeof createToken>>();
     const getSyncToken = vi.fn(async () => createToken()).mockImplementationOnce(() => token.promise);
     const { autoLoop, sessions } = createLoop({ getSyncToken });
     const firstStart = autoLoop.start();
@@ -328,7 +324,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("discards a session that opens after its run was stopped and restarted", async () => {
-    const opening = deferred<void>();
+    const opening = createDeferred<void>();
     const sessions: SyncRealtimeSession[] = [];
     const client = createRealtimeClient(undefined, (session) => {
       session.close = vi.fn();
@@ -391,7 +387,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("does not start a push after stopping during a pull", async () => {
-    const pulled = deferred<void>();
+    const pulled = createDeferred<void>();
     const pullOnce = vi.fn(() => pulled.promise);
     const { autoLoop, pushPendingMutations, onIdle } = createLoop({ pullOnce });
     await autoLoop.start();
@@ -407,7 +403,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("drains work requested by a new run after the previous pull finishes", async () => {
-    const pulled = deferred<void>();
+    const pulled = createDeferred<void>();
     const pullOnce = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
     const { autoLoop, sessions, pushPendingMutations } = createLoop({ pullOnce });
     await autoLoop.start();
@@ -428,7 +424,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("does not schedule work when an obsolete policy update finishes", async () => {
-    const unblocked = deferred<number>();
+    const unblocked = createDeferred<number>();
     const unblockFileSizeBlockedMutations = vi.fn(async () => 0);
     const context = createLoop({ unblockFileSizeBlockedMutations });
     const { autoLoop, callbacks } = context;
@@ -464,7 +460,7 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("does not repeat a terminal notification when a stopped request rejects", async () => {
-    const pulled = deferred<void>();
+    const pulled = createDeferred<void>();
     const pullOnce = vi.fn(() => pulled.promise);
     const { autoLoop, callbacks, onTerminalStop, onError } = createLoop({ pullOnce });
     await autoLoop.start();
@@ -479,24 +475,27 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
   });
 
-  it.each(["resolve", "reject"] as const)("ignores stale push results that %s after restart", async (outcome) => {
-    const pushed = deferred<PushPendingMutationsResult>();
-    const pushPendingMutations = vi.fn(() => pushed.promise);
-    const context = createLoop({ pushPendingMutations });
-    const { autoLoop } = context;
-    await autoLoop.start();
-    const sync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(pushPendingMutations).toHaveBeenCalledTimes(1));
-    autoLoop.stop();
-    await autoLoop.start();
+  it.each(["resolve", "reject"] as const)(
+    "ignores stale push results that %s after restart",
+    async (outcome) => {
+      const pushed = createDeferred<PushPendingMutationsResult>();
+      const pushPendingMutations = vi.fn(() => pushed.promise);
+      const context = createLoop({ pushPendingMutations });
+      const { autoLoop } = context;
+      await autoLoop.start();
+      const sync = autoLoop.syncNow();
+      await vi.waitFor(() => expect(pushPendingMutations).toHaveBeenCalledTimes(1));
+      autoLoop.stop();
+      await autoLoop.start();
 
-    if (outcome === "resolve") pushed.resolve(createPushResult({ stopReason: "storage_quota_exceeded" }));
-    else pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
-    expect(await sync).toBe(false);
+      if (outcome === "resolve") pushed.resolve(createPushResult({ stopReason: "storage_quota_exceeded" }));
+      else pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
+      expect(await sync).toBe(false);
 
-    expect(autoLoop.isActive()).toBe(true);
-    expect(context.onError).not.toHaveBeenCalled();
-    expect(context.onTerminalStop).not.toHaveBeenCalled();
-    expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();
-  });
+      expect(autoLoop.isActive()).toBe(true);
+      expect(context.onError).not.toHaveBeenCalled();
+      expect(context.onTerminalStop).not.toHaveBeenCalled();
+      expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();
+    },
+  );
 });

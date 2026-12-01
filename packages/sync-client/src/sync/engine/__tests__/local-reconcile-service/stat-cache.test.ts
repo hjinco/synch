@@ -1,48 +1,33 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { describe, expect, it } from "vitest";
-
+import { describe, expect } from "vitest";
+import { it } from "../../../../test-support/store-test";
+import { syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
 import { encodeUtf8, hashBytes } from "../../../core/content";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { SyncLocalReconcileService } from "../../local-reconcile-service";
-import { localFile, TEST_VAULT_KEY } from "./helpers";
+import { createReconcileService, localFile, scanFiles } from "./helpers";
 
 describe("SyncLocalReconcileService stat cache", () => {
-  it("skips reading unchanged files when local stat cache matches", async () => {
-    const store = createTestSyncStore();
+  it("skips reading unchanged files when local stat cache matches", async ({ store }) => {
     const hash = await hashBytes(encodeUtf8("same body"));
-    await store.upsertEntry({
-      entryId: "entry-unchanged",
-      path: "Folder/file.md",
-      revision: 4,
-      blobId: "blob-unchanged",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: 10,
-      localSize: 9,
-    });
+    await store.upsertEntry(
+      syncedEntry({
+        ...testFile("unchanged", "Folder/file.md"),
+        revision: 4,
+        hash,
+        localMtime: 10,
+        localSize: 9,
+      }),
+    );
     let reads = 0;
 
-    const service = new SyncLocalReconcileService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      shouldSyncPath: () => true,
-      scanner: {
-        async listFiles() {
-          return [
-            {
-              path: "Folder/file.md",
-              mtime: 10,
-              size: 9,
-              async readBytes() {
-                reads += 1;
-                return encodeUtf8("same body");
-              },
-            },
-          ];
+    const service = createReconcileService(store, {
+      scanner: scanFiles({
+        path: "Folder/file.md",
+        mtime: 10,
+        size: 9,
+        async readBytes() {
+          reads += 1;
+          return encodeUtf8("same body");
         },
-      },
+      }),
     });
 
     await expect(service.reconcileOnce()).resolves.toEqual({
@@ -52,36 +37,16 @@ describe("SyncLocalReconcileService stat cache", () => {
     });
     expect(reads).toBe(0);
     expect(await store.listDirtyEntries()).toEqual([]);
-    await store.close();
   });
 
-  it("updates only local stat cache when hash still matches", async () => {
-    const store = createTestSyncStore();
+  it("updates only local stat cache when hash still matches", async ({ store }) => {
     const bytes = encodeUtf8("same body");
     const hash = await hashBytes(bytes);
-    await store.upsertEntry({
-      entryId: "entry-stat-changed",
-      path: "Folder/file.md",
-      revision: 4,
-      blobId: "blob-stat-changed",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: null,
-      localSize: null,
-    });
+    await store.upsertEntry(
+      syncedEntry({ ...testFile("stat-changed", "Folder/file.md"), revision: 4, hash }),
+    );
 
-    const service = new SyncLocalReconcileService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      shouldSyncPath: () => true,
-      scanner: {
-        async listFiles() {
-          return [localFile("Folder/file.md", bytes)];
-        },
-      },
-    });
+    const service = createReconcileService(store, { scanner: scanFiles(localFile("Folder/file.md", bytes)) });
 
     await expect(service.reconcileOnce()).resolves.toEqual({
       filesScanned: 1,
@@ -95,6 +60,5 @@ describe("SyncLocalReconcileService stat cache", () => {
       localSize: bytes.byteLength,
     });
     expect(await store.listDirtyEntries()).toEqual([]);
-    await store.close();
   });
 });

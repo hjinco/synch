@@ -1,9 +1,8 @@
-import { describe, expect, it } from "vitest";
-
+import { describe, expect } from "vitest";
+import { it } from "../../test-support/store-test";
+import { SyncLocalReconcileService } from "../engine/local-reconcile-service";
 import { BytesInFlightBudget } from "./bytes-in-flight";
 import { encodeUtf8 } from "./content";
-import { createTestSyncStore } from "../../test-support/in-memory-sync-store";
-import { SyncLocalReconcileService } from "../engine/local-reconcile-service";
 import { SyncContentRuntime } from "./content-runtime";
 
 describe("BytesInFlightBudget", () => {
@@ -105,8 +104,7 @@ describe("BytesInFlightBudget", () => {
     expect(budget.bytesInFlight).toBe(0);
   });
 
-  it("reserves before reading and releases after a hash failure", async () => {
-    const store = createTestSyncStore();
+  it("reserves before reading and releases after a hash failure", async ({ store }) => {
     const budget = new BytesInFlightBudget(4);
     let readStartedWithReservation = false;
 
@@ -145,6 +143,5 @@ describe("BytesInFlightBudget", () => {
     await expect(service.reconcileOnce()).rejects.toThrow("hash failed");
     expect(readStartedWithReservation).toBe(true);
     expect(budget.bytesInFlight).toBe(0);
-    await store.close();
   });
 });

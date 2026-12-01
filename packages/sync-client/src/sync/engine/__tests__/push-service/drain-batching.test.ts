@@ -1,45 +1,25 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { describe, expect, it, vi } from "vitest";
-
-import { encodeUtf8, hashBytes } from "../../../core/content";
-import {
-  SyncRealtimeError,
-  type CommitMutationPayload,
-} from "../../../remote/realtime-client";
+import { describe, expect, vi } from "vitest";
+import { createDeferred } from "../../../../test-support/deferred";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { SyncPushService } from "../../push-service";
-import {
-  createPushSession,
-  createToken,
-  encryptMutationMetadata,
-  ignoreProgress,
-  TEST_VAULT_KEY,
-  unusedBlobClient,
-} from "./helpers";
+import { it } from "../../../../test-support/store-test";
+import { queueMutation } from "../../../../test-support/sync-fixtures";
+import { encodeUtf8, hashBytes } from "../../../core/content";
+import { type CommitMutationPayload } from "../../../remote/realtime-client";
+import { createPushService, createPushSession, staleRevision } from "./helpers";
 
 describe("SyncPushService drain: batching", () => {
-  it("drains more than 1000 mutations and reports all completed work", async () => {
-    const store = createTestSyncStore();
+  it("drains more than 1000 mutations and reports all completed work", async ({ store }) => {
     const mutationCount = 1_001;
     const body = new TextEncoder().encode("body");
     const hash = await hashBytes(body);
     for (let index = 0; index < mutationCount; index += 1) {
-      await store.markEntryDirty({
+      await queueMutation(store, {
         mutationId: `mutation-upsert-${index}`,
         entryId: `entry-upsert-${index}`,
-        op: "upsert",
-        baseRevision: 0,
         blobId: `blob-upsert-${index}`,
         hash,
-        encryptedMetadata: await encryptMutationMetadata({
-          entryId: `entry-upsert-${index}`,
-          baseRevision: 0,
-          op: "upsert",
-          blobId: `blob-upsert-${index}`,
-          path: `Folder/file-${index}.md`,
-          hash,
-        }),
         createdAt: index,
+        path: `Folder/file-${index}.md`,
       });
     }
 
@@ -49,19 +29,13 @@ describe("SyncPushService drain: batching", () => {
       entryId: mutation.entryId,
       revision: mutation.baseRevision + 1,
     }));
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const service = createPushService(store, {
       fileReader: {
         async readBytes() {
           return body;
         },
       },
-      blobClient: {
-        async uploadBlob() {},
-      },
+      blobClient: { async uploadBlob() {} },
       onProgress: async (progress) => {
         progressUpdates.push(progress);
       },
@@ -81,30 +55,19 @@ describe("SyncPushService drain: batching", () => {
       completedEntries: result.mutationsPushed,
       totalEntries: result.mutationsPushed,
     });
-    await store.close();
   });
 
-  it("applies ready files before a slow upload while bounding upload concurrency", async () => {
-    const store = createTestSyncStore();
+  it("applies ready files before a slow upload while bounding upload concurrency", async ({ store }) => {
     const bodies = ["first body", "second body", "third body"];
     for (let index = 0; index < bodies.length; index += 1) {
       const hash = await hashBytes(encodeUtf8(bodies[index]));
-      await store.markEntryDirty({
+      await queueMutation(store, {
         mutationId: `mutation-${index}`,
         entryId: `entry-${index}`,
-        op: "upsert",
-        baseRevision: 0,
         blobId: `blob-${index}`,
         hash,
-        encryptedMetadata: await encryptMutationMetadata({
-          entryId: `entry-${index}`,
-          baseRevision: 0,
-          op: "upsert",
-          blobId: `blob-${index}`,
-          path: `Folder/file-${index}.md`,
-          hash,
-        }),
         createdAt: index,
+        path: `Folder/file-${index}.md`,
       });
     }
 
@@ -117,17 +80,9 @@ describe("SyncPushService drain: batching", () => {
     const session = createPushSession(async (mutation) => {
       committed.push(mutation);
       if (committed.length === 1) await firstCommit.promise;
-      return {
-        cursor: committed.length,
-        entryId: mutation.entryId,
-        revision: mutation.baseRevision + 1,
-      };
+      return { cursor: committed.length, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const service = createPushService(store, {
       prepareConcurrency: 2,
       fileReader: {
         async readBytes(path) {
@@ -153,7 +108,6 @@ describe("SyncPushService drain: batching", () => {
           }
         },
       },
-      onProgress: ignoreProgress,
     });
 
     const pushPromise = service.pushPendingMutations(session);
@@ -179,7 +133,6 @@ describe("SyncPushService drain: batching", () => {
     expect(committed.map((mutation) => mutation.blobId)).toEqual(["blob-1", "blob-2", "blob-0"]);
     expect(maxActiveUploads).toBe(2);
     expect(await store.listDirtyEntries()).toEqual([]);
-    await store.close();
   });
 
   it.each(["prepare", "commit"] as const)(
@@ -189,18 +142,13 @@ describe("SyncPushService drain: batching", () => {
       const body = encodeUtf8("body");
       const hash = await hashBytes(body);
       for (let index = 0; index < 2; index++) {
-        await store.markEntryDirty({
+        await queueMutation(store, {
           mutationId: `mutation-${index}`,
           entryId: `entry-${index}`,
-          op: "upsert",
-          baseRevision: 0,
           blobId: `blob-${index}`,
           hash,
-          encryptedMetadata: await encryptMutationMetadata({
-            entryId: `entry-${index}`, baseRevision: 0, op: "upsert",
-            blobId: `blob-${index}`, path: `file-${index}.md`, hash,
-          }),
           createdAt: index,
+          path: `file-${index}.md`,
         });
       }
       const slowUpload = createDeferred<void>();
@@ -216,12 +164,12 @@ describe("SyncPushService drain: batching", () => {
         if (shouldFail && failureStage === "commit") throw expectedError;
         return { cursor: ++cursor, entryId: mutation.entryId, revision: 1 };
       });
-      const service = new SyncPushService({
-        contentRuntime: createTestContentRuntime(),
-        getSyncToken: async () => createToken(),
-        getSyncStore: () => store,
-        getRemoteVaultKey: () => TEST_VAULT_KEY,
-        fileReader: { async readBytes() { return body; } },
+      const service = createPushService(store, {
+        fileReader: {
+          async readBytes() {
+            return body;
+          },
+        },
         blobClient: {
           async uploadBlob(_vault, blobId) {
             uploads.push(blobId);
@@ -231,7 +179,10 @@ describe("SyncPushService drain: batching", () => {
             }
           },
         },
-        onFileSyncCompleted: () => { completed = true; },
+        onFileSyncCompleted: () => {
+          completed = true;
+        },
+        onProgress: undefined,
       });
       // Attach the rejection handler before releasing either operation.
       const push = service.pushPendingMutations(session).then(
@@ -250,9 +201,7 @@ describe("SyncPushService drain: batching", () => {
       await service.pushPendingMutations(session);
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(uploads.filter((id) => id === "blob-0")).toHaveLength(1);
-      expect(uploads.filter((id) => id === "blob-1")).toHaveLength(
-        failureStage === "prepare" ? 2 : 1,
-      );
+      expect(uploads.filter((id) => id === "blob-1")).toHaveLength(failureStage === "prepare" ? 2 : 1);
       await store.close();
     },
   );
@@ -260,37 +209,23 @@ describe("SyncPushService drain: batching", () => {
   it("keeps crypto context scoped to each overlapping push call", async () => {
     const firstStore = createTestSyncStore();
     const secondStore = createTestSyncStore();
-    await firstStore.markEntryDirty({
+    await queueMutation(firstStore, {
       mutationId: "mutation-delete-first",
       entryId: "entry-delete-first",
       op: "delete",
       baseRevision: 1,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-delete-first",
-        baseRevision: 1,
-        op: "delete",
-        blobId: null,
-        path: "Folder/first.md",
-      }),
-      createdAt: 1,
+      path: "Folder/first.md",
     });
-    await secondStore.markEntryDirty({
+    await queueMutation(secondStore, {
       mutationId: "mutation-delete-second",
       entryId: "entry-delete-second",
       op: "delete",
       baseRevision: 1,
       blobId: null,
       hash: null,
-      encryptedMetadata: await encryptMutationMetadata({
-        entryId: "entry-delete-second",
-        baseRevision: 1,
-        op: "delete",
-        blobId: null,
-        path: "Folder/second.md",
-      }),
-      createdAt: 1,
+      path: "Folder/second.md",
     });
 
     let currentStore = firstStore;
@@ -299,32 +234,12 @@ describe("SyncPushService drain: batching", () => {
     const firstSession = createPushSession(async () => {
       firstCommitStarted = true;
       await firstCommit.promise;
-      throw new SyncRealtimeError(
-        "stale_revision",
-        "expected base revision 0 but received 1",
-        { expectedBaseRevision: 0, receivedBaseRevision: 1 },
-      );
+      throw staleRevision(0, 1);
     });
     const secondSession = createPushSession(async () => {
-      throw new SyncRealtimeError(
-        "stale_revision",
-        "expected base revision 0 but received 1",
-        { expectedBaseRevision: 0, receivedBaseRevision: 1 },
-      );
+      throw staleRevision(0, 1);
     });
-    const service = new SyncPushService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => currentStore,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      fileReader: {
-        async readBytes() {
-          throw new Error("delete mutations should not read bytes");
-        },
-      },
-      blobClient: unusedBlobClient,
-      onProgress: ignoreProgress,
-    });
+    const service = createPushService(firstStore, { getSyncStore: () => currentStore });
 
     const firstPush = service.pushPendingMutations(firstSession);
     await waitFor(() => firstCommitStarted);
@@ -352,14 +267,6 @@ describe("SyncPushService drain: batching", () => {
 interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T) => void;
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
 }
 
 async function waitFor(condition: () => boolean): Promise<void> {

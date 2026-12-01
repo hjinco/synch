@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-
 import { SyncRealtimeError } from "../../realtime-client";
-import {
-  openRealtimeSession,
-  waitForSentMessage,
-} from "./helpers";
+import { openRealtimeSession, replyToRequest } from "./helpers";
+
+const restoreRequest = {
+  entryId: "entry-1",
+  versionId: "version-1",
+  baseRevision: 2,
+  op: "upsert",
+  blobId: "blob-1",
+  encryptedMetadata: "ciphertext",
+} as const;
 
 describe("SyncRealtimeClient restore", () => {
   it("routes restore failures to the pending request", async () => {
@@ -17,31 +22,12 @@ describe("SyncRealtimeClient restore", () => {
       },
     });
 
-    const restorePromise = session.restoreEntryVersion({
-      entryId: "entry-1",
-      versionId: "version-1",
-      baseRevision: 2,
-      op: "upsert",
-      blobId: "blob-1",
-      encryptedMetadata: "ciphertext",
-    });
-    await waitForSentMessage(socket, 1);
-    const restore = socket.sentMessageAt(1);
-    expect(restore).toMatchObject({
-      type: "restore_entry_version",
-      entryId: "entry-1",
-      versionId: "version-1",
-      baseRevision: 2,
-      op: "upsert",
-      blobId: "blob-1",
-      encryptedMetadata: "ciphertext",
-    });
-    socket.emitMessage({
-      type: "entry_restore_failed",
-      requestId: restore.requestId,
-      code: "not_found",
-      message: "requested revision was not found",
-    });
+    const restorePromise = session.restoreEntryVersion(restoreRequest);
+    await replyToRequest(
+      socket,
+      { type: "entry_restore_failed", code: "not_found", message: "requested revision was not found" },
+      { ...restoreRequest, type: "restore_entry_version" },
+    );
 
     await expect(restorePromise).rejects.toBeInstanceOf(SyncRealtimeError);
     await expect(restorePromise).rejects.toMatchObject({ code: "not_found" });
@@ -51,46 +37,25 @@ describe("SyncRealtimeClient restore", () => {
   it("sends restore batches and returns per-entry results", async () => {
     const { socket, session } = await openRealtimeSession();
 
-    const restorePromise = session.restoreEntryVersions([
+    const restorePromise = session.restoreEntryVersions([restoreRequest]);
+    await replyToRequest(
+      socket,
       {
-        entryId: "entry-1",
-        versionId: "version-1",
-        baseRevision: 2,
-        op: "upsert",
-        blobId: "blob-1",
-        encryptedMetadata: "ciphertext",
+        type: "entry_versions_restored",
+        cursor: 4,
+        results: [
+          {
+            status: "accepted",
+            entryId: "entry-1",
+            restoredFromVersionId: "version-1",
+            restoredFromRevision: 1,
+            cursor: 4,
+            revision: 3,
+          },
+        ],
       },
-    ]);
-    await waitForSentMessage(socket, 1);
-    const restore = socket.sentMessageAt(1);
-    expect(restore).toMatchObject({
-      type: "restore_entry_versions",
-      restores: [
-        {
-          entryId: "entry-1",
-          versionId: "version-1",
-          baseRevision: 2,
-          op: "upsert",
-          blobId: "blob-1",
-          encryptedMetadata: "ciphertext",
-        },
-      ],
-    });
-    socket.emitMessage({
-      type: "entry_versions_restored",
-      requestId: restore.requestId,
-      cursor: 4,
-      results: [
-        {
-          status: "accepted",
-          entryId: "entry-1",
-          restoredFromVersionId: "version-1",
-          restoredFromRevision: 1,
-          cursor: 4,
-          revision: 3,
-        },
-      ],
-    });
+      { type: "restore_entry_versions", restores: [restoreRequest] },
+    );
 
     await expect(restorePromise).resolves.toEqual({
       cursor: 4,
@@ -110,42 +75,14 @@ describe("SyncRealtimeClient restore", () => {
   it("sends deleted entry purge batches and returns per-entry results", async () => {
     const { socket, session } = await openRealtimeSession();
 
-    const purgePromise = session.purgeDeletedEntries([
-      {
-        entryId: "entry-1",
-        revision: 3,
-      },
-    ]);
-    await waitForSentMessage(socket, 1);
-    const purge = socket.sentMessageAt(1);
-    expect(purge).toMatchObject({
-      type: "purge_deleted_entries",
-      entries: [
-        {
-          entryId: "entry-1",
-          revision: 3,
-        },
-      ],
-    });
-    socket.emitMessage({
-      type: "deleted_entries_purged",
-      requestId: purge.requestId,
-      results: [
-        {
-          status: "accepted",
-          entryId: "entry-1",
-        },
-      ],
-    });
+    const purgePromise = session.purgeDeletedEntries([{ entryId: "entry-1", revision: 3 }]);
+    await replyToRequest(
+      socket,
+      { type: "deleted_entries_purged", results: [{ status: "accepted", entryId: "entry-1" }] },
+      { type: "purge_deleted_entries", entries: [{ entryId: "entry-1", revision: 3 }] },
+    );
 
-    await expect(purgePromise).resolves.toEqual({
-      results: [
-        {
-          status: "accepted",
-          entryId: "entry-1",
-        },
-      ],
-    });
+    await expect(purgePromise).resolves.toEqual({ results: [{ status: "accepted", entryId: "entry-1" }] });
   });
 
   it("routes deleted entry purge failures to the pending request", async () => {
@@ -158,17 +95,9 @@ describe("SyncRealtimeClient restore", () => {
       },
     });
 
-    const purgePromise = session.purgeDeletedEntries([
-      {
-        entryId: "entry-1",
-        revision: 3,
-      },
-    ]);
-    await waitForSentMessage(socket, 1);
-    const purge = socket.sentMessageAt(1);
-    socket.emitMessage({
+    const purgePromise = session.purgeDeletedEntries([{ entryId: "entry-1", revision: 3 }]);
+    await replyToRequest(socket, {
       type: "deleted_entries_purge_failed",
-      requestId: purge.requestId,
       code: "purge_failed",
       message: "purge failed",
     });

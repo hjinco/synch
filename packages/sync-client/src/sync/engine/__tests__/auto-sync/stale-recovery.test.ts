@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { SyncAutoLoop } from "../../auto-sync";
+import type { SyncRealtimeSession } from "../../../remote/realtime-client";
 import { RecoveryPendingDependenciesError } from "../../pull-recovery-manifest";
 import type { PushPendingMutationsOptions } from "../../push-service";
-import type { SyncRealtimeSession } from "../../../remote/realtime-client";
-import { createPushResult, createRealtimeClient, createToken } from "./helpers";
+import { createAutoLoop, createPushResult, createRealtimeClient } from "./helpers";
 
 async function setup(recover: "resolve" | "unchanged" | "fail", resolveInDelta = false) {
   vi.useFakeTimers();
@@ -26,33 +25,51 @@ async function setup(recover: "resolve" | "unchanged" | "fail", resolveInDelta =
     if (recover === "fail") throw new Error("recovery offline");
     if (recover === "resolve") await store.clearDirtyEntryByMutationId(mutation.mutationId);
   });
-  const pushPendingMutations = vi.fn(async (
-    _session: SyncRealtimeSession,
-    _shouldYield: () => boolean,
-    _options?: PushPendingMutationsOptions,
-  ) => {
-    // Bound a regression without hanging the test process on an infinite loop.
-    if (pushPendingMutations.mock.calls.length > 10) loop.stop();
-    return (await store.getDirtyEntryMutation(mutation.entryId))
-      ? createPushResult({
-          cursor: 100, mutationsPushed: 0, mutationsRequeued: 1,
-          filesCreatedOrUpdated: 0, shouldPullAfterPush: true, hasMore: true,
-          staleMutations: [{ entryId: mutation.entryId, baseRevision: 3 }],
-        })
-      : createPushResult({ hasMore: false });
-  });
-  const loop = new SyncAutoLoop({
-    getApiBaseUrl: () => "http://localhost", getSyncToken: async () => createToken(),
-    getSyncStore: () => store, realtimeClient: createRealtimeClient(undefined, undefined, 100),
-    pullOnce, recoverEntryStates, pushPendingMutations, onRetryScheduled, onError, onIdle,
-    syncRetryBaseDelayMs: 1_000, syncRetryMaxDelayMs: 4_000,
+  const pushPendingMutations = vi.fn(
+    async (
+      _session: SyncRealtimeSession,
+      _shouldYield: () => boolean,
+      _options?: PushPendingMutationsOptions,
+    ) => {
+      // Bound a regression without hanging the test process on an infinite loop.
+      if (pushPendingMutations.mock.calls.length > 10) loop.stop();
+      return (await store.getDirtyEntryMutation(mutation.entryId))
+        ? createPushResult({
+            cursor: 100, mutationsPushed: 0, mutationsRequeued: 1,
+            filesCreatedOrUpdated: 0, shouldPullAfterPush: true, hasMore: true,
+            staleMutations: [{ entryId: mutation.entryId, baseRevision: 3 }],
+          })
+        : createPushResult({ hasMore: false });
+    },
+  );
+  const loop = createAutoLoop(store, {
+    getApiBaseUrl: () => "http://localhost",
+    realtimeClient: createRealtimeClient(undefined, undefined, 100),
+    pullOnce,
+    recoverEntryStates,
+    pushPendingMutations,
+    onRetryScheduled,
+    onError,
+    onIdle,
+    syncRetryBaseDelayMs: 1_000,
+    syncRetryMaxDelayMs: 4_000,
   });
   await loop.start();
   onIdle.mockClear();
   loop.notifyLocalChange();
   loop.flushDebouncedPush();
   await loop.waitForInFlightDrain();
-  return { loop, store, mutation, pushPendingMutations, pullOnce, recoverEntryStates, onRetryScheduled, onError, onIdle };
+  return {
+    loop,
+    store,
+    mutation,
+    pushPendingMutations,
+    pullOnce,
+    recoverEntryStates,
+    onRetryScheduled,
+    onError,
+    onIdle,
+  };
 }
 
 describe("stale revision recovery", () => {
@@ -110,40 +127,43 @@ describe("stale revision recovery", () => {
     await test.store.close();
   });
 
-  it.each(["unchanged", "fail"] as const)("preserves pending changes and backs off when recovery is %s", async (mode) => {
-    const test = await setup(mode);
-    expect(test.pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
-    expect(test.onIdle).not.toHaveBeenCalled();
-    expect(await test.store.getDirtyEntryMutation("note")).toMatchObject(test.mutation);
+  it.each(["unchanged", "fail"] as const)(
+    "preserves pending changes and backs off when recovery is %s",
+    async (mode) => {
+      const test = await setup(mode);
+      expect(test.pushPendingMutations).toHaveBeenCalledTimes(1);
+      expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
+      expect(test.onIdle).not.toHaveBeenCalled();
+      expect(await test.store.getDirtyEntryMutation("note")).toMatchObject(test.mutation);
 
-    // Cursor notifications and local edits must not bypass the retry timer.
-    test.loop.requestPull(101);
-    test.loop.notifyLocalChange();
-    await vi.advanceTimersByTimeAsync(999);
-    expect(test.pushPendingMutations).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(test.pushPendingMutations).toHaveBeenCalledTimes(2);
-    expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 3, delayMs: 4_000 });
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(test.pushPendingMutations).toHaveBeenCalledTimes(4);
-    expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 4, delayMs: 4_000 });
-    expect(test.onError).toHaveBeenCalledTimes(4);
-    expect(await test.store.getDirtyEntryMutation("note")).toMatchObject(test.mutation);
+      // Cursor notifications and local edits must not bypass the retry timer.
+      test.loop.requestPull(101);
+      test.loop.notifyLocalChange();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(test.pushPendingMutations).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(test.pushPendingMutations).toHaveBeenCalledTimes(2);
+      expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 3, delayMs: 4_000 });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(test.pushPendingMutations).toHaveBeenCalledTimes(4);
+      expect(test.onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 4, delayMs: 4_000 });
+      expect(test.onError).toHaveBeenCalledTimes(4);
+      expect(await test.store.getDirtyEntryMutation("note")).toMatchObject(test.mutation);
 
-    // A later successful recovery clears the backoff and completes the queue.
-    test.recoverEntryStates.mockImplementation(async () => {
-      await test.store.clearDirtyEntryByMutationId(test.mutation.mutationId);
-    });
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(await test.store.listDirtyEntries()).toEqual([]);
-    expect(test.onIdle).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(0);
-    test.loop.stop();
-    await test.store.close();
-  });
+      // A later successful recovery clears the backoff and completes the queue.
+      test.recoverEntryStates.mockImplementation(async () => {
+        await test.store.clearDirtyEntryByMutationId(test.mutation.mutationId);
+      });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(await test.store.listDirtyEntries()).toEqual([]);
+      expect(test.onIdle).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      test.loop.stop();
+      await test.store.close();
+    },
+  );
 
   it("does not reset backoff for unrelated successful commits or a new mutation ID on the same old base", async () => {
     const test = await setup("unchanged");

@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
 import { decryptSyncMetadata } from "../../../core/crypto";
-import { SyncPullService } from "../../pull-service";
 import {
-  arrangePendingUpsertWithCachedBase, createBlobClient, createCommit,
-  createRealtimeSession, createToken, createVaultAdapter, encryptRemoteMetadata,
-  encryptTestBlob, hashText, TEST_VAULT_KEY,
+  createBlobClient,
+  createCommit,
+  createPullService,
+  createRealtimeSession,
+  createVaultAdapter,
+  encryptRemoteMetadata,
+  encryptTestBlob,
+  hashText,
+  seedPendingEdit,
+  singlePageSession,
+  TEST_VAULT_KEY,
 } from "./helpers";
 
 async function setup(remoteBody = "Remote title\n\noriginal line\n") {
@@ -14,20 +20,29 @@ async function setup(remoteBody = "Remote title\n\noriginal line\n") {
   const localBody = "Title\n\nlocal line\n";
   const store = createTestSyncStore();
   const adapter = createVaultAdapter({ "note.md": localBody, "other.md": "keep me" });
-  await arrangePendingUpsertWithCachedBase(store, {
-    entryId: "note", path: "note.md", baseRevision: 2, baseBlobId: "base",
-    baseHash: await hashText(baseBody), baseBytes: new TextEncoder().encode(baseBody),
-    localBlobId: "local", localHash: await hashText(localBody), createdAt: 1,
+  await seedPendingEdit(store, baseBody, await hashText(localBody), {
+    entryId: "note",
+    path: "note.md",
+    baseBlobId: "base",
+    localBlobId: "local",
+    createdAt: 1,
   });
   await store.setCursor(100);
   const encryptedMetadata = await encryptRemoteMetadata({
     entryId: "note", revision: 3, blobId: "remote", path: "note.md", hash: await hashText(remoteBody),
   });
-  const commit = createCommit({ cursor: 90, entryId: "note", revision: 3, blobId: "remote", encryptedMetadata });
-  const service = new SyncPullService({
-    contentRuntime: createTestContentRuntime(), getSyncToken: async () => createToken(),
-    getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY, vaultAdapter: adapter,
-    blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", new TextEncoder().encode(remoteBody)) } }),
+  const commit = createCommit({
+    cursor: 90,
+    entryId: "note",
+    revision: 3,
+    blobId: "remote",
+    encryptedMetadata,
+  });
+  const service = createPullService(store, adapter, {
+    blobClient: createBlobClient({
+      blobs: { remote: await encryptTestBlob("remote", new TextEncoder().encode(remoteBody)) },
+    }),
+    onProgress: undefined,
   });
   return { store, adapter, commit, service, localBody, remoteBody };
 }
@@ -78,7 +93,7 @@ describe("targeted stale entry recovery", () => {
 
   it("preserves overlapping local edits as a conflict copy", async () => {
     const test = await setup("Title\n\nconflicting remote line\n");
-    const session = createRealtimeSession({ pages: [{ cursor: 100, hasMore: false, commits: [test.commit] }] });
+    const session = singlePageSession(100, [test.commit]);
     await test.service.recoverEntryStates(session, ["note"]);
     expect(test.adapter.text("note.md")).toBe(test.remoteBody);
     const conflictPath = test.adapter.writes.find((path) => path.includes("sync-conflict"));
@@ -92,7 +107,7 @@ describe("targeted stale entry recovery", () => {
   it("preserves the pending edit and cursor when the server omits the entry", async () => {
     const test = await setup();
     const before = await test.store.getDirtyEntryMutation("note");
-    await test.service.recoverEntryStates(createRealtimeSession({ pages: [{ cursor: 100, hasMore: false, commits: [] }] }), ["note"]);
+    await test.service.recoverEntryStates(singlePageSession(100, []), ["note"]);
     expect(await test.store.getDirtyEntryMutation("note")).toEqual(before);
     expect(test.adapter.text("note.md")).toBe(test.localBody);
     expect(await test.store.getCursor()).toBe(100);
@@ -101,7 +116,7 @@ describe("targeted stale entry recovery", () => {
 
   it("rejects a recovery snapshot older than the local cursor before changing files", async () => {
     const test = await setup();
-    const session = createRealtimeSession({ pages: [{ cursor: 99, hasMore: false, commits: [test.commit] }] });
+    const session = singlePageSession(99, [test.commit]);
     await expect(test.service.recoverEntryStates(session, ["note"]))
       .rejects.toMatchObject({ code: "cursor_ahead_of_server" });
     expect(test.adapter.writes).toEqual([]);
@@ -116,7 +131,7 @@ describe("targeted stale entry recovery", () => {
       entryId: "note", path: "note.md", revision: 4, blobId: "newer-remote",
       hash: await hashText("newer remote"), deleted: false, updatedAt: 95,
     });
-    const session = createRealtimeSession({ pages: [{ cursor: 100, hasMore: false, commits: [test.commit] }] });
+    const session = singlePageSession(100, [test.commit]);
     await test.service.recoverEntryStates(session, ["note"]);
     expect((await test.store.getRemoteStateById("note"))?.revision).toBe(4);
     expect(await test.store.getDirtyEntryMutation("note")).toEqual(pending);

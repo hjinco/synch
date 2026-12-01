@@ -1,8 +1,9 @@
+import { expect } from "vitest";
 import {
-  type CommitMutationPayload,
-  type SyncRealtimeClientOptions,
   SyncRealtimeClient,
+  type CommitMutationPayload,
   type SyncRealtimeCallbacks,
+  type SyncRealtimeClientOptions,
   type SyncRealtimeSession,
 } from "../../realtime-client";
 
@@ -17,42 +18,25 @@ export function createMutation(): CommitMutationPayload {
   };
 }
 
-export async function openRealtimeSession(input: {
-  socket?: MockWebSocket;
-  callbacks?: Partial<SyncRealtimeCallbacks>;
-  clientOptions?: Partial<SyncRealtimeClientOptions>;
-  helloPolicy?: {
-    storageLimitBytes: number;
-    maxFileSizeBytes: number;
-  } | "omitted";
-  helloStorageStatus?: {
-    storageUsedBytes: number;
-    storageLimitBytes: number;
-  };
-  helloPresenceSupported?: boolean | "omitted";
-} = {}): Promise<{
-  socket: MockWebSocket;
-  session: SyncRealtimeSession;
-}> {
+export async function openRealtimeSession(
+  input: {
+    socket?: MockWebSocket;
+    callbacks?: Partial<SyncRealtimeCallbacks>;
+    clientOptions?: Partial<SyncRealtimeClientOptions>;
+    helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
+    helloStorageStatus?: { storageUsedBytes: number; storageLimitBytes: number };
+    helloPresenceSupported?: boolean | "omitted";
+  } = {},
+): Promise<{ socket: MockWebSocket; session: SyncRealtimeSession }> {
   const socket = input.socket ?? new MockWebSocket();
   const client = new SyncRealtimeClient(
-    {
-      create: () => socket.asWebSocket(),
-    },
-    {
-      heartbeatIntervalMs: 0,
-      ...input.clientOptions,
-    },
+    { create: () => socket.asWebSocket() },
+    { heartbeatIntervalMs: 0, ...input.clientOptions },
   );
 
   const openPromise = client.openSession(
     "http://127.0.0.1:8787",
-    {
-      token: "token-1",
-      expiresAt: 100,
-      vaultId: "vault-1",
-      localVaultId: "local-vault-1",
-    },
+    { token: "token-1", expiresAt: 100, vaultId: "vault-1", localVaultId: "local-vault-1" },
     0,
     {
       onCursorAdvanced: input.callbacks?.onCursorAdvanced ?? (() => {}),
@@ -60,8 +44,7 @@ export async function openRealtimeSession(input: {
       onPolicyUpdated: input.callbacks?.onPolicyUpdated ?? (() => {}),
       onPresenceUpdated: input.callbacks?.onPresenceUpdated ?? (() => {}),
       onPresenceCleared: input.callbacks?.onPresenceCleared ?? (() => {}),
-      onPresenceAvailabilityChanged:
-        input.callbacks?.onPresenceAvailabilityChanged ?? (() => {}),
+      onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged ?? (() => {}),
       onClose: input.callbacks?.onClose ?? (() => {}),
       onError:
         input.callbacks?.onError ??
@@ -78,10 +61,10 @@ export async function openRealtimeSession(input: {
     type: "hello_ack",
     requestId: hello.requestId,
     cursor: 0,
-    policy: input.helloPolicy === "omitted" ? undefined : input.helloPolicy ?? {
-      storageLimitBytes: 100_000_000,
-      maxFileSizeBytes: 3_000_000,
-    },
+    policy:
+      input.helloPolicy === "omitted"
+        ? undefined
+        : (input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 }),
     storageStatus: input.helloStorageStatus ?? {
       storageUsedBytes: 24_300_000,
       storageLimitBytes: 100_000_000,
@@ -91,16 +74,10 @@ export async function openRealtimeSession(input: {
       : { presenceSupported: input.helloPresenceSupported ?? true }),
   });
 
-  return {
-    socket,
-    session: await openPromise,
-  };
+  return { socket, session: await openPromise };
 }
 
-export async function waitForSentMessage(
-  socket: MockWebSocket,
-  index: number,
-): Promise<void> {
+export async function waitForSentMessage(socket: MockWebSocket, index: number): Promise<void> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     if (socket.sent.length > index) {
       return;
@@ -112,11 +89,7 @@ export async function waitForSentMessage(
   throw new Error(`expected sent websocket message at index ${index}`);
 }
 
-type MockEvent = {
-  data?: string;
-  code?: number;
-  reason?: string;
-};
+type MockEvent = { data?: string; code?: number; reason?: string };
 
 export class MockWebSocket {
   readonly sent: string[] = [];
@@ -168,4 +141,16 @@ export class MockWebSocket {
 
     return JSON.parse(sent) as Record<string, unknown>;
   }
+}
+
+/** Deliver a reply for the first request after the handshake. */
+export async function replyToRequest(
+  socket: MockWebSocket,
+  response: Record<string, unknown>,
+  expectedRequest?: Record<string, unknown>,
+) {
+  await waitForSentMessage(socket, 1);
+  const sent = socket.sentMessageAt(1);
+  if (expectedRequest) expect(sent).toMatchObject(expectedRequest);
+  socket.emitMessage({ ...response, requestId: sent.requestId });
 }

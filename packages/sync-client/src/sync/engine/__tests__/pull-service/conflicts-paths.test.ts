@@ -1,104 +1,64 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { describe, expect, it } from "vitest";
-
-import { decryptSyncBlob } from "../../../core/crypto";
-import { SyncPullService } from "../../pull-service";
+import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { it } from "../../../../test-support/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
+import { decryptSyncBlob } from "../../../core/crypto";
+import type { SyncStore } from "../../../store/store";
 import {
-  createCommit,
-  createEventGate,
+  collectConflicts,
+  conflictTimestamp,
   createBlobClient,
-  createRealtimeSession,
-  createToken,
+  createEventGate,
+  createPullService,
   createVaultAdapter,
-  encryptPendingMetadata,
-  encryptRemoteMetadata,
-  encryptTestBlob,
+  encryptedBlobs,
   hashText,
-  ignoreProgress,
+  pullResult,
+  remotePage,
+  servePage,
   TEST_VAULT_KEY,
   type PullConflictSummary,
 } from "./helpers";
 
-const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
+const sharedPath = "Folder/shared.md";
+const conflictPath = "Folder/shared.sync-conflict-20260422-101112.md";
+
+async function seedUnpushedFile(store: SyncStore, hash: string, size?: number) {
+  const file = testFile("local", sharedPath);
+  await store.upsertEntry(
+    syncedEntry({
+      ...file,
+      revision: 0,
+      hash,
+      localMtime: size === undefined ? null : 123,
+      localSize: size ?? null,
+    }),
+  );
+  await queueMutation(store, { ...file, hash, mutationId: "mutation-local", createdAt: 2 });
+}
 
 describe("SyncPullService path conflicts", () => {
-  it("keeps only the latest remote version when vault config entries share a path", async () => {
-    const store = createTestSyncStore();
+  it("keeps only the latest remote version when vault config entries share a path", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const adapter = {
       ...createVaultAdapter(),
-      isProtectedVaultPath: (candidate: string) =>
-        candidate.includes(".sync-conflict-"),
+      isProtectedVaultPath: (candidate: string) => candidate.includes(".sync-conflict-"),
     };
     const conflicts: PullConflictSummary[] = [];
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 1,
-              entryId: "entry-old",
-              revision: 1,
-              blobId: "blob-old",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-old",
-                revision: 1,
-                blobId: "blob-old",
-                path,
-                hash: await hashText('{"version":"old"}'),
-              }),
-            }),
-            createCommit({
-              cursor: 2,
-              entryId: "entry-latest",
-              revision: 1,
-              blobId: "blob-latest",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-latest",
-                revision: 1,
-                blobId: "blob-latest",
-                path,
-                hash: await hashText('{"version":"latest"}'),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const { session, blobClient } = await servePage(2, [
+      { ...testFile("old", path), cursor: 1, body: '{"version":"old"}' },
+      { ...testFile("latest", path), body: '{"version":"latest"}' },
+    ]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({
-        blobs: {
-          "blob-old": await encryptTestBlob(
-            "blob-old",
-            new TextEncoder().encode('{"version":"old"}'),
-          ),
-          "blob-latest": await encryptTestBlob(
-            "blob-latest",
-            new TextEncoder().encode('{"version":"latest"}'),
-          ),
-        },
-      }),
-      onProgress: ignoreProgress,
+      blobClient,
       onConflict: (event) => conflicts.push(event),
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 2,
-      entriesApplied: 2,
-      filesWritten: 1,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-    });
+    await expect(service.pullOnce(session)).resolves.toEqual(
+      pullResult({ cursor: 2, entriesApplied: 2, filesWritten: 1 }),
+    );
     expect(adapter.text(path)).toBe('{"version":"latest"}');
     expect(adapter.text(".obsidian/graph.sync-conflict-20260422-101112.json")).toBeNull();
     expect(await store.getRemoteStateById("entry-old")).toMatchObject({
@@ -112,12 +72,9 @@ describe("SyncPullService path conflicts", () => {
       blobId: "blob-latest",
     });
     expect(conflicts).toEqual([]);
-
-    await store.close();
   });
 
-  it("keeps the live vault config owner when a previous loser is deleted", async () => {
-    const store = createTestSyncStore();
+  it("keeps the live vault config owner when a previous loser is deleted", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const winnerBody = '{"version":"winner"}';
     const winnerHash = await hashText(winnerBody);
@@ -131,67 +88,22 @@ describe("SyncPullService path conflicts", () => {
       deleted: false,
       updatedAt: 1,
     });
-    await store.upsertEntry({
-      entryId: "entry-winner",
-      path,
-      revision: 1,
-      blobId: "blob-winner",
-      hash: winnerHash,
-      deleted: false,
-      updatedAt: 2,
-    });
-    await store.markEntryDirty({
+    await store.upsertEntry(syncedEntry({ ...testFile("winner", path), hash: winnerHash, updatedAt: 2 }));
+    await queueMutation(store, {
       mutationId: "mutation-winner",
       entryId: "entry-winner",
-      op: "upsert",
       baseRevision: 1,
       blobId: "blob-winner-local",
       hash: winnerHash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-winner",
-        baseRevision: 1,
-        op: "upsert",
-        blobId: "blob-winner-local",
-        path,
-        hash: winnerHash,
-      }),
       createdAt: 3,
+      path,
     });
 
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 4,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 4,
-              entryId: "entry-loser",
-              op: "delete",
-              revision: 2,
-              baseRevision: 1,
-              blobId: null,
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-loser",
-                revision: 2,
-                deleted: true,
-                blobId: null,
-                path,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const session = await remotePage(4, [
+      { entryId: "entry-loser", op: "delete", revision: 2, baseRevision: 1, path },
+    ]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({}),
-      onProgress: ignoreProgress,
     });
 
     await expect(service.pullOnce(session)).resolves.toMatchObject({
@@ -201,81 +113,26 @@ describe("SyncPullService path conflicts", () => {
       conflictsCreated: 0,
     });
     expect(adapter.text(path)).toBe(winnerBody);
-    expect(await store.getEntryById("entry-winner")).toMatchObject({
-      path,
-      deleted: false,
-    });
+    expect(await store.getEntryById("entry-winner")).toMatchObject({ path, deleted: false });
     expect(await store.listDirtyEntries()).toEqual([
       expect.objectContaining({ mutationId: "mutation-winner" }),
     ]);
-    expect(await store.getRemoteStateById("entry-loser")).toMatchObject({
-      path,
-      revision: 2,
-      deleted: true,
-    });
-
-    await store.close();
+    expect(await store.getRemoteStateById("entry-loser")).toMatchObject({ path, revision: 2, deleted: true });
   });
 
-  it("keeps a live vault config upsert when another entry is deleted in the same window", async () => {
-    const store = createTestSyncStore();
+  it("keeps a live vault config upsert when another entry is deleted in the same window", async ({
+    store,
+  }) => {
     const path = ".obsidian/graph.json";
     const liveBody = '{"version":"live"}';
     const adapter = createVaultAdapter();
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 1,
-              entryId: "entry-live",
-              revision: 1,
-              blobId: "blob-live",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-live",
-                revision: 1,
-                blobId: "blob-live",
-                path,
-                hash: await hashText(liveBody),
-              }),
-            }),
-            createCommit({
-              cursor: 2,
-              entryId: "entry-deleted",
-              op: "delete",
-              revision: 2,
-              baseRevision: 1,
-              blobId: null,
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-deleted",
-                revision: 2,
-                deleted: true,
-                blobId: null,
-                path,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const session = await remotePage(2, [
+      { ...testFile("live", path), cursor: 1, text: liveBody },
+      { entryId: "entry-deleted", op: "delete", revision: 2, baseRevision: 1, path },
+    ]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({
-        blobs: {
-          "blob-live": await encryptTestBlob(
-            "blob-live",
-            new TextEncoder().encode(liveBody),
-          ),
-        },
-      }),
-      onProgress: ignoreProgress,
+      blobClient: await encryptedBlobs({ "blob-live": liveBody }),
     });
 
     await expect(service.pullOnce(session)).resolves.toMatchObject({
@@ -285,67 +142,24 @@ describe("SyncPullService path conflicts", () => {
       conflictsCreated: 0,
     });
     expect(adapter.text(path)).toBe(liveBody);
-    expect(await store.getEntryById("entry-live")).toMatchObject({
-      path,
-      deleted: false,
-    });
+    expect(await store.getEntryById("entry-live")).toMatchObject({ path, deleted: false });
     expect(await store.getRemoteStateById("entry-deleted")).toMatchObject({
       path,
       revision: 2,
       deleted: true,
     });
-
-    await store.close();
   });
 
-  it("deletes a vault config path when its current owner is deleted", async () => {
-    const store = createTestSyncStore();
+  it("deletes a vault config path when its current owner is deleted", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const body = '{"version":"current"}';
     const adapter = createVaultAdapter({ [path]: body });
-    await store.upsertEntry({
-      entryId: "entry-current",
-      path,
-      revision: 1,
-      blobId: "blob-current",
-      hash: await hashText(body),
-      deleted: false,
-      updatedAt: 1,
-    });
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-current",
-              op: "delete",
-              revision: 2,
-              baseRevision: 1,
-              blobId: null,
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-current",
-                revision: 2,
-                deleted: true,
-                blobId: null,
-                path,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    await store.upsertEntry(syncedEntry({ ...testFile("current", path), hash: await hashText(body) }));
+    const session = await remotePage(2, [
+      { entryId: "entry-current", op: "delete", revision: 2, baseRevision: 1, path },
+    ]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({}),
-      onProgress: ignoreProgress,
     });
 
     await expect(service.pullOnce(session)).resolves.toMatchObject({
@@ -355,13 +169,7 @@ describe("SyncPullService path conflicts", () => {
       conflictsCreated: 0,
     });
     expect(adapter.text(path)).toBeNull();
-    expect(await store.getEntryById("entry-current")).toMatchObject({
-      path,
-      revision: 2,
-      deleted: true,
-    });
-
-    await store.close();
+    expect(await store.getEntryById("entry-current")).toMatchObject({ path, revision: 2, deleted: true });
   });
 
   it.each([
@@ -369,212 +177,80 @@ describe("SyncPullService path conflicts", () => {
     { previousPath: ".obsidian/old-graph.json", edit: "local settings", policy: undefined, copies: 0 },
     { previousPath: "work.md", edit: "offline edit", policy: undefined, copies: 1 },
     { previousPath: "work.md", edit: "offline edit", policy: "prefer-remote" as const, copies: 0 },
-  ])("releases a superseded $previousPath with edit $edit under policy $policy", async ({ previousPath, edit, policy, copies }) => {
-    const store = createTestSyncStore();
-    const sharedPath = ".obsidian/graph.json";
-    const previousBody = '{"version":"previous"}';
-    const supersededBody = '{"version":"superseded"}';
-    const latestBody = '{"version":"latest"}';
-    const adapter = createVaultAdapter({ [previousPath]: edit ?? previousBody });
-    await store.upsertEntry({
-      entryId: "entry-superseded",
-      path: previousPath,
-      revision: 1,
-      blobId: "blob-previous",
-      hash: await hashText(previousBody),
-      deleted: false,
-      updatedAt: 1,
-    });
+  ])(
+    "releases a superseded $previousPath with edit $edit under policy $policy",
+    async ({ previousPath, edit, policy, copies }) => {
+      const store = createTestSyncStore();
+      const sharedPath = ".obsidian/graph.json";
+      const previousBody = '{"version":"previous"}';
+      const supersededBody = '{"version":"superseded"}';
+      const latestBody = '{"version":"latest"}';
+      const adapter = createVaultAdapter({ [previousPath]: edit ?? previousBody });
+      await store.upsertEntry(
+        syncedEntry({
+          entryId: "entry-superseded",
+          path: previousPath,
+          blobId: "blob-previous",
+          hash: await hashText(previousBody),
+        }),
+      );
 
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 3,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-superseded",
-              revision: 2,
-              blobId: "blob-superseded",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-superseded",
-                revision: 2,
-                blobId: "blob-superseded",
-                path: sharedPath,
-                hash: await hashText(supersededBody),
-              }),
-            }),
-            createCommit({
-              cursor: 3,
-              entryId: "entry-latest",
-              revision: 1,
-              blobId: "blob-latest",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-latest",
-                revision: 1,
-                blobId: "blob-latest",
-                path: sharedPath,
-                hash: await hashText(latestBody),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({
-        blobs: {
-          "blob-latest": await encryptTestBlob(
-            "blob-latest",
-            new TextEncoder().encode(latestBody),
-          ),
-        },
-      }),
-      onProgress: ignoreProgress,
-      getConflictPolicy: policy ? () => policy : undefined,
-    });
+      const session = await remotePage(3, [
+        { ...testFile("superseded", sharedPath), cursor: 2, revision: 2, text: supersededBody },
+        { ...testFile("latest", sharedPath), text: latestBody },
+      ]);
+      const service = createPullService(store, adapter, {
+        shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
+        blobClient: await encryptedBlobs({ "blob-latest": latestBody }),
+        getConflictPolicy: policy ? () => policy : undefined,
+      });
 
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      entriesApplied: 2,
-      filesWritten: 1,
-      filesDeleted: 1,
-      conflictsCreated: copies,
-    });
-    expect(adapter.text(previousPath)).toBeNull();
-    expect(adapter.text(sharedPath)).toBe(latestBody);
-    const conflictPaths = [...adapter.files.keys()].filter((path) => path.includes(".sync-conflict-"));
-    expect(conflictPaths.map((path) => adapter.text(path))).toEqual(copies ? [edit] : []);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById("entry-superseded")).toMatchObject({
-      path: null,
-      revision: 2,
-    });
+      await expect(service.pullOnce(session)).resolves.toMatchObject({
+        entriesApplied: 2,
+        filesWritten: 1,
+        filesDeleted: 1,
+        conflictsCreated: copies,
+      });
+      expect(adapter.text(previousPath)).toBeNull();
+      expect(adapter.text(sharedPath)).toBe(latestBody);
+      const conflictPaths = adapter.conflictPaths();
+      expect(conflictPaths.map((path) => adapter.text(path))).toEqual(copies ? [edit] : []);
+      expect(await store.listDirtyEntries()).toEqual([]);
+      expect(await store.getRemoteStateById("entry-superseded")).toMatchObject({ path: null, revision: 2 });
 
-    await store.close();
-  });
+      await store.close();
+    },
+  );
 
-  it("rejects an invalid superseded vault config state", async () => {
-    const store = createTestSyncStore();
+  it("rejects an invalid superseded vault config state", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const latestBody = '{"version":"latest"}';
     const adapter = createVaultAdapter();
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 1,
-              entryId: "entry-invalid",
-              revision: 1,
-              blobId: null,
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-invalid",
-                revision: 1,
-                blobId: null,
-                path,
-                hash: await hashText('{"version":"invalid"}'),
-              }),
-            }),
-            createCommit({
-              cursor: 2,
-              entryId: "entry-latest",
-              revision: 1,
-              blobId: "blob-latest",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-latest",
-                revision: 1,
-                blobId: "blob-latest",
-                path,
-                hash: await hashText(latestBody),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const session = await remotePage(2, [
+      { cursor: 1, entryId: "entry-invalid", path, text: '{"version":"invalid"}' },
+      { ...testFile("latest", path), text: latestBody },
+    ]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({}),
-      onProgress: ignoreProgress,
     });
 
     await expect(service.pullOnce(session)).rejects.toThrow();
     expect(adapter.text(path)).toBeNull();
     expect(await store.getRemoteStateById("entry-invalid")).toBeNull();
     expect(await store.getCursor()).toBe(0);
-
-    await store.close();
   });
 
-  it("replaces an older tracked vault config path owner with the latest remote entry", async () => {
-    const store = createTestSyncStore();
+  it("replaces an older tracked vault config path owner with the latest remote entry", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const oldBody = '{"version":"old"}';
     const latestBody = '{"version":"latest"}';
     const adapter = createVaultAdapter({ [path]: oldBody });
-    await store.upsertEntry({
-      entryId: "entry-old",
-      path,
-      revision: 1,
-      blobId: "blob-old",
-      hash: await hashText(oldBody),
-      deleted: false,
-      updatedAt: 1,
-    });
+    await store.upsertEntry(syncedEntry({ ...testFile("old", path), hash: await hashText(oldBody) }));
 
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-latest",
-              revision: 1,
-              blobId: "blob-latest",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-latest",
-                revision: 1,
-                blobId: "blob-latest",
-                path,
-                hash: await hashText(latestBody),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+    const { session, blobClient } = await servePage(2, [{ ...testFile("latest", path), body: latestBody }]);
+    const service = createPullService(store, adapter, {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({
-        blobs: {
-          "blob-latest": await encryptTestBlob(
-            "blob-latest",
-            new TextEncoder().encode(latestBody),
-          ),
-        },
-      }),
-      onProgress: ignoreProgress,
+      blobClient,
     });
 
     await expect(service.pullOnce(session)).resolves.toMatchObject({
@@ -585,436 +261,132 @@ describe("SyncPullService path conflicts", () => {
     expect(adapter.text(path)).toBe(latestBody);
     expect(await store.getRemoteStateById("entry-old")).toMatchObject({ path: null });
     expect(await store.getEntryById("entry-latest")).toMatchObject({ path });
-
-    await store.close();
   });
 
-  it("adopts an unpushed local entry when the same remote path has identical content", async () => {
-    const store = createTestSyncStore();
+  it("adopts an unpushed local entry when the same remote path has identical content", async ({ store }) => {
     const body = "same body";
     const hash = await hashText(body);
-    const adapter = createVaultAdapter({
-      "Folder/shared.md": body,
-    });
-    await store.upsertEntry({
-      entryId: "entry-local",
-      path: "Folder/shared.md",
-      revision: 0,
-      blobId: "blob-local",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: 123,
-      localSize: body.length,
-    });
-    await store.markEntryDirty({
-      mutationId: "mutation-local",
-      entryId: "entry-local",
-      op: "upsert",
-      baseRevision: 0,
-      blobId: "blob-local",
-      hash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-local",
-        baseRevision: 0,
-        op: "upsert",
-        blobId: "blob-local",
-        path: "Folder/shared.md",
-        hash,
-      }),
-      createdAt: 2,
-    });
+    const adapter = createVaultAdapter({ [sharedPath]: body });
+    await seedUnpushedFile(store, hash, body.length);
 
     const conflicts: PullConflictSummary[] = [];
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-remote",
-              revision: 1,
-              blobId: "blob-remote",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-remote",
-                revision: 1,
-                blobId: "blob-remote",
-                path: "Folder/shared.md",
-                hash,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
+    const session = await remotePage(2, [{ ...testFile("remote", sharedPath), hash }]);
     const client = createBlobClient({});
 
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
+    const service = createPullService(store, adapter, {
       blobClient: client,
-      onProgress: ignoreProgress,
-      onConflict(event) {
-        conflicts.push({
-          entryId: event.entryId,
-          reason: event.reason,
-          originalPath: event.originalPath,
-          conflictPath: event.conflictPath,
-        });
-      },
+      onConflict: collectConflicts(conflicts),
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 2,
-      entriesApplied: 1,
-      filesWritten: 0,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-    });
-    expect(adapter.text("Folder/shared.md")).toBe(body);
-    expect(adapter.text("Folder/shared.sync-conflict-20260422-101112.md")).toBeNull();
+    await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 2, entriesApplied: 1 }));
+    expect(adapter.text(sharedPath)).toBe(body);
+    expect(adapter.text(conflictPath)).toBeNull();
     expect(await store.getEntryById("entry-local")).toBeNull();
     expect(await store.getEntryById("entry-remote")).toMatchObject({
       entryId: "entry-remote",
-      path: "Folder/shared.md",
+      path: sharedPath,
       revision: 1,
       hash,
       localMtime: 123,
       localSize: body.length,
     });
     const cachedRemote = await store.getBlob("blob-remote");
-    expect(cachedRemote).toMatchObject({
-      blobId: "blob-remote",
-      hash,
-    });
+    expect(cachedRemote).toMatchObject({ blobId: "blob-remote", hash });
     expect(
-      await decryptSyncBlob(TEST_VAULT_KEY, cachedRemote!.encryptedBytes, {
-        blobId: "blob-remote",
-      }),
+      await decryptSyncBlob(TEST_VAULT_KEY, cachedRemote!.encryptedBytes, { blobId: "blob-remote" }),
     ).toEqual(new TextEncoder().encode(body));
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(conflicts).toEqual([]);
-
-    await store.close();
   });
 
-  it("preserves an adopted local entry when its file no longer matches the recorded hash", async () => {
-    const store = createTestSyncStore();
+  it("preserves an adopted local entry when its file no longer matches the recorded hash", async ({
+    store,
+  }) => {
     const recordedBody = "recorded body";
     const currentBody = "changed body";
     const hash = await hashText(recordedBody);
-    const path = "Folder/shared.md";
+    const path = sharedPath;
     const adapter = createVaultAdapter({ [path]: currentBody });
-    await store.upsertEntry({
-      entryId: "entry-local",
-      path,
-      revision: 0,
-      blobId: "blob-local",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: 123,
-      localSize: recordedBody.length,
-    });
-    await store.markEntryDirty({
-      mutationId: "mutation-local",
-      entryId: "entry-local",
-      op: "upsert",
-      baseRevision: 0,
-      blobId: "blob-local",
-      hash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-local",
-        baseRevision: 0,
-        op: "upsert",
-        blobId: "blob-local",
-        path,
-        hash,
-      }),
-      createdAt: 2,
-    });
+    await seedUnpushedFile(store, hash, recordedBody.length);
 
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-remote",
-              revision: 1,
-              blobId: "blob-remote",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-remote",
-                revision: 1,
-                blobId: "blob-remote",
-                path,
-                hash,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
-      blobClient: createBlobClient({ blobs: { "blob-remote": await encryptTestBlob("blob-remote", new TextEncoder().encode(recordedBody)) } }),
-      onProgress: ignoreProgress,
-    });
+    const { session, blobClient } = await servePage(2, [
+      { ...testFile("remote", path), hash, body: recordedBody },
+    ]);
+    const service = createPullService(store, adapter, { blobClient });
 
     await expect(service.pullOnce(session)).resolves.toMatchObject({ conflictsCreated: 1, cursor: 2 });
-    const copies = [...adapter.files.keys()].filter((name) => name.includes(".sync-conflict-"));
+    const copies = adapter.conflictPaths();
     expect(copies.map((name) => adapter.text(name))).toEqual([currentBody]);
     expect(adapter.text(path)).toBe(recordedBody);
     expect(await store.getEntryById("entry-local")).toBeNull();
     expect(await store.listDirtyEntries()).toHaveLength(0);
-
-    await store.close();
   });
 
-  it("writes duplicate adopted remote paths to conflict copies", async () => {
-    const store = createTestSyncStore();
+  it("writes duplicate adopted remote paths to conflict copies", async ({ store }) => {
     const body = "same body";
     const hash = await hashText(body);
-    const adapter = createVaultAdapter({
-      "Folder/shared.md": body,
-    });
-    await store.upsertEntry({
-      entryId: "entry-local",
-      path: "Folder/shared.md",
-      revision: 0,
-      blobId: "blob-local",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: 123,
-      localSize: body.length,
-    });
-    await store.markEntryDirty({
-      mutationId: "mutation-local",
-      entryId: "entry-local",
-      op: "upsert",
-      baseRevision: 0,
-      blobId: "blob-local",
-      hash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-local",
-        baseRevision: 0,
-        op: "upsert",
-        blobId: "blob-local",
-        path: "Folder/shared.md",
-        hash,
-      }),
-      createdAt: 2,
-    });
+    const adapter = createVaultAdapter({ [sharedPath]: body });
+    await seedUnpushedFile(store, hash, body.length);
 
     const conflicts: PullConflictSummary[] = [];
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 3,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-remote-a",
-              revision: 1,
-              blobId: "blob-remote-a",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-remote-a",
-                revision: 1,
-                blobId: "blob-remote-a",
-                path: "Folder/shared.md",
-                hash,
-              }),
-            }),
-            createCommit({
-              cursor: 3,
-              entryId: "entry-remote-b",
-              revision: 1,
-              blobId: "blob-remote-b",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-remote-b",
-                revision: 1,
-                blobId: "blob-remote-b",
-                path: "Folder/shared.md",
-                hash,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const client = createBlobClient({
-      blobs: {
-        "blob-remote-a": await encryptTestBlob(
-          "blob-remote-a",
-          new TextEncoder().encode(body),
-        ),
-        "blob-remote-b": await encryptTestBlob(
-          "blob-remote-b",
-          new TextEncoder().encode(body),
-        ),
-      },
-    });
+    const { session, blobClient } = await servePage(3, [
+      { ...testFile("remote-a", sharedPath), cursor: 2, hash, body },
+      { ...testFile("remote-b", sharedPath), hash, body },
+    ]);
 
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
-      blobClient: client,
-      onProgress: ignoreProgress,
-      onConflict(event) {
-        conflicts.push({
-          entryId: event.entryId,
-          reason: event.reason,
-          originalPath: event.originalPath,
-          conflictPath: event.conflictPath,
-        });
-      },
+    const service = createPullService(store, adapter, {
+      blobClient,
+      onConflict: collectConflicts(conflicts),
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 3,
-      entriesApplied: 2,
-      filesWritten: 1,
-      filesDeleted: 0,
-      conflictsCreated: 1,
-    });
-    expect(adapter.text("Folder/shared.md")).toBe(body);
-    expect(adapter.text("Folder/shared.sync-conflict-20260422-101112.md")).toBe(body);
-    expect((await store.getEntryById("entry-remote-a"))?.path).toBe("Folder/shared.md");
-    expect((await store.getEntryById("entry-remote-b"))?.path).toBe(
-      "Folder/shared.sync-conflict-20260422-101112.md",
+    await expect(service.pullOnce(session)).resolves.toEqual(
+      pullResult({ cursor: 3, entriesApplied: 2, filesWritten: 1, conflictsCreated: 1 }),
     );
+    expect(adapter.text(sharedPath)).toBe(body);
+    expect(adapter.text(conflictPath)).toBe(body);
+    expect((await store.getEntryById("entry-remote-a"))?.path).toBe(sharedPath);
+    expect((await store.getEntryById("entry-remote-b"))?.path).toBe(conflictPath);
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(conflicts).toEqual([
       {
         entryId: "entry-remote-b",
         reason: "remote_path_collision",
-        originalPath: "Folder/shared.md",
-        conflictPath: "Folder/shared.sync-conflict-20260422-101112.md",
+        originalPath: sharedPath,
+        conflictPath: conflictPath,
       },
     ]);
-
-    await store.close();
   });
 
-  it("adopts the remote identity but preserves differing unpushed local content as a conflict copy", async () => {
-    const store = createTestSyncStore();
+  it("adopts the remote identity but preserves differing unpushed local content as a conflict copy", async ({
+    store,
+  }) => {
     const localHash = await hashText("local body");
     const remoteHash = await hashText("remote body");
-    const adapter = createVaultAdapter({
-      "Folder/shared.md": "local body",
-    });
-    await store.upsertEntry({
-      entryId: "entry-local",
-      path: "Folder/shared.md",
-      revision: 0,
-      blobId: "blob-local",
-      hash: localHash,
-      deleted: false,
-      updatedAt: 1,
-    });
-    await store.markEntryDirty({
-      mutationId: "mutation-local",
-      entryId: "entry-local",
-      op: "upsert",
-      baseRevision: 0,
-      blobId: "blob-local",
-      hash: localHash,
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-local",
-        baseRevision: 0,
-        op: "upsert",
-        blobId: "blob-local",
-        path: "Folder/shared.md",
-        hash: localHash,
-      }),
-      createdAt: 2,
-    });
+    const adapter = createVaultAdapter({ [sharedPath]: "local body" });
+    await seedUnpushedFile(store, localHash);
 
     const conflicts: PullConflictSummary[] = [];
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-remote",
-              revision: 1,
-              blobId: "blob-remote",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-remote",
-                revision: 1,
-                blobId: "blob-remote",
-                path: "Folder/shared.md",
-                hash: remoteHash,
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const client = createBlobClient({
-      blobs: {
-        "blob-remote": await encryptTestBlob(
-          "blob-remote",
-          new TextEncoder().encode("remote body"),
-        ),
-      },
-    });
+    const { session, blobClient } = await servePage(2, [
+      { ...testFile("remote", sharedPath), hash: remoteHash, body: "remote body" },
+    ]);
 
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
-      blobClient: client,
-      onProgress: ignoreProgress,
-      onConflict(event) {
-        conflicts.push({
-          entryId: event.entryId,
-          reason: event.reason,
-          originalPath: event.originalPath,
-          conflictPath: event.conflictPath,
-        });
-      },
+    const service = createPullService(store, adapter, {
+      blobClient,
+      onConflict: collectConflicts(conflicts),
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 2,
-      entriesApplied: 1,
-      filesWritten: 1,
-      filesDeleted: 0,
-      conflictsCreated: 1,
-    });
-    expect(adapter.text("Folder/shared.md")).toBe("remote body");
-    expect(adapter.text("Folder/shared.sync-conflict-20260422-101112.md")).toBe(
-      "local body",
+    await expect(service.pullOnce(session)).resolves.toEqual(
+      pullResult({ cursor: 2, entriesApplied: 1, filesWritten: 1, conflictsCreated: 1 }),
     );
+    expect(adapter.text(sharedPath)).toBe("remote body");
+    expect(adapter.text(conflictPath)).toBe("local body");
     expect(await store.getEntryById("entry-local")).toBeNull();
     expect(await store.getEntryById("entry-remote")).toMatchObject({
       entryId: "entry-remote",
-      path: "Folder/shared.md",
+      path: sharedPath,
       revision: 1,
       hash: remoteHash,
     });
@@ -1023,221 +395,93 @@ describe("SyncPullService path conflicts", () => {
       {
         entryId: "entry-local",
         reason: "local_pending_mutation",
-        originalPath: "Folder/shared.md",
-        conflictPath: "Folder/shared.sync-conflict-20260422-101112.md",
+        originalPath: sharedPath,
+        conflictPath: conflictPath,
       },
     ]);
-
-    await store.close();
   });
 
-  it("materializes same-path remote entries as conflict copies", async () => {
-    const store = createTestSyncStore();
+  it("materializes same-path remote entries as conflict copies", async ({ store }) => {
     const adapter = createVaultAdapter();
     const suppressionCalls: string[][] = [];
     const conflicts: PullConflictSummary[] = [];
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 1,
-              entryId: "entry-a",
-              revision: 1,
-              blobId: "blob-a",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-a",
-                revision: 1,
-                blobId: "blob-a",
-                path: "Folder/shared.md",
-                hash: await hashText("first body"),
-              }),
-            }),
-            createCommit({
-              cursor: 2,
-              entryId: "entry-b",
-              revision: 1,
-              blobId: "blob-b",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-b",
-                revision: 1,
-                blobId: "blob-b",
-                path: "Folder/shared.md",
-                hash: await hashText("second body"),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const client = createBlobClient({
-      blobs: {
-        "blob-a": await encryptTestBlob("blob-a", new TextEncoder().encode("first body")),
-        "blob-b": await encryptTestBlob("blob-b", new TextEncoder().encode("second body")),
-      },
-    });
+    const { session, blobClient } = await servePage(2, [
+      { ...testFile("a", sharedPath), cursor: 1, body: "first body" },
+      { ...testFile("b", sharedPath), body: "second body" },
+    ]);
 
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
+    const service = createPullService(store, adapter, {
       eventGate: createEventGate(suppressionCalls),
-      blobClient: client,
-      onProgress: ignoreProgress,
-      onConflict(event) {
-        conflicts.push({
-          entryId: event.entryId,
-          reason: event.reason,
-          originalPath: event.originalPath,
-          conflictPath: event.conflictPath,
-        });
-      },
+      blobClient,
+      onConflict: collectConflicts(conflicts),
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 2,
-      entriesApplied: 2,
-      filesWritten: 2,
-      filesDeleted: 0,
-      conflictsCreated: 1,
-    });
-    expect(adapter.text("Folder/shared.md")).toBe("first body");
-    expect(adapter.text("Folder/shared.sync-conflict-20260422-101112.md")).toBe(
-      "second body",
+    await expect(service.pullOnce(session)).resolves.toEqual(
+      pullResult({ cursor: 2, entriesApplied: 2, filesWritten: 2, conflictsCreated: 1 }),
     );
-    expect((await store.getEntryById("entry-a"))?.path).toBe("Folder/shared.md");
-    expect((await store.getEntryById("entry-b"))?.path).toBe(
-      "Folder/shared.sync-conflict-20260422-101112.md",
-    );
+    expect(adapter.text(sharedPath)).toBe("first body");
+    expect(adapter.text(conflictPath)).toBe("second body");
+    expect((await store.getEntryById("entry-a"))?.path).toBe(sharedPath);
+    expect((await store.getEntryById("entry-b"))?.path).toBe(conflictPath);
     expect(await store.getCursor()).toBe(2);
     expect(conflicts).toEqual([
       {
         entryId: "entry-b",
         reason: "remote_path_collision",
-        originalPath: "Folder/shared.md",
-        conflictPath: "Folder/shared.sync-conflict-20260422-101112.md",
+        originalPath: sharedPath,
+        conflictPath: conflictPath,
       },
     ]);
-    expect(suppressionCalls).toEqual([
-      ["Folder/shared.md", "Folder/shared.sync-conflict-20260422-101112.md"],
-    ]);
-
-    await store.close();
+    expect(suppressionCalls).toEqual([[sharedPath, conflictPath]]);
   });
 
-  it.each([undefined, "prefer-remote"] as const)("keeps pending edits for diverted path collisions with policy %s", async (policy) => {
-    const store = createTestSyncStore();
-    const adapter = createVaultAdapter({
-      "Folder/shared.md": "local pending body",
-    });
-    const conflicts: PullConflictSummary[] = [];
-    await store.upsertEntry({
-      entryId: "entry-a",
-      path: "Folder/shared.md",
-      revision: 1,
-      blobId: "blob-a",
-      hash: "local-hash",
-      deleted: false,
-      updatedAt: 1,
-    });
-    await store.markEntryDirty({
-      mutationId: "mutation-a",
-      entryId: "entry-a",
-      op: "upsert",
-      baseRevision: 1,
-      blobId: "blob-local",
-      hash: "local-hash",
-      encryptedMetadata: await encryptPendingMetadata({
-        entryId: "entry-a",
-        baseRevision: 1,
-        op: "upsert",
-        blobId: "blob-local",
-        path: "Folder/shared.md",
-        hash: "local-hash",
-      }),
-      createdAt: 2,
-    });
-
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 2,
-          hasMore: false,
-          commits: [
-            createCommit({
-              cursor: 2,
-              entryId: "entry-b",
-              revision: 1,
-              blobId: "blob-b",
-              encryptedMetadata: await encryptRemoteMetadata({
-                entryId: "entry-b",
-                revision: 1,
-                blobId: "blob-b",
-                path: "Folder/shared.md",
-                hash: await hashText("remote body"),
-              }),
-            }),
-          ],
-        },
-      ],
-    });
-    const client = createBlobClient({
-      blobs: {
-        "blob-b": await encryptTestBlob("blob-b", new TextEncoder().encode("remote body")),
-      },
-    });
-
-    const service = new SyncPullService({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      getConflictPolicy: policy === undefined ? undefined : () => policy,
-      vaultAdapter: adapter,
-      blobClient: client,
-      onProgress: ignoreProgress,
-      onConflict(event) {
-        conflicts.push({
-          entryId: event.entryId,
-          reason: event.reason,
-          originalPath: event.originalPath,
-          conflictPath: event.conflictPath,
-        });
-      },
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual({
-      cursor: 2,
-      entriesApplied: 1,
-      filesWritten: 1,
-      filesDeleted: 0,
-      conflictsCreated: 1,
-    });
-    expect(adapter.text("Folder/shared.md")).toBe("local pending body");
-    expect(adapter.text("Folder/shared.sync-conflict-20260422-101112.md")).toBe(
-      "remote body",
-    );
-    expect(await store.listDirtyEntries()).toMatchObject([
-      {
+  it.each([undefined, "prefer-remote"] as const)(
+    "keeps pending edits for diverted path collisions with policy %s",
+    async (policy) => {
+      const store = createTestSyncStore();
+      const adapter = createVaultAdapter({ [sharedPath]: "local pending body" });
+      const conflicts: PullConflictSummary[] = [];
+      await store.upsertEntry(syncedEntry({ ...testFile("a", sharedPath), hash: "local-hash" }));
+      await queueMutation(store, {
         mutationId: "mutation-a",
         entryId: "entry-a",
-      },
-    ]);
-    expect(conflicts).toEqual([
-      {
-        entryId: "entry-b",
-        reason: "remote_path_collision",
-        originalPath: "Folder/shared.md",
-        conflictPath: "Folder/shared.sync-conflict-20260422-101112.md",
-      },
-    ]);
+        baseRevision: 1,
+        blobId: "blob-local",
+        hash: "local-hash",
+        createdAt: 2,
+        path: sharedPath,
+      });
 
-    await store.close();
-  });
+      const { session, blobClient } = await servePage(2, [
+        { ...testFile("b", sharedPath), body: "remote body" },
+      ]);
+
+      const service = createPullService(store, adapter, {
+        getConflictPolicy: policy === undefined ? undefined : () => policy,
+        blobClient,
+        onConflict: collectConflicts(conflicts),
+        now: conflictTimestamp,
+      });
+
+      await expect(service.pullOnce(session)).resolves.toEqual(
+        pullResult({ cursor: 2, entriesApplied: 1, filesWritten: 1, conflictsCreated: 1 }),
+      );
+      expect(adapter.text(sharedPath)).toBe("local pending body");
+      expect(adapter.text(conflictPath)).toBe("remote body");
+      expect(await store.listDirtyEntries()).toMatchObject([
+        { mutationId: "mutation-a", entryId: "entry-a" },
+      ]);
+      expect(conflicts).toEqual([
+        {
+          entryId: "entry-b",
+          reason: "remote_path_collision",
+          originalPath: sharedPath,
+          conflictPath: conflictPath,
+        },
+      ]);
+
+      await store.close();
+    },
+  );
 });

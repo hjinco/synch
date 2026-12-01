@@ -1,62 +1,21 @@
-
-import type { SyncTokenResponse } from "../../../remote/client";
-import { encryptSyncMetadata } from "../../../core/crypto";
-import type { SyncStore } from "../../../store/store";
+import { createTestContentRuntime } from "../../../../test-support/content-runtime";
+import { testSession } from "../../../../test-support/realtime-session";
+import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../../../test-support/sync-fixtures";
 import {
   SyncRealtimeError,
-  type SyncRealtimeSession,
-  type CommitMutationsResult,
   type CommitMutationPayload,
+  type CommitMutationsResult,
+  type SyncRealtimeSession,
 } from "../../../remote/realtime-client";
-
-export const TEST_VAULT_KEY = new Uint8Array(
-  Array.from({ length: 32 }, (_, index) => index + 1),
-);
-
-export function createToken(): SyncTokenResponse {
-  return {
-    token: "sync-token",
-    expiresAt: 1_000,
-    vaultId: "vault-1",
-    localVaultId: "local-vault-1",
-  };
-}
+import type { PushPendingMutationsResult } from "../../push-service";
+import { SyncPushService, type SyncPushServiceDeps } from "../../push-service";
 
 export function createPushSession(
   commitMutation: SyncRealtimeSession["commitMutation"],
   commitMutations?: SyncRealtimeSession["commitMutations"],
 ): SyncRealtimeSession {
-  return {
-    serverCursor: 0,
-    storageUsedBytes: 0,
-    storageLimitBytes: 100_000_000,
-    maxFileSizeBytes: 3_000_000,
-    watchStorageStatus() {},
-    unwatchStorageStatus() {},
-    watchPresence() {},
-    unwatchPresence() {},
-    updatePresence() {},
-    clearPresence() {},
-    async listEntryStates() {
-      throw new Error("push tests should not list entry states");
-    },
-    async listEntryVersions() {
-      throw new Error("push tests should not list entry versions");
-    },
-    async listDeletedEntries() {
-      throw new Error("push tests should not list deleted entries");
-    },
-    async restoreEntryVersion() {
-      throw new Error("push tests should not restore entry versions");
-	    },
-    async restoreEntryVersions() {
-      throw new Error("push tests should not restore entry versions");
-    },
-    async purgeDeletedEntries() {
-      throw new Error("push tests should not purge deleted entries");
-    },
-	    async detachLocalVault() {},
-	    commitMutation,
+  return testSession({
+    commitMutation,
     async commitMutations(mutations): Promise<CommitMutationsResult> {
       if (commitMutations) {
         return await commitMutations(mutations);
@@ -68,11 +27,7 @@ export function createPushSession(
         try {
           const accepted = await commitMutation(mutation);
           cursor = Math.max(cursor, accepted.cursor);
-          results.push({
-            status: "accepted" as const,
-            mutationId: mutation.mutationId,
-            ...accepted,
-          });
+          results.push({ status: "accepted" as const, mutationId: mutation.mutationId, ...accepted });
         } catch (error) {
           if (!(error instanceof SyncRealtimeError)) {
             throw error;
@@ -90,8 +45,7 @@ export function createPushSession(
       }
       return { cursor, results };
     },
-    close() {},
-  };
+  });
 }
 
 export async function ignoreProgress(): Promise<void> {}
@@ -102,53 +56,11 @@ export const unusedBlobClient = {
   },
 };
 
-export async function encryptMutationMetadata(input: {
-  entryId: string;
-  baseRevision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-  path: string;
-  hash?: string;
-}) {
-  const hash = input.op === "delete" ? null : requireHash(input.hash);
-  return await encryptSyncMetadata(
-    TEST_VAULT_KEY,
-    {
-      path: input.path,
-      hash,
-    },
-    {
-      entryId: input.entryId,
-      revision: input.baseRevision + 1,
-      op: input.op,
-      blobId: input.blobId,
-    },
-  );
-}
-
-export async function putTestBaseBlob(
-  store: SyncStore,
-  input: {
-    blobId: string;
-    hash: string;
-    bytes?: Uint8Array;
-  },
-): Promise<void> {
-  await store.putBlob({
-    blobId: input.blobId,
-    hash: input.hash,
-    encryptedBytes: input.bytes ?? new Uint8Array(),
-    role: "base",
-    cachedAt: 1,
-  });
-}
-
-function requireHash(hash: string | undefined): string {
-  if (!hash) {
-    throw new Error("test metadata hash is required for upserts");
-  }
-
-  return hash;
+export function encryptMutationMetadata({
+  baseRevision,
+  ...file
+}: Omit<Parameters<typeof encryptTestMetadata>[0], "revision"> & { baseRevision: number }) {
+  return encryptTestMetadata({ ...file, revision: baseRevision + 1 });
 }
 
 export function metadataContextFromPayload(payload: CommitMutationPayload | undefined) {
@@ -163,3 +75,61 @@ export function metadataContextFromPayload(payload: CommitMutationPayload | unde
     blobId: payload.blobId,
   };
 }
+
+export function createPushService(
+  store: NonNullable<ReturnType<SyncPushServiceDeps["getSyncStore"]>>,
+  options: Partial<SyncPushServiceDeps> = {},
+) {
+  return new SyncPushService({
+    getSyncStore: () => store,
+    contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    getSyncToken: async () => createToken(),
+    blobClient: unusedBlobClient,
+    fileReader: unusedFileReader,
+    onProgress: ignoreProgress,
+    ...options,
+  });
+}
+
+export { createToken, TEST_VAULT_KEY };
+
+export { putTestBaseBlob } from "../../../../test-support/sync-fixtures";
+
+export function pushResult(changes: Partial<PushPendingMutationsResult> = {}): PushPendingMutationsResult {
+  return {
+    cursor: 0,
+    mutationsPushed: 0,
+    mutationsRequeued: 0,
+    filesCreatedOrUpdated: 0,
+    filesDeleted: 0,
+    conflictsCreated: 0,
+    shouldPullAfterPush: false,
+    hasMore: false,
+    ...changes,
+  };
+}
+
+export function readFiles(files: Record<string, Uint8Array>) {
+  return {
+    async readBytes(path: string) {
+      const bytes = files[path];
+      if (!bytes) throw new Error(`unexpected read for ${path}`);
+      return bytes;
+    },
+  };
+}
+
+export function staleRevision(expectedBaseRevision: number, receivedBaseRevision: number) {
+  return new SyncRealtimeError(
+    "stale_revision",
+    `expected base revision ${expectedBaseRevision} but received ${receivedBaseRevision}`,
+    { expectedBaseRevision, receivedBaseRevision },
+  );
+}
+
+const unusedFileReader = {
+  async readBytes(): Promise<Uint8Array> {
+    throw new Error("this test should not read local files");
+  },
+};

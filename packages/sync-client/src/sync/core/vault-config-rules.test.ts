@@ -1,20 +1,12 @@
 import { describe, expect, it } from "vitest";
-
-import {
-  DEFAULT_VAULT_CONFIG_SYNC_RULES,
-  shouldSyncVaultConfigPath,
-} from "./vault-config-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES, shouldSyncVaultConfigPath } from "./vault-config-rules";
 
 const DEFAULT_CONFIG_DIR = ".obsidian";
 
 describe("shouldSyncVaultConfigPath", () => {
   it("excludes all config paths when disabled", () => {
     expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/app.json",
-        DEFAULT_VAULT_CONFIG_SYNC_RULES,
-        DEFAULT_CONFIG_DIR,
-      ),
+      shouldSyncVaultConfigPath(".obsidian/app.json", DEFAULT_VAULT_CONFIG_SYNC_RULES, DEFAULT_CONFIG_DIR),
     ).toBe(false);
   });
 
@@ -27,57 +19,19 @@ describe("shouldSyncVaultConfigPath", () => {
       communityPluginData: true,
     };
 
-    expect(
-      shouldSyncVaultConfigPath(".obsidian/app.json", syncRules, DEFAULT_CONFIG_DIR),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/appearance.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(".obsidian/hotkeys.json", syncRules, DEFAULT_CONFIG_DIR),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/core-plugins.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(".obsidian/graph.json", syncRules, DEFAULT_CONFIG_DIR),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/snippets/tweaks.css",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/themes/theme.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/calendar/manifest.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/calendar/data.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(true);
+    for (const path of [
+      ".obsidian/app.json",
+      ".obsidian/appearance.json",
+      ".obsidian/hotkeys.json",
+      ".obsidian/core-plugins.json",
+      ".obsidian/graph.json",
+      ".obsidian/snippets/tweaks.css",
+      ".obsidian/themes/theme.json",
+      ".obsidian/plugins/calendar/manifest.json",
+      ".obsidian/plugins/calendar/data.json",
+    ]) {
+      expect(shouldSyncVaultConfigPath(path, syncRules, DEFAULT_CONFIG_DIR)).toBe(true);
+    }
   });
 
   it("keeps device-local and Synch-owned config files excluded", () => {
@@ -88,65 +42,22 @@ describe("shouldSyncVaultConfigPath", () => {
       communityPluginData: true,
     };
 
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/workspace.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/workspace-mobile.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/synch/manifest.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/synch/main.js",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/synch/styles.css",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian/plugins/synch/data.json",
-        syncRules,
-        DEFAULT_CONFIG_DIR,
-      ),
-    ).toBe(false);
+    for (const path of [
+      ".obsidian/workspace.json",
+      ".obsidian/workspace-mobile.json",
+      ".obsidian/plugins/synch/manifest.json",
+      ".obsidian/plugins/synch/main.js",
+      ".obsidian/plugins/synch/styles.css",
+      ".obsidian/plugins/synch/data.json",
+    ]) {
+      expect(shouldSyncVaultConfigPath(path, syncRules, DEFAULT_CONFIG_DIR)).toBe(false);
+    }
   });
 
   it("uses the provided Vault#configDir", () => {
-    const syncRules = {
-      ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      enabled: true,
-    };
+    const syncRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
 
-    expect(
-      shouldSyncVaultConfigPath(
-        ".obsidian-mobile/app.json",
-        syncRules,
-        ".obsidian-mobile",
-      ),
-    ).toBe(true);
-    expect(
-      shouldSyncVaultConfigPath(".obsidian/app.json", syncRules, ".obsidian-mobile"),
-    ).toBe(false);
+    expect(shouldSyncVaultConfigPath(".obsidian-mobile/app.json", syncRules, ".obsidian-mobile")).toBe(true);
+    expect(shouldSyncVaultConfigPath(".obsidian/app.json", syncRules, ".obsidian-mobile")).toBe(false);
   });
 });

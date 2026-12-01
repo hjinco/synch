@@ -1,13 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-
+import { createDeferred } from "../../test-support/deferred";
 import { SyncActivityReporter } from "./sync-activity-reporter";
 import type { SyncOperationProgress } from "./user-visible-status";
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
-}
 
 const baseline = { completedEntries: 1, totalEntries: 1 };
 const pullProgress: SyncOperationProgress = {
@@ -27,8 +21,8 @@ function createReporter() {
 describe("SyncActivityReporter", () => {
   it("hands progress to the next remote operation and ignores completed reporters", async () => {
     const { reporter, setProgress } = createReporter();
-    const finishPull = deferred();
-    const finishPush = deferred();
+    const finishPull = createDeferred();
+    const finishPush = createDeferred();
     let lateReport = async (_progress: SyncOperationProgress) => {};
     const pull = reporter.run("pull", async (report) => {
       lateReport = report;
@@ -65,9 +59,11 @@ describe("SyncActivityReporter", () => {
 
   it("keeps remote progress visible when overlapping local work finishes first", async () => {
     const { reporter, setProgress } = createReporter();
-    const finishLocal = deferred();
-    const finishPull = deferred();
-    const local = reporter.run("local", async () => { await finishLocal.promise; });
+    const finishLocal = createDeferred();
+    const finishPull = createDeferred();
+    const local = reporter.run("local", async () => {
+      await finishLocal.promise;
+    });
     const pull = reporter.run("pull", async (report) => {
       await report(pullProgress);
       await finishPull.promise;
@@ -84,8 +80,8 @@ describe("SyncActivityReporter", () => {
 
   it("does not publish a baseline read that completes during new work", async () => {
     const { reporter, setProgress, getBaselineProgress } = createReporter();
-    const baselineReady = deferred();
-    const finishPull = deferred();
+    const baselineReady = createDeferred();
+    const finishPull = createDeferred();
     getBaselineProgress.mockImplementationOnce(async () => {
       await baselineReady.promise;
       return baseline;

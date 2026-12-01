@@ -5,11 +5,18 @@ import { DEFAULT_SYNC_FILE_RULES } from "../../../core/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../core/vault-config-rules";
 import { isExcludedByDeviceFileRules } from "../../../core/vault-path-policy";
 import { SyncLocalReconcileService } from "../../local-reconcile-service";
-import { SyncPushService } from "../../push-service";
 import { SyncPullService } from "../../pull-service";
+import { SyncPushService } from "../../push-service";
 import {
-  createBlobClient, createCommit, createRealtimeSession, createToken, createVaultAdapter,
-  encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
+  createBlobClient,
+  createCommit,
+  createRealtimeSession,
+  createToken,
+  createVaultAdapter,
+  encryptRemoteMetadata,
+  encryptTestBlob,
+  hashText,
+  TEST_VAULT_KEY,
 } from "./helpers";
 
 function setup() {
@@ -57,20 +64,23 @@ function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) 
 }
 
 describe("device file selection", () => {
-  it.each(["remote", "independent local file"])("preserves edits at both ends of a returning rename (%s)", async (destination) => {
-    const { commit, pull, reconcile, vault, store } = setup();
-    await pull().pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
-    await pull().pullOnce(session(2, [await commit("Archive/a.md", "x", 2, 2, "archived")]));
-    await vault.writeText("a.md", "local source edit");
-    await vault.writeText("b.md", destination);
-    await reconcile();
-    await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "remote")]));
-    expect(vault.text("b.md")).toBe("remote");
-    const copies = [...vault.files.keys()].filter(path => path.includes(".sync-conflict-")).map(path => vault.text(path));
-    const expected = destination === "remote" ? ["local source edit"] : [destination, "local source edit"];
-    expect(copies.sort()).toEqual(expected.sort());
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
+  it.each(["remote", "independent local file"])(
+    "preserves edits at both ends of a returning rename (%s)",
+    async (destination) => {
+      const { commit, pull, reconcile, vault, store } = setup();
+      await pull().pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
+      await pull().pullOnce(session(2, [await commit("Archive/a.md", "x", 2, 2, "archived")]));
+      await vault.writeText("a.md", "local source edit");
+      await vault.writeText("b.md", destination);
+      await reconcile();
+      await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "remote")]));
+      expect(vault.text("b.md")).toBe("remote");
+      const copies = vault.conflictPaths().map((path) => vault.text(path));
+      const expected = destination === "remote" ? ["local source edit"] : [destination, "local source edit"];
+      expect(copies.sort()).toEqual(expected.sort());
+      expect(await store.listDirtyEntries()).toEqual([]);
+    },
+  );
 
   it("downloads a returning file when its matching local namesake disappears after the scan", async () => {
     const { commit, pull, reconcile, vault, store, fileRules } = setup();
@@ -97,34 +107,37 @@ describe("device file selection", () => {
     const result = await pull().pullOnce(session(1, [], [remote]));
     expect(result.conflictsCreated).toBe(1);
     expect(vault.text("paper.pdf")).toBe("remote");
-    const copies = [...vault.files.keys()].filter(path => path.includes(".sync-conflict-"));
-    expect(copies.map(path => vault.text(path))).toEqual(["local only"]);
+    const copies = vault.conflictPaths();
+    expect(copies.map((path) => vault.text(path))).toEqual(["local only"]);
   });
 
-  it.each(["read", "upload"])("rechecks selection after %s before sending the next request", async (phase) => {
-    const { vault, fileRules, reconcile, push, uploadBlob, store } = setup();
-    fileRules.includePdf = true;
-    await vault.writeText("paper.pdf", "local");
-    await reconcile();
-    if (phase === "read") {
-      const read = vault.readBytes.bind(vault);
-      vi.spyOn(vault, "readBytes").mockImplementationOnce(async path => {
-        fileRules.includePdf = false;
-        return read(path);
-      });
-    } else {
-      uploadBlob.mockImplementationOnce(async () => { fileRules.includePdf = false; });
-    }
-    const realtime = session(0);
-    const send = vi.spyOn(realtime, "commitMutations");
-    await expect(push(realtime)).rejects.toThrow("rules changed");
-    expect(uploadBlob).toHaveBeenCalledTimes(phase === "read" ? 0 : 1);
-    expect(send).not.toHaveBeenCalled();
-    expect(await store.listDirtyEntries()).toHaveLength(1);
-    await reconcile();
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(vault.text("paper.pdf")).toBe("local");
-  });
+  it.each(["read", "upload"])(
+    "rechecks selection after %s before sending the next request",
+    async (phase) => {
+      const { vault, fileRules, reconcile, push, uploadBlob, store } = setup();
+      fileRules.includePdf = true;
+      await vault.writeText("paper.pdf", "local");
+      await reconcile();
+      if (phase === "read") {
+        const read = vault.readBytes.bind(vault);
+        vi.spyOn(vault, "readBytes").mockImplementationOnce(async (path) => {
+          fileRules.includePdf = false;
+          return read(path);
+        });
+      } else {
+        uploadBlob.mockImplementationOnce(async () => { fileRules.includePdf = false; });
+      }
+      const realtime = session(0);
+      const send = vi.spyOn(realtime, "commitMutations");
+      await expect(push(realtime)).rejects.toThrow("rules changed");
+      expect(uploadBlob).toHaveBeenCalledTimes(phase === "read" ? 0 : 1);
+      expect(send).not.toHaveBeenCalled();
+      expect(await store.listDirtyEntries()).toHaveLength(1);
+      await reconcile();
+      expect(await store.listDirtyEntries()).toEqual([]);
+      expect(vault.text("paper.pdf")).toBe("local");
+    },
+  );
 
   it("keeps a pending upload when other file rules change before commit", async () => {
     const { vault, reconcile, push, uploadBlob, store, fileRules } = setup();
@@ -148,8 +161,13 @@ describe("device file selection", () => {
 
   it("reads just the changed entry when 10,000 excluded files are already known", async () => {
     const { store, pull, commit, vault } = setup();
-    await store.deferredFiles.put(Array.from({ length: 10_000 }, (_, i) =>
-      ({ entryId: String(i), path: `Archive/${i}.md`, revision: 1 })));
+    await store.deferredFiles.put(
+      Array.from({ length: 10_000 }, (_, i) => ({
+        entryId: String(i),
+        path: `Archive/${i}.md`,
+        revision: 1,
+      })),
+    );
     const service = pull(() => 1);
     expect(await service.hasNewlyIncludedFiles()).toBe(false);
     const list = vi.spyOn(store.deferredFiles, "list");
@@ -187,28 +205,31 @@ describe("device file selection", () => {
     expect(download).toHaveBeenCalledTimes(3);
   });
 
-  it.each(["edit", "delete"] as const)("protects a local edit across an excluded remote %s", async (operation) => {
-    const { commit, pull, reconcile, download, store, vault, fileRules } = setup();
-    fileRules.includePdf = true;
-    const path = "report.pdf";
-    await pull().pullOnce(session(1, [await commit(path, "pdf", 1, 1, "base")]));
-    fileRules.includePdf = false;
-    await vault.writeText(path, "local edit");
-    const remote = await commit(path, "pdf", 2, 2, operation === "delete" ? null : "remote edit");
-    await reconcile();
-    await pull().pullOnce(session(2, [remote]));
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(vault.text(path)).toBe("local edit");
-    expect(download).toHaveBeenCalledTimes(1);
-    fileRules.includePdf = true;
-    await reconcile();
-    expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ baseRevision: 1 });
-    const result = await pull().pullOnce(session(2, [], [remote]));
-    expect(result.conflictsCreated).toBe(1);
-    expect(vault.text(path)).toBe(operation === "delete" ? null : "remote edit");
-    expect([...vault.files.keys()].filter((p) => p.includes(".sync-conflict-")).map((p) => vault.text(p))).toEqual(["local edit"]);
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
+  it.each(["edit", "delete"] as const)(
+    "protects a local edit across an excluded remote %s",
+    async (operation) => {
+      const { commit, pull, reconcile, download, store, vault, fileRules } = setup();
+      fileRules.includePdf = true;
+      const path = "report.pdf";
+      await pull().pullOnce(session(1, [await commit(path, "pdf", 1, 1, "base")]));
+      fileRules.includePdf = false;
+      await vault.writeText(path, "local edit");
+      const remote = await commit(path, "pdf", 2, 2, operation === "delete" ? null : "remote edit");
+      await reconcile();
+      await pull().pullOnce(session(2, [remote]));
+      expect(await store.listDirtyEntries()).toEqual([]);
+      expect(vault.text(path)).toBe("local edit");
+      expect(download).toHaveBeenCalledTimes(1);
+      fileRules.includePdf = true;
+      await reconcile();
+      expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ baseRevision: 1 });
+      const result = await pull().pullOnce(session(2, [], [remote]));
+      expect(result.conflictsCreated).toBe(1);
+      expect(vault.text(path)).toBe(operation === "delete" ? null : "remote edit");
+      expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["local edit"]);
+      expect(await store.listDirtyEntries()).toEqual([]);
+    },
+  );
 
   it.each(["upsert", "delete"] as const)("discards a queued %s on exclusion and rediscovers the local change on inclusion", async (op) => {
     const { commit, pull, push, reconcile, store, vault, fileRules, uploadBlob } = setup();
@@ -238,7 +259,7 @@ describe("device file selection", () => {
     await reconcile();
     await pull().pullOnce(session(1, [], [remote]));
     expect(vault.text("new.pdf")).toBe("remote");
-    expect([...vault.files.keys()].filter((p) => p.includes(".sync-conflict-")).map((p) => vault.text(p))).toEqual(["my file"]);
+    expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["my file"]);
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
@@ -270,7 +291,7 @@ describe("device file selection", () => {
     expect(await store.getDirtyEntryMutation("x")).toEqual(pending);
     await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "desktop moved again")]));
     expect(vault.text("b.md")).toBe("desktop moved again");
-    expect([...vault.files.keys()].filter((p) => p.includes(".sync-conflict-")).map((p) => vault.text(p))).toEqual(["phone-only edit"]);
+    expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["phone-only edit"]);
   });
 
   it("applies a deferred tombstone and the new owner of its path in one snapshot", async () => {
@@ -291,33 +312,38 @@ describe("device file selection", () => {
     expect(await store.getEntryByPath("paper.pdf")).toMatchObject({ entryId: "y" });
   });
 
-  it.each(["unchanged", "queued", "watcher pending"])("hands a vacated included path to its new owner (%s)", async (edit) => {
-    const { commit, pull, store, vault, fileRules, reconcile } = setup();
-    let version = 1;
-    const service = pull(() => version);
-    await service.pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
-    const moved = await commit("Archive/a.md", "x", 2, 2, "moved");
-    await service.pullOnce(session(2, [moved]));
-    if (edit !== "unchanged") {
-      await vault.writeText("a.md", "local edit");
-      if (edit === "queued") await reconcile();
-    }
-    await service.pullOnce(session(3, [await commit("a.md", "y", 3, 1, "replacement")]));
-    expect(vault.text("a.md")).toBe("replacement");
-    expect(await store.getEntryByPath("a.md")).toMatchObject({ entryId: "y" });
-    fileRules.excludedFolders = [];
-    version++;
-    await service.pullOnce(session(3, [], [moved]));
-    expect(vault.text("Archive/a.md")).toBe("moved");
-    expect(vault.text("a.md")).toBe("replacement");
-    expect([...vault.files.keys()].filter((p) => p.includes(".sync-conflict-")).map((p) => vault.text(p))).toEqual(edit === "unchanged" ? [] : ["local edit"]);
-  });
+  it.each(["unchanged", "queued", "watcher pending"])(
+    "hands a vacated included path to its new owner (%s)",
+    async (edit) => {
+      const { commit, pull, store, vault, fileRules, reconcile } = setup();
+      let version = 1;
+      const service = pull(() => version);
+      await service.pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
+      const moved = await commit("Archive/a.md", "x", 2, 2, "moved");
+      await service.pullOnce(session(2, [moved]));
+      if (edit !== "unchanged") {
+        await vault.writeText("a.md", "local edit");
+        if (edit === "queued") await reconcile();
+      }
+      await service.pullOnce(session(3, [await commit("a.md", "y", 3, 1, "replacement")]));
+      expect(vault.text("a.md")).toBe("replacement");
+      expect(await store.getEntryByPath("a.md")).toMatchObject({ entryId: "y" });
+      fileRules.excludedFolders = [];
+      version++;
+      await service.pullOnce(session(3, [], [moved]));
+      expect(vault.text("Archive/a.md")).toBe("moved");
+      expect(vault.text("a.md")).toBe("replacement");
+      expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(
+        edit === "unchanged" ? [] : ["local edit"],
+      );
+    },
+  );
 
   it("preserves edits to both files when a remote rename replaces a deferred owner", async () => {
     const { commit, pull, vault, reconcile } = setup();
-    await pull().pullOnce(session(2, [
-      await commit("a.md", "x", 1, 1, "a"), await commit("b.md", "y", 2, 1, "b"),
-    ]));
+    await pull().pullOnce(
+      session(2, [await commit("a.md", "x", 1, 1, "a"), await commit("b.md", "y", 2, 1, "b")]),
+    );
     await pull().pullOnce(session(3, [await commit("Archive/a.md", "x", 3, 2, "archived")]));
     await vault.writeText("a.md", "phone edit A");
     await vault.writeText("b.md", "phone edit B");
@@ -325,7 +351,7 @@ describe("device file selection", () => {
     const result = await pull().pullOnce(session(4, [await commit("a.md", "y", 4, 2, "replacement")]));
     expect(vault.text("a.md")).toBe("replacement");
     expect(result.conflictsCreated).toBe(2);
-    const copies = [...vault.files.keys()].filter((p) => p.includes(".sync-conflict-"));
+    const copies = vault.conflictPaths();
     expect(copies.map((p) => vault.text(p)).sort()).toEqual(["phone edit A", "phone edit B"]);
   });
 

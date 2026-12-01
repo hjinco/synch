@@ -1,25 +1,19 @@
 import { afterEach, vi } from "vitest";
-
-import type { SyncTokenResponse } from "../../../remote/client";
+import type { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { testSession } from "../../../../test-support/realtime-session";
+import { it as storeTest } from "../../../../test-support/store-test";
+import { createToken } from "../../../../test-support/sync-fixtures";
 import type {
   CommitMutationPayload,
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
 } from "../../../remote/realtime-client";
+import { SyncAutoLoop, type SyncAutoLoopDeps } from "../../auto-sync";
 import type { PushPendingMutationsResult } from "../../push-service";
 
 afterEach(() => {
   vi.useRealTimers();
 });
-
-export function createToken(): SyncTokenResponse {
-  return {
-    token: "sync-token",
-    expiresAt: 1_000,
-    vaultId: "vault-1",
-    localVaultId: "local-vault-1",
-  };
-}
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},
@@ -37,14 +31,7 @@ export function createPushResult(
   };
 }
 
-export function createFailingRealtimeClient(): {
-  openSession: (
-    _apiBaseUrl: string,
-    _token: SyncTokenResponse,
-    _lastKnownCursor: number,
-    _callbacks: SyncRealtimeCallbacks,
-  ) => Promise<SyncRealtimeSession>;
-} {
+export function createFailingRealtimeClient(): SyncAutoLoopDeps["realtimeClient"] {
   return {
     async openSession() {
       throw new Error("offline");
@@ -56,59 +43,17 @@ export function createRealtimeClient(
   onOpen?: (callbacks: SyncRealtimeCallbacks) => void,
   onSession?: (session: SyncRealtimeSession) => void,
   serverCursor = 0,
-): {
-  openSession: (
-    _apiBaseUrl: string,
-    _token: SyncTokenResponse,
-    _lastKnownCursor: number,
-    callbacks: SyncRealtimeCallbacks,
-  ) => Promise<SyncRealtimeSession>;
-} {
+): SyncAutoLoopDeps["realtimeClient"] {
   return {
     async openSession(_apiBaseUrl, _token, _lastKnownCursor, callbacks) {
       onOpen?.(callbacks);
-      const session: SyncRealtimeSession = {
+      const session: SyncRealtimeSession = testSession({
         serverCursor,
-        storageUsedBytes: 0,
-        storageLimitBytes: 100_000_000,
-        maxFileSizeBytes: 3_000_000,
-        watchStorageStatus() {},
-        unwatchStorageStatus() {},
-        watchPresence() {},
-        unwatchPresence() {},
-        updatePresence() {},
-        clearPresence() {},
         async listEntryStates() {
-          return {
-            targetCursor: 0,
-            totalEntries: 0,
-            hasMore: false,
-            nextAfter: null,
-            entries: [],
-          };
+          return { targetCursor: 0, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
         },
-        async listEntryVersions() {
-          throw new Error("auto-sync tests should not list entry versions");
-        },
-        async listDeletedEntries() {
-          throw new Error("auto-sync tests should not list deleted entries");
-        },
-        async restoreEntryVersion() {
-          throw new Error("auto-sync tests should not restore entry versions");
-	        },
-        async restoreEntryVersions() {
-          throw new Error("auto-sync tests should not restore entry versions");
-        },
-        async purgeDeletedEntries() {
-          throw new Error("auto-sync tests should not purge deleted entries");
-        },
-	        async detachLocalVault() {},
-	        async commitMutation(_mutation: CommitMutationPayload) {
-          return {
-            cursor: 1,
-            entryId: "entry-1",
-            revision: 1,
-          };
+        async commitMutation(_mutation: CommitMutationPayload) {
+          return { cursor: 1, entryId: "entry-1", revision: 1 };
         },
         async commitMutations(mutations) {
           return {
@@ -122,10 +67,75 @@ export function createRealtimeClient(
             })),
           };
         },
-        close() {},
-      };
+      });
       onSession?.(session);
       return session;
     },
   };
 }
+
+export function createAutoLoop(
+  store: ReturnType<SyncAutoLoopDeps["getSyncStore"]>,
+  options: Partial<SyncAutoLoopDeps> = {},
+) {
+  return new SyncAutoLoop({
+    getSyncStore: () => store,
+    getApiBaseUrl: () => "http://127.0.0.1:8787",
+    getSyncToken: async () => createToken(),
+    pullOnce: vi.fn(async () => {}),
+    pushPendingMutations: vi.fn(async () => createPushResult()),
+    realtimeClient: createRealtimeClient(),
+    ...options,
+  });
+}
+
+export { createToken };
+
+export function observeSessions(prepare?: (session: SyncRealtimeSession, index: number) => void) {
+  const callbacks: SyncRealtimeCallbacks[] = [];
+  const sessions: SyncRealtimeSession[] = [];
+  const closed = vi.fn();
+  const realtimeClient = createRealtimeClient(
+    (next) => callbacks.push(next),
+    (session) => {
+      session.close = vi.fn(() => closed(session));
+      prepare?.(session, sessions.length);
+      sessions.push(session);
+    },
+  );
+  return { realtimeClient, sessions, callbacks, closed };
+}
+
+function autoSyncFixture(
+  store: ReturnType<typeof createTestSyncStore>,
+  onFinish: (loop: SyncAutoLoop) => void,
+) {
+  const connection = observeSessions();
+  const pullOnce = vi.fn(async () => {});
+  const pushPendingMutations = vi.fn(async () => createPushResult());
+  return {
+    ...connection,
+    pullOnce,
+    pushPendingMutations,
+    create(options: Partial<SyncAutoLoopDeps> = {}) {
+      const loop = createAutoLoop(store, {
+        realtimeClient: connection.realtimeClient,
+        pullOnce,
+        pushPendingMutations,
+        ...options,
+      });
+      onFinish(loop);
+      return loop;
+    },
+  };
+}
+export const it = storeTest.extend<{ sync: ReturnType<typeof autoSyncFixture> }>({
+  sync: async ({ store }, use) => {
+    const loops: SyncAutoLoop[] = [];
+    try {
+      await use(autoSyncFixture(store, (loop) => loops.push(loop)));
+    } finally {
+      for (const loop of loops) loop.stop();
+    }
+  },
+});
