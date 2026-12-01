@@ -4,10 +4,14 @@ import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
+function createAdapter() {
+  const plugin = createTestPlugin();
+  return { plugin, adapter: new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES) };
+}
+
 describe("ObsidianSyncVaultAdapter", () => {
   it("compares the current note inside the host update and preserves newer content", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     const note = "\uFEFFnewer content";
     await adapter.writeText("note.md", note);
     expect(await adapter.writeTextIfUnchanged("note.md", "older content", "merge")).toBe(false);
@@ -20,8 +24,7 @@ describe("ObsidianSyncVaultAdapter", () => {
   });
 
   it("preserves malformed UTF-8 even when a lossy read would match the source text", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     const malformed = Uint8Array.of(97, 255, 98);
     const process = vi.spyOn(plugin.app.vault.adapter, "process");
     await adapter.writeBinary("note.md", malformed);
@@ -35,8 +38,7 @@ describe("ObsidianSyncVaultAdapter", () => {
   });
 
   it("distinguishes aliases of parent folders from separate files on a case-sensitive vault", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     await adapter.writeText("Notes/a.md", "first");
     await adapter.writeText("notes/a.md", "second");
     await adapter.mkdir("Notes");
@@ -49,8 +51,7 @@ describe("ObsidianSyncVaultAdapter", () => {
   });
 
   it("counts hidden siblings before renaming a parent folder", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { adapter } = createAdapter();
     await adapter.writeText("Notes/a.md", "note");
     expect(await adapter.isOnlyChild("Notes/a.md")).toBe(true);
     await adapter.writeText("Notes/.hidden", "local only");
@@ -58,8 +59,7 @@ describe("ObsidianSyncVaultAdapter", () => {
   });
 
   it("preserves a file created while an interrupted download is being installed", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     const copy = plugin.app.vault.adapter.copy.bind(plugin.app.vault.adapter);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (source, path) => {
       await adapter.writeText(path, "new edit");
@@ -74,8 +74,7 @@ describe("ObsidianSyncVaultAdapter", () => {
   });
 
   it("treats a note below a replaced parent as missing and propagates I/O errors", async () => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     const stat = vi.spyOn(plugin.app.vault.adapter, "stat");
     stat.mockRejectedValueOnce(Object.assign(new Error("not a directory"), { code: "ENOTDIR" }));
     expect(await adapter.statKind("replaced/note.md")).toBe(null);
@@ -88,8 +87,7 @@ describe("ObsidianSyncVaultAdapter", () => {
     Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
     new Error("Native copy failed"),
   ])("propagates a copy error after it writes a partial destination (%s)", async (failure) => {
-    const plugin = createTestPlugin();
-    const adapter = new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES);
+    const { plugin, adapter } = createAdapter();
     const partial = Uint8Array.of(1);
     vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (_source, path) => {
       await adapter.writeBinary(path, partial);

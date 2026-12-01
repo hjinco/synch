@@ -16,11 +16,25 @@ import { t } from "../i18n";
 import { SyncController } from "./sync-controller";
 import { SynchPluginController } from "./plugin-controller";
 import {
-  initializePluginController,
   createConnectedPlugin,
+  mockStoredConnection,
+  initializePluginController,
+  startPluginController,
   mockOnlineReadinessRequests,
+  mockRequests,
+  sessionResponse,
+  bootstrapResponse,
   storedConnection,
 } from "./__tests__/readiness-helpers";
+
+const syncRuntime = SyncController.prototype;
+
+function mockStoredVaultStartup() {
+  mockStoredConnection();
+  const initializeStore = vi.spyOn(syncRuntime, "initializeStore").mockResolvedValue();
+  const startSync = vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
+  return { initializeStore, startSync };
+}
 
 describe("SynchPluginController readiness reconciliation", () => {
   beforeEach(() => {
@@ -35,16 +49,9 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("migrates legacy credentials before authenticating and restoring the vault", async () => {
     const plugin = await createConnectedPlugin({}, { legacySecrets: true });
     mockOnlineReadinessRequests();
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    vi.spyOn(SyncController.prototype, "initializeStore").mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    mockStoredConnection();
+    vi.spyOn(syncRuntime, "initializeStore").mockResolvedValue();
+    const controller = await startPluginController(plugin);
 
     await expect(new ObsidianAuthSessionTokenStore(plugin).read()).resolves.toBe("stored-token");
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toEqual({
@@ -123,7 +130,7 @@ describe("SynchPluginController readiness reconciliation", () => {
 
       const page = view.refresh("manual");
       await pageRequested.promise;
-      const pause = vi.spyOn(SyncController.prototype, "stopAutoSyncAndMarkPaused");
+      const pause = vi.spyOn(syncRuntime, "stopAutoSyncAndMarkPaused");
       controller.queueAutoSyncResume();
       await vi.waitFor(() => expect(pause).toHaveBeenCalledOnce());
       sendPage.resolve();
@@ -135,7 +142,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       await view.refresh();
       expect(list).toHaveBeenCalledOnce();
 
-      vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
+      vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
       await controller.setSyncEnabled(true);
       expect(list).toHaveBeenCalledTimes(2);
     } finally {
@@ -152,21 +159,8 @@ describe("SynchPluginController readiness reconciliation", () => {
         throw new Error("Failed to fetch");
       }),
     );
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    const initializeStore = vi
-      .spyOn(SyncController.prototype, "initializeStore")
-      .mockResolvedValue();
-    const startSync = vi
-      .spyOn(SyncController.prototype, "ensureAutoSyncState")
-      .mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    const { initializeStore, startSync } = mockStoredVaultStartup();
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(t("network.requiredDesc"));
@@ -180,24 +174,11 @@ describe("SynchPluginController readiness reconciliation", () => {
       syncEnabled: false,
     });
     mockOnlineReadinessRequests();
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    const initializeStore = vi
-      .spyOn(SyncController.prototype, "initializeStore")
-      .mockResolvedValue();
-    const startSync = vi
-      .spyOn(SyncController.prototype, "ensureAutoSyncState")
-      .mockResolvedValue();
+    const { initializeStore, startSync } = mockStoredVaultStartup();
     const stopAutoSyncAndMarkPaused = vi
-      .spyOn(SyncController.prototype, "stopAutoSyncAndMarkPaused")
+      .spyOn(syncRuntime, "stopAutoSyncAndMarkPaused")
       .mockImplementation(() => {});
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
 
     expect(controller.getAuthStatusLabel()).toBe(
@@ -216,19 +197,9 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("refreshes file-size blocked UI after the stored sync store is initialized", async () => {
     const plugin = await createConnectedPlugin();
     mockOnlineReadinessRequests();
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    vi.spyOn(SyncController.prototype, "initializeStore").mockResolvedValue();
-    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
+    mockStoredVaultStartup();
     const emitUiEvent = vi.fn();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-      emitUiEvent,
-    });
-
-    await initializePluginController(controller);
+    const controller = await startPluginController(plugin, { emitUiEvent });
     emitUiEvent.mockClear();
     await controller.ensureAutoSyncState();
 
@@ -240,59 +211,12 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("revalidates auth, restores the stored vault, and starts sync after reconnect", async () => {
     let offline = true;
     const plugin = await createConnectedPlugin();
-    const request = vi.fn(async (input: unknown) => {
-      if (offline) {
-        throw new Error("Failed to fetch");
-      }
-
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
-
-      if (url.endsWith("/v1/vaults/vault-1/bootstrap")) {
-        return {
-          status: 200,
-          json: {
-            vault: {
-              id: "vault-1",
-              name: "Recovered",
-              activeKeyVersion: 1,
-              createdAt: "2026-04-22T00:00:00.000Z",
-            },
-            wrappers: [],
-          },
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
-    });
-    setRequestUrlMock(request);
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
+    mockRequests(
+      { "/api/auth/get-session": sessionResponse, "/v1/vaults/vault-1/bootstrap": bootstrapResponse },
+      () => offline,
     );
-    const initializeStore = vi
-      .spyOn(SyncController.prototype, "initializeStore")
-      .mockResolvedValue();
-    const startSync = vi
-      .spyOn(SyncController.prototype, "ensureAutoSyncState")
-      .mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    const { initializeStore, startSync } = mockStoredVaultStartup();
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
     expect(controller.getSyncState()).toBe("offline");
 
@@ -315,25 +239,12 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("resumes an active stored vault without reinitializing the sync store", async () => {
     const plugin = await createConnectedPlugin();
     mockOnlineReadinessRequests();
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    const initializeStore = vi
-      .spyOn(SyncController.prototype, "initializeStore")
-      .mockResolvedValue();
-    vi.spyOn(SyncController.prototype, "hasStore")
-      .mockReturnValueOnce(false)
-      .mockReturnValue(true);
-    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
-    const resumeAutoSync = vi
-      .spyOn(SyncController.prototype, "resumeAutoSync")
-      .mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    mockStoredConnection();
+    const initializeStore = vi.spyOn(syncRuntime, "initializeStore").mockResolvedValue();
+    vi.spyOn(syncRuntime, "hasStore").mockReturnValueOnce(false).mockReturnValue(true);
+    vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
+    const resumeAutoSync = vi.spyOn(syncRuntime, "resumeAutoSync").mockResolvedValue();
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
     controller.queueAutoSyncResume();
     await flushPromises();
@@ -345,65 +256,22 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("disconnects the remote vault before signing out", async () => {
     const events: string[] = [];
     const plugin = await createConnectedPlugin();
-    const request = vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
-
-      if (url.endsWith("/v1/vaults/vault-1/bootstrap")) {
-        return {
-          status: 200,
-          json: {
-            vault: {
-              id: "vault-1",
-              name: "Recovered",
-              activeKeyVersion: 1,
-              createdAt: "2026-04-22T00:00:00.000Z",
-            },
-            wrappers: [],
-          },
-        };
-      }
-
-      if (url.endsWith("/api/auth/sign-out")) {
+    mockRequests({
+      "/api/auth/get-session": sessionResponse,
+      "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
+      "/api/auth/sign-out": () => {
         events.push("sign-out");
-        return {
-          status: 200,
-          json: {},
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
+        return { status: 200, json: {} };
+      },
     });
-    setRequestUrlMock(request);
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    vi.spyOn(SyncController.prototype, "initializeStore").mockResolvedValue();
-    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
-    vi.spyOn(SyncController.prototype, "resetLocalSyncState").mockResolvedValue();
+    mockStoredVaultStartup();
+    vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
     const detachLocalVaultFromServer = vi
-      .spyOn(SyncController.prototype, "detachLocalVaultFromServer")
+      .spyOn(syncRuntime, "detachLocalVaultFromServer")
       .mockImplementation(async () => {
         events.push("detach");
       });
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
     await controller.signOutDevice();
 
@@ -414,51 +282,17 @@ describe("SynchPluginController readiness reconciliation", () => {
 
   it("disconnects locally when the stored remote vault is no longer available", async () => {
     const plugin = await createConnectedPlugin();
-    setRequestUrlMock(
-      vi.fn(async (input: unknown) => {
-        const url = String((input as { url?: string }).url ?? "");
-        if (url.endsWith("/api/auth/get-session")) {
-          return {
-            status: 200,
-            json: {
-              session: { id: "session-1" },
-              user: {
-                id: "user-1",
-                email: "user@example.com",
-                name: "User One",
-              },
-            },
-          };
-        }
-
-        if (url.endsWith("/v1/vaults/vault-1/bootstrap")) {
-          return {
-            status: 404,
-            json: {
-              error: "not_found",
-              message: "vault not found",
-            },
-          };
-        }
-
-        throw new Error(`unexpected request ${url}`);
+    mockRequests({
+      "/api/auth/get-session": sessionResponse,
+      "/v1/vaults/vault-1/bootstrap": () => ({
+        status: 404,
+        json: { error: "not_found", message: "vault not found" },
       }),
-    );
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    const resetLocalSyncState = vi
-      .spyOn(SyncController.prototype, "resetLocalSyncState")
-      .mockResolvedValue();
-    const startSync = vi
-      .spyOn(SyncController.prototype, "ensureAutoSyncState")
-      .mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
     });
-
-    await initializePluginController(controller);
+    mockStoredConnection();
+    const resetLocalSyncState = vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const startSync = vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
 
     expect(controller.hasConnectedRemoteVault()).toBe(false);
@@ -474,67 +308,17 @@ describe("SynchPluginController readiness reconciliation", () => {
 
   it("disconnects locally when sync token issuance can no longer access the active vault", async () => {
     const plugin = await createConnectedPlugin();
-    const request = vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
-
-      if (url.endsWith("/v1/vaults/vault-1/bootstrap")) {
-        return {
-          status: 200,
-          json: {
-            vault: {
-              id: "vault-1",
-              name: "Recovered",
-              activeKeyVersion: 1,
-              createdAt: "2026-04-22T00:00:00.000Z",
-            },
-            wrappers: [],
-          },
-        };
-      }
-
-      if (url.endsWith("/v1/sync/token")) {
-        return {
-          status: 403,
-          json: {
-            error: "forbidden",
-            message: "vault access denied",
-          },
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
+    mockRequests({
+      "/api/auth/get-session": sessionResponse,
+      "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
+      "/v1/sync/token": () => ({ status: 403, json: { error: "forbidden", message: "vault access denied" } }),
     });
-    setRequestUrlMock(request);
-    vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(
-      storedConnection(),
-    );
-    vi.spyOn(SyncController.prototype, "readLocalVaultId").mockResolvedValue(
-      "local-vault-1",
-    );
-    vi.spyOn(SyncController.prototype, "initializeStore").mockResolvedValue();
-    vi.spyOn(SyncController.prototype, "ensureAutoSyncState").mockResolvedValue();
-    const resetLocalSyncState = vi
-      .spyOn(SyncController.prototype, "resetLocalSyncState")
-      .mockResolvedValue();
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-
-    await initializePluginController(controller);
+    mockStoredConnection();
+    vi.spyOn(syncRuntime, "readLocalVaultId").mockResolvedValue("local-vault-1");
+    vi.spyOn(syncRuntime, "initializeStore").mockResolvedValue();
+    vi.spyOn(syncRuntime, "ensureAutoSyncState").mockResolvedValue();
+    const resetLocalSyncState = vi.spyOn(syncRuntime, "resetLocalSyncState").mockResolvedValue();
+    const controller = await startPluginController(plugin);
     await controller.ensureAutoSyncState();
     await expect(controller.getSyncTokenForActiveRemoteVault()).rejects.toThrow(
       "vault access denied",

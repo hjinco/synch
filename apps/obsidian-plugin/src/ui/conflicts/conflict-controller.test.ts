@@ -9,6 +9,8 @@ import type { ConflictAction } from "./conflict-files";
 import type { ConflictPreview } from "./conflict-preview";
 import type { WorkspaceLeaf } from "obsidian";
 
+const copyPath = "note.sync-conflict-20260424-001419.md";
+
 interface FakeFile {
   path: string;
   content: string | Uint8Array;
@@ -118,39 +120,35 @@ function createPlugin(vault: ReturnType<typeof createVault>) {
   } as unknown as Plugin;
 }
 
+function vaultFile(path: string, content: FakeFile["content"], mtime: number, size = content.length): FakeFile {
+  return { path, content, mtime, size };
+}
+
 function createController(vault: ReturnType<typeof createVault>) {
   return new SynchConflictController({ plugin: createPlugin(vault) });
 }
 
+function createAppendedConflict() {
+  return createVault([vaultFile("note.md", "one\n", 1), vaultFile(copyPath, "one\ncopy\n", 2)]);
+}
+
+async function resolvePreview(controller: SynchConflictController, path: string, action: ConflictAction) {
+  await controller.resolveConflict(path, action, await controller.previewConflict(path));
+}
+
 describe("SynchConflictController resolution", () => {
   it("keeps the original by deleting only the copy", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "original\n", mtime: 1, size: 9 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "copy\n",
-        mtime: 2,
-        size: 5,
-      },
-    ]);
+    const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "note.sync-conflict-20260424-001419.md",
-      "keep-original",
-      await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-    );
+    await resolvePreview(controller, copyPath, "keep-original");
 
     expect(vault.files.get("note.md")?.content).toBe("original\n");
-    expect(vault.files.has("note.sync-conflict-20260424-001419.md")).toBe(false);
+    expect(vault.files.has(copyPath)).toBe(false);
   });
 
   it("preserves the copy when the original disappears after previewing keep-original", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
-    const vault = createVault([
-      { path: "note.md", content: "original\n", mtime: 1, size: 9 },
-      { path: copyPath, content: "copy\n", mtime: 2, size: 5 },
-    ]);
+    const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
     const displayed = await controller.previewConflict(copyPath);
@@ -172,46 +170,25 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("keeps the copy by overwriting the original and removing the copy", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "original\n", mtime: 1, size: 9 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "copy\n",
-        mtime: 2,
-        size: 5,
-      },
-    ]);
+    const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "note.sync-conflict-20260424-001419.md",
-      "keep-copy",
-      await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-    );
+    await resolvePreview(controller, copyPath, "keep-copy");
 
     expect(await vault.cachedRead({ path: "note.md" })).toBe("copy\n");
-    expect(vault.files.has("note.sync-conflict-20260424-001419.md")).toBe(false);
+    expect(vault.files.has(copyPath)).toBe(false);
   });
 
   it("keeps binary conflict copies byte-for-byte", async () => {
     const originalBytes = new Uint8Array([0x00, 0x7f, 0x80]);
     const copyBytes = new Uint8Array([0xff, 0x00, 0x81, 0x42]);
     const vault = createVault([
-      { path: "image.png", content: originalBytes, mtime: 1, size: originalBytes.length },
-      {
-        path: "image.sync-conflict-20260424-001419.png",
-        content: copyBytes,
-        mtime: 2,
-        size: copyBytes.length,
-      },
+      vaultFile("image.png", originalBytes, 1),
+      vaultFile("image.sync-conflict-20260424-001419.png", copyBytes, 2),
     ]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "image.sync-conflict-20260424-001419.png",
-      "keep-copy",
-      await controller.previewConflict("image.sync-conflict-20260424-001419.png"),
-    );
+    await resolvePreview(controller, "image.sync-conflict-20260424-001419.png", "keep-copy");
 
     expect(Array.from(vault.files.get("image.png")?.content as Uint8Array))
       .toEqual(Array.from(copyBytes));
@@ -219,21 +196,10 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("recreates a deleted original when the copy is kept", async () => {
-    const vault = createVault([
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "copy\n",
-        mtime: 2,
-        size: 5,
-      },
-    ]);
+    const vault = createVault([vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "note.sync-conflict-20260424-001419.md",
-      "keep-copy",
-      await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-    );
+    await resolvePreview(controller, copyPath, "keep-copy");
 
     expect(await vault.cachedRead({ path: "note.md" })).toBe("copy\n");
   });
@@ -241,82 +207,46 @@ describe("SynchConflictController resolution", () => {
   it("refuses to merge when the original is not a prefix of the copy", async () => {
     // Without a stored common ancestor there is no way to know which side made
     // which change, so a rewrite must not be reported as a merge.
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "two\n",
-        mtime: 2,
-        size: 4,
-      },
-    ]);
+    const vault = createVault([vaultFile("note.md", "one\n", 1), vaultFile(copyPath, "two\n", 2)]);
     const controller = createController(vault);
 
-    await expect(
-      controller.resolveConflict(
-        "note.sync-conflict-20260424-001419.md",
-        "merge",
-        await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-      ),
-    ).rejects.toThrow();
+    const displayed = await controller.previewConflict(copyPath);
+    await expect(controller.resolveConflict(copyPath, "merge", displayed)).rejects.toThrow();
 
     // Nothing was written and nothing was deleted.
     expect(vault.files.get("note.md")?.content).toBe("one\n");
-    expect(vault.files.has("note.sync-conflict-20260424-001419.md")).toBe(true);
+    expect(vault.files.has(copyPath)).toBe(true);
   });
 
   it("refuses to merge when the copy rewrote a line, even though the copy is longer", async () => {
     const vault = createVault([
-      { path: "note.md", content: "Title\n\nbody\n", mtime: 1, size: 15 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "New title\n\nbody\nmore\n",
-        mtime: 2,
-        size: 24,
-      },
+      vaultFile("note.md", "Title\n\nbody\n", 1, 15),
+      vaultFile(copyPath, "New title\n\nbody\nmore\n", 2, 24),
     ]);
     const controller = createController(vault);
 
-    await expect(
-      controller.resolveConflict(
-        "note.sync-conflict-20260424-001419.md",
-        "merge",
-        await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-      ),
-    ).rejects.toThrow();
+    const displayed = await controller.previewConflict(copyPath);
+    await expect(controller.resolveConflict(copyPath, "merge", displayed)).rejects.toThrow();
     expect(vault.files.get("note.md")?.content).toBe("Title\n\nbody\n");
   });
 
   it("merges when the copy only appended to the original, losing nothing", async () => {
     const vault = createVault([
-      { path: "note.md", content: "Title\n\nbody\n", mtime: 1, size: 15 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "Title\n\nbody\nappended\n",
-        mtime: 2,
-        size: 24,
-      },
+      vaultFile("note.md", "Title\n\nbody\n", 1, 15),
+      vaultFile(copyPath, "Title\n\nbody\nappended\n", 2, 24),
     ]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "note.sync-conflict-20260424-001419.md",
-      "merge",
-      await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-    );
+    await resolvePreview(controller, copyPath, "merge");
 
     expect(vault.files.get("note.md")?.content).toBe("Title\n\nbody\nappended\n");
-    expect(vault.files.has("note.sync-conflict-20260424-001419.md")).toBe(false);
+    expect(vault.files.has(copyPath)).toBe(false);
   });
 
   it("aborts merge and preserves both files when the original changes during the copy read", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
     const copyContent = "one\nfrom copy\n";
     const concurrentContent = "one\nconcurrent edit\n";
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: copyContent, mtime: 2, size: copyContent.length },
-    ]);
+    const vault = createVault([vaultFile("note.md", "one\n", 1), vaultFile(copyPath, copyContent, 2)]);
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
     const readBinary = vault.readBinary;
@@ -341,11 +271,7 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("checks the original inside the atomic merge update, not before it", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-    ]);
+    const vault = createAppendedConflict();
     const process = vault.process;
     const processSpy = vi.spyOn(vault, "process").mockImplementation(async (target, update) => {
       // An edit lands after any preflight checks but before process acquires
@@ -367,11 +293,7 @@ describe("SynchConflictController resolution", () => {
   it.each(["original", "copy"] as const)(
     "aborts without writing or deleting when the %s differs from the displayed preview",
     async (side) => {
-      const copyPath = "note.sync-conflict-20260424-001419.md";
-      const vault = createVault([
-        { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-        { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-      ]);
+      const vault = createAppendedConflict();
       const processSpy = vi.spyOn(vault, "process");
       const controller = createController(vault);
       const displayed = await controller.previewConflict(copyPath);
@@ -392,11 +314,7 @@ describe("SynchConflictController resolution", () => {
   );
 
   it("rejects merging without a displayed preview", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-    ]);
+    const vault = createAppendedConflict();
     const controller = createController(vault);
 
     await expect(controller.resolveConflict(copyPath, "merge", undefined as unknown as ConflictPreview))
@@ -407,11 +325,7 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("preserves the copy if the merge write fails", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-    ]);
+    const vault = createAppendedConflict();
     vi.spyOn(vault, "process").mockRejectedValue(new Error("Write failed"));
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
@@ -424,11 +338,7 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("waits for the merge write and revalidates both files before deleting", async () => {
-    const copyPath = "note.sync-conflict-20260424-001419.md";
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-    ]);
+    const vault = createAppendedConflict();
     let finishWrite!: () => void;
     const writeReady = new Promise<void>((resolve) => { finishWrite = resolve; });
     const process = vault.process;
@@ -455,30 +365,18 @@ describe("SynchConflictController resolution", () => {
   });
 
   it("removes the copy through the trash, respecting the user's preference", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "original\n", mtime: 1, size: 9 },
-      {
-        path: "note.sync-conflict-20260424-001419.md",
-        content: "copy\n",
-        mtime: 2,
-        size: 5,
-      },
-    ]);
+    const vault = createVault([vaultFile("note.md", "original\n", 1), vaultFile(copyPath, "copy\n", 2)]);
     const controller = createController(vault);
 
-    await controller.resolveConflict(
-      "note.sync-conflict-20260424-001419.md",
-      "keep-original",
-      await controller.previewConflict("note.sync-conflict-20260424-001419.md"),
-    );
+    await resolvePreview(controller, copyPath, "keep-original");
 
     // A conflict copy is the only record of unmerged content, so discarding it
     // must go through FileManager rather than a hard delete.
-    expect(vault.trashed).toEqual(["note.sync-conflict-20260424-001419.md"]);
+    expect(vault.trashed).toEqual([copyPath]);
   });
 
   it("rejects a path that is not a conflict copy", async () => {
-    const vault = createVault([{ path: "note.md", content: "x\n", mtime: 1, size: 2 }]);
+    const vault = createVault([vaultFile("note.md", "x\n", 1)]);
     const controller = createController(vault);
 
     await expect(controller.previewConflict("note.md")).rejects.toThrow();
@@ -488,30 +386,20 @@ describe("SynchConflictController resolution", () => {
 
 describe("SynchConflictController preview", () => {
   it("reports a mergeable pair when the copy only appended", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "a\nb\n", mtime: 1, size: 4 },
-      { path: "note.sync-conflict-20260424-001419.md", content: "a\nb\nc\n", mtime: 2, size: 6 },
-    ]);
+    const vault = createVault([vaultFile("note.md", "a\nb\n", 1), vaultFile(copyPath, "a\nb\nc\n", 2)]);
     const controller = createController(vault);
 
-    const preview = await controller.previewConflict(
-      "note.sync-conflict-20260424-001419.md",
-    );
+    const preview = await controller.previewConflict(copyPath);
 
     expect(preview).not.toBeNull();
     expect(preview?.merged).toBe("a\nb\nc\n");
   });
 
   it("reports no merge for edits that rewrite existing lines", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: "note.sync-conflict-20260424-001419.md", content: "two\n", mtime: 2, size: 4 },
-    ]);
+    const vault = createVault([vaultFile("note.md", "one\n", 1), vaultFile(copyPath, "two\n", 2)]);
     const controller = createController(vault);
 
-    const preview = await controller.previewConflict(
-      "note.sync-conflict-20260424-001419.md",
-    );
+    const preview = await controller.previewConflict(copyPath);
 
     expect(preview?.merged).toBeNull();
   });
@@ -519,8 +407,8 @@ describe("SynchConflictController preview", () => {
   it("captures binary bytes without offering a text merge", async () => {
     const bytes = new Uint8Array([0xff, 0xfe, 0x00, 0x01]);
     const vault = createVault([
-      { path: "image.png", content: bytes, mtime: 1, size: 4 },
-      { path: "image.sync-conflict-20260424-001419.png", content: bytes, mtime: 2, size: 4 },
+      vaultFile("image.png", bytes, 1, 4),
+      vaultFile("image.sync-conflict-20260424-001419.png", bytes, 2, 4),
     ]);
     const controller = createController(vault);
 
@@ -532,17 +420,14 @@ describe("SynchConflictController preview", () => {
 
 describe("SynchConflictController listing", () => {
   it("hides a conflict for this session only", async () => {
-    const vault = createVault([
-      { path: "note.md", content: "a\n", mtime: 1, size: 2 },
-      { path: "note.sync-conflict-20260424-001419.md", content: "b\n", mtime: 2, size: 2 },
-    ]);
+    const vault = createVault([vaultFile("note.md", "a\n", 1), vaultFile(copyPath, "b\n", 2)]);
     const controller = createController(vault);
 
     expect(await controller.listConflicts()).toHaveLength(1);
-    controller.hideConflict("note.sync-conflict-20260424-001419.md");
+    controller.hideConflict(copyPath);
     expect(await controller.listConflicts()).toHaveLength(0);
     // Hiding does not touch the file.
-    expect(vault.files.has("note.sync-conflict-20260424-001419.md")).toBe(true);
+    expect(vault.files.has(copyPath)).toBe(true);
   });
 });
 
@@ -584,17 +469,10 @@ describe("SynchConflictController pane", () => {
 });
 
 describe("reviewed conflict snapshots", () => {
-  const copyPath = "note.sync-conflict-20260424-001419.md";
   const actions: ConflictAction[] = ["keep-original", "keep-copy", "merge"];
-  function fixture() {
-    return createVault([
-      { path: "note.md", content: "one\n", mtime: 1, size: 4 },
-      { path: copyPath, content: "one\ncopy\n", mtime: 2, size: 9 },
-    ]);
-  }
 
   it.each(actions)("passes the preview through the real plugin controller for %s", async (action) => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     const facade: ConflictViewController = new SynchPluginController({
       plugin: createPlugin(vault), refreshUi: vi.fn(),
     });
@@ -607,7 +485,7 @@ describe("reviewed conflict snapshots", () => {
 
   it.each(actions.flatMap((action) => ["note.md", copyPath].map((path) => ({ action, path }))))(
     "rejects $action if $path changed, even with unchanged size and mtime", async ({ action, path }) => {
-      const vault = fixture();
+      const vault = createAppendedConflict();
       const controller = createController(vault);
       const displayed = await controller.previewConflict(copyPath);
       const changed = (vault.files.get(path)!.content as string).replace("one", "new");
@@ -620,8 +498,8 @@ describe("reviewed conflict snapshots", () => {
 
   it.each(["keep-original", "keep-copy"] as const)("validates binary snapshots for %s", async (action) => {
     const vault = createVault([
-      { path: "note.md", content: new Uint8Array([0xff, 1]), mtime: 1, size: 2 },
-      { path: copyPath, content: new Uint8Array([0xff, 2]), mtime: 2, size: 2 },
+      vaultFile("note.md", new Uint8Array([0xff, 1]), 1),
+      vaultFile(copyPath, new Uint8Array([0xff, 2]), 2),
     ]);
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
@@ -633,7 +511,7 @@ describe("reviewed conflict snapshots", () => {
   });
 
   it("does not overwrite an original created while a missing-original preview is open", async () => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     await vault.delete({ path: "note.md" });
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
@@ -645,7 +523,7 @@ describe("reviewed conflict snapshots", () => {
   });
 
   it("checks the original inside the atomic keep-copy update", async () => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
     const process = vault.process;
@@ -659,7 +537,7 @@ describe("reviewed conflict snapshots", () => {
   });
 
   it.each(["keep-copy", "merge"] as const)("preserves copy edits made during the %s write", async (action) => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
     const process = vault.process;
@@ -674,7 +552,7 @@ describe("reviewed conflict snapshots", () => {
   });
 
   it("does not use a comparison for a different conflict copy", async () => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     const controller = createController(vault);
     const displayed = await controller.previewConflict(copyPath);
     const other = "note.sync-conflict-20260424-001419-2.md";
@@ -684,12 +562,12 @@ describe("reviewed conflict snapshots", () => {
   });
 
   it("retains UTF-8 BOMs and CRLF when keeping a text copy", async () => {
-    const vault = fixture();
+    const vault = createAppendedConflict();
     const controller = createController(vault);
     const content = "\uFEFFone\r\ncopy\r\n";
     await vault.modify({ path: "note.md" }, "\uFEFFone\r\n");
     await vault.modify({ path: copyPath }, content);
-    await controller.resolveConflict(copyPath, "keep-copy", await controller.previewConflict(copyPath));
+    await resolvePreview(controller, copyPath, "keep-copy");
     expect(await vault.readBinary({ path: "note.md" })).toEqual(new TextEncoder().encode(content).buffer);
   });
 

@@ -2,15 +2,21 @@ import { App } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { VaultKeyRequest } from "@synch/sync-client/remote";
 import {
-  getButtonComponents, getCreatedElements, getCreatedElementTexts,
-  getOpenModals, getTextComponents, resetObsidianMocks,
+  buttonTexts,
+  findLatestButton,
+  getButtonComponents,
+  getCreatedElementTexts,
+  getCreatedElements,
+  getOpenModals,
+  getTextComponents,
+  resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 import { openConnectVaultModal } from "./connect-vault-modal";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-const button = (label: string) => getButtonComponents().findLast((entry) => entry.text === label)!;
+const button = (label: string) => findLatestButton(label)!;
 const inlineError = (message: string) => getCreatedElements().some((element) =>
   element.classes.includes("synch-modal-error") && element.text === message,
 );
@@ -30,19 +36,23 @@ function setup(status: "active" | "pending_key" = "active") {
     connect: vi.fn(async () => true),
   };
   const open = () => openConnectVaultModal(new App(), flow as unknown as ConnectVaultFlow, null);
-  return { item, flow, open };
+  async function selectTeamVault() {
+    const result = open();
+    await tick();
+    await button("Team notes").click();
+    return { result };
+  }
+  return { item, flow, open, selectTeamVault };
 }
 
 beforeEach(resetObsidianMocks);
 
 describe("connect vault onboarding", () => {
   it.each(["click", "Enter"])("shows a spinner during %s submission and clears it after failure", async (method) => {
-    const { open, flow } = setup();
+    const { selectTeamVault, flow } = setup();
     let fail!: (error: Error) => void;
     flow.connect.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
-    void open();
-    await tick();
-    await button("Team notes").click();
+    await selectTeamVault();
     const submitButton = button(t("vault.connect"));
     const submission = method === "click"
       ? submitButton.click()
@@ -61,16 +71,14 @@ describe("connect vault onboarding", () => {
   });
 
   it("offers password connection without recovery controls on older servers", async () => {
-    const { item, open } = setup();
+    const { item, selectTeamVault } = setup();
     item.sharingEnabled = false;
     item.vault.personal = true;
     item.vault.shared = false;
     item.organizationName = "";
-    const result = open();
-    await tick();
-    await button("Team notes").click();
+    const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(1);
-    expect(getButtonComponents().map(entry => entry.text)).not.toContain(t("sharing.recovery"));
+    expect(buttonTexts()).not.toContain(t("sharing.recovery"));
     getOpenModals().at(-1)?.close();
     await expect(result).resolves.toBe(false);
   });
@@ -81,9 +89,7 @@ describe("connect vault onboarding", () => {
     await tick();
     expect(getTextComponents()).toHaveLength(0);
     expect(flow.blockingReason).not.toHaveBeenCalled();
-    expect(getButtonComponents().map((entry) => entry.text)).toEqual([
-      t("sharing.refresh"), "Team notes", t("sharing.refresh"),
-    ]);
+    expect(buttonTexts()).toEqual([t("sharing.refresh"), "Team notes", t("sharing.refresh")]);
     await button("Team notes").click();
     expect(getTextComponents()).toHaveLength(1);
     await button(t("vault.allVaults")).click();
@@ -92,10 +98,8 @@ describe("connect vault onboarding", () => {
   });
 
   it("shows organizations and invitation labels, and connects on Enter", async () => {
-    const { open, flow } = setup();
-    const result = open();
-    await tick();
-    await button("Team notes")?.click();
+    const { selectTeamVault, flow } = setup();
+    const { result } = await selectTeamVault();
     expect(getCreatedElementTexts()).toContain("Team");
     await getTextComponents().at(-1)?.change("my password");
     await getTextComponents().at(-1)?.pressKey("Enter");
@@ -104,11 +108,9 @@ describe("connect vault onboarding", () => {
   });
 
   it("shows connection errors inline and lets the user retry or cancel", async () => {
-    const { open, flow } = setup();
+    const { selectTeamVault, flow } = setup();
     flow.connect.mockRejectedValueOnce(new Error("Wrong password"));
-    const result = open();
-    await tick();
-    await button("Team notes")?.click();
+    const { result } = await selectTeamVault();
     await getTextComponents().at(-1)?.change("wrong");
     await button(t("vault.connect")).click();
     expect(inlineError("Wrong password")).toBe(true);
@@ -117,12 +119,10 @@ describe("connect vault onboarding", () => {
   });
 
   it("cannot cancel, change the selected vault, or submit twice while connecting", async () => {
-    const { open, flow } = setup();
+    const { selectTeamVault, flow } = setup();
     let finish!: (connected: boolean) => void;
     flow.connect.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-    const result = open();
-    await tick();
-    await button("Team notes")?.click();
+    const { result } = await selectTeamVault();
     const submit = button(t("vault.connect")).click();
     await tick();
     expect(button(t("vault.allVaults")).disabled).toBe(true);
@@ -136,12 +136,10 @@ describe("connect vault onboarding", () => {
   });
 
   it("guides pending access through request, verified code, approval, and personal password", async () => {
-    const { open, flow } = setup("pending_key");
+    const { selectTeamVault, flow } = setup("pending_key");
     const request = { status: "pending", expiresAt: Date.now() + 60_000 } as VaultKeyRequest;
     flow.request.mockImplementation(async () => { flow.localRequest.mockResolvedValue(request); });
-    const result = open();
-    await tick();
-    await button("Team notes")?.click();
+    const { result } = await selectTeamVault();
     expect(getTextComponents()).toHaveLength(0);
     await button(t("sharing.request")).click();
     expect(flow.request).toHaveBeenCalledWith("vault");
@@ -158,33 +156,27 @@ describe("connect vault onboarding", () => {
   });
 
   it("resumes an approved request when the picker is reopened", async () => {
-    const { open, flow } = setup("pending_key");
+    const { selectTeamVault, flow } = setup("pending_key");
     flow.localRequest.mockResolvedValue({ status: "approved", expiresAt: Date.now() + 60_000 } as VaultKeyRequest);
-    void open();
-    await tick();
-    await button("Team notes")?.click();
+    await selectTeamVault();
     expect(button(t("vault.saveAndConnect"))).toBeDefined();
     expect(flow.verificationCode).not.toHaveBeenCalled();
     expect(flow.request).not.toHaveBeenCalled();
   });
 
   it("offers explicit replacement when a saved request is missing on the server", async () => {
-    const { open, flow } = setup("pending_key");
+    const { selectTeamVault, flow } = setup("pending_key");
     flow.localRequest.mockRejectedValueOnce(new Error("Request not found"));
-    void open();
-    await tick();
-    await button("Team notes")?.click();
+    await selectTeamVault();
     expect(inlineError("Request not found")).toBe(true);
     await button(t("sharing.restart")).click();
     expect(flow.request).toHaveBeenCalledWith("vault", true);
   });
 
   it("shows an empty-vault explanation without password or approval controls when blocked", async () => {
-    const { open, flow } = setup("pending_key");
+    const { selectTeamVault, flow } = setup("pending_key");
     flow.blockingReason.mockResolvedValue(t("vault.invitedNeedsEmpty"));
-    void open();
-    await tick();
-    await button("Team notes")?.click();
+    await selectTeamVault();
     expect(getCreatedElementTexts()).toContain(t("vault.invitedNeedsEmpty"));
     expect(getTextComponents()).toHaveLength(0);
     expect(getButtonComponents().some((entry) => entry.text === t("sharing.request"))).toBe(false);
@@ -203,10 +195,8 @@ describe("connect vault onboarding", () => {
   });
 
   it("does not reveal request codes or submit after the account changes", async () => {
-    const { open, flow } = setup("pending_key");
-    void open();
-    await tick();
-    await button("Team notes")?.click();
+    const { selectTeamVault, flow } = setup("pending_key");
+    await selectTeamVault();
     flow.assertCurrentAccount.mockImplementation(() => { throw new Error(t("sharing.accountChanged")); });
     await button(t("sharing.request")).click();
     expect(flow.request).not.toHaveBeenCalled();

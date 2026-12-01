@@ -556,53 +556,38 @@ export class Setting {
     return this;
   }
 
-  addButton(callback: (button: MockButtonComponent) => void): this {
-    const button = new MockButtonComponent();
-    buttonComponents.push(button);
-    callback(button);
+  private addComponent<T>(components: T[], component: T, configure: (component: T) => void): this {
+    components.push(component);
+    configure(component);
     return this;
+  }
+
+  addButton(callback: (button: MockButtonComponent) => void): this {
+    return this.addComponent(buttonComponents, new MockButtonComponent(), callback);
   }
 
   addExtraButton(callback: (button: MockExtraButtonComponent) => void): this {
-    const button = new MockExtraButtonComponent();
-    extraButtonComponents.push(button);
-    callback(button);
-    return this;
+    return this.addComponent(extraButtonComponents, new MockExtraButtonComponent(), callback);
   }
 
   addText(callback: (text: MockTextComponent) => void): this {
-    const text = new MockTextComponent();
-    textComponents.push(text);
-    callback(text);
-    return this;
+    return this.addComponent(textComponents, new MockTextComponent(), callback);
   }
 
   addTextArea(callback: (text: MockTextAreaComponent) => void): this {
-    const text = new MockTextAreaComponent();
-    textComponents.push(text);
-    callback(text);
-    return this;
+    return this.addComponent(textComponents, new MockTextAreaComponent(), callback);
   }
 
   addToggle(callback: (toggle: MockToggleComponent) => void): this {
-    const toggle = new MockToggleComponent();
-    toggleComponents.push(toggle);
-    callback(toggle);
-    return this;
+    return this.addComponent(toggleComponents, new MockToggleComponent(), callback);
   }
 
   addDropdown(callback: (dropdown: MockDropdownComponent) => void): this {
-    const dropdown = new MockDropdownComponent();
-    dropdownComponents.push(dropdown);
-    callback(dropdown);
-    return this;
+    return this.addComponent(dropdownComponents, new MockDropdownComponent(), callback);
   }
 
   addProgressBar(callback: (progressBar: MockProgressBarComponent) => void): this {
-    const progressBar = new MockProgressBarComponent();
-    progressBarComponents.push(progressBar);
-    callback(progressBar);
-    return this;
+    return this.addComponent(progressBarComponents, new MockProgressBarComponent(), callback);
   }
 }
 
@@ -643,6 +628,18 @@ export function getLanguage(): string {
 
 export function setLanguage(value: string): void {
   language = value;
+}
+
+export function findButton(text: string) {
+  return buttonComponents.find((button) => button.text === text);
+}
+
+export function buttonTexts() {
+  return buttonComponents.map((button) => button.text);
+}
+
+export function findLatestButton(text: string) {
+  return getButtonComponents().reverse().find((button) => button.text === text);
 }
 
 export function getButtonComponents(): MockButtonComponent[] {

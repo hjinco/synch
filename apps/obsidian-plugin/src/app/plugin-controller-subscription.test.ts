@@ -1,8 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetObsidianMocks, setRequestUrlMock } from "../test-stubs/obsidian";
-import { SynchPluginController } from "./plugin-controller";
-import { createConnectedPlugin, initializePluginController } from "./__tests__/readiness-helpers";
+import { resetObsidianMocks } from "../test-stubs/obsidian";
+import {
+  createConnectedPlugin,
+  startPluginController,
+  mockRequests,
+  sessionResponse,
+} from "./__tests__/readiness-helpers";
+
+const starterPlan = {
+  planId: "starter", billingInterval: "monthly", active: true, status: "active",
+  cancelAtPeriodEnd: false, periodEnd: "2026-05-09T00:00:00.000Z",
+};
 
 describe("SynchPluginController subscription status", () => {
   beforeEach(() => {
@@ -14,56 +23,15 @@ describe("SynchPluginController subscription status", () => {
     const plugin = await createConnectedPlugin({
       apiBaseUrl: "https://api.synch.run",
     });
-    const request = vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
-
-      if (url.endsWith("/v1/billing/status")) {
-        return {
-          status: 200,
-          json: {
-            planId: "starter",
-            billingInterval: "monthly",
-            active: true,
-            status: "active",
-            cancelAtPeriodEnd: false,
-            periodEnd: "2026-05-09T00:00:00.000Z",
-          },
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
+    const request = mockRequests({
+      "/api/auth/get-session": sessionResponse,
+      "/v1/billing/status": () => ({ status: 200, json: { ...starterPlan } }),
     });
-    setRequestUrlMock(request);
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-    await initializePluginController(controller);
+    const controller = await startPluginController(plugin);
 
     await controller.ensureSubscriptionStatusCheck();
 
-    expect(controller.getSubscriptionStatus()).toEqual({
-      state: "loaded",
-      planId: "starter",
-      billingInterval: "monthly",
-      active: true,
-      status: "active",
-      cancelAtPeriodEnd: false,
-      periodEnd: "2026-05-09T00:00:00.000Z",
-    });
+    expect(controller.getSubscriptionStatus()).toEqual({ state: "loaded", ...starterPlan });
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
         url: "https://api.synch.run/v1/billing/status",
@@ -78,45 +46,14 @@ describe("SynchPluginController subscription status", () => {
     const plugin = await createConnectedPlugin({
       apiBaseUrl: "https://api.synch.run",
     });
-    setRequestUrlMock(
-      vi.fn(async (input: unknown) => {
-        const url = String((input as { url?: string }).url ?? "");
-        if (url.endsWith("/api/auth/get-session")) {
-          return {
-            status: 200,
-            json: {
-              session: { id: "session-1" },
-              user: {
-                id: "user-1",
-                email: "user@example.com",
-                name: "User One",
-              },
-            },
-          };
-        }
-
-        if (url.endsWith("/v1/billing/status")) {
-          return {
-            status: 200,
-            json: {
-              planId: "starter",
-              billingInterval: "weekly",
-              active: true,
-              status: "active",
-              cancelAtPeriodEnd: false,
-              periodEnd: null,
-            },
-          };
-        }
-
-        throw new Error(`unexpected request ${url}`);
+    mockRequests({
+      "/api/auth/get-session": sessionResponse,
+      "/v1/billing/status": () => ({
+        status: 200,
+        json: { ...starterPlan, billingInterval: "weekly", periodEnd: null },
       }),
-    );
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
     });
-    await initializePluginController(controller);
+    const controller = await startPluginController(plugin);
 
     await controller.ensureSubscriptionStatusCheck();
 
@@ -130,30 +67,8 @@ describe("SynchPluginController subscription status", () => {
     const plugin = await createConnectedPlugin({
       apiBaseUrl: "https://custom.synch.test",
     });
-    const request = vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
-
-      throw new Error(`unexpected request ${url}`);
-    });
-    setRequestUrlMock(request);
-    const controller = new SynchPluginController({
-      plugin,
-      refreshUi: vi.fn(),
-    });
-    await initializePluginController(controller);
+    const request = mockRequests({ "/api/auth/get-session": sessionResponse });
+    const controller = await startPluginController(plugin);
 
     await controller.ensureSubscriptionStatusCheck();
 

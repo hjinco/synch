@@ -11,7 +11,7 @@ type VaultEventName = "create" | "modify" | "rename" | "delete";
 
 describe("SyncVaultEventHandler", () => {
   it("records vault events in the order Obsidian emits them", async () => {
-    const read = createDeferred<Uint8Array>();
+    const read = Promise.withResolvers<Uint8Array>();
     const recorded: string[] = [];
     const callbacks: Partial<Record<"modify" | "delete", VaultEventCallback>> = {};
     const plugin = createPlugin(callbacks);
@@ -57,7 +57,7 @@ describe("SyncVaultEventHandler", () => {
     expect(recorded).toEqual([]);
 
     read.resolve(new TextEncoder().encode("modified"));
-    await eventually(() => {
+    await vi.waitFor(() => {
       expect(recorded).toEqual(["upsert:note.md:modified", "delete:note.md"]);
     });
     expect(notifyLocalChange).toHaveBeenCalledTimes(2);
@@ -194,18 +194,6 @@ function createFile(path: string, size = 0): TFile {
   return Object.assign(new TFile(), { path, stat: { size, mtime: 1, ctime: 1 } });
 }
 
-function createDeferred<T>(): {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-} {
-  let resolve: (value: T) => void = () => {};
-  const promise = new Promise<T>((next) => {
-    resolve = next;
-  });
-
-  return { promise, resolve };
-}
-
 function createSerialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
   let queue: Promise<void> = Promise.resolve();
   return <T>(work: () => Promise<T>): Promise<T> => {
@@ -216,21 +204,6 @@ function createSerialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
     );
     return run;
   };
-}
-
-async function eventually(assertion: () => void): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      assertion();
-      return;
-    } catch (error) {
-      lastError = error;
-      await nextTask();
-    }
-  }
-
-  throw lastError;
 }
 
 async function nextTask(): Promise<void> {

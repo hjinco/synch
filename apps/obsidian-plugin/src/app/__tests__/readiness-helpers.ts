@@ -1,4 +1,5 @@
-import type { SynchPluginController } from "../plugin-controller";
+import { SyncController } from "../sync-controller";
+import { SynchPluginController, type SynchPluginControllerDeps } from "../plugin-controller";
 import type { Plugin } from "obsidian";
 import { vi } from "vitest";
 
@@ -51,45 +52,46 @@ export async function createConnectedPlugin(
   return plugin;
 }
 
-export function mockOnlineReadinessRequests(): void {
-  setRequestUrlMock(
-    vi.fn(async (input: unknown) => {
-      const url = String((input as { url?: string }).url ?? "");
-      if (url.endsWith("/v1/sync/token")) {
-        return { status: 200, json: { token: "sync-token", expiresAt: Math.floor(Date.now() / 1000) + 120, vaultId: "vault-1", localVaultId: "local-vault-1" } };
-      }
-      if (url.endsWith("/api/auth/get-session")) {
-        return {
-          status: 200,
-          json: {
-            session: { id: "session-1" },
-            user: {
-              id: "user-1",
-              email: "user@example.com",
-              name: "User One",
-            },
-          },
-        };
-      }
+export const sessionResponse = () => ({
+  status: 200,
+  json: { session: { id: "session-1" }, user: { id: "user-1", email: "user@example.com", name: "User One" } },
+});
 
-      if (url.endsWith("/v1/vaults/vault-1/bootstrap")) {
-        return {
-          status: 200,
-          json: {
-            vault: {
-              id: "vault-1",
-              name: "Recovered",
-              activeKeyVersion: 1,
-              createdAt: "2026-04-22T00:00:00.000Z",
-            },
-            wrappers: [],
-          },
-        };
-      }
+export const bootstrapResponse = () => ({
+  status: 200,
+  json: {
+    vault: { id: "vault-1", name: "Recovered", activeKeyVersion: 1, createdAt: "2026-04-22T00:00:00.000Z" },
+    wrappers: [],
+  },
+});
 
-      throw new Error(`unexpected request ${url}`);
+export function mockRequests(routes: Record<string, () => unknown>, isOffline = () => false) {
+  const request = vi.fn(async (input: unknown) => {
+    if (isOffline()) throw new Error("Failed to fetch");
+    const url = String((input as { url?: string }).url ?? "");
+    for (const [suffix, response] of Object.entries(routes)) {
+      if (url.endsWith(suffix)) return response();
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  setRequestUrlMock(request);
+  return request;
+}
+
+export function mockOnlineReadinessRequests() {
+  mockRequests({
+    "/api/auth/get-session": sessionResponse,
+    "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
+    "/v1/sync/token": () => ({
+      status: 200,
+      json: {
+        token: "sync-token",
+        expiresAt: Math.floor(Date.now() / 1000) + 120,
+        vaultId: "vault-1",
+        localVaultId: "local-vault-1",
+      },
     }),
-  );
+  });
 }
 
 export function storedConnection(): SyncConnection {
@@ -103,4 +105,14 @@ export function storedConnection(): SyncConnection {
 export async function initializePluginController(controller: SynchPluginController): Promise<void> {
   await controller.initialize(Promise.resolve());
   await controller.waitForStartup();
+}
+
+export async function startPluginController(plugin: Plugin, overrides: Partial<Omit<SynchPluginControllerDeps, "plugin">> = {}) {
+  const controller = new SynchPluginController({ plugin, refreshUi: vi.fn(), ...overrides });
+  await initializePluginController(controller);
+  return controller;
+}
+
+export function mockStoredConnection() {
+  vi.spyOn(SyncController.prototype, "readStoredConnection").mockResolvedValue(storedConnection());
 }

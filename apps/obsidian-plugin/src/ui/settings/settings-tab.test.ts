@@ -1,11 +1,11 @@
-import type {
-  Setting as ObsidianSetting,
-  SettingGroup,
-} from "obsidian";
+import type { Setting as ObsidianSetting, SettingGroup, SettingDefinitionItem } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { t } from "../../i18n";
 import {
+  Setting,
+  buttonTexts,
+  findButton,
   getButtonComponents,
   getNotices,
   getProgressBarComponents,
@@ -14,32 +14,22 @@ import {
   getTextComponents,
   getToggleComponents,
   resetObsidianMocks,
-  Setting,
 } from "../../test-stubs/obsidian";
 import type { AppWithSettings } from "../contracts";
-import { createSettingsTab } from "./__tests__/settings-tab-helpers";
+
+import { createSettingsTab, openSettingsTab, openConnectedSettingsTab, createConnectedSettingsTab } from "./__tests__/settings-tab-helpers";
 
 describe("SynchSettingTab", () => {
-  beforeEach(() => {
-    resetObsidianMocks();
-  });
+  beforeEach(resetObsidianMocks);
 
   it("offers to reopen or cancel the sign-in page while device login is in progress", async () => {
     let isDeviceLoginInProgress = true;
     const cancelDeviceLogin = vi.fn(() => {
       isDeviceLoginInProgress = false;
     });
-    const tab = createSettingsTab({
-      isDeviceLoginInProgress: () => isDeviceLoginInProgress,
-      cancelDeviceLogin,
-    });
+    openSettingsTab({ isDeviceLoginInProgress: () => isDeviceLoginInProgress, cancelDeviceLogin });
 
-    tab.open();
-
-    expect(getButtonComponents().map((button) => button.text)).toEqual([
-      t("auth.openSignInAgain"),
-      t("cancel"),
-    ]);
+    expect(buttonTexts()).toEqual([t("auth.openSignInAgain"), t("cancel")]);
 
     await getButtonComponents()[1]?.click();
 
@@ -48,50 +38,35 @@ describe("SynchSettingTab", () => {
   });
 
   it("shows the normal sign-in button when device login is idle", () => {
-    const tab = createSettingsTab({
-      isDeviceLoginInProgress: () => false,
-    });
-
-    tab.open();
+    openSettingsTab({ isDeviceLoginInProgress: () => false });
 
     const signInButton = getButtonComponents()[0];
     expect(signInButton?.text).toBe(t("auth.signInOnThisDevice"));
     expect(signInButton?.disabled).toBe(false);
-    expect(getButtonComponents().map((button) => button.text)).not.toContain(
-      t("cancel"),
-    );
+    expect(buttonTexts()).not.toContain(t("cancel"));
   });
 
   it("shows account before server settings before sign-in", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => false,
-    });
+    openSettingsTab({ hasAuthenticatedSession: () => false });
 
-    tab.open();
-
-    const buttonTexts = getButtonComponents().map((button) => button.text);
+    const labels = buttonTexts();
     expect(getSettingNames().slice(0, 4)).toEqual([
       t("account"),
       t("authentication"),
       t("server.heading"),
       t("server.mode"),
     ]);
-    expect(buttonTexts).toEqual([t("auth.signInOnThisDevice")]);
+    expect(labels).toEqual([t("auth.signInOnThisDevice")]);
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getProgressBarComponents()).toEqual([]);
   });
 
   it("only asks for network connection when stored sign-in needs online verification", () => {
-    const tab = createSettingsTab({
-      getAuthReadiness: () => ({
-        state: "pending_network",
-        token: "stored-token",
-      }),
+    openSettingsTab({
+      getAuthReadiness: () => ({ state: "pending_network", token: "stored-token" }),
       getAuthStatusLabel: () => t("network.requiredDesc"),
       hasAuthenticatedSession: () => false,
     });
-
-    tab.open();
 
     expect(getSettingNames()).toEqual([t("network.required")]);
     expect(getSettingDescriptions()).toContain(t("network.requiredDesc"));
@@ -132,61 +107,33 @@ describe("SynchSettingTab", () => {
   });
 
   it("shows required plugin updates as a sync blocker", () => {
-    const tab = createSettingsTab({
+    openConnectedSettingsTab({
       getServerCompatibilityStatus: () => ({
         state: "update_required",
         currentVersion: "0.0.1",
         minVersion: "1.2.0",
         message: "Update Synch before syncing.",
       }),
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
     });
-
-    tab.open();
 
     expect(getSettingNames()).toContain(t("plugin.updateRequired"));
     expect(getSettingNames()).toContain(t("sync.paused"));
     expect(getSettingDescriptions()).toContain("Update Synch before syncing.");
-    expect(getButtonComponents().map((button) => button.text)).toContain(
-      t("plugin.openCommunityPlugins"),
-    );
-    expect(getButtonComponents().map((button) => button.text)).not.toContain(t("sync.start"));
+    expect(buttonTexts()).toContain(t("plugin.openCommunityPlugins"));
+    expect(buttonTexts()).not.toContain(t("sync.start"));
   });
 
   it("hides plugin update status from settings when no update is available", () => {
-    const tab = createSettingsTab({
-      getCommunityPluginUpdateStatus: () => ({
-        state: "checking",
-        currentVersion: "0.0.1",
-      }),
-    });
-
-    tab.open();
-
-    expect(getSettingNames()).not.toContain(t("plugin.updateAvailable"));
-
-    resetObsidianMocks();
-    createSettingsTab({
-      getCommunityPluginUpdateStatus: () => ({
-        state: "up_to_date",
-        currentVersion: "0.0.1",
-        latestVersion: "0.0.1",
-      }),
-    }).open();
-
-    expect(getSettingNames()).not.toContain(t("plugin.updateAvailable"));
-
-    resetObsidianMocks();
-    createSettingsTab({
-      getCommunityPluginUpdateStatus: () => ({
-        state: "failed",
-        currentVersion: "0.0.1",
-        error: "offline",
-      }),
-    }).open();
-
-    expect(getSettingNames()).not.toContain(t("plugin.updateAvailable"));
+    const currentVersion = "0.0.1";
+    for (const status of [
+      { state: "checking", currentVersion },
+      { state: "up_to_date", currentVersion, latestVersion: currentVersion },
+      { state: "failed", currentVersion, error: "offline" },
+    ] as const) {
+      resetObsidianMocks();
+      openSettingsTab({ getCommunityPluginUpdateStatus: () => status });
+      expect(getSettingNames()).not.toContain(t("plugin.updateAvailable"));
+    }
     expect(getButtonComponents()[0]?.text).toBe(t("auth.signInOnThisDevice"));
   });
 
@@ -194,15 +141,10 @@ describe("SynchSettingTab", () => {
   // must not depend on that row being rendered.
   it("kicks off the plugin update check while the update row is absent", () => {
     const ensureCommunityPluginUpdateCheck = vi.fn(async () => {});
-    const tab = createSettingsTab({
+    openSettingsTab({
       ensureCommunityPluginUpdateCheck,
-      getCommunityPluginUpdateStatus: () => ({
-        state: "idle",
-        currentVersion: "0.0.1",
-      }),
+      getCommunityPluginUpdateStatus: () => ({ state: "idle", currentVersion: "0.0.1" }),
     });
-
-    tab.open();
 
     expect(getSettingNames()).not.toContain(t("plugin.updateAvailable"));
     expect(ensureCommunityPluginUpdateCheck).toHaveBeenCalledTimes(1);
@@ -210,12 +152,7 @@ describe("SynchSettingTab", () => {
 
   it("shows an editable self-hosted server URL before sign-in when already configured", async () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      getApiBaseUrl: () => "https://api.synch.test",
-      updateApiBaseUrl,
-    });
-
-    tab.open();
+    openSettingsTab({ getApiBaseUrl: () => "https://api.synch.test", updateApiBaseUrl });
 
     expect(getToggleComponents()[0]?.value).toBe(true);
     const apiBaseUrlInput = getTextComponents()[0];
@@ -236,12 +173,7 @@ describe("SynchSettingTab", () => {
 
   it("saves the self-hosted server URL when Enter is pressed", async () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      getApiBaseUrl: () => "https://api.synch.test",
-      updateApiBaseUrl,
-    });
-
-    tab.open();
+    openSettingsTab({ getApiBaseUrl: () => "https://api.synch.test", updateApiBaseUrl });
 
     const apiBaseUrlInput = getTextComponents()[0];
     await apiBaseUrlInput?.change("https://custom.synch.test");
@@ -255,12 +187,7 @@ describe("SynchSettingTab", () => {
     const updateApiBaseUrl = vi.fn(async () => {
       throw new Error("API base URL must be a valid http:// or https:// URL.");
     });
-    const tab = createSettingsTab({
-      getApiBaseUrl: () => "https://api.synch.test",
-      updateApiBaseUrl,
-    });
-
-    tab.open();
+    openSettingsTab({ getApiBaseUrl: () => "https://api.synch.test", updateApiBaseUrl });
 
     await getTextComponents()[0]?.change("not-a-url");
     await getButtonComponents()[1]?.click();
@@ -280,32 +207,25 @@ describe("SynchSettingTab", () => {
 
   it("does not show the default API base URL before sign-in", async () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      getApiBaseUrl: () => "https://api.synch.run",
-      updateApiBaseUrl,
-    });
-
-    tab.open();
+    openSettingsTab({ getApiBaseUrl: () => "https://api.synch.run", updateApiBaseUrl });
 
     expect(getToggleComponents()[0]?.value).toBe(false);
     expect(getTextComponents()).toEqual([]);
-    expect(getButtonComponents().map((button) => button.text)).not.toContain(t("save"));
+    expect(buttonTexts()).not.toContain(t("save"));
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
   it("hides the self-hosted server URL after sign-in", () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
+    openSettingsTab({
       hasAuthenticatedSession: () => true,
       getApiBaseUrl: () => "https://api.synch.test",
       updateApiBaseUrl,
     });
 
-    tab.open();
-
     expect(getSettingNames()).not.toContain(t("server.url"));
     expect(getTextComponents()).toEqual([]);
-    expect(getButtonComponents().map((button) => button.text)).not.toContain(t("save"));
+    expect(buttonTexts()).not.toContain(t("save"));
     expect(updateApiBaseUrl).not.toHaveBeenCalled();
   });
 
@@ -316,14 +236,7 @@ describe("SynchSettingTab", () => {
     [null, false, false],
   ] as const)("limits management settings for organization role %s", (role, subscription, management) => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getOrganizationRole: () => role,
-      ensureSubscriptionStatusCheck,
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getOrganizationRole: () => role, ensureSubscriptionStatusCheck });
 
     expect(getSettingNames().includes(t("subscription.label"))).toBe(subscription);
     expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
@@ -336,15 +249,11 @@ describe("SynchSettingTab", () => {
     ["https://server.example", false, false],
     ["https://api.synch.run", true, false],
   ] as const)("preserves legacy management for %s only when the API is unavailable (%s)", (url, unavailable, management) => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getApiBaseUrl: () => url,
       getOrganizationRole: () => null,
       isOrganizationRoleApiUnavailable: () => unavailable,
     });
-
-    tab.open();
 
     expect(getSettingNames().includes(t("vault.manage"))).toBe(management);
     expect(getSettingNames()).not.toContain(t("subscription.label"));
@@ -352,13 +261,7 @@ describe("SynchSettingTab", () => {
 
   it("shows subscription status after vault connection", () => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      ensureSubscriptionStatusCheck,
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ ensureSubscriptionStatusCheck });
 
     expect(ensureSubscriptionStatusCheck).toHaveBeenCalledTimes(1);
     expect(getSettingNames()).toContain(t("subscription.label"));
@@ -367,14 +270,10 @@ describe("SynchSettingTab", () => {
 
   it("hides subscription settings for custom API servers", () => {
     const ensureSubscriptionStatusCheck = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getApiBaseUrl: () => "https://custom.synch.test",
       ensureSubscriptionStatusCheck,
     });
-
-    tab.open();
 
     expect(ensureSubscriptionStatusCheck).not.toHaveBeenCalled();
     expect(getSettingNames()).not.toContain(t("subscription.label"));
@@ -383,9 +282,7 @@ describe("SynchSettingTab", () => {
 
   it("opens the upgrade page from free subscription settings", async () => {
     const openUpgradePage = vi.fn();
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "free",
@@ -398,12 +295,8 @@ describe("SynchSettingTab", () => {
       openUpgradePage,
     });
 
-    tab.open();
-
     expect(getSettingDescriptions()).toContain(t("subscription.freePlan"));
-    const upgradeButton = getButtonComponents().find(
-      (button) => button.text === t("subscription.upgrade"),
-    );
+    const upgradeButton = findButton(t("subscription.upgrade"));
     await upgradeButton?.click();
 
     expect(openUpgradePage).toHaveBeenCalledTimes(1);
@@ -411,9 +304,7 @@ describe("SynchSettingTab", () => {
 
   it("opens billing management from paid subscription settings", async () => {
     const openBillingManagementPage = vi.fn();
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "starter",
@@ -426,21 +317,15 @@ describe("SynchSettingTab", () => {
       openBillingManagementPage,
     });
 
-    tab.open();
-
     expect(getSettingDescriptions()).toContain(t("subscription.starterPlan"));
-    const manageButton = getButtonComponents().find(
-      (button) => button.text === t("subscription.manage"),
-    );
+    const manageButton = findButton(t("subscription.manage"));
     await manageButton?.click();
 
     expect(openBillingManagementPage).toHaveBeenCalledTimes(1);
   });
 
   it("shows canceling paid subscription period end", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSubscriptionStatus: () => ({
         state: "loaded",
         planId: "starter",
@@ -452,8 +337,6 @@ describe("SynchSettingTab", () => {
       }),
     });
 
-    tab.open();
-
     expect(getSettingDescriptions()).toContain(
       t("subscription.canceling", {
         plan: t("subscription.starterPlan"),
@@ -464,22 +347,13 @@ describe("SynchSettingTab", () => {
 
   it("can retry failed subscription status checks", async () => {
     const retrySubscriptionStatusCheck = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSubscriptionStatus: () => ({
-        state: "failed",
-        error: "offline",
-      }),
+    openConnectedSettingsTab({
+      getSubscriptionStatus: () => ({ state: "failed", error: "offline" }),
       retrySubscriptionStatusCheck,
     });
 
-    tab.open();
-
     expect(getSettingDescriptions()).toContain(t("subscription.failed"));
-    const refreshButton = getButtonComponents().find(
-      (button) => button.text === t("refresh"),
-    );
+    const refreshButton = findButton(t("refresh"));
     await refreshButton?.click();
 
     expect(retrySubscriptionStatusCheck).toHaveBeenCalledTimes(1);
@@ -487,17 +361,15 @@ describe("SynchSettingTab", () => {
 
   it("disables the self-hosted server URL during device sign-in", async () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
+    openSettingsTab({
       isDeviceLoginInProgress: () => true,
       getApiBaseUrl: () => "https://api.synch.test",
       updateApiBaseUrl,
     });
 
-    tab.open();
-
     expect(getToggleComponents()[0]?.disabled).toBe(true);
     const apiBaseUrlInput = getTextComponents()[0];
-    const saveButton = getButtonComponents().find((button) => button.text === t("save"));
+    const saveButton = findButton(t("save"));
     expect(apiBaseUrlInput?.disabled).toBe(true);
     expect(saveButton?.disabled).toBe(true);
 
@@ -509,13 +381,11 @@ describe("SynchSettingTab", () => {
 
   it("disables the self-hosted server URL while a vault is connected", async () => {
     const updateApiBaseUrl = vi.fn(async () => {});
-    const tab = createSettingsTab({
+    openSettingsTab({
       hasConnectedRemoteVault: () => true,
       getApiBaseUrl: () => "https://api.synch.test",
       updateApiBaseUrl,
     });
-
-    tab.open();
 
     expect(getToggleComponents()[0]?.disabled).toBe(true);
     const apiBaseUrlInput = getTextComponents()[0];
@@ -531,43 +401,27 @@ describe("SynchSettingTab", () => {
   });
 
   it("hides the sign-in button and shows sign out when already signed in", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      isDeviceLoginInProgress: () => false,
-    });
+    openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
 
-    tab.open();
-
-    const buttonTexts = getButtonComponents().map((button) => button.text);
-    expect(buttonTexts).not.toContain(t("auth.signInOnThisDevice"));
-    expect(buttonTexts).not.toContain(t("auth.openSignInAgain"));
-    expect(buttonTexts).not.toContain(t("cancel"));
-    expect(buttonTexts).toContain(t("auth.signOut"));
+    const labels = buttonTexts();
+    expect(labels).not.toContain(t("auth.signInOnThisDevice"));
+    expect(labels).not.toContain(t("auth.openSignInAgain"));
+    expect(labels).not.toContain(t("cancel"));
+    expect(labels).toContain(t("auth.signOut"));
   });
 
   it("hides sign out before sign-in", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => false,
-    });
+    openSettingsTab({ hasAuthenticatedSession: () => false });
 
-    tab.open();
-
-    const buttonTexts = getButtonComponents().map((button) => button.text);
-    expect(buttonTexts).toContain(t("auth.signInOnThisDevice"));
-    expect(buttonTexts).not.toContain(t("auth.signOut"));
+    const labels = buttonTexts();
+    expect(labels).toContain(t("auth.signInOnThisDevice"));
+    expect(labels).not.toContain(t("auth.signOut"));
   });
 
   it("does not own remote storage usage watching while visible", () => {
     const watchStorageStatus = vi.fn();
     const unwatchStorageStatus = vi.fn();
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      watchStorageStatus,
-      unwatchStorageStatus,
-    });
-
-    tab.open();
+    const tab = openConnectedSettingsTab({ watchStorageStatus, unwatchStorageStatus });
     tab.open();
     tab.hide();
 
@@ -577,11 +431,7 @@ describe("SynchSettingTab", () => {
 
   it("does not watch remote storage usage when a hidden settings tab refreshes", () => {
     const watchStorageStatus = vi.fn();
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      watchStorageStatus,
-    });
+    const tab = createConnectedSettingsTab({ watchStorageStatus });
 
     tab.refresh();
 
@@ -590,13 +440,11 @@ describe("SynchSettingTab", () => {
 
   it("does not watch remote storage usage without a connected vault", () => {
     const watchStorageStatus = vi.fn();
-    const tab = createSettingsTab({
+    openSettingsTab({
       hasAuthenticatedSession: () => true,
       hasConnectedRemoteVault: () => false,
       watchStorageStatus,
     });
-
-    tab.open();
 
     expect(watchStorageStatus).toHaveBeenCalledTimes(0);
   });
@@ -627,10 +475,11 @@ describe("SynchSettingTab", () => {
 
     for (const overrides of scenarios) {
       const tab = createSettingsTab(overrides);
-      const renderDefinitions = collectRenderDefinitions(tab.getSettingDefinitions());
+      const renderDefinitions = flattenDefinitions(tab.getSettingDefinitions())
+        .flatMap((definition) => "render" in definition && definition.render ? [definition.render] : []);
       expect(renderDefinitions.length).toBeGreaterThan(0);
 
-      for (const definition of renderDefinitions) {
+      for (const render of renderDefinitions) {
         const setting = new Setting(null);
         let usedGroupListEl = false;
         const group = {
@@ -640,10 +489,7 @@ describe("SynchSettingTab", () => {
           },
         };
 
-        definition.render(
-          setting as unknown as ObsidianSetting,
-          group as unknown as SettingGroup,
-        );
+        render(setting as unknown as ObsidianSetting, group as unknown as SettingGroup);
 
         expect(setting.settingEl.detached).toBe(false);
         expect(usedGroupListEl).toBe(false);
@@ -652,13 +498,10 @@ describe("SynchSettingTab", () => {
   });
 
   it("exposes declarative setting definitions for Obsidian settings search", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-    });
+    const tab = createConnectedSettingsTab();
 
     const definitions = tab.getSettingDefinitions();
-    const names = collectSettingNames(definitions);
+    const names = flattenDefinitions(definitions).map((item) => "name" in item ? item.name : item.heading);
 
     expect(definitions.length).toBeGreaterThan(0);
     expect(names).toEqual(
@@ -670,50 +513,8 @@ describe("SynchSettingTab", () => {
       ]),
     );
   });
-
 });
 
-interface RenderDefinition {
-  render: (setting: ObsidianSetting, group: SettingGroup) => unknown;
-}
-
-function collectRenderDefinitions(definitions: unknown[]): RenderDefinition[] {
-  const found: RenderDefinition[] = [];
-  for (const definition of definitions) {
-    if (!definition || typeof definition !== "object") {
-      continue;
-    }
-    const record = definition as { render?: unknown; items?: unknown[] };
-    if (typeof record.render === "function") {
-      found.push(record as RenderDefinition);
-    }
-    if (Array.isArray(record.items)) {
-      found.push(...collectRenderDefinitions(record.items));
-    }
-  }
-  return found;
-}
-
-function collectSettingNames(definitions: unknown[]): string[] {
-  const names: string[] = [];
-  for (const definition of definitions) {
-    if (!definition || typeof definition !== "object") {
-      continue;
-    }
-    const record = definition as {
-      name?: unknown;
-      heading?: unknown;
-      items?: unknown[];
-    };
-    if (typeof record.name === "string") {
-      names.push(record.name);
-    }
-    if (typeof record.heading === "string") {
-      names.push(record.heading);
-    }
-    if (Array.isArray(record.items)) {
-      names.push(...collectSettingNames(record.items));
-    }
-  }
-  return names;
+function flattenDefinitions(items: SettingDefinitionItem[]): SettingDefinitionItem[] {
+  return items.flatMap((item) => [item, ...("items" in item ? flattenDefinitions(item.items ?? []) : [])]);
 }

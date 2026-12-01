@@ -7,6 +7,22 @@ import type { SynchPluginSettings } from "./schema";
 import { SYNCH_SETTINGS_KEY } from "./schema";
 import { SynchSettingsStore } from "./store";
 
+function openStore(settings: Partial<SynchPluginSettings>) {
+  const pluginDataStore = new MemoryPluginDataStore(settings);
+  const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
+  store.initialize();
+  return { pluginDataStore, store };
+}
+
+const customSettings = {
+  apiBaseUrl: "https://custom.synch.test",
+  syncEnabled: true,
+  fileRules: DEFAULT_SYNC_FILE_RULES,
+  vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  syncIntervalMs: 0,
+  conflictPolicy: "conflict-copy",
+} satisfies SynchPluginSettings;
+
 describe("SynchSettingsStore", () => {
   it("persists conflict policy changes, preserves other settings, and skips unchanged saves", async () => {
     const pluginDataStore = new MemoryPluginDataStore({ syncIntervalMs: 180_000 });
@@ -24,45 +40,28 @@ describe("SynchSettingsStore", () => {
   });
 
   it("preserves file rules when updating the API base URL", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
+      ...customSettings,
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: false,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
-      fileRules: {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeImages: false,
-        excludedFolders: ["Archive"],
-      },
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeImages: false, excludedFolders: ["Archive"] },
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateApiBaseUrl(" https://custom.synch.test/// ");
 
     expect(pluginDataStore.read<SynchPluginSettings>(SYNCH_SETTINGS_KEY)).toEqual({
-      apiBaseUrl: "https://custom.synch.test",
+      ...customSettings,
       syncEnabled: false,
-      fileRules: {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeImages: false,
-        excludedFolders: ["Archive"],
-      },
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeImages: false, excludedFolders: ["Archive"] },
     });
   });
 
   it("preserves the API base URL when updating file rules", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://custom.synch.test",
       syncEnabled: false,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateFileRules({
       ...DEFAULT_SYNC_FILE_RULES,
@@ -70,27 +69,19 @@ describe("SynchSettingsStore", () => {
     });
 
     expect(pluginDataStore.read<SynchPluginSettings>(SYNCH_SETTINGS_KEY)).toEqual({
-      apiBaseUrl: "https://custom.synch.test",
+      ...customSettings,
       syncEnabled: false,
-      fileRules: {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeAudio: false,
-      },
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeAudio: false },
     });
   });
 
   it("strips the active config folder from included hidden folders", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://custom.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
       vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateFileRules(
       {
@@ -110,13 +101,11 @@ describe("SynchSettingsStore", () => {
   });
 
   it("rejects invalid API base URL updates without saving", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await expect(store.updateApiBaseUrl("ftp://api.synch.test")).rejects.toThrow();
 
@@ -125,14 +114,12 @@ describe("SynchSettingsStore", () => {
   });
 
   it("adds https when updating the API base URL without a protocol", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
       vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateApiBaseUrl("custom.synch.test");
 
@@ -141,13 +128,11 @@ describe("SynchSettingsStore", () => {
   });
 
   it("rejects API base URL updates with query strings or fragments", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://api.synch.test",
       syncEnabled: true,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await expect(
       store.updateApiBaseUrl("https://api.synch.test?env=dev"),
@@ -161,43 +146,26 @@ describe("SynchSettingsStore", () => {
   });
 
   it("preserves other settings when updating sync enabled", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
-      apiBaseUrl: "https://custom.synch.test",
-      syncEnabled: true,
-      fileRules: {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeAudio: false,
-      },
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
+    const { pluginDataStore, store } = openStore({
+      ...customSettings,
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeAudio: false },
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateSyncEnabled(false);
 
     expect(pluginDataStore.read<SynchPluginSettings>(SYNCH_SETTINGS_KEY)).toEqual({
-      apiBaseUrl: "https://custom.synch.test",
+      ...customSettings,
       syncEnabled: false,
-      fileRules: {
-        ...DEFAULT_SYNC_FILE_RULES,
-        includeAudio: false,
-      },
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeAudio: false },
     });
   });
 
   it("does not save unchanged sync enabled state", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
+    const { pluginDataStore, store } = openStore({
       apiBaseUrl: "https://custom.synch.test",
       syncEnabled: false,
       fileRules: DEFAULT_SYNC_FILE_RULES,
     });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
 
     await store.updateSyncEnabled(false);
 
@@ -205,16 +173,7 @@ describe("SynchSettingsStore", () => {
   });
 
   it("persists supported sync intervals and normalizes unsupported values", async () => {
-    const pluginDataStore = new MemoryPluginDataStore({
-      apiBaseUrl: "https://custom.synch.test",
-      syncEnabled: true,
-      syncIntervalMs: 0,
-      conflictPolicy: "conflict-copy",
-      fileRules: DEFAULT_SYNC_FILE_RULES,
-      vaultConfigSync: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-    });
-    const store = new SynchSettingsStore(pluginDataStore, "https://default.synch.test");
-    store.initialize();
+    const { pluginDataStore, store } = openStore({ ...customSettings });
 
     await store.updateSyncIntervalMs(180_000);
     expect(store.getSnapshot().syncIntervalMs).toBe(180_000);

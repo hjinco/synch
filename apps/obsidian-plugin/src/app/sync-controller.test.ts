@@ -16,6 +16,9 @@ import { SyncController } from "./sync-controller";
 import { SyncEngine } from "@synch/sync-client/engine";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 
+const engine = SyncEngine.prototype;
+const unchangedScan = { filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };
+
 describe("SyncController", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -90,7 +93,7 @@ describe("SyncController", () => {
   );
 
   it("publishes the local store only after verifying its remote vault", async () => {
-    const controller = new SyncController(createDeps());
+    const controller = createController();
     const { signal } = new AbortController();
     try {
       await controller.initializeStore("original", signal);
@@ -108,7 +111,7 @@ describe("SyncController", () => {
     const plugin = createTestPlugin();
     const vault = new InMemoryVaultAdapter();
     const rules: SyncFileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: [] };
-    const controller = new SyncController(createDeps({ plugin, getSyncFileRules: () => rules }));
+    const controller = createController({ plugin, getSyncFileRules: () => rules });
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async () =>
       (await vault.listFiles()).filter(file => controller.shouldSyncPath(file.path)));
     await controller.initializeStore("vault-1", new AbortController().signal);
@@ -144,26 +147,26 @@ describe("SyncController", () => {
 
   it("saves rapid rule changes before draining transfers and scans the latest selection once", async () => {
     const order: string[] = [];
-    const drain = vi.spyOn(SyncEngine.prototype, "flushDebouncedPushAndWaitForInFlight").mockImplementation(async () => {
+    const drain = vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockImplementation(async () => {
       order.push("drain");
     });
-    vi.spyOn(SyncEngine.prototype, "hasStore").mockReturnValue(true);
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockImplementation(async () => {
+    vi.spyOn(engine, "hasStore").mockReturnValue(true);
+    vi.spyOn(engine, "reconcileOnce").mockImplementation(async () => {
       order.push("scan");
       return { filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 0 };
     });
-    vi.spyOn(SyncEngine.prototype, "syncNow").mockImplementation(async () => {
+    vi.spyOn(engine, "syncNow").mockImplementation(async () => {
       order.push("sync");
       return true;
     });
-    const controller = new SyncController(createDeps());
+    const controller = createController();
     const update = () => controller.updateDeviceFileRules(async (onChange) => {
       onChange();
       order.push("save");
       return true;
     });
     const noChange = () => controller.updateDeviceFileRules(async () => false);
-    const invalidate = vi.spyOn(SyncEngine.prototype, "invalidateDeviceFileRules");
+    const invalidate = vi.spyOn(engine, "invalidateDeviceFileRules");
     await noChange();
     expect(invalidate).not.toHaveBeenCalled();
     expect(order).toEqual([]);
@@ -175,25 +178,13 @@ describe("SyncController", () => {
 
   it("keeps realtime connected and reschedules file sync cycles in periodic mode", async () => {
     vi.useFakeTimers();
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockResolvedValue({
-      filesScanned: 1,
-      filesQueuedForUpsert: 0,
-      filesQueuedForDelete: 0,
-    });
-    vi.spyOn(SyncEngine.prototype, "waitForLocalMutationWork").mockResolvedValue();
-    const syncNow = vi
-      .spyOn(SyncEngine.prototype, "syncNow")
-      .mockResolvedValue(true);
-    const startAutoSync = vi
-      .spyOn(SyncEngine.prototype, "startAutoSync")
-      .mockResolvedValue(true);
-    vi.spyOn(SyncEngine.prototype, "stopAutoSync").mockImplementation(() => {});
-    vi.spyOn(SyncEngine.prototype, "setStorageStatusWatching").mockImplementation(
-      () => {},
-    );
-    const controller = new SyncController(
-      createDeps({ getSyncIntervalMs: () => 180_000 }),
-    );
+    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
+    vi.spyOn(engine, "waitForLocalMutationWork").mockResolvedValue();
+    const syncNow = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
+    const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+    vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const controller = createController({ getSyncIntervalMs: () => 180_000 });
 
     await controller.ensureAutoSyncState();
     expect(syncNow).toHaveBeenCalledTimes(1);
@@ -209,18 +200,18 @@ describe("SyncController", () => {
 
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
     vi.useFakeTimers();
-    vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
-    const stop = vi.spyOn(SyncEngine.prototype, "stopAutoSync").mockImplementation(() => {});
-    const detach = vi.spyOn(SyncEngine.prototype, "detachStore");
+    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+    vi.spyOn(engine, "reconcileOnce").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
+    const stop = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const detach = vi.spyOn(engine, "detachStore");
     const onSyncPaused = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
-    const controller = new SyncController(createDeps({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable }));
+    const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable });
     await controller.ensureAutoSyncState();
     expect(onSyncPaused).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(SyncEngine.prototype.reconcileOnce).toHaveBeenCalledTimes(1);
+    expect(engine.reconcileOnce).toHaveBeenCalledTimes(1);
     expect(detach).not.toHaveBeenCalled();
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
   });
@@ -228,12 +219,8 @@ describe("SyncController", () => {
   it("records a sync failure once before showing the existing error notice", async () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     const notifyError = vi.fn();
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockRejectedValue(
-      new Error("sync failed"),
-    );
-    const controller = new SyncController(
-      createDeps({ diagnostics, notifyError }),
-    );
+    vi.spyOn(engine, "reconcileOnce").mockRejectedValue(new Error("sync failed"));
+    const controller = createController({ diagnostics, notifyError });
 
     await controller.syncNow();
 
@@ -267,8 +254,8 @@ describe("SyncController", () => {
           return listFiles.call(this);
         },
       );
-      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-      const pullAndPush = vi.spyOn(SyncEngine.prototype, "syncNow").mockImplementation(async () => {
+      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+      const pullAndPush = vi.spyOn(engine, "syncNow").mockImplementation(async () => {
         expect(start).toHaveBeenCalledOnce();
         return true;
       });
@@ -301,8 +288,8 @@ describe("SyncController", () => {
       const controller = new SyncController(deps);
       await controller.initializeStore("vault-1", new AbortController().signal);
       const scans = vi.spyOn(deps.plugin.app.vault, "getFiles");
-      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-      const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+      const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
       try {
         const firstRequest = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
         const secondRequest = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
@@ -349,8 +336,8 @@ describe("SyncController", () => {
         },
       );
       const scans = vi.spyOn(vault, "getFiles");
-      const start = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-      const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+      const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
       try {
         const startup = controller.ensureAutoSyncState();
         await listed.promise;
@@ -380,14 +367,14 @@ describe("SyncController", () => {
     }));
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const scan = vi.spyOn(SyncEngine.prototype, "reconcileOnce")
+    const scan = vi.spyOn(engine, "reconcileOnce")
       .mockImplementationOnce(async () => {
         started.resolve();
         await release.promise;
         throw new Error("scan failed");
       })
       .mockResolvedValue({ filesScanned: 0, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 });
-    const sync = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+    const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
     try {
       const first = controller.syncNow();
       await started.promise;
@@ -405,25 +392,15 @@ describe("SyncController", () => {
 
   it("waits for startup sync when persisted pending mutations remain", async () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
-    const reconcileOnce = vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockResolvedValue({
-      filesScanned: 1,
-      filesQueuedForUpsert: 0,
-      filesQueuedForDelete: 0,
+    const reconcileOnce = vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
+    const hasPendingMutations = vi.spyOn(engine, "hasPendingMutations").mockResolvedValue(true);
+    const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+    const syncNow = vi.spyOn(engine, "syncNow").mockImplementation(async () => {
+      expect(diagnostics.getSnapshot().text).not.toContain("sync_completed");
+      return true;
     });
-    const hasPendingMutations = vi
-      .spyOn(SyncEngine.prototype, "hasPendingMutations")
-      .mockResolvedValue(true);
-    const startAutoSync = vi
-      .spyOn(SyncEngine.prototype, "startAutoSync")
-      .mockResolvedValue(true);
-    const syncNow = vi
-      .spyOn(SyncEngine.prototype, "syncNow")
-      .mockImplementation(async () => {
-        expect(diagnostics.getSnapshot().text).not.toContain("sync_completed");
-        return true;
-      });
 
-    const controller = new SyncController(createDeps({ diagnostics }));
+    const controller = createController({ diagnostics });
 
     await controller.ensureAutoSyncState();
 
@@ -439,18 +416,10 @@ describe("SyncController", () => {
   });
 
   it("does not schedule a startup push when reconcile found no changes and nothing is pending", async () => {
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockResolvedValue({
-      filesScanned: 1,
-      filesQueuedForUpsert: 0,
-      filesQueuedForDelete: 0,
-    });
-    vi.spyOn(SyncEngine.prototype, "hasPendingMutations").mockResolvedValue(false);
-    vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-    const notifyLocalChange = vi
-      .spyOn(SyncEngine.prototype, "notifyLocalChange")
-      .mockImplementation(() => {});
+    mockIdleAutoSync();
+    const notifyLocalChange = vi.spyOn(engine, "notifyLocalChange").mockImplementation(() => {});
 
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     await controller.ensureAutoSyncState();
 
@@ -458,16 +427,12 @@ describe("SyncController", () => {
   });
 
   it("resumes an already active auto sync loop without forcing reconnect", async () => {
-    vi.spyOn(SyncEngine.prototype, "hasStore").mockReturnValue(true);
-    vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(false);
-    const resumeAutoSyncConnection = vi
-      .spyOn(SyncEngine.prototype, "resumeAutoSyncConnection")
-      .mockResolvedValue();
-    const reconnectAutoSync = vi
-      .spyOn(SyncEngine.prototype, "reconnectAutoSync")
-      .mockImplementation(() => {});
+    vi.spyOn(engine, "hasStore").mockReturnValue(true);
+    vi.spyOn(engine, "startAutoSync").mockResolvedValue(false);
+    const resumeAutoSyncConnection = vi.spyOn(engine, "resumeAutoSyncConnection").mockResolvedValue();
+    const reconnectAutoSync = vi.spyOn(engine, "reconnectAutoSync").mockImplementation(() => {});
 
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     await controller.resumeAutoSync();
 
@@ -476,15 +441,11 @@ describe("SyncController", () => {
   });
 
   it("starts auto sync on resume when the loop is not active", async () => {
-    vi.spyOn(SyncEngine.prototype, "hasStore").mockReturnValue(true);
-    const startAutoSync = vi
-      .spyOn(SyncEngine.prototype, "startAutoSync")
-      .mockResolvedValue(true);
-    const resumeAutoSyncConnection = vi
-      .spyOn(SyncEngine.prototype, "resumeAutoSyncConnection")
-      .mockResolvedValue();
+    vi.spyOn(engine, "hasStore").mockReturnValue(true);
+    const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+    const resumeAutoSyncConnection = vi.spyOn(engine, "resumeAutoSyncConnection").mockResolvedValue();
 
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     await controller.resumeAutoSync();
 
@@ -493,13 +454,9 @@ describe("SyncController", () => {
   });
 
   it("stops auto sync and reports paused", () => {
-    const stopAutoSync = vi
-      .spyOn(SyncEngine.prototype, "stopAutoSync")
-      .mockImplementation(() => {});
-    const setStorageStatusWatching = vi
-      .spyOn(SyncEngine.prototype, "setStorageStatusWatching")
-      .mockImplementation(() => {});
-    const controller = new SyncController(createDeps());
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const controller = createController();
 
     controller.stopAutoSyncAndMarkPaused();
 
@@ -510,18 +467,10 @@ describe("SyncController", () => {
   });
 
   it("watches storage status while auto sync starts for a connected vault", async () => {
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockResolvedValue({
-      filesScanned: 1,
-      filesQueuedForUpsert: 0,
-      filesQueuedForDelete: 0,
-    });
-    vi.spyOn(SyncEngine.prototype, "hasPendingMutations").mockResolvedValue(false);
-    vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-    const setStorageStatusWatching = vi
-      .spyOn(SyncEngine.prototype, "setStorageStatusWatching")
-      .mockImplementation(() => {});
+    mockIdleAutoSync();
+    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
 
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     await controller.ensureAutoSyncState();
 
@@ -529,18 +478,12 @@ describe("SyncController", () => {
   });
 
   it("does not watch storage status without an active authenticated vault", async () => {
-    const stopAutoSync = vi
-      .spyOn(SyncEngine.prototype, "stopAutoSync")
-      .mockImplementation(() => {});
-    const setStorageStatusWatching = vi
-      .spyOn(SyncEngine.prototype, "setStorageStatusWatching")
-      .mockImplementation(() => {});
-    const controller = new SyncController(
-      createDeps({
-        hasActiveRemoteVaultSession: () => false,
-        hasAuthenticatedSession: () => false,
-      }),
-    );
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const controller = createController({
+      hasActiveRemoteVaultSession: () => false,
+      hasAuthenticatedSession: () => false,
+    });
 
     await controller.ensureAutoSyncState();
 
@@ -550,14 +493,10 @@ describe("SyncController", () => {
   });
 
   it("clears storage watching when local sync state is reset", async () => {
-    const stopAutoSync = vi
-      .spyOn(SyncEngine.prototype, "stopAutoSync")
-      .mockImplementation(() => {});
-    vi.spyOn(SyncEngine.prototype, "detachStore").mockReturnValue(null);
-    const setStorageStatusWatching = vi
-      .spyOn(SyncEngine.prototype, "setStorageStatusWatching")
-      .mockImplementation(() => {});
-    const controller = new SyncController(createDeps());
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    vi.spyOn(engine, "detachStore").mockReturnValue(null);
+    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const controller = createController();
 
     await controller.resetLocalSyncState();
 
@@ -568,14 +507,12 @@ describe("SyncController", () => {
 
   it("shows offline instead of not ready when a stored vault cannot activate offline", async () => {
     const notifyError = vi.fn();
-    const controller = new SyncController(
-      createDeps({
-        hasActiveRemoteVaultSession: () => false,
-        hasConnectedRemoteVault: () => true,
-        isOffline: () => true,
-        notifyError,
-      }),
-    );
+    const controller = createController({
+      hasActiveRemoteVaultSession: () => false,
+      hasConnectedRemoteVault: () => true,
+      isOffline: () => true,
+      notifyError,
+    });
 
     await controller.ensureAutoSyncState();
 
@@ -585,13 +522,11 @@ describe("SyncController", () => {
   });
 
   it("preserves offline while a stored vault is still inactive", async () => {
-    const controller = new SyncController(
-      createDeps({
-        hasActiveRemoteVaultSession: () => false,
-        hasConnectedRemoteVault: () => true,
-        isOffline: () => false,
-      }),
-    );
+    const controller = createController({
+      hasActiveRemoteVaultSession: () => false,
+      hasConnectedRemoteVault: () => true,
+      isOffline: () => false,
+    });
     controller.markOffline();
 
     await controller.ensureAutoSyncState();
@@ -600,13 +535,11 @@ describe("SyncController", () => {
   });
 
   it("keeps attention needed when an inactive stored vault had a non-offline failure", async () => {
-    const controller = new SyncController(
-      createDeps({
-        hasActiveRemoteVaultSession: () => false,
-        hasConnectedRemoteVault: () => true,
-        isOffline: () => false,
-      }),
-    );
+    const controller = createController({
+      hasActiveRemoteVaultSession: () => false,
+      hasConnectedRemoteVault: () => true,
+      isOffline: () => false,
+    });
     controller.markOffline();
     controller.markAttentionNeeded();
 
@@ -617,7 +550,7 @@ describe("SyncController", () => {
 
   it("does not enqueue a quit wait when nothing is in flight", () => {
     const addPromise = vi.fn();
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     expect(controller.hasInFlightSync()).toBe(false);
     controller.queueQuitInFlightSyncWait({ addPromise }, 3_000);
@@ -626,38 +559,19 @@ describe("SyncController", () => {
   });
 
   it("enqueues a quit wait while a periodic sync is in flight", async () => {
-    vi.spyOn(SyncEngine.prototype, "reconcileOnce").mockResolvedValue({
-      filesScanned: 1,
-      filesQueuedForUpsert: 0,
-      filesQueuedForDelete: 0,
-    });
-    vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(SyncEngine.prototype, "setStorageStatusWatching").mockImplementation(
-      () => {},
-    );
-    const flush = vi
-      .spyOn(SyncEngine.prototype, "flushDebouncedPushAndWaitForInFlight")
-      .mockResolvedValue();
-    let releaseSync!: (value: boolean) => void;
-    vi.spyOn(SyncEngine.prototype, "syncNow").mockImplementation(
-      async () =>
-        await new Promise<boolean>((resolve) => {
-          releaseSync = resolve;
-        }),
-    );
-    const stopAutoSync = vi
-      .spyOn(SyncEngine.prototype, "stopAutoSync")
-      .mockImplementation(() => {});
-    const closeStore = vi
-      .spyOn(SyncEngine.prototype, "closeStore")
-      .mockResolvedValue();
-    const controller = new SyncController(
-      createDeps({ getSyncIntervalMs: () => 180_000 }),
-    );
+    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
+    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+    vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const flush = vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockResolvedValue();
+    const sync = Promise.withResolvers<boolean>();
+    vi.spyOn(engine, "syncNow").mockReturnValue(sync.promise);
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
+    const controller = createController({ getSyncIntervalMs: () => 180_000 });
 
     const started = controller.ensureAutoSyncState();
     await vi.waitFor(() => {
-      expect(SyncEngine.prototype.syncNow).toHaveBeenCalledTimes(1);
+      expect(engine.syncNow).toHaveBeenCalledTimes(1);
     });
     expect(controller.hasInFlightSync()).toBe(true);
 
@@ -676,7 +590,7 @@ describe("SyncController", () => {
     expect(stopAutoSync).not.toHaveBeenCalled();
     expect(closeStore).not.toHaveBeenCalled();
 
-    releaseSync(true);
+    sync.resolve(true);
     await expect(queued).resolves.toBeUndefined();
     expect(settled).toBe(true);
     await started;
@@ -685,9 +599,9 @@ describe("SyncController", () => {
   });
 
   it("enqueues a quit wait when the engine has in-flight local work", () => {
-    vi.spyOn(SyncEngine.prototype, "hasInFlightSyncWork").mockReturnValue(true);
+    vi.spyOn(engine, "hasInFlightSyncWork").mockReturnValue(true);
     const addPromise = vi.fn();
-    const controller = new SyncController(createDeps());
+    const controller = createController();
 
     expect(controller.hasInFlightSync()).toBe(true);
     controller.queueQuitInFlightSyncWait({ addPromise }, 3_000);
@@ -697,16 +611,12 @@ describe("SyncController", () => {
 
   it("resolves in-flight wait when the grace timeout elapses without stopping", async () => {
     vi.useFakeTimers();
-    vi.spyOn(SyncEngine.prototype, "flushDebouncedPushAndWaitForInFlight").mockImplementation(
+    vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockImplementation(
       async () => await new Promise<void>(() => {}),
     );
-    const stopAutoSync = vi
-      .spyOn(SyncEngine.prototype, "stopAutoSync")
-      .mockImplementation(() => {});
-    const closeStore = vi
-      .spyOn(SyncEngine.prototype, "closeStore")
-      .mockResolvedValue();
-    const controller = new SyncController(createDeps());
+    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
+    const controller = createController();
 
     let settled = false;
     const wait = controller.waitForInFlightSync(2_000).then(() => {
@@ -727,7 +637,7 @@ describe("SyncController", () => {
 
   it("returns no blocked sync files without an active authenticated remote vault session", async () => {
     const listBlockedSyncFiles = vi
-      .spyOn(SyncEngine.prototype, "listBlockedSyncFiles")
+      .spyOn(engine, "listBlockedSyncFiles")
       .mockResolvedValue([
         {
           path: "large.md",
@@ -736,16 +646,22 @@ describe("SyncController", () => {
           maxFileSizeBytes: 10_000_000,
         },
       ]);
-    const controller = new SyncController(
-      createDeps({
-        hasActiveRemoteVaultSession: () => false,
-      }),
-    );
+    const controller = createController({ hasActiveRemoteVaultSession: () => false });
 
     await expect(controller.listBlockedSyncFiles()).resolves.toEqual([]);
     expect(listBlockedSyncFiles).not.toHaveBeenCalled();
   });
 });
+
+function mockIdleAutoSync() {
+  vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
+  vi.spyOn(engine, "hasPendingMutations").mockResolvedValue(false);
+  vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+}
+
+function createController(overrides?: Parameters<typeof createDeps>[0]) {
+  return new SyncController(createDeps(overrides));
+}
 
 function createDeps(
   overrides: Partial<ConstructorParameters<typeof SyncController>[0]> = {},

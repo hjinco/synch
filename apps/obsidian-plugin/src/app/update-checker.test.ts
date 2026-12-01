@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { HttpClient } from "../adapters/http";
 import {
   SYNCH_PLUGIN_COMMUNITY_RELEASE_FEED_URL,
   SynchPluginUpdateChecker,
@@ -13,13 +12,14 @@ function communityReleaseFeed(versions: string[]): string {
   return `<rss><channel>${items}</channel></rss>`;
 }
 
+function feedChecker(status: number, text: string) {
+  const request = vi.fn(async () => ({ status, text }));
+  return { checker: new SynchPluginUpdateChecker({ request }), request };
+}
+
 describe("SynchPluginUpdateChecker", () => {
   it("reports an available update from the community release feed", async () => {
-    const request = vi.fn(async () => ({
-      status: 200,
-      text: communityReleaseFeed(["0.0.2", "0.0.1"]),
-    }));
-    const checker = new SynchPluginUpdateChecker({ request } satisfies HttpClient);
+    const { checker, request } = feedChecker(200, communityReleaseFeed(["0.0.2", "0.0.1"]));
 
     await expect(checker.check("0.0.1")).resolves.toEqual({
       state: "update_available",
@@ -32,11 +32,7 @@ describe("SynchPluginUpdateChecker", () => {
   });
 
   it("reports up to date when the community version is equal or older", async () => {
-    const request = vi.fn(async () => ({
-      status: 200,
-      text: communityReleaseFeed(["0.0.1"]),
-    }));
-    const checker = new SynchPluginUpdateChecker({ request } satisfies HttpClient);
+    const { checker } = feedChecker(200, communityReleaseFeed(["0.0.1"]));
 
     await expect(checker.check("0.0.2")).resolves.toEqual({
       state: "up_to_date",
@@ -54,33 +50,18 @@ describe("SynchPluginUpdateChecker", () => {
       }).check("0.0.1"),
     ).rejects.toThrow("offline");
 
-    await expect(
-      new SynchPluginUpdateChecker({
-        request: vi.fn(async () => ({
-          status: 404,
-          text: "",
-        })),
-      }).check("0.0.1"),
-    ).rejects.toMatchObject({ code: "feed_request_failed" });
+    await expect(feedChecker(404, "").checker.check("0.0.1")).rejects.toMatchObject({
+      code: "feed_request_failed",
+    });
   });
 
   it("fails on malformed feeds and versions", async () => {
-    await expect(
-      new SynchPluginUpdateChecker({
-        request: vi.fn(async () => ({
-          status: 200,
-          text: "<rss></rss>",
-        })),
-      }).check("0.0.1"),
-    ).rejects.toMatchObject({ code: "feed_missing_version" });
+    await expect(feedChecker(200, "<rss></rss>").checker.check("0.0.1")).rejects.toMatchObject({
+      code: "feed_missing_version",
+    });
 
     await expect(
-      new SynchPluginUpdateChecker({
-        request: vi.fn(async () => ({
-          status: 200,
-          text: communityReleaseFeed(["0.0.2"]),
-        })),
-      }).check("0.0"),
+      feedChecker(200, communityReleaseFeed(["0.0.2"])).checker.check("0.0"),
     ).rejects.toMatchObject({ code: "invalid_current_version" });
   });
 });

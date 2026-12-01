@@ -16,10 +16,10 @@ afterEach(() => {
 
 describe("open file presence", () => {
   it("does not republish presence for sync progress or while idle", async () => {
-    const workspace = createWorkspace("A.md", true);
-    const host = createHost({ getPresenceEntryId: async () => "entry-a" });
-    const presence = new SynchOpenFilePresence(createPlugin(workspace.workspace), host);
-    presence.initialize();
+    const { host, presence } = startPresence({
+      focused: true,
+      host: { getPresenceEntryId: async () => "entry-a" },
+    });
     await vi.advanceTimersByTimeAsync(400);
     expect(host.updatePresence).toHaveBeenCalledTimes(1);
 
@@ -35,11 +35,11 @@ describe("open file presence", () => {
   });
 
   it("refreshes watches when sync assigns an entry ID to an open file", async () => {
-    const workspace = createWorkspace("A.md", true);
     let entryId: string | null = null;
-    const host = createHost({ getPresenceEntryId: async () => entryId });
-    const presence = new SynchOpenFilePresence(createPlugin(workspace.workspace), host);
-    presence.initialize();
+    const { host, presence } = startPresence({
+      focused: true,
+      host: { getPresenceEntryId: async () => entryId },
+    });
     await vi.advanceTimersByTimeAsync(400);
     expect(host.watchPresence).toHaveBeenLastCalledWith([]);
 
@@ -54,10 +54,7 @@ describe("open file presence", () => {
   });
 
   it("publishes again when peer availability returns", async () => {
-    const workspace = createWorkspace("A.md");
-    const host = createHost();
-    const presence = new SynchOpenFilePresence(createPlugin(workspace.workspace), host);
-    presence.initialize();
+    const { host, presence } = startPresence();
     await vi.advanceTimersByTimeAsync(400);
     expect(host.clearPresence).toHaveBeenCalledTimes(1);
 
@@ -68,16 +65,10 @@ describe("open file presence", () => {
   });
 
   it("watches every open markdown entry", async () => {
-    const workspace = createWorkspace(["Active.md", "Other.md"]);
-    const host = createHost({
-      getPresenceEntryId: async (path) =>
-        path === "Active.md" ? "entry-active" : "entry-other",
+    const { host } = startPresence({
+      paths: ["Active.md", "Other.md"],
+      host: { getPresenceEntryId: async (path) => (path === "Active.md" ? "entry-active" : "entry-other") },
     });
-    const presence = new SynchOpenFilePresence(
-      createPlugin(workspace.workspace),
-      host,
-    );
-    presence.initialize();
     await flushPromises();
 
     expect(host.watchPresence).toHaveBeenLastCalledWith([
@@ -87,16 +78,12 @@ describe("open file presence", () => {
   });
 
   it("clears remote decorations when the watched entry changes", async () => {
-    const workspace = createWorkspace("A.md");
-    const host = createHost({
-      getPresenceEntryId: async (path) => (path === "A.md" ? "entry-a" : "entry-b"),
-      getPresencePath: async () => "A.md",
+    const { workspace, host, presence } = startPresence({
+      host: {
+        getPresenceEntryId: async (path) => (path === "A.md" ? "entry-a" : "entry-b"),
+        getPresencePath: async () => "A.md",
+      },
     });
-    const presence = new SynchOpenFilePresence(
-      createPlugin(workspace.workspace),
-      host,
-    );
-    presence.initialize();
     await flushPromises();
 
     presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
@@ -115,26 +102,16 @@ describe("open file presence", () => {
   });
 
   it("does not restore a peer after it is cleared during path lookup", async () => {
-    const workspace = createWorkspace("A.md");
-    let resolvePath!: (path: string | null) => void;
-    const pendingPath = new Promise<string | null>((resolve) => {
-      resolvePath = resolve;
+    const pendingPath = Promise.withResolvers<string | null>();
+    const { workspace, presence } = startPresence({
+      host: { getPresenceEntryId: async () => "entry-a", getPresencePath: () => pendingPath.promise },
     });
-    const host = createHost({
-      getPresenceEntryId: async () => "entry-a",
-      getPresencePath: () => pendingPath,
-    });
-    const presence = new SynchOpenFilePresence(
-      createPlugin(workspace.workspace),
-      host,
-    );
-    presence.initialize();
     await flushPromises();
 
     const dispatchCountBeforeUpdate = workspace.dispatch.mock.calls.length;
     presence.onUpdated(presenceUpdate("peer-1", "entry-a"));
     presence.onCleared("peer-1");
-    resolvePath("A.md");
+    pendingPath.resolve("A.md");
     await flushPromises();
 
     expect(workspace.dispatch.mock.calls.length).toBe(dispatchCountBeforeUpdate + 1);
@@ -144,6 +121,14 @@ describe("open file presence", () => {
     });
   });
 });
+
+function startPresence(options: { paths?: string | string[]; focused?: boolean; host?: Partial<SynchPresenceHost> } = {}) {
+  const workspace = createWorkspace(options.paths ?? "A.md", options.focused);
+  const host = createHost(options.host);
+  const presence = new SynchOpenFilePresence(createPlugin(workspace.workspace), host);
+  presence.initialize();
+  return { workspace, host, presence };
+}
 
 function createHost(
   overrides: Partial<SynchPresenceHost> = {},

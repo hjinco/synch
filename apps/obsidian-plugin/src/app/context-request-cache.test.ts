@@ -1,13 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ContextRequestCache } from "./context-request-cache";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
 function fixture() {
   const context = { key: "account-a" };
   const onInvalidate = vi.fn();
@@ -28,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 it("deduplicates even forced requests and expires the cache from completion", async () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(0);
   const { cache, onSuccess, onError } = fixture();
-  const result = deferred<string>();
+  const result = Promise.withResolvers<string>();
   const load = vi.fn(() => result.promise);
   const pending = cache.run(load, onSuccess, onError);
   expect(cache.run(load, onSuccess, onError, true)).toBe(pending);
@@ -59,7 +52,7 @@ it("throttles failures and allows a forced retry after a synchronous loader erro
 
 it.each(["success", "failure"])("discards a late %s when context changes without another read", async (outcome) => {
   const { cache, context, onSuccess, onError, onSettled } = fixture();
-  const result = deferred<string>();
+  const result = Promise.withResolvers<string>();
   const pending = cache.run(() => result.promise, onSuccess, onError);
   context.key = "account-b";
   if (outcome === "success") result.resolve("old");
@@ -72,8 +65,8 @@ it.each(["success", "failure"])("discards a late %s when context changes without
 
 it.each(["invalidate", "switch-away-and-back"])("keeps the newer request pending after %s", async (action) => {
   const { cache, context, onSuccess, onError, onSettled } = fixture();
-  const old = deferred<string>();
-  const current = deferred<string>();
+  const old = Promise.withResolvers<string>();
+  const current = Promise.withResolvers<string>();
   const previous = cache.run(() => old.promise, onSuccess, onError);
   if (action === "invalidate") cache.invalidate();
   else {

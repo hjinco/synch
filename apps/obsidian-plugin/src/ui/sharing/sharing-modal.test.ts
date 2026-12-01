@@ -1,7 +1,15 @@
 import { App } from "obsidian";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { RemoteVaultSession, SharingManager, SharingVault, VaultKeyRequest } from "@synch/sync-client/remote";
-import { getButtonComponents, getCreatedElements, getCreatedElementTexts, getNotices, getTextComponents, resetObsidianMocks } from "../../test-stubs/obsidian";
+import {
+  buttonTexts,
+  findLatestButton,
+  getCreatedElementTexts,
+  getCreatedElements,
+  getNotices,
+  getTextComponents,
+  resetObsidianMocks,
+} from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
 import { SharingModal } from "./sharing-modal";
 
@@ -39,7 +47,7 @@ it("shows approval and refresh spinners until their requests complete", async ()
   manager.approve.mockImplementation(() => new Promise((resolve) => { finishApproval = resolve; }));
   modal.open();
   await tick();
-  const approve = getButtonComponents().findLast((button) => button.text === t("sharing.approve"))!;
+  const approve = findLatestButton(t("sharing.approve"))!;
   const spinners = () => getCreatedElements().filter((element) => element.classes.includes("synch-button-spinner"));
   await approve.click();
   expect(approve.disabled).toBe(true);
@@ -55,7 +63,7 @@ it("shows approval and refresh spinners until their requests complete", async ()
     message: t("sharing.approved", { member: "member", vault: "test" }),
     timeout: 6000,
   }]);
-  const refresh = getButtonComponents().findLast((button) => button.text === t("sharing.refresh"))!;
+  const refresh = findLatestButton(t("sharing.refresh"))!;
   expect(refresh.disabled).toBe(true);
   expect(spinners().length).toBeGreaterThan(0);
   await refresh.click();
@@ -72,7 +80,7 @@ it("reports approval failures without a success notification", async () => {
   manager.approve.mockRejectedValue(new Error("Invalid verification code"));
   modal.open();
   await tick();
-  await getButtonComponents().findLast((button) => button.text === t("sharing.approve"))!.click();
+  await findLatestButton(t("sharing.approve"))!.click();
   await tick();
   expect(getNotices()).toEqual([{ message: "Invalid verification code", timeout: 10000 }]);
 });
@@ -94,8 +102,8 @@ it("leaves personal requests and password setup to Connect vault", async () => {
   await tick();
   expect(manager.recipientVerificationCode).not.toHaveBeenCalled();
   expect(getTextComponents()).toHaveLength(0);
-  expect(getButtonComponents().map(button => button.text)).not.toContain(t("sharing.restart"));
-  expect(getButtonComponents().map(button => button.text)).not.toContain(t("sharing.save"));
+  expect(buttonTexts()).not.toContain(t("sharing.restart"));
+  expect(buttonTexts()).not.toContain(t("sharing.save"));
 });
 
 it("keeps member approval available to connected administrators", async () => {
@@ -104,7 +112,7 @@ it("keeps member approval available to connected administrators", async () => {
   modal.open();
   await tick();
   expect(getTextComponents().map(input => input.placeholder)).toEqual([t("sharing.code")]);
-  expect(getButtonComponents().map(button => button.text)).toContain(t("sharing.approve"));
+  expect(buttonTexts()).toContain(t("sharing.approve"));
   expect(getCreatedElementTexts()).not.toContain(t("sharing.noRequests"));
 });
 
@@ -115,7 +123,7 @@ it("directs invited users to Connect vault without password or request controls"
   await tick();
   expect(getCreatedElementTexts()).toContain(t("sharing.connectToSetUp"));
   expect(getTextComponents()).toHaveLength(0);
-  expect(getButtonComponents().map(button => button.text)).not.toContain(t("sharing.request"));
+  expect(buttonTexts()).not.toContain(t("sharing.request"));
   expect(manager.client.requests).not.toHaveBeenCalled();
   expect(manager.localRequest).not.toHaveBeenCalled();
 });

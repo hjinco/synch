@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buttonTexts,
+  findButton,
   getButtonComponents,
   getCreatedElements,
   getDropdownComponents,
@@ -14,114 +16,75 @@ import {
   resetObsidianMocks,
 } from "../../test-stubs/obsidian";
 import { t } from "../../i18n";
-import { createSettingsTab, nextTask } from "./__tests__/settings-tab-helpers";
 import type { SynchSettingsController } from "./controller";
 import type { SynchSyncState } from "../contracts";
 
-describe("SynchSettingTab sync status", () => {
-  beforeEach(() => {
-    resetObsidianMocks();
+import { openSettingsTab, openConnectedSettingsTab, nextTask } from "./__tests__/settings-tab-helpers";
+
+function openStorageSettings(storage: ReturnType<SynchSettingsController["getStorageStatus"]>) {
+  openConnectedSettingsTab({
+    getSyncState: () => "up_to_date",
+    getSyncPercent: () => 100,
+    getSyncProgress: () => ({ completedEntries: 12, totalEntries: 12 }),
+    getStorageStatus: () => storage,
   });
+}
+
+describe("SynchSettingTab sync status", () => {
+  beforeEach(resetObsidianMocks);
 
   it("does not show a sync progress bar after sign-in", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncPercent: () => 0,
-      getSyncProgress: () => ({
-        completedEntries: 0,
-        totalEntries: 0,
-      }),
+      getSyncProgress: () => ({ completedEntries: 0, totalEntries: 0 }),
     });
-
-    tab.open();
 
     expect(getProgressBarComponents().map(({ value }) => value)).toEqual([0]);
   });
 
   it("prompts users to create or connect a remote vault before showing sync progress", () => {
-    const tab = createSettingsTab({
+    openSettingsTab({
       hasAuthenticatedSession: () => true,
       hasConnectedRemoteVault: () => false,
       getSyncState: () => "syncing",
       getSyncPercent: () => 37,
-      getSyncProgress: () => ({
-        completedEntries: 42,
-        totalEntries: 113,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 24_300_000,
-        storageLimitBytes: 50_000_000,
-      }),
+      getSyncProgress: () => ({ completedEntries: 42, totalEntries: 113 }),
+      getStorageStatus: () => ({ storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 }),
     });
-
-    tab.open();
 
     expect(getSettingNames()).toContain(t("sync.label"));
     expect(getSettingNames()).not.toContain(t("vault.setting"));
     expect(getSettingNames()).not.toContain(t("storage.label"));
     expect(getSettingDescriptions()[0]).toBe(t("sync.connectRemoteVault"));
-    expect(getButtonComponents().map((button) => button.text)).toContain(t("vault.create"));
-    expect(getButtonComponents().map((button) => button.text)).toContain(t("vault.connect"));
+    expect(buttonTexts()).toContain(t("vault.create"));
+    expect(buttonTexts()).toContain(t("vault.connect"));
     expect(getProgressBarComponents()).toEqual([]);
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
-  it("refreshes settings after creating a vault from the sync section", async () => {
+  it.each([
+    ["creating", "createRemoteVaultFromPrompt", "vault.create"],
+    ["connecting", "connectRemoteVaultFromPrompt", "vault.connect"],
+  ] as const)("refreshes settings after %s a vault from the sync section", async (_, method, label) => {
     let hasConnectedRemoteVault = false;
-    const createRemoteVaultFromPrompt = vi.fn(async () => {
+    const connectVault = vi.fn(async () => {
       hasConnectedRemoteVault = true;
     });
-    const tab = createSettingsTab({
+    openSettingsTab({
       hasAuthenticatedSession: () => true,
       hasConnectedRemoteVault: () => hasConnectedRemoteVault,
-      createRemoteVaultFromPrompt,
+      [method]: connectVault,
     });
 
-    tab.open();
+    await findButton(t(label))?.click();
 
-    await getButtonComponents()
-      .find((button) => button.text === t("vault.create"))
-      ?.click();
-
-    expect(createRemoteVaultFromPrompt).toHaveBeenCalledTimes(1);
+    expect(connectVault).toHaveBeenCalledTimes(1);
     expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(getButtonComponents().map((button) => button.text)).toContain(
-      t("sync.disconnect"),
-    );
-  });
-
-  it("refreshes settings after connecting a vault from the sync section", async () => {
-    let hasConnectedRemoteVault = false;
-    const connectRemoteVaultFromPrompt = vi.fn(async () => {
-      hasConnectedRemoteVault = true;
-    });
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => hasConnectedRemoteVault,
-      connectRemoteVaultFromPrompt,
-    });
-
-    tab.open();
-
-    await getButtonComponents()
-      .find((button) => button.text === t("vault.connect"))
-      ?.click();
-
-    expect(connectRemoteVaultFromPrompt).toHaveBeenCalledTimes(1);
-    expect(getSettingNames()).not.toContain(t("vault.setting"));
-    expect(getButtonComponents().map((button) => button.text)).toContain(
-      t("sync.disconnect"),
-    );
+    expect(buttonTexts()).toContain(t("sync.disconnect"));
   });
 
   it("places authentication below sync after sign-in", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      isDeviceLoginInProgress: () => false,
-    });
-
-    tab.open();
+    openSettingsTab({ hasAuthenticatedSession: () => true, isDeviceLoginInProgress: () => false });
 
     expect(getSettingNames()).toEqual([
       t("sync.label"),
@@ -130,18 +93,11 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows sync progress when entries are syncing", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncState: () => "syncing",
       getSyncPercent: () => 37,
-      getSyncProgress: () => ({
-        completedEntries: 42,
-        totalEntries: 113,
-      }),
+      getSyncProgress: () => ({ completedEntries: 42, totalEntries: 113 }),
     });
-
-    tab.open();
 
     expect(getSettingDescriptions()[0]).toBe(
       `${t("sync.state.syncing")} 37% - 42 / 113`,
@@ -158,31 +114,18 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows a spinner while sync is reconnecting", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "reconnecting",
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getSyncState: () => "reconnecting" });
 
     expect(getSyncSpinnerElements()).toHaveLength(1);
     expect(getSyncSpinnerElements()[0]?.attributes["data-icon"]).toBe("loader-circle");
   });
 
   it("shows a spinner while checking for changes", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncState: () => "reconciling",
       getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 42,
-        totalEntries: 42,
-      }),
+      getSyncProgress: () => ({ completedEntries: 42, totalEntries: 42 }),
     });
-
-    tab.open();
 
     expect(getSettingDescriptions()[0]).toBe(t("sync.state.reconciling"));
     expect(getSyncSpinnerElements()).toHaveLength(1);
@@ -191,17 +134,10 @@ describe("SynchSettingTab sync status", () => {
   it("refreshes sync progress without rerendering the settings tab", () => {
     let syncState: SynchSyncState = "syncing";
     let completedEntries = 42;
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    const tab = openConnectedSettingsTab({
       getSyncState: () => syncState,
-      getSyncProgress: () => ({
-        completedEntries,
-        totalEntries: 100,
-      }),
+      getSyncProgress: () => ({ completedEntries, totalEntries: 100 }),
     });
-
-    tab.open();
 
     const settingNamesAfterDisplay = getSettingNames();
     expect(getSyncSpinnerElements()).toHaveLength(1);
@@ -224,13 +160,7 @@ describe("SynchSettingTab sync status", () => {
       storageUsedBytes: 10,
       storageLimitBytes: 100,
     };
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getStorageStatus: () => storageStatus,
-    });
-
-    tab.open();
+    const tab = openConnectedSettingsTab({ getStorageStatus: () => storageStatus });
 
     const settingNamesAfterDisplay = getSettingNames();
     expect(getProgressBarComponents()).toHaveLength(1);
@@ -250,14 +180,7 @@ describe("SynchSettingTab sync status", () => {
 
   it("shows a stop button while sync is enabled", async () => {
     const setSyncEnabled = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "syncing",
-      setSyncEnabled,
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getSyncState: () => "syncing", setSyncEnabled });
 
     expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
     expect(getButtonComponents()[1]?.text).toBe(t("sync.stop"));
@@ -268,13 +191,7 @@ describe("SynchSettingTab sync status", () => {
 
   it("offers conflict policies and persists changes through the controller", async () => {
     const setConflictPolicy = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getConflictPolicy: () => "prefer-remote",
-      setConflictPolicy,
-    });
-    tab.open();
+    const tab = openConnectedSettingsTab({ getConflictPolicy: () => "prefer-remote", setConflictPolicy });
 
     expect(getSettingNames().at(-2)).toBe(t("sync.conflictPolicy"));
     const dropdown = getDropdownComponents().find((control) => control.options.has("prefer-remote"));
@@ -291,14 +208,7 @@ describe("SynchSettingTab sync status", () => {
 
   it("shows sync diagnostics after the sync frequency section", async () => {
     const setSyncIntervalMs = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncIntervalMs: () => 180_000,
-      setSyncIntervalMs,
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, setSyncIntervalMs });
 
     expect(getSettingNames().at(-3)).toBe(t("sync.frequency"));
     expect(getSettingNames().at(-1)).toBe(t("diagnostics.header"));
@@ -325,9 +235,7 @@ describe("SynchSettingTab sync status", () => {
       notifyLogChanged();
     });
     const getSyncLogs = vi.fn(() => ({ count: logCount, text: logText }));
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncLogCount: () => logCount,
       getSyncLogs,
       clearSyncLogs,
@@ -336,13 +244,9 @@ describe("SynchSettingTab sync status", () => {
         return () => { logListeners.delete(listener); };
       },
     });
-
-    tab.open();
     expect(getSyncLogs).not.toHaveBeenCalled();
 
-    const openButton = getButtonComponents().find(
-      (button) => button.text === t("diagnostics.open"),
-    );
+    const openButton = findButton(t("diagnostics.open"));
     await openButton?.click();
 
     expect(getCreatedElements().map((element) => element.text)).not.toContain(
@@ -353,9 +257,7 @@ describe("SynchSettingTab sync status", () => {
     expect(getSyncLogs).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(getTextComponents().at(-1)?.inputEl.value).toBe(logText));
     expect(getSyncLogs).toHaveBeenCalledTimes(2);
-    const copyButton = getButtonComponents().find(
-      (button) => button.text === t("diagnostics.copy"),
-    );
+    const copyButton = findButton(t("diagnostics.copy"));
     await copyButton?.click();
 
     expect(writeText).toHaveBeenCalledWith(logText);
@@ -364,9 +266,7 @@ describe("SynchSettingTab sync status", () => {
       timeout: undefined,
     });
 
-    const clearButton = getButtonComponents().find(
-      (button) => button.text === t("diagnostics.clear"),
-    );
+    const clearButton = findButton(t("diagnostics.clear"));
     await clearButton?.click();
     expect(clearSyncLogs).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(getCreatedElements().map((element) => element.text)).toContain(t("diagnostics.empty")));
@@ -379,27 +279,14 @@ describe("SynchSettingTab sync status", () => {
 
   it("runs a manual sync from the sync status row", async () => {
     const syncNow = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncIntervalMs: () => 180_000,
-      syncNow,
-    });
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 180_000, syncNow });
 
-    tab.open();
-
-    await getButtonComponents().find((button) => button.text === t("sync.now"))?.click();
+    await findButton(t("sync.now"))?.click();
     expect(syncNow).toHaveBeenCalledTimes(1);
   });
 
   it("hides manual sync while realtime sync is selected", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncIntervalMs: () => 0,
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getSyncIntervalMs: () => 0 });
 
     expect(
       getButtonComponents().some((button) => button.text === t("sync.now")),
@@ -407,15 +294,10 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows a file size warning tooltip when files are blocked by sync limits", async () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
       getSyncPercent: () => 99,
-      getSyncProgress: () => ({
-        completedEntries: 4000,
-        totalEntries: 4001,
-      }),
+      getSyncProgress: () => ({ completedEntries: 4000, totalEntries: 4001 }),
       listBlockedSyncFiles: vi.fn<SynchSettingsController["listBlockedSyncFiles"]>(async () => [
         {
           path: "large.bin",
@@ -437,8 +319,6 @@ describe("SynchSettingTab sync status", () => {
         },
       ]),
     });
-
-    tab.open();
     await nextTask();
 
     expect(getSettingDescriptions()[0]).toBe(
@@ -459,14 +339,10 @@ describe("SynchSettingTab sync status", () => {
 
   it("refreshes the file size warning without rerendering the settings tab", async () => {
     let blockedFiles: Awaited<ReturnType<SynchSettingsController["listBlockedSyncFiles"]>> = [];
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    const tab = openConnectedSettingsTab({
       getSyncState: () => "up_to_date",
       listBlockedSyncFiles: vi.fn(async () => blockedFiles),
     });
-
-    tab.open();
     await nextTask();
 
     expect(getFileSizeWarningElements()).toEqual([]);
@@ -507,19 +383,12 @@ describe("SynchSettingTab sync status", () => {
 
   it("shows a start button while sync is disabled", async () => {
     const setSyncEnabled = vi.fn(async () => {});
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getSyncState: () => "paused",
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
+      getSyncProgress: () => ({ completedEntries: 12, totalEntries: 12 }),
       isSyncEnabled: () => false,
       setSyncEnabled,
     });
-
-    tab.open();
 
     expect(getButtonComponents()[0]?.text).toBe(t("sync.disconnect"));
     expect(getButtonComponents()[1]?.text).toBe(t("sync.start"));
@@ -532,35 +401,14 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("does not show a spinner while sync is offline", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "offline",
-    });
-
-    tab.open();
+    openConnectedSettingsTab({ getSyncState: () => "offline" });
 
     expect(getSyncSpinnerElements()).toEqual([]);
     expect(getExtraButtonComponents()).toEqual([]);
   });
 
   it("shows remote storage usage below the sync status when available", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 24_300_000,
-        storageLimitBytes: 50_000_000,
-      }),
-    });
-
-    tab.open();
+    openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 });
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
     expect(getSettingDescriptions()[0]).toBe(
@@ -574,22 +422,7 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("does not warn below the remote storage warning threshold", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 94,
-        storageLimitBytes: 100,
-      }),
-    });
-
-    tab.open();
+    openStorageSettings({ storageUsedBytes: 94, storageLimitBytes: 100 });
 
     expect(getSettingDescriptions()[1]).toBe("94 B / 100 B (94%)");
     expect(getProgressBarComponents()[0]?.value).toBe(94);
@@ -597,22 +430,7 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("warns when remote storage is at least 95 percent full", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 95,
-        storageLimitBytes: 100,
-      }),
-    });
-
-    tab.open();
+    openStorageSettings({ storageUsedBytes: 95, storageLimitBytes: 100 });
 
     const warningDescription = getSettingDescriptions()[1];
     expect(warningDescription).toBe(
@@ -624,22 +442,7 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows that more storage is needed when remote storage reaches the limit", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 101,
-        storageLimitBytes: 100,
-      }),
-    });
-
-    tab.open();
+    openStorageSettings({ storageUsedBytes: 101, storageLimitBytes: 100 });
 
     const storageDescription = getSettingDescriptions()[1];
     expect(storageDescription).toBe(t("storage.needsMore"));
@@ -649,14 +452,10 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows that more storage is needed when quota state has no live usage snapshot", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
+    openConnectedSettingsTab({
       getStorageStatus: () => null,
       getStorageDisplayState: () => "needs_more_storage",
     });
-
-    tab.open();
 
     expect(getSettingDescriptions()[1]).toBe(t("storage.needsMore"));
     expect(getProgressBarComponents()[0]?.value).toBe(0);
@@ -665,22 +464,7 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("shows unlimited remote storage usage without a zero-byte limit", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => ({
-        storageUsedBytes: 24_300_000,
-        storageLimitBytes: 0,
-      }),
-    });
-
-    tab.open();
+    openStorageSettings({ storageUsedBytes: 24_300_000, storageLimitBytes: 0 });
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
     expect(getSettingDescriptions()[0]).toBe(
@@ -692,19 +476,7 @@ describe("SynchSettingTab sync status", () => {
   });
 
   it("reserves the storage row before the websocket reports usage", () => {
-    const tab = createSettingsTab({
-      hasAuthenticatedSession: () => true,
-      hasConnectedRemoteVault: () => true,
-      getSyncState: () => "up_to_date",
-      getSyncPercent: () => 100,
-      getSyncProgress: () => ({
-        completedEntries: 12,
-        totalEntries: 12,
-      }),
-      getStorageStatus: () => null,
-    });
-
-    tab.open();
+    openStorageSettings(null);
 
     expect(getSettingNames().slice(0, 2)).toEqual([t("sync.label"), t("storage.label")]);
     expect(getSettingDescriptions()[0]).toBe(

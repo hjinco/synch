@@ -137,35 +137,8 @@ describe("SynchVersionHistoryController", () => {
   });
 
   it("includes current file text when previewing an active text version", async () => {
-    const activeFile = Object.assign(new TFile(), { path: "Folder/active.md" });
-    const version = createEntryVersion();
-    const workspace = createWorkspaceMock();
-    workspace.getActiveFile.mockReturnValue(activeFile);
-    const syncController = createSyncControllerMock({
-      listEntryVersionsForPath: vi.fn(async () => ({
-        path: activeFile.path,
-        dirty: false,
-        versions: [version],
-        hasMore: false,
-        nextBefore: null,
-      })),
-      previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(async () => ({
-        status: "text",
-        path: activeFile.path,
-        reason: "auto",
-        capturedAt: 1,
-        text: "old body\n",
-      })),
-    });
     const cachedRead = vi.fn(async () => "current body\n");
-    const controller = createController(workspace, {
-      syncController,
-      vault: { cachedRead },
-    });
-
-    controller.updateStoreAvailability("ready");
-    await controller.listActiveFileVersions(null, 25);
-    const preview = await controller.previewActiveFileVersion(version.versionId);
+    const { activeFile, version, syncController, preview } = await previewTextVersion(cachedRead);
 
     expect(syncController.previewEntryVersionForPath).toHaveBeenCalledWith(
       activeFile.path,
@@ -180,38 +153,7 @@ describe("SynchVersionHistoryController", () => {
   });
 
   it("falls back to plain preview when current file text cannot be read", async () => {
-    const activeFile = Object.assign(new TFile(), { path: "Folder/active.md" });
-    const version = createEntryVersion();
-    const workspace = createWorkspaceMock();
-    workspace.getActiveFile.mockReturnValue(activeFile);
-    const syncController = createSyncControllerMock({
-      listEntryVersionsForPath: vi.fn(async () => ({
-        path: activeFile.path,
-        dirty: false,
-        versions: [version],
-        hasMore: false,
-        nextBefore: null,
-      })),
-      previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(async () => ({
-        status: "text",
-        path: activeFile.path,
-        reason: "auto",
-        capturedAt: 1,
-        text: "old body\n",
-      })),
-    });
-    const controller = createController(workspace, {
-      syncController,
-      vault: {
-        cachedRead: vi.fn(async () => {
-          throw new Error("read failed");
-        }),
-      },
-    });
-
-    controller.updateStoreAvailability("ready");
-    await controller.listActiveFileVersions(null, 25);
-    const preview = await controller.previewActiveFileVersion(version.versionId);
+    const { preview, activeFile } = await previewTextVersion(vi.fn().mockRejectedValue(new Error("read failed")));
 
     expect(preview).toEqual({
       status: "text",
@@ -222,6 +164,34 @@ describe("SynchVersionHistoryController", () => {
     });
   });
 });
+
+async function previewTextVersion(cachedRead: ReturnType<typeof vi.fn>) {
+  const activeFile = Object.assign(new TFile(), { path: "Folder/active.md" });
+  const version = createEntryVersion();
+  const workspace = createWorkspaceMock();
+  workspace.getActiveFile.mockReturnValue(activeFile);
+  const syncController = createSyncControllerMock({
+    listEntryVersionsForPath: vi.fn(async () => ({
+      path: activeFile.path,
+      dirty: false,
+      versions: [version],
+      hasMore: false,
+      nextBefore: null,
+    })),
+    previewEntryVersionForPath: vi.fn<VersionHistorySyncPort["previewEntryVersionForPath"]>(async () => ({
+      status: "text",
+      path: activeFile.path,
+      reason: "auto",
+      capturedAt: 1,
+      text: "old body\n",
+    })),
+  });
+  const controller = createController(workspace, { syncController, vault: { cachedRead } });
+  controller.updateStoreAvailability("ready");
+  await controller.listActiveFileVersions(null, 25);
+  const preview = await controller.previewActiveFileVersion(version.versionId);
+  return { activeFile, version, syncController, preview };
+}
 
 interface MockLeaf extends WorkspaceLeaf {
   id: string;
@@ -289,15 +259,7 @@ function createWorkspaceMock(initialLeaves: MockLeaf[] = []): WorkspaceMock {
 }
 
 function createLeaf(id: string, workspace?: WorkspaceMock): MockLeaf {
-  const leaf = {
-    id,
-    detach: vi.fn(() => {
-      if (workspace) {
-        workspace.detachedLeafIds.push(id);
-        workspace.leaves = workspace.leaves.filter((candidate) => candidate !== leaf);
-      }
-    }),
-  } as unknown as MockLeaf;
+  const leaf = { id, detach: vi.fn() } as unknown as MockLeaf;
 
   if (workspace) {
     attachLeafToWorkspace(leaf, workspace);

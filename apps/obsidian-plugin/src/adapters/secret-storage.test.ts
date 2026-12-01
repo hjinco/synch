@@ -16,9 +16,8 @@ import {
 } from "./remote-vault-device-storage";
 import { getOrCreateSecretScopeId } from "./secret-scope";
 import { SynchPluginSessionStore } from "../app/session-store";
-import { Plugin as TestPluginClass } from "../test-stubs/obsidian";
+import { createMockPlugin } from "../test-stubs/obsidian";
 
-const TestPlugin = TestPluginClass as unknown as new () => Plugin;
 
 describe("vault-scoped secret storage", () => {
   it("stores remote vault keys separately for each vault", async () => {
@@ -52,10 +51,7 @@ describe("vault-scoped secret storage", () => {
   });
 
   it("only reads the scoped remote vault key after startup migration", async () => {
-    const plugin = createPlugin("scope-a");
-    const key = new Uint8Array([1, 2, 3]);
-    const encodedKey = encodeBase64(key);
-    plugin.app.secretStorage.setSecret("synch-remote-vault-key", encodedKey);
+    const { plugin, key } = pluginWithLegacyKey();
 
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toBeNull();
     expect(
@@ -66,19 +62,14 @@ describe("vault-scoped secret storage", () => {
     await expect(readStoredRemoteVaultKeySecret(plugin)).resolves.toEqual({
       remoteVaultKey: key,
     });
-    expect(
-      plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a"),
-    ).toBe(encodedKey);
+    expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key-scope-a")).toBe(encodeBase64(key));
     expect(plugin.app.secretStorage.getSecret("synch-remote-vault-key")).toBe(
       "",
     );
   });
 
   it("does not resurrect a cleared remote key from the legacy slot", async () => {
-    const plugin = createPlugin("scope-a");
-    const key = new Uint8Array([1, 2, 3]);
-    const encodedKey = encodeBase64(key);
-    plugin.app.secretStorage.setSecret("synch-remote-vault-key", encodedKey);
+    const { plugin } = pluginWithLegacyKey();
 
     await migrateLegacyRemoteVaultKeySecret(plugin);
     await clearStoredRemoteVaultKeySecret(plugin);
@@ -89,12 +80,7 @@ describe("vault-scoped secret storage", () => {
   });
 
   it("migrates the legacy remote key without a stored sync connection", async () => {
-    const plugin = createPlugin("scope-a");
-    const key = new Uint8Array([1, 2, 3]);
-    plugin.app.secretStorage.setSecret(
-      "synch-remote-vault-key",
-      encodeBase64(key),
-    );
+    const { plugin, key } = pluginWithLegacyKey();
 
     await migrateLegacyRemoteVaultKeySecret(plugin);
 
@@ -104,13 +90,8 @@ describe("vault-scoped secret storage", () => {
   });
 
   it("migrates both legacy credentials during startup migration", async () => {
-    const plugin = createPlugin("scope-a");
-    const key = new Uint8Array([1, 2, 3]);
+    const { plugin, key } = pluginWithLegacyKey();
     plugin.app.secretStorage.setSecret("synch-session-token", "legacy-token");
-    plugin.app.secretStorage.setSecret(
-      "synch-remote-vault-key",
-      encodeBase64(key),
-    );
     const sessionStore = new SynchPluginSessionStore({
       plugin,
       refreshUi: () => {},
@@ -170,7 +151,7 @@ describe("vault-scoped secret storage", () => {
   });
 
   it("keeps the secret scope when the sync local vault id is reset", () => {
-    const plugin = new TestPlugin();
+    const plugin = createMockPlugin();
     const secretScopeId = getOrCreateSecretScopeId(plugin);
 
     clearLocalVaultId(plugin);
@@ -179,8 +160,15 @@ describe("vault-scoped secret storage", () => {
   });
 });
 
+function pluginWithLegacyKey() {
+  const plugin = createPlugin("scope-a");
+  const key = new Uint8Array([1, 2, 3]);
+  plugin.app.secretStorage.setSecret("synch-remote-vault-key", encodeBase64(key));
+  return { plugin, key };
+}
+
 function createPlugin(secretScopeId: string): Plugin {
-  const plugin = new TestPlugin();
+  const plugin = createMockPlugin();
   plugin.app.saveLocalStorage("synch.secretScopeId", secretScopeId);
   return plugin;
 }
