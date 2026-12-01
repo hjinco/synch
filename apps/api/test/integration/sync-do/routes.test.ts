@@ -7,6 +7,15 @@ import {
 } from "../../helpers/api";
 
 describe("sync durable object route integration", () => {
+	it("trims vault names and sync token identifiers", async () => {
+		const vault = await signUpAndCreateVault(" Notes ");
+		expect(vault.vaultName).toBe("Notes");
+
+		const token = await issueSyncToken(vault.sessionCookie, ` ${vault.vaultId} `, " device ");
+		expect(token.vaultId).toBe(vault.vaultId);
+		expect(token.localVaultId).toBe("device");
+	});
+
 	it("rejects a sync token that targets a different vault", async () => {
 		const primary = await signUpAndCreateVault();
 		const secondary = await signUpAndCreateVault();

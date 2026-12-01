@@ -23,33 +23,27 @@ import {
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 	SYNC_WEBSOCKET_PROTOCOL,
 } from "../../src/sync-access/application";
+import { createApiRequest, createTestApiClient, uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
 
 const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const TSX_BIN = path.join(API_ROOT, "node_modules/.bin/tsx");
 
-const DEFAULT_VAULT_WRAPPER = {
-	kind: "password" as const,
-	envelope: {
-		version: 1,
-		keyVersion: 1,
-		kdf: {
-			name: "argon2id",
-			memoryKiB: 65_536,
-			iterations: 3,
-			parallelism: 1,
-			salt: "MDEyMzQ1Njc4OWFiY2RlZg==",
-		},
-		wrap: {
-			algorithm: "aes-256-gcm",
-			nonce: "AAECAwQFBgcICQoL",
-			ciphertext: "c3luY2h2YXVsdC13cmFwcGVkLXZhdWx0LWtleS12MS10ZXN0LWNpcGhlcnRleHQh",
-		},
-	},
-};
-
 const SELF_HOST_ALLOWED_EMAIL = "self-host-e2e@test.invalid";
+
+function nodeApiClient(baseUrl: string) {
+	return createTestApiClient(createApiRequest(baseUrl, (request) => fetch(request)));
+}
+
+async function signUpAndCreateVault(client: ReturnType<typeof nodeApiClient>) {
+	const owner = await client.signUpAccount({
+		email: SELF_HOST_ALLOWED_EMAIL,
+		password: "correct horse battery staple",
+		name: "E2E",
+	});
+	return client.createVault(owner);
+}
 
 function listPublicFiles(dir: string, prefix = ""): string[] {
 	const files: string[] = [];
@@ -62,12 +56,6 @@ function listPublicFiles(dir: string, prefix = ""): string[] {
 		}
 	}
 	return files.sort();
-}
-
-let counter = 0;
-function uniqueId(prefix: string): string {
-	counter += 1;
-	return `${prefix}-${Date.now()}-${counter}`;
 }
 
 /** Reserves a free TCP port synchronously so `publicUrl` (needed for better-auth's trusted-origin check) can be correct *before* the real server binds - `port: 0` only tells you the port after listening starts. */
@@ -106,7 +94,7 @@ async function bootServer(existingDataDir?: string, oidc?: OidcProviderConfig) {
 	const server = serve({ fetch: (request) => runtime.fetch(request), port });
 	server.on("upgrade", handleUpgrade);
 	await new Promise<void>((resolve) => server.once("listening", resolve));
-	return { dataDir, runtime, server, wss, baseUrl };
+	return { dataDir, runtime, server, wss, baseUrl, api: nodeApiClient(baseUrl) };
 }
 
 function closeServer(server: ServerType, wss: import("ws").WebSocketServer): Promise<void> {
@@ -140,7 +128,7 @@ async function waitForHealth(baseUrl: string, deadline = Date.now() + 10_000): P
  * uncheckpointed `-wal` file behind, which is the actual crash-recovery path
  * `locking_mode = EXCLUSIVE` + WAL replay needs to be exercised against.
  */
-async function bootSubprocessServer(dataDir: string, extraEnv: Record<string, string> = {}): Promise<{ baseUrl: string; child: ChildProcess }> {
+async function bootSubprocessServer(dataDir: string, extraEnv: Record<string, string> = {}) {
 	const port = await reserveFreePort();
 	const baseUrl = `http://127.0.0.1:${port}`;
 	// `detached: true` makes this child the leader of its own process group.
@@ -175,7 +163,7 @@ async function bootSubprocessServer(dataDir: string, extraEnv: Record<string, st
 	});
 	await Promise.race([waitForHealth(baseUrl), exited]);
 	child.removeAllListeners("exit");
-	return { baseUrl, child };
+	return { baseUrl, child, api: nodeApiClient(baseUrl) };
 }
 
 function killAndWaitForExit(child: ChildProcess): Promise<void> {
@@ -226,43 +214,6 @@ async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: str
 		);
 	}
 	return { url: new URL(body.url), cookie: setCookieHeader(response) };
-}
-
-async function signUpAndCreateVault(baseUrl: string) {
-	const email = SELF_HOST_ALLOWED_EMAIL;
-	const signUp = await fetch(`${baseUrl}/api/auth/sign-up/email`, {
-		method: "POST",
-		headers: { "content-type": "application/json", origin: baseUrl },
-		body: JSON.stringify({ email, password: "correct horse battery staple", name: "E2E" }),
-	});
-	expect(signUp.status).toBeLessThan(300);
-	const sessionCookie = signUp.headers.get("set-cookie")?.split(";")[0]?.trim() ?? "";
-	expect(sessionCookie).not.toBe("");
-
-	const createdVault = await fetch(`${baseUrl}/v1/vaults`, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			cookie: sessionCookie,
-			origin: baseUrl,
-		},
-		body: JSON.stringify({ name: uniqueId("vault"), initialWrapper: DEFAULT_VAULT_WRAPPER }),
-	});
-	expect(createdVault.status).toBeLessThan(300);
-	const createdVaultJson = (await createdVault.json()) as { vault: { id: string } };
-
-	return { sessionCookie, vaultId: createdVaultJson.vault.id };
-}
-
-async function issueSyncToken(baseUrl: string, sessionCookie: string, vaultId: string, localVaultId: string) {
-	const response = await fetch(`${baseUrl}/v1/sync/token`, {
-		method: "POST",
-		headers: { "content-type": "application/json", cookie: sessionCookie, origin: baseUrl },
-		body: JSON.stringify({ vaultId, localVaultId }),
-	});
-	expect(response.status).toBeLessThan(300);
-	const json = (await response.json()) as { token: string };
-	return json.token;
 }
 
 async function uploadBlob(
@@ -337,8 +288,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 				VERSION_HISTORY_RETENTION_DAYS: String(days),
 			});
 			cleanup.push(() => killAndWaitForExit(running.child));
-			owner ??= await signUpAndCreateVault(running.baseUrl);
-			const token = await issueSyncToken(running.baseUrl, owner.sessionCookie, owner.vaultId, "retention-device");
+			owner ??= await signUpAndCreateVault(running.api);
+			const { token } = await running.api.issueSyncToken(owner.sessionCookie, owner.vaultId, "retention-device");
 			const ws = await connectSocket(running.baseUrl, owner.vaultId, token);
 			cleanup.push(() => ws.terminate());
 			ws.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
@@ -375,16 +326,14 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 	}, 30_000);
 
     it("shares retained history through personal passwords, recovers with approval, and closes revoked sockets", async () => {
-      const { baseUrl, dataDir, runtime, server, wss } = await bootServer();
+      const { baseUrl, dataDir, runtime, server, wss, api } = await bootServer();
       cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
       cleanup.push(() => runtime.dispose());
       cleanup.push(() => closeServer(server, wss));
-      const owner = await signUpAndCreateVault(baseUrl);
-      const signed = await fetch(`${baseUrl}/api/auth/sign-up/email`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl }, body: JSON.stringify({ email: "member@test.invalid", password: "another correct horse battery", name: "Member" }) });
-      expect(signed.status).toBe(200);
-      const memberCookie = signed.headers.get("set-cookie")!.split(";")[0];
-      const signup = await signed.json() as { user: { id: string } };
-      const userId = signup.user.id;
+      const owner = await signUpAndCreateVault(api);
+      const { sessionCookie: memberCookie, userId } = await api.signUpAccount({
+        email: "member@test.invalid", password: "another correct horse battery", name: "Member",
+      });
       const request = async (cookie: string, path: string, method = "GET", body?: unknown) => {
         const response = await fetch(`${baseUrl}${path}`, { method, headers: { cookie, origin: baseUrl, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
         return { response, json: await response.json() as Record<string, any> };
@@ -395,7 +344,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
       const created = await request(owner.sessionCookie, "/v1/vaults", "POST", { name: "Shared history", organizationId, initialWrapper: { kind: "password", envelope: wrapped.envelope } });
       expect(created.response.status).toBe(201);
       const vaultId = created.json.vault.id as string;
-      const ownerToken = await issueSyncToken(baseUrl, owner.sessionCookie, vaultId, "owner-device");
+      const { token: ownerToken } = await api.issueSyncToken(owner.sessionCookie, vaultId, "owner-device");
       const ownerSocket = await connectSocket(baseUrl, vaultId, ownerToken); cleanup.push(() => ownerSocket.terminate());
       ownerSocket.send(JSON.stringify({ type: "hello", requestId: "hello-owner", lastKnownCursor: 0 })); await nextMessage(ownerSocket, message => message.type === "hello_ack");
       for (let revision = 0; revision < 2; revision++) {
@@ -440,7 +389,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
       await receiver.changePassword(vaultId, wrapped.remoteVaultKey, "another personally chosen phrase", "another personally chosen phrase");
       const ownerBootstrap = (await request(owner.sessionCookie, `/v1/vaults/${vaultId}/bootstrap`)).json;
       expect(ownerBootstrap.wrappers[0].envelope).toEqual(wrapped.envelope);
-      const token = await issueSyncToken(baseUrl, memberCookie, vaultId, "member-device");
+      const { token } = await api.issueSyncToken(memberCookie, vaultId, "member-device");
       const memberSocket = await connectSocket(baseUrl, vaultId, token); cleanup.push(() => memberSocket.terminate());
       memberSocket.send(JSON.stringify({ type: "hello", requestId: "hello-member", lastKnownCursor: 0 })); await nextMessage(memberSocket, message => message.type === "hello_ack");
       memberSocket.send(JSON.stringify({ type: "list_entry_versions", requestId: "history", entryId: "shared-file", before: null, limit: 10 }));
@@ -478,8 +427,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
 		const first = await bootSubprocessServer(dataDir, { REQUEST_TIMEOUT_MS: "2000", SYNC_TOKEN_TTL_SECONDS: "2" });
 		cleanup.push(() => killAndWaitForExit(first.child));
-		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.baseUrl);
-		const token = await issueSyncToken(first.baseUrl, sessionCookie, vaultId, "device-a");
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 		cleanup.push(() => device.close());
 		device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
@@ -510,7 +459,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		await expect.poll(() => listPublicFiles(path.join(dataDir, "blobs"))).toEqual([]);
 		await expect.poll(() => readdirSync(path.join(dataDir, "blobs", ".uploads"))).toEqual([]);
 		// Failed uploads retain their quota reservation until staged-blob GC.
-		const observerToken = await issueSyncToken(first.baseUrl, sessionCookie, vaultId, "observer");
+		const { token: observerToken } = await first.api.issueSyncToken(sessionCookie, vaultId, "observer");
 		const observer = await connectSocket(first.baseUrl, vaultId, observerToken);
 		cleanup.push(() => observer.close());
 		observer.send(JSON.stringify({ type: "hello", requestId: "observer-hello", lastKnownCursor: 0 }));
@@ -519,7 +468,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		await killAndWaitForExit(first.child);
 		const second = await bootSubprocessServer(dataDir);
 		cleanup.push(() => killAndWaitForExit(second.child));
-		const retryToken = await issueSyncToken(second.baseUrl, sessionCookie, vaultId, "device-a");
+		const { token: retryToken } = await second.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 		// Retry the same blob IDs with complete bodies, in parallel, at a bounded rate.
 		await Promise.all(sizes.map(async (size, i) => {
 			const payload = Buffer.alloc(size, i + 1);
@@ -599,14 +548,14 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 	});
 
 	it("syncs a mutation between two simulated devices with no Cloudflare dependency", async () => {
-		const { dataDir, runtime, server, wss, baseUrl } = await bootServer();
+		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
 		cleanup.push(() => runtime.dispose());
 		cleanup.push(() => closeServer(server, wss));
 
-		const { sessionCookie, vaultId } = await signUpAndCreateVault(baseUrl);
-		const tokenA = await issueSyncToken(baseUrl, sessionCookie, vaultId, "device-a");
-		const tokenB = await issueSyncToken(baseUrl, sessionCookie, vaultId, "device-b");
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const { token: tokenA } = await api.issueSyncToken(sessionCookie, vaultId, "device-a");
+		const { token: tokenB } = await api.issueSyncToken(sessionCookie, vaultId, "device-b");
 
 		const deviceA = await connectSocket(baseUrl, vaultId, tokenA);
 		const deviceB = await connectSocket(baseUrl, vaultId, tokenB);
@@ -673,8 +622,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 	it("survives a clean process restart without losing committed data", async () => {
 		const first = await bootServer();
 
-		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.baseUrl);
-		const token = await issueSyncToken(first.baseUrl, sessionCookie, vaultId, "device-a");
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 
 		device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
@@ -715,7 +664,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		cleanup.push(() => second.runtime.dispose());
 		cleanup.push(() => closeServer(second.server, second.wss));
 
-		const token2 = await issueSyncToken(second.baseUrl, sessionCookie, vaultId, "device-b");
+		const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, "device-b");
 		const device2 = await connectSocket(second.baseUrl, vaultId, token2);
 		cleanup.push(() => device2.close());
 		device2.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
@@ -745,8 +694,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			const first = await bootSubprocessServer(dataDir);
 			cleanup.push(() => killAndWaitForExit(first.child));
 
-			const { sessionCookie, vaultId } = await signUpAndCreateVault(first.baseUrl);
-			const token = await issueSyncToken(first.baseUrl, sessionCookie, vaultId, "device-a");
+			const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
+			const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 			const device = await connectSocket(first.baseUrl, vaultId, token);
 			device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
 			await nextMessage(device, (m) => m.type === "hello_ack");
@@ -780,7 +729,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			const second = await bootSubprocessServer(dataDir);
 			cleanup.push(() => killAndWaitForExit(second.child));
 
-			const token2 = await issueSyncToken(second.baseUrl, sessionCookie, vaultId, "device-b");
+			const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, "device-b");
 			const device2 = await connectSocket(second.baseUrl, vaultId, token2);
 			cleanup.push(() => device2.close());
 			device2.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
