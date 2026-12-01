@@ -227,7 +227,6 @@ export function createCoordinatorApplication(
 		services,
 		healthService,
 		connections,
-		undefined,
 		requireSessionAccess,
 	);
 
