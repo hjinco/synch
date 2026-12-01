@@ -136,6 +136,45 @@ describe("sqlite backend: mutation commits", () => {
 		expect(replay.message.results).toEqual(first.message.results);
 	});
 
+	it("advances only for new writes in a batch with a replay and a rejection", async () => {
+		const { mutationService, cursorStore, historyStore, blobStore } = await createSqliteCoordinator();
+		const session = testSession();
+		const blobId = "mixed-batch-blob";
+		const now = Date.now();
+		blobStore.persistStage(blobId, { sizeBytes: 16, now, deleteAfter: now + 60_000 });
+		const original = {
+			entryId: "existing", mutationId: "original", baseRevision: 0,
+			op: "upsert" as const, blobId, encryptedMetadata: "v1",
+		};
+		const message = { type: "commit_mutations" as const, requestId: "mixed" };
+		await mutationService.commitMutations(session, { ...message, mutations: [original] });
+		const update = { ...original, mutationId: "update", baseRevision: 1, encryptedMetadata: "v2" };
+		const fresh = { ...original, mutationId: "fresh", entryId: "other" };
+		const stale = { ...original, mutationId: "stale" };
+		const mixed = await mutationService.commitMutations(session, {
+			...message, mutations: [fresh, original, stale, update],
+		});
+		expect(mixed.message.results).toMatchObject([
+			{ status: "accepted", cursor: 2 },
+			{ status: "accepted", cursor: 1 },
+			{ status: "rejected", code: "stale_revision" },
+			{ status: "accepted", cursor: 3 },
+		]);
+		expect(mixed.message.cursor).toBe(3);
+		expect(mixed.broadcastCursor).toBe(3);
+
+		const replay = await mutationService.commitMutations(session, {
+			...message, mutations: [fresh, stale],
+		});
+		expect(replay.message.cursor).toBe(2);
+		expect(replay.broadcastCursor).toBeNull();
+		expect(cursorStore.currentCursor()).toBe(3);
+		expect(historyStore.listEntryVersions("existing", null, 0, 10)).toMatchObject([
+			{ source_revision: 2, encrypted_metadata: "v2" },
+		]);
+		expect(historyStore.listEntryVersions("other", null, 0, 10)).toEqual([]);
+	});
+
 	it("commits accepted mutations in a batch alongside a rejected sibling", async () => {
 		const { mutationService, entryStore, cursorStore } =
 			await createSqliteCoordinator();
