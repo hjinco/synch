@@ -46,7 +46,6 @@ export function createSharingService(
 		startKeyRequest: keys.startKeyRequest.bind(keys),
 		approveKeyRequest: keys.approveKeyRequest.bind(keys),
 		completeKeyRequest: keys.completeKeyRequest.bind(keys),
-		refresh: refreshes.refresh.bind(refreshes),
 		flushRefreshes: refreshes.flush.bind(refreshes),
 	};
 }

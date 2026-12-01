@@ -4,7 +4,7 @@ import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { fileURLToPath } from "node:url";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createLibsqlDb } from "../db/client";
 import * as s from "../db/d1";
 import { DrizzleSharingStore } from "./adapters/drizzle-sharing-store";
@@ -362,6 +362,41 @@ describe("organization vault sharing", () => {
 		);
 		expect(await vaultStore.countVaultsForOrganization("org")).toBe(3);
 	});
+	it("commits key completion and its refresh revision together before delivery", async () => {
+		const { service, store, db } = await setup();
+		const invite = await service.invite(actor("owner"), "org", { email: actor("alice").email, role: "member" });
+		await service.respond(actor("alice"), invite.id, true);
+		const request = await service.startKeyRequest("alice", "vault-a", "request", "receiver-key");
+		const envelope = wrapper("alice");
+		await service.approveKeyRequest("owner", "vault-a", request.id, {
+			version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted",
+		});
+
+		const clock = vi.spyOn(Date, "now").mockReturnValue(request.expiresAt);
+		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		expect(await store.refreshes()).toEqual([]);
+		clock.mockRestore();
+
+		await db.run(sql`CREATE TRIGGER fail_refresh BEFORE INSERT ON sharing_refresh
+			BEGIN SELECT RAISE(ABORT, 'refresh write failed'); END`);
+		await expect(store.completeKeyRequest(request, envelope)).rejects.toThrow();
+		expect((await store.keyRequest(request.id))?.status).toBe("approved");
+		expect((await store.grant("vault-a", "alice"))?.status).toBe("pending_key");
+		expect(await store.passwordWrapper("vault-a", "alice")).toBeNull();
+		await db.run(sql`DROP TRIGGER fail_refresh`);
+
+		await db.insert(s.sharingRefresh).values({ vaultId: "vault-a", revision: "older", createdAt: 0 });
+		expect(await store.completeKeyRequest(request, envelope)).toBe(true);
+		await store.finishRefresh("vault-a", "older");
+		const pending = await store.refreshes();
+		expect(pending).toMatchObject([{ vaultId: "vault-a" }]);
+		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
+		await service.completeKeyRequest("alice", "vault-a", request.id, envelope);
+		expect(await store.refreshes()).toEqual(pending);
+		expect(await service.flushRefreshes()).toBe(true);
+		expect(await store.refreshes()).toEqual([]);
+	});
+
 	it("invalidates stale recovery when the user changes their password and retains failed refresh delivery", async () => {
 		const { service, store, db } = await setup();
 		const invite = await service.invite(actor("owner"), "org", {

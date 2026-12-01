@@ -116,6 +116,5 @@ export interface SharingStore {
 	pruneExpiredRequests(): Promise<void>;
 	refreshes(): Promise<RefreshTask[]>;
 	accessVersions(vaultId: string): Promise<{ userId: string; accessVersion: number }[]>;
-	queueRefresh(vaultId: string): Promise<void>;
 	finishRefresh(vaultId: string, revision: string): Promise<void>;
 }

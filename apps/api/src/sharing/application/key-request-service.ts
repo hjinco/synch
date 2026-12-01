@@ -143,7 +143,7 @@ export class KeyRequestService {
 				"request_changed",
 				"Key request changed or expired",
 			);
-		await this.refreshes.refresh(vaultId);
+		await this.refreshes.flush();
 		await this.store.audit(vault.organizationId, userId, "key_received", id);
 	}
 }

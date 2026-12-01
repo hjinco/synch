@@ -10,6 +10,7 @@ import {
 	isNull,
 	ne,
 	sql,
+	type SQL,
 } from "drizzle-orm";
 import type { AppDb } from "../../db/client";
 import * as s from "../../db/d1";
@@ -238,10 +239,7 @@ export class DrizzleSharingStore implements SharingStore {
 			this.db.update(s.vault)
 				.set({ sharedAt: sql`coalesce(${s.vault.sharedAt}, ${Date.now()})` })
 				.where(and(eq(s.vault.organizationId, invite.organizationId), isNull(s.vault.deletedAt), pending)),
-			this.db.insert(s.sharingRefresh).select(
-				this.db.select({ vaultId: s.vault.id, revision: sql<string>`${crypto.randomUUID()}`.as("revision"), createdAt: sql<number>`${Date.now()}`.as("createdAt") })
-					.from(s.vault).where(and(eq(s.vault.organizationId, invite.organizationId), isNull(s.vault.deletedAt), pending)),
-			).onConflictDoUpdate({ target: s.sharingRefresh.vaultId, set: { revision: crypto.randomUUID(), createdAt: Date.now() } }),
+			this.queueVaultRefreshes(eq(s.vault.organizationId, invite.organizationId), isNull(s.vault.deletedAt), pending),
 			this.db
 				.update(s.invitation)
 				.set({ status: "accepted" })
@@ -287,10 +285,7 @@ export class DrizzleSharingStore implements SharingStore {
 				.where(and(inArray(s.vaultKeyWrapper.vaultId, vaultIds), eq(s.vaultKeyWrapper.userId, userId))),
 			this.db.update(s.vaultKeyRequest).set({ status: "canceled", envelopeJson: null })
 				.where(and(inArray(s.vaultKeyRequest.vaultId, vaultIds), eq(s.vaultKeyRequest.userId, userId))),
-			this.db.insert(s.sharingRefresh).select(
-				this.db.select({ vaultId: s.vault.id, revision: sql<string>`${crypto.randomUUID()}`.as("revision"), createdAt: sql<number>`${now}`.as("createdAt") })
-					.from(s.vault).where(inArray(s.vault.id, vaultIds)),
-			).onConflictDoUpdate({ target: s.sharingRefresh.vaultId, set: { revision: crypto.randomUUID(), createdAt: now } }),
+			this.queueVaultRefreshes(eq(s.vault.organizationId, organizationId)),
 			this.db.delete(s.member).where(and(eq(s.member.organizationId, organizationId), eq(s.member.userId, userId))),
 		]);
 	}
@@ -308,15 +303,18 @@ export class DrizzleSharingStore implements SharingStore {
 				),
 			);
 	}
-	async queueRefresh(vaultId: string) {
-		await this.db
-			.insert(s.sharingRefresh)
-			.values({ vaultId, revision: crypto.randomUUID(), createdAt: Date.now() })
-			.onConflictDoUpdate({
-				target: s.sharingRefresh.vaultId,
-				set: { revision: crypto.randomUUID(), createdAt: Date.now() },
-			});
+	private queueVaultRefreshes(vaultFilter: SQL, ...conditions: SQL[]) {
+		const revision = crypto.randomUUID();
+		const createdAt = Date.now();
+		return this.db.insert(s.sharingRefresh).select(
+			this.db.select({
+				vaultId: s.vault.id,
+				revision: sql<string>`${revision}`.as("revision"),
+				createdAt: sql<number>`${createdAt}`.as("createdAt"),
+			}).from(s.vault).where(and(vaultFilter, ...conditions)),
+		).onConflictDoUpdate({ target: s.sharingRefresh.vaultId, set: { revision, createdAt } });
 	}
+
 	async keyRequests(vaultId: string) {
 		return this.db
 			.select()
@@ -401,7 +399,9 @@ export class DrizzleSharingStore implements SharingStore {
 			gt(s.vaultKeyRequest.expiresAt, Date.now()),
 			sql`exists (select 1 from vault_membership m join member o on o.user_id=m.user_id join vault v on v.id=m.vault_id and v.organization_id=o.organization_id where m.vault_id=${request.vaultId} and m.user_id=${request.userId} and m.access_version=${request.accessVersion} and m.status in ('active','pending_key'))`,
 		);
-		const results = await this.db.batch([
+		const currentRequestExists = exists(this.db.select({ id: s.vaultKeyRequest.id })
+			.from(s.vaultKeyRequest).where(current));
+		const [, , , completed] = await this.db.batch([
 			this.db
 				.insert(s.vaultKeyWrapper)
 				.select(
@@ -438,20 +438,16 @@ export class DrizzleSharingStore implements SharingStore {
 						eq(s.vaultMembership.vaultId, request.vaultId),
 						eq(s.vaultMembership.userId, request.userId),
 						eq(s.vaultMembership.accessVersion, request.accessVersion),
-						exists(
-							this.db
-								.select({ id: s.vaultKeyRequest.id })
-								.from(s.vaultKeyRequest)
-								.where(current),
-						),
+						currentRequestExists,
 					),
 				),
+			this.queueVaultRefreshes(eq(s.vault.id, request.vaultId), currentRequestExists),
 			this.db
 				.update(s.vaultKeyRequest)
 				.set({ status: "completed", envelopeJson: null })
 				.where(current)
 				.returning({ id: s.vaultKeyRequest.id }),
 		]);
-		return (results[2] as unknown[]).length > 0;
+		return completed.length > 0;
 	}
 }
