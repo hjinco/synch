@@ -57,7 +57,7 @@ export interface SharingStore {
 		userId: string,
 	): Promise<OrganizationMembership | null>;
 	user(userId: string): Promise<{ id: string; emailVerified: boolean } | null>;
-	members(organizationId: string): Promise<OrganizationMember[]>;
+	members(organizationId: string, userId?: string): Promise<OrganizationMember[]>;
 	organization(
 		organizationId: string,
 	): Promise<{ id: string; name: string } | null>;

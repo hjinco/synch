@@ -79,7 +79,7 @@ export class DrizzleSharingStore implements SharingStore {
 			.limit(1);
 		return row ?? null;
 	}
-	async members(organizationId: string) {
+	async members(organizationId: string, userId?: string) {
 		return this.db
 			.select({
 				id: s.member.userId,
@@ -89,7 +89,10 @@ export class DrizzleSharingStore implements SharingStore {
 			})
 			.from(s.member)
 			.innerJoin(s.user, eq(s.user.id, s.member.userId))
-			.where(eq(s.member.organizationId, organizationId));
+			.where(and(
+				eq(s.member.organizationId, organizationId),
+				userId === undefined ? undefined : eq(s.member.userId, userId),
+			));
 	}
 	async organization(organizationId: string) {
 		const [row] = await this.db

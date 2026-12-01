@@ -3,6 +3,9 @@ import {
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 } from "../../src/sync-access/application";
 import { env } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
+import { createDb } from "../../src/db/client";
+import { invitation, member, sharingRefresh } from "../../src/db/d1";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { createQueueConsumer } from "../../src/runtime";
@@ -55,6 +58,45 @@ const mutation = (cookie: string, body?: unknown, method = "POST") => ({
 });
 
 describe("Plus organization sharing on Cloudflare", () => {
+	it("lists visible members and invitations without draining pending sharing refreshes", async () => {
+		const owner = await signUpAndCreateVault();
+		const account = await signUpAccount({ name: "Organization member" });
+		const path = `/v1/organizations/${owner.organizationId}`;
+		const list = (name: "members" | "invitations", cookie: string) =>
+			jsonRequest(`${path}/${name}`, { headers: { cookie } });
+		for (const name of ["members", "invitations"] as const) {
+			expect((await list(name, account.sessionCookie)).response.status).toBe(403);
+		}
+
+		const db = createDb(env.DB);
+		const createdAt = new Date();
+		await db.insert(member).values({
+			id: crypto.randomUUID(), organizationId: owner.organizationId,
+			userId: account.userId, role: "member", createdAt,
+		});
+		const expired = {
+			id: crypto.randomUUID(), organizationId: owner.organizationId, email: "expired@example.com",
+			inviterId: owner.userId, role: "member", status: "pending", createdAt, expiresAt: new Date(0),
+		};
+		await db.insert(invitation).values(expired);
+		const task = { vaultId: owner.vaultId, revision: crypto.randomUUID(), createdAt: Date.now() };
+		await db.insert(sharingRefresh).values(task);
+
+		expect((await list("members", account.sessionCookie)).json).toEqual({
+			members: [{ id: account.userId, name: "Organization member", email: account.email, role: "member" }],
+		});
+		expect((await list("invitations", account.sessionCookie)).json).toEqual({ invitations: [] });
+		const members = await list("members", owner.sessionCookie);
+		expect(members.json).toEqual({ members: expect.arrayContaining([
+			expect.objectContaining({ id: owner.userId, role: "owner" }),
+			expect.objectContaining({ id: account.userId, role: "member" }),
+		]) });
+		expect((await list("invitations", owner.sessionCookie)).json).toEqual({
+			invitations: [{ ...expired, createdAt: createdAt.toISOString(), expiresAt: expired.expiresAt.toISOString() }],
+		});
+		expect(await db.select().from(sharingRefresh).where(eq(sharingRefresh.vaultId, owner.vaultId))).toEqual([task]);
+	});
+
 	it("uses organization roles for all vault management and preserves content access on demotion", async () => {
 		const owner = await signUpAndCreateVault();
 		const admin = await signUpAccount();

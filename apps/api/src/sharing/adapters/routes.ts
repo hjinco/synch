@@ -53,8 +53,7 @@ export function registerSharingRoutes(
 	);
 	api.get("/organizations/:orgId/members", signedIn, async (c) =>
 		c.json({
-			members: (await service.organization(c.var.user.id, c.req.param("orgId")))
-				.members,
+			members: await service.listMembers(c.var.user.id, c.req.param("orgId")),
 		}),
 	);
 	api.post(
@@ -84,9 +83,7 @@ export function registerSharingRoutes(
 	);
 	api.get("/organizations/:orgId/invitations", signedIn, async (c) =>
 		c.json({
-			invitations: (
-				await service.organization(c.var.user.id, c.req.param("orgId"))
-			).invitations,
+			invitations: await service.listInvitations(c.var.user.id, c.req.param("orgId")),
 		}),
 	);
 	api.post("/organizations/:orgId/invitations/:id/resend", ...write, async (c) =>

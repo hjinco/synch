@@ -1,4 +1,4 @@
-import type { SharingStore } from "./store";
+import type { OrganizationMembership, SharingStore } from "./store";
 import type { SubscriptionPolicyReader } from "../../subscription/application";
 import { organizationSharingPolicy } from "../../subscription/domain/policy";
 import { isOrganizationManager } from "../domain/policy";
@@ -25,6 +25,27 @@ export class OrganizationService {
 		);
 	}
 
+	async listMembers(userId: string, organizationId: string) {
+		const actor = await this.authorization.requireOrganization(userId, organizationId);
+		return this.visibleMembers(actor);
+	}
+
+	async listInvitations(userId: string, organizationId: string) {
+		const actor = await this.authorization.requireOrganization(userId, organizationId);
+		return this.visibleInvitations(actor);
+	}
+
+	private visibleMembers(actor: OrganizationMembership) {
+		return this.store.members(
+			actor.organizationId,
+			isOrganizationManager(actor.role) ? undefined : actor.userId,
+		);
+	}
+
+	private async visibleInvitations(actor: OrganizationMembership) {
+		return isOrganizationManager(actor.role) ? this.store.invitations(actor.organizationId) : [];
+	}
+
 	async organization(userId: string, organizationId: string) {
 		const actor = await this.authorization.requireOrganization(
 			userId,
@@ -33,7 +54,7 @@ export class OrganizationService {
 		const [organization, plan, members, vaults] = await Promise.all([
 			this.store.organization(organizationId),
 			this.policy.readOrganizationPolicy(organizationId),
-			this.store.members(organizationId),
+			this.visibleMembers(actor),
 			this.store.vaults(organizationId),
 		]);
 		const manage = isOrganizationManager(actor.role);
@@ -76,9 +97,9 @@ export class OrganizationService {
 			role: actor.role,
 			plan,
 			sharing: organizationSharingPolicy(plan.id),
-			members: manage ? members : members.filter((m) => m.id === userId),
+			members,
 			vaults: visibleVaults,
-			invitations: manage ? await this.store.invitations(organizationId) : [],
+			invitations: await this.visibleInvitations(actor),
 		};
 	}
 
