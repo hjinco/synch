@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import type { SessionReader } from "../../auth/session";
@@ -22,50 +22,22 @@ export function registerSharingRoutes(
 	deps: {
 		sharing: SharingService;
 		sessionReader: SessionReader;
-		trustedOrigins: string[];
+		requireTrustedWriteOrigin: MiddlewareHandler;
 	},
 ) {
 	const signedIn = createEnsureAuthenticatedSession(deps.sessionReader);
-	const sharingPath = (path: string) =>
-		/^\/v1\/(organizations|invitations)(\/|$)/.test(path) ||
-		/^\/v1\/vaults\/[^/]+\/(grants|members|key-requests)(\/|$)/.test(path);
-	const api = new Hono<{
-		Variables: { user: import("../../auth/session").AuthenticatedUser };
-	}>();
-	api.use(async (c, next) => {
-		if (sharingPath(c.req.path)) return signedIn(c, next);
-		await next();
-	});
-	api.use("*", async (c, next) => {
-		const writesUserData =
-			sharingPath(c.req.path) ||
-			/^\/v1\/(vaults(?:\/[^/]+(?:\/password-wrapper)?)?|billing(?:\/[^/]+)?)$/.test(
-				c.req.path,
-			);
-		if (
-			writesUserData &&
-			!["GET", "HEAD", "OPTIONS"].includes(c.req.method) &&
-			!c.req.header("authorization")?.startsWith("Bearer ")
-		) {
-			const origin = c.req.header("origin");
-			if (!origin || !deps.trustedOrigins.includes(origin))
-				throw new SharingError(
-					403,
-					"invalid_origin",
-					"Request origin is not trusted",
-				);
-		}
-		await next();
-	});
+	const write = [signedIn, deps.requireTrustedWriteOrigin] as const;
+	const api = new Hono();
 	const service = deps.sharing;
-	api.get("/organizations", async (c) =>
+	api.get("/organizations", signedIn, async (c) =>
 		c.json({ organizations: await service.listOrganizations(c.var.user.id) }),
 	);
-	api.get("/organizations/:orgId", async (c) =>
+	api.get("/organizations/:orgId", signedIn, async (c) =>
 		c.json(await service.organization(c.var.user.id, c.req.param("orgId"))),
 	);
 	api.patch(
 		"/organizations/:orgId",
+		...write,
 		zValidator(
 			"json",
 			z.object({ name: z.string().trim().min(1).max(100) }).strict(),
@@ -79,7 +51,7 @@ export function registerSharingRoutes(
 			return c.json({ ok: true });
 		},
 	);
-	api.get("/organizations/:orgId/members", async (c) =>
+	api.get("/organizations/:orgId/members", signedIn, async (c) =>
 		c.json({
 			members: (await service.organization(c.var.user.id, c.req.param("orgId")))
 				.members,
@@ -87,6 +59,7 @@ export function registerSharingRoutes(
 	);
 	api.post(
 		"/organizations/:orgId/invitations",
+		...write,
 		zValidator(
 			"json",
 			z
@@ -109,14 +82,14 @@ export function registerSharingRoutes(
 				201,
 			),
 	);
-	api.get("/organizations/:orgId/invitations", async (c) =>
+	api.get("/organizations/:orgId/invitations", signedIn, async (c) =>
 		c.json({
 			invitations: (
 				await service.organization(c.var.user.id, c.req.param("orgId"))
 			).invitations,
 		}),
 	);
-	api.post("/organizations/:orgId/invitations/:id/resend", async (c) =>
+	api.post("/organizations/:orgId/invitations/:id/resend", ...write, async (c) =>
 		c.json(
 			await service.resend(
 				c.var.user.id,
@@ -125,7 +98,7 @@ export function registerSharingRoutes(
 			),
 		),
 	);
-	api.post("/organizations/:orgId/invitations/:id/cancel", async (c) => {
+	api.post("/organizations/:orgId/invitations/:id/cancel", ...write, async (c) => {
 		await service.cancel(
 			c.var.user.id,
 			c.req.param("orgId"),
@@ -133,17 +106,18 @@ export function registerSharingRoutes(
 		);
 		return c.json({ ok: true });
 	});
-	api.get("/invitations/:id", async (c) =>
+	api.get("/invitations/:id", signedIn, async (c) =>
 		c.json(await service.invitation(c.var.user, c.req.param("id"))),
 	);
-	api.post("/invitations/:id/accept", async (c) =>
+	api.post("/invitations/:id/accept", ...write, async (c) =>
 		c.json(await service.respond(c.var.user, c.req.param("id"), true)),
 	);
-	api.post("/invitations/:id/reject", async (c) =>
+	api.post("/invitations/:id/reject", ...write, async (c) =>
 		c.json(await service.respond(c.var.user, c.req.param("id"), false)),
 	);
 	api.patch(
 		"/organizations/:orgId/members/:userId",
+		...write,
 		zValidator("json", z.object({ role }).strict()),
 		async (c) =>
 			c.json(
@@ -155,7 +129,7 @@ export function registerSharingRoutes(
 				),
 			),
 	);
-	api.delete("/organizations/:orgId/members/:userId", async (c) =>
+	api.delete("/organizations/:orgId/members/:userId", ...write, async (c) =>
 		c.json(
 			await service.changeMember(
 				c.var.user.id,
@@ -166,16 +140,16 @@ export function registerSharingRoutes(
 	);
 	// Keep old clients from treating removed per-vault controls as successful writes.
 	for (const path of ["/vaults/:vaultId/members", "/vaults/:vaultId/grants"]) {
-		api.post(path, (c) => c.json({
+		api.post(path, ...write, (c) => c.json({
 			error: "organization_access_inherited",
 			message: "All organization members have vault access. Manage organization membership instead.",
 		}, 410));
 	}
-	api.delete("/vaults/:vaultId/members/:userId", (c) => c.json({
+	api.delete("/vaults/:vaultId/members/:userId", ...write, (c) => c.json({
 		error: "organization_access_inherited",
 		message: "Vault access is inherited. Remove the member from the organization to revoke access.",
 	}, 410));
-	api.get("/vaults/:vaultId/key-requests", async (c) =>
+	api.get("/vaults/:vaultId/key-requests", signedIn, async (c) =>
 		c.json({
 			requests: await service.listKeyRequests(
 				c.var.user.id,
@@ -183,7 +157,7 @@ export function registerSharingRoutes(
 			),
 		}),
 	);
-	api.get("/vaults/:vaultId/key-requests/:id", async (c) =>
+	api.get("/vaults/:vaultId/key-requests/:id", signedIn, async (c) =>
 		c.json(
 			await service.getKeyRequest(
 				c.var.user.id,
@@ -194,6 +168,7 @@ export function registerSharingRoutes(
 	);
 	api.post(
 		"/vaults/:vaultId/key-requests",
+		...write,
 		zValidator(
 			"json",
 			z
@@ -246,6 +221,7 @@ export function registerSharingRoutes(
 	);
 	api.post(
 		"/vaults/:vaultId/key-requests/:id/approve",
+		...write,
 		zValidator("json", z.object({ envelope }).strict()),
 		async (c) => {
 			await service.approveKeyRequest(
@@ -259,6 +235,7 @@ export function registerSharingRoutes(
 	);
 	api.post(
 		"/vaults/:vaultId/key-requests/:id/complete",
+		...write,
 		zValidator("json", z.object({ envelope: vaultKeyEnvelopeSchema }).strict()),
 		async (c) => {
 			await service.completeKeyRequest(

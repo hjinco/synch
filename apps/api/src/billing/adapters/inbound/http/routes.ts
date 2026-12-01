@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 
 import type { SessionReader } from "../../../../auth/session";
@@ -23,17 +23,21 @@ const portalRequest = z.strictObject({ organizationId, returnPath: z.string().de
 
 export function registerBillingRoutes(
 	app: Hono,
-	{ sessionReader, billingService }: { sessionReader: SessionReader; billingService: BillingService },
+	{ sessionReader, billingService, requireTrustedWriteOrigin }: {
+		sessionReader: SessionReader;
+		billingService: BillingService;
+		requireTrustedWriteOrigin: MiddlewareHandler;
+	},
 ): void {
 	const signedIn = createEnsureAuthenticatedSession(sessionReader);
 
-	app.post("/v1/billing/checkout", signedIn, async (c) => {
+	app.post("/v1/billing/checkout", requireTrustedWriteOrigin, signedIn, async (c) => {
 		const plan = await readBillingRequest(c.req.raw, checkoutRequest, "invalid checkout request", true);
 		const { id, email } = c.var.user;
 		return c.json(await billingService.createCheckout({ userId: id, email, ...plan }));
 	});
 
-	app.post("/v1/billing/change", signedIn, async (c) => {
+	app.post("/v1/billing/change", requireTrustedWriteOrigin, signedIn, async (c) => {
 		const plan = await readBillingRequest(c.req.raw, changeRequest, "invalid billing change request");
 		return c.json(await billingService.changeSubscriptionPlan({ userId: c.var.user.id, ...plan }));
 	});
@@ -42,7 +46,7 @@ export function registerBillingRoutes(
 		c.json(await billingService.readBillingStatus(c.var.user.id, c.req.query("organizationId"))),
 	);
 
-	app.post("/v1/billing/portal", signedIn, async (c) => {
+	app.post("/v1/billing/portal", requireTrustedWriteOrigin, signedIn, async (c) => {
 		const { organizationId, returnPath } = await readBillingRequest(
 			c.req.raw, portalRequest, "invalid billing portal request", true,
 		);

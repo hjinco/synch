@@ -10,6 +10,7 @@ import { registerBillingRoutes } from "./billing/adapters/inbound/http/routes";
 import type { BillingService } from "./billing/application";
 import { mapBillingApplicationError } from "./billing/adapters/inbound/http/error-mapper";
 import { onError } from "./errors";
+import { createRequireTrustedWriteOrigin } from "./platform/http/trusted-write-origin";
 import { registerPluginVersionRoutes } from "./plugin-version/routes";
 import { registerRedirectRoutes } from "./redirect/routes";
 import type { SubscriptionPolicyReader } from "./subscription/application";
@@ -78,17 +79,27 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 		syncTokenIssuer: deps.syncTokenIssuer,
 		sessionReader: deps.sessionReader,
 	});
-	if (deps.sharing)
+	const requireTrustedWriteOrigin = createRequireTrustedWriteOrigin([
+		new URL(config.authBaseUrl).origin,
+		config.corsOrigin,
+	]);
+	if (deps.sharing) {
 		registerSharingRoutes(app, {
 			sharing: deps.sharing,
 			sessionReader: deps.sessionReader,
-			trustedOrigins: [new URL(config.authBaseUrl).origin, config.corsOrigin],
+			requireTrustedWriteOrigin,
 		});
-	registerVaultRoutes(app, deps);
+	}
+	registerVaultRoutes(app, {
+		vaultService: deps.vaultService,
+		sessionReader: deps.sessionReader,
+		requireTrustedWriteOrigin,
+	});
 	if (deps.billingService) {
 		registerBillingRoutes(app, {
 			sessionReader: deps.sessionReader,
 			billingService: deps.billingService,
+			requireTrustedWriteOrigin,
 		});
 	}
 	registerBlobTransferRoutes(app, {

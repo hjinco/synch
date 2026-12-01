@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 
@@ -10,7 +10,11 @@ import { vaultKeyEnvelopeSchema } from "../../../application/dto/vault-key-envel
 
 export function registerVaultRoutes(
 	app: Hono,
-	deps: { vaultService: VaultService; sessionReader: SessionReader },
+	deps: {
+		vaultService: VaultService;
+		sessionReader: SessionReader;
+		requireTrustedWriteOrigin: MiddlewareHandler;
+	},
 ): void {
 	const ensureAuthenticatedSession = createEnsureAuthenticatedSession(deps.sessionReader);
 
@@ -31,6 +35,7 @@ export function registerVaultRoutes(
 
 	app.post(
 		"/v1/vaults",
+		deps.requireTrustedWriteOrigin,
 		ensureAuthenticatedSession,
 		zValidator(
 			"json",
@@ -70,6 +75,7 @@ export function registerVaultRoutes(
 
 	app.delete(
 		"/v1/vaults/:vaultId",
+		deps.requireTrustedWriteOrigin,
 		ensureAuthenticatedSession,
 		vaultParams,
 		async (c) => {
@@ -83,6 +89,7 @@ export function registerVaultRoutes(
 
 	app.put(
 		"/v1/vaults/:vaultId/password-wrapper",
+		deps.requireTrustedWriteOrigin,
 		ensureAuthenticatedSession,
 		vaultParams,
 		zValidator(

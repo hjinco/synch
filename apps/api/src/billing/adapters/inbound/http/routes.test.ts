@@ -6,11 +6,14 @@ const authMocks = vi.hoisted(() => ({
 }));
 
 import type { SessionReader } from "../../../../auth/session";
+import { createRequireTrustedWriteOrigin } from "../../../../platform/http/trusted-write-origin";
 import { apiError, onError } from "../../../../errors";
 import { registerBillingRoutes } from "./routes";
 import type { BillingService } from "../../../application";
 import { BillingApplicationError } from "../../../application/errors/billing-errors";
 import { mapBillingApplicationError } from "./error-mapper";
+
+const trustedOrigin = "https://app.example";
 
 describe("billing routes", () => {
 	beforeEach(() => {
@@ -23,7 +26,7 @@ describe("billing routes", () => {
 			createCheckout: vi.fn(async () => { throw new BillingApplicationError("billing_email_unavailable"); }),
 		}));
 
-		const response = await app.request("/v1/billing/checkout", { method: "POST" });
+		const response = await app.request("/v1/billing/checkout", { method: "POST", headers: { origin: trustedOrigin } });
 
 		expect(response.status).toBe(409);
 		await expect(response.json()).resolves.toMatchObject({
@@ -38,6 +41,7 @@ describe("billing routes", () => {
 
 		const response = await app.request("/v1/billing/portal", {
 			method: "POST",
+			headers: { origin: trustedOrigin },
 		});
 
 		expect(response.status).toBe(401);
@@ -59,6 +63,7 @@ describe("billing routes", () => {
 		const response = await app.request("/v1/billing/portal", {
 			method: "POST",
 			headers: {
+				origin: trustedOrigin,
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({
@@ -85,6 +90,7 @@ describe("billing routes", () => {
 		const response = await app.request("/v1/billing/change", {
 			method: "POST",
 			headers: {
+				origin: trustedOrigin,
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({
@@ -123,6 +129,7 @@ describe("billing routes", () => {
 		const response = await app.request("/v1/billing/change", {
 			method: "POST",
 			headers: {
+				origin: trustedOrigin,
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({
@@ -153,6 +160,7 @@ describe("billing routes", () => {
 		const response = await app.request("/v1/billing/change", {
 			method: "POST",
 			headers: {
+				origin: trustedOrigin,
 				"content-type": "application/json",
 			},
 			body: JSON.stringify({
@@ -187,6 +195,7 @@ describe("billing routes", () => {
 
 		const response = await app.request("/v1/billing/portal", {
 			method: "POST",
+			headers: { origin: trustedOrigin },
 		});
 
 		expect(response.status).toBe(404);
@@ -200,6 +209,7 @@ function createTestApp(billingService = fakeBillingService()): Hono {
 	const app = new Hono();
 	registerBillingRoutes(app, {
 		sessionReader: authMocks as unknown as SessionReader,
+		requireTrustedWriteOrigin: createRequireTrustedWriteOrigin([trustedOrigin]),
 		billingService,
 	});
 	app.onError((error, c) => mapBillingApplicationError(error) ?? onError(error, c));
