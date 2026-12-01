@@ -8,6 +8,31 @@ import {
 	testWebSocket,
 } from "../../test-helpers";
 
+function createRestoreState(revision = 2) {
+	return createTestCoordinatorState({
+		readEntry: vi.fn(() => ({
+			entry_id: "entry-1",
+			revision,
+			blob_id: "blob-current",
+			encrypted_metadata: "current-metadata",
+			deleted: 0,
+		})),
+		readEntryVersion: vi.fn(() => ({
+			version_id: "version-1",
+			entry_id: "entry-1",
+			source_revision: 1,
+			op_type: "upsert" as const,
+			blob_id: "blob-1",
+			encrypted_metadata: "old-metadata",
+			reason: "auto" as const,
+			bucket_start_ms: 0,
+			captured_at: 123,
+			created_by_user_id: "user-2",
+			created_by_local_vault_id: "local-vault-2",
+		})),
+	});
+}
+
 describe("coordinator entry version history", () => {
 	it("lists entry history over the websocket control channel", async () => {
 		const session = testSocketSession();
@@ -65,39 +90,14 @@ describe("coordinator entry version history", () => {
 
 	it("restores entry history with client-reencrypted metadata", async () => {
 		const session = testSocketSession();
-		const stateRepository = createTestCoordinatorState({
-			readEntry: vi.fn(() => ({
-				entry_id: "entry-1",
-				revision: 2,
-				blob_id: "blob-current",
-				encrypted_metadata: "current-metadata",
-				deleted: 0,
-			})),
-			readEntryVersion: vi.fn(() => ({
-				version_id: "version-1",
-				entry_id: "entry-1",
-				source_revision: 1,
-				op_type: "upsert" as const,
-				blob_id: "blob-1",
-				encrypted_metadata: "old-metadata",
-				reason: "auto" as const,
-				bucket_start_ms: 0,
-				captured_at: 123,
-				created_by_user_id: "user-2",
-				created_by_local_vault_id: "local-vault-2",
-			})),
-		});
+		const stateRepository = createRestoreState();
 		const service = createCoordinatorService({ stateRepository });
-		const commitMutation = vi.spyOn(
-			service.mutationService,
-			"commitMutation",
-		).mockResolvedValue({
+		const commitMutations = vi.spyOn(service.mutationService, "commitMutations").mockResolvedValue({
 			message: {
-				type: "commit_accepted",
+				type: "commit_mutations_committed",
 				requestId: "request-restore",
 				cursor: 42,
-				entryId: "entry-1",
-				revision: 3,
+				results: [{ status: "accepted", mutationId: "mutation-1", entryId: "entry-1", cursor: 42, revision: 3 }],
 			},
 			broadcastCursor: 42,
 		});
@@ -126,18 +126,18 @@ describe("coordinator entry version history", () => {
 			broadcastCursor: 42,
 		});
 
-		expect(commitMutation).toHaveBeenCalledWith(
+		expect(commitMutations).toHaveBeenCalledWith(
 			session,
 			{
-				type: "commit_mutation",
+				type: "commit_mutations",
 				requestId: "request-restore",
-				mutation: expect.objectContaining({
+				mutations: [expect.objectContaining({
 					entryId: "entry-1",
 					op: "upsert",
 					baseRevision: 2,
 					blobId: "blob-1",
 					encryptedMetadata: "reencrypted-metadata",
-				}),
+				})],
 			},
 			{ forcedHistoryBefore: "before_restore" },
 		);
@@ -145,28 +145,7 @@ describe("coordinator entry version history", () => {
 
 	it("restores entry history in batches with per-entry results", async () => {
 		const session = testSocketSession();
-		const stateRepository = createTestCoordinatorState({
-			readEntry: vi.fn(() => ({
-				entry_id: "entry-1",
-				revision: 2,
-				blob_id: "blob-current",
-				encrypted_metadata: "current-metadata",
-				deleted: 0,
-			})),
-			readEntryVersion: vi.fn(() => ({
-				version_id: "version-1",
-				entry_id: "entry-1",
-				source_revision: 1,
-				op_type: "upsert" as const,
-				blob_id: "blob-1",
-				encrypted_metadata: "old-metadata",
-				reason: "auto" as const,
-				bucket_start_ms: 0,
-				captured_at: 123,
-				created_by_user_id: "user-2",
-				created_by_local_vault_id: "local-vault-2",
-			})),
-		});
+		const stateRepository = createRestoreState();
 		const service = createCoordinatorService({ stateRepository });
 		const commitMutations = vi.spyOn(
 			service.mutationService,
@@ -251,29 +230,15 @@ describe("coordinator entry version history", () => {
 		);
 	});
 
-	it("rejects stale client-assisted restores", async () => {
+	it.each([
+		{ phase: "preparation", preparationRevision: 3 },
+		{ phase: "commit", preparationRevision: 2 },
+	])("preserves revision details when $phase rejects a restore", async ({ preparationRevision }) => {
 		const session = testSocketSession();
-		const stateRepository = createTestCoordinatorState({
-			readEntry: vi.fn(() => ({
-				entry_id: "entry-1",
-				revision: 3,
-				blob_id: "blob-current",
-				encrypted_metadata: "current-metadata",
-				deleted: 0,
-			})),
-			readEntryVersion: vi.fn(() => ({
-				version_id: "version-1",
-				entry_id: "entry-1",
-				source_revision: 1,
-				op_type: "upsert" as const,
-				blob_id: "blob-1",
-				encrypted_metadata: "old-metadata",
-				reason: "auto" as const,
-				bucket_start_ms: 0,
-				captured_at: 123,
-				created_by_user_id: "user-2",
-				created_by_local_vault_id: "local-vault-2",
-			})),
+		const stateRepository = createRestoreState(preparationRevision);
+		vi.mocked(stateRepository.readMutationEntry).mockReturnValue({
+			entryId: "entry-1", revision: 3, blobId: "blob-current", encryptedMetadata: "current-metadata",
+			deleted: false, updatedSeq: 3, lastMutationId: null,
 		});
 		const service = createCoordinatorService({ stateRepository });
 
@@ -296,28 +261,7 @@ describe("coordinator entry version history", () => {
 
 	it("rejects restores when the client payload does not match the version", async () => {
 		const session = testSocketSession();
-		const stateRepository = createTestCoordinatorState({
-			readEntry: vi.fn(() => ({
-				entry_id: "entry-1",
-				revision: 2,
-				blob_id: "blob-current",
-				encrypted_metadata: "current-metadata",
-				deleted: 0,
-			})),
-			readEntryVersion: vi.fn(() => ({
-				version_id: "version-1",
-				entry_id: "entry-1",
-				source_revision: 1,
-				op_type: "upsert" as const,
-				blob_id: "blob-1",
-				encrypted_metadata: "old-metadata",
-				reason: "auto" as const,
-				bucket_start_ms: 0,
-				captured_at: 123,
-				created_by_user_id: "user-2",
-				created_by_local_vault_id: "local-vault-2",
-			})),
-		});
+		const stateRepository = createRestoreState();
 		const service = createCoordinatorService({ stateRepository });
 
 		await expect(

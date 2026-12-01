@@ -46,10 +46,7 @@ export class EntryService {
 		private readonly unitOfWork: CoordinatorUnitOfWork<
 			"entries" | "versions" | "state"
 		>,
-		private readonly mutationService: Pick<
-			MutationService,
-			"commitMutation" | "commitMutations"
-		>,
+		private readonly mutationService: Pick<MutationService, "commitMutations">,
 		private readonly blobGcService: Pick<BlobGcService, "collectPurgedBlobs">,
 	) {}
 
@@ -218,33 +215,23 @@ export class EntryService {
 		session: SocketSession,
 		message: RestoreEntryVersionMessage,
 	): Promise<RestoreEntryVersionResult> {
-		const restore = this.prepareRestore(message, Date.now());
-		if (restore.status === "rejected") {
-			const details = restore.code === "stale_revision"
-				? { expectedBaseRevision: restore.expectedBaseRevision, receivedBaseRevision: restore.receivedBaseRevision }
-				: { message: restore.message };
-			throw new SyncCoordinatorApplicationError(restore.code, details);
+		const batch = await this.restoreEntryVersions(session, {
+			type: "restore_entry_versions",
+			requestId: message.requestId,
+			restores: [message],
+		});
+		const [result] = batch.message.results;
+		if (!result) throw new Error("restore batch returned no result");
+		if (result.status === "rejected") {
+			const details = result.code === "stale_revision"
+				? { expectedBaseRevision: result.expectedBaseRevision, receivedBaseRevision: result.receivedBaseRevision }
+				: { message: result.message };
+			throw new SyncCoordinatorApplicationError(result.code, details);
 		}
-
-		const { message: result, broadcastCursor } = await this.mutationService.commitMutation(
-			session,
-			{ type: "commit_mutation", requestId: message.requestId, mutation: restore.mutation },
-			{ forcedHistoryBefore: "before_restore" },
-		);
-		if (result.type === "commit_rejected") {
-			throw new SyncCoordinatorApplicationError(result.code, { message: result.message });
-		}
+		const { status, ...restored } = result;
 		return {
-			message: {
-				type: "entry_version_restored",
-				requestId: message.requestId,
-				entryId: restore.entryId,
-				restoredFromVersionId: restore.versionId,
-				restoredFromRevision: restore.sourceRevision,
-				cursor: result.cursor,
-				revision: result.revision,
-			},
-			broadcastCursor,
+			message: { type: "entry_version_restored", requestId: message.requestId, ...restored },
+			broadcastCursor: batch.broadcastCursor,
 		};
 	}
 
