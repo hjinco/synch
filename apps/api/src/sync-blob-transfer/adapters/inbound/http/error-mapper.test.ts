@@ -4,7 +4,7 @@ import { BlobTransferApplicationError } from "../../../application/errors/blob-t
 import { mapBlobTransferApplicationError } from "./error-mapper";
 
 describe("mapBlobTransferApplicationError", () => {
-	it("temporarily maps paused uploads to the legacy quota terminal-stop response", async () => {
+	it("reports a paused upload as sync_paused", async () => {
 		const response = mapBlobTransferApplicationError(
 			new BlobTransferApplicationError("coordinator_stage_rejected", {
 				reason: "sync_paused",
@@ -12,8 +12,11 @@ describe("mapBlobTransferApplicationError", () => {
 			}),
 		);
 
-		expect(response?.status).toBe(413);
-		await expect(response?.json()).resolves.toMatchObject({ error: "quota_exceeded", reason: "sync_paused" });
+		expect(response?.status).toBe(503);
+		await expect(response?.json()).resolves.toEqual({
+			error: "sync_paused",
+			message: "vault sync is temporarily paused for repair",
+		});
 	});
 
 	it("maps coordinator error codes when the stage body has no reason", async () => {

@@ -100,7 +100,7 @@ export function createNodeCoordinatorRuntime(
 	})();
 
 	return {
-		// Authorization reads only local revocations without queuing behind blob writes.
+		// Check the local pause and revocations without queuing behind blob writes.
 		authorizeSyncAccess: (input: VerifiedVaultAccess) =>
 			ready.then(() => application.authorizeSyncAccess(input)),
 		app: {

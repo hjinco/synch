@@ -38,10 +38,10 @@ export class CoordinatorSyncAccessService {
 
 	/** Synchronous so socket acceptance can recheck without yielding to a revocation. */
 	require(input: VerifiedVaultAccess): void {
-		this.assertSyncAllowed();
 		this.load();
 		const error = this.denial(input.userId, input.accessVersion);
 		if (error) throw error;
+		this.assertSyncAllowed();
 	}
 
 	authorizeVerified(input: VerifiedVaultAccess): VaultAccessDecision {

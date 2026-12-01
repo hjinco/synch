@@ -108,7 +108,7 @@ describe("coordinator blob lifecycle", () => {
 			expect.any(Number),
 			expect.stringContaining("blob-stale"),
 		);
-		expect(socketService.closeAllSockets).not.toHaveBeenCalled();
+		expect(socketService.closeAllSockets).toHaveBeenCalledWith(1013, "sync paused for vault repair");
 	});
 
 	it("refuses new stages while a repair pause is active", async () => {
@@ -281,7 +281,7 @@ describe("coordinator blob lifecycle", () => {
 });
 
 
-it("blocks explicit blob deletion while paused even with legacy read access", async () => {
+it("blocks explicit blob deletion while paused", async () => {
 	const stateRepository = createTestCoordinatorState({
 		readSyncPause: vi.fn(() => ({ pausedAt: 1, reason: "manual: stop" })),
 	});

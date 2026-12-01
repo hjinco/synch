@@ -547,6 +547,26 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		await expect(missing.json()).resolves.toMatchObject({ error: "not_found" });
 	});
 
+	it("rejects a WebSocket reconnect to a paused vault with 503", async () => {
+		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
+		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+		cleanup.push(() => runtime.dispose());
+		cleanup.push(() => closeServer(server, wss));
+
+		const { sessionCookie, vaultId } = await signUpAndCreateVault(api);
+		const { token } = await api.issueSyncToken(sessionCookie, vaultId, "pause-device");
+		const socket = await connectSocket(baseUrl, vaultId, token);
+		cleanup.push(() => socket.terminate());
+		const closed = new Promise<number>((resolve) => socket.once("close", resolve));
+		const coordinator = runtime.coordinatorNamespace.getByName(vaultId);
+		const paused = await coordinator.fetch(new Request(`http://internal/internal/v1/vaults/${vaultId}/sync-pause`, {
+			method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "test" }),
+		}));
+		expect(paused.status).toBe(200);
+		expect(await closed).toBe(1013);
+		await expect(connectSocket(baseUrl, vaultId, token)).rejects.toThrow("Unexpected server response: 503");
+	});
+
 	it("syncs a mutation between two simulated devices with no Cloudflare dependency", async () => {
 		const { dataDir, runtime, server, wss, baseUrl, api } = await bootServer();
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));

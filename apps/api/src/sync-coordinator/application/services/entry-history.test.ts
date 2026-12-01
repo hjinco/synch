@@ -339,7 +339,7 @@ describe("coordinator entry version history", () => {
 });
 
 
-it("blocks entry purge while paused even with legacy read access", async () => {
+it("blocks entry purge while paused", async () => {
 	const stateRepository = createTestCoordinatorState({
 		readSyncPause: vi.fn(() => ({ pausedAt: 1, reason: "manual: stop" })),
 	});

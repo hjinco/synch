@@ -3,6 +3,7 @@ import {
 	CoordinatorSyncAccessService,
 	type SyncAccessSnapshot,
 } from "./sync-access-service";
+import { SharingError } from "../../../sharing/application/types";
 import { SocketConnectionService } from "./socket-connection-service";
 import { SqliteSyncAccessStore } from "../../adapters/outbound/sqlite/sync-access-store";
 import {
@@ -17,7 +18,7 @@ afterEach(() => {
 	closeAllTestSqliteCoordinators();
 });
 
-async function setup() {
+async function setup(assertSyncAllowed?: () => void) {
 	const { handle } = await createSqliteCoordinator();
 	const store = new SqliteSyncAccessStore(handle);
 	let snapshot: SyncAccessSnapshot = {
@@ -37,7 +38,7 @@ async function setup() {
 		}),
 	});
 	const create = () => new CoordinatorSyncAccessService(
-		store, sockets, readSnapshot, 120_000,
+		store, sockets, readSnapshot, 120_000, assertSyncAllowed,
 	);
 	return {
 		store, readSnapshot, sockets, create, service: create(),
@@ -72,6 +73,17 @@ describe("coordinator-local sync access", () => {
 		expect(() => restored.require(member)).toThrow("This sync session is no longer authorized");
 		expect(() => restored.require({ ...member, accessVersion: 3 })).not.toThrow();
 		expect(readSnapshot).toHaveBeenCalledTimes(1);
+	});
+
+	it("reports revoked access before a vault pause", async () => {
+		const { service, setSnapshot } = await setup(() => {
+			throw new SharingError(503, "sync_paused", "paused");
+		});
+		setSnapshot({ grants: [{ userId: member.userId, accessVersion: 2 }] });
+		await service.refresh(member.vaultId);
+
+		expect(service.authorizeVerified(member)).toMatchObject({ status: 403, code: "vault_access_denied" });
+		expect(service.authorizeVerified({ ...member, accessVersion: 2 })).toMatchObject({ status: 503, code: "sync_paused" });
 	});
 
 	it("keeps old versions blocked through regrant and prunes after their token lifetime", async () => {

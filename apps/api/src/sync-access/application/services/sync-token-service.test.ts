@@ -71,7 +71,7 @@ describe("IssueSyncTokenService", () => {
 		expect(signer.signSyncToken).not.toHaveBeenCalled();
 	});
 
-	it("temporarily issues tokens while paused so legacy clients can reach quota-stop uploads", async () => {
+	it("rejects token issuance while the vault is paused", async () => {
 		const vaultService = {
 			getAccessibleVault: vi.fn(async () => accessibleVault()),
 		} as unknown as VaultService;
@@ -91,8 +91,8 @@ describe("IssueSyncTokenService", () => {
 				localVaultId: "local-vault-1",
 				displayName: "Ada",
 			}),
-		).resolves.toMatchObject({ token: "token" });
-		expect(signer.signSyncToken).toHaveBeenCalled();
+		).rejects.toMatchObject({ code: "sync_paused" });
+		expect(signer.signSyncToken).not.toHaveBeenCalled();
 	});
 });
 

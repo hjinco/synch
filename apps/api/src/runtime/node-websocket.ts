@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData } from "ws";
 
+import { SharingError } from "../sharing/application/types";
 import { SYNC_WEBSOCKET_PROTOCOL } from "../sync-access/application";
 import { readSyncTokenFromRequest } from "../sync-access/adapters/inbound/http/request-auth";
 import { decodeSocketMessage } from "../sync-coordinator/adapters/inbound/websocket/protocol";
@@ -67,9 +68,14 @@ export function createNodeWebSocketUpgradeHandler(runtime: NodeRuntime, publicUr
 				vaultId,
 			);
 			coordinator.socketConnectionService.assertSessionAccess(session);
-		} catch {
-			socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
-			socket.destroy();
+		} catch (error) {
+			socket.once("finish", () => socket.destroy());
+			if (error instanceof SharingError && error.code === "sync_paused") {
+				socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n" +
+					JSON.stringify({ error: error.code, message: error.message }));
+			} else {
+				socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+			}
 			return;
 		}
 

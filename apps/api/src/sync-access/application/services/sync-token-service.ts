@@ -1,4 +1,3 @@
-import { LEGACY_PAUSE_QUOTA_COMPATIBILITY } from "../../domain/legacy-pause-compatibility";
 import type { VaultService } from "../../../vault/application";
 import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "../../domain/token-policy";
 import { SyncAccessApplicationError } from "../errors/sync-access-errors";
@@ -40,13 +39,11 @@ export class IssueSyncTokenService implements IssueSyncToken {
 		// Verify live membership/subscription access before changing vault state.
 		const accessVersion = await this.accessReader?.(input.userId, input.vaultId);
 		let syncPause = await this.syncPauseReader.readSyncPause(vault.id);
-		if (input.resumeSync && syncPause) {
-			if (!this.syncPauseResumer) throw new SyncAccessApplicationError("sync_paused");
+		if (syncPause && input.resumeSync && this.syncPauseResumer) {
 			await this.syncPauseResumer.resumeSync(vault.id);
 			syncPause = await this.syncPauseReader.readSyncPause(vault.id);
-			if (syncPause) throw new SyncAccessApplicationError("sync_paused");
 		}
-		if (syncPause && !LEGACY_PAUSE_QUOTA_COMPATIBILITY) {
+		if (syncPause) {
 			throw new SyncAccessApplicationError("sync_paused");
 		}
 
