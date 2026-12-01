@@ -1,51 +1,17 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { initializeCoordinatorState, signUpAndCreateVault } from "../../helpers/api";
-import type { SyncDoSession, SyncMutation } from "./helpers";
+import { initializeCoordinatorState } from "../../helpers/api";
+import type { CommitMutationPayload } from "../../../src/sync-coordinator/application/dto/types";
+import { createSyncSession } from "./helpers";
 
 describe("sync durable object mutation integration", () => {
 	it("rejects duplicate mutation ids in the same batch", async () => {
-		const primary = await signUpAndCreateVault();
-		await initializeCoordinatorState(primary.vaultId);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
+		const { stub, session } = await createSyncSession("local-vault-a");
+		await initializeCoordinatorState(session.vaultId);
 
 		const committed = await runInDurableObject(stub, async (instance, state) => {
-			const coordinator = instance as unknown as {
-				commitMutations: (
-					session: SyncDoSession,
-					message: {
-						type: "commit_mutations";
-						requestId: string;
-						mutations: SyncMutation[];
-					},
-				) => Promise<{
-					message: {
-						type: string;
-						requestId: string;
-						cursor: number;
-						results: Array<{
-							status: "accepted" | "rejected";
-							mutationId: string;
-							entryId: string;
-							cursor?: number;
-							revision?: number;
-							code?: string;
-							message?: string;
-						}>;
-					};
-					broadcastCursor: number | null;
-				}>;
-			};
-
-			const session = {
-				userId: primary.userId,
-				localVaultId: "local-vault-a",
-				vaultId: primary.vaultId,
-			};
-
-			const result = await coordinator.commitMutations(session, {
+			const result = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-duplicate-batch",
 				mutations: [
@@ -90,51 +56,17 @@ describe("sync durable object mutation integration", () => {
 				message: expect.any(String),
 			},
 		]);
-		expect(committed.result.broadcastCursor).toBe(
-			committed.result.message.results[0]?.cursor,
-		);
+		expect(committed.result.broadcastCursor).toEqual(expect.any(Number));
+		expect(committed.result.message.results[0]).toMatchObject({ cursor: committed.result.broadcastCursor });
 		expect(committed.entries).toEqual(["entry-1"]);
 	});
 
 	it("assigns consecutive cursors to accepted mutations in one batch", async () => {
-		const primary = await signUpAndCreateVault();
-		await initializeCoordinatorState(primary.vaultId);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
+		const { stub, session } = await createSyncSession("local-vault-a");
+		await initializeCoordinatorState(session.vaultId);
 
 		const committed = await runInDurableObject(stub, async (instance, state) => {
-			const coordinator = instance as unknown as {
-				commitMutations: (
-					session: SyncDoSession,
-					message: {
-						type: "commit_mutations";
-						requestId: string;
-						mutations: SyncMutation[];
-					},
-				) => Promise<{
-					message: {
-						type: string;
-						requestId: string;
-						cursor: number;
-						results: Array<{
-							status: "accepted" | "rejected";
-							mutationId: string;
-							entryId: string;
-							cursor?: number;
-							revision?: number;
-							code?: string;
-						}>;
-					};
-					broadcastCursor: number | null;
-				}>;
-			};
-
-			const session = {
-				userId: primary.userId,
-				localVaultId: "local-vault-a",
-				vaultId: primary.vaultId,
-			};
-
-			const result = await coordinator.commitMutations(session, {
+			const result = await instance.commitMutations(session, {
 				type: "commit_mutations",
 				requestId: "request-cursor-batch",
 				mutations: [
@@ -217,37 +149,11 @@ describe("sync durable object mutation integration", () => {
 	});
 
 	it("deduplicates a latest idempotent retry from the entry row", async () => {
-		const primary = await signUpAndCreateVault();
-		await initializeCoordinatorState(primary.vaultId);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
+		const { stub, session } = await createSyncSession("local-vault-a");
+		await initializeCoordinatorState(session.vaultId);
 
 		const retried = await runInDurableObject(stub, async (instance, state) => {
-			const coordinator = instance as unknown as {
-				commitMutation: (
-					session: SyncDoSession,
-					message: {
-						type: "commit_mutation";
-						requestId: string;
-						mutation: SyncMutation;
-					},
-				) => Promise<{
-					message: {
-						type: string;
-						requestId: string;
-						cursor: number;
-						revision: number;
-					};
-					broadcastCursor: number | null;
-				}>;
-			};
-
-			const session = {
-				userId: primary.userId,
-				localVaultId: "local-vault-a",
-				vaultId: primary.vaultId,
-			};
-
-			const first = await coordinator.commitMutation(session, {
+			const first = await instance.commitMutation(session, {
 				type: "commit_mutation",
 				requestId: "request-first",
 				mutation: {
@@ -259,7 +165,7 @@ describe("sync durable object mutation integration", () => {
 					encryptedMetadata: "ciphertext-a",
 				},
 			});
-			const second = await coordinator.commitMutation(session, {
+			const second = await instance.commitMutation(session, {
 				type: "commit_mutation",
 				requestId: "request-second",
 				mutation: {
@@ -286,51 +192,21 @@ describe("sync durable object mutation integration", () => {
 			};
 		});
 
-		expect(retried.first.message.type).toBe("commit_accepted");
+		expect(retried.first.message).toMatchObject({ type: "commit_accepted", cursor: retried.updatedSeq });
 		expect(retried.second.message).toEqual({
 			...retried.first.message,
 			requestId: "request-second",
 		});
 		expect(retried.second.broadcastCursor).toBeNull();
-		expect(retried.updatedSeq).toBe(retried.first.message.cursor);
 		expect(retried.lastMutationId).toBe("mutation-1");
 	});
 
 	it("rejects an old retry after a newer mutation is committed", async () => {
-		const primary = await signUpAndCreateVault();
-		await initializeCoordinatorState(primary.vaultId);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
+		const { stub, session } = await createSyncSession("local-vault-a");
+		await initializeCoordinatorState(session.vaultId);
 
 		const retried = await runInDurableObject(stub, async (instance, state) => {
-			const coordinator = instance as unknown as {
-				commitMutation: (
-					session: SyncDoSession,
-					message: {
-						type: "commit_mutation";
-						requestId: string;
-						mutation: SyncMutation;
-					},
-				) => Promise<{
-					message: {
-						type: string;
-						requestId: string;
-						cursor?: number;
-						revision?: number;
-						code?: string;
-						message?: string;
-						expectedBaseRevision?: number;
-						receivedBaseRevision?: number;
-					};
-					broadcastCursor: number | null;
-				}>;
-			};
-
-			const session = {
-				userId: primary.userId,
-				localVaultId: "local-vault-a",
-				vaultId: primary.vaultId,
-			};
-			const mutationA: SyncMutation = {
+			const mutationA: CommitMutationPayload = {
 				mutationId: "mutation-a",
 				entryId: "entry-1",
 				op: "upsert",
@@ -339,12 +215,12 @@ describe("sync durable object mutation integration", () => {
 				encryptedMetadata: "ciphertext-a",
 			};
 
-			const first = await coordinator.commitMutation(session, {
+			const first = await instance.commitMutation(session, {
 				type: "commit_mutation",
 				requestId: "request-a",
 				mutation: mutationA,
 			});
-			const second = await coordinator.commitMutation(session, {
+			const second = await instance.commitMutation(session, {
 				type: "commit_mutation",
 				requestId: "request-b",
 				mutation: {
@@ -356,7 +232,7 @@ describe("sync durable object mutation integration", () => {
 					encryptedMetadata: "ciphertext-b",
 				},
 			});
-			const oldRetry = await coordinator.commitMutation(session, {
+			const oldRetry = await instance.commitMutation(session, {
 				type: "commit_mutation",
 				requestId: "request-a-retry",
 				mutation: mutationA,

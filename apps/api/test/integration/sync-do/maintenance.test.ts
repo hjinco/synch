@@ -51,7 +51,7 @@ describe("sync durable object maintenance integration", () => {
 				expiredAt,
 			);
 
-			await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+			await instance.alarm();
 
 			const blob = state.storage.sql
 				.exec<{ blob_id: string }>("SELECT blob_id FROM blobs WHERE blob_id = ?", blobId)
@@ -103,10 +103,7 @@ describe("sync durable object maintenance integration", () => {
 				blobId,
 			);
 
-			const coordinator = instance as unknown as {
-				runGc: () => Promise<void>;
-			};
-			await coordinator.runGc();
+			await instance.runGc();
 		});
 
 		const missing = await jsonRequest(

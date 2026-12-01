@@ -329,76 +329,37 @@ describe("updatePolarSubscriptionProduct", () => {
 		expect(polarMocks.subscriptionsUpdate).not.toHaveBeenCalled();
 	});
 
-	it("maps already canceled subscription failures", async () => {
-		polarMocks.subscriptionsUpdate.mockRejectedValueOnce(
-			new errors.SubscriptionsUpdate403Error(403,
-				{
-					error: "AlreadyCanceledSubscription",
-					detail: "subscription is canceled",
-				},
-			),
-		);
-
-		await expect(
-			updatePolarSubscriptionProduct(
-				{ accessToken: "polar-token" },
-				{
-					organizationId: "org-1",
-					polarSubscriptionId: "sub-1",
-					productId: "starter-annual-product",
-				},
-			),
-		).rejects.toMatchObject({
+	it.each([
+		{
+			name: "maps already canceled subscription failures",
+			error: new errors.SubscriptionsUpdate403Error(403, {
+				error: "AlreadyCanceledSubscription",
+				detail: "subscription is canceled",
+			}),
 			code: "subscription_canceled",
-		});
-	});
-
-	it("maps payment failures", async () => {
-		polarMocks.subscriptionsUpdate.mockRejectedValueOnce(
-			new errors.SubscriptionsUpdate402Error(402,
-				{
-					error: "PaymentFailed",
-					detail: "card declined",
-				},
-			),
-		);
-
-		await expect(
-			updatePolarSubscriptionProduct(
-				{ accessToken: "polar-token" },
-				{
-					organizationId: "org-1",
-					polarSubscriptionId: "sub-1",
-					productId: "starter-annual-product",
-				},
-			),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "maps payment failures",
+			error: new errors.SubscriptionsUpdate402Error(402, {
+				error: "PaymentFailed",
+				detail: "card declined",
+			}),
 			code: "payment_failed",
-		});
-	});
-
-	it("maps locked subscription failures", async () => {
-		polarMocks.subscriptionsUpdate.mockRejectedValueOnce(
-			new errors.SubscriptionsUpdate409Error(409,
-				{
-					error: "SubscriptionLocked",
-					detail: "subscription is locked",
-				},
-			),
-		);
-
-		await expect(
-			updatePolarSubscriptionProduct(
-				{ accessToken: "polar-token" },
-				{
-					organizationId: "org-1",
-					polarSubscriptionId: "sub-1",
-					productId: "starter-annual-product",
-				},
-			),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "maps locked subscription failures",
+			error: new errors.SubscriptionsUpdate409Error(409, {
+				error: "SubscriptionLocked",
+				detail: "subscription is locked",
+			}),
 			code: "subscription_locked",
-		});
+		},
+	])("$name", async ({ error, code }) => {
+		polarMocks.subscriptionsUpdate.mockRejectedValueOnce(error);
+		await expect(updatePolarSubscriptionProduct(
+			{ accessToken: "polar-token" },
+			{ organizationId: "org-1", polarSubscriptionId: "sub-1", productId: "starter-annual-product" },
+		)).rejects.toMatchObject({ code });
 	});
 
 	it("rethrows other Polar failures", async () => {

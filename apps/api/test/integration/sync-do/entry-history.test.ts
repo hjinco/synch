@@ -1,15 +1,15 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
+import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
+import { entries, entryVersions } from "../../../src/db/do";
 import {
 	apiRequest,
 	initializeCoordinatorState,
-	issueSyncToken,
-	signUpAndCreateVault,
 	uniqueId,
 } from "../../helpers/api";
 import {
+	createAuthorizedSyncSession,
 	commitMutation,
 	listDeletedEntries,
 	listEntryVersions,
@@ -20,14 +20,7 @@ import {
 
 describe("sync durable object entry history integration", () => {
 	it("keeps sampled entry versions, lists history, and restores client-assisted history", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-history");
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-history",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-history");
 		const entryId = "entry-history";
 		const blobA = uniqueId("blob");
 		const blobB = uniqueId("blob");
@@ -188,18 +181,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("does not create entry history for an initial create revision", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-initial-history",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-initial-history",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-initial-history");
 		const entryId = "entry-initial-history";
 		const blobId = uniqueId("blob-initial-history");
 
@@ -234,18 +216,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("keeps deleted entry blobs until before-delete history expires", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-delete-history",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-delete-history",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-delete-history");
 		const entryId = "entry-delete-history";
 		const blobId = uniqueId("blob-delete-history");
 
@@ -268,7 +239,7 @@ describe("sync durable object entry history integration", () => {
 		});
 
 		const beforeExpiry = await runInDurableObject(stub, async (instance, state) => {
-			await (instance as unknown as { runGc: () => Promise<void> }).runGc();
+			await instance.runGc();
 			const blob = state.storage.sql
 				.exec<{ state: string; delete_after: number | null }>(
 					"SELECT state, delete_after FROM blobs WHERE blob_id = ?",
@@ -315,7 +286,7 @@ describe("sync durable object entry history integration", () => {
 				Date.now() - 1,
 				blobId,
 			);
-			await (instance as unknown as { runGc: () => Promise<void> }).runGc();
+			await instance.runGc();
 		});
 
 		const deleted = await apiRequest(
@@ -330,18 +301,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("purges deleted entry history and immediately reclaims unpinned blob storage", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-purge-history",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-purge-history",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-purge-history");
 		const entryId = "entry-purge-history";
 		const blobId = uniqueId("blob-purge-history");
 
@@ -442,18 +402,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("does not delete purged history blobs that are still pinned by another version", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-purge-shared-history",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-purge-shared-history",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-purge-shared-history");
 		const blobId = uniqueId("blob-purge-shared-history");
 
 		await uploadBlob(primary.vaultId, token.token, blobId, "shared body");
@@ -527,18 +476,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("returns per-entry failures when purging invalid deleted entries", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-purge-failures",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-purge-failures",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-purge-failures");
 
 		const activeBlobId = uniqueId("blob-purge-active");
 		await uploadBlob(primary.vaultId, token.token, activeBlobId, "active body");
@@ -553,30 +491,18 @@ describe("sync durable object entry history integration", () => {
 
 		await initializeCoordinatorState(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
-			state.storage.sql.exec(
-				`
-				INSERT INTO entries (
-					entry_id,
-					revision,
-					blob_id,
-					encrypted_metadata,
-					deleted,
-					updated_seq,
-					updated_at,
-					updated_by_user_id,
-					updated_by_local_vault_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`,
-				"entry-no-history",
-				2,
-				null,
-				"meta-no-history",
-				1,
-				2,
-				Date.now(),
-				primary.userId,
-				"local-vault-purge-failures",
-			);
+			const db = drizzle(state.storage);
+			db.insert(entries).values({
+				entryId: "entry-no-history",
+				revision: 2,
+				blobId: null,
+				encryptedMetadata: "meta-no-history",
+				deleted: 1,
+				updatedSeq: 2,
+				updatedAt: Date.now(),
+				updatedByUserId: primary.userId,
+				updatedByLocalVaultId: "local-vault-purge-failures",
+			}).run();
 		});
 
 		const purged = await purgeDeletedEntries(stub, session, [
@@ -612,52 +538,29 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("lists restorable deleted entries in retention-window pages", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(
-			primary.sessionCookie,
-			primary.vaultId,
-			"local-vault-deleted-list",
-		);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: token.localVaultId,
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session } = await createAuthorizedSyncSession("local-vault-deleted-list");
 		const now = Date.now();
 		const oldTimestamp = now - 25 * 60 * 60 * 1000;
 
 		await initializeCoordinatorState(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
+			const db = drizzle(state.storage);
 			const insertDeletedEntry = (
 				entryId: string,
 				deletedAt: number,
 				encryptedMetadata: string,
 			) => {
-				state.storage.sql.exec(
-					`
-					INSERT INTO entries (
-						entry_id,
-						revision,
-						blob_id,
-						encrypted_metadata,
-						deleted,
-						updated_seq,
-						updated_at,
-						updated_by_user_id,
-						updated_by_local_vault_id
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-					`,
+				db.insert(entries).values({
 					entryId,
-					2,
-					null,
+					revision: 2,
+					blobId: null,
 					encryptedMetadata,
-					1,
-					deletedAt,
-					deletedAt,
-					primary.userId,
-					"local-vault-deleted-list",
-				);
+					deleted: 1,
+					updatedSeq: deletedAt,
+					updatedAt: deletedAt,
+					updatedByUserId: primary.userId,
+					updatedByLocalVaultId: "local-vault-deleted-list",
+				}).run();
 			};
 			const insertVersion = (
 				entryId: string,
@@ -665,36 +568,20 @@ describe("sync durable object entry history integration", () => {
 				blobId: string | null,
 				capturedAt: number,
 			) => {
-				state.storage.sql.exec(
-					`
-					INSERT INTO entry_versions (
-						version_id,
-						entry_id,
-						source_revision,
-						op_type,
-						blob_id,
-						encrypted_metadata,
-						reason,
-						bucket_start_ms,
-						captured_at,
-						expires_at,
-						created_by_user_id,
-						created_by_local_vault_id
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-					`,
+				db.insert(entryVersions).values({
 					versionId,
 					entryId,
-					1,
-					blobId ? "upsert" : "delete",
+					sourceRevision: 1,
+					opType: blobId ? "upsert" : "delete",
 					blobId,
-					`history-${entryId}`,
-					"before_delete",
-					null,
+					encryptedMetadata: `history-${entryId}`,
+					reason: "before_delete",
+					bucketStartMs: null,
 					capturedAt,
-					capturedAt + 24 * 60 * 60 * 1000,
-					primary.userId,
-					"local-vault-deleted-list",
-				);
+					expiresAt: capturedAt + 24 * 60 * 60 * 1000,
+					createdByUserId: primary.userId,
+					createdByLocalVaultId: "local-vault-deleted-list",
+				}).run();
 			};
 
 			insertDeletedEntry("entry-a", now + 300, "delete-a");
@@ -752,14 +639,7 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("retains sampled entry versions after older blobs are collected", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-checkpoints");
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-checkpoints",
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("local-vault-checkpoints");
 		const entryId = "entry-checkpoint";
 		const blobIds: string[] = [];
 
@@ -778,7 +658,7 @@ describe("sync durable object entry history integration", () => {
 		}
 
 		const collected = await runInDurableObject(stub, async (instance, state) => {
-			await (instance as unknown as { runGc: () => Promise<void> }).runGc();
+			await instance.runGc();
 			const version = state.storage.sql
 				.exec<{ source_revision: number; blob_id: string | null; encrypted_metadata: string }>(
 					"SELECT source_revision, blob_id, encrypted_metadata FROM entry_versions WHERE entry_id = ?",
@@ -836,103 +716,52 @@ describe("sync durable object entry history integration", () => {
 	});
 
 	it("limits entry history and restore to the last 1 day", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "local-vault-history-window");
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: token.localVaultId,
-			vaultId: primary.vaultId,
-		};
+		const { primary, stub, session } = await createAuthorizedSyncSession("local-vault-history-window");
 		const now = Date.now();
 		const oldTimestamp = now - 25 * 60 * 60 * 1000;
 
 		await initializeCoordinatorState(primary.vaultId);
 		await runInDurableObject(stub, async (_instance, state) => {
-			state.storage.sql.exec(
-				`
-				INSERT INTO entries (
-					entry_id,
-					revision,
-					blob_id,
-					encrypted_metadata,
-					deleted,
-					updated_seq,
-					updated_at,
-					updated_by_user_id,
-					updated_by_local_vault_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`,
-				"entry-window",
-				2,
-				null,
-				"meta-new",
-				0,
-				2,
-				now,
-				primary.userId,
-				"local-vault-window",
-			);
-			state.storage.sql.exec(
-				`
-				INSERT INTO entry_versions (
-					version_id,
-					entry_id,
-					source_revision,
-					op_type,
-					blob_id,
-					encrypted_metadata,
-					reason,
-					bucket_start_ms,
-					captured_at,
-					expires_at,
-					created_by_user_id,
-					created_by_local_vault_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`,
-				"window-old",
-				"entry-window",
-				1,
-				"upsert",
-				null,
-				"meta-old",
-				"auto",
-				oldTimestamp - (oldTimestamp % (5 * 60 * 1000)),
-				oldTimestamp,
-				oldTimestamp + 24 * 60 * 60 * 1000,
-				primary.userId,
-				"local-vault-window-old",
-			);
-			state.storage.sql.exec(
-				`
-				INSERT INTO entry_versions (
-					version_id,
-					entry_id,
-					source_revision,
-					op_type,
-					blob_id,
-					encrypted_metadata,
-					reason,
-					bucket_start_ms,
-					captured_at,
-					expires_at,
-					created_by_user_id,
-					created_by_local_vault_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`,
-				"window-new",
-				"entry-window",
-				2,
-				"upsert",
-				null,
-				"meta-new",
-				"auto",
-				now - (now % (5 * 60 * 1000)),
-				now,
-				now + 24 * 60 * 60 * 1000,
-				primary.userId,
-				"local-vault-window-new",
-			);
+			const db = drizzle(state.storage);
+			db.insert(entries).values({
+				entryId: "entry-window",
+				revision: 2,
+				blobId: null,
+				encryptedMetadata: "meta-new",
+				deleted: 0,
+				updatedSeq: 2,
+				updatedAt: now,
+				updatedByUserId: primary.userId,
+				updatedByLocalVaultId: "local-vault-window",
+			}).run();
+			db.insert(entryVersions).values({
+				versionId: "window-old",
+				entryId: "entry-window",
+				sourceRevision: 1,
+				opType: "upsert",
+				blobId: null,
+				encryptedMetadata: "meta-old",
+				reason: "auto",
+				bucketStartMs: oldTimestamp - (oldTimestamp % (5 * 60 * 1000)),
+				capturedAt: oldTimestamp,
+				expiresAt: oldTimestamp + 24 * 60 * 60 * 1000,
+				createdByUserId: primary.userId,
+				createdByLocalVaultId: "local-vault-window-old",
+			}).run();
+			db.insert(entryVersions).values({
+				versionId: "window-new",
+				entryId: "entry-window",
+				sourceRevision: 2,
+				opType: "upsert",
+				blobId: null,
+				encryptedMetadata: "meta-new",
+				reason: "auto",
+				bucketStartMs: now - (now % (5 * 60 * 1000)),
+				capturedAt: now,
+				expiresAt: now + 24 * 60 * 60 * 1000,
+				createdByUserId: primary.userId,
+				createdByLocalVaultId: "local-vault-window-new",
+			}).run();
 		});
 
 		const history = await listEntryVersions(stub, session, {
@@ -963,7 +792,7 @@ describe("sync durable object entry history integration", () => {
 		});
 
 		await runInDurableObject(stub, async (instance, state) => {
-			await (instance as unknown as { runGc: () => Promise<void> }).runGc();
+			await instance.runGc();
 			const rows = state.storage.sql
 				.exec<{ version_id: string }>(
 					"SELECT version_id FROM entry_versions ORDER BY version_id ASC",

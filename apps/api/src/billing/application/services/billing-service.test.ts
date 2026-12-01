@@ -10,7 +10,7 @@ import type { BillingAccountStore } from "../ports/outbound/billing-account-stor
 import type { BillingSubscriptionStore } from "../ports/outbound/billing-subscription-store";
 import type { BillingApplicationConfig } from "../dto/billing";
 import { BillingApplicationService } from "./billing-service";
-import type { SubscriptionProductIdsByPlanId } from "../../../subscription/application";
+import type { SubscriptionBillingInterval, SubscriptionPlanId, SubscriptionProductIdsByPlanId } from "../../../subscription/application";
 import { SubscriptionService } from "../../../subscription/application/services/subscription-service";
 
 describe("BillingApplicationService", () => {
@@ -467,166 +467,85 @@ describe("BillingApplicationService", () => {
 		);
 	});
 
-	it("rejects plan changes when there is no active subscription", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			subscriptions: [],
-		}));
+	const monthlySubscription = {
+		productId: "starter-monthly-product",
+		polarSubscriptionId: "sub-1",
+		status: "active",
+		periodEnd: new Date("2026-06-01T00:00:00.000Z"),
+		cancelAtPeriodEnd: false,
+		updatedAt: new Date("2026-05-08T00:00:00.000Z"),
+	};
 
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "annual",
-			}),
-		).rejects.toMatchObject({
+	it.each<{
+		name: string;
+		account: Parameters<typeof fakeBillingRepository>[0];
+		planId: SubscriptionPlanId;
+		billingInterval: SubscriptionBillingInterval;
+		code: string;
+	}>([
+		{
+			name: "rejects plan changes when there is no active subscription",
+			account: { defaultOrganizationId: "org-1", subscriptions: [] },
+			planId: "starter",
+			billingInterval: "annual",
 			code: "subscription_not_active",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects plan changes when the subscription only has period access", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			subscriptions: [
-				{
-					productId: "starter-monthly-product",
-					polarSubscriptionId: "sub-1",
-					status: "canceled",
-					periodEnd: new Date("2026-06-01T00:00:00.000Z"),
-					cancelAtPeriodEnd: true,
-					updatedAt: new Date(),
-				},
-			],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "annual",
-			}),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "rejects plan changes when the subscription only has period access",
+			account: {
+				defaultOrganizationId: "org-1",
+				subscriptions: [{ ...monthlySubscription, status: "canceled", cancelAtPeriodEnd: true }],
+			},
+			planId: "starter",
+			billingInterval: "annual",
 			code: "subscription_not_active",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects plan changes to the product already in use", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			subscriptions: [
-				{
-					productId: "starter-monthly-product",
-					polarSubscriptionId: "sub-1",
-					status: "active",
-					periodEnd: new Date("2026-06-01T00:00:00.000Z"),
-					cancelAtPeriodEnd: false,
-					updatedAt: new Date(),
-				},
-			],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "monthly",
-			}),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "rejects plan changes to the product already in use",
+			account: { defaultOrganizationId: "org-1", subscriptions: [monthlySubscription] },
+			planId: "starter",
+			billingInterval: "monthly",
 			code: "subscription_plan_unchanged",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects switching from annual to monthly billing", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			subscriptions: [
-				{
+		},
+		{
+			name: "rejects switching from annual to monthly billing",
+			account: {
+				defaultOrganizationId: "org-1",
+				subscriptions: [{
+					...monthlySubscription,
 					productId: "starter-annual-product",
-					polarSubscriptionId: "sub-1",
-					status: "active",
 					periodEnd: new Date("2027-05-08T00:00:00.000Z"),
-					cancelAtPeriodEnd: false,
-					updatedAt: new Date(),
-				},
-			],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "monthly",
-			}),
-		).rejects.toMatchObject({
+				}],
+			},
+			planId: "starter",
+			billingInterval: "monthly",
 			code: "billing_interval_downgrade_not_allowed",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects plan changes for plans that are not checkout enabled", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			subscriptions: [],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "free",
-				billingInterval: "annual",
-			}),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "rejects plan changes for plans that are not checkout enabled",
+			account: { defaultOrganizationId: "org-1", subscriptions: [] },
+			planId: "free",
+			billingInterval: "annual",
 			code: "plan_not_available",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects plan changes when the user has no organization", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: null,
-			subscriptions: [],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "annual",
-			}),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "rejects plan changes when the user has no organization",
+			account: { defaultOrganizationId: null, subscriptions: [] },
+			planId: "starter",
+			billingInterval: "annual",
 			code: "organization_required",
-		});
-		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
-	});
-
-	it("rejects plan changes from organization members without billing permission", async () => {
-		const service = createBillingService(fakeBillingRepository({
-			defaultOrganizationId: "org-1",
-			organizationRole: "member",
-			subscriptions: [
-				{
-					productId: "starter-monthly-product",
-					polarSubscriptionId: "sub-1",
-					status: "active",
-					periodEnd: new Date("2026-06-01T00:00:00.000Z"),
-					cancelAtPeriodEnd: false,
-					updatedAt: new Date(),
-				},
-			],
-		}));
-
-		await expect(
-			service.changeSubscriptionPlan({
-				userId: "user-1",
-				planId: "starter",
-				billingInterval: "annual",
-			}),
-		).rejects.toMatchObject({
+		},
+		{
+			name: "rejects plan changes from organization members without billing permission",
+			account: { defaultOrganizationId: "org-1", organizationRole: "member", subscriptions: [monthlySubscription] },
+			planId: "starter",
+			billingInterval: "annual",
 			code: "billing_permission_required",
-		});
+		},
+	])("$name", async ({ account, planId, billingInterval, code }) => {
+		const service = createBillingService(fakeBillingRepository(account));
+		await expect(service.changeSubscriptionPlan({ userId: "user-1", planId, billingInterval }))
+			.rejects.toMatchObject({ code });
 		expect(polarMocks.updatePolarSubscriptionProduct).not.toHaveBeenCalled();
 	});
 

@@ -266,6 +266,39 @@ function nextMessage(ws: WebSocket, matching?: (msg: Record<string, unknown>) =>
 	});
 }
 
+function sendHello(ws: WebSocket, requestId: string) {
+	ws.send(JSON.stringify({ type: "hello", requestId, lastKnownCursor: 0 }));
+	return nextMessage(ws, (message) => message.type === "hello_ack");
+}
+
+function commitFirstEntry(ws: WebSocket, encryptedMetadata: string) {
+	ws.send(JSON.stringify({
+		type: "commit_mutations",
+		requestId: "commit-1",
+		mutations: [{
+			mutationId: "mutation-1",
+			entryId: "entry-1",
+			op: "upsert",
+			baseRevision: 0,
+			blobId: "blob-1",
+			encryptedMetadata,
+		}],
+	}));
+	return nextMessage(ws, (message) => message.type === "commit_mutations_committed");
+}
+
+function listEntryStates(ws: WebSocket) {
+	ws.send(JSON.stringify({
+		type: "list_entry_states",
+		requestId: "list-1",
+		sinceCursor: 0,
+		targetCursor: null,
+		after: null,
+		limit: 10,
+	}));
+	return nextMessage(ws, (message) => message.type === "entry_states_listed");
+}
+
 describe("self-hosted Node runtime: end-to-end sync", () => {
 	let cleanup: (() => Promise<void> | void)[] = [];
 
@@ -292,8 +325,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			const { token } = await running.api.issueSyncToken(owner.sessionCookie, owner.vaultId, "retention-device");
 			const ws = await connectSocket(running.baseUrl, owner.vaultId, token);
 			cleanup.push(() => ws.terminate());
-			ws.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-			await nextMessage(ws, message => message.type === "hello_ack");
+			await sendHello(ws, "hello");
 			for (let revision = 0; revision < 2; revision++) {
 				const blobId = `blob-${phase}-${revision}`;
 				await uploadBlob(running.baseUrl, token, owner.vaultId, blobId, "encrypted content");
@@ -346,7 +378,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
       const vaultId = created.json.vault.id as string;
       const { token: ownerToken } = await api.issueSyncToken(owner.sessionCookie, vaultId, "owner-device");
       const ownerSocket = await connectSocket(baseUrl, vaultId, ownerToken); cleanup.push(() => ownerSocket.terminate());
-      ownerSocket.send(JSON.stringify({ type: "hello", requestId: "hello-owner", lastKnownCursor: 0 })); await nextMessage(ownerSocket, message => message.type === "hello_ack");
+      await sendHello(ownerSocket, "hello-owner");
       for (let revision = 0; revision < 2; revision++) {
         await uploadBlob(baseUrl, ownerToken, vaultId, `history-${revision}`, `encrypted historical content ${revision}`);
         ownerSocket.send(JSON.stringify({ type: "commit_mutations", requestId: `commit-${revision}`, mutations: [{ mutationId: `mutation-${revision}`, entryId: "shared-file", op: "upsert", baseRevision: revision, blobId: `history-${revision}`, encryptedMetadata: `metadata-${revision}` }] }));
@@ -391,7 +423,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
       expect(ownerBootstrap.wrappers[0].envelope).toEqual(wrapped.envelope);
       const { token } = await api.issueSyncToken(memberCookie, vaultId, "member-device");
       const memberSocket = await connectSocket(baseUrl, vaultId, token); cleanup.push(() => memberSocket.terminate());
-      memberSocket.send(JSON.stringify({ type: "hello", requestId: "hello-member", lastKnownCursor: 0 })); await nextMessage(memberSocket, message => message.type === "hello_ack");
+      await sendHello(memberSocket, "hello-member");
       memberSocket.send(JSON.stringify({ type: "list_entry_versions", requestId: "history", entryId: "shared-file", before: null, limit: 10 }));
       const history = await nextMessage(memberSocket, message => message.type === "entry_versions_listed");
       expect(history).toMatchObject({ versions: expect.arrayContaining([expect.objectContaining({ blobId: "history-1" })]) });
@@ -431,8 +463,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 		cleanup.push(() => device.close());
-		device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-		await nextMessage(device, (m) => m.type === "hello_ack");
+		await sendHello(device, "hello");
 		// Internal compensation and administrator repair stay private in self-hosting.
 		expect((await fetch(`${first.baseUrl}/internal/v1/vaults/${vaultId}/blobs/interrupted-0/stage`, { method: "DELETE" })).status).toBe(404);
 		expect((await fetch(`${first.baseUrl}/admin/v1/vaults/${vaultId}/sync-repair`, { method: "POST" })).status).toBe(404);
@@ -462,8 +493,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const { token: observerToken } = await first.api.issueSyncToken(sessionCookie, vaultId, "observer");
 		const observer = await connectSocket(first.baseUrl, vaultId, observerToken);
 		cleanup.push(() => observer.close());
-		observer.send(JSON.stringify({ type: "hello", requestId: "observer-hello", lastKnownCursor: 0 }));
-		expect(await nextMessage(observer, (m) => m.type === "hello_ack"))
+		expect(await sendHello(observer, "observer-hello"))
 			.toMatchObject({ storageStatus: { storageUsedBytes: sizes.reduce((sum, size) => sum + size, 0) } });
 		await killAndWaitForExit(first.child);
 		const second = await bootSubprocessServer(dataDir);
@@ -585,49 +615,21 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		// "hello" is what provisions the vault's coordinator state
 		// (VaultLifecycleService.ensureVaultState) on first contact - staging a
 		// blob before any device has said hello has nothing to stage against.
-		deviceA.send(JSON.stringify({ type: "hello", requestId: "hello-a", lastKnownCursor: 0 }));
-		await nextMessage(deviceA, (m) => m.type === "hello_ack");
-		deviceB.send(JSON.stringify({ type: "hello", requestId: "hello-b", lastKnownCursor: 0 }));
-		await nextMessage(deviceB, (m) => m.type === "hello_ack");
+		await sendHello(deviceA, "hello-a");
+		await sendHello(deviceB, "hello-b");
 
 		await uploadBlob(baseUrl, tokenA, vaultId, "blob-1", "encrypted file contents");
 
 		const deviceBBroadcast = nextMessage(deviceB, (m) => m.type === "cursor_advanced");
 
-		deviceA.send(
-			JSON.stringify({
-				type: "commit_mutations",
-				requestId: "commit-1",
-				mutations: [
-					{
-						mutationId: "mutation-1",
-						entryId: "entry-1",
-						op: "upsert",
-						baseRevision: 0,
-						blobId: "blob-1",
-						encryptedMetadata: "ciphertext-from-device-a",
-					},
-				],
-			}),
-		);
-		const committed = await nextMessage(deviceA, (m) => m.type === "commit_mutations_committed");
+		const committed = await commitFirstEntry(deviceA, "ciphertext-from-device-a");
 		expect(committed).toMatchObject({
 			results: [{ status: "accepted", entryId: "entry-1", revision: 1 }],
 		});
 
 		await deviceBBroadcast;
 
-		deviceB.send(
-			JSON.stringify({
-				type: "list_entry_states",
-				requestId: "list-1",
-				sinceCursor: 0,
-				targetCursor: null,
-				after: null,
-				limit: 10,
-			}),
-		);
-		const listed = await nextMessage(deviceB, (m) => m.type === "entry_states_listed");
+		const listed = await listEntryStates(deviceB);
 		expect(listed).toMatchObject({
 			entries: [
 				{
@@ -646,26 +648,9 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 		const device = await connectSocket(first.baseUrl, vaultId, token);
 
-		device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-		await nextMessage(device, (m) => m.type === "hello_ack");
+		await sendHello(device, "hello");
 		await uploadBlob(first.baseUrl, token, vaultId, "blob-1", "encrypted file contents");
-		device.send(
-			JSON.stringify({
-				type: "commit_mutations",
-				requestId: "commit-1",
-				mutations: [
-					{
-						mutationId: "mutation-1",
-						entryId: "entry-1",
-						op: "upsert",
-						baseRevision: 0,
-						blobId: "blob-1",
-						encryptedMetadata: "ciphertext-before-crash",
-					},
-				],
-			}),
-		);
-		await nextMessage(device, (m) => m.type === "commit_mutations_committed");
+		await commitFirstEntry(device, "ciphertext-before-crash");
 
 		// This is a *clean* shutdown (dispose() checkpoints and closes SQLite
 		// properly) - it verifies that data persists across a normal restart.
@@ -687,19 +672,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, "device-b");
 		const device2 = await connectSocket(second.baseUrl, vaultId, token2);
 		cleanup.push(() => device2.close());
-		device2.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-		await nextMessage(device2, (m) => m.type === "hello_ack");
-		device2.send(
-			JSON.stringify({
-				type: "list_entry_states",
-				requestId: "list-1",
-				sinceCursor: 0,
-				targetCursor: null,
-				after: null,
-				limit: 10,
-			}),
-		);
-		const listed = await nextMessage(device2, (m) => m.type === "entry_states_listed");
+		await sendHello(device2, "hello");
+		const listed = await listEntryStates(device2);
 		expect(listed).toMatchObject({
 			entries: [{ entryId: "entry-1", revision: 1, encryptedMetadata: "ciphertext-before-crash" }],
 		});
@@ -717,26 +691,9 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			const { sessionCookie, vaultId } = await signUpAndCreateVault(first.api);
 			const { token } = await first.api.issueSyncToken(sessionCookie, vaultId, "device-a");
 			const device = await connectSocket(first.baseUrl, vaultId, token);
-			device.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-			await nextMessage(device, (m) => m.type === "hello_ack");
+			await sendHello(device, "hello");
 			await uploadBlob(first.baseUrl, token, vaultId, "blob-1", "encrypted file contents");
-			device.send(
-				JSON.stringify({
-					type: "commit_mutations",
-					requestId: "commit-1",
-					mutations: [
-						{
-							mutationId: "mutation-1",
-							entryId: "entry-1",
-							op: "upsert",
-							baseRevision: 0,
-							blobId: "blob-1",
-							encryptedMetadata: "ciphertext-before-sigkill",
-						},
-					],
-				}),
-			);
-			await nextMessage(device, (m) => m.type === "commit_mutations_committed");
+			await commitFirstEntry(device, "ciphertext-before-sigkill");
 
 			// No graceful shutdown at all: the OS tears the process down mid-flight,
 			// leaving whatever the SQLite WAL/lock state happened to be at that
@@ -752,19 +709,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			const { token: token2 } = await second.api.issueSyncToken(sessionCookie, vaultId, "device-b");
 			const device2 = await connectSocket(second.baseUrl, vaultId, token2);
 			cleanup.push(() => device2.close());
-			device2.send(JSON.stringify({ type: "hello", requestId: "hello", lastKnownCursor: 0 }));
-			await nextMessage(device2, (m) => m.type === "hello_ack");
-			device2.send(
-				JSON.stringify({
-					type: "list_entry_states",
-					requestId: "list-1",
-					sinceCursor: 0,
-					targetCursor: null,
-					after: null,
-					limit: 10,
-				}),
-			);
-			const listed = await nextMessage(device2, (m) => m.type === "entry_states_listed");
+			await sendHello(device2, "hello");
+			const listed = await listEntryStates(device2);
 			expect(listed).toMatchObject({
 				entries: [{ entryId: "entry-1", revision: 1, encryptedMetadata: "ciphertext-before-sigkill" }],
 			});

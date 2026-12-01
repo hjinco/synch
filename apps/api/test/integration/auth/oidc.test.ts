@@ -3,18 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as oidcDiagnostics from "../../../src/auth/oidc-diagnostics";
 import { uniqueId } from "../../helpers/api";
-import { createFakeIdp, type FakeIdp } from "../../helpers/fake-idp";
-import { installFakeIdpFetch } from "./fake-idp-fetch";
+import type { FakeIdp } from "../../helpers/fake-idp";
+import {
+	apiOrigin,
+	completeOidcCallback,
+	setCookieHeader,
+	setUpFakeIdp,
+	signIdTokenForCallback,
+	startOidcSignIn,
+} from "./oidc-helpers";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
-const FAKE_IDP_ISSUER = "https://fake-idp.test";
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
-
-type AuthorizeResult = {
-	response: Response;
-	url: URL;
-	cookie: string;
-};
 
 describe("auth OIDC integration", () => {
 	let recordSpy: ReturnType<typeof vi.spyOn> | undefined;
@@ -262,20 +262,6 @@ describe("auth OIDC integration", () => {
 	});
 });
 
-async function setUpFakeIdp(): Promise<FakeIdp> {
-	const idp = await createFakeIdp(FAKE_IDP_ISSUER);
-	installFakeIdpFetch(idp, {
-		discoveryUrl: idp.discoveryUrl,
-		jwksUrl: idp.jwksUrl,
-		tokenUrl: idp.tokenUrl,
-	});
-	return idp;
-}
-
-function apiOrigin(): string {
-	return new URL(process.env.BETTER_AUTH_URL ?? "").origin;
-}
-
 function oidcTestEnv(idp: FakeIdp, overrides: Partial<RuntimeTestEnv> = {}): RuntimeTestEnv {
 	return {
 		...env,
@@ -288,62 +274,4 @@ function oidcTestEnv(idp: FakeIdp, overrides: Partial<RuntimeTestEnv> = {}): Run
 		OIDC_CLIENT_SECRET,
 		...overrides,
 	};
-}
-
-function setCookieHeader(response: Response): string {
-	return response.headers
-		.getSetCookie()
-		.map((pair) => pair.split(";")[0] ?? "")
-		.filter(Boolean)
-		.join("; ");
-}
-
-async function startOidcSignIn(testEnv: RuntimeTestEnv): Promise<AuthorizeResult> {
-	const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			provider: "oidc",
-			callbackURL: `${apiOrigin()}/dashboard`,
-			errorCallbackURL: `${apiOrigin()}/sign-in-error`,
-		}),
-	});
-	const body = (await response.json()) as { url?: string };
-	if (!body.url) {
-		throw new Error(
-			`sign-in/social did not return an authorization url (status ${response.status})`,
-		);
-	}
-
-	return { response, url: new URL(body.url), cookie: setCookieHeader(response) };
-}
-
-async function completeOidcCallback(
-	testEnv: RuntimeTestEnv,
-	authorize: AuthorizeResult,
-): Promise<Response> {
-	const state = authorize.url.searchParams.get("state") ?? "";
-	return await requestWithEnv(
-		`/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
-		testEnv,
-		{
-			redirect: "manual",
-			headers: { cookie: authorize.cookie },
-		},
-	);
-}
-
-/** Signs an id_token that echoes the authorize request's nonce, so verification succeeds. */
-function signIdTokenForCallback(
-	idp: FakeIdp,
-	authorize: AuthorizeResult,
-	overrides: { email?: string; sub?: string } = {},
-): void {
-	const nonce = authorize.url.searchParams.get("nonce") ?? "";
-	idp.tokenHandler = async () => ({
-		status: 200,
-		body: idp.tokenResponse(
-			await idp.signIdToken({ nonce, email: overrides.email, sub: overrides.sub }),
-		),
-	});
 }

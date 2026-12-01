@@ -1,17 +1,12 @@
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
-import { commitMutation, listEntryStates, uploadBlob } from "./helpers";
+import { createAuthorizedSyncSession, createSyncSession, commitMutation, listEntryStates, uploadBlob } from "./helpers";
 
 describe("sync durable object entry-state integration", () => {
 	it("reports the uploaded encrypted body size in entry-state responses", async () => {
-		const primary = await signUpAndCreateVault();
-		const token = await issueSyncToken(primary.sessionCookie, primary.vaultId, "size-device");
+		const { primary, stub, session, token } = await createAuthorizedSyncSession("size-device");
 		const body = "encrypted-body";
 		await uploadBlob(primary.vaultId, token.token, "sized-blob", body);
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = { userId: primary.userId, localVaultId: "size-device", vaultId: primary.vaultId };
 		await commitMutation(stub, session, {
 			mutationId: "sized-mutation", entryId: "sized-entry", op: "upsert", baseRevision: 0,
 			blobId: "sized-blob", encryptedMetadata: "encrypted-metadata",
@@ -25,13 +20,7 @@ describe("sync durable object entry-state integration", () => {
 	});
 
 	it("returns latest entry-state deltas with retained delete tombstones", async () => {
-		const primary = await signUpAndCreateVault();
-		const stub = env.SYNC_COORDINATOR.getByName(primary.vaultId);
-		const session = {
-			userId: primary.userId,
-			localVaultId: "local-vault-entry-states",
-			vaultId: primary.vaultId,
-		};
+		const { stub, session } = await createSyncSession("local-vault-entry-states");
 
 		await commitMutation(stub, session, {
 			mutationId: "entry-state-a-1",

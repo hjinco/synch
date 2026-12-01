@@ -5,19 +5,19 @@ import { describe, expect, it } from "vitest";
 import { createDb } from "../../../src/db/client";
 import * as schema from "../../../src/db/d1";
 import { uniqueId } from "../../helpers/api";
-import { createFakeIdp, type FakeIdp } from "../../helpers/fake-idp";
-import { installFakeIdpFetch } from "./fake-idp-fetch";
+import type { FakeIdp } from "../../helpers/fake-idp";
+import {
+	apiOrigin,
+	completeOidcCallback,
+	setCookieHeader,
+	setUpFakeIdp,
+	signIdTokenForCallback,
+	startOidcSignIn,
+} from "./oidc-helpers";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
-const FAKE_IDP_ISSUER = "https://fake-idp.test";
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 const PASSWORD = "supersecret123";
-
-type AuthorizeResult = {
-	response: Response;
-	url: URL;
-	cookie: string;
-};
 
 // Linking follows the same policy as the built-in social providers: an IdP
 // sign-in links into the local row owning the asserted email only when the
@@ -68,8 +68,7 @@ describe("OIDC account linking", () => {
 		const sub = uniqueId("shared-subject");
 		const users: string[] = [];
 		for (const tenant of ["tenant-a", "tenant-b"]) {
-			const idp = await createFakeIdp(`${origin}/${tenant}`);
-			installFakeIdpFetch(idp, { discoveryUrl: idp.discoveryUrl, jwksUrl: idp.jwksUrl, tokenUrl: idp.tokenUrl });
+			const idp = await setUpFakeIdp(`${origin}/${tenant}`);
 			const testEnv = oidcTestEnv(idp);
 			const email = `${uniqueId(tenant)}@example.com`;
 			const authorize = await startOidcSignIn(testEnv);
@@ -89,8 +88,7 @@ describe("OIDC account linking", () => {
 	});
 
 	it("links a full-issuer identity to its existing origin-scoped account by verified email", async () => {
-		const idp = await createFakeIdp(`https://${uniqueId("migration")}.idp.test/tenant`);
-		installFakeIdpFetch(idp, { discoveryUrl: idp.discoveryUrl, jwksUrl: idp.jwksUrl, tokenUrl: idp.tokenUrl });
+		const idp = await setUpFakeIdp(`https://${uniqueId("migration")}.idp.test/tenant`);
 		const email = `${uniqueId("migration-user")}@example.com`;
 		const sub = uniqueId("migration-sub");
 		const testEnv = oidcTestEnv(idp);
@@ -197,20 +195,6 @@ describe("OIDC account linking", () => {
 	});
 });
 
-async function setUpFakeIdp(): Promise<FakeIdp> {
-	const idp = await createFakeIdp(FAKE_IDP_ISSUER);
-	installFakeIdpFetch(idp, {
-		discoveryUrl: idp.discoveryUrl,
-		jwksUrl: idp.jwksUrl,
-		tokenUrl: idp.tokenUrl,
-	});
-	return idp;
-}
-
-function apiOrigin(): string {
-	return new URL(process.env.BETTER_AUTH_URL ?? "").origin;
-}
-
 function oidcTestEnv(idp: FakeIdp, allowedEmail = "owner@example.com"): RuntimeTestEnv {
 	return {
 		...env,
@@ -225,69 +209,6 @@ function oidcTestEnv(idp: FakeIdp, allowedEmail = "owner@example.com"): RuntimeT
 function callbackErrorCode(response: Response): string | null {
 	const location = response.headers.get("location");
 	return location ? new URL(location, apiOrigin()).searchParams.get("error") : null;
-}
-
-function setCookieHeader(response: Response): string {
-	return response.headers
-		.getSetCookie()
-		.map((pair) => pair.split(";")[0] ?? "")
-		.filter(Boolean)
-		.join("; ");
-}
-
-async function startOidcSignIn(testEnv: RuntimeTestEnv): Promise<AuthorizeResult> {
-	const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			provider: "oidc",
-			callbackURL: `${apiOrigin()}/dashboard`,
-			errorCallbackURL: `${apiOrigin()}/sign-in-error`,
-		}),
-	});
-	const body = (await response.json()) as { url?: string };
-	if (!body.url) {
-		throw new Error(
-			`sign-in/social did not return an authorization url (status ${response.status})`,
-		);
-	}
-
-	return { response, url: new URL(body.url), cookie: setCookieHeader(response) };
-}
-
-async function completeOidcCallback(
-	testEnv: RuntimeTestEnv,
-	authorize: AuthorizeResult,
-): Promise<Response> {
-	const state = authorize.url.searchParams.get("state") ?? "";
-	return await requestWithEnv(
-		`/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
-		testEnv,
-		{
-			redirect: "manual",
-			headers: { cookie: authorize.cookie },
-		},
-	);
-}
-
-/** Signs an id_token that echoes the authorize request's nonce, so verification succeeds. */
-function signIdTokenForCallback(
-	idp: FakeIdp,
-	authorize: AuthorizeResult,
-	overrides: { email?: string; sub?: string; emailVerified?: boolean } = {},
-): void {
-	const nonce = authorize.url.searchParams.get("nonce") ?? "";
-	idp.tokenHandler = async () => ({
-		status: 200,
-		body: idp.tokenResponse(
-			await idp.signIdToken({
-				nonce,
-				email: overrides.email,
-				sub: overrides.sub,
-				email_verified: overrides.emailVerified,
-			}),
-		),
-	});
 }
 
 async function signUpPassword(testEnv: RuntimeTestEnv, email: string): Promise<Response> {
