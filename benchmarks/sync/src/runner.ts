@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer, type TestServer } from "@synch/sync-testkit/server";
@@ -6,10 +6,10 @@ import { createVault, signUp } from "@synch/sync-testkit/account";
 import { materialize } from "./fixtures";
 import { Worker } from "./worker";
 import type { Scenario, Runtime } from "./profiles";
-import type { Sample } from "./report";
+import type { PreparationTimings, Sample } from "./report";
 
 /** One server, store, and client process per sample. Seeding clients stay separate. */
-export async function runSample(root: string, runtime: Runtime, scenario: Scenario, rehearsal: boolean, signal?: AbortSignal): Promise<Sample> {
+export async function runSample(root: string, runtime: Runtime, scenario: Scenario, rehearsal: boolean, signal?: AbortSignal, template?: string): Promise<Sample> {
   const directory = await mkdtemp(join(tmpdir(), "synch-benchmark-"));
   const workers = new Set<Worker>();
   let server: TestServer | undefined;
@@ -21,24 +21,33 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
   const aborted = () => { void close(); };
   signal?.addEventListener("abort", aborted, { once: true });
   const started = performance.now();
+  const preparationPhasesMs: PreparationTimings = {};
+  let phaseStart = started;
+  function finishPhase(phase: keyof PreparationTimings) {
+    const end = performance.now();
+    preparationPhasesMs[phase] = end - phaseStart;
+    phaseStart = end;
+  }
   let measured = false;
   let verificationStart: number | undefined;
-  const sample: Sample = { rehearsal, status: "failed", preparationMs: 0, verificationMs: 0, metrics: null, error: null, fixture: null, policy: null };
+  const sample: Sample = { rehearsal, status: "failed", preparationPhasesMs, preparationMs: 0, verificationMs: 0, metrics: null, error: null, fixture: null, policy: null };
   try {
     signal?.throwIfAborted();
-    server = await startServer(runtime, root);
+    server = await startServer(runtime, root, template);
+    finishPhase("server");
     signal?.throwIfAborted();
     const cookie = await signUp(server.baseUrl);
     const remote = await createVault(server.baseUrl, cookie);
-    const source = join(directory, "source");
-    const fixture = await materialize(scenario.fixture, source);
+    finishPhase("accountAndVault");
+    const populatedVault = scenario.operation === "push" ? "client" : "seed";
+    const fixture = await materialize(scenario.fixture, join(directory, populatedVault));
     sample.fixture = { fingerprint: fixture.fingerprint, files: fixture.entries.length, bytes: fixture.bytes,
       changedBytes: scenario.operation === "incremental" ? fixture.entries.filter(e => e.changed).reduce((n, e) => n + e.size, 0) : fixture.bytes };
-    const makeWorker = async (name: string, copy: boolean) => {
+    finishPhase("fixture");
+    const makeWorker = async (name: string) => {
       signal?.throwIfAborted();
       const vaultDirectory = join(directory, name);
-      await mkdir(vaultDirectory);
-      if (copy) await cp(source, vaultDirectory, { recursive: true });
+      await mkdir(vaultDirectory, { recursive: true });
       const worker = new Worker(); workers.add(worker);
       const session = await worker.call<{ policy: NonNullable<Sample["policy"]> }>({ type: "init", directory: vaultDirectory, baseUrl: server!.baseUrl, cookie, vaultId: remote.id, key: [...remote.key] });
       if (!session.policy) throw new Error("Server did not advertise policy");
@@ -52,17 +61,23 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     let seed: Worker | undefined;
     let targetCursor = 0;
     if (scenario.operation !== "push") {
-      seed = await makeWorker("seed", true);
+      seed = await makeWorker("seed");
       await seed.call({ type: "queue", paths: fixture.entries.map(e => e.path) });
       targetCursor = await seed.call<number>({ type: "sync" });
       if (scenario.operation !== "incremental") { await seed.close(); workers.delete(seed); }
+      finishPhase("seed");
     }
-    const client = await makeWorker("client", scenario.operation === "push");
-    if (scenario.operation === "push") await client.call({ type: "queue", paths: fixture.entries.map(e => e.path) });
+    const client = await makeWorker("client");
+    finishPhase("clientConnect");
+    if (scenario.operation === "push") {
+      await client.call({ type: "queue", paths: fixture.entries.map(e => e.path) });
+      finishPhase("clientQueue");
+    }
     if (scenario.operation === "incremental") {
       await client.call({ type: "sync" });
       targetCursor = await seed!.call<number>({ type: "change", fixture });
       await seed!.close(); workers.delete(seed!);
+      finishPhase("incrementalSetup");
     }
     signal?.throwIfAborted();
     sample.preparationMs = performance.now() - started;
@@ -76,7 +91,7 @@ export async function runSample(root: string, runtime: Runtime, scenario: Scenar
     if (result.metrics.filesApplied !== (scenario.operation === "incremental" ? fixture.entries.filter(e => e.changed).length : fixture.entries.length)) throw new Error("Missing file completion observations");
     await client.call({ type: "verify", fixture, incremental: scenario.operation === "incremental", targetCursor });
     if (scenario.operation === "push") {
-      const receiver = await makeWorker("verifier", false);
+      const receiver = await makeWorker("verifier");
       await receiver.call({ type: "sync" });
       await receiver.call({ type: "verify", fixture, incremental: false, targetCursor });
     }

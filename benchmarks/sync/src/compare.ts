@@ -2,9 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, cp, readFile, rm, symlink, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createReport, options, root, save } from "./cli";
+import { createReport, options, root, save, sourceIdentity } from "./cli";
 import { assertComparable, renderReport, successful, type Report, type Comparison } from "./report";
-import { runComparisonSample } from "./comparison-sample";
+import { checkoutReportPath, runComparisonSample } from "./comparison-sample";
 
 const active = new Set<ChildProcess>();
 let interrupted = false;
@@ -88,7 +88,7 @@ async function main() {
       console.log(`Preparing ${name}: ${commit}${working ? " + working tree" : ""}`);
       let dirtyHash: string | null = null;
       if (working) {
-        dirtyHash = (await createReport(config)).source.dirtyHash;
+        dirtyHash = (await sourceIdentity(root)).dirtyHash;
         const patch = await command("git", ["diff", "HEAD", "--binary"], root);
         if (patch) await command("git", ["apply", "--binary", "-"], checkout, patch);
         const untracked = (await command("git", ["ls-files", "--others", "--exclude-standard", "-z"], root)).split("\0").filter(Boolean);
@@ -103,9 +103,9 @@ async function main() {
       identities.push({ commit, dirtyHash, lockfile: createHash("sha256").update(await readFile(join(checkout, "pnpm-lock.yaml"))).digest("hex") });
       await stageDefinition(checkout, frozen);
     }
-    const reports = await Promise.all(checkouts.map(checkout => createReport(config, checkout)));
-    for (let i = 0; i < reports.length; i++) reports[i].source = identities[i];
+    const reports = await Promise.all(checkouts.map((checkout, i) => createReport(config, checkout, identities[i])));
     assertComparable(reports[0], reports[1]);
+    for (const [i, checkout] of checkouts.entries()) await save(join(checkout, checkoutReportPath), reports[i]);
     const comparison: Comparison = { schemaVersion: 1, kind: "comparison", base: reports[0], candidate: reports[1] };
     await save(config.output, comparison);
     for (let s = 0; s < config.scenarios.length; s++) {
@@ -116,7 +116,7 @@ async function main() {
           console.log(`${side ? "candidate" : "base"}: ${config.scenarios[s].id}, ${sample < 0 ? "rehearsal" : `sample ${sample + 1}`}`);
           const expected = { ...reports[side], options: { ...reports[side].options, iterations: 1, warmup: 0 }, scenarios: [{ scenario: config.scenarios[s], samples: [] }] };
           const result = await runComparisonSample(temporary, expected, sample < 0, output =>
-            command(process.execPath, ["--import", "tsx", "src/cli.ts", "--runtime", config.runtime, "--scenario", config.scenarios[s].id, "--iterations", "1", "--warmup", "0", "--output", output], join(checkouts[side], "benchmarks/sync")));
+            command(process.execPath, ["--import", "tsx", "src/comparison-cli.ts", join(temporary, side ? "candidate-template" : "base-template"), "--runtime", config.runtime, "--scenario", config.scenarios[s].id, "--iterations", "1", "--warmup", "0", "--output", output], join(checkouts[side], "benchmarks/sync")));
           reports[side].scenarios[s].samples.push(result);
           await save(config.output, comparison);
           if (result.status === "failed") console.error(result.error);

@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { signUp } from "@synch/sync-testkit/account";
 import { expect, it } from "vitest";
 import { startServer } from "@synch/sync-testkit/server";
 import { Worker } from "./worker";
@@ -21,6 +25,22 @@ for (const runtime of ["node", "cloudflare"] as const) it(`closes ${runtime} ser
   await expect(fetch(`${server.baseUrl}/health`, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
   expect(() => process.kill(server.processId, 0)).toThrow();
 });
+it("serves the prepared Cloudflare assets and starts each sample with an empty account database", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "synch-template-test-"));
+  const template = join(directory, "template");
+  try {
+    for (let i = 0; i < 3; i++) {
+      const server = await startServer("cloudflare", root, template);
+      try {
+        await signUp(server.baseUrl); // The same email must be available in every sample.
+        const response = await fetch(new URL("/robots.txt", server.baseUrl));
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(await readFile(join(template, "assets/robots.txt"), "utf8"));
+      } finally { await server.close(); }
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 it("records an interrupted sample as failed and permits a subsequent isolated run", async () => {
   const controller = new AbortController();
   controller.abort(new Error("intentional lifecycle verification"));
@@ -32,10 +52,8 @@ it("records an interrupted sample as failed and permits a subsequent isolated ru
 });
 
 it("kills a timed-out sync worker while leaving the owned server available for cleanup", async () => {
-  const { signUp, createVault } = await import("@synch/sync-testkit/account");
-  const { mkdir, mkdtemp, rm } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
+  const { createVault } = await import("@synch/sync-testkit/account");
+
   const directory = await mkdtemp(join(tmpdir(), "synch-timeout-test-"));
   const server = await startServer("node", root);
   const worker = new Worker();

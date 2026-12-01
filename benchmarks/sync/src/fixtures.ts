@@ -12,14 +12,15 @@ function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed
     ? new Uint8Array(entry.size).fill(37)
     : new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
   if (kind === "notes") return new TextEncoder().encode(`# Note ${entry.seed}\n`.padEnd(entry.size, "x"));
-  const bytes = new Uint8Array(entry.size);
   const ascii = entry.path.endsWith(".md");
   const seed = entry.seed + (changed ? 900_000 : 0);
-  for (let i = 0; i < bytes.length; i++) {
-    const value = (i * 31 + seed * 17) % (ascii ? 95 : 256);
-    bytes[i] = ascii ? 32 + value : value;
+  const period = ascii ? 95 : 256;
+  const pattern = Buffer.alloc(period);
+  for (let i = 0; i < period; i++) {
+    const value = (i * 31 + seed * 17) % period;
+    pattern[i] = ascii ? 32 + value : value;
   }
-  return bytes;
+  return Buffer.alloc(entry.size, pattern);
 }
 
 /** Plaintext recipe matches the previous workloads; IDs and encryption are per-run. */

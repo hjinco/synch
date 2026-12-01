@@ -74,11 +74,12 @@ it("preserves worker failure diagnostics alongside the command failure", async (
   expect(result.error).toContain("child exited 1");
 });
 
-it.each(["missing", "partial", "invalid", "incompatible"])("records a %s report as a failed sample", async kind => {
+it.each(["missing", "partial", "invalid", "incompatible", "wrong checkout"])("records a %s report as a failed sample", async kind => {
   const result = await runComparisonSample(temporary, report(), false, async output => {
     if (kind === "missing") return;
     const value = report();
     if (kind === "partial") value.scenarios[0].samples = [];
+    if (kind === "wrong checkout") value.source.dirtyHash = "f".repeat(64);
     if (kind === "incompatible") value.runtime = "cloudflare";
     await writeFile(output, kind === "invalid" ? "{" : JSON.stringify(value));
   });

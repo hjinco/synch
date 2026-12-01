@@ -29,7 +29,9 @@ edits and non-ignored untracked files. To compare committed revisions, specify
 `--candidate HEAD` or another git ref. Both revisions run from temporary detached
 worktrees. The same frozen benchmark/testkit files and measurement dependencies are
 staged into each, while production code and dependencies come from each checkout's
-own frozen lockfile. Product lockfiles are not rewritten to install the driver.
+own frozen lockfile. The comparison driver captures source, environment and definition metadata once
+per staged checkout. Each sample reads its checkout's metadata and reports its
+observed fixture and server policy. Product lockfiles are not rewritten to install the driver.
 This also supports baselines predating the new benchmark directory, provided their
 public client exports remain compatible. Incompatible drivers fail explicitly.
 
@@ -93,7 +95,13 @@ Fixtures are deterministic plaintext recipes generated outside timing, with size
 and hashes recorded in a manifest. Every sample creates a fresh server and client
 process with fresh storage. Seeding uses a separate real client; incremental local
 state comes from a preceding real sync. Seed clients close before measurement.
-Fixtures are generated in temporary storage, without persistent encrypted caches.
+Fixtures are generated directly in the temporary seed or push-client vault.
+For repeated Cloudflare samples, the first sample prepares a template with the
+empty migrated D1 state and the assets built by the standard `build:public` hook.
+Each later sample copies the empty state to its own storage and serves the prepared
+assets. Other custom build hooks still run for each sample. A comparison keeps
+separate temporary templates for base and candidate. The first sample's
+`preparationMs` includes template creation.
 Allow several GiB of free disk space for `full`, plus workspace dependency installs
 when comparing revisions. Server quotas are checked rather than bypassed.
 
@@ -102,7 +110,12 @@ when comparing revisions. Server quotas are checked rather than bypassed.
 Authentication, connection setup, fixture generation, and push reconciliation are
 outside timing. Automatic sync is deferred until the measured operation starts.
 Timing includes `syncNow()`, draining pending/in-flight work, and checking completion
-and cursor convergence. Preparation and verification durations are separate.
+and cursor convergence. Preparation and verification durations are separate. In raw samples,
+`preparationPhasesMs` records elapsed milliseconds for each completed preparation
+stage: server startup, account and vault creation, fixture generation, seed device
+setup and upload, measured client connection, push queue setup, and incremental
+baseline sync and changes. Stages that do not run or finish are omitted.
+`preparationMs` includes time spent in a failed stage.
 A false sync result, error, unexpected conflict, incomplete queue, or timeout fails
 the sample. Each worker command has a five-minute deadline; disposal has a shorter
 bounded deadline. Server readiness and migrations are separately bounded.

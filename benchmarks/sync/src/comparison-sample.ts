@@ -2,6 +2,8 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertComparable, validateReport, type Report, type Sample } from "./report";
 
+export const checkoutReportPath = join("node_modules", ".synch-benchmark-report.json");
+
 /** Own one command's output so an earlier result can never satisfy a later run. */
 export async function runComparisonSample(
   temporary: string,
@@ -20,6 +22,8 @@ export async function runComparisonSample(
     validateReport(report);
     if (report.kind !== "run" || report.scenarios.length !== 1 || report.scenarios[0].samples.length !== 1) throw new Error("Missing comparison sample");
     assertComparable(expected, report);
+    if (report.source.commit !== expected.source.commit || report.source.dirtyHash !== expected.source.dirtyHash ||
+        report.source.lockfile !== expected.source.lockfile) throw new Error("Unexpected comparison sample source");
     result = { ...report.scenarios[0].samples[0], rehearsal };
   } catch (error) {
     errors.push(`Sample report failed: ${String(error)}`);

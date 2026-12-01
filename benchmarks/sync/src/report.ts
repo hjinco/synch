@@ -1,8 +1,11 @@
 import type { Scenario, Runtime } from "./profiles";
 import type { SyncMetrics } from "./metrics";
 export type Metrics = ReturnType<SyncMetrics["snapshot"]> & { pageRequests: number; downloadRequests: number; downloadedBytes: number; effectiveMiBPerSec?: number };
+const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
+export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
 export type Sample = {
   rehearsal: boolean; status: "passed" | "failed"; preparationMs: number; verificationMs: number;
+  preparationPhasesMs?: PreparationTimings;
   metrics: Metrics | null; error: string | null;
   fixture: { fingerprint: string; files: number; bytes: number; changedBytes: number } | null;
   policy: { storageLimitBytes: number; maxFileSizeBytes: number } | null;
@@ -86,6 +89,11 @@ export function validateReport(input: unknown): asserts input is Report | Compar
       const sample = record(rawSample);
       if (!oneOf(sample.status, ["passed", "failed"]) || typeof sample.rehearsal !== "boolean") fail();
       if (!(sample.error === null || typeof sample.error === "string" && sample.error.length <= 4000)) fail();
+      if (sample.preparationPhasesMs !== undefined) {
+        const phases = record(sample.preparationPhasesMs);
+        if (Object.entries(phases).some(([key, duration]) =>
+          !preparationPhases.some(phase => phase === key) || !nonnegative(duration))) fail();
+      }
       if (sample.fixture !== null) {
         const fixture = record(sample.fixture);
         if (!fingerprint(fixture.fingerprint) || ![fixture.files, fixture.bytes, fixture.changedBytes].every(nonnegative)) fail();

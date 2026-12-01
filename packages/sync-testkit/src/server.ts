@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { cp, mkdtemp, rename, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -29,7 +30,7 @@ export async function freePort(): Promise<number> {
   return address.port;
 }
 
-export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot): Promise<TestServer> {
+export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, template?: string): Promise<TestServer> {
   const apiRoot = path.join(checkoutRoot, "apps/api");
   const port = await freePort();
   const directory = await mkdtemp(path.join(tmpdir(), `synch-sync-e2e-${runtime}-`));
@@ -53,6 +54,8 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot):
     }
     await rm(directory, { recursive: true, force: true });
   }
+  const staging = path.join(directory, "template");
+  let publishTemplate: (() => Promise<void>) | undefined;
   try {
     const vars = {
       BETTER_AUTH_SECRET: "e2e-auth-secret-only-for-isolated-local-tests",
@@ -81,6 +84,13 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot):
       }
       config.main = path.join(apiRoot, config.main);
       config.assets.directory = path.join(apiRoot, config.assets.directory);
+      // The sequential benchmark driver owns a separate template per checkout and invocation.
+      const reuse = template !== undefined && existsSync(template);
+      const cacheAssets = config.build?.command === "pnpm run build:public" && config.build.cwd === apiRoot;
+      if (reuse && cacheAssets) {
+        delete config.build;
+        config.assets.directory = path.join(template, "assets");
+      }
       config.vars = { ...config.vars, ...vars, BETTER_AUTH_URL: baseUrl };
       config.d1_databases = config.d1_databases.map(db => ({
         ...db, database_id: "00000000-0000-0000-0000-000000000001", migrations_dir: path.join(apiRoot, db.migrations_dir),
@@ -88,12 +98,25 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot):
       const configPath = path.join(directory, "wrangler.json");
       await writeFile(configPath, JSON.stringify(config));
       const wrangler = path.join(apiRoot, "node_modules/.bin/wrangler");
-      child = launch(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--config", configPath, "--persist-to", directory]);
-      const migrationTimer = setTimeout(() => child && signalTree(child, "SIGTERM"), 30_000);
-      let code: unknown;
-      try { const result: unknown[] = await once(child, "exit"); code = result[0]; } finally { clearTimeout(migrationTimer); }
-      if (code !== 0) throw new Error(`D1 migration failed: ${output}`);
-      child = launch(wrangler, ["dev", "--local", "--config", configPath, "--persist-to", directory, "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0"]);
+      const state = path.join(directory, "state");
+      if (reuse) {
+        await cp(path.join(template, "state"), state, { recursive: true });
+      } else {
+        child = launch(wrangler, ["d1", "migrations", "apply", "DB", "--local", "--config", configPath, "--persist-to", state]);
+        const migrationTimer = setTimeout(() => child && signalTree(child, "SIGTERM"), 30_000);
+        let code: unknown;
+        try { const result: unknown[] = await once(child, "exit"); code = result[0]; } finally { clearTimeout(migrationTimer); }
+        if (code !== 0) throw new Error(`D1 migration failed: ${output}`);
+        if (template) {
+          // Copy only the state produced by the exited migration process, before dev starts.
+          await cp(state, path.join(staging, "state"), { recursive: true });
+          publishTemplate = async () => {
+            if (cacheAssets) await cp(config.assets.directory, path.join(staging, "assets"), { recursive: true });
+            await rename(staging, template);
+          };
+        }
+      }
+      child = launch(wrangler, ["dev", "--local", "--config", configPath, "--persist-to", state, "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0"]);
     }
     const deadline = Date.now() + 60_000;
     let spawnError: Error | undefined;
@@ -101,10 +124,12 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot):
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Server exited: ${output}`);
-      try {
-        const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(500) });
-        if (response.ok) return { processId: child.pid!, baseUrl, logs: () => output, close };
-      } catch { /* Retry until ready. */ }
+      const ready = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(500) })
+        .then(response => response.ok, () => false);
+      if (ready) {
+        await publishTemplate?.();
+        return { processId: child.pid!, baseUrl, logs: () => output, close };
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     throw new Error(`Server readiness timed out: ${output}`);

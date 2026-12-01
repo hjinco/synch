@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, writeFile, rename } from "node:fs/promises";
-import { availableParallelism, cpus, platform, arch, release } from "node:os";
+import { mkdir, mkdtemp, rm, readFile, readdir, writeFile, rename } from "node:fs/promises";
+import { availableParallelism, cpus, platform, arch, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -46,16 +46,19 @@ export async function definitionFingerprint(checkout = root) {
   return hash.digest("hex");
 }
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
-export async function createReport(config: ReturnType<typeof options>, checkout = root): Promise<Report> {
+export async function sourceIdentity(checkout: string): Promise<Report["source"]> {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" });
   const dirty = git("diff", "HEAD", "--binary");
   const untracked = git("ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean).sort();
   const dirtyDigest = createHash("sha256").update(dirty);
   for (const path of untracked) { dirtyDigest.update(path); dirtyDigest.update(await readFile(join(checkout, path))); }
+  return { commit: git("rev-parse", "HEAD").trim(), dirtyHash: dirty || untracked.length ? dirtyDigest.digest("hex") : null, lockfile: sha(await readFile(join(checkout, "pnpm-lock.yaml"))) };
+}
+export async function createReport(config: BenchmarkOptions, checkout = root, source?: Report["source"]): Promise<Report> {
   const version = async (packagePath: string) => (JSON.parse(await readFile(join(checkout, packagePath, "package.json"), "utf8")) as { version: string }).version;
   return {
     schemaVersion: 1, kind: "run", runtime: config.runtime, definition: await definitionFingerprint(checkout),
-    source: { commit: git("rev-parse", "HEAD").trim(), dirtyHash: dirty || untracked.length ? dirtyDigest.digest("hex") : null, lockfile: sha(await readFile(join(checkout, "pnpm-lock.yaml"))) },
+    source: source ?? await sourceIdentity(checkout),
     environment: { node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), store: "in-memory", vault: "filesystem", hashBackend: "node-webcrypto", cache: "OS-uncontrolled", rssSampleIntervalMs: 20, wrangler: await version("apps/api/node_modules/wrangler"), serverTsx: await version("apps/api/node_modules/tsx"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) },
     options: { iterations: config.iterations, warmup: config.warmup, isolation: "fresh-process/prepared-session" },
     scenarios: config.scenarios.map(scenario => ({ scenario, samples: [] })),
@@ -66,26 +69,36 @@ export async function save(path: string, value: unknown) {
   await writeFile(path + ".tmp", JSON.stringify(value, null, 2) + "\n");
   await rename(path + ".tmp", path);
 }
-export async function main() {
-  const config = options(process.argv.slice(2));
-  const report = await createReport(config);
+export async function runReport(report: Report, output: string, template?: string) {
   const abort = new AbortController();
   const interrupt = () => abort.abort(new Error("Benchmark interrupted"));
   process.once("SIGINT", interrupt); process.once("SIGTERM", interrupt);
-  await save(config.output, report);
+  await save(output, report);
+  let temporary: string | undefined;
   try {
-    for (const group of report.scenarios) for (let i = -config.warmup; i < config.iterations; i++) {
+    if (!template && report.runtime === "cloudflare" && report.scenarios.length * (report.options.iterations + report.options.warmup) > 1) {
+      temporary = await mkdtemp(join(tmpdir(), "synch-bench-run-"));
+      template = join(temporary, "cloudflare-template");
+    }
+    for (const group of report.scenarios) for (let i = -report.options.warmup; i < report.options.iterations; i++) {
       if (abort.signal.aborted) break;
-      console.log(`[${config.runtime}] ${group.scenario.id} ${i < 0 ? "rehearsal" : `sample ${i+1}/${config.iterations}`}`);
-      const sample = await runSample(root, config.runtime, group.scenario, i < 0, abort.signal);
+      console.log(`[${report.runtime}] ${group.scenario.id} ${i < 0 ? "rehearsal" : `sample ${i+1}/${report.options.iterations}`}`);
+      const sample = await runSample(root, report.runtime, group.scenario, i < 0, abort.signal, template);
       group.samples.push(sample);
-      await save(config.output, report);
+      await save(output, report);
       if (sample.status === "failed") { console.error(sample.error); break; }
     }
     console.log(renderReport(report));
-    console.log(`Raw results: ${config.output}`);
+    console.log(`Raw results: ${output}`);
     if (!successful(report) || abort.signal.aborted) process.exitCode = 1;
-  } finally { process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt); }
+  } finally {
+    process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt);
+    if (temporary) await rm(temporary, { recursive: true, force: true });
+  }
+}
+export async function main(args = process.argv.slice(2), template?: string) {
+  const config = options(args);
+  await runReport(await createReport(config), config.output, template);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error(String(error)); process.exitCode = 1; });

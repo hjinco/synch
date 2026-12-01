@@ -35,6 +35,15 @@ describe("durable comparison results", () => {
     candidate.scenarios[0].scenario.bandwidth![0].bytesPerSecond = 0;
     expect(() => validateReport(candidate)).toThrow();
   });
+  it("reads older reports and validates optional preparation phase durations", () => {
+    const value = report();
+    validateReport(value);
+    const sample = value.scenarios[0].samples[0];
+    sample.preparationPhasesMs = { clientConnect: 0, server: 3 };
+    validateReport(value);
+    sample.preparationPhasesMs.server = -1;
+    expect(() => validateReport(value)).toThrow();
+  });
   it("retains failures without claiming a speedup from remaining samples", () => {
     const base = structuredClone(report()), candidate = structuredClone(base);
     candidate.options.iterations = base.options.iterations = 2;
