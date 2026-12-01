@@ -1,8 +1,8 @@
 import { isImagePath } from "@synch/sync-client/core";
-import { diffLines, type Change } from "diff";
 import { Modal, Setting, type App } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
+import { renderLineDiff } from "../render-line-diff";
 import { t } from "../../i18n";
 import type { SynchConflictFile } from "../contracts";
 import type { ConflictAction } from "./conflict-files";
@@ -53,7 +53,11 @@ export class ConflictPreviewModal extends Modal {
         ? t("conflict.mergeUnavailable")
         : t("conflict.mergeAvailable");
       contentEl.createDiv({ cls: "synch-conflict-modal-hint", text: hint });
-      renderDiff(contentEl, preview.original, preview.copy);
+      renderLineDiff(contentEl, preview.original, preview.copy, {
+        removed: t("conflict.diffLegendOriginal"),
+        added: t("conflict.diffLegendCopy"),
+        noChanges: t("conflict.diffNoChanges"),
+      });
     } else if (!preview.originalFile) {
       contentEl.createDiv({
         cls: "synch-conflict-modal-hint synch-conflict-modal-warning",
@@ -135,60 +139,5 @@ export class ConflictPreviewModal extends Modal {
     } else {
       contentEl.createDiv({ cls: "synch-conflict-modal-hint", text: t("conflict.binaryNotice") });
     }
-  }
-}
-
-/**
- * Line diff between the original and the conflict copy.
- *
- * Reuses the `synch-preview-diff*` classes that the version preview already
- * styles, so the two views read the same.
- */
-function renderDiff(contentEl: HTMLElement, original: string, copy: string): void {
-  const diffEl = contentEl.createDiv({
-    cls: "synch-preview-content synch-preview-diff",
-  });
-  const legend = diffEl.createDiv({ cls: "synch-preview-diff-legend" });
-  legend.createSpan({
-    cls: "synch-preview-diff-legend-removed",
-    text: t("conflict.diffLegendOriginal"),
-  });
-  legend.createSpan({
-    cls: "synch-preview-diff-legend-added",
-    text: t("conflict.diffLegendCopy"),
-  });
-
-  const changes = diffLines(original, copy);
-  if (changes.length === 0 || (changes.length === 1 && !changes[0]?.added && !changes[0]?.removed)) {
-    diffEl.createEl("p", {
-      cls: "synch-preview-diff-empty",
-      text: t("conflict.diffNoChanges"),
-    });
-    return;
-  }
-
-  const body = diffEl.createDiv({ cls: "synch-preview-diff-body" });
-  for (const change of changes) {
-    renderChange(body, change);
-  }
-}
-
-function renderChange(container: HTMLElement, change: Change): void {
-  const className = change.added
-    ? "synch-preview-diff-added"
-    : change.removed
-      ? "synch-preview-diff-removed"
-      : "synch-preview-diff-context";
-  const marker = change.added ? "+" : change.removed ? "-" : " ";
-
-  const lines = change.value.split("\n");
-  const lineCount = change.value.endsWith("\n") ? lines.length - 1 : lines.length;
-  for (let index = 0; index < lineCount; index += 1) {
-    const row = container.createDiv({ cls: `synch-preview-diff-row ${className}` });
-    row.createSpan({ cls: "synch-preview-diff-marker", text: marker });
-    row.createEl("code", {
-      cls: "synch-preview-diff-line",
-      text: lines[index] === "" ? " " : lines[index],
-    });
   }
 }

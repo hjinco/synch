@@ -1,6 +1,6 @@
-import { diffLines, type Change } from "diff";
 import { Component, MarkdownRenderer, Modal, Setting, type App } from "obsidian";
 
+import { renderLineDiff } from "../render-line-diff";
 import { t } from "../../i18n";
 import type { SynchVersionPreview } from "../contracts";
 
@@ -61,7 +61,11 @@ export class VersionPreviewModal extends Modal {
 
     const previewText = this.preview.text;
     if (this.preview.currentText !== undefined) {
-      renderDiffPreview(contentEl, previewText, this.preview.currentText);
+      renderLineDiff(contentEl, previewText, this.preview.currentText, {
+        removed: t("version.diffRemoved"),
+        added: t("version.diffAdded"),
+        noChanges: t("version.diffNoChanges"),
+      });
       return;
     }
 
@@ -98,64 +102,6 @@ export class VersionPreviewModal extends Modal {
       URL.revokeObjectURL(this.imageObjectUrl);
       this.imageObjectUrl = null;
     }
-  }
-}
-
-function renderDiffPreview(
-  contentEl: HTMLElement,
-  versionText: string,
-  currentText: string,
-): void {
-  const diffEl = contentEl.createDiv({
-    cls: "synch-preview-content synch-preview-diff",
-  });
-  const legend = diffEl.createDiv({ cls: "synch-preview-diff-legend" });
-  legend.createSpan({
-    cls: "synch-preview-diff-legend-removed",
-    text: t("version.diffRemoved"),
-  });
-  legend.createSpan({
-    cls: "synch-preview-diff-legend-added",
-    text: t("version.diffAdded"),
-  });
-
-  const changes = diffLines(versionText, currentText);
-  if (changes.length === 1 && !changes[0]?.added && !changes[0]?.removed) {
-    diffEl.createEl("p", {
-      cls: "synch-preview-diff-empty",
-      text: t("version.diffNoChanges"),
-    });
-    return;
-  }
-
-  const body = diffEl.createDiv({ cls: "synch-preview-diff-body" });
-  for (const change of changes) {
-    renderDiffChange(body, change);
-  }
-}
-
-function renderDiffChange(container: HTMLElement, change: Change): void {
-  const className = change.added
-    ? "synch-preview-diff-added"
-    : change.removed
-      ? "synch-preview-diff-removed"
-      : "synch-preview-diff-context";
-  const marker = change.added ? "+" : change.removed ? "-" : " ";
-
-  const lines = change.value.split("\n");
-  const lineCount = change.value.endsWith("\n") ? lines.length - 1 : lines.length;
-  for (let index = 0; index < lineCount; index += 1) {
-    const row = container.createDiv({
-      cls: `synch-preview-diff-row ${className}`,
-    });
-    row.createSpan({
-      cls: "synch-preview-diff-marker",
-      text: marker,
-    });
-    row.createEl("code", {
-      cls: "synch-preview-diff-line",
-      text: lines[index] === "" ? " " : lines[index],
-    });
   }
 }
 
