@@ -69,6 +69,7 @@ beforeEach(() => {
 });
 
 describe("authentication", () => {
+  const emailOnly = { google: false, github: false, emailAndPassword: true, oidc: null };
   it("keeps the callback URL and disables verification resend during cooldown", async () => {
     history.replaceState(
       null,
@@ -86,7 +87,7 @@ describe("authentication", () => {
           : json({ ok: true }),
     );
     const t = await translator<"signin" | "signup">("signin", "en");
-    render(<AuthPage mode="signin" t={t} locale="ko" />);
+    render(<AuthPage providers={emailOnly} mode="signin" t={t} locale="ko" />);
     const user = userEvent.setup();
     await user.type(screen.getByLabelText("Email"), "owner@example.com");
     await user.type(screen.getByLabelText("Password"), "account-password");
@@ -110,15 +111,14 @@ describe("authentication", () => {
     ).toBe(true);
     const signup = screen.getByRole("link", { name: "Sign up" });
     expect(
-      new URL(signup.getAttribute("href")!).searchParams.get("return_to"),
+      new URL(signup.getAttribute("href")!, location.href).searchParams.get("return_to"),
     ).toContain("/device?user_code=ABCD");
   });
   it("shows the verification state for signup without a session token", async () => {
-    fetchMock.mockImplementation(async (input) =>
-      String(input).endsWith("providers") ? json({ google: false }) : json({ token: null }),
-    );
+    fetchMock.mockImplementation(async () => json({ token: null }));
     render(
       <AuthPage
+        providers={emailOnly}
         mode="signup"
         t={await translator<"signin" | "signup">("signup", "en")}
         locale="en"

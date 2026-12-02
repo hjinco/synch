@@ -1,7 +1,5 @@
-import { useEffect } from "react";
-import { getLocale } from "../lib/i18n";
 import {
-  useLocation,
+  useMatches,
   createRootRoute,
   HeadContent,
   Outlet,
@@ -26,16 +24,13 @@ export const Route = createRootRoute({
 });
 
 function Document() {
-  const search = useLocation({ select: (value) => value.searchStr });
-  useEffect(() => {
-    document.documentElement.lang = getLocale();
-  }, [search]);
+  const locale = useMatches({ select: (matches) => matches.at(-1)?.loaderData?.locale ?? "en" });
   return (
-    <html lang="en" className="dark">
+    <html lang={locale} className="dark">
       <head>
         <HeadContent />
       </head>
-      <body className={bodyClassName}>
+      <body className={bodyClassName()}>
         <FluidRoot>
           <Outlet />
         </FluidRoot>

@@ -1,14 +1,4 @@
-import { createFileRoute, useLocation } from "@tanstack/react-router";
-import { AuthPage } from "../pages/auth";
-import { localizedRoute } from "../lib/page-loader";
+import { createFileRoute } from "@tanstack/react-router";
+import { authRoute } from "../pages/auth-route";
 
-export const Route = createFileRoute("/signup")({
-  ...localizedRoute("signup", "submit"),
-  component: Page,
-});
-
-function Page() {
-  const props = Route.useLoaderData();
-  const { searchStr } = useLocation();
-  return <AuthPage key={searchStr} {...props} mode="signup" />;
-}
+export const Route = createFileRoute("/signup")(authRoute("signup"));

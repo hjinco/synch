@@ -19,9 +19,11 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
       GITHUB_CLIENT_ID: provider === "github" ? id : undefined,
       GITHUB_CLIENT_SECRET: provider === "github" ? secret : undefined,
     };
-    const response = await requestWithEnv("/api/auth/providers", testEnv);
+    const response = await requestWithEnv("/signin", testEnv);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ google: provider === "google" && enabled, github: provider === "github" && enabled, emailAndPassword: true, oidc: null });
+    const html = await response.text();
+    expect(html.includes(">Continue with Google<")).toBe(provider === "google" && enabled);
+    expect(html.includes(">Continue with GitHub<")).toBe(provider === "github" && enabled);
     const signIn = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -36,7 +38,7 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
 });
 
 it("enables Google and GitHub together without publishing their credentials", async () => {
-  const response = await requestWithEnv("/api/auth/providers", {
+  const response = await requestWithEnv("/signin", {
     ...env,
     SELF_HOSTED: true,
     AUTH_ALLOWED_EMAILS: "owner@example.com",
@@ -45,5 +47,8 @@ it("enables Google and GitHub together without publishing their credentials", as
       GITHUB_CLIENT_ID: "github-client", GITHUB_CLIENT_SECRET: "github-secret",
     },
   });
-  expect(await response.json()).toEqual({ google: true, github: true, emailAndPassword: true, oidc: null });
+  const html = await response.text();
+  expect(html).toContain(">Continue with Google<");
+  expect(html).toContain(">Continue with GitHub<");
+  expect(html).not.toMatch(/(?:google|github)-(?:client|secret)/);
 });

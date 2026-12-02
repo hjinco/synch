@@ -35,43 +35,55 @@ export function normalizeLocale(candidate: string | null | undefined): string {
   }
 }
 
-export function getLocale(search = location.search): string {
+export function getLocale(
+  search = location.search,
+  languages: readonly string[] = [...navigator.languages, navigator.language],
+): string {
   const requested = normalizeLocale(new URLSearchParams(search).get("lang"));
   if (requested) return requested;
-  for (const language of navigator.languages) {
+  for (const language of languages) {
     const locale = normalizeLocale(language);
     if (locale) return locale;
   }
-  return normalizeLocale(navigator.language) || "en";
+  return "en";
 }
 
-export async function translator<P extends Page>(
+export async function pageMessages<P extends Page>(
   page: P,
   locale: string,
-): Promise<Translator<P>> {
+): Promise<Record<string, string>> {
   const fallback: Record<string, string> = english[page];
   let messages = fallback;
   const loader = locale !== "en" && loaders[`../locales/${locale}.json`];
   if (loader) {
-    let timer: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const loaded = await Promise.race([
         loader(),
         new Promise<null>((resolve) => {
-          timer = window.setTimeout(() => resolve(null), 3000);
+          timer = setTimeout(() => resolve(null), 3000);
         }),
       ]);
       if (loaded) messages = loaded.default[page] ?? fallback;
     } catch {
       // A failed locale chunk must never block authentication or key setup.
     } finally {
-      window.clearTimeout(timer);
+      clearTimeout(timer);
     }
   }
+  return messages;
+}
+
+export function pageTranslator<P extends Page>(page: P, messages: Record<string, string>): Translator<P> {
+  const fallback: Record<string, string> = english[page];
   return (key, params = {}) => {
     const template = messages[key] || fallback[key] || key;
     return template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
       Object.hasOwn(params, name) ? String(params[name]) : placeholder,
     );
   };
+}
+
+export async function translator<P extends Page>(page: P, locale: string): Promise<Translator<P>> {
+  return pageTranslator(page, await pageMessages(page, locale));
 }

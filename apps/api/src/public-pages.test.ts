@@ -33,7 +33,7 @@ describe("built API public pages", () => {
   it("rewrites only UI routes to the shell on Cloudflare", async () => {
     const redirects = await readFile(new URL("_redirects", publicDir), "utf8");
     expect(redirects.trim().split("\n").sort()).toEqual(
-      [...pages, "o/:organizationId/vaults"].flatMap((page) => [`/${page} /_shell 200`, `/${page}/ /_shell 200`]).sort(),
+      ["device", "vaults", "organizations", "invitations", "o/:organizationId/vaults"].flatMap((page) => [`/${page} /_shell 200`, `/${page}/ /_shell 200`]).sort(),
     );
   });
 });

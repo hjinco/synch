@@ -19,9 +19,10 @@ import {
 import { cn } from "@/lib/utils";
 import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
-import { typeClass } from "@/lib/size-context";
+import { useSize } from "@/lib/size-context";
 
 export function Brand({ className, showIcon = true }: { className?: string; showIcon?: boolean }) {
+  const size = useSize();
   return (
     <a
       href="https://synch.run/"
@@ -64,7 +65,7 @@ export function Brand({ className, showIcon = true }: { className?: string; show
       )}
       <span
         className={cn(
-          typeClass("subtitle", "compact"),
+          size.type.subtitle,
           "tracking-[-0.02em] text-foreground",
         )}
         style={{ fontVariationSettings: fontWeights.semibold }}

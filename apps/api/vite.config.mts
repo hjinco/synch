@@ -12,15 +12,29 @@ export default defineConfig({
   root: webRoot,
   publicDir: "static",
   resolve: { tsconfigPaths: true },
-  plugins: [tanstackStart({ spa: { maskPath: "/signin" } }), tailwindcss(), react()],
+  plugins: [
+    tanstackStart({ spa: { maskPath: "/device" } }),
+    tailwindcss(),
+    react(),
+    {
+      name: "server-module-type",
+      applyToEnvironment: (environment) => environment.name === "ssr",
+      generateBundle() {
+        // Start's prerenderer imports server.js by name.
+        this.emitFile({ type: "asset", fileName: "package.json", source: '{"type":"module"}\n' });
+      },
+    },
+  ],
   // Wrangler watches web/ for source changes. Keep prerender output outside it.
-  build: { outDir: resolve(import.meta.dirname, "dist/web"), target: "es2022" },
+  build: { outDir: resolve(import.meta.dirname, "generated"), target: "es2022" },
+  // Share the Start server build between workerd and the self-hosted Node bundle.
+  ssr: { noExternal: true, resolve: { conditions: ["workerd", "node", "module", "production"] } },
   environments: {
     client: { build: { outDir: resolve(import.meta.dirname, "public"), emptyOutDir: true } },
   },
   server: {
     host: "127.0.0.1",
     strictPort: true,
-    proxy: { "/api": apiProxy, "/v1": apiProxy },
+    proxy: { "^/(signin|signup)/?(\\?|$)": apiProxy, "/assets/": apiProxy, "/api": apiProxy, "/v1": apiProxy },
   },
 });

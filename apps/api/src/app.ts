@@ -3,6 +3,8 @@ import { registerSharingRoutes } from "./sharing/adapters/routes";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 
+import type { AuthProviders } from "./auth/page-data";
+import { registerAuthPageRoutes } from "./auth/page-routes";
 import type { AuthHttpHandler } from "./auth/routes";
 import { registerAuthRoutes } from "./auth/routes";
 import type { SessionReader } from "./auth/session";
@@ -50,6 +52,7 @@ export type AppDependencies = {
 export type AppConfig = {
 	corsOrigin: string;
 	authBaseUrl: string;
+	authProviders: AuthProviders;
 	adminToken?: string;
 };
 
@@ -66,6 +69,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 		}),
 	);
 
+	registerAuthPageRoutes(app, config.authProviders);
 	registerAuthRoutes(app, deps.authHttpHandler, config.authBaseUrl);
 	app.get("/health", (c) =>
 		c.json({

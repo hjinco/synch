@@ -4,7 +4,7 @@ import { Banner, BannerActions, BannerDescription, BannerTitle } from "@/compone
 import { Badge } from "@/components/ui/badge";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { AppLink } from "@/components/app-link";
+import type { AuthProviders } from "../../../src/auth/page-data";
 import { useEffect, useState, type SubmitEvent } from "react";
 import {
   BusyButton,
@@ -14,18 +14,11 @@ import {
 } from "../components/common";
 import { ProviderIcon } from "../components/provider-icon";
 import { ApiError, getSession, request } from "../lib/api";
-import { authReturnTo, localUrl } from "../lib/navigation";
+import { authReturnTo, authSwitchPath, localUrl } from "../lib/navigation";
 import { cn } from "@/lib/utils";
 import { typeClass } from "@/lib/size-context";
 import type { PageProps } from "../lib/i18n";
 import { readLastLoginMethod } from "../lib/last-login-method";
-
-type ProvidersResponse = {
-  google?: boolean;
-  github?: boolean;
-  emailAndPassword?: boolean;
-  oidc?: { providerId: string; name: string } | null;
-};
 
 const GoogleIcon = ({ size, className }: { size?: number; className?: string }) => (
   <ProviderIcon provider="google" size={size} className={className} />
@@ -51,16 +44,17 @@ export function AuthPage({
   mode,
   t,
   locale,
-}: PageProps<"signin" | "signup"> & { mode: "signin" | "signup" }) {
+  providers,
+  search = location.search,
+}: PageProps<"signin" | "signup"> & { mode: "signin" | "signup"; providers: AuthProviders; search?: string }) {
   const signup = mode === "signup";
-  const [returnTo] = useState(() => authReturnTo(locale));
-  const [lastLoginMethod] = useState(readLastLoginMethod);
+  const [lastLoginMethod, setLastLoginMethod] = useState<ReturnType<typeof readLastLoginMethod>>(null);
+  const [interactive, setInteractive] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<ProvidersResponse>({});
   const [status, setStatus] = useState<StatusValue>(() => ({
     message: callbackErrorMessage(
       t,
-      new URLSearchParams(location.search).get("error"),
+      new URLSearchParams(search).get("error"),
     ),
     tone: "error",
   }));
@@ -72,21 +66,9 @@ export function AuthPage({
   });
 
   useEffect(() => {
-    const controller = new AbortController();
-    void request<ProvidersResponse>("/api/auth/providers", {
-      fallback: t("requestFailed"),
-      redirectUnauthorized: false,
-      signal: controller.signal,
-    })
-      .then((providers) => {
-        if (controller.signal.aborted) return;
-        setProviders(providers ?? {});
-      })
-      .catch(() => {
-        // Email authentication remains available if provider discovery fails.
-      });
-    return () => controller.abort();
-  }, [t]);
+    setLastLoginMethod(readLastLoginMethod());
+    setInteractive(true);
+  }, []);
 
   useEffect(() => {
     if (signup) return;
@@ -94,13 +76,13 @@ export function AuthPage({
     void getSession(t("requestFailed"), controller.signal)
       .then((session) => {
         if (!controller.signal.aborted && session?.user)
-          location.assign(returnTo);
+          location.assign(authReturnTo(locale));
       })
       .catch(() => {
         /* Explicit submission surfaces connectivity errors. */
       });
     return () => controller.abort();
-  }, [signup, returnTo, t]);
+  }, [signup, search, locale, t]);
 
   useEffect(() => {
     if (!cooldown) return;
@@ -120,6 +102,7 @@ export function AuthPage({
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || verificationEmail) return;
+    const returnTo = authReturnTo(locale);
     const body = Object.fromEntries(
       new FormData(event.currentTarget).entries(),
     );
@@ -172,6 +155,7 @@ export function AuthPage({
 
   async function signInWithSocialProvider(provider: string) {
     if (busy) return;
+    const returnTo = authReturnTo(locale);
     setBusy(true);
     setStatus({ message: "" });
     try {
@@ -206,7 +190,7 @@ export function AuthPage({
     try {
       await request("/api/auth/send-verification-email", {
         method: "POST",
-        body: { email: verificationEmail, callbackURL: returnTo },
+        body: { email: verificationEmail, callbackURL: authReturnTo(locale) },
         fallback: t("failedToResend"),
         redirectUnauthorized: false,
       });
@@ -239,14 +223,14 @@ export function AuthPage({
       label: t("continueWithProvider", { name: providers.oidc.name }),
     });
   }
-  const emailAndPassword = providers.emailAndPassword !== false;
+  const emailAndPassword = providers.emailAndPassword;
   const hasExternalProviders = externalProviders.length > 0;
   const noSignInMethods = !emailAndPassword && !hasExternalProviders;
 
   const lastUsedBadge = (
     <>
       {" "}
-      <Badge color="accent" size="compact">
+      <Badge color="accent">
         {t("lastUsed")}
       </Badge>
     </>
@@ -256,6 +240,7 @@ export function AuthPage({
     <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[368px] justify-center py-8 sm:py-12">
       <PageHeader title={t("title")} showIcon={false} />
       <form
+        method="post"
         id={signup ? "sign-up-form" : "sign-in-form"}
         className="flex flex-col gap-3"
         onSubmit={(event) => {
@@ -271,7 +256,7 @@ export function AuthPage({
                 variant="secondary"
                 leadingIcon={icon}
                 className="w-full"
-                disabled={busy}
+                disabled={!interactive || busy}
                 onClick={() => void signInWithSocialProvider(id)}
               >
                 {label}
@@ -337,7 +322,7 @@ export function AuthPage({
           <BusyButton
             busy={busy}
             type="submit"
-            disabled={disabled}
+            disabled={!interactive || disabled}
             variant="primary"
             className="mt-1 w-full"
           >
@@ -348,7 +333,6 @@ export function AuthPage({
                   : "verificationRequiredButton"
                 : "submit",
             )}
-            {!signup && lastLoginMethod === "email" && lastUsedBadge}
           </BusyButton>
         )}
         {verificationEmail && (
@@ -369,7 +353,6 @@ export function AuthPage({
                   id="resend-button"
                   type="button"
                   variant="tertiary"
-                  size="compact"
                   busy={resending}
                   disabled={resending || cooldown > 0}
                   onClick={() => void resend()}
@@ -384,15 +367,13 @@ export function AuthPage({
           </>
         )}
       </form>
-      <p className={cn(typeClass("caption", "compact"), "mt-4 text-center text-muted-foreground")}>
-        <AppLink
+      <p className={cn(typeClass("caption"), "mt-4 text-center text-muted-foreground")}>
+        <a
           className="text-foreground underline-offset-4 hover:underline"
-          href={localUrl(signup ? "/signin" : "/signup", locale, {
-            return_to: returnTo,
-          })}
+          href={authSwitchPath(signup ? "/signin" : "/signup", locale, search)}
         >
           {t(signup ? "signIn" : "signUp")}
-        </AppLink>
+        </a>
       </p>
     </main>
   );

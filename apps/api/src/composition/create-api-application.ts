@@ -131,6 +131,7 @@ export function createApiApplication(
 			{
 				corsOrigin: config.corsOrigin,
 				authBaseUrl: config.auth.baseURL,
+				authProviders: authFeature.providers,
 				adminToken: config.adminToken,
 			},
 		),

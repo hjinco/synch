@@ -113,6 +113,7 @@ dist
 
 # Generated Vite output. Source assets and vendored crypto live in web/.
 /public/
+/generated/
 
 # vuepress build output
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { authReturnTo, supportedReturnUri } from "./navigation";
+import { authReturnTo, authSwitchPath, supportedReturnUri } from "./navigation";
 import { getLocale, normalizeLocale, translator } from "./i18n";
 import { responseError } from "./api";
 
@@ -27,6 +27,13 @@ describe("authentication navigation", () => {
         `http://localhost:3000/signin?return_to=${encodeURIComponent(destination)}`,
       ),
     ).toBe("http://localhost:3000/vaults?lang=ko");
+  });
+  it("keeps the device destination on the browser host when switching auth pages", () => {
+    const browserOrigin = "http://127.0.0.1:8787";
+    const device = browserOrigin + "/device?user_code=ABCD&lang=ko";
+    const link = authSwitchPath("/signup", "ko", "?" + new URLSearchParams({ callbackURL: device }));
+    expect(link.startsWith("/signup?")).toBe(true);
+    expect(authReturnTo("ko", new URL(link, browserOrigin).href)).toBe(device);
   });
   it("only allows the registered Obsidian callback", () => {
     expect(supportedReturnUri("obsidian://synch-device-login")).toBe(

@@ -7,7 +7,7 @@ import "../web/src/styles.css";
 initialize({ onUnhandledRequest: "bypass" }, defaults);
 
 const preview: Preview = {
-  decorators: [(Story) => <FluidRoot><Story /></FluidRoot>],
+  decorators: [(Story, { parameters }) => <FluidRoot size={parameters.size}><Story /></FluidRoot>],
   loaders: [mswLoader],
   parameters: {
     layout: "fullscreen",
@@ -24,7 +24,8 @@ const preview: Preview = {
   },
   beforeEach({ parameters }) {
     const locale = typeof parameters.locale === "string" ? parameters.locale : "en";
-    document.body.classList.add(...bodyClassName.split(" "));
+    const bodyClasses = bodyClassName(parameters.size).split(" ");
+    document.body.classList.add(...bodyClasses);
     document.documentElement.classList.add("dark");
     document.documentElement.lang = locale;
     const original = location.href;
@@ -46,7 +47,10 @@ const preview: Preview = {
         url.searchParams.set(key, String(value));
     }
     history.replaceState(null, "", url);
-    return () => history.replaceState(null, "", original);
+    return () => {
+      document.body.classList.remove(...bodyClasses);
+      history.replaceState(null, "", original);
+    };
   },
 };
 export default preview;

@@ -38,8 +38,7 @@ it("keeps local authentication independent of stalled discovery and accepts a la
 	const fetchMock = vi.fn(() => pending);
 	vi.stubGlobal("fetch", fetchMock);
 	const { idp, auth, request } = await fixture();
-	const providers = await request("providers");
-	expect(await providers.json()).toMatchObject({ oidc: { providerId: "oidc" } });
+	expect(auth.providers).toMatchObject({ oidc: { providerId: "oidc" } });
 	expect(fetchMock).not.toHaveBeenCalled();
 
 	let oidcFinished = false;

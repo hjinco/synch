@@ -69,8 +69,8 @@ describe.each(["/api/auth", "/v1/auth"])("authentication via %s", (basePath) => 
     })).status).toBe(200);
   });
 
-  it("exposes provider availability and preserves organization API restrictions", async () => {
-    expect(await (await request(`${basePath}/providers`)).json()).toEqual({ google: true, github: true, emailAndPassword: true, oidc: null });
+  it("removes provider discovery and preserves organization API restrictions", async () => {
+    expect((await request(`${basePath}/providers`)).status).toBe(404);
     for (const path of ["organization/create", "organization/%63reate"]) {
       const response = await request(`${basePath}/${path}`, { name: "Blocked" });
       expect(response.status).toBe(403);

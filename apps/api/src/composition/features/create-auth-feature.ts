@@ -1,3 +1,4 @@
+import type { AuthProviders } from "../../auth/page-data";
 import type { AppDb } from "../../db/client";
 import {
 	createBetterAuth,
@@ -10,6 +11,7 @@ import type { AuthHttpHandler } from "../../auth/routes";
 import { createBetterAuthSessionReader, type SessionReader } from "../../auth/session";
 
 export type AuthFeature = {
+	providers: AuthProviders;
 	authHttpHandler: AuthHttpHandler;
 	sessionReader: SessionReader;
 };
@@ -28,24 +30,18 @@ export function createAuthFeature(
 		: undefined;
 
 	return {
+		providers: {
+			google: Boolean(auth.options.socialProviders.google),
+			github: Boolean(auth.options.socialProviders.github),
+			emailAndPassword: config.emailAndPassword !== "disabled",
+			oidc: config.oidc ? { providerId: config.oidc.providerId, name: config.oidc.displayName } : null,
+		},
 		authHttpHandler: async (request) => {
 			let pathname: string;
 			try {
 				pathname = decodeURIComponent(new URL(request.url).pathname);
 			} catch {
 				return Response.json({ error: "invalid_path" }, { status: 400 });
-			}
-			if (request.method === "GET" && pathname === "/api/auth/providers") {
-				// Advertise configuration, not transient network availability. The
-				// button must remain available to retry after an IdP outage.
-				return Response.json({
-					google: Boolean(auth.options.socialProviders.google),
-					github: Boolean(auth.options.socialProviders.github),
-					emailAndPassword: config.emailAndPassword !== "disabled",
-					oidc: config.oidc
-						? { providerId: config.oidc.providerId, name: config.oidc.displayName }
-						: null,
-				}, { headers: { "Cache-Control": "no-store" } });
 			}
 			// Synch's own endpoints enforce vault assignments, limits and revocation.
 			if (pathname.startsWith("/api/auth/organization/") && !(request.method === "GET" && pathname === "/api/auth/organization/list")) {

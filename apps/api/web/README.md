@@ -1,6 +1,6 @@
 # API web UI
 
-TanStack Start serves file-based routes in SPA mode. Fluid Functionalism components, Tailwind v4 theme
+TanStack Start renders `/signin` and `/signup` on the server and serves the other UI routes through a static SPA shell. Fluid Functionalism components, Tailwind v4 theme
 tokens, a fixed dark theme, and local Inter fonts are shared with Storybook. Register new UI paths
 in `src/config/public-ui-paths.mjs` under the API package so Cloudflare and Node
 can serve direct links to those routes. Other missing paths retain API errors.
@@ -23,7 +23,8 @@ pnpm -C apps/api test:web
 ```
 
 Edit `web/`, not `public/`. `build:public` replaces `apps/api/public` with the
-complete production output, including hashed JS/CSS and copied `static/` files.
+browser assets, including hashed JS/CSS and copied `static/` files. It also builds
+TanStack Start’s server entry in `generated/server/`, which both runtimes use for authentication pages.
 `public/` is ignored by Git. Commit `web/` source, static assets, and generated
 `web/vendor/` changes. `check:vault-crypto` verifies the committed crypto bundle
 and declarations against the shared source without rewriting them. CI runs this
@@ -37,7 +38,6 @@ the custom build hook. Current configurations retain the hook for direct Wrangle
 invocations and development; package-script deployments therefore run the build
 again through that hook. `build:node` builds the UI before copying `public/` into
 the Node artifact, including Docker builds; `dev:node` also builds first.
-Neither runtime needs Vite or React running in production.
 
 For an older self-host clone using a direct `wrangler deploy` command, change the
 deployment command to `pnpm run deploy` or add the current custom build hook.
@@ -66,8 +66,8 @@ pnpm -C apps/api dev:web:api
 pnpm -C apps/api dev:web
 ```
 
-Open `http://127.0.0.1:5173/signin`. Vite provides React fast refresh and proxies
-`/api/*` and `/v1/*` to `http://127.0.0.1:8787`. The dedicated `dev:web:api` command
+Open `http://127.0.0.1:5173/signin`. Vite proxies the auth pages, their compiled assets, and
+`/api/*` and `/v1/*` to `http://127.0.0.1:8787`. Other UI routes use React fast refresh. The dedicated `dev:web:api` command
 sets Better Auth's public URL to the Vite origin, keeping callback URLs and
 trusted-origin checks consistent. Use `127.0.0.1`, not `localhost`, for this flow.
 The ordinary `dev` command still serves the compiled UI on the API port.
@@ -83,8 +83,10 @@ Set both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the API server to enab
 Google on `/signin` and `/signup`. Set `GITHUB_CLIENT_ID` and
 `GITHUB_CLIENT_SECRET` to enable GitHub independently. Missing, blank, or partial
 configuration keeps that provider and its button disabled; email/password login remains available.
-The web build needs no credentials: `/api/auth/providers` reports availability at
-runtime and never returns either credential.
+The web build needs no credentials. The server includes the enabled methods in the
+first HTML response as escaped data. A same-origin JavaScript module hydrates the form
+under a `script-src 'self'` policy. Sign-in and sign-up links preserve the browser's
+origin, including when a reverse proxy terminates TLS.
 
 Create a GitHub **OAuth App** with the authorization callback URL
 `<public API origin>/v1/auth/callback/github`.
@@ -122,7 +124,7 @@ Email/password sign-up rejects an already registered email, including accounts
 created through Google or GitHub. It does not add a password to a social account
 or show a verification-email success message for duplicate registrations.
 
-Authentication buttons mark the last successful login method used in this browser.
+When the last successful login used OAuth, the matching provider button displays “Last used”.
 Better Auth stores this hint in a readable cookie for 30 days, without adding a
 database field. Failed or canceled attempts do not replace the hint, and signing
 out preserves it. Clearing browser cookies removes it.
@@ -138,7 +140,8 @@ Google and GitHub authorization requests and token exchanges use
 `/v1/auth/callback/google` and `/v1/auth/callback/github`. Register those exact URLs
 with the providers, regardless of which route starts sign-in. When upgrading from
 `/api/auth/callback/...`, update the provider's registered callback URL as well.
-The legacy routes, existing clients, and email verification links remain available.
+Existing authentication and email verification links continue to work. The former
+`GET /api/auth/providers` and `GET /v1/auth/providers` discovery endpoints have been removed.
 
 ## Storybook: manual visual review
 

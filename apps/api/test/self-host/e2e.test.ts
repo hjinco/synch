@@ -525,13 +525,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		}));
 	}, 40_000);
 
-	it("serves the auth pages Cloudflare would otherwise serve via its assets binding", async () => {
-		// On Cloudflare, wrangler.jsonc's "assets" binding serves apps/api/public/*
-		// ahead of the Worker - the device-authorization flow's verification URI
-		// (getDeviceVerificationUri -> "<baseURL>/device") and the sign-in/sign-up
-		// pages depend on that. There's no equivalent outside Workers, so the Node
-		// runtime has to serve the whole directory itself. Listing files here
-		// asserts every file in public/ is reachable over HTTP.
+	it("serves the built assets, server-rendered auth pages and known SPA routes", async () => {
 		const { dataDir, runtime, server, wss, baseUrl } = await bootServer();
 		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
 		cleanup.push(() => runtime.dispose());
@@ -812,8 +806,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		expect(signUpWhileUnreachable.status, await signUpWhileUnreachable.text()).toBeLessThan(300);
 
 		// Provider configuration stays advertised so browser users can retry.
-		const providersWhileUnreachable = await fetch(`${baseUrl}/v1/auth/providers`);
-		await expect(providersWhileUnreachable.json()).resolves.toMatchObject({ oidc: { providerId: "oidc" } });
+		const providersWhileUnreachable = await fetch(`${baseUrl}/signin`);
+		await expect(providersWhileUnreachable.text()).resolves.toContain(">Continue with Single sign-on<");
 
 		const oidcSignInWhileUnreachable = await fetch(`${baseUrl}/api/auth/sign-in/social`, {
 			method: "POST",
@@ -866,10 +860,8 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		expect(sessionJson?.user?.email).toBe(assertedEmail);
 
 		// The recovery is now also visible in what the sign-in page would show.
-		const providersAfterRecovery = await fetch(`${baseUrl}/v1/auth/providers`);
-		await expect(providersAfterRecovery.json()).resolves.toMatchObject({
-			oidc: { providerId: "oidc" },
-		});
+		const providersAfterRecovery = await fetch(`${baseUrl}/signin`);
+		await expect(providersAfterRecovery.text()).resolves.toContain(">Continue with Single sign-on<");
 	});
 
 	it("exits non-zero at boot when the OIDC config is partial", async () => {
