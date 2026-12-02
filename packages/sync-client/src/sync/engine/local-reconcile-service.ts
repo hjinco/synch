@@ -6,7 +6,7 @@ import {
 } from "../core/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../core/crypto";
 import {
-  buildLocalDeleteMutation,
+  buildLocalMutation,
   buildLocalFileUpsert,
   localStateForMatchingHash,
   pathForLocalEdit,
@@ -213,7 +213,7 @@ export class SyncLocalReconcileService {
 
       updates.push({
         entryId: entry.entryId,
-        dirty: await buildLocalDeleteMutation({ ...deletion.mutation, metadataCrypto }),
+        dirty: await buildLocalMutation({ ...deletion.mutation, metadataCrypto }),
         local: deletion.local,
       });
       filesQueuedForDelete += 1;

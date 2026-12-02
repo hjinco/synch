@@ -163,53 +163,16 @@ export class PullEntryStateApplier {
     });
   }
 
-  async applyEntryStates(
-    store: PullEntryStateStore,
-    token: SyncTokenResponse,
-    states: RemoteEntryState[],
-  ): Promise<PullEntryStateApplyResult> {
-    return await this.applyManifest(
-      store,
-      token,
-      await this.createManifestItems(states),
-    );
-  }
-
-  async applyManifest(
-    store: PullEntryStateStore,
-    token: SyncTokenResponse,
-    manifest: PullEntryStateManifestItem[],
-  ): Promise<PullEntryStateApplyResult> {
-    const applied = await this.applyManifestWindow(store, token, manifest, {
-      finalWindow: true,
-    });
-    return {
-      entriesApplied: applied.entriesApplied,
-      filesWritten: applied.filesWritten,
-      filesDeleted: applied.filesDeleted,
-      conflictsCreated: applied.conflictsCreated,
-    };
-  }
-
   async applyManifestWindow(
     store: PullEntryStateStore,
     token: SyncTokenResponse,
     manifest: PullEntryStateManifestItem[],
     options: PullWindowOptions,
   ): Promise<PullEntryStateWindowApplyResult> {
-    if (manifest.length === 0) {
-      return {
-        entriesApplied: 0,
-        filesWritten: 0,
-        filesDeleted: 0,
-        conflictsCreated: 0,
-        deferred: [],
-        completedStates: [],
-      };
-    }
+    const totals = { entriesApplied: 0, filesWritten: 0, filesDeleted: 0, conflictsCreated: 0 };
+    if (manifest.length === 0) return { ...totals, deferred: [], completedStates: [] };
 
     const completed = new Set<string>();
-    const totals = { entriesApplied: 0, filesWritten: 0, filesDeleted: 0, conflictsCreated: 0 };
     const deferred = await retrySyncStateWork(async () => {
       if (options.mode !== "read-only") await this.writeRecovery.recover(store);
       const snapshot = syncStateCoordinator(store).watch();
@@ -254,9 +217,6 @@ export class PullEntryStateApplier {
       prepared: PreparedManifestApplication;
       estimate: number;
       pathsToSnapshot: string[];
-      localFiles: Map<string, string | null>;
-      needsReplan: boolean;
-      reservation?: ContentReservation;
     }> = [];
     for (const group of groupPullApplications(plans, supersededWithPaths, skippedWithPaths)) {
       let estimate = 0;
@@ -279,8 +239,6 @@ export class PullEntryStateApplier {
       groups.push({
         estimate,
         pathsToSnapshot,
-        localFiles: new Map(),
-        needsReplan: false,
         prepared: {
           ...group,
           supersededPathsToRemove,
@@ -292,25 +250,24 @@ export class PullEntryStateApplier {
         },
       });
     }
+    let needsReplan = false;
     await runPullPreparationPipeline({
       groups,
       concurrency: this.deps.prepareConcurrency ?? DEFAULT_PREPARE_CONCURRENCY,
       runtime: this.deps.contentRuntime,
       estimatedBytes: (group) => group.estimate,
-      prepare: async (group, reservation) => {
-        const { prepared } = group;
-        group.reservation = reservation;
+      prepare: async ({ prepared, pathsToSnapshot }, reservation) => {
         try {
           options.checkSelection?.();
-          group.localFiles = await this.localFiles.capture(group.pathsToSnapshot, reservation);
-          group.needsReplan = await this.localFiles.recordUnobservedEdits(store, prepared.plans, group.localFiles, reservation);
-          if (group.needsReplan) return;
+          const localFiles = await this.localFiles.capture(pathsToSnapshot, reservation);
+          if (await this.localFiles.recordUnobservedEdits(store, prepared.plans, localFiles, reservation)) return null;
           await this.prepareApplicationGroup(store, token, prepared, reservation, options);
           for (const conflict of prepared.conflictCopies) {
             const path = conflict.event?.conflictPath;
             // Conflict copies were allocated only after checking nonexistence.
-            if (path && !group.localFiles.has(path)) group.localFiles.set(path, null);
+            if (path && !localFiles.has(path)) localFiles.set(path, null);
           }
+          return localFiles;
         } catch (error) {
           for (const plan of prepared.plans) {
             this.deps.onFileSyncFailed?.({
@@ -321,14 +278,17 @@ export class PullEntryStateApplier {
           throw error;
         }
       },
-      apply: async ({ prepared, localFiles, reservation, needsReplan }) => {
-        if (needsReplan) return;
+      apply: async ({ prepared }, localFiles, reservation) => {
+        if (localFiles === null) {
+          needsReplan = true;
+          return;
+        }
         try {
           await withSyncState(store, prepared.targets.lockResources(), async () => {
-            const current = await this.localFiles.capture([...localFiles.keys()], reservation!);
+            const current = await this.localFiles.capture([...localFiles.keys()], reservation);
             const changedPaths = [...localFiles].filter(([path, hash]) => current.get(path) !== hash).map(([path]) => path);
             if (changedPaths.length > 0) throw new PullLocalFilesChangedError(changedPaths);
-            const applied = await this.applyPreparedManifest(store, prepared, reservation!, current, options.checkSelection);
+            const applied = await this.applyPreparedManifest(store, prepared, reservation, current, options.checkSelection);
             totals.filesDeleted += applied.filesDeleted;
             totals.entriesApplied += prepared.plans.length + prepared.superseded.length;
             totals.filesWritten += applied.filesWritten;
@@ -340,7 +300,7 @@ export class PullEntryStateApplier {
           }, snapshot);
         } catch (error) {
           if (error instanceof PullLocalFilesChangedError) {
-            await this.localFiles.recordChanges(store, error.paths, reservation!);
+            await this.localFiles.recordChanges(store, error.paths, reservation);
           }
           throw error;
         }
@@ -352,7 +312,7 @@ export class PullEntryStateApplier {
       },
     });
     // Gather edits from the entire window before spending a retry on replanning.
-    if (groups.some((group) => group.needsReplan)) throw new SyncStateChangedError();
+    if (needsReplan) throw new SyncStateChangedError();
     return deferred;
   }
 
@@ -363,8 +323,7 @@ export class PullEntryStateApplier {
     reservation: ContentReservation,
     options: PullWindowOptions,
   ): Promise<void> {
-    const blobs = await this.blobPreparer.preparePathBatchBlobs(store, token, prepared.plans, reservation, options.checkSelection);
-    const blobByPlan = new Map(blobs.map((blob) => [blob.plan, blob]));
+    const blobByPlan = await this.blobPreparer.prepareGroupBlobs(store, token, prepared.plans, reservation, options.checkSelection);
     const pendingIds = new Set<string>();
     const readOnly = options.mode === "read-only";
     for (const plan of prepared.plans) {

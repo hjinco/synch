@@ -92,7 +92,7 @@ describe("SyncAutoLoop remote cursors", () => {
     });
 
     await autoLoop.start();
-    autoLoop.requestPull(11);
+    autoLoop.requestPull();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(pullOnce).toHaveBeenCalledTimes(1);
@@ -111,5 +111,21 @@ describe("SyncAutoLoop remote cursors", () => {
     expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
     expect(sync.pullOnce).toHaveBeenCalledTimes(1);
     expect(sync.pullOnce).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 0 }));
+  });
+
+  it("runs one follow-up pull for cursor notifications received during a pull", async ({ sync }) => {
+    const autoLoop = sync.create();
+    await autoLoop.start();
+    const [socket] = sync.callbacks;
+    sync.pullOnce.mockImplementationOnce(async () => {
+      socket.onCursorAdvanced(13);
+      socket.onCursorAdvanced(14);
+    });
+
+    socket.onCursorAdvanced(12);
+    await autoLoop.waitForInFlightDrain();
+
+    expect(sync.pullOnce).toHaveBeenCalledTimes(2);
+    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
   });
 });

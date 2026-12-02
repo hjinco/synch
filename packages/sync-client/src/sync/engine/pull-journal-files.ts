@@ -4,7 +4,7 @@ import { encodeUtf8, hashBytes, type HashedBytes } from "../core/content";
 import type { ContentReservation } from "../core/content-runtime";
 import { createSyncCryptoContext, decryptSyncBlob } from "../core/crypto";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
-import { buildLocalDeleteMutation, buildLocalUpsertMutation } from "../core/mutation-queue";
+import { buildLocalMutation } from "../core/mutation-queue";
 import { isAutoMergeTextPath } from "./text-merge-policy";
 import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/store";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";
@@ -90,10 +90,7 @@ export class PullJournalFiles {
     await store.applyRemoteState(base);
     const metadataCrypto = createSyncCryptoContext(this.deps.getRemoteVaultKey());
     try {
-      const input = { entryId, path, base, metadataCrypto };
-      const dirty = hash === null
-        ? await buildLocalDeleteMutation(input)
-        : (await buildLocalUpsertMutation({ ...input, hash })).mutation;
+      const dirty = await buildLocalMutation({ entryId, path, base, hash, metadataCrypto });
       await store.applyReconcileEntryUpdates([{
         entryId, dirty, requireBaseBlob: hash !== null && isAutoMergeTextPath(path),
         local: {

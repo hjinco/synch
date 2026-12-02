@@ -1,8 +1,5 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
-import {
-  type SyncContentRuntime,
-  type SyncContentRuntimeDeps,
-} from "../core/content-runtime";
+import type { SyncContentRuntimeDeps } from "../core/content-runtime";
 import { decryptSyncMetadata } from "../core/crypto";
 import type { SyncEventGateLike } from "./event-gate";
 import {
@@ -54,45 +51,71 @@ export interface SyncEventRecorderStore
     > {}
 
 export class SyncEventRecorder {
-  private readonly contentRuntime: SyncContentRuntime;
+  constructor(private readonly deps: SyncEventRecorderDeps) {}
 
-  constructor(private readonly deps: SyncEventRecorderDeps) {
-    this.contentRuntime = deps.contentRuntime;
-  }
-
-  async recordUpsert(
+  recordUpsert(
     path: string,
     bytes: Uint8Array,
     localStat: LocalFileStat | null = null,
   ): Promise<boolean> {
-    if (this.isSuppressed(path)) {
-      return false;
-    }
-
-    return await withSyncState(this.requireStore(), { paths: [path] }, async () => {
-      const hash = await this.contentRuntime.hash(bytes);
-      return await this.recordUpsertWithHash(path, hash, localStat);
-    });
+    return this.recordContent(path, bytes, localStat);
   }
 
-  async recordUpsertFromFile(
+  recordUpsertFromFile(
     path: string,
     readBytes: () => Promise<Uint8Array>,
     localStat: LocalFileStat | null = null,
   ): Promise<boolean> {
-    if (this.isSuppressed(path)) {
-      return false;
-    }
+    return this.recordContent(path, readBytes, localStat);
+  }
 
-    // Admit bytes before acquiring state keys: a prepared pull may hold the
-    // byte budget while waiting for these same keys to apply and release it.
-    return await this.contentRuntime.withReservation(localStat?.size ?? 0, async () =>
-      await withSyncState(this.requireStore(), { paths: [path] }, async () => {
-        if (this.isSuppressed(path)) return false;
-        const hash = await this.contentRuntime.hash(await readBytes());
-        return await this.recordUpsertWithHash(path, hash, localStat);
-      }),
-    );
+  recordRename(
+    oldPath: string,
+    nextPath: string,
+    bytes: Uint8Array,
+    localStat: LocalFileStat | null = null,
+  ): Promise<boolean> {
+    return this.recordContent(nextPath, bytes, localStat, oldPath);
+  }
+
+  recordRenameFromFile(
+    oldPath: string,
+    nextPath: string,
+    readBytes: () => Promise<Uint8Array>,
+    localStat: LocalFileStat | null = null,
+  ): Promise<boolean> {
+    return this.recordContent(nextPath, readBytes, localStat, oldPath);
+  }
+
+  private async recordContent(
+    path: string,
+    content: Uint8Array | (() => Promise<Uint8Array>),
+    localStat: LocalFileStat | null,
+    oldPath?: string,
+  ): Promise<boolean> {
+    const paths = oldPath === undefined ? [path] : [oldPath, path];
+    const suppressed = () => paths.some((eventPath) => this.isSuppressed(eventPath));
+    if (suppressed()) return false;
+
+    const record = () => withSyncState(this.requireStore(), { paths }, async () => {
+      let bytes: Uint8Array;
+      if (typeof content === "function") {
+        if (suppressed()) return false;
+        bytes = await content();
+      } else {
+        bytes = content;
+      }
+      const hash = await this.deps.contentRuntime.hash(bytes);
+      return oldPath === undefined
+        ? this.recordUpsertWithHash(path, hash, localStat)
+        : this.recordRenameWithHash(oldPath, path, hash, localStat);
+    });
+
+    // A pull may already hold the byte budget while waiting for the same paths.
+    // Reserve before locking when this event still needs to read the file.
+    return typeof content === "function"
+      ? this.deps.contentRuntime.withReservation(localStat?.size ?? 0, record)
+      : record();
   }
 
   /** The pull already holds a byte reservation. Read after locking the path
@@ -169,41 +192,6 @@ export class SyncEventRecorder {
     }, path, localStat);
     await store.applyLocalState(queued.local);
     return true;
-  }
-
-  async recordRename(
-    oldPath: string,
-    nextPath: string,
-    bytes: Uint8Array,
-    localStat: LocalFileStat | null = null,
-  ): Promise<boolean> {
-    if (this.isSuppressed(oldPath) || this.isSuppressed(nextPath)) {
-      return false;
-    }
-
-    return await withSyncState(this.requireStore(), { paths: [oldPath, nextPath] }, async () => {
-      const hash = await this.contentRuntime.hash(bytes);
-      return await this.recordRenameWithHash(oldPath, nextPath, hash, localStat);
-    });
-  }
-
-  async recordRenameFromFile(
-    oldPath: string,
-    nextPath: string,
-    readBytes: () => Promise<Uint8Array>,
-    localStat: LocalFileStat | null = null,
-  ): Promise<boolean> {
-    if (this.isSuppressed(oldPath) || this.isSuppressed(nextPath)) {
-      return false;
-    }
-
-    return await this.contentRuntime.withReservation(localStat?.size ?? 0, async () =>
-      await withSyncState(this.requireStore(), { paths: [oldPath, nextPath] }, async () => {
-        if (this.isSuppressed(oldPath) || this.isSuppressed(nextPath)) return false;
-        const hash = await this.contentRuntime.hash(await readBytes());
-        return await this.recordRenameWithHash(oldPath, nextPath, hash, localStat);
-      }),
-    );
   }
 
   async recordDelete(path: string): Promise<boolean> {

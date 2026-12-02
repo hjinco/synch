@@ -4,7 +4,7 @@ import type { SyncVaultFile, SyncVaultPathAliases } from "../vault/ports";
 import type { SyncMutationStore } from "../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../store/store";
 
-export type PendingMutationWriter = Pick<SyncMutationStore, "replaceDirtyEntry">;
+type PendingMutationWriter = Pick<SyncMutationStore, "replaceDirtyEntry">;
 
 /** Content edits retain the remote spelling of a path mapped onto a shared
  * local directory. An explicit pending rename already carries its own spelling. */
@@ -26,33 +26,24 @@ export async function pathForLocalEdit({
     metadataContextFromPendingMutation(pending))).path;
 }
 
-export interface QueueLocalUpsertMutationInput {
-  remoteVaultKey: Uint8Array;
-  path: string;
+type MutationContent = Pick<LocalSyncEntryRow, "deleted" | "blobId" | "hash">;
+type MutationBase = MutationContent & Pick<RemoteSyncEntryRow, "revision">;
+type MetadataWriter = Pick<SyncCryptoContext, "encryptMetadata">;
+
+interface LocalUpsert {
   entryId: string;
+  path: string;
   base: MutationBase | null | undefined;
-  previousLocal?: MutationLocalContent | null | undefined;
+  previousLocal?: MutationContent | null;
   hash: string;
   requireBaseBlob?: boolean;
 }
 
-export interface MutationBase {
-  revision: number;
-  deleted: boolean;
-  blobId: string | null;
-  hash: string | null;
-}
-
-export interface MutationLocalContent {
-  deleted: boolean;
-  blobId: string | null;
-  hash: string | null;
-}
-
-export interface QueuedLocalUpsertMutation {
+interface LocalDelete {
   entryId: string;
-  blobId: string;
-  mutation: PendingMutationRow;
+  path: string;
+  base: MutationBase;
+  hash: null;
 }
 
 export type LocalFileStat = Pick<SyncVaultFile, "mtime" | "size">;
@@ -67,19 +58,22 @@ export function localStateForMatchingHash(
 }
 
 export async function buildLocalFileUpsert(
-  input: BuildLocalUpsertMutationInput, localPath: string, stat: LocalFileStat | null,
+  input: LocalUpsert & { metadataCrypto: MetadataWriter },
+  localPath: string,
+  stat: LocalFileStat | null,
 ) {
-  const { entryId, blobId, mutation } = await buildLocalUpsertMutation(input);
+  const dirty = await buildLocalMutation(input);
+  const { entryId, blobId } = dirty;
   const local: LocalSyncEntryRow = {
     entryId, path: localPath, blobId, hash: input.hash, deleted: false, updatedAt: Date.now(),
     localMtime: stat?.mtime ?? null, localSize: stat?.size ?? null,
   };
-  return { entryId, local, dirty: mutation, requireBaseBlob: input.requireBaseBlob };
+  return { entryId, local, dirty, requireBaseBlob: input.requireBaseBlob };
 }
 
 export async function queueLocalFileUpsert(
   store: PendingMutationWriter,
-  input: QueueLocalUpsertMutationInput,
+  input: LocalUpsert & { remoteVaultKey: Uint8Array },
   localPath = input.path,
   stat: LocalFileStat | null = null,
 ) {
@@ -93,47 +87,30 @@ export async function queueLocalFileUpsert(
   }
 }
 
-export interface BuildLocalUpsertMutationInput
-  extends Omit<QueueLocalUpsertMutationInput, "remoteVaultKey"> {
-  metadataCrypto: Pick<SyncCryptoContext, "encryptMetadata">;
-}
+export async function buildLocalMutation(
+  input: (LocalUpsert | LocalDelete) & { metadataCrypto: MetadataWriter },
+): Promise<PendingMutationRow> {
+  const { entryId, path, base, hash, metadataCrypto } = input;
+  const op: PendingMutationRow["op"] = hash === null ? "delete" : "upsert";
+  const identity = {
+    entryId,
+    baseRevision: base?.revision ?? 0,
+    op,
+    blobId: hash === null ? null : createNextBlobId(input.previousLocal ?? base, hash),
+  };
 
-export async function buildLocalUpsertMutation({
-  metadataCrypto,
-  ...input
-}: BuildLocalUpsertMutationInput): Promise<QueuedLocalUpsertMutation> {
-  const entryId = input.entryId;
-  const baseRevision = input.base?.revision ?? 0;
-  const blobId = createNextBlobId(input.previousLocal ?? input.base, input.hash);
-  const identity = { entryId, baseRevision, op: "upsert" as const, blobId };
-  const mutation: PendingMutationRow = {
+  return {
     ...identity,
     mutationId: crypto.randomUUID(),
-    baseBlobId: input.base?.blobId ?? null,
-    baseHash: input.base?.hash ?? null,
-    hash: input.hash,
+    baseBlobId: base?.blobId ?? null,
+    baseHash: base?.hash ?? null,
+    hash,
     encryptedMetadata: await metadataCrypto.encryptMetadata(
-      {
-        path: input.path,
-        hash: input.hash,
-      },
+      { path, hash },
       metadataContextFromPendingMutation(identity),
     ),
     createdAt: Date.now(),
   };
-
-  return {
-    entryId,
-    blobId,
-    mutation,
-  };
-}
-
-export interface QueueLocalDeleteMutationInput {
-  remoteVaultKey: Uint8Array;
-  entryId: string;
-  base: MutationBase;
-  path: string;
 }
 
 /** A local-only file can be discarded without queuing a remote deletion. */
@@ -150,19 +127,16 @@ export function planServerBackedDelete(base: RemoteSyncEntryRow | null, path: st
     localMtime: null,
     localSize: null,
   };
-  return { local, mutation: { entryId: base.entryId, base, path } };
+  return { local, mutation: { entryId: base.entryId, base, path, hash: null } };
 }
 
 export async function queueLocalDeleteMutation(
   store: PendingMutationWriter,
-  input: QueueLocalDeleteMutationInput,
+  input: LocalDelete & { remoteVaultKey: Uint8Array },
 ): Promise<PendingMutationRow> {
   const metadataCrypto = createSyncCryptoContext(input.remoteVaultKey);
   try {
-    const mutation = await buildLocalDeleteMutation({
-      ...input,
-      metadataCrypto,
-    });
+    const mutation = await buildLocalMutation({ ...input, metadataCrypto });
     await store.replaceDirtyEntry(mutation);
     return mutation;
   } finally {
@@ -170,47 +144,8 @@ export async function queueLocalDeleteMutation(
   }
 }
 
-export interface BuildLocalDeleteMutationInput
-  extends Omit<QueueLocalDeleteMutationInput, "remoteVaultKey"> {
-  metadataCrypto: Pick<SyncCryptoContext, "encryptMetadata">;
-}
-
-export async function buildLocalDeleteMutation({
-  metadataCrypto,
-  ...input
-}: BuildLocalDeleteMutationInput): Promise<PendingMutationRow> {
-  const identity = {
-    entryId: input.entryId,
-    baseRevision: input.base.revision,
-    op: "delete" as const,
-    blobId: null,
-  };
-  return {
-    ...identity,
-    mutationId: crypto.randomUUID(),
-    baseBlobId: input.base.blobId,
-    baseHash: input.base.hash,
-    hash: null,
-    encryptedMetadata: await metadataCrypto.encryptMetadata(
-      {
-        path: input.path,
-        hash: null,
-      },
-      metadataContextFromPendingMutation(identity),
-    ),
-    createdAt: Date.now(),
-  };
-}
-
-export function createNextBlobId(
-  entry:
-    | {
-        deleted: boolean;
-        blobId: string | null;
-        hash: string | null;
-      }
-    | null
-    | undefined,
+function createNextBlobId(
+  entry: MutationContent | null | undefined,
   hash: string,
 ): string {
   if (entry && !entry.deleted && entry.hash === hash && entry.blobId) {

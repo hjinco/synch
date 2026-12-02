@@ -137,7 +137,7 @@ describe("stale revision recovery", () => {
       expect(await test.store.getDirtyEntryMutation("note")).toMatchObject(test.mutation);
 
       // Cursor notifications and local edits must not bypass the retry timer.
-      test.loop.requestPull(101);
+      test.loop.requestPull();
       test.loop.notifyLocalChange();
       await vi.advanceTimersByTimeAsync(999);
       expect(test.pushPendingMutations).toHaveBeenCalledTimes(1);

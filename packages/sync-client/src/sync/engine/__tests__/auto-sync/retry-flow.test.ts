@@ -9,7 +9,6 @@ import {
 } from "../../../remote/realtime-client";
 import {
   createAutoLoop,
-  createFailingRealtimeClient,
   createPushResult,
   createRealtimeClient,
   it,
@@ -259,25 +258,27 @@ describe("SyncAutoLoop retry flow", () => {
   it("keeps pending remote changes queued when realtime reconnect blocks sync", async ({ sync }) => {
     vi.useFakeTimers();
 
+    const openSession = vi.fn(sync.realtimeClient.openSession)
+      .mockRejectedValue(new Error("offline"));
     const autoLoop = sync.create({
-      realtimeClient: createFailingRealtimeClient(),
+      realtimeClient: { openSession },
       pushDebounceMs: 100,
       reconnectDelayMs: 3_000,
     });
 
     await autoLoop.start();
-    autoLoop.requestPull(9);
+    autoLoop.requestPull();
     autoLoop.notifyLocalChange();
 
     await vi.advanceTimersByTimeAsync(100);
 
     expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
     expect(sync.pullOnce).toHaveBeenCalledTimes(0);
-    const pendingWork = (
-      autoLoop as unknown as { pendingWork: { push: boolean; pullTargetCursor: number | null } }
-    ).pendingWork;
-    expect(pendingWork.push).toBe(true);
-    expect(pendingWork.pullTargetCursor).toBe(9);
+    openSession.mockImplementation(sync.realtimeClient.openSession);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
+    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
   });
 
   it("retries only pull when pull fails after a successful push", async ({ sync }) => {

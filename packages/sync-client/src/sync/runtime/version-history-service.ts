@@ -1,7 +1,4 @@
-import {
-  type SyncContentRuntime,
-  type SyncContentRuntimeDeps,
-} from "../core/content-runtime";
+import type { SyncContentRuntimeDeps } from "../core/content-runtime";
 import { decryptSyncBlob, decryptSyncMetadata, encryptSyncMetadata } from "../core/crypto";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncBlobClient } from "../remote/blob-client";
@@ -41,11 +38,7 @@ export interface SyncVersionHistoryStore
     Pick<SyncMutationStore, "getDirtyEntryMutation"> {}
 
 export class SyncVersionHistoryService {
-  private readonly contentRuntime: SyncContentRuntime;
-
-  constructor(private readonly deps: SyncVersionHistoryServiceDeps) {
-    this.contentRuntime = deps.contentRuntime;
-  }
+  constructor(private readonly deps: SyncVersionHistoryServiceDeps) {}
 
   async listEntryVersionsForPath(
     path: string,
@@ -90,7 +83,11 @@ export class SyncVersionHistoryService {
         throw new Error("Sync local changes before restoring version history.");
       }
 
-      await this.restoreEntryVersion(entry, version);
+      const payload = await this.createRestoreEntryVersionPayload(entry, version);
+      await this.deps.withRealtimeSession(async (session) => {
+        await session.restoreEntryVersion(payload);
+        await this.deps.pullOnce(session);
+      });
     });
   }
 
@@ -159,7 +156,7 @@ export class SyncVersionHistoryService {
             continue;
           }
 
-          const version = await this.findLatestRestorableEntryVersionInSession(
+          const version = await this.findLatestRestorableEntryVersion(
             session,
             entry.entryId,
           );
@@ -235,30 +232,12 @@ export class SyncVersionHistoryService {
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    const version = await this.findLatestRestorableEntryVersion(entryId);
-    if (!version) {
-      return {
-        status: "unavailable",
-        path: fallbackPath,
-        reason: null,
-        capturedAt: null,
-        message: VERSION_PREVIEW_UNAVAILABLE_MESSAGE,
-      };
-    }
-
-    return await this.previewEntryVersion(entryId, version, fallbackPath);
+    const version = await this.deps.withRealtimeSession((session) =>
+      this.findLatestRestorableEntryVersion(session, entryId));
+    return this.previewEntryVersion(entryId, version, fallbackPath);
   }
 
   private async findLatestRestorableEntryVersion(
-    entryId: string,
-  ): Promise<EntryVersion | null> {
-    return await this.deps.withRealtimeSession(
-      async (session) =>
-        await this.findLatestRestorableEntryVersionInSession(session, entryId),
-    );
-  }
-
-  private async findLatestRestorableEntryVersionInSession(
     session: Pick<SyncRealtimeSession, "listEntryVersions">,
     entryId: string,
   ): Promise<EntryVersion | null> {
@@ -282,15 +261,12 @@ export class SyncVersionHistoryService {
     return null;
   }
 
-  private async restoreEntryVersion(
-    entry: RestorableEntry,
-    version: EntryVersion,
-  ): Promise<void> {
-    const payload = await this.createRestoreEntryVersionPayload(entry, version);
-
-    await this.deps.withRealtimeSession(async (session) => {
-      await session.restoreEntryVersion(payload);
-      await this.deps.pullOnce(session);
+  private decryptVersionMetadata(entryId: string, version: EntryVersion) {
+    return decryptSyncMetadata(this.deps.getRemoteVaultKey(), version.encryptedMetadata, {
+      entryId,
+      revision: version.sourceRevision,
+      op: version.op,
+      blobId: version.blobId,
     });
   }
 
@@ -298,16 +274,7 @@ export class SyncVersionHistoryService {
     entry: RestorableEntry,
     version: EntryVersion,
   ): Promise<RestoreEntryVersionPayload> {
-    const metadata = await decryptSyncMetadata(
-      this.deps.getRemoteVaultKey(),
-      version.encryptedMetadata,
-      {
-        entryId: entry.entryId,
-        revision: version.sourceRevision,
-        op: version.op,
-        blobId: version.blobId,
-      },
-    );
+    const metadata = await this.decryptVersionMetadata(entry.entryId, version);
     const encryptedMetadata = await encryptSyncMetadata(
       this.deps.getRemoteVaultKey(),
       metadata,
@@ -330,76 +297,44 @@ export class SyncVersionHistoryService {
 
   private async previewEntryVersion(
     entryId: string,
-    version: EntryVersion,
+    version: EntryVersion | null,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    if (version.op !== "upsert" || !version.blobId) {
+    if (version?.op !== "upsert" || !version.blobId) {
       return {
         status: "unavailable",
         path: fallbackPath,
-        reason: version.reason,
-        capturedAt: version.capturedAt,
+        reason: version?.reason ?? null,
+        capturedAt: version?.capturedAt ?? null,
         message: VERSION_PREVIEW_UNAVAILABLE_MESSAGE,
       };
     }
 
-    const metadata = await decryptSyncMetadata(
-      this.deps.getRemoteVaultKey(),
-      version.encryptedMetadata,
-      {
-        entryId,
-        revision: version.sourceRevision,
-        op: version.op,
-        blobId: version.blobId,
-      },
-    );
+    const metadata = await this.decryptVersionMetadata(entryId, version);
     const token = await this.deps.getSyncToken();
     const encryptedBytes = await this.deps.blobClient.downloadBlob(
       token.vaultId,
       version.blobId,
     );
-    let bytes = await decryptSyncBlob(
+    const plaintext = await decryptSyncBlob(
       this.deps.getRemoteVaultKey(),
       encryptedBytes,
       { blobId: version.blobId },
     );
-    const hashed = await this.contentRuntime.hashAndReturnBytes(bytes);
-    bytes = hashed.bytes;
-    const actualHash = hashed.hash;
-    if (metadata.hash !== actualHash) {
+    const { bytes, hash } = await this.deps.contentRuntime.hashAndReturnBytes(plaintext);
+    if (metadata.hash !== hash) {
       throw new Error("Version preview hash does not match metadata.");
     }
 
-    const imageMimeType = detectPreviewImageMimeType(bytes);
-    if (imageMimeType) {
-      return {
-        status: "image",
-        path: metadata.path,
-        reason: version.reason,
-        capturedAt: version.capturedAt,
-        mimeType: imageMimeType,
-        bytes,
-      };
-    }
+    const details = { path: metadata.path, reason: version.reason, capturedAt: version.capturedAt };
+    const mimeType = detectPreviewImageMimeType(bytes);
+    if (mimeType) return { ...details, status: "image", mimeType, bytes };
 
     const text = decodeUtf8Text(bytes);
     if (text === null) {
-      return {
-        status: "unavailable",
-        path: metadata.path,
-        reason: version.reason,
-        capturedAt: version.capturedAt,
-        message: "This version is not a UTF-8 text file.",
-      };
+      return { ...details, status: "unavailable", message: "This version is not a UTF-8 text file." };
     }
-
-    return {
-      status: "text",
-      path: metadata.path,
-      reason: version.reason,
-      capturedAt: version.capturedAt,
-      text,
-    };
+    return { ...details, status: "text", text };
   }
 }
 

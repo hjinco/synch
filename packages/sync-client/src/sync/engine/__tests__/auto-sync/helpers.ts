@@ -31,14 +31,6 @@ export function createPushResult(
   };
 }
 
-export function createFailingRealtimeClient(): SyncAutoLoopDeps["realtimeClient"] {
-  return {
-    async openSession() {
-      throw new Error("offline");
-    },
-  };
-}
-
 export function createRealtimeClient(
   onOpen?: (callbacks: SyncRealtimeCallbacks) => void,
   onSession?: (session: SyncRealtimeSession) => void,

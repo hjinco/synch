@@ -10,7 +10,7 @@ import {
   type SyncContentRuntime,
 } from "../core/content-runtime";
 import { encryptedSyncBlobSize } from "../core/crypto";
-import { buildLocalUpsertMutation } from "../core/mutation-queue";
+import { buildLocalMutation } from "../core/mutation-queue";
 import type { SyncTokenResponse } from "../remote/client";
 import type { PendingMutationRow } from "../store/store";
 import type {
@@ -256,7 +256,7 @@ export class PushMutationPreparer {
       const existing = await store.getEntryById(mutation.entryId);
       const remote = await store.getRemoteStateById(mutation.entryId);
       const local = await store.getLocalStateById(mutation.entryId);
-      const queued = await buildLocalUpsertMutation({
+      const queued = await buildLocalMutation({
         metadataCrypto: this.deps.syncCryptoContext,
         path,
         entryId: mutation.entryId,
@@ -270,7 +270,7 @@ export class PushMutationPreparer {
         hash,
       });
 
-      await store.replaceDirtyEntry(queued.mutation);
+      await store.replaceDirtyEntry(queued);
       await store.applyLocalState({
         entryId: queued.entryId,
         path: local?.path && local.path !== path && await this.deps.fileReader.areSameFilePaths?.(local.path, path)

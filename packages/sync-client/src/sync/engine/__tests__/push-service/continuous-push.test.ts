@@ -111,7 +111,7 @@ describe("continuous push", () => {
       const drain = loop.waitForInFlightDrain();
       try {
         await vi.waitFor(() => expect(started).toBe(12));
-        if (action === "pull") loop.requestPull(13);
+        if (action === "pull") loop.requestPull();
         else loop.stop();
         expect(pulled).toBe(false);
         uploads.resolve();

@@ -5,13 +5,13 @@ import type { ContentReservation, SyncContentRuntime } from "../core/content-run
  * Reserve in plan order too: a later oversized group must not hold the budget
  * while the consumer waits for an earlier group to be admitted.
  */
-export async function runPullPreparationPipeline<T>(options: {
+export async function runPullPreparationPipeline<T, R>(options: {
   groups: T[];
   concurrency: number;
   runtime: SyncContentRuntime;
   estimatedBytes: (group: T) => number;
-  prepare: (group: T, reservation: ContentReservation) => Promise<void>;
-  apply: (group: T) => Promise<void>;
+  prepare: (group: T, reservation: ContentReservation) => Promise<R>;
+  apply: (group: T, result: R, reservation: ContentReservation) => Promise<void>;
   clear: (group: T) => void;
 }): Promise<void> {
   const concurrency = Number.isFinite(options.concurrency)
@@ -19,24 +19,23 @@ export async function runPullPreparationPipeline<T>(options: {
   let stopped = false;
   let failure: unknown;
   let next = 0;
-  type Prepared = { group: T; reservation: ContentReservation };
+  type Prepared = { group: T; result: R; reservation: ContentReservation };
   const pending: Array<Promise<Prepared | null>> = [];
-  const clear = ({ group, reservation }: Prepared) => {
+  const clear = (group: T, reservation: ContentReservation) => {
     options.clear(group);
     reservation.release();
   };
   const start = (group: T): Promise<Prepared | null> => (async () => {
     const reservation = await options.runtime.reserve(options.estimatedBytes(group));
-    const prepared = { group, reservation };
     try {
       if (stopped) {
-        clear(prepared);
+        clear(group, reservation);
         return null;
       }
-      await options.prepare(group, reservation);
-      return prepared;
+      const result = await options.prepare(group, reservation);
+      return { group, result, reservation };
     } catch (error) {
-      clear(prepared);
+      clear(group, reservation);
       throw error;
     }
   })().catch((error: unknown) => {
@@ -54,9 +53,9 @@ export async function runPullPreparationPipeline<T>(options: {
       if (!prepared) throw failure;
       try {
         if (stopped) throw failure;
-        await options.apply(prepared.group);
+        await options.apply(prepared.group, prepared.result, prepared.reservation);
       } finally {
-        clear(prepared);
+        clear(prepared.group, prepared.reservation);
       }
     }
   } finally {
@@ -65,7 +64,7 @@ export async function runPullPreparationPipeline<T>(options: {
     // to drain even when an earlier preparation or vault write failed.
     await Promise.all(pending.map(async (task) => {
       const prepared = await task;
-      if (prepared) clear(prepared);
+      if (prepared) clear(prepared.group, prepared.reservation);
     }));
   }
 }
