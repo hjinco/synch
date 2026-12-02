@@ -592,8 +592,17 @@ export class Setting {
 }
 
 export class Notice {
+  readonly messageEl = new MockElement();
+  private readonly notice: { message: string; timeout?: number };
+
   constructor(message: string, timeout?: number) {
-    notices.push({ message, timeout });
+    this.notice = { message, timeout };
+    notices.push(this.notice);
+  }
+
+  hide(): void {
+    const index = notices.indexOf(this.notice);
+    if (index >= 0) notices.splice(index, 1);
   }
 }
 

@@ -2,6 +2,8 @@
 
 ## Added
 
+- When sync is enabled for a connected vault, a notice with a spinner appears as Obsidian opens and disappears as soon as the first sync finishes.
+
 ## Changed
 
 - Synch loads faster when opening Obsidian on a slow connection. Server and sign-in checks run in the background before sync starts.

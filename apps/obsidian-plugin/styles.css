@@ -171,6 +171,12 @@
   width: 1em;
 }
 
+.notice .synch-sync-spinner {
+  color: inherit;
+  margin: 0;
+  margin-inline-end: 0.35rem;
+}
+
 .synch-sync-spinner svg {
   height: 1em;
   width: 1em;
