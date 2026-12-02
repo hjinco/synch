@@ -58,14 +58,14 @@ describe("connect vault onboarding", () => {
       ? submitButton.click()
       : getTextComponents().at(-1)!.pressKey("Enter");
     await tick();
-    const spinners = () => getCreatedElements().filter((element) => element.classes.includes("synch-button-spinner"));
-    expect(spinners()).toHaveLength(1);
-    expect(spinners()[0]?.attributes["data-icon"]).toBe("loader-circle");
+    expect(submitButton.buttonEl.classes).toContain("mod-loading");
+    expect(submitButton.buttonEl.ariaBusy).toBe("true");
     expect(submitButton.disabled).toBe(true);
     fail(new Error("Wrong password"));
     await submission;
     await tick();
-    expect(spinners()).toHaveLength(0);
+    expect(submitButton.buttonEl.classes).not.toContain("mod-loading");
+    expect(submitButton.buttonEl.ariaBusy).toBe("false");
     expect(submitButton.disabled).toBe(false);
     expect(inlineError("Wrong password")).toBe(true);
   });

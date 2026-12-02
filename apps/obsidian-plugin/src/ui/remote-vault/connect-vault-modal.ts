@@ -1,7 +1,6 @@
 import { App, Modal, Setting, setIcon, type ButtonComponent } from "obsidian";
 import { t } from "../../i18n";
 import { submitOnEnter } from "../keyboard";
-import { showButtonLoading } from "../button-loading";
 import { ConnectVaultFlow, type ConnectableVault } from "./connect-vault-flow";
 
 export function openConnectVaultModal(
@@ -89,16 +88,16 @@ export class ConnectVaultModal extends Modal {
   private async run(action: () => Promise<void> | void, button?: ButtonComponent): Promise<void> {
     if (this.busy || this.closed) return;
     this.busy = true;
+    if (button) button.buttonEl.ariaBusy = "true";
     this.errorEl.setText("");
     this.controls.forEach((button) => { button.setDisabled(true); });
-    const stopLoading = button ? showButtonLoading(button) : undefined;
     try {
       this.flow.assertCurrentAccount();
       await action();
     } catch (error) {
       this.errorEl.setText(error instanceof Error ? error.message : String(error));
     } finally {
-      stopLoading?.();
+      if (button) button.buttonEl.ariaBusy = "false";
       this.busy = false;
       this.controls.forEach((button) => { button.setDisabled(false); });
       if (this.connected) this.close();
@@ -246,7 +245,7 @@ export class ConnectVaultModal extends Modal {
         text.inputEl.autocomplete = enrollment ? "new-password" : "current-password";
         text.inputEl.setAttribute("aria-label", t(enrollment ? "sharing.setPassword" : "vault.password"));
         text.setPlaceholder(t("vault.passwordPlaceholder")).onChange((value) => { password = value; });
-        submitOnEnter(text.inputEl, () => this.run(submit, submitButton));
+        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
     if (enrollment) this.row("synch-connect-field")
       .setName(t("vault.confirmPassword"))
@@ -255,7 +254,7 @@ export class ConnectVaultModal extends Modal {
         text.inputEl.autocomplete = "new-password";
         text.inputEl.setAttribute("aria-label", t("vault.confirmPassword"));
         text.setPlaceholder(t("vault.passwordConfirmPlaceholder")).onChange((value) => { confirmation = value; });
-        submitOnEnter(text.inputEl, () => this.run(submit, submitButton));
+        submitOnEnter(text.inputEl, () => submitButton.buttonEl.click());
       });
     submitButton = this.primary(t(enrollment ? "vault.saveAndConnect" : "vault.connect"), submit);
   }

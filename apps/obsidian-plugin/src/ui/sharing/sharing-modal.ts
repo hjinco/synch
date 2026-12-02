@@ -6,7 +6,6 @@ import {
   type RemoteVaultSession,
 } from "@synch/sync-client/remote";
 import { t } from "../../i18n";
-import { showButtonLoading } from "../button-loading";
 
 export class SharingModal extends Modal {
   private closed = false;
@@ -24,13 +23,13 @@ export class SharingModal extends Modal {
   onOpen(): void {
     this.modalEl.addClass("synch-sharing-modal");
     this.contentEl.addClass("synch-sharing");
-    void this.run(async () => {});
+    void this.run();
   }
   onClose(): void {
     this.closed = true;
     this.contentEl.empty();
   }
-  private async run(action: () => Promise<void>, button?: ButtonComponent): Promise<void> {
+  private async run(button?: ButtonComponent, action?: () => Promise<void>): Promise<void> {
     if (this.busy || this.closed) return;
     if (!this.isCurrentAccount()) {
       new Notice(t("sharing.accountChanged"));
@@ -38,17 +37,17 @@ export class SharingModal extends Modal {
       return;
     }
     this.busy = true;
+    if (button) button.buttonEl.ariaBusy = "true";
     this.controls.forEach((control) => { control.setDisabled(true); });
-    const stopLoading = button ? showButtonLoading(button) : undefined;
     try {
-      await action();
+      await action?.();
     } catch (error) {
       new Notice(error instanceof Error ? error.message : String(error), 10000);
     } finally {
       try {
         if (!this.closed) await this.refresh();
       } finally {
-        stopLoading?.();
+        if (button) button.buttonEl.ariaBusy = "false";
         this.busy = false;
         this.controls.forEach((control) => { control.setDisabled(false); });
       }
@@ -70,13 +69,13 @@ export class SharingModal extends Modal {
       button.buttonEl.addClass("synch-sharing-web-link");
       setIcon(button.buttonEl.createSpan(), "arrow-up-right");
     });
-    let stopLoading: (() => void) | undefined;
+    let refreshButton!: ButtonComponent;
     new Setting(footer).addButton((button) => {
-      button.setButtonText(t("sharing.refresh")).setDisabled(this.busy).onClick(() => {
-        void this.run(async () => {}, button);
-      });
+      button.setButtonText(t("sharing.refresh")).setDisabled(this.busy).onClick(() => this.run(button));
       this.controls.push(button);
-      stopLoading = showButtonLoading(button);
+      refreshButton = button;
+      refreshButton.buttonEl.ariaBusy = "true";
+      refreshButton.buttonEl.addClass("mod-loading");
     });
     try {
       const organizations = await this.manager.client.organizations();
@@ -109,7 +108,8 @@ export class SharingModal extends Modal {
         text: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      stopLoading?.();
+      refreshButton.buttonEl.ariaBusy = "false";
+      refreshButton.buttonEl.removeClass("mod-loading");
     }
   }
   private async renderVault(
@@ -178,15 +178,15 @@ export class SharingModal extends Modal {
       }),
     );
     setting.addButton((button) => {
-      button.setButtonText(t("sharing.approve")).setDisabled(this.busy).onClick(() => {
-        void this.run(async () => {
+      button.setButtonText(t("sharing.approve")).setDisabled(this.busy).onClick(() =>
+        this.run(button, async () => {
           await this.manager.approve(request, key, code);
           new Notice(t("sharing.approved", {
             member: member?.email ?? request.userId,
             vault: vault.name,
           }), 6000);
-        }, button);
-      });
+        }),
+      );
       this.controls.push(button);
     });
   }

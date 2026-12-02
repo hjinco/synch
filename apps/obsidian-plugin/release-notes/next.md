@@ -18,3 +18,4 @@
 - Restored version history keeps its place when sync starts. On a paused device, you can refresh history and switch back to Obsidian without interrupting the request.
 - Diagnostic logs retain the previous session after a quick plugin reload and can be cleared when device storage is unavailable.
 - Version history shows the no-changes message when both files are empty.
+- Vault connection and sharing buttons show a single Obsidian loading spinner while a request is in progress.

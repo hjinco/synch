@@ -48,10 +48,10 @@ it("shows approval and refresh spinners until their requests complete", async ()
   modal.open();
   await tick();
   const approve = findLatestButton(t("sharing.approve"))!;
-  const spinners = () => getCreatedElements().filter((element) => element.classes.includes("synch-button-spinner"));
-  await approve.click();
+  const approval = approve.click();
   expect(approve.disabled).toBe(true);
-  expect(spinners()).toHaveLength(1);
+  expect(approve.buttonEl.classes).toContain("mod-loading");
+  expect(approve.buttonEl.ariaBusy).toBe("true");
   expect(getNotices()).toHaveLength(0);
   let finishRefresh!: () => void;
   manager.client.organizations.mockImplementation(() => new Promise((resolve) => {
@@ -65,13 +65,16 @@ it("shows approval and refresh spinners until their requests complete", async ()
   }]);
   const refresh = findLatestButton(t("sharing.refresh"))!;
   expect(refresh.disabled).toBe(true);
-  expect(spinners().length).toBeGreaterThan(0);
+  expect(refresh.buttonEl.classes).toContain("mod-loading");
+  expect(refresh.buttonEl.ariaBusy).toBe("true");
   await refresh.click();
   expect(manager.client.organizations).toHaveBeenCalledTimes(2);
   finishRefresh();
-  await tick();
+  await approval;
+  expect(approve.buttonEl.ariaBusy).toBe("false");
   expect(refresh.disabled).toBe(false);
-  expect(spinners()).toHaveLength(0);
+  expect(refresh.buttonEl.classes).not.toContain("mod-loading");
+  expect(refresh.buttonEl.ariaBusy).toBe("false");
 });
 
 it("reports approval failures without a success notification", async () => {

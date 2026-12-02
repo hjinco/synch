@@ -114,7 +114,7 @@ class MockElement {
 }
 
 export class MockButtonComponent {
-  buttonEl = new MockElement();
+  buttonEl = Object.assign(new MockSettingElement(), { click: () => { void this.click(); } });
   text = "";
   disabled = false;
   private clickCallback: (() => void | Promise<void>) | null = null;
@@ -147,7 +147,12 @@ export class MockButtonComponent {
       return;
     }
 
-    await this.clickCallback?.();
+    this.buttonEl.addClass("mod-loading");
+    try {
+      await this.clickCallback?.();
+    } finally {
+      this.buttonEl.removeClass("mod-loading");
+    }
   }
 }
 
@@ -477,6 +482,7 @@ export class ItemView {
 }
 
 export class MockSettingElement extends MockElement {
+  ariaBusy: string | null = null;
   classes: string[] = [];
   detached = false;
 
