@@ -6,6 +6,8 @@
 
 ## Changed
 
+- Plugin sign-in, session checks, and sign-out use the new authentication routes and still work with older self-hosted servers.
+
 - Synch loads faster when opening Obsidian on a slow connection. Server and sign-in checks run in the background before sync starts.
 
 ## Fixed

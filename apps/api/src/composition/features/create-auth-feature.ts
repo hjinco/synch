@@ -44,13 +44,13 @@ export function createAuthFeature(
 				return Response.json({ error: "invalid_path" }, { status: 400 });
 			}
 			// Synch's own endpoints enforce vault assignments, limits and revocation.
-			if (pathname.startsWith("/api/auth/organization/") && !(request.method === "GET" && pathname === "/api/auth/organization/list")) {
+			if (pathname.startsWith("/v1/auth/organization/") && !(request.method === "GET" && pathname === "/v1/auth/organization/list")) {
 				return Response.json({ error: "use_organization_api", message: "Use the Synch organization management API" }, { status: 403 });
 			}
 			if (oidcAuth && await isOidcRequest(request, pathname, async (accountId) => {
 				// Use Better Auth's authenticated account list so routing cannot look
 				// up another user's account. The HTTP handler also applies bearer auth.
-				const url = new URL("/api/auth/list-accounts", request.url);
+				const url = new URL("/v1/auth/list-accounts", request.url);
 				const response = await auth.handler(new Request(url, { headers: request.headers }));
 				if (!response.ok) return undefined;
 				const accounts = await response.json<Array<{ id: string; providerId: string }>>();

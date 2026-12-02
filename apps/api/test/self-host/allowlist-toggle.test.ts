@@ -67,7 +67,7 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 		// merely being accepted as a config field: with the provider disabled,
 		// sign-up must be rejected even though no allowlist gates it.
 		const signUp = await runtime?.fetch(
-			new Request("http://127.0.0.1:8787/api/auth/sign-up/email", {
+			new Request("http://127.0.0.1:8787/v1/auth/sign-up/email", {
 				method: "POST",
 				headers: { "content-type": "application/json", origin: "http://127.0.0.1:8787" },
 				body: JSON.stringify({

@@ -24,7 +24,7 @@ async function fixture() {
 		allowedEmails: "owner@example.com", googleClientId: "google", googleClientSecret: "secret",
 		oidc: parseOidcProviderConfig({ discoveryUrl: idp.discoveryUrl, clientId: idp.clientId, clientSecret: "secret" }),
 	});
-	const request = (path: string, body?: unknown, cookie = "") => auth.authHttpHandler(new Request(`${baseURL}/api/auth/${path}`, {
+	const request = (path: string, body?: unknown, cookie = "") => auth.authHttpHandler(new Request(`${baseURL}/v1/auth/${path}`, {
 		method: body === undefined ? "GET" : "POST",
 		headers: { "content-type": "application/json", origin: baseURL, cookie },
 		body: body === undefined ? undefined : JSON.stringify(body),
@@ -134,7 +134,7 @@ it("resolves only the authenticated user's OIDC accounts, including bearer sessi
 	expect((await request("get-access-token", { useAccountCookie: true }, cookie)).status).toBe(400);
 	expect(fetchMock).not.toHaveBeenCalled();
 	const token = (await client.execute("SELECT token FROM session WHERE user_id = (SELECT user_id FROM account WHERE id = ?)", [accountId])).rows[0]!.token;
-	const response = await auth.authHttpHandler(new Request(`${baseURL}/api/auth/get-access-token`, {
+	const response = await auth.authHttpHandler(new Request(`${baseURL}/v1/auth/get-access-token`, {
 		method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
 		body: JSON.stringify({ accountId }),
 	}));

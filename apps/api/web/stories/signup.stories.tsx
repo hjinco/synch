@@ -15,7 +15,7 @@ const meta = {
   render: (args, { loaded }) => (
     <AuthPage providers={args.providers} mode="signup" locale="en" t={loaded.t} />
   ),
-  parameters: { size: "default", msw: { handlers: [json("/api/auth/get-session", null)] } },
+  parameters: { size: "default", msw: { handlers: [json("/v1/auth/get-session", null)] } },
 } satisfies Meta<{ providers: AuthProviders }>;
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -43,8 +43,8 @@ export const Submitting: Story = {
   parameters: {
     msw: {
       handlers: [
-        json("/api/auth/get-session", null),
-        http.post("*/api/auth/sign-up/email", async () => {
+        json("/v1/auth/get-session", null),
+        http.post("*/v1/auth/sign-up/email", async () => {
           await delay("infinite");
         }),
       ],
@@ -56,8 +56,8 @@ export const Error: Story = {
   parameters: {
     msw: {
       handlers: [
-        json("/api/auth/get-session", null),
-        http.post("*/api/auth/sign-up/email", () =>
+        json("/v1/auth/get-session", null),
+        http.post("*/v1/auth/sign-up/email", () =>
           HttpResponse.json(
             { message: "An account with this email already exists." },
             { status: 400 },
@@ -72,8 +72,8 @@ export const VerificationRequired: Story = {
   parameters: {
     msw: {
       handlers: [
-        json("/api/auth/get-session", null),
-        http.post("*/api/auth/sign-up/email", () =>
+        json("/v1/auth/get-session", null),
+        http.post("*/v1/auth/sign-up/email", () =>
           HttpResponse.json({ token: null }),
         ),
       ],

@@ -76,13 +76,13 @@ export function createTestApiClient(request: ReturnType<typeof createApiRequest>
 
 	return {
 		async signUpAccount(account: TestAccount): Promise<AccountFixture> {
-			const signUp = await post("/api/auth/sign-up/email", account);
+			const signUp = await post("/v1/auth/sign-up/email", account);
 			expect(signUp.status, "sign-up").toBe(200);
 			const sessionCookie = extractCookieHeader(signUp);
 			expect(sessionCookie, "sign-up session cookie").not.toBe("");
 			const { user } = userResponse.parse(await signUp.json());
 
-			const session = await request("/api/auth/get-session", { headers: { cookie: sessionCookie } });
+			const session = await request("/v1/auth/get-session", { headers: { cookie: sessionCookie } });
 			expect(session.status, "get-session").toBe(200);
 			expect(userResponse.parse(await session.json()).user.id).toBe(user.id);
 			return { email: account.email, password: account.password, sessionCookie, userId: user.id };

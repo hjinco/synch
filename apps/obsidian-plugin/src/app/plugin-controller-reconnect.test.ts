@@ -50,7 +50,7 @@ it.each([
   setRequestUrlMock(async (input) => {
     if (!input || typeof input !== "object" || !("url" in input)) throw new Error("Missing URL");
     const path = new URL(String(input.url)).pathname;
-    if (path === "/api/auth/get-session") return { status: 200, json: { user: { id: "user-1" } } };
+    if (path === "/v1/auth/get-session") return { status: 200, json: { user: { id: "user-1" } } };
     if (path === "/v1/obsidian-plugin/version-check") {
       return { status: 200, json: { status: "ok", apiMajor: 1, minVersion: "0.0.1" } };
     }

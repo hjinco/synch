@@ -3,6 +3,7 @@ import {
   extractErrorMessage,
   stripTrailingSlash,
   type HttpClient,
+  type HttpRequestInput,
 } from "../http/request";
 
 export interface DeviceAuthorizationStart {
@@ -74,8 +75,7 @@ export class AuthClient {
   }
 
   async startDeviceAuthorization(apiBaseUrl: string): Promise<DeviceAuthorizationStart> {
-    const response = await this.httpClient.request({
-      url: `${stripTrailingSlash(apiBaseUrl)}/api/auth/device/code`,
+    const response = await this.requestAuth(apiBaseUrl, "device/code", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -129,8 +129,7 @@ export class AuthClient {
     apiBaseUrl: string,
     deviceCode: string,
   ): Promise<DeviceAuthorizationPollResult> {
-    const response = await this.httpClient.request({
-      url: `${stripTrailingSlash(apiBaseUrl)}/api/auth/device/token`,
+    const response = await this.requestAuth(apiBaseUrl, "device/token", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -201,8 +200,7 @@ export class AuthClient {
     apiBaseUrl: string,
     sessionToken: string,
   ): Promise<AuthenticatedUserSession | null> {
-    const response = await this.httpClient.request({
-      url: `${stripTrailingSlash(apiBaseUrl)}/api/auth/get-session`,
+    const response = await this.requestAuth(apiBaseUrl, "get-session", {
       method: "GET",
       headers: sessionToken.trim()
         ? {
@@ -228,8 +226,7 @@ export class AuthClient {
   }
 
   async signOut(apiBaseUrl: string, sessionToken: string): Promise<void> {
-    await this.httpClient.request({
-      url: `${stripTrailingSlash(apiBaseUrl)}/api/auth/sign-out`,
+    await this.requestAuth(apiBaseUrl, "sign-out", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -237,5 +234,16 @@ export class AuthClient {
       },
       body: JSON.stringify({}),
     });
+  }
+
+  private async requestAuth(apiBaseUrl: string, path: string, options: Omit<HttpRequestInput, "url">) {
+    const base = stripTrailingSlash(apiBaseUrl);
+    const response = await this.httpClient.request({ ...options, url: `${base}/v1/auth/${path}` });
+    // Plugins can update before self-hosted servers. Retry only the router's unknown-route
+    // response so an error from an auth endpoint never causes a second login or logout request.
+    if (response.status === 404 && extractErrorCode(response.json) === "not_found") {
+      return this.httpClient.request({ ...options, url: `${base}/api/auth/${path}` });
+    }
+    return response;
   }
 }

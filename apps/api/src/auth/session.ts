@@ -36,7 +36,7 @@ export function createBetterAuthSessionReader(auth: BetterAuth): SessionReader {
 
 			if (isBearerSession(headers)) {
 				headers.delete("cookie");
-				const url = new URL("/api/auth/get-session", input.url);
+				const url = new URL("/v1/auth/get-session", input.url);
 				const response = await auth.handler(
 					new Request(url.toString(), {
 						method: "GET",

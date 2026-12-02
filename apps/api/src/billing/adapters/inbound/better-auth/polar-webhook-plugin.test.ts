@@ -15,6 +15,7 @@ function setup() {
 		publicBaseUrl: "http://localhost:3000", wwwBaseUrl: "http://localhost:3000", onSubscriptionUpsert: refresh,
 	}, store)!;
 	const auth = betterAuth({
+		basePath: "/v1/auth",
 		baseURL: "http://localhost:3000", secret: "test-auth-secret-that-is-long-enough-for-better-auth",
 		plugins: [plugin], logger: { level: "error" },
 	});
@@ -30,7 +31,7 @@ function request(scheme: "legacy" | "standard", organizationId: string | null = 
 	const timestamp = Math.floor(Date.now() / 1000).toString();
 	const signature = createHmac("sha256", scheme === "legacy" ? Buffer.from(secret) : secretBytes)
 		.update(`event-1.${timestamp}.${body}`).digest("base64");
-	return new Request("http://localhost:3000/api/auth/polar/webhooks", {
+	return new Request("http://localhost:3000/v1/auth/polar/webhooks", {
 		method: "POST", body: tampered ? body.replace("product-1", "product-2") : body,
 		headers: { "content-type": "application/json", "webhook-id": "event-1", "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}` },
 	});

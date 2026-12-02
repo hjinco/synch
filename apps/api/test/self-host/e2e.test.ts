@@ -198,7 +198,7 @@ function setCookieHeader(response: Response): string {
 }
 
 async function startOidcSignIn(baseUrl: string): Promise<{ url: URL; cookie: string }> {
-	const response = await fetch(`${baseUrl}/api/auth/sign-in/social`, {
+	const response = await fetch(`${baseUrl}/v1/auth/sign-in/social`, {
 		method: "POST",
 		headers: { "content-type": "application/json", origin: baseUrl },
 		body: JSON.stringify({
@@ -370,7 +370,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
         const response = await fetch(`${baseUrl}${path}`, { method, headers: { cookie, origin: baseUrl, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
         return { response, json: await response.json() as Record<string, any> };
       };
-      const ownerIdentity = await request(owner.sessionCookie, "/api/auth/get-session");
+      const ownerIdentity = await request(owner.sessionCookie, "/v1/auth/get-session");
       const organizationId = (await request(owner.sessionCookie, "/v1/organizations")).json.organizations[0].id as string;
       const wrapped = await createPasswordWrappedRemoteVaultKey("owner keeps a private passphrase");
       const created = await request(owner.sessionCookie, "/v1/vaults", "POST", { name: "Shared history", organizationId, initialWrapper: { kind: "password", envelope: wrapped.envelope } });
@@ -750,7 +750,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 
 		const state = authorize.url.searchParams.get("state") ?? "";
 		const callback = await fetch(
-			`${baseUrl}/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
+			`${baseUrl}/v1/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
 			{
 				redirect: "manual",
 				headers: { cookie: authorize.cookie, origin: baseUrl },
@@ -758,7 +758,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		);
 		expect(callback.status).toBe(302);
 
-		const session = await fetch(`${baseUrl}/api/auth/get-session`, {
+		const session = await fetch(`${baseUrl}/v1/auth/get-session`, {
 			headers: { cookie: setCookieHeader(callback), origin: baseUrl },
 		});
 		expect(session.status).toBe(200);
@@ -798,7 +798,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		// Password sign-up has nothing to do with OIDC. An unrelated
 		// provider's discovery failure must not take it down too -- this
 		// request must finish without starting OIDC discovery at all.
-		const signUpWhileUnreachable = await fetch(`${baseUrl}/api/auth/sign-up/email`, {
+		const signUpWhileUnreachable = await fetch(`${baseUrl}/v1/auth/sign-up/email`, {
 			method: "POST",
 			headers: { "content-type": "application/json", origin: baseUrl },
 			body: signUpBody,
@@ -809,7 +809,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		const providersWhileUnreachable = await fetch(`${baseUrl}/signin`);
 		await expect(providersWhileUnreachable.text()).resolves.toContain(">Continue with Single sign-on<");
 
-		const oidcSignInWhileUnreachable = await fetch(`${baseUrl}/api/auth/sign-in/social`, {
+		const oidcSignInWhileUnreachable = await fetch(`${baseUrl}/v1/auth/sign-in/social`, {
 			method: "POST",
 			headers: { "content-type": "application/json", origin: baseUrl },
 			body: JSON.stringify({ provider: "oidc", callbackURL: `${baseUrl}/dashboard` }),
@@ -844,7 +844,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 
 		const state = authorize.url.searchParams.get("state") ?? "";
 		const callback = await fetch(
-			`${baseUrl}/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
+			`${baseUrl}/v1/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
 			{
 				redirect: "manual",
 				headers: { cookie: authorize.cookie, origin: baseUrl },
@@ -852,7 +852,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		);
 		expect(callback.status).toBe(302);
 
-		const session = await fetch(`${baseUrl}/api/auth/get-session`, {
+		const session = await fetch(`${baseUrl}/v1/auth/get-session`, {
 			headers: { cookie: setCookieHeader(callback), origin: baseUrl },
 		});
 		expect(session.status).toBe(200);

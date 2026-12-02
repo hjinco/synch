@@ -31,7 +31,7 @@ export function setCookieHeader(response: Response): string {
 }
 
 export async function startOidcSignIn(testEnv: RuntimeTestEnv): Promise<AuthorizeResult> {
-	const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
+	const response = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({
@@ -56,7 +56,7 @@ export async function completeOidcCallback(
 ): Promise<Response> {
 	const state = authorize.url.searchParams.get("state") ?? "";
 	return await requestWithEnv(
-		`/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
+		`/v1/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
 		testEnv,
 		{
 			redirect: "manual",

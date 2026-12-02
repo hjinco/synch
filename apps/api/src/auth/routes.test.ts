@@ -20,7 +20,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 		// Obsidian mobile shares cookies between its in-app browser and requestUrl,
 		// and Better Auth rejects these endpoints outright when a cookie rides along.
 		const normalized = normalizeDeviceAuthorizationRequest(
-			deviceRequest("https://synch.example.com/api/auth/device/code", {
+			deviceRequest("https://synch.example.com/v1/auth/device/code", {
 				cookie: "better-auth.session_token=stale",
 				origin: "app://obsidian.md",
 			}),
@@ -34,7 +34,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 
 	it("drops cookies on the token endpoint too", () => {
 		const normalized = normalizeDeviceAuthorizationRequest(
-			deviceRequest("https://synch.example.com/api/auth/device/token", {
+			deviceRequest("https://synch.example.com/v1/auth/device/token", {
 				cookie: "unrelated=value",
 			}),
 			AUTH_ORIGIN,
@@ -45,7 +45,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 
 	it("keeps the request body intact", async () => {
 		const normalized = normalizeDeviceAuthorizationRequest(
-			deviceRequest("https://synch.example.com/api/auth/device/code", {
+			deviceRequest("https://synch.example.com/v1/auth/device/code", {
 				cookie: "better-auth.session_token=stale",
 			}),
 			AUTH_ORIGIN,
@@ -57,7 +57,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 	});
 
 	it("leaves cookies on other auth requests", () => {
-		const request = deviceRequest("https://synch.example.com/api/auth/sign-in/email", {
+		const request = deviceRequest("https://synch.example.com/v1/auth/sign-in/email", {
 			cookie: "better-auth.session_token=live",
 		});
 
@@ -68,7 +68,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 	});
 
 	it("leaves non-POST device requests untouched", () => {
-		const request = new Request("https://synch.example.com/api/auth/device/code", {
+		const request = new Request("https://synch.example.com/v1/auth/device/code", {
 			method: "GET",
 			headers: { cookie: "better-auth.session_token=live" },
 		});
@@ -80,7 +80,7 @@ describe("normalizeDeviceAuthorizationRequest", () => {
 		// nginx terminates TLS and proxies to the container over plain http, so the
 		// request URL arrives on http even though clients reached it over https.
 		const normalized = normalizeDeviceAuthorizationRequest(
-			deviceRequest("http://synch.example.com/api/auth/device/code", {
+			deviceRequest("http://synch.example.com/v1/auth/device/code", {
 				origin: "app://obsidian.md",
 			}),
 			AUTH_ORIGIN,

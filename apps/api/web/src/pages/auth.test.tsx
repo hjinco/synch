@@ -34,7 +34,7 @@ describe.each([{ provider: "google", name: "Google" }, { provider: "github", nam
     render(<AuthPage providers={{ ...emailOnly, [provider]: true }} mode={mode} t={await translator(mode, "en")} locale="ko" />);
     await userEvent.click(await screen.findByRole("button", { name: `Continue with ${name}` }));
     await screen.findByText("Social sign-in failed or was canceled. Please try again.");
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/auth/sign-in/social", expect.objectContaining({
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/v1/auth/sign-in/social", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({
         provider,
@@ -143,7 +143,7 @@ describe("OIDC sign-in", () => {
     const t = await translator(mode, "en");
     render(<AuthPage providers={oidcProviders()} mode={mode} t={t} locale="en" />);
     await userEvent.click(await screen.findByRole("button", { name: t("continueWithProvider", { name: "Pocket ID" }) }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/auth/sign-in/social", expect.objectContaining({
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/v1/auth/sign-in/social", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({
         provider: "oidc",

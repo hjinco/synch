@@ -28,7 +28,7 @@ describe("auth OIDC integration", () => {
 		recordSpy?.mockRestore();
 	});
 
-	it("returns a spec-correct authorization URL for POST /api/auth/sign-in/social", async () => {
+	it("returns a spec-correct authorization URL for POST /v1/auth/sign-in/social", async () => {
 		const idp = await setUpFakeIdp();
 		const testEnv = oidcTestEnv(idp);
 
@@ -42,7 +42,7 @@ describe("auth OIDC integration", () => {
 		expect(authorize.url.searchParams.get("scope")?.split(" ")).toContain("openid");
 		expect(authorize.url.searchParams.get("code_challenge_method")).toBe("S256");
 		expect(authorize.url.searchParams.get("redirect_uri")).toBe(
-			`${apiOrigin()}/api/auth/callback/oidc`,
+			`${apiOrigin()}/v1/auth/callback/oidc`,
 		);
 		expect(authorize.url.searchParams.get("nonce")).toBeTruthy();
 	});
@@ -61,7 +61,7 @@ describe("auth OIDC integration", () => {
 		// response - the whole point of the authorization-code flow.
 		expect(callback.status).toBe(302);
 
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: setCookieHeader(callback) },
 		});
 		expect(session.status).toBe(200);
@@ -99,7 +99,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 
 		expect(setCookieHeader(callback)).not.toContain("better-auth.session_token=");
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: authorize.cookie },
 		});
 		expect(session.status).toBe(200);
@@ -124,7 +124,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 
 		expect(setCookieHeader(callback)).not.toContain("better-auth.session_token=");
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: authorize.cookie },
 		});
 		expect(session.status).toBe(200);
@@ -149,7 +149,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 		expect(callback.status).toBe(302);
 
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: setCookieHeader(callback) },
 		});
 		expect(session.status).toBe(200);
@@ -157,7 +157,7 @@ describe("auth OIDC integration", () => {
 		expect(sessionJson?.user?.email).toBe(oidcEmail);
 
 		const passwordEmail = `${uniqueId("still-gated-password")}@example.com`;
-		const passwordSignUp = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const passwordSignUp = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -180,7 +180,7 @@ describe("auth OIDC integration", () => {
 			OIDC_CLIENT_SECRET: undefined,
 		};
 
-		const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -219,7 +219,7 @@ describe("auth OIDC integration", () => {
 			password: "supersecret123",
 		});
 
-		const response = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/x-www-form-urlencoded" },
 			body: formBody.toString(),
@@ -238,7 +238,7 @@ describe("auth OIDC integration", () => {
 			AUTH_ALLOWED_EMAILS: "unrelated-allowlisted-user@example.com",
 		};
 
-		const response = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({

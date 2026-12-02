@@ -64,7 +64,8 @@ export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 			google: optionalOAuthProvider(config.baseURL, "google", config.googleClientId, config.googleClientSecret),
 			github: optionalOAuthProvider(config.baseURL, "github", config.githubClientId, config.githubClientSecret),
 		},
-		baseURL: config.baseURL,
+		baseURL: new URL(config.baseURL).origin,
+		basePath: "/v1/auth",
 		secret: config.secret,
 		database: drizzleAdapter(db, {
 			provider: "sqlite",

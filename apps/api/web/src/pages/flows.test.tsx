@@ -164,7 +164,7 @@ describe("device approval", () => {
     });
     expect(link.getAttribute("href")).toBe("obsidian://synch-device-login");
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/auth/device/approve",
+      "/v1/auth/device/approve",
       expect.objectContaining({
         body: JSON.stringify({ userCode: "ABCDEFGH" }),
       }),

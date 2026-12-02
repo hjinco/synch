@@ -8,26 +8,26 @@ export function registerAuthRoutes(
 	authBaseUrl: string,
 ): void {
 	const authOrigin = new URL(authBaseUrl).origin;
+	function handleAuth(request: Request) {
+		const bearerRequest = normalizeBearerSessionRequest(request);
+		return authHttpHandler(normalizeDeviceAuthorizationRequest(bearerRequest, authOrigin));
+	}
+
+	app.all("/v1/auth/*", (c) => handleAuth(c.req.raw));
+
+	/** @deprecated Use /v1/auth/* for new clients and provider integrations. */
+	app.all("/api/auth/*", (c) => {
+		const url = new URL(c.req.url);
+		url.pathname = `/v1/auth${url.pathname.slice("/api/auth".length)}`;
+		return handleAuth(new Request(url, c.req.raw));
+	});
+
+	/** @deprecated Use /v1/auth/verify-email. Retained for existing links. */
 	app.get("/verify-email", (c) => {
 		const url = new URL(c.req.url);
-		url.pathname = "/api/auth/verify-email";
-		return authHttpHandler(new Request(url.toString(), c.req.raw));
+		url.pathname = "/v1/auth/verify-email";
+		return handleAuth(new Request(url, c.req.raw));
 	});
-	for (const basePath of ["/api/auth", "/v1/auth"]) {
-		app.all(`${basePath}/*`, (c) => {
-			const url = new URL(c.req.url);
-			// Both public paths share the same Better Auth instance and sessions.
-			// Providers explicitly generate OAuth callbacks under /v1/auth.
-			url.pathname = `/api/auth${url.pathname.slice(basePath.length)}`;
-			const request = new Request(url.toString(), c.req.raw);
-			return authHttpHandler(
-				normalizeDeviceAuthorizationRequest(
-					normalizeBearerSessionRequest(request),
-					authOrigin,
-				),
-			);
-		});
-	}
 }
 
 export function normalizeDeviceAuthorizationRequest(
@@ -74,7 +74,7 @@ function isDeviceAuthorizationClientRequest(request: Request): boolean {
 	}
 
 	const pathname = new URL(request.url).pathname;
-	return pathname === "/api/auth/device/code" || pathname === "/api/auth/device/token";
+	return pathname === "/v1/auth/device/code" || pathname === "/v1/auth/device/token";
 }
 
 function isBearerSessionHeaders(headers: Headers): boolean {

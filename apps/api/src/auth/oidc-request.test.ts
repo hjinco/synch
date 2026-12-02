@@ -20,14 +20,14 @@ it.each([
 	["/account-info?accountId=unknown-account", "GET", undefined, false],
 	["/get-access-token", "POST", { useAccountCookie: true }, false],
 ] as const)("selects provider-dependent requests: %s %s %j", async (path, method, body, expected) => {
-	const url = new URL(`https://synch.example/api/auth${path}`);
+	const url = new URL(`https://synch.example/v1/auth${path}`);
 	const request = new Request(url, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 	expect(await isOidcRequest(request, url.pathname, async (id) => id === "unknown-account" ? undefined : id.split("-")[0])).toBe(expected);
 	if (body) expect(await request.json()).toEqual(body);
 });
 
 it("recognizes form-encoded OAuth requests without consuming the body", async () => {
-	const request = new Request("https://synch.example/api/auth/sign-in/social", { method: "POST", body: new URLSearchParams({ provider: "oidc" }) });
+	const request = new Request("https://synch.example/v1/auth/sign-in/social", { method: "POST", body: new URLSearchParams({ provider: "oidc" }) });
 	expect(await isOidcRequest(request, new URL(request.url).pathname, vi.fn())).toBe(true);
 	expect(await request.text()).toBe("provider=oidc");
 });

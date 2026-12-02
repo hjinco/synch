@@ -24,7 +24,7 @@ describe("SynchPluginController subscription status", () => {
       apiBaseUrl: "https://api.synch.run",
     });
     const request = mockRequests({
-      "/api/auth/get-session": sessionResponse,
+      "/v1/auth/get-session": sessionResponse,
       "/v1/billing/status": () => ({ status: 200, json: { ...starterPlan } }),
     });
     const controller = await startPluginController(plugin);
@@ -47,7 +47,7 @@ describe("SynchPluginController subscription status", () => {
       apiBaseUrl: "https://api.synch.run",
     });
     mockRequests({
-      "/api/auth/get-session": sessionResponse,
+      "/v1/auth/get-session": sessionResponse,
       "/v1/billing/status": () => ({
         status: 200,
         json: { ...starterPlan, billingInterval: "weekly", periodEnd: null },
@@ -67,7 +67,7 @@ describe("SynchPluginController subscription status", () => {
     const plugin = await createConnectedPlugin({
       apiBaseUrl: "https://custom.synch.test",
     });
-    const request = mockRequests({ "/api/auth/get-session": sessionResponse });
+    const request = mockRequests({ "/v1/auth/get-session": sessionResponse });
     const controller = await startPluginController(plugin);
 
     await controller.ensureSubscriptionStatusCheck();

@@ -212,7 +212,7 @@ describe("SynchPluginController readiness reconciliation", () => {
     let offline = true;
     const plugin = await createConnectedPlugin();
     mockRequests(
-      { "/api/auth/get-session": sessionResponse, "/v1/vaults/vault-1/bootstrap": bootstrapResponse },
+      { "/v1/auth/get-session": sessionResponse, "/v1/vaults/vault-1/bootstrap": bootstrapResponse },
       () => offline,
     );
     const { initializeStore, startSync } = mockStoredVaultStartup();
@@ -257,9 +257,9 @@ describe("SynchPluginController readiness reconciliation", () => {
     const events: string[] = [];
     const plugin = await createConnectedPlugin();
     mockRequests({
-      "/api/auth/get-session": sessionResponse,
+      "/v1/auth/get-session": sessionResponse,
       "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
-      "/api/auth/sign-out": () => {
+      "/v1/auth/sign-out": () => {
         events.push("sign-out");
         return { status: 200, json: {} };
       },
@@ -283,7 +283,7 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("disconnects locally when the stored remote vault is no longer available", async () => {
     const plugin = await createConnectedPlugin();
     mockRequests({
-      "/api/auth/get-session": sessionResponse,
+      "/v1/auth/get-session": sessionResponse,
       "/v1/vaults/vault-1/bootstrap": () => ({
         status: 404,
         json: { error: "not_found", message: "vault not found" },
@@ -309,7 +309,7 @@ describe("SynchPluginController readiness reconciliation", () => {
   it("disconnects locally when sync token issuance can no longer access the active vault", async () => {
     const plugin = await createConnectedPlugin();
     mockRequests({
-      "/api/auth/get-session": sessionResponse,
+      "/v1/auth/get-session": sessionResponse,
       "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
       "/v1/sync/token": () => ({ status: 403, json: { error: "forbidden", message: "vault access denied" } }),
     });

@@ -30,7 +30,7 @@ it("keeps the synced entry and revision when a note is renamed and edited before
     await store.writeSyncConnection({ remoteVaultId: "vault-1", localVaultId: await store.readLocalVaultId(), lastPulledCursor: 3 });
     setRequestUrlMock(async (input) => {
       const url = String((input as { url: string }).url);
-      if (url.endsWith("/api/auth/get-session")) return { status: 401, json: {} };
+      if (url.endsWith("/v1/auth/get-session")) return { status: 401, json: {} };
       if (url.endsWith("/v1/obsidian-plugin/version-check")) {
         return { status: 200, json: { status: "ok", minVersion: "0.0.1", apiMajor: 1 } };
       }

@@ -82,7 +82,7 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 	it("bounds diagnostics across explicit OIDC requests during an outage", async () => {
 		installFailingFetch({ discoveryUrl: DISCOVERY_URL });
 		for (let i = 0; i < REQUEST_COUNT; i++) {
-			const response = await requestWithEnv("/api/auth/sign-in/social", outageTestEnv(), {
+			const response = await requestWithEnv("/v1/auth/sign-in/social", outageTestEnv(), {
 				method: "POST", headers: { "content-type": "application/json" },
 				body: JSON.stringify({ provider: "oidc" }),
 			});
@@ -96,15 +96,15 @@ describe("OIDC init diagnostics during an IdP outage", () => {
 	it("keeps password sessions working when discovery hangs, and bounds the OIDC response", async () => {
 		installFailingFetch({ discoveryUrl: DISCOVERY_URL }, "hang");
 		const testEnv = outageTestEnv();
-		const response = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST", headers: { "content-type": "application/json" },
 			body: JSON.stringify({ email: `${crypto.randomUUID()}@example.com`, name: "Owner", password: "existing-password-123" }),
 		});
 		expect(response.status).toBe(200);
 		const cookie = response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, { headers: { cookie } });
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, { headers: { cookie } });
 		expect(await session.json()).toMatchObject({ user: { name: "Owner" } });
-		const oidc = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
+		const oidc = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
 			method: "POST", headers: { "content-type": "application/json" },
 			body: JSON.stringify({ provider: "oidc" }),
 		});

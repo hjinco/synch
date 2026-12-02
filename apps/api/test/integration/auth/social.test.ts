@@ -24,7 +24,7 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
     const html = await response.text();
     expect(html.includes(">Continue with Google<")).toBe(provider === "google" && enabled);
     expect(html.includes(">Continue with GitHub<")).toBe(provider === "github" && enabled);
-    const signIn = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
+    const signIn = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ provider, disableRedirect: true }),

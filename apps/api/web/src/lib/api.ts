@@ -84,7 +84,7 @@ export async function getSession(
   signal?: AbortSignal,
 ): Promise<Session | null> {
   try {
-    return await request<Session | null>("/api/auth/get-session", {
+    return await request<Session | null>("/v1/auth/get-session", {
       fallback,
       signal,
       redirectUnauthorized: false,
@@ -96,5 +96,5 @@ export async function getSession(
   }
 }
 export function signOut(fallback: string): Promise<unknown> {
-  return request("/api/auth/sign-out", { method: "POST", body: {}, fallback });
+  return request("/v1/auth/sign-out", { method: "POST", body: {}, fallback });
 }

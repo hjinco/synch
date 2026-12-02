@@ -11,7 +11,8 @@ converts them into Synch's existing billing DTOs, including `Date` values.
 1. Validate checkout creation, product changes with immediate proration, customer
    portal sessions, and `subscription.updated` delivery in Polar Sandbox.
 2. Deploy the API code, then set the existing Polar webhook endpoint's API version
-   to `2026-10`. The endpoint remains `/api/auth/polar/webhooks`. Upgrading the SDK
+   to `2026-10`. Use `/v1/auth/polar/webhooks` for the endpoint URL. Existing deliveries to
+   `/api/auth/polar/webhooks` are still accepted. Upgrading the SDK
    does not change the endpoint's version in Polar.
 3. Keep the existing webhook secret. The SDK accepts both legacy Polar HMAC and
    Standard Webhooks signatures; secret rotation is not required for this upgrade.

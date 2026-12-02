@@ -10,12 +10,12 @@ export async function isOidcRequest(
 	resolveAccountProvider: (accountId: string) => Promise<string | undefined>,
 ): Promise<boolean> {
 	const path = pathname.replace(/\/$/, "");
-	if (path === "/api/auth/callback/oidc") return true;
-	const isAccountRequest = path === "/api/auth/account-info"
-		|| path === "/api/auth/get-access-token" || path === "/api/auth/refresh-token";
-	const isSocialRequest = path === "/api/auth/sign-in/social" || path === "/api/auth/link-social";
+	if (path === "/v1/auth/callback/oidc") return true;
+	const isAccountRequest = path === "/v1/auth/account-info"
+		|| path === "/v1/auth/get-access-token" || path === "/v1/auth/refresh-token";
+	const isSocialRequest = path === "/v1/auth/sign-in/social" || path === "/v1/auth/link-social";
 	if (!isAccountRequest && !isSocialRequest) return false;
-	if (request.method !== (path === "/api/auth/account-info" ? "GET" : "POST")) return false;
+	if (request.method !== (path === "/v1/auth/account-info" ? "GET" : "POST")) return false;
 	try {
 		const copy = request.clone();
 		const contentType = request.headers.get("content-type") ?? "";

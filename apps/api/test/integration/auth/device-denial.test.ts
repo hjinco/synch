@@ -9,7 +9,7 @@ describe("auth device denial integration", () => {
 		const deviceCode = await jsonRequest<{
 			device_code: string;
 			user_code: string;
-		}>("/api/auth/device/code", {
+		}>("/v1/auth/device/code", {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
@@ -20,7 +20,7 @@ describe("auth device denial integration", () => {
 		});
 
 		const verifiedDevice = await jsonRequest<{ user_code: string; status: string }>(
-			`/api/auth/device?user_code=${deviceCode.json?.user_code}`,
+			`/v1/auth/device?user_code=${deviceCode.json?.user_code}`,
 			{
 				headers: {
 					cookie: account.sessionCookie,
@@ -31,7 +31,7 @@ describe("auth device denial integration", () => {
 		expect(verifiedDevice.response.status).toBe(200);
 		expect(verifiedDevice.json?.status).toBe("pending");
 
-		const denyResponse = await jsonRequest<{ success: boolean }>("/api/auth/device/deny", {
+		const denyResponse = await jsonRequest<{ success: boolean }>("/v1/auth/device/deny", {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
@@ -46,7 +46,7 @@ describe("auth device denial integration", () => {
 		expect(denyResponse.json?.success).toBe(true);
 
 		const deniedDevice = await jsonRequest<{ user_code: string; status: string }>(
-			`/api/auth/device?user_code=${deviceCode.json?.user_code}`,
+			`/v1/auth/device?user_code=${deviceCode.json?.user_code}`,
 			{
 				headers: {
 					...apiAuthPageHeaders(),
@@ -59,7 +59,7 @@ describe("auth device denial integration", () => {
 		const deniedToken = await jsonRequest<{
 			error: string;
 			error_description: string;
-		}>("/api/auth/device/token", {
+		}>("/v1/auth/device/token", {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
@@ -76,7 +76,7 @@ describe("auth device denial integration", () => {
 		const invalidDevice = await jsonRequest<{
 			error: string;
 			error_description: string;
-		}>("/api/auth/device?user_code=NOTREAL00", {
+		}>("/v1/auth/device?user_code=NOTREAL00", {
 			headers: {
 				...apiAuthPageHeaders(),
 			},
@@ -87,7 +87,7 @@ describe("auth device denial integration", () => {
 		const invalidToken = await jsonRequest<{
 			error: string;
 			error_description: string;
-		}>("/api/auth/device/token", {
+		}>("/v1/auth/device/token", {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",

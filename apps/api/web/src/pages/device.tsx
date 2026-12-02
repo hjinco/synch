@@ -55,7 +55,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
         }
         setStatus({ message: t("checkingDevice") });
         const result = await request<{ status: string }>(
-          `/api/auth/device?user_code=${encodeURIComponent(code)}`,
+          `/v1/auth/device?user_code=${encodeURIComponent(code)}`,
           { fallback: t("invalidCode"), signal: controller.signal },
         );
         if (controller.signal.aborted) return;
@@ -86,7 +86,7 @@ export function DevicePage({ t, locale }: PageProps<"device">) {
     setBusy(true);
     setStatus({ message: t(decision === "approve" ? "approving" : "denying") });
     try {
-      await request(`/api/auth/device/${decision}`, {
+      await request(`/v1/auth/device/${decision}`, {
         method: "POST",
         body: { userCode: code },
         fallback: t("unableToUpdate"),

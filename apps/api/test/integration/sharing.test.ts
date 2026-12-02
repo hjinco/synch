@@ -149,7 +149,7 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect(
 			(
 				await apiRequest(
-					"/api/auth/organization/invite-member",
+					"/v1/auth/organization/invite-member",
 					mutation(owner.sessionCookie, {
 						organizationId: owner.organizationId,
 						email: member.email,

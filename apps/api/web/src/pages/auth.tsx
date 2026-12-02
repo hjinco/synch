@@ -111,7 +111,7 @@ export function AuthPage({
     setStatus({ message: t(signup ? "creatingAccount" : "loggingIn") });
     try {
       const result = await request<{ token?: string | null }>(
-        `/api/auth/${signup ? "sign-up" : "sign-in"}/email`,
+        `/v1/auth/${signup ? "sign-up" : "sign-in"}/email`,
         {
           method: "POST",
           body: { ...body, callbackURL: returnTo },
@@ -160,7 +160,7 @@ export function AuthPage({
     setStatus({ message: "" });
     try {
       const result = await request<{ url: string }>(
-        "/api/auth/sign-in/social",
+        "/v1/auth/sign-in/social",
         {
           method: "POST",
           body: {
@@ -188,7 +188,7 @@ export function AuthPage({
     setResending(true);
     setResendStatus({ message: t("sending") });
     try {
-      await request("/api/auth/send-verification-email", {
+      await request("/v1/auth/send-verification-email", {
         method: "POST",
         body: { email: verificationEmail, callbackURL: authReturnTo(locale) },
         fallback: t("failedToResend"),

@@ -52,7 +52,7 @@ function feature(
 }
 
 function start(provider: "google" | "github", auth: AuthFeature, callbackURL = `${baseURL}/device?user_code=ABCD`) {
-  return auth.authHttpHandler(new Request(`${baseURL}/api/auth/sign-in/social`, {
+  return auth.authHttpHandler(new Request(`${baseURL}/v1/auth/sign-in/social`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: baseURL },
     body: JSON.stringify({
@@ -100,7 +100,7 @@ async function completeOAuth(
   });
   vi.stubGlobal("fetch", fetchMock);
   const callback = await auth.authHttpHandler(new Request(
-    `${baseURL}/api/auth/callback/${provider}?state=${encodeURIComponent(state)}&code=test-code`,
+    `${baseURL}/v1/auth/callback/${provider}?state=${encodeURIComponent(state)}&code=test-code`,
     { headers: { cookie } },
   ));
   expect(fetchMock).toHaveBeenCalledTimes(provider === "google" ? 1 : 3);
@@ -136,7 +136,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
 
     const cookie = signIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
     const canceled = await auth.authHttpHandler(new Request(
-      `${baseURL}/api/auth/callback/${provider}?state=${encodeURIComponent(url.searchParams.get("state")!)}&error=access_denied`,
+      `${baseURL}/v1/auth/callback/${provider}?state=${encodeURIComponent(url.searchParams.get("state")!)}&error=access_denied`,
       { headers: { cookie } },
     ));
     expect(canceled.status).toBe(302);
@@ -212,7 +212,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
   ] as const)("links an existing account according to verification policy: %j", async ({ emailVerification, devMode, providerVerified, localVerified, links }) => {
     const auth = feature(provider, "client", "secret", { emailVerification, devMode });
     const email = "owner@example.com";
-    const signUp = await auth.authHttpHandler(new Request(`${baseURL}/api/auth/sign-up/email`, {
+    const signUp = await auth.authHttpHandler(new Request(`${baseURL}/v1/auth/sign-up/email`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: baseURL },
       body: JSON.stringify({ name: "Existing Owner", email, password: "existing-owner-password" }),
@@ -229,7 +229,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
     expect(callback.status).toBe(302);
     if (links) {
       expect(callback.headers.get("location")).toBe(`${baseURL}/device?user_code=ABCD`);
-      const sessionResponse = await auth.authHttpHandler(new Request(`${baseURL}/api/auth/get-session`, {
+      const sessionResponse = await auth.authHttpHandler(new Request(`${baseURL}/v1/auth/get-session`, {
         headers: { cookie: callback.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ") },
       }));
       expect(await sessionResponse.json()).toMatchObject({
@@ -259,7 +259,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
     if (initialMethod === "social") {
       await completeOAuth(provider, original, "owner@example.com");
     } else {
-      const signup = await original.authHttpHandler(new Request(`${baseURL}/api/auth/sign-up/email`, {
+      const signup = await original.authHttpHandler(new Request(`${baseURL}/v1/auth/sign-up/email`, {
         method: "POST", headers: { "content-type": "application/json", origin: baseURL },
         body: JSON.stringify({ name: "Owner", email: "owner@example.com", password: "existing-password-123" }),
       }));
@@ -284,7 +284,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
     const before = await client.execute("SELECT * FROM account");
     const existingUsers = await client.execute("SELECT * FROM user");
     const existingSessions = await client.execute("SELECT * FROM session");
-    const duplicate = await auth.authHttpHandler(new Request(`${baseURL}/api/auth/sign-up/email`, {
+    const duplicate = await auth.authHttpHandler(new Request(`${baseURL}/v1/auth/sign-up/email`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: baseURL },
       body: JSON.stringify({ name: "Duplicate", email: "OWNER@example.com", password: "new-password-123" }),
@@ -306,7 +306,7 @@ describe.each(["google", "github"] as const)("optional %s authentication", (prov
 
 it("records email authentication only after success and preserves the hint on sign-out", async () => {
   const auth = feature("google");
-  const emailRequest = (path: string, body: unknown, cookie = "") => auth.authHttpHandler(new Request(`${baseURL}/api/auth/${path}`, {
+  const emailRequest = (path: string, body: unknown, cookie = "") => auth.authHttpHandler(new Request(`${baseURL}/v1/auth/${path}`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: baseURL, cookie },
     body: JSON.stringify(body),

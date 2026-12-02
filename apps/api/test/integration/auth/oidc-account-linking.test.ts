@@ -55,7 +55,7 @@ describe("OIDC account linking", () => {
 		expect(linkedAccounts).toHaveLength(1);
 		expect(linkedAccounts[0]?.userId).toBe(preRegisteredUser.id);
 
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: setCookieHeader(callback) },
 		});
 		expect(session.status).toBe(200);
@@ -74,7 +74,7 @@ describe("OIDC account linking", () => {
 			const authorize = await startOidcSignIn(testEnv);
 			signIdTokenForCallback(idp, authorize, { sub, email });
 			const callback = await completeOidcCallback(testEnv, authorize);
-			const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+			const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 				headers: { cookie: setCookieHeader(callback) },
 			});
 			const body = await session.json() as { user: { id: string; email: string } };
@@ -102,7 +102,7 @@ describe("OIDC account linking", () => {
 		const authorize = await startOidcSignIn(testEnv);
 		signIdTokenForCallback(idp, authorize, { sub, email });
 		const callback = await completeOidcCallback(testEnv, authorize);
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, { headers: { cookie: setCookieHeader(callback) } });
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, { headers: { cookie: setCookieHeader(callback) } });
 		expect(await session.json()).toMatchObject({ user: { id: before!.id, email } });
 		const accounts = await findOidcAccountRowsBySubject(idp.issuer, sub);
 		expect(accounts).toHaveLength(1);
@@ -212,7 +212,7 @@ function callbackErrorCode(response: Response): string | null {
 }
 
 async function signUpPassword(testEnv: RuntimeTestEnv, email: string): Promise<Response> {
-	return await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+	return await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ name: "Pre-registered account", email, password: PASSWORD }),

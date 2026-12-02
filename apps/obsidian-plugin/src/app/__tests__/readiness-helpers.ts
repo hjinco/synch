@@ -80,7 +80,7 @@ export function mockRequests(routes: Record<string, () => unknown>, isOffline = 
 
 export function mockOnlineReadinessRequests() {
   mockRequests({
-    "/api/auth/get-session": sessionResponse,
+    "/v1/auth/get-session": sessionResponse,
     "/v1/vaults/vault-1/bootstrap": bootstrapResponse,
     "/v1/sync/token": () => ({
       status: 200,

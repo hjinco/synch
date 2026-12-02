@@ -22,7 +22,7 @@ describe("auth CORS integration", () => {
 	it("handles CORS preflight only for the local web dev origin", async () => {
 		const allowedOrigin = "http://localhost:4321";
 
-		const allowedResponse = await apiRequest("/api/auth/get-session", {
+		const allowedResponse = await apiRequest("/v1/auth/get-session", {
 			method: "OPTIONS",
 			headers: {
 				origin: allowedOrigin,
@@ -34,7 +34,7 @@ describe("auth CORS integration", () => {
 		expect(allowedResponse.headers.get("access-control-allow-origin")).toBe(allowedOrigin);
 		expect(allowedResponse.headers.get("access-control-allow-credentials")).toBe("true");
 
-		const deniedResponse = await apiRequest("/api/auth/get-session", {
+		const deniedResponse = await apiRequest("/v1/auth/get-session", {
 			method: "OPTIONS",
 			headers: {
 				origin: "https://evil.example",

@@ -4,6 +4,44 @@ import type { HttpClient, HttpRequestInput, HttpResponseLike } from "../http/req
 import { AuthClient } from "./client";
 
 describe("AuthClient", () => {
+  it("retries each auth request on the legacy route when the server lacks /v1/auth", async () => {
+    const baseUrl = "https://api.example.com/synch";
+    const { client, request } = createClient({
+      status: 404,
+      json: { error: "not_found", message: "unknown route" },
+    });
+    async function expectLegacyRequest(path: string, json: unknown, run: () => Promise<unknown>) {
+      request.mockResolvedValueOnce({ status: 404, json: { error: "not_found", message: "unknown route" } });
+      request.mockResolvedValueOnce({ status: 200, json });
+      await run();
+      expect(request).toHaveBeenCalledTimes(2);
+      const [first] = request.mock.calls[0]!;
+      expect(first.url).toBe(`${baseUrl}/v1/auth/${path}`);
+      expect(request).toHaveBeenNthCalledWith(2, { ...first, url: `${baseUrl}/api/auth/${path}` });
+      request.mockClear();
+    }
+
+    await expectLegacyRequest("device/code", {
+      device_code: "device", user_code: "user", verification_uri: baseUrl,
+      verification_uri_complete: baseUrl, expires_in: 600, interval: 5,
+    }, () => client.startDeviceAuthorization(baseUrl));
+    await expectLegacyRequest("device/token", {
+      access_token: "token", expires_in: 3600, scope: "sync",
+    }, () => client.pollDeviceAuthorization(baseUrl, "device"));
+    await expectLegacyRequest("get-session", { user: { id: "id", email: "user@example.com" } },
+      () => client.getAuthenticatedUser(baseUrl, "token"));
+    await expectLegacyRequest("sign-out", {}, () => client.signOut(baseUrl, "token"));
+  });
+
+  it.each([
+    { status: 404, json: { error: "user_not_found" } },
+    { status: 503, json: { error: "not_found" } },
+  ])("returns other errors without retrying ($status, $json.error)", async (response) => {
+    const { client, request } = createClient(response);
+    await expect(client.startDeviceAuthorization("https://api.example.com")).rejects.toThrow(response.json.error);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("starts device authorization with the host client id", async () => {
     const { client, request } = createClient({
       status: 200,
@@ -26,7 +64,7 @@ describe("AuthClient", () => {
       interval: 5,
     });
     expect(request).toHaveBeenCalledWith({
-      url: "https://api.example.com/api/auth/device/code",
+      url: "https://api.example.com/v1/auth/device/code",
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "synch-cli" }),

@@ -129,20 +129,6 @@ Better Auth stores this hint in a readable cookie for 30 days, without adding a
 database field. Failed or canceled attempts do not replace the hint, and signing
 out preserves it. Clearing browser cookies removes it.
 
-## Auth route compatibility
-
-Both `/api/auth/*` and `/v1/auth/*` reach the same authentication handler, sessions,
-and policies. The versioned route is an internal alias, not an HTTP redirect:
-request methods, bodies, query parameters, and cookies are preserved. Device
-client and bearer-token normalization apply equally to both routes.
-
-Google and GitHub authorization requests and token exchanges use
-`/v1/auth/callback/google` and `/v1/auth/callback/github`. Register those exact URLs
-with the providers, regardless of which route starts sign-in. When upgrading from
-`/api/auth/callback/...`, update the provider's registered callback URL as well.
-Existing authentication and email verification links continue to work. The former
-`GET /api/auth/providers` and `GET /v1/auth/providers` discovery endpoints have been removed.
-
 ## Storybook: manual visual review
 
 ```sh

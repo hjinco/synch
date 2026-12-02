@@ -3,7 +3,7 @@ import type { SyncTokenResponse } from "@synch/sync-client/remote";
 import { testEmail } from "./server";
 
 export async function signUp(baseUrl: string) {
-  const response = await fetch(`${baseUrl}/api/auth/sign-up/email`, {
+  const response = await fetch(`${baseUrl}/v1/auth/sign-up/email`, {
     method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ email: testEmail, password: "sync e2e account password", name: "Sync E2E" }),
   });

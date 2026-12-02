@@ -50,7 +50,7 @@
 				"description": "Generate a separate random secret for sync websocket token signing, for example `openssl rand -hex 32`."
 			},
 			"OIDC_DISCOVERY_URL": {
-				"description": "Optional. OpenID Connect discovery document URL for single sign-on, for example `https://accounts.example.com/.well-known/openid-configuration`. Register `{PUBLIC_URL}/api/auth/callback/oidc` as the redirect URI with your provider. Leave unset to disable OIDC sign-in; if set, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are also required."
+				"description": "Optional. OpenID Connect discovery document URL for single sign-on, for example `https://accounts.example.com/.well-known/openid-configuration`. Register `{PUBLIC_URL}/v1/auth/callback/oidc` as the redirect URI with your provider. Leave unset to disable OIDC sign-in; if set, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are also required."
 			},
 			"OIDC_CLIENT_ID": {
 				"description": "Optional. OAuth client ID issued by your OIDC provider. Required alongside OIDC_DISCOVERY_URL and OIDC_CLIENT_SECRET to enable OIDC sign-in."

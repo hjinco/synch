@@ -54,7 +54,7 @@ async function loadPlugin({ syncEnabled = true, connected = true } = {}) {
     paths.push(path);
     switch (path) {
       case "/v1/obsidian-plugin/version-check": return version.promise;
-      case "/api/auth/get-session": return auth.promise;
+      case "/v1/auth/get-session": return auth.promise;
       case "/v1/vaults/vault-1/bootstrap": return bootstrap.promise;
       default: throw new Error(`Unexpected startup request: ${path}`);
     }
@@ -68,7 +68,7 @@ async function loadPlugin({ syncEnabled = true, connected = true } = {}) {
   expect(addSettingTab.mock.calls[0]?.[0].getSettingDefinitions()).toEqual([
     { name: t("authentication"), desc: t("loading") },
   ]);
-  expect(paths).toEqual(["/v1/obsidian-plugin/version-check", "/api/auth/get-session"]);
+  expect(paths).toEqual(["/v1/obsidian-plugin/version-check", "/v1/auth/get-session"]);
   return { plugin, addCommand, layout, version, auth, bootstrap, paths, openStore, autoSync, manualSync, syncNow };
 }
 

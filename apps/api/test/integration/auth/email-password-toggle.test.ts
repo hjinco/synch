@@ -17,7 +17,7 @@ describe("auth email/password toggle integration", () => {
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			bootstrapEnv,
 			{
 				method: "POST",
@@ -33,7 +33,7 @@ describe("auth email/password toggle integration", () => {
 			AUTH_EMAIL_PASSWORD: "disabled",
 		};
 
-		const signIn = await requestWithEnv("/api/auth/sign-in/email", disabledEnv, {
+		const signIn = await requestWithEnv("/v1/auth/sign-in/email", disabledEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ email, password }),
@@ -55,7 +55,7 @@ describe("auth email/password toggle integration", () => {
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
