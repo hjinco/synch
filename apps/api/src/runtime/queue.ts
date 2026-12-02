@@ -1,6 +1,7 @@
 import { readPolarProductIdsByPlanId } from "../billing/adapters/outbound/product-ids";
 import {
 	readCloudflareProfile,
+	readVersionHistoryRetentionDays,
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
 import { isCommunityEdition } from "../config/deployment-profile";
@@ -33,6 +34,7 @@ export function createQueueConsumer(env: CloudflareRuntimeEnv): QueueConsumer {
 	const vaults = new DrizzleVaultStore(db);
 	const subscriptions = createSubscriptionService(db, {
 		selfHosted: isCommunityEdition(profile),
+		selfHostedVersionHistoryRetentionDays: readVersionHistoryRetentionDays(env),
 		productIdsByPlanId: readPolarProductIdsByPlanId(env),
 		vaultReader: vaults,
 		vaultPolicyWriter: new CoordinatorVaultPolicyWriter(coordinatorProxyRepository),

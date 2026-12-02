@@ -231,7 +231,11 @@ export function createCoordinatorApplication(
 	);
 
 	return {
-		refreshVaultPolicy: (vaultId: string) => vaultService.refreshVaultPolicy(vaultId),
+		/** Self-hosted limits come from configuration; re-apply them when it changes. */
+		refreshSelfHostedVaultPolicy: async () => {
+			const policy = subscriptions.readSelfHostedPolicy();
+			if (policy) await vaultService.refreshStoredVaultPolicy(policy.limits);
+		},
 		authorizeSyncAccess: async (input: VerifiedVaultAccess) =>
 			syncAccess.authorizeVerified(input),
 		app: createCoordinatorApp({

@@ -35,18 +35,23 @@ export class SubscriptionService
 {
 	constructor(private readonly config: SubscriptionServiceConfig = {}) {}
 
+	/** The self-hosted policy, which comes from configuration alone; null when managed. */
+	readSelfHostedPolicy() {
+		if (!this.config.selfHosted) return null;
+		const policy = getSubscriptionPlanPolicy("self_hosted");
+		return {
+			...policy,
+			limits: {
+				...policy.limits,
+				versionHistoryRetentionDays:
+					this.config.selfHostedVersionHistoryRetentionDays ?? policy.limits.versionHistoryRetentionDays,
+			},
+		};
+	}
+
 	async readOrganizationPolicy(organizationId: string) {
-		if (this.config.selfHosted) {
-			const policy = getSubscriptionPlanPolicy("self_hosted");
-			return {
-				...policy,
-				limits: {
-					...policy.limits,
-					versionHistoryRetentionDays:
-						this.config.selfHostedVersionHistoryRetentionDays ?? policy.limits.versionHistoryRetentionDays,
-				},
-			};
-		}
+		const selfHostedPolicy = this.readSelfHostedPolicy();
+		if (selfHostedPolicy) return selfHostedPolicy;
 		if (!this.config.dataReader) {
 			return getSubscriptionPlanPolicy("free");
 		}

@@ -2,6 +2,7 @@ import { readPolarProductIdsByPlanId } from "../billing/adapters/outbound/produc
 import { createApiApplication } from "../composition/create-api-application";
 import {
 	parseCloudflareHttpConfig,
+	readVersionHistoryRetentionDays,
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
 import { CloudflareSubscriptionPolicyRefreshQueue } from "../subscription/adapters/outbound/cloudflare-subscription-policy-refresh-queue";
@@ -57,6 +58,7 @@ export function createRuntimeApp(env: CloudflareRuntimeEnv, request: Request) {
 				config.profile.edition === "managed" ? env.ADMIN_TOKEN : undefined,
 			syncTokenTtlSeconds: env.SYNC_TOKEN_TTL_SECONDS,
 			productIdsByPlanId,
+			selfHostedVersionHistoryRetentionDays: readVersionHistoryRetentionDays(env),
 			billing: {
 				accessToken: env.POLAR_ACCESS_TOKEN,
 				webhookSecret: env.POLAR_WEBHOOK_SECRET,

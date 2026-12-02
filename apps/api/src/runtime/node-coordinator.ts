@@ -95,7 +95,7 @@ export function createNodeCoordinatorRuntime(
 		await storage.migrate();
 		// Node policies are process configuration. Refresh lazily opened existing
 		// vaults before requests or maintenance; historical expiry dates stay intact.
-		await application.refreshVaultPolicy(vaultId);
+		await application.refreshSelfHostedVaultPolicy();
 		await maintenanceScheduler.ensureArmed();
 	})();
 

@@ -88,11 +88,22 @@ export class VaultService {
 		this.vaultStateStore.ensureVaultState(vaultId, initialLimits);
 	}
 
-	/** Refresh persisted limits without creating state for an unknown or purged vault. */
-	async refreshVaultPolicy(vaultId: string): Promise<void> {
-		if (!this.vaultStateStore.vaultStateExistsFor(vaultId)) return;
-		const limits = await this.initialVaultLimitReader.readInitialVaultLimits(vaultId);
-		await this.applyVaultPolicy(vaultId, limits);
+	/**
+	 * Apply limits to the vault this coordinator already holds, if they differ
+	 * from the stored ones. Does nothing for an uninitialized or purged vault.
+	 */
+	async refreshStoredVaultPolicy(limits: VaultStateLimits): Promise<{ applied: boolean }> {
+		const vaultId = this.vaultStateStore.readVaultId();
+		if (!vaultId) return { applied: false };
+		const current = this.vaultStateStore.readVaultLimits();
+		if (
+			current.storageLimitBytes === limits.storageLimitBytes &&
+			current.maxFileSizeBytes === limits.maxFileSizeBytes &&
+			current.versionHistoryRetentionDays === limits.versionHistoryRetentionDays
+		) {
+			return { applied: false };
+		}
+		return this.applyVaultPolicy(vaultId, limits);
 	}
 
 	async detachLocalVault(session: SocketSession): Promise<void> {

@@ -2,6 +2,7 @@ import { readPolarProductIdsByPlanId } from "../billing/adapters/outbound/produc
 import { createCoordinatorApplication } from "../composition/create-coordinator-application";
 import {
 	readCloudflareProfile,
+	readVersionHistoryRetentionDays,
 	type CloudflareRuntimeEnv,
 } from "../config/cloudflare";
 import { createDb } from "../db/client";
@@ -36,10 +37,14 @@ export function createCoordinatorRuntime(
 			productIdsByPlanId: readPolarProductIdsByPlanId(env),
 			syncTokenSecret: env.SYNC_TOKEN_SECRET,
 			syncTokenTtlSeconds: env.SYNC_TOKEN_TTL_SECONDS,
+			selfHostedVersionHistoryRetentionDays: readVersionHistoryRetentionDays(env),
 		},
 	);
 	const ready = ctx.blockConcurrencyWhile(async (): Promise<void> => {
 		await storage.migrate();
+		// Pick up self-hosted policy changes for existing vaults. Local only and
+		// a no-op unless the limits changed, so it is safe on every wake.
+		await application.refreshSelfHostedVaultPolicy();
 		await maintenanceScheduler.ensureArmed();
 	});
 

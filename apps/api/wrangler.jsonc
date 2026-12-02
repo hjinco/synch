@@ -62,6 +62,8 @@
 	"vars": {
 		"SYNC_TOKEN_TTL_SECONDS": 120,
 		"SELF_HOSTED": true
+		// Version history retention in days (1-36500, default 1). See .env.example.
+		// "VERSION_HISTORY_RETENTION_DAYS": 30
 	},
 	"triggers": {
 		"crons": ["*/5 * * * *"]
