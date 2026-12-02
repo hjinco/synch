@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { authReturnTo, supportedReturnUri } from "./navigation";
-import { normalizeLocale, translator } from "./i18n";
+import { getLocale, normalizeLocale, translator } from "./i18n";
 import { responseError } from "./api";
 
 describe("authentication navigation", () => {
@@ -47,8 +47,21 @@ it("normalizes supported language variants and loads translated parameters", asy
   expect(normalizeLocale("fr-FR")).toBe("");
   const t = await translator("vaults", "ko");
   expect(t("title")).toBe("원격 vault");
-  expect(t("countMany", { count: 3 })).toContain("3");
+  expect(t("passwordMinLength", { count: 3 })).toContain("3");
 });
+it("honors explicit language, then the browser's supported preferences", () => {
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(["fr-FR", "zh-MO", "de"]);
+  expect(getLocale("?lang=ja")).toBe("ja");
+  expect(getLocale("?lang=unsupported")).toBe("zh-tw");
+  expect(getLocale("")).toBe("zh-tw");
+  expect(normalizeLocale("zh-Hans-HK")).toBe("zh-cn");
+});
+
+it("substitutes user-provided text literally", async () => {
+  const t = await translator("vaults", "ko");
+  expect(t("vaultActions", { name: "$& {name}" })).toContain("$& {name}");
+});
+
 it("keeps structured API error objects out of rendered messages", () => {
   expect(
     responseError({ error: { message: "Denied" } }, "Fallback", 403).message,

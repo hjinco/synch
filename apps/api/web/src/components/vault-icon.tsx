@@ -1,12 +1,45 @@
-/** Decorative vault mark shared by the two management views. */
-export function VaultIcon() {
+import { Safe } from "@untitledui/icons";
+import { cn } from "@/lib/utils";
+import { useShape } from "@/lib/shape-context";
+import { surfaceClasses } from "@/lib/surface-classes";
+import { useSurface } from "@/lib/surface-context";
+
+export function VaultIcon({
+  active = false,
+  tone = "default",
+  size = "default",
+}: {
+  active?: boolean;
+  tone?: "default" | "warning" | "danger";
+  size?: "default" | "sm";
+}) {
+  const shape = useShape();
+  const surface = useSurface();
+  const vesselLevel = Math.min(surface + 1, 8);
+  const compact = size === "sm";
+
   return (
-    <span className="vault-icon" aria-hidden="true">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="4" y="3" width="16" height="18" rx="3" />
-        <circle cx="12" cy="12" r="3" />
-        <path d="M12 7v2m0 6v2m-5-5h2m6 0h2" />
-      </svg>
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid shrink-0 place-items-center transition-colors duration-80",
+        surfaceClasses(vesselLevel, 2),
+        shape.item,
+        compact ? "size-7" : "size-9",
+        tone === "danger"
+          ? "text-destructive"
+          : tone === "warning"
+            ? "text-[color:var(--warning)]"
+            : active
+              ? "text-foreground"
+              : "text-muted-foreground",
+      )}
+    >
+      <Safe
+        width={compact ? 14 : 17}
+        height={compact ? 14 : 17}
+        strokeWidth={active ? 1.9 : 1.5}
+      />
     </span>
   );
 }

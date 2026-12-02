@@ -1,45 +1,26 @@
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { defineConfig } from "vite";
+import { resolve } from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
 
-const root = fileURLToPath(new URL("./web", import.meta.url));
-const pages = [
-  "signin",
-  "signup",
-  "device",
-  "vaults",
-  "organizations",
-  "invitations",
-];
+const webRoot = resolve(import.meta.dirname, "web");
+// Keep the browser's Host header for Better Auth's origin check.
+const apiProxy = { target: "http://127.0.0.1:8787", changeOrigin: false };
+
 export default defineConfig({
-  root,
+  root: webRoot,
   publicDir: "static",
-  appType: "mpa",
-  plugins: [react()],
-  build: {
-    outDir: "../public",
-    emptyOutDir: true,
-    target: "es2020",
-    rolldownOptions: {
-      input: Object.fromEntries(
-        pages.map((page) => [page, path.join(root, `${page}.html`)]),
-      ),
-    },
+  resolve: { tsconfigPaths: true },
+  plugins: [tanstackStart({ spa: { maskPath: "/signin" } }), tailwindcss(), react()],
+  // Wrangler watches web/ for source changes. Keep prerender output outside it.
+  build: { outDir: resolve(import.meta.dirname, "dist/web"), target: "es2022" },
+  environments: {
+    client: { build: { outDir: resolve(import.meta.dirname, "public"), emptyOutDir: true } },
   },
   server: {
     host: "127.0.0.1",
-    port: 5173,
     strictPort: true,
-    proxy: Object.fromEntries(
-      ["/api", "/v1"].map((prefix) => [
-        prefix,
-        {
-          target: "http://127.0.0.1:8787",
-          // Preserve the browser origin. The API explicitly trusts the dev UI origin.
-          changeOrigin: false,
-        },
-      ]),
-    ),
+    proxy: { "/api": apiProxy, "/v1": apiProxy },
   },
 });

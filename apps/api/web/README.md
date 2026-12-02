@@ -1,10 +1,15 @@
 # API web UI
 
-The six existing routes (`/signin`, `/signup`, `/device`, `/vaults`,
-`/organizations`, `/invitations`) are a Vite + React + TypeScript multi-page app.
-Each HTML entry mounts its page; shared components, API helpers, styles, and
-translation catalogs live under `src/`. There is no SPA fallback: missing API
-routes must keep returning API errors on both Cloudflare and Node.
+TanStack Start serves file-based routes in SPA mode. Fluid Functionalism components, Tailwind v4 theme
+tokens, a fixed dark theme, and local Inter fonts are shared with Storybook. Register new UI paths
+in `src/config/public-ui-paths.mjs` under the API package so Cloudflare and Node
+can serve direct links to those routes. Other missing paths retain API errors.
+
+Vault management lives at `/o/:organizationId/vaults`. The legacy
+`/vaults` link opens the account’s last selected organization in this browser,
+or its default membership on the first visit. An organization-specific link
+keeps its URL when the viewer lacks access. The account menu lists the
+organizations they can manage.
 
 ## Build and deployment
 

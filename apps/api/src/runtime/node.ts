@@ -1,3 +1,4 @@
+import { isOrganizationVaultsPath, publicUiPaths } from "../config/public-ui-paths.mjs";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { Context, Env } from "hono";
 import { createClient } from "@libsql/client";
@@ -17,19 +18,12 @@ import { NodeCoordinatorNamespace } from "./node-coordinator-namespace";
 
 const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle");
 
-// On Cloudflare, `wrangler.jsonc`'s "assets" binding serves apps/api/public/*
-// ahead of the Worker entirely. There's no equivalent outside Workers, so the
-// Node runtime serves that directory itself. `html_handling: "drop-trailing-slash"`
-// maps extensionless routes (e.g. /device -> device.html) that the
-// device-authorization flow and the auth pages link to.
 const PUBLIC_DIR = resolveNodeAsset("public");
 
 function rewritePublicAssetPath(urlPath: string): string {
-	const relative = urlPath.replace(/^\/+|\/+$/g, "");
-	if (relative === "" || path.posix.extname(relative) !== "") {
-		return relative;
-	}
-	return `${relative}.html`;
+  const pathname = urlPath.replace(/\/+$/, "");
+  if (publicUiPaths.includes(pathname) || isOrganizationVaultsPath(pathname)) return "_shell.html";
+  return pathname.replace(/^\/+/, "");
 }
 
 export interface NodeRuntimeConfig {

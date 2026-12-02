@@ -1,6 +1,6 @@
 import type { VaultAuthorizationFacts } from "../../../domain/policy";
 import type {
-	VaultBootstrapRecord, VaultKeyEnvelope, VaultKeyWrapperInput, VaultKeyWrapperRecord, VaultRecord,
+	VaultBootstrapRecord, VaultKeyEnvelope, VaultKeyWrapperInput, VaultKeyWrapperRecord, VaultListOptions, VaultRecord,
 } from "../../dto/vault-types";
 import type { VaultLifecycleStore } from "./vault-lifecycle-store";
 
@@ -8,7 +8,7 @@ export interface VaultStore extends Pick<VaultLifecycleStore, "markVaultDeletion
 	readVaultAuthorizationFacts(userId: string, vaultId: string): Promise<VaultAuthorizationFacts>;
 	listVaultsForUser(
 		userId: string,
-		options?: { includeDeleting?: boolean },
+		options?: VaultListOptions,
 	): Promise<VaultRecord[]>;
 	readAccessibleVaultForUser(userId: string, vaultId: string): Promise<VaultRecord | null>;
 	readVaultBootstrapForUser(userId: string, vaultId: string): Promise<VaultBootstrapRecord | null>;

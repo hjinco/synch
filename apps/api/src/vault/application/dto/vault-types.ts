@@ -15,3 +15,8 @@ export type VaultPurgeResult = {
 	vaultId: string;
 	deletionStatus: "queued";
 };
+
+export interface VaultListOptions {
+	includeDeleting?: boolean;
+	organizationId?: string;
+}

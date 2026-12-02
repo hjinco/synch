@@ -1,11 +1,7 @@
 export type Role = "owner" | "admin" | "member";
 export type AccessStatus = "active" | "pending_key" | "revoked";
 export type InvitationStatus =
-  | "pending"
-  | "expired"
-  | "canceled"
-  | "rejected"
-  | "accepted";
+  "pending" | "expired" | "canceled" | "rejected" | "accepted";
 export interface OrganizationSummary {
   id: string;
   name: string;
@@ -44,4 +40,38 @@ export function canManage(
 }
 export function organizationPath(id: string, suffix = ""): string {
   return `/v1/organizations/${encodeURIComponent(id)}${suffix}`;
+}
+
+export function organizationVaultsPath(id: string) {
+  return `/o/${encodeURIComponent(id)}/vaults`;
+}
+
+// Memberships arrive oldest first, matching the API's default for vault creation.
+export function preferredOrganization(
+  organizations: OrganizationSummary[],
+  userId: string,
+  requested?: string | null,
+) {
+  const remembered = rememberedOrganization(userId);
+  return (
+    organizations.find((item) => item.id === requested) ??
+    organizations.find((item) => item.id === remembered) ??
+    organizations[0]
+  );
+}
+
+function rememberedOrganization(userId: string) {
+  try {
+    return localStorage.getItem(`synch.organization.${userId}`);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberOrganization(userId: string, organizationId: string) {
+  try {
+    localStorage.setItem(`synch.organization.${userId}`, organizationId);
+  } catch {
+    // The route still carries the selection when browser storage is unavailable.
+  }
 }

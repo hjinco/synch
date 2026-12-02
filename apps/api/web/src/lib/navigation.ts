@@ -1,3 +1,5 @@
+import { isLocalizedPath } from "./i18n";
+
 export function localUrl(
   path: string,
   locale: string,
@@ -21,9 +23,15 @@ export function authReturnTo(locale: string, href = location.href): string {
   if (!requested.trim()) return fallback.toString();
   try {
     const parsed = new URL(requested, current);
-    return parsed.origin === current.origin
-      ? parsed.toString()
-      : fallback.toString();
+    if (parsed.origin !== current.origin) return fallback.toString();
+    if (
+      current.searchParams.has("lang") &&
+      !parsed.searchParams.has("lang") &&
+      isLocalizedPath(parsed.pathname)
+    ) {
+      parsed.searchParams.set("lang", locale);
+    }
+    return parsed.toString();
   } catch {
     return fallback.toString();
   }

@@ -1,3 +1,4 @@
+import { bodyClassName, FluidRoot } from "../web/src/components/fluid-root";
 import type { Preview } from "@storybook/react-vite";
 import { initialize, mswLoader } from "msw-storybook-addon";
 import { defaults } from "../web/stories/mocks";
@@ -6,6 +7,7 @@ import "../web/src/styles.css";
 initialize({ onUnhandledRequest: "bypass" }, defaults);
 
 const preview: Preview = {
+  decorators: [(Story) => <FluidRoot><Story /></FluidRoot>],
   loaders: [mswLoader],
   parameters: {
     layout: "fullscreen",
@@ -22,6 +24,8 @@ const preview: Preview = {
   },
   beforeEach({ parameters }) {
     const locale = typeof parameters.locale === "string" ? parameters.locale : "en";
+    document.body.classList.add(...bodyClassName.split(" "));
+    document.documentElement.classList.add("dark");
     document.documentElement.lang = locale;
     const original = location.href;
     const url = new URL(original);

@@ -1,57 +1,135 @@
-import { useEffect, useRef } from "react";
-import { BusyButton } from "./common";
-import type { User } from "../lib/api";
-import type { Translator } from "../lib/i18n";
+import type { OrganizationSummary } from "../lib/organizations";
+import { LogOut01 } from "@untitledui/icons";
+import {
+  DropdownMenu,
+  DropdownContent,
+  DropdownTrigger,
+  DropdownLabel,
+} from "./ui/dropdown";
+import { MenuItem } from "./ui/menu-item";
+import { Button } from "./ui/button";
+import { icons } from "../lib/icons";
+import { cn } from "@/lib/utils";
+import { fontWeights } from "@/lib/font-weight";
+import { surfaceClasses } from "@/lib/surface-classes";
+import { typeClass } from "@/lib/size-context";
+import { ApiError, signOut, type User } from "../lib/api";
+import { useState } from "react";
+import { signIn } from "../lib/navigation";
+import { Status } from "./common";
 
-export function AccountMenu({ user, t, busy, onSignOut }: {
+export function AccountMenu({
+  user,
+  t,
+  locale,
+  disabled = false,
+  organizations,
+  selectedId,
+  onSelect,
+  settings,
+}: {
   user: User;
-  t: Translator<"vaults">;
-  busy: boolean;
-  onSignOut: () => void;
+  t: (
+    key: "signedIn" | "signOut" | "unableToSignOut" | "organization",
+  ) => string;
+  locale: string;
+  disabled?: boolean;
+  organizations: OrganizationSummary[];
+  selectedId: string | null;
+  onSelect: (organizationId: string) => void;
+  settings?: { label: string; open: () => void };
 }) {
-  const menu = useRef<HTMLDetailsElement>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState("");
+  const busy = disabled || loggingOut;
+
+  async function logout() {
+    if (busy) return;
+    setLoggingOut(true);
+    setError("");
+    try {
+      await signOut(t("unableToSignOut"));
+      signIn(locale);
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError ? cause.message : t("unableToSignOut"),
+      );
+      setLoggingOut(false);
+    }
+  }
+
   const name = user.name || user.email || t("signedIn");
   const initial = Array.from(name.trim())[0]?.toLocaleUpperCase() || "?";
 
-  useEffect(() => {
-    function dismiss(event: PointerEvent) {
-      if (menu.current && !menu.current.contains(event.target as Node)) {
-        menu.current.open = false;
-      }
-    }
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, []);
+  const choices = organizations.length === 1 && organizations[0].id === selectedId ? [] : organizations;
+  const checked = choices.findIndex((item) => item.id === selectedId);
 
   return (
-    <details
-      ref={menu}
-      className="account-menu"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && menu.current?.open) {
-          menu.current.open = false;
-          menu.current.querySelector("summary")?.focus();
-        }
-      }}
-    >
-      <summary className="account-trigger" aria-label={name}>
-        <span className="account-avatar" aria-hidden="true">{initial}</span>
-        <svg className="account-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m8 10 4 4 4-4" />
-        </svg>
-      </summary>
-      <div className="account-panel">
-        <div className="account-identity">
-          <p className="account-name">{name}</p>
-          {user.email && user.email !== name && <p className="account-email">{user.email}</p>}
-        </div>
-        <BusyButton busy={busy} id="logout" type="button" className="account-signout" disabled={busy} onClick={onSignOut}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m6-12 4 4-4 4m-8-4h12" />
-          </svg>
-          {t("signOut")}
-        </BusyButton>
-      </div>
-    </details>
+    <div className="ms-auto grid min-w-0 justify-items-end gap-2">
+      <DropdownMenu disabled={busy}>
+        <DropdownTrigger
+          render={
+            <Button
+              variant="ghost"
+              aria-label={name}
+              trailingIcon={icons["chevron-down"]}
+            />
+          }
+        >
+          <span
+            className={cn(
+              surfaceClasses(3, 2),
+              typeClass("caption", "compact"),
+              "grid size-5 shrink-0 place-items-center rounded-full text-foreground",
+            )}
+            style={{ fontVariationSettings: fontWeights.semibold }}
+            aria-hidden="true"
+          >
+            {initial}
+          </span>
+        </DropdownTrigger>
+        <DropdownContent
+          align="end"
+          className="w-max min-w-36 max-w-[min(13rem,var(--available-width))]"
+          checkedIndex={checked >= 0 ? checked : undefined}
+        >
+          <DropdownLabel className="mb-2 grid gap-0.5">
+            <span className="truncate">{name}</span>
+            {user.email && user.email !== name && (
+              <span className="truncate">{user.email}</span>
+            )}
+          </DropdownLabel>
+          {choices.length > 0 && (
+            <DropdownLabel>{t("organization")}</DropdownLabel>
+          )}
+          {choices.map((item, index) => (
+            <MenuItem
+              key={item.id}
+              index={index}
+              label={item.name}
+              checked={item.id === selectedId}
+              onSelect={() => {
+                if (item.id !== selectedId) onSelect(item.id);
+              }}
+            />
+          ))}
+          {settings && (
+            <MenuItem
+              index={choices.length}
+              label={settings.label}
+              onSelect={settings.open}
+            />
+          )}
+          <MenuItem
+            index={choices.length + (settings ? 1 : 0)}
+            icon={LogOut01}
+            label={t("signOut")}
+            disabled={busy}
+            onSelect={() => void logout()}
+          />
+        </DropdownContent>
+      </DropdownMenu>
+      <Status id="sign-out-error" message={error} tone="error" />
+    </div>
   );
 }

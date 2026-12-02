@@ -3,6 +3,7 @@ import type {
 	VaultKeyEnvelope,
 	VaultKeyWrapperInput,
 	VaultKeyWrapperRecord,
+	VaultListOptions,
 	VaultPurgeResult,
 	VaultRecord,
 } from "../../dto/vault-types";
@@ -10,7 +11,7 @@ import type {
 export interface VaultService {
 	listVaults(
 		userId: string,
-		options?: { includeDeleting?: boolean },
+		options?: VaultListOptions,
 	): Promise<VaultRecord[]>;
 	createVault(
 		userId: string,

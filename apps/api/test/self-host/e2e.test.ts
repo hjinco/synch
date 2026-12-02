@@ -558,7 +558,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			}
 		}
 
-		for (const page of ["/device", "/signin", "/signup", "/vaults", "/organizations", "/invitations"]) {
+		for (const page of ["/device", "/signin", "/signup", "/vaults", "/organizations", "/o/team/vaults", "/o/team/vaults/", "/invitations"]) {
 			const response = await fetch(`${baseUrl}${page}`);
 			expect(response.status, page).toBe(200);
 			expect(response.headers.get("content-type"), page).toMatch(/^text\/html/);

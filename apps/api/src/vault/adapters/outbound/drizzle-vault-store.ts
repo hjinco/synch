@@ -1,3 +1,4 @@
+import type { VaultListOptions } from "../../application/dto/vault-types";
 import { VaultApplicationError } from "../../application/errors/vault-errors";
 import { and, asc, count, eq, getTableColumns, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
@@ -70,7 +71,7 @@ export class DrizzleVaultStore implements VaultStore, VaultLifecycleStore {
 
 	async listVaultsForUser(
 		userId: string,
-		options: { includeDeleting?: boolean } = {},
+		options: VaultListOptions = {},
 	): Promise<VaultRecord[]> {
 		const deletionFilter = options.includeDeleting
 			? undefined
@@ -85,6 +86,7 @@ export class DrizzleVaultStore implements VaultStore, VaultLifecycleStore {
 			.where(
 				and(
 					eq(schema.member.userId, userId),
+					options.organizationId !== undefined ? eq(schema.vault.organizationId, options.organizationId) : undefined,
 					deletionFilter,
 				),
 			)

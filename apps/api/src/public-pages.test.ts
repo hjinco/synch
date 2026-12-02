@@ -15,27 +15,27 @@ const localesDir = new URL("../web/src/locales/", import.meta.url);
 type Catalog = Record<string, Record<string, string>>;
 
 describe("built API public pages", () => {
-  it.each(pages)(
-    "serves %s with existing module, stylesheet, and favicon assets",
-    async (page) => {
-      const html = await readFile(new URL(`${page}.html`, publicDir), "utf8");
-      expect(html).toContain('<div id="root"></div>');
-      expect(html).toMatch(
-        /<script type="module"[^>]*src="\/assets\/[^\"]+\.js"/,
-      );
-      expect(html).toMatch(
-        /<link rel="stylesheet"[^>]*href="\/assets\/[^\"]+\.css"/,
-      );
-      expect(html).toContain('href="/favicon.ico"');
-      for (const [, asset] of html.matchAll(/(?:src|href)="\/([^\"]+)"/g)) {
-        expect((await stat(new URL(asset, publicDir))).isFile(), asset).toBe(
-          true,
-        );
-      }
-      expect(html).not.toContain("/src/");
-      expect(html).not.toContain("<script>");
-    },
-  );
+  it("builds the shared shell with local scripts, styles and favicon", async () => {
+    const html = await readFile(new URL("_shell.html", publicDir), "utf8");
+    expect(html).toMatch(/<html[^>]+class="dark"/);
+    expect(html).toMatch(/<script type="module"[^>]*src="\/assets\/[^"]+\.js"/);
+    for (const [tag] of html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)) {
+      expect(tag).toMatch(/\ssrc="\/assets\/[^"]+\.js"[^>]*><\/script>$/i);
+    }
+    expect(html).toMatch(/<link rel="stylesheet"[^>]*href="\/assets\/[^"]+\.css"/);
+    expect(html).toContain('href="/favicon.ico"');
+    for (const [, asset] of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) {
+      expect((await stat(new URL(asset, publicDir))).isFile(), asset).toBe(true);
+    }
+    expect(html).not.toContain("/src/");
+  });
+
+  it("rewrites only UI routes to the shell on Cloudflare", async () => {
+    const redirects = await readFile(new URL("_redirects", publicDir), "utf8");
+    expect(redirects.trim().split("\n").sort()).toEqual(
+      [...pages, "o/:organizationId/vaults"].flatMap((page) => [`/${page} /_shell 200`, `/${page}/ /_shell 200`]).sort(),
+    );
+  });
 });
 
 describe("API page translation catalogs", () => {

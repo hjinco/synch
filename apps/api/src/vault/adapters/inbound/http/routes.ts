@@ -21,7 +21,10 @@ export function registerVaultRoutes(
 	app.get("/v1/vaults", ensureAuthenticatedSession, async (c) => {
 		const user = c.var.user;
 		const includeDeleting = c.req.query("includeDeleting") === "true";
-		const vaults = await deps.vaultService.listVaults(user.id, { includeDeleting });
+		const vaults = await deps.vaultService.listVaults(user.id, {
+			includeDeleting,
+			organizationId: c.req.query("organizationId"),
+		});
 
 		return c.json({
 			vaults: vaults.map((vault) => ({

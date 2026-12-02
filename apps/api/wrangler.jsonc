@@ -13,7 +13,7 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
-	// Vite builds the React MPA before dev, dry-run builds, and deploys.
+	// Vite builds the TanStack Start SPA before dev, dry-run builds, and deploys.
 	"build": { "command": "pnpm run build:public", "watch_dir": "./web" },
 	"migrations": [
 		{

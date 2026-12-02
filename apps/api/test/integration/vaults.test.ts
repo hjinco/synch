@@ -44,6 +44,21 @@ describe("vault integration", () => {
 		).toBe(1);
 	});
 
+	it("scopes vault listings to the requested organization and account", async () => {
+		const first = await signUpAndCreateVault();
+		const other = await signUpAndCreateVault();
+		const list = async (organizationId: string) => {
+			const query = new URLSearchParams({ organizationId, includeDeleting: "true" });
+			const result = await jsonRequest<{ vaults: { id: string }[] }>(`/v1/vaults?${query}`, {
+				headers: { cookie: first.sessionCookie },
+			});
+			expect(result.response.status).toBe(200);
+			return result.json?.vaults.map((vault) => vault.id);
+		};
+		expect(await list(first.organizationId)).toEqual([first.vaultId]);
+		expect(await list(other.organizationId)).toEqual([]);
+	});
+
 	it("returns the visible wrappers in the bootstrap response", async () => {
 		const primary = await signUpAndCreateVault();
 

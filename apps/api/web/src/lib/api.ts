@@ -18,7 +18,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {
@@ -71,6 +71,7 @@ export async function request<T>(
         }),
   });
   const value = await readJson(response);
+  options.signal?.throwIfAborted();
   if (!response.ok) {
     if (response.status === 401 && options.redirectUnauthorized !== false)
       signIn(getLocale());

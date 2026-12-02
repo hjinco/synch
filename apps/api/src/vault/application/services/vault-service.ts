@@ -8,6 +8,7 @@ import type {
 	VaultKeyEnvelope,
 	VaultKeyWrapperInput,
 	VaultKeyWrapperRecord,
+	VaultListOptions,
 	VaultPurgeResult,
 	VaultRecord,
 } from "../dto/vault-types";
@@ -26,7 +27,7 @@ export class VaultApplicationService implements VaultService {
 
 	async listVaults(
 		userId: string,
-		options: { includeDeleting?: boolean } = {},
+		options: VaultListOptions = {},
 	): Promise<VaultRecord[]> {
 		return await this.store.listVaultsForUser(userId, options);
 	}
