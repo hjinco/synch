@@ -45,11 +45,12 @@ class PresenceCaretWidget extends WidgetType {
     return this.label === other.label && this.color === other.color;
   }
 
-  toDOM(): HTMLElement {
-    const caret = createWidgetSpan("synch-presence-caret");
+  toDOM(view: EditorView): HTMLElement {
+    const body = view.dom.ownerDocument.body;
+    const caret = body.createSpan({ cls: "synch-presence-caret" });
     caret.style.borderLeftColor = this.color;
     caret.setAttribute("contenteditable", "false");
-    const tag = createWidgetSpan("synch-presence-caret-label");
+    const tag = body.createSpan({ cls: "synch-presence-caret-label" });
     // Mobile editing can absorb widget text nodes into the document. Keep the
     // name out of DOM text and render it as CSS-generated content instead.
     tag.setAttribute("data-label", this.label);
@@ -135,16 +136,6 @@ export function getMarkdownEditorView(view: {
     return null;
   }
   return editorView as EditorView;
-}
-
-function createWidgetSpan(className: string): HTMLSpanElement {
-  const body = document.body as HTMLElement & {
-    createSpan?: (options: { cls: string }) => HTMLSpanElement;
-  };
-  if (!body.createSpan) {
-    throw new Error("Cannot create presence caret element");
-  }
-  return body.createSpan({ cls: className });
 }
 
 export function applyRemotePresence(
