@@ -4,7 +4,7 @@ import { Banner, BannerActions, BannerDescription, BannerTitle } from "@/compone
 import { Badge } from "@/components/ui/badge";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { AuthProviders } from "../../../src/auth/page-data";
+import type { AuthProviders } from "../../../src/server/features/auth/page-data";
 import { useEffect, useState, type SubmitEvent } from "react";
 import {
   BusyButton,

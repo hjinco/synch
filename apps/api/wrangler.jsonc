@@ -8,7 +8,7 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "synch-api",
-	"main": "src/index.ts",
+	"main": "src/deploy/targets/cloudflare-community/worker.ts",
 	"compatibility_date": "2026-04-14",
 	"compatibility_flags": [
 		"nodejs_compat"
@@ -61,7 +61,6 @@
 	],
 	"vars": {
 		"SYNC_TOKEN_TTL_SECONDS": 120,
-		"SELF_HOSTED": true,
 		"VERSION_HISTORY_RETENTION_DAYS": 1
 	},
 	"triggers": {
@@ -76,6 +75,7 @@
 	},
 	"env": {
 		"managed": {
+			"main": "src/deploy/targets/cloudflare-managed/worker.ts",
 			"triggers": {
 				"crons": [
 					"*/5 * * * *",
@@ -147,7 +147,6 @@
 			],
 			"vars": {
 				"SYNC_TOKEN_TTL_SECONDS": 120,
-				"SELF_HOSTED": false,
 				"WWW_BASE_URL": "https://synch.run"
 			},
 			"secrets": {

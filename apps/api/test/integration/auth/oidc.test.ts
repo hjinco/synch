@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../src/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../src/server/features/auth/oidc-diagnostics";
 import { uniqueId } from "../../helpers/api";
 import type { FakeIdp } from "../../helpers/fake-idp";
 import {
@@ -139,7 +139,7 @@ describe("auth OIDC integration", () => {
 		// identities; the allowlist still gates passwords) requires exercising
 		// both paths against one configuration, not two separately-asserted files.
 		const testEnv = oidcTestEnv(idp, {
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: "unrelated-allowlisted-user@example.com",
 		});
@@ -173,7 +173,7 @@ describe("auth OIDC integration", () => {
 	it("leaves OIDC unreachable and genericOAuth unregistered when OIDC env is unset", async () => {
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			DEV_MODE: true,
 			OIDC_DISCOVERY_URL: undefined,
 			OIDC_CLIENT_ID: undefined,
@@ -208,7 +208,7 @@ describe("auth OIDC integration", () => {
 		const deniedEmail = `${uniqueId("form-post-denied")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: allowedEmail,
 		};
@@ -233,7 +233,7 @@ describe("auth OIDC integration", () => {
 		const deniedEmail = `${uniqueId("diagnostic-denied")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: "unrelated-allowlisted-user@example.com",
 		};
@@ -265,7 +265,7 @@ describe("auth OIDC integration", () => {
 function oidcTestEnv(idp: FakeIdp, overrides: Partial<RuntimeTestEnv> = {}): RuntimeTestEnv {
 	return {
 		...env,
-		SELF_HOSTED: false,
+		target: "managed",
 		// Bypasses the managed-edition email-verification requirement so these
 		// tests do not also need an EMAIL binding to construct Better Auth.
 		DEV_MODE: true,

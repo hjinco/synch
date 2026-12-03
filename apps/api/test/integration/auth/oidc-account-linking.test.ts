@@ -2,8 +2,8 @@ import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 
-import { createDb } from "../../../src/db/client";
-import * as schema from "../../../src/db/d1";
+import { createDb } from "../../../src/deploy/runtimes/cloudflare/app-db";
+import * as schema from "../../../src/server/db/d1";
 import { uniqueId } from "../../helpers/api";
 import type { FakeIdp } from "../../helpers/fake-idp";
 import {
@@ -198,7 +198,7 @@ describe("OIDC account linking", () => {
 function oidcTestEnv(idp: FakeIdp, allowedEmail = "owner@example.com"): RuntimeTestEnv {
 	return {
 		...env,
-		SELF_HOSTED: true,
+		target: "community",
 		AUTH_ALLOWED_EMAILS: allowedEmail,
 		OIDC_DISCOVERY_URL: idp.discoveryUrl,
 		OIDC_CLIENT_ID: idp.clientId,

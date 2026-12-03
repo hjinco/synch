@@ -2,7 +2,7 @@
 
 TanStack Start renders `/signin` and `/signup` on the server and serves the other UI routes through a static SPA shell. Fluid Functionalism components, Tailwind v4 theme
 tokens, a fixed dark theme, and local Inter fonts are shared with Storybook. Register new UI paths
-in `src/config/public-ui-paths.mjs` under the API package so Cloudflare and Node
+in `src/server/http/public-ui-paths.mjs` under the API package so Cloudflare and Node
 can serve direct links to those routes. Other missing paths retain API errors.
 
 Vault management lives at `/o/:organizationId/vaults`. The legacy

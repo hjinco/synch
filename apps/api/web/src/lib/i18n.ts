@@ -1,4 +1,4 @@
-import { isOrganizationVaultsPath } from "../../../src/config/public-ui-paths.mjs";
+import { isOrganizationVaultsPath } from "../../../src/server/http/public-ui-paths.mjs";
 import english from "../locales/en.json";
 
 export type Page = keyof typeof english;

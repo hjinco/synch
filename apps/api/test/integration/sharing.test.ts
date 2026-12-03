@@ -1,14 +1,14 @@
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "../../src/sync-access/application";
+} from "../../src/server/features/sync-access/application";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
-import { createDb } from "../../src/db/client";
-import { invitation, member, sharingRefresh } from "../../src/db/d1";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import { invitation, member, sharingRefresh } from "../../src/server/db/d1";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { createQueueConsumer } from "../../src/runtime";
+import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
 import {
 	apiRequest,
 	jsonRequest,

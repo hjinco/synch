@@ -12,7 +12,7 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
   ] as const)("enables the provider only with both credentials (%s, %s)", async (id, secret, enabled) => {
     const testEnv = {
       ...env,
-      SELF_HOSTED: true as const,
+      target: "community" as const,
       AUTH_ALLOWED_EMAILS: "owner@example.com",
       GOOGLE_CLIENT_ID: provider === "google" ? id : undefined,
       GOOGLE_CLIENT_SECRET: provider === "google" ? secret : undefined,
@@ -40,7 +40,7 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
 it("enables Google and GitHub together without publishing their credentials", async () => {
   const response = await requestWithEnv("/signin", {
     ...env,
-    SELF_HOSTED: true,
+    target: "community",
     AUTH_ALLOWED_EMAILS: "owner@example.com",
     ...{
       GOOGLE_CLIENT_ID: "google-client", GOOGLE_CLIENT_SECRET: "google-secret",

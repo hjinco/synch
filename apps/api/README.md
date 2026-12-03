@@ -8,29 +8,26 @@ adapters and runtime entrypoints.
 
 | Location | Responsibility |
 | --- | --- |
-| `src/index.ts`, `src/self-host.ts` | Cloudflare and Node entrypoints |
-| `src/runtime/` | HTTP, WebSocket, queue, scheduled-task and shutdown lifecycles |
-| `src/config/` | Environment parsing and deployment capabilities |
-| `src/composition/` | Construct service graphs and connect adapters to application ports |
-| `src/app.ts` | Register public HTTP routes and error mapping |
-| `src/auth/` | Better Auth integration, sessions and sign-in policies |
-| `src/vault/` | Vault catalog, password wrappers, retention and purge |
-| `src/sharing/` | Organization membership, invitations, key setup and access revocation |
-| `src/subscription/`, `src/billing/` | Entitlements and payment-provider integration |
-| `src/sync-access/` | Issue and verify sync tokens |
-| `src/sync-blob-transfer/` | Transfer encrypted objects and coordinate staging |
-| `src/sync-coordinator/` | Per-vault mutations, history, sockets, maintenance and repair |
-| `src/platform/` | Small shared transport utilities, email contracts and logging |
-| `src/db/`, `drizzle/`, `drizzle-do/` | Database schemas and migrations |
-| `web/` | Account and vault management UI; built into `public/` |
+| `src/server/features/` | Auth, billing, subscriptions, sharing, vaults, sync access, blob transfer and per-vault coordination |
+| `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
+| `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |
+| `src/server/db/`, `drizzle/`, `drizzle-do/` | Shared schemas and migrations |
+| `src/deploy/targets/` | Entrypoints for Cloudflare Managed, Cloudflare Community and Node Community |
+| `src/deploy/runtimes/` | Cloudflare and Node drivers, sockets, scheduling and lifecycle |
+| `src/deploy/editions/` | Managed billing and subscription policy, Community signup and configured vault limits |
+| `src/deploy/config/` | Shared environment parsing |
+| `web/` | Account and vault management UI built into `public/` |
 
 ## Dependency boundaries
 
 Feature `domain/` code holds policies and data rules. `application/` code orders
 use cases and depends on persistence/transport contracts. `adapters/` implements
 those contracts and translates HTTP, RPC, WebSocket, database and provider data.
-Construct concrete implementations in `composition/`; use `runtime/` for platform
-lifecycle concerns. Small features need not duplicate every directory level.
+Use `server/composition/` for common wiring. Each entrypoint in `deploy/targets/`
+combines an edition and a runtime. The default Wrangler target serves Community.
+The managed environment selects its own Worker and queue consumers. Existing
+Community installations can also load the Worker through `src/index.ts`.
+The sync testkit uses `src/self-host.ts` to launch Node across checkout versions. Small features need not duplicate every directory level.
 
 Application and domain code must not import HTTP handlers, database adapters,
 runtime entrypoints, or framework/provider SDKs. Pure shared types, policies,
@@ -41,8 +38,8 @@ contracts or shared domain policies rather than reaching into another adapter.
 
 ### Sharing
 
-`composition/features/create-sharing-feature.ts` selects the store and email
-adapter. `sharing/application/service.ts` binds the public methods of these
+`src/server/composition/features/create-sharing-feature.ts` selects the store and email
+adapter. `src/server/features/sharing/application/service.ts` binds the public methods of these
 focused services:
 
 - `authorization.ts`: organization membership, manager privileges and key-setup access.
@@ -68,8 +65,8 @@ Node shutdown cancels the timer but leaves persisted jobs recoverable on restart
 The parity tests exercise both adapters against real SQLite. Preserve the early
 return for an already-earlier job: scheduling from the mutation path should not
 rewrite the same job or reset its alarm. See the
-[coordinator guide](src/sync-coordinator/README.md) for transaction, blob accounting,
-purge and repair invariants, and the [billing guide](src/billing/README.md) for
+[coordinator guide](src/server/features/sync-coordinator/README.md) for transaction, blob accounting,
+purge and repair invariants, and the [billing guide](src/server/features/billing/README.md) for
 payment-provider boundaries.
 
 ## Validation

@@ -1,13 +1,16 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
-import { createDb } from "../../src/db/client";
-import * as schema from "../../src/db/d1";
-import { DrizzleSharingStore } from "../../src/sharing/adapters/drizzle-sharing-store";
-import { runScheduledTasks, SHARING_REFRESH_CRON } from "../../src/runtime/scheduled";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import * as schema from "../../src/server/db/d1";
+import { DrizzleSharingStore } from "../../src/server/features/sharing/adapters/drizzle-sharing-store";
+import community from "../../src/deploy/targets/cloudflare-community/worker";
+import managed from "../../src/deploy/targets/cloudflare-managed/worker";
+import { SHARING_REFRESH_CRON } from "../../src/deploy/runtimes/cloudflare/sharing-refresh";
+import { createScheduledController } from "cloudflare:test";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "../../src/sync-access/application";
+} from "../../src/server/features/sync-access/application";
 import { apiRequest, issueSyncToken, signUpAccount, signUpAndCreateVault } from "../helpers/api";
 
 describe("scheduled sharing refresh", () => {
@@ -39,13 +42,15 @@ describe("scheduled sharing refresh", () => {
 			const tasks = await store.refreshes();
 			expect(tasks).toHaveLength(1);
 			// No purge binding: frequent retries must not invoke vault retention.
-			const scheduledEnv = { ...env, SELF_HOSTED: selfHosted, VAULT_PURGE_QUEUE: undefined };
-			await runScheduledTasks({
+			const worker = selfHosted ? community : managed;
+			const controller = createScheduledController({ cron: SHARING_REFRESH_CRON });
+			const scheduledEnv = { ...env, VAULT_PURGE_QUEUE: undefined };
+			await worker.scheduled(controller, {
 				...scheduledEnv,
 				SYNC_COORDINATOR: {
 					getByName: () => ({ fetch: async () => new Response(null, { status: 503 }) }),
 				} as unknown as typeof env.SYNC_COORDINATOR,
-			}, SHARING_REFRESH_CRON);
+			});
 			expect(await store.refreshes()).toEqual(tasks);
 			const heartbeat = new Promise<unknown>((resolve) => socket.addEventListener("message", (event) => {
 				resolve(JSON.parse(String(event.data)));
@@ -53,7 +58,7 @@ describe("scheduled sharing refresh", () => {
 			socket.send(JSON.stringify({ type: "heartbeat", requestId: "during-outage" }));
 			expect(await heartbeat).toMatchObject({ type: "heartbeat_ack", requestId: "during-outage" });
 			const closed = new Promise<number>((resolve) => socket.addEventListener("close", (event) => resolve(event.code), { once: true }));
-			await runScheduledTasks(scheduledEnv, SHARING_REFRESH_CRON);
+			await worker.scheduled(controller, scheduledEnv);
 			expect(await closed).toBe(1012);
 			expect(await store.refreshes()).toEqual([]);
 		} finally {

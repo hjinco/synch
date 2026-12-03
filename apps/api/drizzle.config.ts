@@ -17,7 +17,7 @@ const token = process.env.CLOUDFLARE_D1_TOKEN;
 
 export default defineConfig({
 	dialect: "sqlite",
-	schema: "./src/db/d1/index.ts",
+	schema: "./src/server/db/d1/index.ts",
 	out: "./drizzle",
 	...(accountId && databaseId && token
 		? {

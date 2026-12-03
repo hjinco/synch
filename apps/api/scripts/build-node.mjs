@@ -11,7 +11,7 @@ await rm(outputDir, { recursive: true, force: true });
 await mkdir(outputDir, { recursive: true });
 
 await build({
-	entryPoints: [path.join(projectDir, "src/self-host.ts")],
+	entryPoints: [path.join(projectDir, "src/deploy/targets/node-community/main.ts")],
 	outfile: path.join(outputDir, "server.mjs"),
 	bundle: true,
 	packages: "external",

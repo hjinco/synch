@@ -1,27 +1,11 @@
 import { expect } from "vitest";
 
-import { createRuntimeApp } from "../../../src/runtime";
+import type { ManagedEnv } from "../../../src/deploy/targets/cloudflare-managed/config";
+import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
 
-export type RuntimeTestEnv = Omit<
-	Env,
-	"AUTH_ALLOWED_EMAILS" | "AUTH_EMAIL_FROM" | "DEV_MODE" | "EMAIL"
-> & {
-	AUTH_ALLOWED_EMAILS?: string;
-	EMAIL?: SendEmail;
-	AUTH_EMAIL_FROM?: string;
-	DEV_MODE?: boolean | string;
-	WWW_BASE_URL?: string;
-	// Mirrors CloudflareRuntimeEnv's (src/runtime/http.ts) additions on top of the
-	// wrangler-generated Env, which does not declare these: they are read directly
-	// off `env` by parseCloudflareHttpConfig rather than through wrangler.jsonc vars.
-	OIDC_DISCOVERY_URL?: string;
-	OIDC_CLIENT_ID?: string;
-	OIDC_CLIENT_SECRET?: string;
-	OIDC_PROVIDER_NAME?: string;
-	OIDC_SCOPES?: string;
-	OIDC_ACCOUNT_ISSUER?: string;
-	AUTH_EMAIL_PASSWORD?: string;
-};
+import { createCommunityApp } from "../../../src/deploy/targets/cloudflare-community/worker";
+
+export type RuntimeTestEnv = ManagedEnv & { target?: "managed" | "community" };
 
 export function expectDeviceVerificationUrl(value: string | undefined): URL {
 	expect(value).toBeTruthy();
@@ -61,5 +45,6 @@ export async function requestWithEnv(
 		headers,
 	});
 
-	return await createRuntimeApp(testEnv, request).fetch(request);
+	const createApp = testEnv.target === "community" ? createCommunityApp : createManagedApp;
+	return await createApp(testEnv, request).fetch(request);
 }

@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { describe, expect, it } from "vitest";
 
-import { entries, entryVersions } from "../../../src/db/do";
+import { entries, entryVersions } from "../../../src/server/db/do";
 import {
 	apiRequest,
 	initializeCoordinatorState,

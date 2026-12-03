@@ -11,7 +11,7 @@ import type {
 	PurgeDeletedEntriesMessage,
 	RestoreEntryVersionMessage,
 	SocketSession,
-} from "../../../src/sync-coordinator/application/dto/types";
+} from "../../../src/server/features/sync-coordinator/application/dto/types";
 import { apiRequest, initializeCoordinatorState, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
 
 export async function createSyncSession(localVaultId: string) {

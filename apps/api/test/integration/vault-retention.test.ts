@@ -1,24 +1,24 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 
-import { createDb } from "../../src/db/client";
-import { getSubscriptionPlanPolicy } from "../../src/subscription/domain/policy";
-import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/vault/domain/policy";
-import { VaultPurgeConsumer } from "../../src/vault/adapters/inbound/queue/purge-consumer";
-import { VaultRetentionEmailConsumer } from "../../src/vault/adapters/inbound/queue/retention-email-consumer";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import { getSubscriptionPlanPolicy } from "../../src/server/features/subscription/domain/policy";
+import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/server/features/vault/domain/policy";
+import { VaultPurgeConsumer } from "../../src/server/features/vault/adapters/inbound/queue/purge-consumer";
+import { VaultRetentionEmailConsumer } from "../../src/server/features/vault/adapters/inbound/queue/retention-email-consumer";
 import {
 	CloudflareVaultPurgeQueue,
-} from "../../src/vault/adapters/outbound/purge-queue";
-import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../src/vault/application";
+} from "../../src/deploy/runtimes/cloudflare/purge-queue";
+import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../src/server/features/vault/application";
 import {
 	RunVaultRetentionService,
 	VaultPurgeService,
-} from "../../src/vault/application/services/vault-lifecycle-service";
+} from "../../src/server/features/vault/application/services/vault-lifecycle-service";
 import {
 	CloudflareVaultRetentionEmailQueue,
-} from "../../src/vault/adapters/outbound/retention-queue";
-import { DrizzleVaultStore } from "../../src/vault/adapters/outbound/drizzle-vault-store";
-import { EmailRetentionNotificationSender } from "../../src/vault/adapters/outbound/email-retention-notification-sender";
+} from "../../src/deploy/runtimes/cloudflare/retention-queue";
+import { DrizzleVaultStore } from "../../src/server/features/vault/adapters/outbound/drizzle-vault-store";
+import { EmailRetentionNotificationSender } from "../../src/server/features/vault/adapters/outbound/email-retention-notification-sender";
 import { signUpAndCreateVault } from "../helpers/api";
 
 /**

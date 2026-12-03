@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { initializeCoordinatorState } from "../../helpers/api";
-import type { CommitMutationPayload } from "../../../src/sync-coordinator/application/dto/types";
+import type { CommitMutationPayload } from "../../../src/server/features/sync-coordinator/application/dto/types";
 import { createSyncSession } from "./helpers";
 
 describe("sync durable object mutation integration", () => {

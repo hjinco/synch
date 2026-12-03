@@ -14,15 +14,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import Database from "better-sqlite3";
 
-import { parseOidcProviderConfig, type OidcProviderConfig } from "../../src/auth/policies/oidc";
-import { OIDC_RETRY_COOLDOWN_MS } from "../../src/auth/oidc-auth";
-import { createNodeRuntime } from "../../src/runtime/node";
-import { createNodeWebSocketUpgradeHandler } from "../../src/runtime/node-websocket";
-import { LocalDiskBlobObjectStorage } from "../../src/sync-blob-transfer/adapters/outbound/local-disk-object-storage";
+import { parseOidcProviderConfig, type OidcProviderConfig } from "../../src/server/features/auth/policies/oidc";
+import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/features/auth/oidc-auth";
+import { createNodeRuntime } from "../../src/deploy/targets/node-community/application";
+import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/node/websocket";
+import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
 import {
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 	SYNC_WEBSOCKET_PROTOCOL,
-} from "../../src/sync-access/application";
+} from "../../src/server/features/sync-access/application";
 import { createApiRequest, createTestApiClient, uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
@@ -122,7 +122,7 @@ async function waitForHealth(baseUrl: string, deadline = Date.now() + 10_000): P
 }
 
 /**
- * Spawns the real CLI entrypoint (`self-host.ts`, via `tsx`) as an actual OS
+ * Spawns the real CLI entrypoint (`deploy/targets/node-community/main.ts`, via `tsx`) as an actual OS
  * process, so it can be killed with SIGKILL. An in-process `runtime.dispose()`
  * always closes SQLite cleanly (checkpointing the WAL); a SIGKILL leaves an
  * uncheckpointed `-wal` file behind, which is the actual crash-recovery path
@@ -137,7 +137,7 @@ async function bootSubprocessServer(dataDir: string, extraEnv: Record<string, st
 	// direct child pid leaves that grandchild running - and still holding
 	// the vault's exclusive SQLite lock forever. Killing the whole group
 	// (via a negative pid, see `killAndWaitForExit`) reaches it too.
-	const child = spawn(TSX_BIN, ["src/self-host.ts"], {
+	const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
 		cwd: API_ROOT,
 			env: {
 			...process.env,
@@ -307,6 +307,26 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 			await fn();
 		}
 		cleanup = [];
+	});
+
+	it("rejects a coordinator file restored under a different vault ID", async () => {
+		const { dataDir, runtime, server, wss } = await bootServer();
+		cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+		cleanup.push(() => runtime.dispose());
+		cleanup.push(() => closeServer(server, wss));
+
+		const namespace = runtime.coordinatorNamespace;
+		await namespace.getOrCreateRuntime("restored").ready;
+		namespace.closeAll();
+		const db = new Database(path.join(dataDir, "vaults", "restored.sqlite"));
+		try {
+			db.prepare(`INSERT INTO coordinator_state (id, vault_id, storage_limit_bytes, max_file_size_bytes)
+				VALUES (1, 'original', 0, 0)`).run();
+		} finally {
+			db.close();
+		}
+
+		await expect(namespace.getOrCreateRuntime("restored").ready).rejects.toThrow(/vault id mismatch/i);
 	});
 
 	it("applies configured history retention to existing vaults after process restarts", async () => {
@@ -875,7 +895,7 @@ describe("self-hosted Node runtime: end-to-end sync", () => {
 		delete env.OIDC_CLIENT_ID;
 		delete env.OIDC_CLIENT_SECRET;
 
-		const child = spawn(TSX_BIN, ["src/self-host.ts"], {
+		const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
 			cwd: API_ROOT,
 			env: {
 				...env,

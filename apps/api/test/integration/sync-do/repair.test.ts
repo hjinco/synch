@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-import { createRuntimeApp } from "../../../src/runtime";
+import { createManagedApp } from "../../../src/deploy/targets/cloudflare-managed/worker";
 import { apiRequest, issueSyncToken, signUpAndCreateVault, uniqueId } from "../../helpers/api";
 import { uploadBlob } from "./helpers";
 
@@ -103,7 +103,7 @@ async function adminRequest(vaultId: string, action: string, reason?: string): P
 		},
 	});
 
-	return await createRuntimeApp(
+	return await createManagedApp(
 		{ ...env, ADMIN_TOKEN } as typeof env,
 		request,
 	).fetch(request);

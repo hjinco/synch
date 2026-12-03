@@ -1,7 +1,3 @@
-// wrangler.jsonc is JSONC (comments allowed) and this repo commits to zero new
-// dependencies, so this test avoids a JSONC parser and instead extracts the
-// two `secrets.required` array spans as raw text, mirroring the technique
-// src/public-pages.test.ts uses for its own no-new-dependency constraint.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 

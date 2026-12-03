@@ -1,7 +1,7 @@
 import { env, exports as workerExports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 
-import { createRuntimeApp } from "../../src/runtime";
+import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
 import { createApiRequest, createTestApiClient, uniqueId, type TestAccount } from "./api-client";
 
 export { DEFAULT_VAULT_WRAPPER, extractCookieHeader, uniqueId } from "./api-client";
@@ -83,8 +83,8 @@ export async function signUpAccount({
 	name = "Synch Vitest",
 }: Partial<TestAccount> = {}) {
 	// Fixture accounts sign up on the self-hosted profile. Vault and token requests use the Worker.
-	const accountEnv = { ...env, SELF_HOSTED: true, AUTH_ALLOWED_EMAILS: email };
-	const request = createApiRequest(TEST_ORIGIN, (req) => createRuntimeApp(accountEnv, req).fetch(req));
+	const accountEnv = { ...env, AUTH_ALLOWED_EMAILS: email };
+	const request = createApiRequest(TEST_ORIGIN, async (req) => createCommunityApp(accountEnv, req).fetch(req));
 	return createTestApiClient(request).signUpAccount({ email, password, name });
 }
 

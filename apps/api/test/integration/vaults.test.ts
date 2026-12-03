@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 
-import { createDb } from "../../src/db/client";
-import * as schema from "../../src/db/d1";
-import { createRuntimeApp } from "../../src/runtime";
-import { DrizzleVaultStore } from "../../src/vault/adapters/outbound/drizzle-vault-store";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import * as schema from "../../src/server/db/d1";
+import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
+import { DrizzleVaultStore } from "../../src/server/features/vault/adapters/outbound/drizzle-vault-store";
 import {
 	DEFAULT_VAULT_WRAPPER,
 	jsonRequest,
@@ -206,7 +206,6 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Self Hosted Delete");
 		const selfHostedEnv = {
 			...env,
-			SELF_HOSTED: true,
 			AUTH_ALLOWED_EMAILS: primary.email,
 			VAULT_PURGE_QUEUE: undefined,
 			POLICY_REFRESH_QUEUE: undefined,
@@ -295,7 +294,7 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Shared Name");
 		const duplicate = await jsonRequestWithEnv<{ vault: { id: string; name: string } }>(
 			"/v1/vaults",
-			{ ...env, SELF_HOSTED: true, AUTH_ALLOWED_EMAILS: primary.email },
+			{ ...env, AUTH_ALLOWED_EMAILS: primary.email },
 			{
 				method: "POST",
 				headers: {
@@ -429,7 +428,7 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Self Hosted Personal");
 		const duplicate = await jsonRequestWithEnv<{ vault: { id: string; name: string } }>(
 			"/v1/vaults",
-			{ ...env, SELF_HOSTED: true, AUTH_ALLOWED_EMAILS: primary.email },
+			{ ...env, AUTH_ALLOWED_EMAILS: primary.email },
 			{
 				method: "POST",
 				headers: {
@@ -466,7 +465,7 @@ async function jsonRequestWithEnv<T = unknown>(
 		...init,
 		headers,
 	});
-	const response = await createRuntimeApp(testEnv, request).fetch(request);
+	const response = await createCommunityApp(testEnv, request).fetch(request);
 	const text = await response.text();
 
 	return {

@@ -17,7 +17,7 @@ describe("auth email verification integration", () => {
 		const emailBinding = createCapturingEmailBinding();
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			EMAIL: emailBinding,
 			AUTH_EMAIL_FROM: "Synch <noreply@example.com>",
 			WWW_BASE_URL: "https://synch.run",
@@ -93,7 +93,7 @@ describe("auth email verification integration", () => {
 		const accountEmail = `${uniqueId("self-hosted-auth")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: accountEmail,
 		};
@@ -124,7 +124,7 @@ describe("auth email verification integration", () => {
 		async (authAllowedEmails) => {
 			const testEnv: RuntimeTestEnv = {
 				...env,
-				SELF_HOSTED: true,
+				target: "community",
 				AUTH_ALLOWED_EMAILS: authAllowedEmails,
 			};
 
@@ -136,7 +136,7 @@ describe("auth email verification integration", () => {
 		const allowedEmail = `${uniqueId("allowed-self-hosted-auth")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: ` OTHER@example.com, ${allowedEmail.toUpperCase()} `,
 		};

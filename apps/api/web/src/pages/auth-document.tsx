@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { authProvidersSchema } from "../../../src/auth/page-data";
+import { authProvidersSchema } from "../../../src/server/features/auth/page-data";
 import { bodyClassName, FluidRoot } from "../components/fluid-root";
 import { pageTranslator } from "../lib/i18n";
 import stylesheet from "../styles.css?url";

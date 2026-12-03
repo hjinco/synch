@@ -6,8 +6,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createNodeRuntime, type NodeRuntime } from "../../src/runtime/node";
-import { LocalDiskBlobObjectStorage } from "../../src/sync-blob-transfer/adapters/outbound/local-disk-object-storage";
+import { createNodeRuntime, type NodeRuntime } from "../../src/deploy/targets/node-community/application";
+import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";
 
 const API_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const TSX_BIN = path.join(API_ROOT, "node_modules/.bin/tsx");
@@ -90,7 +90,7 @@ describe("self-hosted Node runtime: password sign-up / allowlist gating", () => 
 		delete env.AUTH_ALLOWED_EMAILS;
 		delete env.AUTH_EMAIL_PASSWORD;
 
-		const child = spawn(TSX_BIN, ["src/self-host.ts"], {
+		const child = spawn(TSX_BIN, ["src/deploy/targets/node-community/main.ts"], {
 			cwd: API_ROOT,
 			env: {
 				...env,

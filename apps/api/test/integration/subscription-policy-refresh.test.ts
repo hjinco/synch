@@ -2,14 +2,14 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createQueueConsumer } from "../../src/runtime";
+import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed/queue";
 import {
 	getSubscriptionPlanPolicy,
 	type SubscriptionPlanPolicy,
-} from "../../src/subscription/domain/policy";
+} from "../../src/server/features/subscription/domain/policy";
 import { signUpAndCreateVault } from "../helpers/api";
-import { createDb } from "../../src/db/client";
-import { DrizzleBillingStore } from "../../src/billing/adapters/outbound/drizzle-billing-store";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import { DrizzleBillingStore } from "../../src/server/features/billing/adapters/outbound/drizzle-billing-store";
 
 describe("subscription policy refresh integration", () => {
 	it("rolls back a subscription when its billing customer belongs to another organization", async () => {

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../src/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../src/server/features/auth/oidc-diagnostics";
 import { installFailingFetch } from "./fake-idp-fetch";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
@@ -18,7 +18,7 @@ const MAX_EXPECTED_DIAGNOSTIC_EMISSIONS = 3;
 function outageTestEnv(overrides: Partial<RuntimeTestEnv> = {}): RuntimeTestEnv {
 	return {
 		...env,
-		SELF_HOSTED: false,
+		target: "managed",
 		// Bypasses the managed-edition email-verification requirement so these
 		// requests don't also need an EMAIL binding to construct Better Auth.
 		DEV_MODE: true,
