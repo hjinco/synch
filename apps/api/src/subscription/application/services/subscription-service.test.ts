@@ -31,6 +31,13 @@ describe("SubscriptionService", () => {
 				.readOrganizationPolicy("org-1")).resolves.toEqual(getSubscriptionPlanPolicy("free"));
 		});
 
+		it("reads the self-hosted policy without an organization and none when managed", () => {
+			const base = getSubscriptionPlanPolicy("self_hosted");
+			expect(new SubscriptionService({ selfHosted: true, selfHostedVersionHistoryRetentionDays: 90 })
+				.readSelfHostedPolicy()).toEqual({ ...base, limits: { ...base.limits, versionHistoryRetentionDays: 90 } });
+			expect(new SubscriptionService({ selfHostedVersionHistoryRetentionDays: 90 }).readSelfHostedPolicy()).toBeNull();
+		});
+
 		it("uses the starter policy for a matching active product subscription", async () => {
 			const service = new SubscriptionService({
 				dataReader: policyDataReader({

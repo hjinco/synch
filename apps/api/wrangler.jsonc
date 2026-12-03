@@ -61,7 +61,8 @@
 	],
 	"vars": {
 		"SYNC_TOKEN_TTL_SECONDS": 120,
-		"SELF_HOSTED": true
+		"SELF_HOSTED": true,
+		"VERSION_HISTORY_RETENTION_DAYS": 1
 	},
 	"triggers": {
 		"crons": ["*/5 * * * *"]

@@ -10,6 +10,7 @@ import {
 	parseBooleanBinding,
 	parseCloudflareHttpConfig,
 	readCloudflareProfile,
+	readVersionHistoryRetentionDays,
 } from "./cloudflare";
 
 describe("Cloudflare config", () => {
@@ -185,5 +186,36 @@ describe("Cloudflare HTTP config OIDC and password-auth bindings", () => {
 			// one full log entry per request for as long as it goes unnoticed.
 			expect(recordSpy).toHaveBeenCalledTimes(1);
 		});
+	});
+});
+
+describe("readVersionHistoryRetentionDays", () => {
+	const selfHosted = (value?: number | string) => ({
+		SELF_HOSTED: true,
+		VERSION_HISTORY_RETENTION_DAYS: value,
+	});
+
+	it("leaves retention to the plan default when unset", () => {
+		expect(readVersionHistoryRetentionDays(selfHosted())).toBeUndefined();
+	});
+
+	it("accepts whole days from wrangler vars as strings or numbers", () => {
+		expect(readVersionHistoryRetentionDays(selfHosted("90"))).toBe(90);
+		expect(readVersionHistoryRetentionDays(selfHosted(90))).toBe(90);
+		expect(readVersionHistoryRetentionDays(selfHosted(36_500))).toBe(36_500);
+	});
+
+	it("rejects values the Node runtime would reject", () => {
+		for (const value of ["", " ", "0", "-1", "1.5", "36501", "ninety", 1.5, 0]) {
+			expect(() => readVersionHistoryRetentionDays(selfHosted(value))).toThrow(
+				/VERSION_HISTORY_RETENTION_DAYS/,
+			);
+		}
+	});
+
+	it("is ignored by the managed edition", () => {
+		expect(
+			readVersionHistoryRetentionDays({ SELF_HOSTED: false, VERSION_HISTORY_RETENTION_DAYS: "ninety" }),
+		).toBeUndefined();
 	});
 });

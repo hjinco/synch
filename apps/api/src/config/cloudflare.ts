@@ -13,6 +13,7 @@ import type {
 import {
 	capabilitiesFor,
 	createCloudflareProfile,
+	isCommunityEdition,
 	type DeploymentProfile,
 	type ProductCapabilities,
 } from "./deployment-profile";
@@ -29,6 +30,7 @@ export type CloudflareRuntimeEnv = Omit<
 	| "VAULT_PURGE_QUEUE"
 	| "RETENTION_NOTIFICATION_QUEUE"
 	| "ADMIN_TOKEN"
+	| "VERSION_HISTORY_RETENTION_DAYS"
 > & OidcBindings & {
 	AUTH_ALLOWED_EMAILS?: string;
 	GOOGLE_CLIENT_ID?: string;
@@ -51,6 +53,7 @@ export type CloudflareRuntimeEnv = Omit<
 	RETENTION_NOTIFICATION_QUEUE?: Queue<VaultRetentionEmailMessage>;
 	ADMIN_TOKEN?: string;
 	AUTH_EMAIL_PASSWORD?: string;
+	VERSION_HISTORY_RETENTION_DAYS?: number | string;
 };
 
 export type CloudflareHttpConfig = {
@@ -177,4 +180,22 @@ export function parseBooleanBinding(
 	}
 
 	throw new Error(`${name} must be a boolean`);
+}
+
+/**
+ * Self-hosted version history retention in days, with the same rules as the
+ * Node runtime (whole days, 1-36500). Unset keeps the self_hosted plan
+ * default; the managed edition ignores it.
+ */
+export function readVersionHistoryRetentionDays(
+	env: Pick<CloudflareRuntimeEnv, "SELF_HOSTED" | "VERSION_HISTORY_RETENTION_DAYS">,
+): number | undefined {
+	if (!isCommunityEdition(readCloudflareProfile(env))) return undefined;
+	const value = env.VERSION_HISTORY_RETENTION_DAYS;
+	if (value === undefined) return undefined;
+	const days = typeof value === "number" ? value : Number(value.trim());
+	if (!Number.isInteger(days) || days < 1 || days > 36_500) {
+		throw new Error("VERSION_HISTORY_RETENTION_DAYS must be an integer between 1 and 36500");
+	}
+	return days;
 }
