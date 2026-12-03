@@ -30,6 +30,7 @@ export type CloudflareRuntimeEnv = Omit<
 	| "VAULT_PURGE_QUEUE"
 	| "RETENTION_NOTIFICATION_QUEUE"
 	| "ADMIN_TOKEN"
+	| "VERSION_HISTORY_RETENTION_DAYS"
 > & OidcBindings & {
 	AUTH_ALLOWED_EMAILS?: string;
 	GOOGLE_CLIENT_ID?: string;
@@ -191,7 +192,7 @@ export function readVersionHistoryRetentionDays(
 ): number | undefined {
 	if (!isCommunityEdition(readCloudflareProfile(env))) return undefined;
 	const value = env.VERSION_HISTORY_RETENTION_DAYS;
-	if (value === undefined || String(value).trim() === "") return undefined;
+	if (value === undefined) return undefined;
 	const days = typeof value === "number" ? value : Number(value.trim());
 	if (!Number.isInteger(days) || days < 1 || days > 36_500) {
 		throw new Error("VERSION_HISTORY_RETENTION_DAYS must be an integer between 1 and 36500");

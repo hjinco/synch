@@ -195,9 +195,8 @@ describe("readVersionHistoryRetentionDays", () => {
 		VERSION_HISTORY_RETENTION_DAYS: value,
 	});
 
-	it("leaves retention to the plan default when unset or blank", () => {
+	it("leaves retention to the plan default when unset", () => {
 		expect(readVersionHistoryRetentionDays(selfHosted())).toBeUndefined();
-		expect(readVersionHistoryRetentionDays(selfHosted(" "))).toBeUndefined();
 	});
 
 	it("accepts whole days from wrangler vars as strings or numbers", () => {
@@ -207,7 +206,7 @@ describe("readVersionHistoryRetentionDays", () => {
 	});
 
 	it("rejects values the Node runtime would reject", () => {
-		for (const value of ["0", "-1", "1.5", "36501", "ninety", 1.5, 0]) {
+		for (const value of ["", " ", "0", "-1", "1.5", "36501", "ninety", 1.5, 0]) {
 			expect(() => readVersionHistoryRetentionDays(selfHosted(value))).toThrow(
 				/VERSION_HISTORY_RETENTION_DAYS/,
 			);
