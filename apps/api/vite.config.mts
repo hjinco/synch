@@ -13,7 +13,10 @@ export default defineConfig({
   publicDir: "static",
   resolve: { tsconfigPaths: true },
   plugins: [
-    tanstackStart({ spa: { maskPath: "/device" } }),
+    tanstackStart({
+      router: { routeTreeFileHeader: ["// @ts-nocheck", "// noinspection JSUnusedGlobalSymbols"] },
+      spa: { maskPath: "/device" },
+    }),
     tailwindcss(),
     react(),
     {
