@@ -1,5 +1,5 @@
-import type { SyncContentRuntimeDeps } from "../core/content-runtime";
-import { decryptSyncBlob, decryptSyncMetadata, encryptSyncMetadata } from "../core/crypto";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import { decryptSyncBlob, decryptSyncMetadata, encryptSyncMetadata } from "../crypto/crypto";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncBlobClient } from "../remote/blob-client";
 import type {

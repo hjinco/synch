@@ -1,3 +1,4 @@
+import { testSyncStore } from "@synch/sync-client/testing/contracts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -477,3 +478,5 @@ async function runScenario(
     updatedAt: 50,
   });
 }
+
+testSyncStore(() => store);

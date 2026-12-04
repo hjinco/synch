@@ -1,5 +1,5 @@
 import { metadataContextFromPendingMutation } from "./mutation-metadata";
-import { createSyncCryptoContext, decryptSyncMetadata, type SyncCryptoContext } from "./crypto";
+import { createSyncCryptoContext, decryptSyncMetadata, type SyncCryptoContext } from "../crypto/crypto";
 import type { SyncVaultFile, SyncVaultPathAliases } from "../vault/ports";
 import type { SyncMutationStore } from "../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../store/store";

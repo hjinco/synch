@@ -1,6 +1,7 @@
+import { useTestTimers } from "../../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { ApiRequestError } from "../../../../http/request";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import { SyncBlobDownloadError, SyncBlobUploadError } from "../../../remote/blob-client";
 import {
   SyncRealtimeConnectionError,
@@ -29,7 +30,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("resumes immediately while waiting for reconnect backoff", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const autoLoop = sync.create({ reconnectDelayMs: 1_000 });
 
@@ -58,7 +59,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("opens a new realtime session after the active socket closes", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const states: string[] = [];
 
@@ -84,7 +85,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("stops instead of reconnecting when the active remote vault becomes unavailable", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
@@ -103,7 +104,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("reconnects when a non-unavailable close reason mentions the local vault", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
@@ -123,7 +124,7 @@ describe("SyncAutoLoop retry flow", () => {
   it.each([1013, 4403])(
     "retains the vault and stops reconnecting after a repair pause (%i)",
     async (code) => {
-      vi.useFakeTimers();
+      useTestTimers();
 
       const store = createTestSyncStore();
       const callbacks: SyncRealtimeCallbacks[] = [];
@@ -161,7 +162,7 @@ describe("SyncAutoLoop retry flow", () => {
   );
 
   it("reconnects without reporting a realtime connection error", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const onError = vi.fn();
     const states: string[] = [];
@@ -187,7 +188,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("keeps realtime request closures out of user-visible error reporting", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi
       .fn()
       .mockRejectedValueOnce(
@@ -217,7 +218,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("retries a failed auto push with backoff", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
@@ -256,7 +257,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("keeps pending remote changes queued when realtime reconnect blocks sync", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const openSession = vi.fn(sync.realtimeClient.openSession)
       .mockRejectedValue(new Error("offline"));
@@ -282,7 +283,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("retries only pull when pull fails after a successful push", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi.fn(async () => createPushResult({ shouldPullAfterPush: true }));
     const pullOnce = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     const autoLoop = sync.create({
@@ -310,7 +311,7 @@ describe("SyncAutoLoop retry flow", () => {
   });
 
   it("pulls before retrying a push deferred by a stale revision", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const calls: string[] = [];
     const pushPendingMutations = vi
       .fn()
@@ -362,7 +363,7 @@ describe("server pause terminal handling", () => {
   ];
 
   it.each(errors)("stops token retries for %s", async (error) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const store = createTestSyncStore();
     const getSyncToken = vi.fn(async () => {
       throw error;
@@ -386,7 +387,7 @@ describe("server pause terminal handling", () => {
   });
 
   it("stops pending work on a session error and only notifies once when close follows", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const callbacks: SyncRealtimeCallbacks[] = [];
 
     const onTerminalStop = vi.fn();
@@ -410,7 +411,7 @@ describe("server pause terminal handling", () => {
   });
 
   it.each(["push", "pull"])("does not retry %s after a server pause", async (direction) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const store = createTestSyncStore();
     const error = direction === "push"
       ? new SyncBlobUploadError(503, "sync_paused", "paused")

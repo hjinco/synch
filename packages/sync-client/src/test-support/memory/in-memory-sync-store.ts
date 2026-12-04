@@ -1,5 +1,5 @@
-import { metadataContextFromPendingMutation } from "../sync/core/mutation-metadata";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../sync/core/crypto";
+import { metadataContextFromPendingMutation } from "../../sync/core/mutation-metadata";
+import { decryptSyncMetadata, encryptSyncMetadata } from "../../sync/crypto/crypto";
 import type {
   AcceptedPushMutationRow,
   BaseSyncEntryRow,
@@ -20,7 +20,7 @@ import type {
   SyncStore,
   PullWriteIntent,
   TextMergeJournal,
-} from "../sync/store/store";
+} from "../../sync/store/store";
 
 interface EntryState {
   entryId: string;

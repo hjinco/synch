@@ -3,8 +3,8 @@ import { retrySyncStateWork, syncStateCoordinator, syncStateKeys, type SyncState
 import {
   type SyncContentRuntime,
   type SyncContentRuntimeDeps,
-} from "../core/content-runtime";
-import { createSyncCryptoContext, type SyncCryptoContext } from "../core/crypto";
+} from "../content/content-runtime";
+import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import {
   buildLocalMutation,
   buildLocalFileUpsert,

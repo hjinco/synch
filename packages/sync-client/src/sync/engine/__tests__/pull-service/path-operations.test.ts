@@ -1,8 +1,8 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { isPortableVaultPath } from "../../../core/portable-path";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { isPortableVaultPath } from "../../../rules/portable-path";
 import { listBlockedSyncFiles } from "../../file-size-blocked";
 import {
   collectConflicts,
@@ -23,7 +23,7 @@ import {
   servePage,
   singlePageSession,
   TEST_VAULT_KEY,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService path operations", () => {
   it.each([false, true])("preserves a blocked rename's local path (paginated: %s)", async (paginated) => {

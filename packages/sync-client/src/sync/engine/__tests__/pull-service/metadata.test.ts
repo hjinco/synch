@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSyncedEntryMetadata } from "../../../core/content";
+import { parseSyncedEntryMetadata } from "../../../content/content";
 
 describe("parseSyncedEntryMetadata", () => {
   it("parses metadata with a hash", () => {

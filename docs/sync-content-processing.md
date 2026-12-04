@@ -31,7 +31,7 @@ That means they share both the SHA-256 worker pool and the byte budget; a
 pull-specific or push-specific hash pool is not created.
 
 The runtime is defined in
-packages/sync-client/src/sync/core/content-runtime.ts. Its default components
+packages/sync-client/src/sync/content/content-runtime.ts. Its default components
 are a browser SHA-256 worker pool when Web Workers are available and a direct
 WebCrypto implementation otherwise.
 
@@ -52,7 +52,7 @@ concurrency cannot bypass the byte limit.
 ## SHA-256 worker pool
 
 The implementation in
-packages/sync-client/src/sync/core/sha256-worker-pool.ts has these properties:
+packages/sync-client/src/sync/content/sha256-worker-pool.ts has these properties:
 
 - The default concurrency is `max(1, min(4, floor(hardwareConcurrency / 2)))`.
   Explicit concurrency values are clamped to the same range.
@@ -87,7 +87,7 @@ the returned `HashedBytes.bytes` value.
 ## Byte-based backpressure
 
 `BytesInFlightBudget` in
-packages/sync-client/src/sync/core/bytes-in-flight.ts uses a weighted
+packages/sync-client/src/sync/content/bytes-in-flight.ts uses a weighted
 reservation rather than a task count.
 
 - `MAX_BYTES_IN_FLIGHT` is 512 MiB.
@@ -198,8 +198,8 @@ assuming that the current read budget covers those later buffers.
 
 The behavior is covered by:
 
-- `packages/sync-client/src/sync/core/sha256-worker-pool.test.ts`
-- `packages/sync-client/src/sync/core/bytes-in-flight.test.ts`
+- `packages/sync-client/src/sync/content/sha256-worker-pool.test.ts`
+- `packages/sync-client/src/sync/content/bytes-in-flight.test.ts`
 
 Useful verification commands are:
 

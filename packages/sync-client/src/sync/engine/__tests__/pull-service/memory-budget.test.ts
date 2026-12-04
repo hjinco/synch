@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { BytesInFlightBudget } from "../../../core/bytes-in-flight";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { BytesInFlightBudget } from "../../../content/bytes-in-flight";
 import {
   createPullService,
   createVaultAdapter,
   encryptTestBlob,
   remoteCommit,
   singlePageSession,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 async function fixture(
   options: {

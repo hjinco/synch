@@ -1,16 +1,16 @@
 import { describe, expect, vi } from "vitest";
 import type { HttpRequestInput, HttpResponseLike } from "../../http/request";
-import { createDeferred } from "../../test-support/deferred";
-import { createTestSyncStore } from "../../test-support/in-memory-sync-store";
-import { InMemoryVaultAdapter } from "../../test-support/in-memory-vault-adapter";
-import { it } from "../../test-support/store-test";
-import { createToken, syncedEntry } from "../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../core/content";
-import { SyncContentRuntime } from "../core/content-runtime";
-import { encryptSyncBlob } from "../core/crypto";
-import { DEFAULT_SYNC_FILE_RULES } from "../core/file-rules";
+import { createDeferred } from "../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
+import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
+import { it } from "../../test-support/memory/store-test";
+import { createToken, syncedEntry } from "../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../content/content";
+import { SyncContentRuntime } from "../content/content-runtime";
+import { encryptSyncBlob } from "../crypto/crypto";
+import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
 import { queueLocalFileUpsert } from "../core/mutation-queue";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../core/vault-config-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import {
   arrangePendingUpsertWithCachedBase,
@@ -21,7 +21,7 @@ import {
   hashText,
   singlePageSession,
   TEST_VAULT_KEY,
-} from "../engine/__tests__/pull-service/helpers";
+} from "../../test-support/scenarios/pull";
 import { SyncAutoLoop } from "../engine/auto-sync";
 import { SyncPullService } from "../engine/pull-service";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";

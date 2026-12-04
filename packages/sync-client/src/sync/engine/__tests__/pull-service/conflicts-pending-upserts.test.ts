@@ -1,7 +1,7 @@
 import { describe, expect } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import {
   collectConflicts,
   conflictTimestamp,
@@ -11,7 +11,7 @@ import {
   pullResult,
   servePage,
   type PullConflictSummary,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService pending upsert conflict resolution", () => {
   it("lets the latest remote vault config replace a pending local version without a conflict copy", async ({

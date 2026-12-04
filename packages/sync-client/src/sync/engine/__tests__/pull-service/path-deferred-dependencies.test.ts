@@ -1,9 +1,9 @@
 import { describe, expect } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePages } from "./helpers";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePages } from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService deferred path dependencies", () => {
   it.each([undefined, 1])(

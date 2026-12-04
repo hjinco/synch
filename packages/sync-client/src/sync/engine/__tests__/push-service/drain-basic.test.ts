@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
-import { decryptSyncBlob, decryptSyncMetadata } from "../../../core/crypto";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
+import { decryptSyncBlob, decryptSyncMetadata } from "../../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../../diagnostics/in-memory";
 import type { CommitMutationPayload } from "../../../remote/realtime-client";
 import {

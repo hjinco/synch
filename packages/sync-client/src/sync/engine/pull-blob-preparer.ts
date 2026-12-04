@@ -3,8 +3,8 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import {
   type ContentReservation,
   type SyncContentRuntimeDeps,
-} from "../core/content-runtime";
-import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../core/crypto";
+} from "../content/content-runtime";
+import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../crypto/crypto";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncBlobClient } from "../remote/blob-client";
 import type { SyncBlobStore } from "../store/ports";

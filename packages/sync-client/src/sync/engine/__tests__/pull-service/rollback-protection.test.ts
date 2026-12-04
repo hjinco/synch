@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { syncedEntry } from "../../../../test-support/sync-fixtures";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { syncedEntry } from "../../../../test-support/fixtures/sync";
 import type { PullRollbackEvent } from "../../pull-entry-state-internal";
-import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePage } from "./helpers";
+import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePage } from "../../../../test-support/scenarios/pull";
 
 /**
  * A malicious or compromised sync server can replay an old, genuinely

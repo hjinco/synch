@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createDeferred } from "../../../../test-support/deferred";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { queueMutation } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createDeferred } from "../../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { queueMutation } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { SyncAutoLoop } from "../../auto-sync";
 import { PushNoProgressError, SyncPushService } from "../../push-service";
 import { createRealtimeClient } from "../auto-sync/helpers";

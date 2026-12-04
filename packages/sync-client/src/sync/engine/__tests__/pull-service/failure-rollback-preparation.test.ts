@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import {
   collectConflicts,
   conflictTimestamp,
@@ -11,7 +11,7 @@ import {
   remotePage,
   remotePages,
   type PullConflictSummary,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService failure rollback: preparation", () => {
   it("leaves local state untouched when blob preparation fails", async ({ store }) => {

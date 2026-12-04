@@ -10,7 +10,7 @@ import type {
   SyncRemoteEntryStore,
   SyncStoreLifecycle,
 } from "./ports";
-import type { SyncedEntryMetadata } from "../core/content";
+import type { SyncedEntryMetadata } from "../content/content";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */

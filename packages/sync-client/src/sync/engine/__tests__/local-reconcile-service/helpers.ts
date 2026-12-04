@@ -1,5 +1,5 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { TEST_VAULT_KEY } from "../../../../test-support/sync-fixtures";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { TEST_VAULT_KEY } from "../../../../test-support/fixtures/sync";
 import { SyncLocalReconcileService, type SyncLocalReconcileServiceDeps } from "../../local-reconcile-service";
 
 export function localFile(path: string, bytes: Uint8Array) {
@@ -32,7 +32,7 @@ export {
   decryptPendingMetadata,
   encryptTestMetadata,
   putTestBaseBlob,
-} from "../../../../test-support/sync-fixtures";
+} from "../../../../test-support/fixtures/sync";
 
 export function scanFiles(
   ...files: Awaited<ReturnType<SyncLocalReconcileServiceDeps["scanner"]["listFiles"]>>

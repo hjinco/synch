@@ -1,4 +1,4 @@
-import type { ContentReservation } from "../core/content-runtime";
+import type { ContentReservation } from "../content/content-runtime";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";
 import { SyncEventRecorder } from "./event-recorder";
 import { type PlannedEntryState, uniqueSyncPaths } from "./pull-entry-state-internal";

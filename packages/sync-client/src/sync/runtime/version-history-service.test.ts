@@ -1,10 +1,10 @@
 import { describe, expect, vi } from "vitest";
-import { createBlobClient, encryptedBlobs } from "../../test-support/blob-client";
-import { createTestContentRuntime } from "../../test-support/content-runtime";
-import { testSession } from "../../test-support/realtime-session";
-import { it } from "../../test-support/store-test";
-import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../../test-support/sync-fixtures";
-import { hashBytes } from "../core/content";
+import { createBlobClient, encryptedBlobs } from "../../test-support/remote/blob-client";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { testSession } from "../../test-support/remote/realtime-session";
+import { it } from "../../test-support/memory/store-test";
+import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
+import { hashBytes } from "../content/content";
 import type { EntryVersion } from "../remote/realtime-types";
 import { SyncVersionHistoryService, type SyncVersionHistoryStore } from "./version-history-service";
 

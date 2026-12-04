@@ -1,15 +1,15 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import { SyncStateChangedError, syncStateCoordinator, withSyncState, type SyncStateSnapshot } from "./sync-state-coordinator";
-import type { SyncedEntryMetadata } from "../core/content";
+import type { SyncedEntryMetadata } from "../content/content";
 import {
   SyncBlobUploadError,
   type SyncBlobClient,
 } from "../remote/blob-client";
 import {
   type SyncContentRuntime,
-} from "../core/content-runtime";
-import { encryptedSyncBlobSize } from "../core/crypto";
+} from "../content/content-runtime";
+import { encryptedSyncBlobSize } from "../crypto/crypto";
 import { buildLocalMutation } from "../core/mutation-queue";
 import type { SyncTokenResponse } from "../remote/client";
 import type { PendingMutationRow } from "../store/store";
@@ -22,7 +22,7 @@ import {
   toCommitPayload,
 } from "./push-mutation-shared";
 import { isAutoMergeTextPath } from "./text-merge-policy";
-import { isPortableVaultPath } from "../core/portable-path";
+import { isPortableVaultPath } from "../rules/portable-path";
 
 export class PushMutationPreparer {
   private readonly blobClient: Pick<SyncBlobClient, "uploadBlob">;

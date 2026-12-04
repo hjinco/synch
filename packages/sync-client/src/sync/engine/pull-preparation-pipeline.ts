@@ -1,4 +1,4 @@
-import type { ContentReservation, SyncContentRuntime } from "../core/content-runtime";
+import type { ContentReservation, SyncContentRuntime } from "../content/content-runtime";
 
 /** Prepare bounded groups in parallel; consume them in plan order. Reservations
  * include ready results and survive until apply has dropped every payload.

@@ -1,6 +1,6 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
-import type { SyncContentRuntimeDeps } from "../core/content-runtime";
-import { decryptSyncMetadata } from "../core/crypto";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import { decryptSyncMetadata } from "../crypto/crypto";
 import type { SyncEventGateLike } from "./event-gate";
 import {
   localStateForMatchingHash,

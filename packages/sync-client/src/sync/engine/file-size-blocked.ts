@@ -1,6 +1,6 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
-import { isPortableVaultPath } from "../core/portable-path";
-import { decryptSyncMetadata } from "../core/crypto";
+import { isPortableVaultPath } from "../rules/portable-path";
+import { decryptSyncMetadata } from "../crypto/crypto";
 import type { SyncStore } from "../store/store";
 import type { PendingMutationBlockedReason } from "../store/store";
 

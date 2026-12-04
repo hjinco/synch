@@ -1,4 +1,4 @@
-import type { SyncRealtimeSession } from "../sync/remote/realtime-client";
+import type { SyncRealtimeSession } from "../../sync/remote/realtime-client";
 
 export function testSession(overrides: Partial<SyncRealtimeSession> = {}): SyncRealtimeSession {
   const unexpected = async () => {

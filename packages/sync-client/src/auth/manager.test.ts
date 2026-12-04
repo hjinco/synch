@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HttpClient } from "../http/request";
-import { createDeferred } from "../test-support/deferred";
+import { createDeferred } from "../test-support/clock/deferred";
 import { AuthClient, type DeviceAuthorizationStart } from "./client";
 import { AuthManager, type AuthNoticeEvent } from "./manager";
 import type { AuthSessionTokenStore } from "./session-token-store";

@@ -4,9 +4,9 @@ import type { SyncBlobClient } from "../remote/blob-client";
 import type { ConflictFileWriter } from "../core/conflict-file";
 import type {
   SyncContentRuntimeDeps,
-} from "../core/content-runtime";
-import type { SyncedEntryMetadata } from "../core/content";
-import type { SyncCryptoContext } from "../core/crypto";
+} from "../content/content-runtime";
+import type { SyncedEntryMetadata } from "../content/content";
+import type { SyncCryptoContext } from "../crypto/crypto";
 import type { CommitMutationPayload } from "../remote/realtime-client";
 import type {
   SyncBlobStore,

@@ -1,5 +1,5 @@
-import type { HashedBytes } from "../core/content";
-import type { ContentReservation } from "../core/content-runtime";
+import type { HashedBytes } from "../content/content";
+import type { ContentReservation } from "../content/content-runtime";
 import type { PullWriteIntent, TextMergeIntent } from "../store/store";
 import { replaceVaultTextIfUnchanged } from "../vault/vault-writer";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";

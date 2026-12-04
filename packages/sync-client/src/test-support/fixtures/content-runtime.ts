@@ -1,5 +1,5 @@
 import { afterEach } from "vitest";
-import { SyncContentRuntime, type SyncContentRuntimeOptions } from "../sync/core/content-runtime";
+import { SyncContentRuntime, type SyncContentRuntimeOptions } from "../../sync/content/content-runtime";
 
 const runtimes = new Set<SyncContentRuntime>();
 

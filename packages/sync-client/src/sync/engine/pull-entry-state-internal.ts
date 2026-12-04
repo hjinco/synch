@@ -1,5 +1,5 @@
 import type { FileTransferLog } from "../diagnostics/file-transfer";
-import type { HashedBytes, SyncedEntryMetadata } from "../core/content";
+import type { HashedBytes, SyncedEntryMetadata } from "../content/content";
 import type { RemoteEntryState } from "../remote/changes";
 import type {
   PendingMutationRow,

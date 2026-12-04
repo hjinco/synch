@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import { SyncEventRecorder } from "../../event-recorder";
 import { SyncPullService } from "../../pull-service";
 import {
@@ -12,7 +12,7 @@ import {
   remoteCommit,
   singlePageSession,
   TEST_VAULT_KEY,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const base = "a\nb\nc\nd\ne\n";

@@ -1,8 +1,8 @@
 import { describe, expect, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry } from "../../../../test-support/sync-fixtures";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry } from "../../../../test-support/fixtures/sync";
 import { SyncRealtimeError } from "../../../remote/realtime-client";
 import { RecoveryPendingDependenciesError } from "../../pull-recovery-manifest";
 import { SyncPushService } from "../../push-service";
@@ -20,7 +20,7 @@ import {
   hashText,
   remoteCommit,
   TEST_VAULT_KEY,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 async function setup(recoveredCursor = 90) {
   const store = createTestSyncStore();

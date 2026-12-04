@@ -1,5 +1,6 @@
+import { useTestTimers } from "../../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/deferred";
+import { createDeferred } from "../../../../test-support/clock/deferred";
 import { createPushResult, it } from "./helpers";
 
 describe("SyncAutoLoop local changes", () => {
@@ -68,7 +69,7 @@ describe("SyncAutoLoop local changes", () => {
   });
 
   it("debounces local changes into a single push", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 100 });
 
@@ -87,7 +88,7 @@ describe("SyncAutoLoop local changes", () => {
   });
 
   it("flushes a debounced push immediately when manual sync is requested", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
@@ -137,7 +138,7 @@ describe("SyncAutoLoop local changes", () => {
   });
 
   it("reopens the realtime session after file-size unblock initialization fails", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const unblockFileSizeBlockedMutations = vi
       .fn()
@@ -157,7 +158,7 @@ describe("SyncAutoLoop local changes", () => {
   });
 
   it("keeps pushing when the push service reports more pending work", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi
       .fn()
       .mockResolvedValueOnce(createPushResult({ hasMore: true }))
@@ -175,7 +176,7 @@ describe("SyncAutoLoop local changes", () => {
   });
 
   it("stops auto sync instead of re-pushing when storage quota is exceeded", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi.fn(async () =>
       createPushResult({ hasMore: true, stopReason: "storage_quota_exceeded" }),
     );
@@ -211,7 +212,7 @@ describe("SyncAutoLoop in-flight drain", () => {
   });
 
   it("reports in-flight work while a push is debounced", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
     await autoLoop.start();
@@ -275,7 +276,7 @@ describe("SyncAutoLoop in-flight drain", () => {
   });
 
   it("flushes a debounced push without waiting for the debounce timer", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
@@ -288,7 +289,7 @@ describe("SyncAutoLoop in-flight drain", () => {
   });
 
   it("does not stop auto sync when an in-flight wait times out", async ({ sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     const pushPendingMutations = vi.fn(
       async () => await new Promise<ReturnType<typeof createPushResult>>(() => {}),
     );

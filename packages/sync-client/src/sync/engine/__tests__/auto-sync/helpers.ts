@@ -1,8 +1,8 @@
-import { afterEach, vi } from "vitest";
-import type { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { testSession } from "../../../../test-support/realtime-session";
-import { it as storeTest } from "../../../../test-support/store-test";
-import { createToken } from "../../../../test-support/sync-fixtures";
+import { vi } from "vitest";
+import type { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { testSession } from "../../../../test-support/remote/realtime-session";
+import { it as storeTest } from "../../../../test-support/memory/store-test";
+import { createToken } from "../../../../test-support/fixtures/sync";
 import type {
   CommitMutationPayload,
   SyncRealtimeCallbacks,
@@ -10,10 +10,6 @@ import type {
 } from "../../../remote/realtime-client";
 import { SyncAutoLoop, type SyncAutoLoopDeps } from "../../auto-sync";
 import type { PushPendingMutationsResult } from "../../push-service";
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},

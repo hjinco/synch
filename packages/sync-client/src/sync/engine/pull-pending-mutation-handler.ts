@@ -1,17 +1,17 @@
 import { encodeBase64 } from "@synch/vault-crypto";
-import { decodeUtf8 } from "../core/content";
+import { decodeUtf8 } from "../content/content";
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
 import {
   type SyncContentRuntime,
   type ContentReservation,
-} from "../core/content-runtime";
+} from "../content/content-runtime";
 import { getAvailableConflictCopyPath } from "../core/conflict-file";
 import {
   decryptSyncBlob,
   encryptSyncBlob,
   decryptSyncMetadata,
   encryptSyncMetadata,
-} from "../core/crypto";
+} from "../crypto/crypto";
 import type {
   PendingMutationRow,
   SyncEntryStateRow,

@@ -1,3 +1,4 @@
+import { useTestTimers } from "../../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../../../remote/realtime-client";
 import { createRealtimeClient, createToken, it } from "./helpers";
@@ -35,7 +36,7 @@ describe("SyncAutoLoop remote cursors", () => {
   });
 
   it("stops without reconnecting when the local cursor is ahead of the server", async ({ store, sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     await store.setCursor(10);
 
     const onError = vi.fn();
@@ -53,7 +54,7 @@ describe("SyncAutoLoop remote cursors", () => {
   });
 
   it("reports a server cursor mismatch once and does not reconnect", async ({ store, sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     await store.setCursor(10);
     const cursorError = new SyncRealtimeError("cursor_ahead_of_server", "simulated cursor mismatch");
     const openSession = vi.fn(async (
@@ -77,7 +78,7 @@ describe("SyncAutoLoop remote cursors", () => {
   });
 
   it("stops without retrying when pull reports that the cursor is ahead", async ({ store, sync }) => {
-    vi.useFakeTimers();
+    useTestTimers();
     await store.setCursor(10);
     const cursorError = new SyncRealtimeError("cursor_ahead_of_server", "simulated cursor mismatch");
     const pullOnce = vi.fn(async () => {

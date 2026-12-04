@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { DEFAULT_SYNC_FILE_RULES } from "../../../core/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../core/vault-config-rules";
-import { isExcludedByDeviceFileRules } from "../../../core/vault-path-policy";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { DEFAULT_SYNC_FILE_RULES } from "../../../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../rules/vault-config-rules";
+import { isExcludedByDeviceFileRules } from "../../../rules/vault-path-policy";
 import { SyncLocalReconcileService } from "../../local-reconcile-service";
 import { SyncPullService } from "../../pull-service";
 import { SyncPushService } from "../../push-service";
@@ -17,7 +17,7 @@ import {
   encryptTestBlob,
   hashText,
   TEST_VAULT_KEY,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 function setup() {
   const store = createTestSyncStore();

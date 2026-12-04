@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { queueMutation } from "../../../../test-support/sync-fixtures";
-import { BytesInFlightBudget } from "../../../core/bytes-in-flight";
-import { hashBytes } from "../../../core/content";
-import { SyncContentRuntime } from "../../../core/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { queueMutation } from "../../../../test-support/fixtures/sync";
+import { BytesInFlightBudget } from "../../../content/bytes-in-flight";
+import { hashBytes } from "../../../content/content";
+import { SyncContentRuntime } from "../../../content/content-runtime";
 import { createPushService, createPushSession } from "./helpers";
 
 async function fixture(failCommit: boolean) {

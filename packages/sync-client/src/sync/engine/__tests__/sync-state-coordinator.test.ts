@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDeferred } from "../../../test-support/deferred";
+import { createDeferred } from "../../../test-support/clock/deferred";
 import { SyncStateChangedError, SyncStateCoordinator } from "../sync-state-coordinator";
 
 describe("sync state coordination", () => {

@@ -1,8 +1,8 @@
 import { decodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../core/conflict-file";
-import { encodeUtf8, hashBytes, type HashedBytes } from "../core/content";
-import type { ContentReservation } from "../core/content-runtime";
-import { createSyncCryptoContext, decryptSyncBlob } from "../core/crypto";
+import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
+import type { ContentReservation } from "../content/content-runtime";
+import { createSyncCryptoContext, decryptSyncBlob } from "../crypto/crypto";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
 import { buildLocalMutation } from "../core/mutation-queue";
 import { isAutoMergeTextPath } from "./text-merge-policy";

@@ -1,5 +1,5 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../core/crypto";
+import { decryptSyncMetadata, encryptSyncMetadata } from "../crypto/crypto";
 import type {
   AcceptedPushMutationRow,
   CachedSyncBlobRow,

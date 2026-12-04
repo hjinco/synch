@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../../test-support/store-test";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { it } from "../../../../test-support/memory/store-test";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { SyncEventGate } from "../../event-gate";
 import { createRecorder, decryptPendingMetadata } from "./helpers";
 

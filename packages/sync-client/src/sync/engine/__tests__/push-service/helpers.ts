@@ -1,6 +1,6 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { testSession } from "../../../../test-support/realtime-session";
-import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../../../test-support/sync-fixtures";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { testSession } from "../../../../test-support/remote/realtime-session";
+import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../../../test-support/fixtures/sync";
 import {
   SyncRealtimeError,
   type CommitMutationPayload,
@@ -94,7 +94,7 @@ export function createPushService(
 
 export { createToken, TEST_VAULT_KEY };
 
-export { putTestBaseBlob } from "../../../../test-support/sync-fixtures";
+export { putTestBaseBlob } from "../../../../test-support/fixtures/sync";
 
 export function pushResult(changes: Partial<PushPendingMutationsResult> = {}): PushPendingMutationsResult {
   return {

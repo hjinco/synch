@@ -1,7 +1,7 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../../test-support/store-test";
-import { syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { it } from "../../../../test-support/memory/store-test";
+import { syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { createReconcileService, localFile, scanFiles } from "./helpers";
 
 describe("SyncLocalReconcileService stat cache", () => {

@@ -1,8 +1,8 @@
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/deferred";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { createDeferred } from "../../../../test-support/clock/deferred";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { createRecorder } from "../event-recorder/helpers";
 import {
   createReconcileService,

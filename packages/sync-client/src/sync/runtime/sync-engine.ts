@@ -15,17 +15,17 @@ import { SyncAutoLoop, type SyncStopScope, type SyncTerminalStopReason } from ".
 import type { SyncTokenResponse } from "../remote/client";
 import { SyncEventGate } from "../engine/event-gate";
 import { SyncEventRecorder } from "../engine/event-recorder";
-import { SyncContentRuntime } from "../core/content-runtime";
-import type { SyncFileRules } from "../core/file-rules";
+import { SyncContentRuntime } from "../content/content-runtime";
+import type { SyncFileRules } from "../rules/file-rules";
 import type { PresenceSelection } from "../core/presence";
-import type { VaultConfigSyncRules } from "../core/vault-config-rules";
+import type { VaultConfigSyncRules } from "../rules/vault-config-rules";
 import {
   decideVaultPathSync,
   isExcludedByDeviceFileRules,
   shouldApplyRemoteVaultPath,
   shouldUseLatestRemoteVaultConfig,
   type VaultPathPolicyRules,
-} from "../core/vault-path-policy";
+} from "../rules/vault-path-policy";
 import {
   type ReconcileOnceResult,
   SyncLocalReconcileService,

@@ -1,8 +1,8 @@
 import { decodeBase64, encodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../core/conflict-file";
-import { decodeUtf8 } from "../core/content";
-import type { ContentReservation } from "../core/content-runtime";
-import { decryptSyncBlob, encryptSyncBlob } from "../core/crypto";
+import { decodeUtf8 } from "../content/content";
+import type { ContentReservation } from "../content/content-runtime";
+import { decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
 import type { JournalBlob, RemoteWriteIntent } from "../store/store";
 import { renameVaultPath, replaceVaultTextIfUnchanged, writeVaultBinaryIfAbsent, writeVaultBytes } from "../vault/vault-writer";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";

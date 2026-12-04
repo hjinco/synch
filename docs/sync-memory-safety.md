@@ -237,4 +237,4 @@ large-file vault before shipping the fix.
 - `packages/sync-client/src/sync/engine/push-mutation-preparer.ts`
 - `packages/sync-client/src/sync/engine/pull-blob-preparer.ts`
 - `packages/sync-client/src/sync/engine/pull-entry-state-applier.ts`
-- `packages/sync-client/src/sync/core/crypto.ts`
+- `packages/sync-client/src/sync/crypto/crypto.ts`

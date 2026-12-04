@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { testFile } from "../../../../test-support/sync-fixtures";
-import { hashBytes } from "../../../core/content";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { testFile } from "../../../../test-support/fixtures/sync";
+import { hashBytes } from "../../../content/content";
 import {
   collectConflicts,
   conflictTimestamp,
@@ -17,7 +17,7 @@ import {
   servePage,
   singlePageSession,
   type PullConflictSummary,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService pending upsert rebase conflict resolution", () => {
   const independentEdits = {

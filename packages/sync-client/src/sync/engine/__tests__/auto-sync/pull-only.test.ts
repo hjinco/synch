@@ -1,5 +1,5 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeCallbacks } from "../../../remote/realtime-client";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 

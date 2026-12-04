@@ -1,13 +1,13 @@
-import { createTestContentRuntime } from "../../../test-support/content-runtime";
+import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { encodeUtf8, hashBytes } from "../../core/content";
-import { createTestSyncStore } from "../../../test-support/in-memory-sync-store";
+import { encodeUtf8, hashBytes } from "../../content/content";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import type { PendingMutationRow } from "../../store/store";
 import { PushMutationPreparer } from "../push-mutation-preparer";
 import { PushBlobRetryCache } from "../push-blob-retry-cache";
-import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../core/crypto";
-import { SyncContentRuntime } from "../../core/content-runtime";
+import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
+import { SyncContentRuntime } from "../../content/content-runtime";
 import {
   createToken,
   encryptMutationMetadata,

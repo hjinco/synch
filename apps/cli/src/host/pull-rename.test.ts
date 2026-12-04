@@ -9,7 +9,7 @@ import { SyncPullService } from "../../../../packages/sync-client/src/sync/engin
 import {
   createBlobClient, createCommit, createRealtimeSession, createToken,
   encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
-} from "../../../../packages/sync-client/src/sync/engine/__tests__/pull-service/helpers";
+} from "@synch/sync-client/testing/scenarios";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 

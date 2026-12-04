@@ -1,12 +1,12 @@
 import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
 import type { DeviceFileSelection } from "./device-file-selection";
-import type { SyncedEntryMetadata } from "../core/content";
+import type { SyncedEntryMetadata } from "../content/content";
 import type { SyncVaultAccess, SyncVaultPathExclusions } from "../vault/ports";
 import {
   type ConflictFileWriter,
   getAvailableConflictCopyPath,
 } from "../core/conflict-file";
-import { decryptSyncMetadata } from "../core/crypto";
+import { decryptSyncMetadata } from "../crypto/crypto";
 import type { RemoteEntryState } from "../remote/changes";
 import type {
   SyncEntryRow,

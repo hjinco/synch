@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/deferred";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createDeferred } from "../../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import {
   createBlobClient,
   createPullService,
@@ -8,7 +8,7 @@ import {
   createVaultAdapter,
   encryptTestBlob,
   remoteCommit,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 async function setup() {
   const store = createTestSyncStore();

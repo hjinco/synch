@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { SyncRealtimeError } from "../../../remote/realtime-client";
 import type { SyncStore } from "../../../store/store";
 import { createPushService, createPushSession } from "./helpers";

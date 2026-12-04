@@ -1,6 +1,7 @@
+import { useTestTimers } from "../../../../test-support/clock/timers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/deferred";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createDeferred } from "../../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../../remote/realtime-client";
 import { type SyncAutoLoopDeps } from "../../auto-sync";
 import type { PushPendingMutationsResult } from "../../push-service";
@@ -268,7 +269,7 @@ describe("SyncAutoLoop lifecycle", () => {
   );
 
   it("clears reconnect backoff when manual sync opens a replacement session", async () => {
-    vi.useFakeTimers();
+    useTestTimers();
     const { autoLoop, callbacks, sessions } = createLoop();
     await autoLoop.start();
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });

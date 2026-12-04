@@ -1,10 +1,10 @@
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createTestContentRuntime } from "../../../test-support/content-runtime";
-import { createDeferred } from "../../../test-support/deferred";
-import { createTestSyncStore } from "../../../test-support/in-memory-sync-store";
-import { syncedEntry } from "../../../test-support/sync-fixtures";
-import { decryptSyncBlob, decryptSyncMetadata } from "../../core/crypto";
+import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
+import { createDeferred } from "../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { syncedEntry } from "../../../test-support/fixtures/sync";
+import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
 import { SyncEventRecorder } from "../event-recorder";
 import { SyncLocalReconcileService } from "../local-reconcile-service";
 import { SyncPullService, type SyncPullServiceDeps } from "../pull-service";
@@ -20,7 +20,7 @@ import {
   remoteCommit,
   singlePageSession,
   TEST_VAULT_KEY,
-} from "./pull-service/helpers";
+} from "../../../test-support/scenarios/pull";
 import { createPushSession } from "./push-service/helpers";
 
 const encode = (value: string) => new TextEncoder().encode(value);

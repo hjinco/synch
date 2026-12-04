@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { hashBytes } from "../../../core/content";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { hashBytes } from "../../../content/content";
 import { InMemorySyncDiagnostics } from "../../../diagnostics/in-memory";
 import type { UserVisibleSyncProgress } from "../../../runtime/user-visible-status";
 import {
@@ -20,7 +20,7 @@ import {
   remotePages,
   servePage,
   singlePageSession,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 describe("SyncPullService paging", () => {
   it("pulls paged changes, writes files, and updates the cursor", async ({ store }) => {

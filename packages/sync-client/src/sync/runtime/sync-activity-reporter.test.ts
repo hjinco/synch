@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test-support/deferred";
+import { createDeferred } from "../../test-support/clock/deferred";
 import { SyncActivityReporter } from "./sync-activity-reporter";
 import type { SyncOperationProgress } from "./user-visible-status";
 

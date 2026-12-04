@@ -1,5 +1,5 @@
-import { decodeUtf8 } from "../core/content";
-import { isNeverSyncReservedPath } from "../core/reserved-paths";
+import { decodeUtf8 } from "../content/content";
+import { isNeverSyncReservedPath } from "../rules/reserved-paths";
 import type { SyncVaultAccess } from "./ports";
 
 export interface SyncVaultWriter {

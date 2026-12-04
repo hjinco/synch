@@ -1,8 +1,8 @@
-import { hashBytes } from "../sync/core/content";
-import { encryptSyncBlob } from "../sync/core/crypto";
-import type { FileTransferLog } from "../sync/diagnostics/file-transfer";
-import type { SyncBlobClient } from "../sync/remote/blob-client";
-import { TEST_VAULT_KEY } from "./sync-fixtures";
+import { hashBytes } from "../../sync/content/content";
+import { encryptSyncBlob } from "../../sync/crypto/crypto";
+import type { FileTransferLog } from "../../sync/diagnostics/file-transfer";
+import type { SyncBlobClient } from "../../sync/remote/blob-client";
+import { TEST_VAULT_KEY } from "../fixtures/sync";
 
 export function createBlobClient(input: {
   blobs?: Record<string, string | Uint8Array>;

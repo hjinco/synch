@@ -1,12 +1,13 @@
+import { useTestTimers } from "../../../../test-support/clock/timers";
 import { describe, expect, it, vi } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeSession } from "../../../remote/realtime-client";
 import { RecoveryPendingDependenciesError } from "../../pull-recovery-manifest";
 import type { PushPendingMutationsOptions } from "../../push-service";
 import { createAutoLoop, createPushResult, createRealtimeClient } from "./helpers";
 
 async function setup(recover: "resolve" | "unchanged" | "fail", resolveInDelta = false) {
-  vi.useFakeTimers();
+  useTestTimers();
   const store = createTestSyncStore();
   const mutation = {
     entryId: "note", mutationId: "local-edit", baseRevision: 3,

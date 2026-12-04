@@ -1,4 +1,4 @@
-import type { SyncVaultAdapter, SyncVaultFile } from "../sync/vault/ports";
+import type { SyncVaultAdapter, SyncVaultFile } from "../../sync/vault/ports";
 
 interface InMemoryVaultEntry {
   bytes: Uint8Array;

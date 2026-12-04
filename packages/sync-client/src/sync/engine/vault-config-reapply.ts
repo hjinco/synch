@@ -1,11 +1,11 @@
 import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "./sync-state-coordinator";
-import type { SyncContentRuntimeDeps } from "../core/content-runtime";
-import { decryptSyncBlob } from "../core/crypto";
-import { isPortableVaultPath } from "../core/portable-path";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import { decryptSyncBlob } from "../crypto/crypto";
+import { isPortableVaultPath } from "../rules/portable-path";
 import {
   shouldSyncVaultConfigPath,
   type VaultConfigSyncRules,
-} from "../core/vault-config-rules";
+} from "../rules/vault-config-rules";
 import type { SyncEventGate } from "./event-gate";
 import type { SyncBlobClient } from "../remote/blob-client";
 import type { SyncTokenResponse } from "../remote/client";

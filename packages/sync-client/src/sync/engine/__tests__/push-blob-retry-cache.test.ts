@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createTestContentRuntime } from "../../../test-support/content-runtime";
-import { BytesInFlightBudget } from "../../core/bytes-in-flight";
+import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
+import { BytesInFlightBudget } from "../../content/bytes-in-flight";
 import type { PendingMutationRow } from "../../store/store";
 import { PushBlobRetryCache } from "../push-blob-retry-cache";
 

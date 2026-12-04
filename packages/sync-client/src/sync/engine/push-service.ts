@@ -8,8 +8,8 @@ import { SyncWorkProgress } from "./work-progress";
 import type { SyncOperationProgress } from "../runtime/user-visible-status";
 import type { SyncBlobClient } from "../remote/blob-client";
 import type { ConflictFileWriter } from "../core/conflict-file";
-import type { SyncContentRuntimeDeps } from "../core/content-runtime";
-import { createSyncCryptoContext } from "../core/crypto";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import { createSyncCryptoContext } from "../crypto/crypto";
 import type { SyncTokenResponse } from "../remote/client";
 import type {
   CommitMutationBatchResult,

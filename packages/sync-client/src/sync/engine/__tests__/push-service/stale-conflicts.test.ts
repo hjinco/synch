@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { type CommitMutationPayload } from "../../../remote/realtime-client";
 import { SyncPullService } from "../../pull-service";
 import {
@@ -12,7 +12,7 @@ import {
   encryptRemoteMetadata,
   pullResult,
   singlePageSession,
-} from "../pull-service/helpers";
+} from "../../../../test-support/scenarios/pull";
 import {
   createPushService,
   createPushSession,

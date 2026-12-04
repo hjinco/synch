@@ -1,5 +1,5 @@
-import { createTestContentRuntime } from "../../../../test-support/content-runtime";
-import { TEST_VAULT_KEY } from "../../../../test-support/sync-fixtures";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { TEST_VAULT_KEY } from "../../../../test-support/fixtures/sync";
 import { SyncEventRecorder, type SyncEventRecorderDeps } from "../../event-recorder";
 
 export function createRecorder(
@@ -21,4 +21,4 @@ export {
   decryptPendingMetadata,
   encryptTestMetadata,
   putTestBaseBlob,
-} from "../../../../test-support/sync-fixtures";
+} from "../../../../test-support/fixtures/sync";

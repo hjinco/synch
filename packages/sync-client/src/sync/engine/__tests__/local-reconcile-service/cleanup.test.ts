@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../../test-support/sync-fixtures";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import { createReconcileService, scanFiles } from "./helpers";
 
 describe("SyncLocalReconcileService cleanup", () => {

@@ -1,3 +1,4 @@
+import { testSyncStore } from "@synch/sync-client/testing/contracts";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
 import { decryptSyncMetadata, encryptSyncMetadata } from "@synch/sync-client/core";
@@ -581,3 +582,5 @@ function createPlugin() {
   plugin.saveData = async () => { throw new Error("dexie sync store should not write plugin data"); };
   return plugin;
 }
+
+testSyncStore(openTestStore);

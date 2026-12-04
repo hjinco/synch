@@ -1,5 +1,5 @@
-import type { SyncedEntryMetadata } from "./content";
-import { parseSyncedEntryMetadata, serializeSyncedEntryMetadata } from "./content";
+import type { SyncedEntryMetadata } from "../content/content";
+import { parseSyncedEntryMetadata, serializeSyncedEntryMetadata } from "../content/content";
 import { decodeBase64, encodeBase64, randomBytes, toArrayBuffer } from "@synch/vault-crypto";
 
 const SYNC_METADATA_ENVELOPE_VERSION = 1;

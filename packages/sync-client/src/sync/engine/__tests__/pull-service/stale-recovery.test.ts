@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { decryptSyncMetadata } from "../../../core/crypto";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { decryptSyncMetadata } from "../../../crypto/crypto";
 import {
   createBlobClient,
   createCommit,
@@ -13,7 +13,7 @@ import {
   seedPendingEdit,
   singlePageSession,
   TEST_VAULT_KEY,
-} from "./helpers";
+} from "../../../../test-support/scenarios/pull";
 
 async function setup(remoteBody = "Remote title\n\noriginal line\n") {
   const baseBody = "Title\n\noriginal line\n";

@@ -1,9 +1,9 @@
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/deferred";
-import { createTestSyncStore } from "../../../../test-support/in-memory-sync-store";
-import { it } from "../../../../test-support/store-test";
-import { queueMutation } from "../../../../test-support/sync-fixtures";
-import { encodeUtf8, hashBytes } from "../../../core/content";
+import { createDeferred } from "../../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
+import { it } from "../../../../test-support/memory/store-test";
+import { queueMutation } from "../../../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../../content/content";
 import { type CommitMutationPayload } from "../../../remote/realtime-client";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
 
