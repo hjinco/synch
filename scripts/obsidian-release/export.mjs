@@ -1,0 +1,162 @@
+import { strict as assert } from "node:assert";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const plugin = "apps/obsidian-plugin";
+const filter = "@synch/obsidian-plugin...";
+const args = process.argv.slice(2);
+if (args.length !== 1) {
+  throw new Error("Usage: pnpm release:source <new-directory> or pnpm check:release");
+}
+const output = args[0] === "--check" ? null : resolve(args[0]);
+if (output && existsSync(output)) {
+  throw new Error(`Choose a new output directory. Already exists: ${output}`);
+}
+const apiBaseUrl = process.env.API_BASE_URL?.trim() || "https://api.synch.run";
+const endpoint = new URL(apiBaseUrl);
+if (endpoint.protocol !== "https:" || endpoint.origin !== apiBaseUrl) {
+  throw new Error("API_BASE_URL must be a public HTTPS origin without a trailing slash.");
+}
+
+const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
+  cwd: root, encoding: "utf8",
+}).trim();
+
+// Do not let the caller's workspace binaries or vault destination affect either build.
+const env = {
+  ...process.env,
+  PATH: process.env.PATH.split(delimiter).filter((p) => !p.includes("node_modules")).join(delimiter),
+};
+delete env.API_BASE_URL;
+delete env.OBSIDIAN_PLUGIN_DIR;
+
+const temp = realpathSync(mkdtempSync(join(tmpdir(), "synch-obsidian-")));
+try {
+  const original = join(temp, "original");
+  const source = join(temp, "source");
+  const verification = join(temp, "verification");
+  mkdirSync(original);
+  mkdirSync(source);
+  console.log(`Preparing ${commit} for ${apiBaseUrl}`);
+  const archive = join(temp, "source.tar");
+  execFileSync("git", ["archive", "--format=tar", "-o", archive, commit], { cwd: root });
+  execFileSync("tar", ["-xf", archive, "-C", original]);
+
+  exportWorkspace(original, source);
+  cpSync(source, verification, { recursive: true });
+  verifyBuilds(original, verification);
+
+  if (!output) {
+    for (const command of ["lint", "typecheck", "test"]) {
+      execFileSync("pnpm", [command], { cwd: verification, stdio: "inherit", env });
+    }
+  } else {
+    // Only remove a directory we created ourselves if the final copy fails.
+    mkdirSync(dirname(output), { recursive: true });
+    mkdirSync(output);
+    try {
+      cpSync(source, output, { recursive: true });
+    } catch (error) {
+      rmSync(output, { recursive: true, force: true });
+      throw error;
+    }
+    console.log(`Verified release source: ${output}`);
+  }
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function writeJson(path, value) {
+  writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+function exportWorkspace(original, source) {
+  const projects = JSON.parse(
+    execFileSync(
+      "pnpm",
+      ["--filter", filter, "--fail-if-no-match", "list", "--depth", "-1", "--json"],
+      { cwd: original, env, encoding: "utf8" },
+    ),
+  );
+  const directories = projects.map(({ path }) => relative(original, path)).sort();
+  assert(directories.includes(plugin), "Missing Obsidian workspace");
+  console.log("Including", directories.join(", "));
+
+  // Keep the original resolutions, including peer dependency versions.
+  for (const path of [
+    ...directories,
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "tsconfig.base.json",
+    "eslint.config.mjs",
+    "manifest.json",
+    "versions.json",
+    "LICENSE",
+    "README.md",
+    "CONTRIBUTING.md",
+    "docs/i18n",
+    ".github/assets",
+    "scripts/obsidian-release/build.mjs",
+  ]) {
+    cpSync(join(original, path), join(source, path), { recursive: true });
+  }
+
+  const manifest = readJson(join(source, "manifest.json"));
+  const versions = readJson(join(source, "versions.json"));
+  assert.deepEqual(manifest, readJson(join(source, plugin, "manifest.json")));
+  assert.deepEqual(versions, readJson(join(source, plugin, "versions.json")));
+  assert.equal(manifest.version, readJson(join(source, plugin, "package.json")).version);
+  assert.equal(versions[manifest.version], manifest.minAppVersion);
+
+  const workspace = readJson(join(original, "package.json"));
+  workspace.scripts = {
+    build: "node scripts/obsidian-release/build.mjs",
+    lint: "pnpm -C apps/obsidian-plugin lint",
+    test: "pnpm -r --if-present run test --run",
+    typecheck: "pnpm -r --if-present run typecheck",
+  };
+  writeJson(join(source, "package.json"), workspace);
+  writeJson(join(source, "release-source.json"), { commit, apiBaseUrl });
+  writeFileSync(join(source, ".gitignore"), "node_modules/\ndist/\n.env\n/main.js\n/styles.css\n");
+}
+
+function verifyBuilds(original, verification) {
+  const install = ["install", "--frozen-lockfile"];
+  execFileSync("pnpm", ["--filter", ".", "--filter", filter, ...install], {
+    cwd: original, stdio: "inherit", env,
+  });
+  execFileSync("pnpm", ["build:plugin"], {
+    cwd: original, stdio: "inherit", env: { ...env, API_BASE_URL: apiBaseUrl },
+  });
+  execFileSync("pnpm", install, { cwd: verification, stdio: "inherit", env });
+  execFileSync("pnpm", ["build"], { cwd: verification, stdio: "inherit", env });
+
+  for (const file of ["main.js", "manifest.json", "styles.css"]) {
+    const expected = sha256(join(original, plugin, "dist", file));
+    const actual = sha256(join(verification, file));
+    assert.equal(actual, expected, `Release build differs for ${file}`);
+    console.log(`${actual}  ${file}`);
+  }
+}
+
+function sha256(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
