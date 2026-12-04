@@ -1,5 +1,5 @@
 {
   "extends": "../web/tsconfig.json",
   "compilerOptions": { "types": ["vite/client", "node"] },
-  "include": ["*.ts", "*.mts", "*.tsx", "../web/stories/**/*.ts", "../web/stories/**/*.tsx"]
+  "include": ["*.ts", "*.mts", "*.tsx", "../web/src/router.tsx", "../web/stories/**/*.ts", "../web/stories/**/*.tsx"]
 }
