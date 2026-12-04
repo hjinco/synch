@@ -18,28 +18,31 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: release-obsidian-plugin
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  pull-requests: read
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   sync-e2e:
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/sync-e2e.yml
-    permissions:
-      contents: read
 
   release:
     needs: sync-e2e
     runs-on: ubuntu-latest
-
-    env:
-      API_BASE_URL: ${{ vars.OBSIDIAN_PLUGIN_API_BASE_URL }}
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - uses: pnpm/action-setup@v6
@@ -51,61 +54,31 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
-
-      - name: Validate release configuration
+      - name: Verify the release and push main, release/obsidian and the version tag together
+        id: release
+        env:
+          API_BASE_URL: ${{ vars.OBSIDIAN_PLUGIN_API_BASE_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OBSIDIAN_RELEASE_MAINTAINER: hhhjin
+          VERSION_BUMP: ${{ inputs.version_bump }}
         run: |
-          test -n "$API_BASE_URL" || {
-            echo "Set repository variable OBSIDIAN_PLUGIN_API_BASE_URL before releasing."
-            exit 1
-          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash .github/scripts/prepare-obsidian-release.sh "$VERSION_BUMP"
 
-      - name: Bump version
-        id: version
-        run: |
-          VERSION="$(pnpm -C apps/obsidian-plugin bump:version ${{ inputs.version_bump }} | tail -n 1)"
-          pnpm -C apps/obsidian-plugin sync:metadata
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - run: pnpm -C apps/obsidian-plugin test
-      - run: pnpm -C apps/obsidian-plugin build
-
-      - name: Generate release artifact attestation
+      - name: Attest verified release files
         uses: actions/attest@v4
         with:
           subject-path: |
-            apps/obsidian-plugin/dist/main.js
-            apps/obsidian-plugin/dist/styles.css
+            ${{ runner.temp }}/obsidian-assets/main.js
+            ${{ runner.temp }}/obsidian-assets/manifest.json
+            ${{ runner.temp }}/obsidian-assets/styles.css
+            ${{ runner.temp }}/obsidian-source/release-source.json
 
-      - name: Prepare release notes
+      - name: Verify uploaded files and publish
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OBSIDIAN_RELEASE_MAINTAINER: hhhjin
-        run: pnpm -C apps/obsidian-plugin release-notes:prepare ${{ steps.version.outputs.version }}
-
-      - name: Commit release metadata
-        run: |
-          pnpm -C apps/obsidian-plugin release-notes:reset
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apps/obsidian-plugin/package.json apps/obsidian-plugin/manifest.json apps/obsidian-plugin/versions.json apps/obsidian-plugin/release-notes/next.md manifest.json versions.json
-          git commit -m "chore: release obsidian plugin ${{ steps.version.outputs.version }}"
-
-      - name: Create tag
-        run: |
-          git tag "${{ steps.version.outputs.tag }}"
-          git push origin HEAD:"${GITHUB_REF_NAME}"
-          git push origin "${{ steps.version.outputs.tag }}"
-
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ${{ steps.version.outputs.tag }}
-          body_path: apps/obsidian-plugin/dist/release-notes.md
-          prerelease: ${{ inputs.prerelease }}
-          files: |
-            apps/obsidian-plugin/dist/main.js
-            apps/obsidian-plugin/dist/manifest.json
-            apps/obsidian-plugin/dist/styles.css
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: bash .github/scripts/publish-obsidian-release.sh "$VERSION" "$PRERELEASE" "$RELEASE_COMMIT"

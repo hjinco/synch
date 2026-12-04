@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Exercise the same release scripts as Actions, with a local bare remote and a fake gh.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -r "$tmp"' EXIT
+unset GITHUB_TOKEN GH_TOKEN
+export GITHUB_REF=refs/heads/main GITHUB_RUN_ID=123 GITHUB_OUTPUT="$tmp/output"
+export API_BASE_URL=https://api.synch.run
+export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/synch
+
+git init -q --bare -b main "$tmp/remote"
+git init -q -b main "$tmp/work"
+git archive HEAD | tar -xf - -C "$tmp/work"
+cd "$tmp/work"
+git config user.name 'Release test'
+git config user.email 'test@example.com'
+git remote add origin "$tmp/remote"
+plugin=apps/obsidian-plugin
+printf '# Next release\n\n## Changed\n\n- Test release.\n' > "$plugin/release-notes/next.md"
+git add -f .
+git commit -qm fixture
+export GITHUB_SHA
+GITHUB_SHA=$(git rev-parse HEAD)
+# Seed an independent snapshot history like the existing preview branch.
+previous=$(git commit-tree "$(git rev-parse HEAD^{tree})" -m preview)
+git push -q origin HEAD:main "$previous:refs/heads/release/obsidian"
+version=$(node "$plugin/scripts/bump-release-version.mjs" patch --print)
+prepare=.github/scripts/prepare-obsidian-release.sh
+publish=.github/scripts/publish-obsidian-release.sh
+
+# Simulate a fresh runner on each attempt.
+attempt() {
+  git switch -q --detach "$GITHUB_SHA"
+  export RUNNER_TEMP="$tmp/$1"
+  mkdir "$RUNNER_TEMP"
+  bash "$prepare" patch
+}
+
+export FAKE_RELEASE="$tmp/github/$version"
+mkdir "$tmp/bin"
+export PATH="$tmp/bin:$PATH"
+cat > "$tmp/bin/gh" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == release && $3 == "${FAKE_RELEASE##*/}" ]]
+case "$2" in
+  view) [[ -f "$FAKE_RELEASE/draft" ]] && cat "$FAKE_RELEASE/draft" ;;
+  create)
+    mkdir -p "$FAKE_RELEASE/assets"
+    echo true > "$FAKE_RELEASE/draft" ;;
+  upload)
+    [[ $(cat "$FAKE_RELEASE/draft") == true ]]
+    cp "$4" "$FAKE_RELEASE/assets/"
+    if [[ -n ${INTERRUPT_UPLOAD:-} ]]; then exit 1; fi
+    cp "$5" "$6" "$FAKE_RELEASE/assets/" ;;
+  download)
+    cp "$FAKE_RELEASE/assets/"* "$5/"
+    if [[ -n ${CORRUPT_DOWNLOAD:-} ]]; then echo changed >> "$5/main.js"; fi ;;
+  edit)
+    [[ $(cat "$FAKE_RELEASE/draft") == true && $4 == --draft=false ]]
+    echo false > "$FAKE_RELEASE/draft" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$tmp/bin/gh"
+
+attempt first
+git fetch -q origin --tags
+release=$(git rev-parse "refs/tags/$version")
+metadata=$(git rev-parse origin/main)
+[[ $(git rev-parse origin/release/obsidian) == "$release" ]]
+[[ $(git rev-parse "$release^") == "$previous" ]]
+[[ $(git rev-parse "$metadata^") == "$GITHUB_SHA" ]]
+[[ $(git show "$release:release-source.json" | jq -r .commit) == "$metadata" ]]
+[[ $(git show "$release:manifest.json" | jq -r .version) == "$version" ]]
+git show "$metadata:$plugin/release-notes/latest.md" | grep -q 'Test release'
+mkdir "$tmp/tag"
+git archive "$release" | tar -xf - -C "$tmp/tag"
+diff -qr "$RUNNER_TEMP/obsidian-source" "$tmp/tag"
+[[ ! -e "$tmp/tag/apps/api" && ! -e "$tmp/tag/apps/cli" ]]
+grep -qx "version=$version" "$GITHUB_OUTPUT"
+grep -qx "commit=$release" "$GITHUB_OUTPUT"
+grep -q "/tree/$release" "$RUNNER_TEMP/obsidian-notes.md"
+grep -q "/commit/$metadata" "$RUNNER_TEMP/obsidian-notes.md"
+
+# Give the next dispatch valid notes so only the publication check can block it.
+git switch -q --detach "$metadata"
+printf '# Next release\n\n- Another change.\n' > "$plugin/release-notes/next.md"
+git commit -qam "Prepare the next release"
+git push -q origin HEAD:main
+next_sha=$(git rev-parse HEAD)
+refs=$(git ls-remote origin)
+
+expect_blocked() (
+  export GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456
+  if attempt "$1" > "$tmp/blocked.log" 2>&1; then
+    echo "Started another release while $version was unpublished" >&2
+    exit 1
+  fi
+  grep -q "Cannot confirm publication of $version" "$tmp/blocked.log"
+  grep -q "/actions/runs/123" "$tmp/blocked.log"
+  [[ $(git rev-parse HEAD) == "$next_sha" && -z $(git status --porcelain) ]]
+  [[ $(git ls-remote origin) == "$refs" ]]
+)
+
+# A failure before draft creation or during upload must block a new dispatch.
+expect_blocked missing
+export RUNNER_TEMP="$tmp/first"
+if INTERRUPT_UPLOAD=1 bash "$publish" "$version" true "$release"; then exit 1; fi
+[[ $(cat "$FAKE_RELEASE/draft") == true ]]
+expect_blocked draft
+
+# The original run can still recover even though main advanced.
+API_BASE_URL=https://changed.example.org attempt retry
+diff -qr "$tmp/first/obsidian-assets" "$tmp/retry/obsidian-assets"
+cmp "$tmp/first/obsidian-notes.md" "$tmp/retry/obsidian-notes.md"
+if GITHUB_RUN_ID=456 attempt conflict; then
+  echo "Unexpectedly reused another run's tag" >&2
+  exit 1
+fi
+[[ $(git ls-remote origin) == "$refs" ]]
+
+export RUNNER_TEMP="$tmp/retry"
+if CORRUPT_DOWNLOAD=1 bash "$publish" "$version" true "$release"; then exit 1; fi
+[[ $(cat "$FAKE_RELEASE/draft") == true ]]
+bash "$publish" "$version" true "$release"
+[[ $(cat "$FAKE_RELEASE/draft") == false ]]
+bash "$publish" "$version" true "$release"
+
+# A published prerelease also counts as complete.
+GITHUB_SHA="$next_sha" GITHUB_RUN_ID=456 attempt next
+[[ $(git rev-parse origin/main^) == "$next_sha" ]]
+[[ $(git rev-parse origin/release/obsidian^) == "$release" ]]
+echo "Obsidian release rehearsal passed."

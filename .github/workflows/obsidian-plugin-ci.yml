@@ -10,6 +10,16 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - "eslint.config.mjs"
+      - "manifest.json"
+      - "versions.json"
+      - "scripts/obsidian-release/**"
+      - ".github/scripts/*obsidian-release*"
+      - ".github/workflows/release-obsidian-plugin.yml"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - "docs/i18n/**"
+      - ".github/assets/**"
       - ".github/workflows/obsidian-plugin-ci.yml"
       - ".github/actions/detect-affected/action.yml"
   push:
@@ -23,6 +33,16 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - "eslint.config.mjs"
+      - "manifest.json"
+      - "versions.json"
+      - "scripts/obsidian-release/**"
+      - ".github/scripts/*obsidian-release*"
+      - ".github/workflows/release-obsidian-plugin.yml"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - "docs/i18n/**"
+      - ".github/assets/**"
       - ".github/workflows/obsidian-plugin-ci.yml"
       - ".github/actions/detect-affected/action.yml"
 
@@ -47,7 +67,11 @@ jobs:
         uses: ./.github/actions/detect-affected
         with:
           package-dir: apps/obsidian-plugin
-          full-run-paths: eslint.config.mjs .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
+          full-run-paths: >-
+            eslint.config.mjs manifest.json versions.json scripts/obsidian-release
+            .github/scripts/*obsidian-release* .github/workflows/release-obsidian-plugin.yml
+            .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
+            README.md CONTRIBUTING.md LICENSE docs/i18n .github/assets
 
       - uses: actions/setup-node@v6
         if: steps.affected.outputs.affected == 'true'
@@ -77,3 +101,7 @@ jobs:
       - name: Build without local environment configuration
         if: steps.affected.outputs.affected == 'true'
         run: pnpm -C apps/obsidian-plugin build
+
+      - name: Rehearse the release against a temporary local Git remote
+        if: steps.affected.outputs.affected == 'true'
+        run: bash .github/scripts/test-obsidian-release.sh

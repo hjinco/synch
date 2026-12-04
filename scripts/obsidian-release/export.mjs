@@ -14,18 +14,26 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const plugin = "apps/obsidian-plugin";
 const filter = "@synch/obsidian-plugin...";
-const args = process.argv.slice(2);
-if (args.length !== 1) {
-  throw new Error("Usage: pnpm release:source <new-directory> or pnpm check:release");
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { check: { type: "boolean" }, artifacts: { type: "string" } },
+});
+if (positionals.length > 1 || (!values.check && !positionals.length)) {
+  throw new Error("Usage: export.mjs [--check] [--artifacts <directory>] [source-directory]");
 }
-const output = args[0] === "--check" ? null : resolve(args[0]);
-if (output && existsSync(output)) {
-  throw new Error(`Choose a new output directory. Already exists: ${output}`);
+const output = positionals.length ? resolve(positionals[0]) : null;
+const artifacts = values.artifacts ? resolve(values.artifacts) : null;
+for (const dir of [output, artifacts]) {
+  if (dir && existsSync(dir)) {
+    throw new Error(`Choose a new output directory. Already exists: ${dir}`);
+  }
 }
+const files = ["main.js", "manifest.json", "styles.css"];
 const apiBaseUrl = process.env.API_BASE_URL?.trim() || "https://api.synch.run";
 const endpoint = new URL(apiBaseUrl);
 if (endpoint.protocol !== "https:" || endpoint.origin !== apiBaseUrl) {
@@ -39,7 +47,10 @@ const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
 // Do not let the caller's workspace binaries or vault destination affect either build.
 const env = {
   ...process.env,
-  PATH: process.env.PATH.split(delimiter).filter((p) => !p.includes("node_modules")).join(delimiter),
+  // pnpm/action-setup can itself install pnpm under an external node_modules.
+  PATH: process.env.PATH.split(delimiter)
+    .filter((path) => !(path.startsWith(root) && path.includes("node_modules")))
+    .join(delimiter),
 };
 delete env.API_BASE_URL;
 delete env.OBSIDIAN_PLUGIN_DIR;
@@ -58,13 +69,21 @@ try {
 
   exportWorkspace(original, source);
   cpSync(source, verification, { recursive: true });
-  verifyBuilds(original, verification);
+  buildBoth(original, verification);
 
-  if (!output) {
+  if (values.check) {
     for (const command of ["lint", "typecheck", "test"]) {
       execFileSync("pnpm", [command], { cwd: verification, stdio: "inherit", env });
     }
-  } else {
+  }
+  compareBuilds(original, verification);
+  if (artifacts) {
+    mkdirSync(artifacts);
+    for (const file of files) {
+      cpSync(join(verification, file), join(artifacts, file));
+    }
+  }
+  if (output) {
     // Only remove a directory we created ourselves if the final copy fails.
     mkdirSync(dirname(output), { recursive: true });
     mkdirSync(output);
@@ -138,7 +157,7 @@ function exportWorkspace(original, source) {
   writeFileSync(join(source, ".gitignore"), "node_modules/\ndist/\n.env\n/main.js\n/styles.css\n");
 }
 
-function verifyBuilds(original, verification) {
+function buildBoth(original, verification) {
   const install = ["install", "--frozen-lockfile"];
   execFileSync("pnpm", ["--filter", ".", "--filter", filter, ...install], {
     cwd: original, stdio: "inherit", env,
@@ -148,8 +167,10 @@ function verifyBuilds(original, verification) {
   });
   execFileSync("pnpm", install, { cwd: verification, stdio: "inherit", env });
   execFileSync("pnpm", ["build"], { cwd: verification, stdio: "inherit", env });
+}
 
-  for (const file of ["main.js", "manifest.json", "styles.css"]) {
+function compareBuilds(original, verification) {
+  for (const file of files) {
     const expected = sha256(join(original, plugin, "dist", file));
     const actual = sha256(join(verification, file));
     assert.equal(actual, expected, `Release build differs for ${file}`);
