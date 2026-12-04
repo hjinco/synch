@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BlobGcService } from "./blob-gc-service";
+import { createBlobGc } from "./gc";
 import {
 	createTestCoordinatorState,
 	createTestUnitOfWork,
@@ -59,29 +59,26 @@ function createFixture() {
 			notifyStorageStatusChanged: vi.fn(),
 		},
 	};
-	const useCase = new BlobGcService(
-		fixture.vaultStateStore,
-		createTestUnitOfWork(
-			createTestCoordinatorState({
-				...fixture.blobGcStore,
-				...fixture.healthStore,
-			}),
-		),
-		fixture.blobStorage,
-		fixture.objectKeyBuilder,
-		fixture.maintenanceScheduler,
-		fixture.healthService,
-	);
+	const useCase = createBlobGc({
+		unitOfWork: createTestUnitOfWork(createTestCoordinatorState({
+			...fixture.vaultStateStore,
+			...fixture.blobGcStore,
+			...fixture.healthStore,
+		})),
+		blobStorage: fixture.blobStorage,
+		objectKeyBuilder: fixture.objectKeyBuilder,
+		maintenanceScheduler: fixture.maintenanceScheduler,
+		healthService: fixture.healthService,
+	});
 	return { fixture, useCase };
 }
 
-describe("BlobGcService purged blob collection", () => {
+describe("createBlobGc purged blob collection", () => {
 	it("deduplicates candidates and deletes objects before sqlite rows", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(2);
 		try {
 			const { fixture, useCase } = createFixture();
-			const scheduleNext = vi.spyOn(useCase, "scheduleNext");
 
 			await useCase.collectPurgedBlobs("vault-1", [
 				"blob-1",
@@ -99,7 +96,7 @@ describe("BlobGcService purged blob collection", () => {
 				2,
 			);
 			expect(fixture.blobStorage.delete).not.toHaveBeenCalled();
-			expect(scheduleNext).toHaveBeenCalledWith(2);
+			expect(fixture.blobGcStore.readGcDeadlines).toHaveBeenCalledWith(2);
 			expect(fixture.healthService.scheduleSummaryFlush).toHaveBeenCalledWith(
 				2,
 			);
@@ -122,7 +119,6 @@ describe("BlobGcService purged blob collection", () => {
 			fixture.blobStorage.deleteMany.mockRejectedValue(
 				new Error("temporary failure"),
 			);
-			const scheduleNext = vi.spyOn(useCase, "scheduleNext");
 
 			await useCase.collectPurgedBlobs("vault-1", ["blob-1", "blob-2"]);
 
@@ -130,7 +126,7 @@ describe("BlobGcService purged blob collection", () => {
 			expect(
 				fixture.healthService.notifyStorageStatusChanged,
 			).not.toHaveBeenCalled();
-			expect(scheduleNext).toHaveBeenCalledWith(2);
+			expect(fixture.blobGcStore.readGcDeadlines).toHaveBeenCalledWith(2);
 			expect(consoleError).toHaveBeenCalledWith(
 				"[sync-coordinator] immediate purged blob deletion failed",
 				expect.objectContaining({
@@ -180,12 +176,11 @@ describe("BlobGcService purged blob collection", () => {
 
 	it("does nothing for an empty candidate list", async () => {
 		const { fixture, useCase } = createFixture();
-		const scheduleNext = vi.spyOn(useCase, "scheduleNext");
 
 		await useCase.collectPurgedBlobs("vault-1", []);
 
 		expect(fixture.blobGcStore.expireEntryVersions).not.toHaveBeenCalled();
-		expect(scheduleNext).not.toHaveBeenCalled();
+		expect(fixture.blobGcStore.readGcDeadlines).not.toHaveBeenCalled();
 		expect(fixture.healthService.scheduleSummaryFlush).not.toHaveBeenCalled();
 	});
 

@@ -4,7 +4,7 @@ import {
 	createTestCoordinatorState,
 	createTestUnitOfWork,
 } from "../../../../test/helpers/coordinator";
-import { BlobGcService, GC_BATCH_SIZE } from "./blob-gc-service";
+import { createBlobGc, GC_BATCH_SIZE } from "./gc";
 
 function candidate(blobId: string) {
 	return {
@@ -71,20 +71,17 @@ function createFixture(overrides: Partial<Fixture> = {}) {
 		...overrides,
 	};
 
-	const useCase = new BlobGcService(
-		fixture.vaultStateStore,
-		createTestUnitOfWork(
-			createTestCoordinatorState({
-				...fixture.blobGcStore,
-				...fixture.healthStore,
-			}),
-		),
-		fixture.blobStorage,
-		fixture.objectKeyBuilder,
-		fixture.maintenanceScheduler,
-		fixture.healthService,
-	);
-
+	const useCase = createBlobGc({
+		unitOfWork: createTestUnitOfWork(createTestCoordinatorState({
+			...fixture.vaultStateStore,
+			...fixture.blobGcStore,
+			...fixture.healthStore,
+		})),
+		blobStorage: fixture.blobStorage,
+		objectKeyBuilder: fixture.objectKeyBuilder,
+		maintenanceScheduler: fixture.maintenanceScheduler,
+		healthService: fixture.healthService,
+	});
 	return { fixture, useCase, events };
 }
 
@@ -126,7 +123,7 @@ type Fixture = {
 type MockFn<T extends (...args: any[]) => any> = ReturnType<typeof vi.fn<T>>;
 type Candidate = ReturnType<typeof candidate>;
 
-describe("BlobGcService scheduled GC", () => {
+describe("createBlobGc scheduled GC", () => {
 	it("deletes collectible objects in one batch before sqlite rows", async () => {
 		const { fixture, useCase, events } = createFixture();
 

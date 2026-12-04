@@ -5,7 +5,7 @@ import {
 	decidePendingDelete,
 	earliestGcDeadline,
 	isBlobPinned,
-} from "./blob-gc-policy";
+} from "./gc-policy";
 
 describe("blob GC policy", () => {
 	it("retains live blobs even when they have no references", () => {

@@ -1,14 +1,14 @@
 import { publicLimits } from "../vault/state";
 import { SyncCoordinatorApplicationError } from "../errors";
-import { deleteUnreferencedStagedBlob } from "../blob/blob-record-operations";
+import { deleteUnreferencedStagedBlob } from "../blobs/accounting";
 import type { BlobObjectRepository, BlobObjectKeyBuilder, CoordinatorStorageLifecycle, HealthStateStore, InitialVaultLimitReader, CoordinatorUnitOfWork, VaultStateStore } from "../storage";
 import type { VaultConnections } from "../connections/session";
 import type { SyncPauseState, SyncRepairResult } from "../sync-repair";
 import type { SocketSession } from "../connections/session";
 import type { VaultStateLimits } from "../vault/state";
-import { isStaleStagedBlobPauseReason } from "../blob/blob-policy";
-import { STAGED_BLOB_STALE_MS } from "./health-policy";
-import type { BlobGcService } from "../blob/blob-gc-service";
+import { isStaleStagedBlobPauseReason } from "../blobs/policy";
+import { STAGED_BLOB_STALE_MS } from "../blobs/policy";
+import type { BlobGc } from "../blobs/gc";
 import type { HealthService } from "./health-service";
 
 export const MANUAL_SYNC_PAUSE_PREFIX = "manual: ";
@@ -34,7 +34,7 @@ export class VaultService {
 			"blobs" | "blobReferences" | "state" | "connections"
 		>,
 		private readonly blobGcService: Pick<
-			BlobGcService,
+			BlobGc,
 			"readNextGcAt" | "scheduleNow"
 		>,
 	) {}

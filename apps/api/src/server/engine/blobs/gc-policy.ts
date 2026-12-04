@@ -1,4 +1,4 @@
-import type { BlobLifecycleState } from "./blob-policy";
+import type { BlobLifecycleState } from "./policy";
 
 /**
  * Default staged-blob grace period before a blob becomes collectable.

@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-	ACTIVE_WITHOUT_RECENT_COMMIT_MS,
-	evaluateHealth,
-	nextHealthSummaryFlushAt,
-	PENDING_DELETE_BACKLOG_WARNING_COUNT,
-	PENDING_DELETE_STALE_MS,
-	STAGED_BLOB_STALE_MS,
-	type VaultHealthFacts,
-} from "./health-policy";
+import { ACTIVE_WITHOUT_RECENT_COMMIT_MS, evaluateHealth, nextHealthSummaryFlushAt, PENDING_DELETE_BACKLOG_WARNING_COUNT, PENDING_DELETE_STALE_MS, type VaultHealthFacts } from "./health-policy";
+import { STAGED_BLOB_STALE_MS } from "../blobs/policy";
 
 describe("evaluateHealth", () => {
 	it("warns pending_delete_backlog only for collectible blobs", () => {

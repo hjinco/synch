@@ -13,11 +13,11 @@ export type CommitMutationsCommittedMessage = Reply<
 export type EntryStatesListedMessage = Reply<"entry_states_listed", ReturnType<Entries["listStates"]>>;
 export type EntryVersionsListedMessage = Reply<
 	"entry_versions_listed",
-	Awaited<ReturnType<Entries["listVersions"]>>
+	ReturnType<Entries["listVersions"]>
 >;
 export type DeletedEntriesListedMessage = Reply<
 	"deleted_entries_listed",
-	Awaited<ReturnType<Entries["listDeleted"]>>
+	ReturnType<Entries["listDeleted"]>
 >;
 export type EntryVersionsRestoredMessage = Reply<
 	"entry_versions_restored",

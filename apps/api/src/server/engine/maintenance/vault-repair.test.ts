@@ -10,7 +10,7 @@ import {
 	createSqliteCoordinator,
 	testSession,
 } from "../../../../test/helpers/sqlite-coordinator";
-import { STAGED_BLOB_STALE_MS } from "./health-policy";
+import { STAGED_BLOB_STALE_MS } from "../blobs/policy";
 import type { BlobObjectRepository } from "../storage";
 
 const objectKeyBuilder = {
@@ -340,7 +340,7 @@ describe("manual sync pause", () => {
 
 	it("rejects a commit when paused while its asynchronous preflight is running", async () => {
 		const sqlite = await createSqliteCoordinator();
-		const committing = sqlite.mutationService.commitMutations(testSession(), {
+		const committing = sqlite.commitEntries(testSession(), {
 			mutations: [{
 				mutationId: "delete-1", entryId: "entry-1", op: "delete", baseRevision: 0,
 				blobId: null, encryptedMetadata: "metadata",

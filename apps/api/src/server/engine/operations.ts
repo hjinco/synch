@@ -1,14 +1,17 @@
-import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./blob/blob-gc-policy";
-import { BlobGcService } from "./blob/blob-gc-service";
-import { BlobService } from "./blob/blob-service";
+import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./blobs/gc-policy";
+import { createBlobGc } from "./blobs/gc";
+import { createBlobOperations } from "./blobs/uploads";
 import { SocketConnectionService } from "./connections/socket-connection-service";
 import { hello } from "./connections/hello";
-import { EntryService } from "./history/entry-service";
+import { createQueries } from "./entries/queries";
+import { restoreEntries } from "./entries/restore";
+import { purgeEntries } from "./entries/purge";
+import type { Mutation, PurgeInput, RestoreInput } from "./entries/types";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./maintenance/health-policy";
 import { HealthService } from "./maintenance/health-service";
 import { MaintenanceService } from "./maintenance/maintenance-service";
 import { VaultService } from "./maintenance/vault-service";
-import { MutationService } from "./mutation/mutation-service";
+import { createCommit } from "./entries/commit";
 import type {
 	BlobObjectKeyBuilder,
 	BlobObjectRepository,
@@ -65,35 +68,32 @@ export function createOperations(deps: Dependencies) {
 		deps.socketGateway,
 		deps.storageStatusBroadcastDelayMs,
 	);
-	const blobGcService = new BlobGcService(
-		cursorStore,
+	const gc = createBlobGc({
 		unitOfWork,
-		deps.blobStorage,
+		blobStorage: deps.blobStorage,
 		objectKeyBuilder,
-		deps.maintenanceScheduler,
+		maintenanceScheduler: deps.maintenanceScheduler,
 		healthService,
-		deps.canApplyPolicy,
-	);
-	const blobService = new BlobService(
+		mayCollect: deps.canApplyPolicy,
+	});
+	const blobs = createBlobOperations({
 		syncTokenService,
 		unitOfWork,
-		blobGcService,
-		deps.socketGateway,
-		deps.blobStorage,
+		gc,
+		socketService: deps.socketGateway,
+		blobRepository: deps.blobStorage,
 		objectKeyBuilder,
 		blobGracePeriodMs,
 		healthService,
-	);
-	const mutationService = new MutationService(
+	});
+	const commit = createCommit({
 		unitOfWork,
-		blobGcService,
-		cursorStore,
-		deps.blobStorage,
-		objectKeyBuilder,
+		blobExists: (vaultId, blobId) =>
+			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
 		blobGracePeriodMs,
-		healthService,
-	);
-	const entryService = new EntryService(unitOfWork, mutationService, blobGcService);
+		scheduleGc: gc.scheduleNext,
+		scheduleSummaryFlush: () => healthService.scheduleSummaryFlush(),
+	});
 	const vaultService = new VaultService(
 		deps.storage,
 		cursorStore,
@@ -104,7 +104,7 @@ export function createOperations(deps: Dependencies) {
 		deps.initialLimits,
 		healthService,
 		unitOfWork,
-		blobGcService,
+		gc,
 	);
 	const socketConnectionService = new SocketConnectionService(
 		syncTokenService,
@@ -114,7 +114,7 @@ export function createOperations(deps: Dependencies) {
 	);
 	const maintenanceService = new MaintenanceService(
 		deps.maintenanceScheduler,
-		blobGcService,
+		gc,
 		healthService,
 		vaultService,
 	);
@@ -126,20 +126,14 @@ export function createOperations(deps: Dependencies) {
 			if (deps.configuredLimits) await vaultService.refreshStoredVaultPolicy(deps.configuredLimits);
 		},
 		entries: {
-			commit: (session: SocketSession, input: Parameters<MutationService["commitMutations"]>[1]) =>
-				mutationService.commitMutations(session, input),
-			restore: entryService.restoreEntryVersions.bind(entryService),
-			purge: entryService.purgeDeletedEntries.bind(entryService),
-			listStates: entryService.listEntryStates.bind(entryService),
-			listVersions: entryService.listEntryVersions.bind(entryService),
-			listDeleted: entryService.listDeletedEntries.bind(entryService),
+			...createQueries(unitOfWork.stores),
+			commit: (session: SocketSession, input: { mutations: Mutation[] }) => commit(session, input),
+			restore: (session: SocketSession, input: { restores: RestoreInput[] }) =>
+				restoreEntries(unitOfWork.stores, commit, session, input),
+			purge: (session: SocketSession, input: PurgeInput) =>
+				purgeEntries(unitOfWork, gc.collectPurgedBlobs, session, input),
 		},
-		blobs: {
-			stage: blobService.stageBlob.bind(blobService),
-			abort: blobService.abortStagedBlob.bind(blobService),
-			delete: blobService.deleteBlob.bind(blobService),
-			runGc: blobGcService.runGc.bind(blobGcService),
-		},
+		blobs: { ...blobs, runGc: gc.runGc },
 		vault: {
 			setSyncPause: vaultService.setSyncPause.bind(vaultService),
 			readSyncPause: vaultService.readSyncPause.bind(vaultService),

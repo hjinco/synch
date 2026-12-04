@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/node/local-disk-object-storage";
 import { BlobTransferService } from "./blob-transfer-service";
-import { BlobService } from "../../../engine/blob/blob-service";
-import { BlobGcService } from "../../../engine/blob/blob-gc-service";
+import { createBlobOperations } from "../../../engine/blobs/uploads";
+import { createBlobGc } from "../../../engine/blobs/gc";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
@@ -29,14 +29,14 @@ it("retains a completed object after a failed retry until GC removes its object 
 	};
 	const health = { scheduleSummaryFlush: vi.fn(async () => {}), notifyStorageStatusChanged: vi.fn() };
 	const scheduler = { defer: vi.fn(async () => {}) };
-	const gc = new BlobGcService(unitOfWork.stores.state, unitOfWork, storage, keys, scheduler, health);
+	const gc = createBlobGc({unitOfWork, blobStorage: storage, objectKeyBuilder: keys, maintenanceScheduler: scheduler, healthService: health});
 	const verifier = { verifySyncToken: vi.fn(async () => ({
 		sub: "user", displayName: "User", vaultId: "vault-1", localVaultId: "device", scope: "vault:sync" as const, iat: 0, exp: 10_000,
 	})) };
-	const blobs = new BlobService(verifier, unitOfWork, gc, { closeAllSockets: vi.fn() }, storage, keys, 100, health);
+	const blobs = createBlobOperations({syncTokenService: verifier, unitOfWork, gc, socketService: {closeAllSockets: vi.fn()}, blobRepository: storage, objectKeyBuilder: keys, blobGracePeriodMs: 100, healthService: health});
 	const transfer = new BlobTransferService(verifier, {
-		stageBlob: (input) => blobs.stageBlob(input.token, input.vaultId, input.blobId, input.sizeBytes),
-		abortStagedBlob: (input) => blobs.abortStagedBlob(input.vaultId, input.blobId),
+		stageBlob: (input) => blobs.stage(input.token, input.vaultId, input.blobId, input.sizeBytes),
+		abortStagedBlob: (input) => blobs.abort(input.vaultId, input.blobId),
 	}, storage, keys);
 	const upload = (text: string) => transfer.uploadBlob({
 		vaultId: "vault-1", blobId: "blob", token: "token", declaredSizeBytes: 4,

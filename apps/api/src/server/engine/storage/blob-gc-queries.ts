@@ -1,4 +1,4 @@
-import type { BlobReferenceFacts } from "../blob/blob-gc-policy";
+import type { BlobReferenceFacts } from "../blobs/gc-policy";
 import type { BlobRow } from "./storage-models";
 
 export type BlobGcCandidate = BlobRow & { referenceFacts: BlobReferenceFacts };

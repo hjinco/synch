@@ -11,7 +11,7 @@ Application services choose which facts to read, invoke domain policies, and ord
 
 `CoordinatorUnitOfWork.run()` supplies stores bound to one synchronous SQLite transaction. Services use this boundary for related writes; SQLite implements commit and rollback for both Node and Durable Objects. SQL and Drizzle handles do not cross the application port. Read projections may use joins, aggregates, and correlated subqueries instead of fetching whole tables into services.
 
-Blob record operations shared by staging, abort, repair, and GC live in `blob/blob-record-operations.ts`. Usage is adjusted from the actual deletion result inside the same transaction, so skipped or repeated deletes cannot double-decrement it. Mutation cursor allocation belongs to `MutationService`; entries, sampled versions, blob states, and the final cursor commit together.
+Blob staging and abort live in blobs/uploads.ts, reference changes in blobs/references.ts, and deletion accounting in blobs/accounting.ts. Usage is adjusted from the actual deletion result inside the same transaction, so skipped or repeated deletes cannot double-decrement it. Mutation cursor allocation belongs to `entries/commit.ts`; entries, sampled versions, blob states, and the final cursor commit together.
 
 Replacing an entry's current blob starts retirement when no current entry references it. Retained history may still pin that pending-delete blob. GC additionally requires retained history to expire before collecting the ciphertext. These are deliberately different transitions.
 

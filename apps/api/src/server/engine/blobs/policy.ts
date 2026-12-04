@@ -1,3 +1,5 @@
+export const STAGED_BLOB_STALE_MS = 60 * 60 * 1000;
+
 export type BlobLifecycleState = "staged" | "live" | "pending_delete";
 
 export type ExistingBlobForStage = {

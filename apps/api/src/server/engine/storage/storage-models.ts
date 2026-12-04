@@ -1,5 +1,5 @@
-import type { BlobLifecycleState } from "../blob/blob-policy";
-import type { EntryVersionCaptureReason } from "../history/entry-policy";
+import type { BlobLifecycleState } from "../blobs/policy";
+import type { EntryVersionCaptureReason } from "../entries/entry-policy";
 
 export type CurrentEntryRow = {
 	entry_id: string;

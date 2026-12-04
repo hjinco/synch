@@ -12,11 +12,10 @@ afterEach(() => {
 
 describe("sqlite backend: mutation commits", () => {
 	it("accepts a fresh upsert and advances the cursor", async () => {
-		const { mutationService, entryStore } = await createSqliteCoordinator();
+		const { commitEntries, entryStore } = await createSqliteCoordinator();
 		const session = testSession();
 
-		const result = await mutationService.commitMutations(session, {
-
+		const result = await commitEntries(session, {
 			mutations: [
 				{
 					mutationId: "mutation-1",
@@ -46,11 +45,10 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("rejects duplicate mutation ids within the same batch", async () => {
-		const { mutationService } = await createSqliteCoordinator();
+		const { commitEntries } = await createSqliteCoordinator();
 		const session = testSession();
 
-		const result = await mutationService.commitMutations(session, {
-
+		const result = await commitEntries(session, {
 			mutations: [
 				{
 					mutationId: "dup",
@@ -78,11 +76,10 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("rejects a stale base revision", async () => {
-		const { mutationService } = await createSqliteCoordinator();
+		const { commitEntries } = await createSqliteCoordinator();
 		const session = testSession();
 		const commit = (mutationId: string, baseRevision: number) =>
-			mutationService.commitMutations(session, {
-
+			commitEntries(session, {
 				mutations: [
 					{
 						mutationId,
@@ -110,10 +107,9 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("replays an already-applied mutation id idempotently", async () => {
-		const { mutationService } = await createSqliteCoordinator();
+		const { commitEntries } = await createSqliteCoordinator();
 		const session = testSession();
 		const message = {
-
 			mutations: [
 				{
 					mutationId: "mutation-1",
@@ -126,14 +122,14 @@ describe("sqlite backend: mutation commits", () => {
 			],
 		};
 
-		const first = await mutationService.commitMutations(session, message);
-		const replay = await mutationService.commitMutations(session, message);
+		const first = await commitEntries(session, message);
+		const replay = await commitEntries(session, message);
 
 		expect(replay.results).toEqual(first.results);
 	});
 
 	it("advances only for new writes in a batch with a replay and a rejection", async () => {
-		const { mutationService, cursorStore, historyStore, blobStore } = await createSqliteCoordinator();
+		const { commitEntries, cursorStore, historyStore, blobStore } = await createSqliteCoordinator();
 		const session = testSession();
 		const blobId = "mixed-batch-blob";
 		const now = Date.now();
@@ -142,11 +138,11 @@ describe("sqlite backend: mutation commits", () => {
 			entryId: "existing", mutationId: "original", baseRevision: 0,
 			op: "upsert" as const, blobId, encryptedMetadata: "v1",
 		};
-		await mutationService.commitMutations(session, { mutations: [original] });
+		await commitEntries(session, { mutations: [original] });
 		const update = { ...original, mutationId: "update", baseRevision: 1, encryptedMetadata: "v2" };
 		const fresh = { ...original, mutationId: "fresh", entryId: "other" };
 		const stale = { ...original, mutationId: "stale" };
-		const mixed = await mutationService.commitMutations(session, {
+		const mixed = await commitEntries(session, {
 			mutations: [fresh, original, stale, update],
 		});
 		expect(mixed.results).toMatchObject([
@@ -158,7 +154,7 @@ describe("sqlite backend: mutation commits", () => {
 		expect(mixed.cursor).toBe(3);
 		expect(mixed.broadcastCursor).toBe(3);
 
-		const replay = await mutationService.commitMutations(session, {
+		const replay = await commitEntries(session, {
 			mutations: [fresh, stale],
 		});
 		expect(replay.cursor).toBe(2);
@@ -171,12 +167,11 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("commits accepted mutations in a batch alongside a rejected sibling", async () => {
-		const { mutationService, entryStore, cursorStore } =
+		const { commitEntries, entryStore, cursorStore } =
 			await createSqliteCoordinator();
 		const session = testSession();
 
-		const result = await mutationService.commitMutations(session, {
-
+		const result = await commitEntries(session, {
 			mutations: [
 				{
 					mutationId: "mutation-ok",
@@ -211,7 +206,7 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("accepts exactly one of several concurrent commits racing the same base revision", async () => {
-		const { mutationService, entryStore, cursorStore } =
+		const { commitEntries, entryStore, cursorStore } =
 			await createSqliteCoordinator();
 		const session = testSession();
 
@@ -223,8 +218,7 @@ describe("sqlite backend: mutation commits", () => {
 		// of silently double-accepting a stale base revision.
 		const attempts = await Promise.all(
 			Array.from({ length: 5 }, (_, index) =>
-				mutationService.commitMutations(session, {
-
+				commitEntries(session, {
 					mutations: [
 						{
 							mutationId: `mutation-race-${index}`,
@@ -256,11 +250,10 @@ describe("sqlite backend: mutation commits", () => {
 	});
 
 	it("captures before_restore history when commit options request it", async () => {
-		const { mutationService, historyStore } = await createSqliteCoordinator();
+		const { commitEntries, historyStore } = await createSqliteCoordinator();
 		const session = testSession();
 
-		await mutationService.commitMutations(session, {
-
+		await commitEntries(session, {
 			mutations: [
 				{
 					mutationId: "m1",
@@ -272,10 +265,9 @@ describe("sqlite backend: mutation commits", () => {
 				},
 			],
 		});
-		await mutationService.commitMutations(
+		await commitEntries(
 			session,
 			{
-
 				mutations: [
 					{
 						mutationId: "m2",

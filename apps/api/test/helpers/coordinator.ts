@@ -6,7 +6,7 @@ import { SyncCoordinatorApplicationError } from "../../src/server/engine/errors"
 import type { BlobGcQueries, BlobObjectRepository, BlobStore, CoordinatorStateStore, CoordinatorStorageLifecycle, CoordinatorStores, CoordinatorUnitOfWork, EntryStore, EntryVersionStore, HealthStateStore, InitialVaultLimitReader, LocalVaultConnectionStore, MaintenanceRunner, MaintenanceScheduler, SyncTokenVerifier } from "../../src/server/engine/storage";
 import type { SocketGateway } from "../../src/server/modules/sync";
 import { createOperations } from "../../src/server/engine/operations";
-import { stageBlobRecord } from "../../src/server/engine/blob/blob-record-operations";
+import { stageBlobRecord } from "../../src/server/engine/blobs/uploads";
 import { createCoordinatorApi } from "../../src/server/modules/sync";
 import { type CoordinatorApi } from "../../src/server/modules/sync";
 

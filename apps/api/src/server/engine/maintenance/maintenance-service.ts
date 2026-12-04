@@ -1,12 +1,12 @@
 import type { MaintenanceRunner } from "../storage";
-import type { BlobGcService } from "../blob/blob-gc-service";
+import type { BlobGc } from "../blobs/gc";
 import type { HealthService } from "./health-service";
 import type { VaultService } from "./vault-service";
 
 export class MaintenanceService {
 	constructor(
 		private readonly scheduler: MaintenanceRunner,
-		private readonly blobGcService: Pick<BlobGcService, "runGc">,
+		private readonly blobGcService: Pick<BlobGc, "runGc">,
 		private readonly healthService: Pick<HealthService, "flushSummary">,
 		private readonly vaultService: Pick<VaultService, "isPurged">,
 	) {}

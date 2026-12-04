@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { decideDeletedEntryPurge } from "../../history/entry-policy";
+import { decideDeletedEntryPurge } from "../../entries/entry-policy";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
@@ -12,13 +12,12 @@ afterEach(() => {
 });
 
 async function commit(
-	store: Awaited<ReturnType<typeof createSqliteCoordinator>>["mutationService"],
+	store: Awaited<ReturnType<typeof createSqliteCoordinator>>["commitEntries"],
 	entryId: string,
 	mutationId: string,
 	baseRevision: number,
 ) {
-	return store.commitMutations(testSession(), {
-
+	return store(testSession(), {
 		mutations: [
 			{
 				mutationId,
@@ -70,11 +69,11 @@ describe("sqlite backend: entry state listing", () => {
 	});
 
 	it("pages entries by (updated_seq, entry_id) after the given cursor", async () => {
-		const { mutationService, entryStore } = await createSqliteCoordinator();
+		const { commitEntries, entryStore } = await createSqliteCoordinator();
 
-		await commit(mutationService, "entry-1", "m1", 0);
-		await commit(mutationService, "entry-2", "m2", 0);
-		await commit(mutationService, "entry-3", "m3", 0);
+		await commit(commitEntries, "entry-1", "m1", 0);
+		await commit(commitEntries, "entry-2", "m2", 0);
+		await commit(commitEntries, "entry-3", "m3", 0);
 
 		const firstPage = entryStore.listEntryStates(0, 3, null, 2);
 		expect(firstPage.map((row) => row.entry_id)).toEqual([
@@ -125,10 +124,10 @@ describe("sqlite backend: entry history", () => {
 	});
 
 	it("captures an auto version on a second mutation and lists it", async () => {
-		const { mutationService, historyStore } = await createSqliteCoordinator();
+		const { commitEntries, historyStore } = await createSqliteCoordinator();
 
-		await commit(mutationService, "entry-1", "m1", 0);
-		await commit(mutationService, "entry-1", "m2", 1);
+		await commit(commitEntries, "entry-1", "m1", 0);
+		await commit(commitEntries, "entry-1", "m2", 1);
 
 		const versions = historyStore.listEntryVersions("entry-1", null, 0, 10);
 		expect(versions.length).toBeGreaterThanOrEqual(1);
@@ -136,10 +135,9 @@ describe("sqlite backend: entry history", () => {
 	});
 
 	it("rejects purging a deleted entry with no restorable history", async () => {
-		const { unitOfWork, mutationService } = await createSqliteCoordinator();
-		await commit(mutationService, "entry-1", "m1", 0);
-		await mutationService.commitMutations(testSession(), {
-
+		const { unitOfWork, commitEntries } = await createSqliteCoordinator();
+		await commit(commitEntries, "entry-1", "m1", 0);
+		await commitEntries(testSession(), {
 			mutations: [
 				{
 					mutationId: "m-delete",

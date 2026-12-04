@@ -34,9 +34,9 @@ describe("sqlite backend: storage lifecycle", () => {
 	});
 
 	it("purgeVaultState() clears rows but leaves the schema intact for reuse", async () => {
-		const { sqlite, mutationService, cursorStore, entryStore } =
+		const { sqlite, commitEntries, cursorStore, entryStore } =
 			await createSqliteCoordinator();
-		await mutationService.commitMutations(testSession(), {
+		await commitEntries(testSession(), {
 			mutations: [
 				{
 					mutationId: "m1",

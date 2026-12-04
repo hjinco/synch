@@ -2,7 +2,7 @@ import { and, eq, exists, gt, sql } from "drizzle-orm";
 import { QueryBuilder } from "drizzle-orm/sqlite-core";
 
 import * as doSchema from "../../../db/do";
-import type { BlobReferenceFacts } from "../../blob/blob-gc-policy";
+import type { BlobReferenceFacts } from "../../blobs/gc-policy";
 import type { CoordinatorDb } from "./storage-handle";
 
 type BlobReferenceDb = Pick<CoordinatorDb, "select">;

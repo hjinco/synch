@@ -7,7 +7,7 @@ import {
 } from "./blob-reference-facts";
 
 /**
- * SQL projection of domain/blob-gc-policy for filtering before LIMIT and
+ * SQL projection of blobs/gc-policy for filtering before LIMIT and
  * guarding writes. blob-collectability.test.ts checks agreement with the
  * domain at state, reference, expiry and grace-period boundaries.
  * Requires blobs as the outer query table.

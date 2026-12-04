@@ -15,11 +15,10 @@ afterEach(() => {
 
 describe("sqlite backend: health summary", () => {
 	it("reports entry/blob counts and defers to the injected socket counter", async () => {
-		const { handle, mutationService } = await createSqliteCoordinator();
+		const { handle, commitEntries } = await createSqliteCoordinator();
 		const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
 
-		await mutationService.commitMutations(testSession(), {
-
+		await commitEntries(testSession(), {
 			mutations: [
 				{
 					mutationId: "m1",

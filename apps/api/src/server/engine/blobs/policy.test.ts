@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideBlobStage } from "./blob-policy";
+import { decideBlobStage } from "./policy";
 
 const baseInput = {
 	blobId: "blob-1",

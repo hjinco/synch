@@ -3,10 +3,7 @@ import type {
 	InsertEntryVersionInput,
 	UpsertEntryInput,
 } from "..";
-import {
-	deleteCollectibleBlobRecords,
-	deleteUnreferencedStagedBlob,
-} from "../../blob/blob-record-operations";
+import { deleteCollectibleBlobRecords, deleteUnreferencedStagedBlob } from "../../blobs/accounting";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -91,14 +88,13 @@ describe("coordinator unit of work", () => {
 	});
 
 	it("rolls back a mutation batch when persistence fails after an accepted sibling", async () => {
-		const { unitOfWork, handle, mutationService } =
+		const { unitOfWork, handle, commitEntries } =
 			await createSqliteCoordinator();
 		stageBlobForTest(unitOfWork, "blob", 10, Date.now(), Date.now() + 1000);
 		handle.exec(`CREATE TRIGGER fail_second_entry BEFORE INSERT ON entries
    WHEN NEW.entry_id = 'entry-2' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
 		await expect(
-			mutationService.commitMutations(testSession(), {
-
+			commitEntries(testSession(), {
 				mutations: ["entry-1", "entry-2"].map((entryId) => ({
 					entryId,
 					mutationId: entryId,

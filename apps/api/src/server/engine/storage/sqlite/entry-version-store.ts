@@ -2,7 +2,7 @@ import type { InsertEntryVersionInput } from "../entry-writes";
 import { and, eq, gt, lte, isNotNull, sql } from "drizzle-orm";
 
 import * as doSchema from "../../../db/do";
-import type { EntryVersionPageCursor } from "../../history/types";
+import type { EntryVersionPageCursor } from "../../entries/types";
 import type {
 	EntryVersionListRow,
 	EntryVersionReason,

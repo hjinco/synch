@@ -9,6 +9,7 @@ export type Mutation = {
 	encryptedMetadata: string;
 };
 
+export type PurgeInput = { entries: { entryId: string; revision: number }[] };
 export type RestoreInput = Omit<Mutation, "mutationId"> & { versionId: string };
 export type ListStates = {
 	sinceCursor: number;

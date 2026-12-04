@@ -3,8 +3,8 @@ import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,
 } from "../../../../../test/helpers/sqlite-coordinator";
-import { decideBlobCollection } from "../../blob/blob-gc-policy";
-import { deleteCollectibleBlobRecords } from "../../blob/blob-record-operations";
+import { decideBlobCollection } from "../../blobs/gc-policy";
+import { deleteCollectibleBlobRecords } from "../../blobs/accounting";
 import type { BlobState } from "../storage-models";
 
 afterEach(closeAllTestSqliteCoordinators);

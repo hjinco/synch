@@ -63,7 +63,7 @@ export function createCoordinatorApi({
 			return {
 				type: "entry_versions_listed",
 				requestId: input.requestId,
-				...(await entries.listVersions(input)),
+				...entries.listVersions(input),
 			};
 		},
 		async listDeletedEntries(
@@ -73,7 +73,7 @@ export function createCoordinatorApi({
 			return {
 				type: "deleted_entries_listed",
 				requestId: input.requestId,
-				...(await entries.listDeleted(input)),
+				...entries.listDeleted(input),
 			};
 		},
 		async commitMutations(
