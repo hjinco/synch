@@ -15,20 +15,10 @@ afterEach(() => {
   view?.destroy();
   view = undefined;
   document.body.replaceChildren();
-  Reflect.deleteProperty(document.body, "createSpan");
 });
 
 describe("presence caret rendering", () => {
   it("keeps peer names out of editor DOM text that mobile editing can absorb", () => {
-    // Obsidian supplies this DOM helper in the application.
-    Object.assign(document.body, {
-      createSpan({ cls }: { cls: string }): HTMLSpanElement {
-        const span = document.createElement("span");
-        span.className = cls;
-        document.body.appendChild(span);
-        return span;
-      },
-    });
     view = new EditorView({
       state: EditorState.create({
         doc: "hello",

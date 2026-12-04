@@ -1,5 +1,7 @@
+import { hostTimers } from "../../platform/timers";
+
 export type AutoSyncTimerType = "push" | "reconnect" | "syncRetry";
-type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
+type TimerHandle = ReturnType<typeof setTimeout>;
 
 export class AutoSyncTimers {
   private readonly timers: Partial<Record<AutoSyncTimerType, TimerHandle>> = {};
@@ -10,7 +12,7 @@ export class AutoSyncTimers {
 
   set(type: AutoSyncTimerType, callback: () => void, delayMs: number): void {
     this.clear(type);
-    this.timers[type] = globalThis.setTimeout(() => {
+    this.timers[type] = hostTimers().setTimeout(() => {
       delete this.timers[type];
       callback();
     }, delayMs);
@@ -22,7 +24,7 @@ export class AutoSyncTimers {
       return;
     }
 
-    globalThis.clearTimeout(timer);
+    hostTimers().clearTimeout(timer);
     delete this.timers[type];
   }
 

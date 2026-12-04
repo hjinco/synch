@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createObsidianElement } from "../../test-support/obsidian-dom";
 import { describe, expect, it } from "vitest";
 import type { Plugin } from "obsidian";
 import { t } from "../../i18n";
@@ -95,7 +94,7 @@ describe("Synch file-size blocked decorator", () => {
 });
 
 function createFileExplorerRoot(paths: string[]) {
-  const root = createObsidianElement("div");
+  const root = createEl("div");
   for (const path of paths) {
     root.createEl("div", { cls: "nav-file-title", attr: { "data-path": path } });
   }

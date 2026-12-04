@@ -15,14 +15,7 @@ const OFFLINE_ERROR_MARKERS = [
 ];
 
 export function isBrowserOffline(): boolean {
-  const host: object = globalThis;
-  const navigator = "navigator" in host ? host.navigator : undefined;
-  return (
-    typeof navigator === "object" &&
-    navigator !== null &&
-    "onLine" in navigator &&
-    navigator.onLine === false
-  );
+  return typeof navigator !== "undefined" && navigator?.onLine === false;
 }
 
 export function isOffline(isOfflineOverride?: OfflineDetector): boolean {

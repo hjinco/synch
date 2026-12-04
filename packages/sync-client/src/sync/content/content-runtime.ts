@@ -27,7 +27,7 @@ export interface SyncContentRuntimeDeps {
 }
 
 export interface SyncContentRuntimeOptions {
-  nativeFiles?: NativeFileAccess;
+  nativeFiles?: NativeFileAccess | (() => Promise<NativeFileAccess>);
   hasher?: SyncContentHasher;
   byteBudget?: BytesInFlightBudgetLike;
   maxBytesInFlight?: number;
@@ -39,7 +39,7 @@ export interface SyncContentRuntimeOptions {
  * allowing a file reservation to outlive preparation until its final consumer.
  */
 export class SyncContentRuntime {
-  private readonly nativeFiles?: NativeFileAccess;
+  private readonly nativeFiles: SyncContentRuntimeOptions["nativeFiles"];
   private readonly hasher: SyncContentHasher;
   private readonly byteBudget: BytesInFlightBudgetLike;
   private readonly ownsHasher: boolean;
@@ -143,12 +143,13 @@ export class SyncContentRuntime {
     return await this.hasher.hashAndReturnBytes(bytes);
   }
 
-  nativeReader(size: number): NativeFileAccess | undefined {
-    return size > FILE_CHUNK_BYTES ? this.nativeFiles : undefined;
+  async nativeReader(size: number): Promise<NativeFileAccess | undefined> {
+    if (size <= FILE_CHUNK_BYTES) return undefined;
+    return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
   }
 
   async hashFile(path: string, size: number, read: () => Promise<Uint8Array>, reservation?: ContentReservation) {
-    const native = this.nativeReader(size);
+    const native = await this.nativeReader(size);
     if (!native) return (await this.readAndHash(size, read, reservation)).hash;
     const run = () => hashNativeFile(native, path, size);
     if (!reservation) return this.withReservation(FILE_CHUNK_BYTES, run);

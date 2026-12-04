@@ -1,3 +1,4 @@
+import { hostTimers } from "../../platform/timers";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { createSyncCryptoContext } from "../crypto/crypto";
@@ -150,6 +151,7 @@ export class SyncPushService {
       const mutationCommitter = new PushMutationCommitter(mutationDeps);
       const preparer = new PushMutationPreparer(mutationDeps);
       const batches = preparePushBatches(
+        hostTimers(),
         selection.nextBatch,
         this.deps.prepareConcurrency ?? DEFAULT_PUSH_PREPARE_CONCURRENCY,
         async (mutation) => {

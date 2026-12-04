@@ -27,8 +27,11 @@ it("hashes a large file with one reusable input buffer and never requests a whol
   })).toBe(hash);
   expect(lengths).toEqual([FILE_CHUNK_BYTES, 17]);
   expect(buffers.size).toBe(1);
-  const runtime = new SyncContentRuntime({ nativeFiles: host });
+  const load = vi.fn(async () => host);
+  const runtime = new SyncContentRuntime({ nativeFiles: load });
   onTestFinished(() => runtime.dispose());
+  expect(await runtime.nativeReader(FILE_CHUNK_BYTES)).toBeUndefined();
+  expect(load).not.toHaveBeenCalled();
   const whole = vi.fn(async () => new Uint8Array());
   expect(await runtime.hashFile(path, size, whole)).toBe(hash);
   expect(whole).not.toHaveBeenCalled();

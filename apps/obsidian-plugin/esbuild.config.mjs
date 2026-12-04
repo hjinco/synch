@@ -35,6 +35,8 @@ const shared = {
   define: {
     __SYNCH_API_BASE_URL__: JSON.stringify(injectedApiBaseUrl),
   },
+  // Obsidian loads plugins as CommonJS. Lower lazy imports to deferred require calls.
+  supported: { "dynamic-import": false },
   format: "cjs",
   platform: "browser",
   target: "es2020",

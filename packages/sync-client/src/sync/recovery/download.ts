@@ -87,7 +87,7 @@ export class DownloadRecovery {
       const vault = this.deps.vaultAdapter;
       if (!await vault.exists(path)) throw new LocalFilesChangedError([path]);
       const size = await vault.getFileSize(path);
-      const native = this.deps.contentRuntime.nativeReader(size);
+      const native = await this.deps.contentRuntime.nativeReader(size);
       if (native) {
         const blobId = crypto.randomUUID();
         const context = createSyncCryptoContext(this.deps.getRemoteVaultKey());

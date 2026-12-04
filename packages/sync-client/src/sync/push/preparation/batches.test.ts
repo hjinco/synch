@@ -7,6 +7,7 @@ it("commits ready work without waiting for the timer when it owns the next reade
   const runtime = new SyncContentRuntime({ maxBytesInFlight: 1 });
   let loaded = false;
   const batches = preparePushBatches(
+    { setTimeout, clearTimeout },
     async () => {
       if (loaded) return [];
       loaded = true;

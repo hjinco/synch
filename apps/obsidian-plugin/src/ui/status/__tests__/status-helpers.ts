@@ -1,6 +1,5 @@
 import { getStorageDisplayState } from "../../../adapters/storage-warning";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
-import { createObsidianElement } from "../../../test-support/obsidian-dom";
 import type { SynchStorageDisplayState, SynchStorageStatus, SynchSyncState } from "../../contracts";
 import type { SynchStatusBarState } from "../status-bar";
 
@@ -19,7 +18,7 @@ export function createStatusPlugin() {
   return Object.assign(plugin, {
     addedStatusBarItems, cleanupCallbacks, openedSettings,
     addStatusBarItem: () => {
-      const item = createObsidianElement("div");
+      const item = createEl("div");
       addedStatusBarItems.push(item);
       return item;
     },
