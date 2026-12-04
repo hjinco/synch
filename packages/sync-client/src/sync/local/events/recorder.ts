@@ -1,7 +1,8 @@
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
-import { withSyncState } from "../../state/concurrency/coordinator";
+import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
+import { retrySyncStateWork, withSyncState } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
@@ -42,6 +43,8 @@ export interface SyncEventRecorderStore
       | "replaceDirtyEntry"
     > {}
 
+type CurrentFile = () => LocalFileStat & { path: string };
+
 export class SyncEventRecorder {
   constructor(private readonly deps: SyncEventRecorderDeps) {}
 
@@ -57,8 +60,9 @@ export class SyncEventRecorder {
     path: string,
     readBytes: () => Promise<Uint8Array>,
     localStat: LocalFileStat | null = null,
+    currentFile?: CurrentFile,
   ): Promise<boolean> {
-    return this.recordContent(path, readBytes, localStat);
+    return this.recordContent(path, readBytes, localStat, undefined, currentFile);
   }
 
   recordRename(
@@ -75,8 +79,9 @@ export class SyncEventRecorder {
     nextPath: string,
     readBytes: () => Promise<Uint8Array>,
     localStat: LocalFileStat | null = null,
+    currentFile?: CurrentFile,
   ): Promise<boolean> {
-    return this.recordContent(nextPath, readBytes, localStat, oldPath);
+    return this.recordContent(nextPath, readBytes, localStat, oldPath, currentFile);
   }
 
   private async recordContent(
@@ -84,29 +89,35 @@ export class SyncEventRecorder {
     content: Uint8Array | (() => Promise<Uint8Array>),
     localStat: LocalFileStat | null,
     oldPath?: string,
+    currentFile?: CurrentFile,
   ): Promise<boolean> {
     const paths = oldPath === undefined ? [path] : [oldPath, path];
     const suppressed = () => paths.some((eventPath) => this.isSuppressed(eventPath));
     if (suppressed()) return false;
 
+    // Keep event paths for identity and locking. Only the live file can tell us
+    // where to read after another rename while waiting for admission.
+    const runtime = this.deps.contentRuntime;
+    const native = currentFile && runtime.nativeReader(localStat?.size ?? 0);
     const record = () => withSyncState(this.requireStore(), { paths }, async () => {
-      let bytes: Uint8Array;
-      if (typeof content === "function") {
-        if (suppressed()) return false;
-        bytes = await content();
-      } else {
-        bytes = content;
-      }
-      const hash = await this.deps.contentRuntime.hash(bytes);
+      if (suppressed()) return false;
+      const { hash, stat } = await retrySyncStateWork(async () => {
+        const stat = currentFile?.();
+        if (native && stat) return readNativeFile(native, stat.path);
+        const hash = typeof content === "function"
+          ? (await runtime.hashAndReturnBytes(await content())).hash
+          : await runtime.hash(content);
+        return { hash, stat: stat ?? localStat };
+      });
       return oldPath === undefined
-        ? this.recordUpsertWithHash(path, hash, localStat)
-        : this.recordRenameWithHash(oldPath, path, hash, localStat);
+        ? this.recordUpsertWithHash(path, hash, stat)
+        : this.recordRenameWithHash(oldPath, path, hash, stat);
     });
 
     // A pull may already hold the byte budget while waiting for the same paths.
     // Reserve before locking when this event still needs to read the file.
     return typeof content === "function"
-      ? this.deps.contentRuntime.withReservation(localStat?.size ?? 0, record)
+      ? runtime.withReservation(native ? FILE_CHUNK_BYTES : localStat?.size ?? 0, record)
       : record();
   }
 

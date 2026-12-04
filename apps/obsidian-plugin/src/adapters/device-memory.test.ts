@@ -8,16 +8,16 @@ afterEach(() => { Object.assign(Platform, original); vi.unstubAllGlobals(); });
 describe("device RAM detection", () => {
   it("prefers Electron RAM on desktop and converts KiB to bytes", () => {
     Object.assign(Platform, { isDesktop: true, isMobile: false });
-    vi.stubGlobal("window", { process: { getSystemMemoryInfo: () => ({ total: 16 * 1024 ** 2 }) } });
+    vi.stubGlobal("window", { process: { getSystemMemoryInfo: () => ({ total: 2 * 1024 ** 2 }) } });
     vi.stubGlobal("navigator", { deviceMemory: 4 });
-    expect(getSyncMemoryBudget()).toBe(Math.floor(16 * 1024 ** 3 * 0.2));
+    expect(getSyncMemoryBudget()).toBe(Math.floor(2 * 1024 ** 3 * 0.2));
   });
   it("uses the browser signal on mobile without consulting Electron", () => {
     Object.assign(Platform, { isDesktop: false, isMobile: true });
     const getSystemMemoryInfo = vi.fn();
     vi.stubGlobal("window", { process: { getSystemMemoryInfo } });
-    vi.stubGlobal("navigator", { deviceMemory: 8 });
-    expect(getSyncMemoryBudget()).toBe(Math.floor(8 * 1024 ** 3 * 0.1));
+    vi.stubGlobal("navigator", { deviceMemory: 1 });
+    expect(getSyncMemoryBudget()).toBe(Math.floor(1024 ** 3 * 0.1));
     expect(getSystemMemoryInfo).not.toHaveBeenCalled();
   });
   it("falls back when host RAM APIs are missing or throw", () => {

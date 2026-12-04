@@ -1,12 +1,11 @@
-/** Source bytes in flight. Oversized individual files are admitted exclusively. */
+/** Bound concurrent work even on high-RAM devices. A single larger v2 transfer runs alone. */
 export function resolveSyncMemoryBudget(input: {
   totalMemoryBytes?: number;
   isMobile: boolean;
 }): number {
   const total = input.totalMemoryBytes;
-  if (total === undefined || !Number.isFinite(total) || total <= 0) {
-    // Only a fallback for hosts which cannot report RAM, never a device cap.
-    return (input.isMobile ? 128 : 512) * 1024 * 1024;
-  }
-  return Math.max(1, Math.floor(total * (input.isMobile ? 0.1 : 0.2)));
+  const ceiling = (input.isMobile ? 128 : 512) * 1024 ** 2;
+  if (total === undefined || !Number.isFinite(total) || total <= 0) return ceiling;
+  const share = Math.floor(total * (input.isMobile ? 0.1 : 0.2));
+  return Math.max(1, Math.min(ceiling, share));
 }

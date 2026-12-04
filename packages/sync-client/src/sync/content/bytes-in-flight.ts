@@ -1,6 +1,7 @@
 export const MAX_BYTES_IN_FLIGHT = 512 * 1024 * 1024;
 
 export interface BytesInFlightBudgetLike {
+  readonly maxBytes: number;
   readonly pendingReservations: number;
   tryAcquire(bytes: number): boolean;
   acquire(bytes: number): Promise<void>;
@@ -17,7 +18,7 @@ interface WaitingReservation {
 }
 
 /**
- * Limits source bytes held by active sync operations. Files larger than the
+ * Limits estimated working bytes held by active sync operations. Files larger than the
  * normal budget are admitted exclusively when no other reservation is active.
  */
 export class BytesInFlightBudget implements BytesInFlightBudgetLike {
@@ -26,7 +27,7 @@ export class BytesInFlightBudget implements BytesInFlightBudgetLike {
   private readonly waiting: WaitingReservation[] = [];
   private disposedError: Error | null = null;
 
-  constructor(private readonly maxBytes = MAX_BYTES_IN_FLIGHT) {
+  constructor(readonly maxBytes = MAX_BYTES_IN_FLIGHT) {
     validateByteCount(maxBytes);
   }
 

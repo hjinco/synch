@@ -359,6 +359,8 @@ export const Platform = {
   isAndroidApp: false,
 };
 
+export class FileSystemAdapter {}
+
 export class TAbstractFile {
   constructor(public path: string) {}
 }

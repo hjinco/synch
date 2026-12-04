@@ -2,12 +2,11 @@ import { WriteRecovery } from "../recovery/journal";
 import type { SyncTokenResponse } from "../remote/access/client";
 import {
   retrySyncStateWork,
-  SyncStateChangedError,
   syncStateCoordinator,
   withSyncState,
   type SyncStateSnapshot,
 } from "../state/concurrency/coordinator";
-import { LocalFilesChangedError } from "../state/concurrency/local-files-changed";
+import { LocalFilesChangedError, SyncStateChangedError } from "../errors";
 import { ApplyGroup } from "./application/apply";
 import type {
   PullEntryStateApplierDeps,
@@ -155,6 +154,7 @@ export class PullEntryStateApplier {
           }
           return localFiles;
         } catch (error) {
+          if (error instanceof LocalFilesChangedError) throw error;
           for (const plan of prepared.plans) {
             this.deps.onFileSyncFailed?.({
               operation: plan.state.deleted ? "delete" : "upsert",

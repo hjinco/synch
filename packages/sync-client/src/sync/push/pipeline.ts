@@ -21,7 +21,7 @@ import { selectPending } from "./selection/pending";
 import type { LocalFileReader, PushConflictEvent, PushMutationStore } from "./types";
 import { PushBlobRetryCache } from "./upload/retry-cache";
 
-// CPU/task fan-out stays separate from the shared source-byte budget and
+// CPU/task fan-out stays separate from the shared working memory budget and
 // adaptive network concurrency. Prepared results retain their byte reservation.
 const DEFAULT_PUSH_PREPARE_CONCURRENCY = 12;
 
@@ -175,6 +175,7 @@ export class SyncPushService {
             prepared.release?.();
           }
         },
+        () => this.deps.contentRuntime.hasWaitingReservations,
       );
       for await (const preparedMutations of batches) {
         const committable: Committable[] = [];

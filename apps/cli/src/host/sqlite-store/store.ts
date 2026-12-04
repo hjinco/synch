@@ -39,6 +39,7 @@ import type {
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
   SyncStore,
+  JournalBlob,
   PullWriteIntent,
   TextMergeJournal,
 } from "@synch/sync-client/store";
@@ -134,7 +135,7 @@ export class SqliteSyncStore implements SyncStore {
       .map((row) => String(row.entry_id)),
     put: async (intent) => {
       this.prepare("INSERT INTO text_merges (entry_id, intent) VALUES (?, ?) ON CONFLICT(entry_id) DO UPDATE SET intent = excluded.intent")
-        .run(intent.entryId, JSON.stringify(intent));
+        .run(intent.entryId, serializeIntent(intent));
     },
     remove: async (id) => { this.prepare("DELETE FROM text_merges WHERE entry_id = ?").run(id); },
   };
@@ -892,4 +893,15 @@ function toSqlValues(entry: EntryRecord): Array<string | number | null> {
     entry.remotePathKey ?? null,
     entry.localPathKey ?? null,
   ];
+}
+
+// SQLite stores journals as JSON. Preserve the existing on-disk Base64 format.
+function serializeIntent(intent: PullWriteIntent): string {
+  if (intent.kind !== "download") return JSON.stringify(intent);
+  const encode = (blob: JournalBlob) => {
+    const bytes = blob.ciphertext;
+    if (bytes === undefined || typeof bytes === "string") return blob;
+    return { ...blob, ciphertext: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64") };
+  };
+  return JSON.stringify({ ...intent, source: intent.source && encode(intent.source), target: encode(intent.target) });
 }

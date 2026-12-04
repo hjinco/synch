@@ -31,7 +31,7 @@ const emptyNodeBuiltinPlugin = {
 const shared = {
   entryPoints: ["src/main.ts"],
   bundle: true,
-  external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view"],
+  external: ["fs/promises", "crypto", "path", "obsidian", "electron", "@codemirror/state", "@codemirror/view"],
   define: {
     __SYNCH_API_BASE_URL__: JSON.stringify(injectedApiBaseUrl),
   },

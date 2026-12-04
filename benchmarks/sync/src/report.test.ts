@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { median, assertComparable, validateReport, renderReport, successful, type Report } from "./report";
-import { scenarios } from "./profiles";
+import { scenarios, selectScenarios } from "./profiles";
 import { SyncMetrics } from "./metrics";
 function report(): Report {
   return {
@@ -65,6 +65,20 @@ describe("durable comparison results", () => {
       { ...report(), scenarios: [{ scenario: scenarios[0], samples: [null] }] },
       { ...report(), scenarios: [{ scenario: { ...scenarios[0], bandwidth: [null] }, samples: [] }] },
     ]) expect(() => validateReport(value)).toThrow("Invalid sync benchmark report");
+  });
+  it("reports scan and transfer memory separately for the opt-in large attachment suite", () => {
+    const memory = selectScenarios("memory");
+    expect(memory.map(s => s.id)).toEqual(["push-large", "pull-large", "push-large-batch", "pull-large-batch"]);
+    expect(selectScenarios("full")).not.toContain(memory[0]);
+    const value = report();
+    const sample = value.scenarios[0].samples[0];
+    Object.assign(sample.metrics!, {
+      scanPeakRssBytes: 8 * 1024 ** 2, scanPeakArrayBuffersBytes: 4 * 1024 ** 2,
+      peakSampledRssBytes: 64 * 1024 ** 2, peakArrayBuffersBytes: 32 * 1024 ** 2,
+    });
+    value.scenarios = memory.map(scenario => ({ scenario, samples: [sample] }));
+    expect(renderReport(value)).toContain("| push-large | Run | 8.0 | 4.0 | 64.0 | 32.0 |");
+    expect(renderReport(value)).toContain("| pull-large | Run | — | — | 64.0 | 32.0 |");
   });
   it("summarizes runs with a median and no invented run-level p95", () => {
     expect(median([30, 10, 20, 40])).toBe(25); expect(median([])).toBeNull();

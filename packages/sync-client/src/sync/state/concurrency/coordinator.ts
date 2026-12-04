@@ -1,3 +1,4 @@
+import { SyncStateChangedError } from "../../errors";
 import type { SyncEntryStore } from "../../store/ports";
 
 export interface SyncStateResources {
@@ -10,16 +11,6 @@ export function syncStateKeys(resources: SyncStateResources): string[] {
     ...(resources.entryIds ?? []).filter(Boolean).map((id) => `entry:${id}`),
     ...(resources.paths ?? []).filter(Boolean).map((path) => `path:${path}`),
   ])];
-}
-
-/** A stale local plan must be rebuilt, never repaired by only bumping revision. */
-export class SyncStateChangedError extends Error {
-  readonly code = "local_sync_state_changed";
-
-  constructor() {
-    super("Local sync state changed while preparing work; retry with a fresh snapshot.");
-    this.name = "SyncStateChangedError";
-  }
 }
 
 export interface SyncStateSnapshot {

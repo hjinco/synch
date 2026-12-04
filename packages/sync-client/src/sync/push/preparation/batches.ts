@@ -10,7 +10,8 @@ export async function* preparePushBatches<T extends { entryId: string }, U>(
   concurrency: number,
   prepare: (item: T) => Promise<U>,
   shouldYield: () => boolean,
-  dispose: (value: U) => void = () => {},
+  dispose: (value: U) => void,
+  hasWaitingReservations: () => boolean,
 ): AsyncGenerator<U[]> {
   const owned = new Set<string>();
   const waiting: Array<{ item: T; index: number }> = [];
@@ -81,8 +82,10 @@ export async function* preparePushBatches<T extends { entryId: string }, U>(
       }
       throwIfFailed();
       const preparationFinished = jobs.size === 0 && (yielding || waiting.length === 0);
+      // Committing releases the ready files' reservations. Waiting to fill the
+      // batch can otherwise stall every remaining reader until the timer fires.
       if (ready.length > 0 &&
-          (flushReady || ready.length >= MAX_COMMIT_MUTATIONS || preparationFinished)) {
+          (flushReady || ready.length >= MAX_COMMIT_MUTATIONS || preparationFinished || hasWaitingReservations())) {
         clearTimeout(timer);
         timer = undefined;
         flushReady = false;

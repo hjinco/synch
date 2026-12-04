@@ -1,8 +1,6 @@
 # Sync content processing
 
-Status: implemented for whole-file read and hash paths
-
-Last reviewed: 2026-09-03
+Last reviewed on 2026-12-04.
 
 This document describes how the sync client reads file content, computes
 SHA-256 hashes, and limits concurrent content work. The design keeps CPU
@@ -41,13 +39,14 @@ WebCrypto implementation otherwise.
 | --- | --- | --- |
 | `hash(bytes)` | Hash bytes that the caller must keep unchanged. | Copies the input before sending it to a worker. It does not create a byte-budget reservation. |
 | `hashAndReturnBytes(bytes)` | Hash bytes while continuing with the same byte buffer. | The browser worker may transfer an exact input buffer and return it with the digest. Callers should use the returned bytes and treat the input as consumed. |
+| `hashFile(path, size, readBytes)` | Compute only a digest. | Uses a reusable 4 MiB buffer for large desktop files and the supplied whole-file reader elsewhere. |
 | `readAndHash(size, readBytes)` | Read a local file and hash it. | Acquires `size` before invoking the reader and releases it after hashing succeeds or fails. |
 | `withReadBytes(size, readBytes, work)` | Read local bytes for a merge or conflict operation without necessarily hashing them. | Holds the reservation through the callback, then releases it in a `finally` path. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
-`readAndHash` is the normal boundary for a local file read. The reader is not
-called until the reservation has been granted, so operation-level task
-concurrency cannot bypass the byte limit.
+Use `hashFile` when only the digest is needed. Event recording uses
+`fileHash` to reserve the estimated input before locking paths and start
+the read inside the lock. Pull can charge an existing group reservation.
 
 ## SHA-256 worker pool
 
@@ -90,53 +89,36 @@ the returned `HashedBytes.bytes` value.
 packages/sync-client/src/sync/content/bytes-in-flight.ts uses a weighted
 reservation rather than a task count.
 
-- `MAX_BYTES_IN_FLIGHT` is 512 MiB.
+- The default is 512 MiB. Obsidian uses up to 20% of reported RAM on desktop
+  and 10% on mobile, capped at 512 MiB and 128 MiB respectively. When RAM is
+  unknown the plugin uses the corresponding ceiling.
 - A normal request is admitted when the sum of active reservations remains
   within the limit.
 - A request larger than the limit is admitted exclusively when no other
   reservation is active. This prevents a single large file from waiting
   forever, while keeping it isolated from other reads.
 - Reservations are released in `finally`, including reader and hash errors.
-- The queue grants any waiting request that fits. A small file can therefore
-  continue while an oversized request is waiting for exclusive access.
-
-The current budget covers the local read-to-hash window and local read
-callbacks. It is not a complete process-memory limit: encrypted output
-retained after hashing, HTTP request copies, and downloaded remote pull blobs
-are outside this reservation boundary. Whole-file reads are still used, so
-streaming or chunked encryption is a separate future change.
+- The queue admits requests in arrival order. An oversized waiter can
+  therefore delay smaller files.
 
 ## Operation flows
 
 ### Local reconciliation
 
-The scanner supplies each file's size and reader. The reconcile service keeps
-its operation-level concurrency, then calls:
-
-~~~text
-file.size -> runtime.readAndHash(file.size, file.readBytes)
-          -> compare the hash with local sync state
-          -> update or queue the local mutation
-~~~
-
-The default reconcile task concurrency is eight, but the shared worker pool
-and byte budget provide the cross-operation limits.
+Up to eight tasks compare local SHA-256 digests with sync state. Desktop
+filesystem vaults supply native file access to the runtime. Large reads use
+one buffer per task and verify the file's identity after the final read.
+Other hosts use whole-file reads.
 
 ### Push
 
-Push preparation first obtains the local file size, then reads and hashes the
-file through the runtime. The mutation hash is checked before encryption and
-upload:
-
-~~~text
-getFileSize -> runtime.readAndHash -> verify mutation hash
-            -> encrypt locally -> upload encrypted blob -> commit mutation
-~~~
-
-The default push preparation task concurrency is twelve. The byte reservation
-ends after hashing, before encryption and upload. After a successful upload,
-only Markdown encrypted payloads are retained as remote merge bases; binary
-payloads are released from the prepared result.
+Up to twelve tasks prepare mutations. Each reserves estimated working bytes
+before reading and holds the reservation through commit. Desktop encrypts
+large files into a single v2 request buffer while hashing. The whole-file
+path hashes before encryption. Both require the queued hash to match before
+upload. Only Markdown keeps an encrypted merge base after upload. When a
+reader is waiting for memory, push commits ready files immediately so their
+reservations can be released.
 
 ### Pull
 
@@ -148,13 +130,9 @@ download encrypted blob -> decrypt locally -> runtime.hashAndReturnBytes
                          -> verify hash -> write the vault or cache a merge base
 ~~~
 
-The default pull preparation task concurrency is ten when driven by
-SyncPullService. Downloaded remote buffers are already materialized before
-this hash call, so they do not use `readAndHash`'s local-read reservation.
-
-Local pending-mutation checks, text merges, and conflict-copy reads use
-`getFileSize` plus `withReadBytes` so local reads still participate in the
-shared byte budget.
+Pull reserves estimated working bytes for each group through application.
+It can prepare up to ten independent groups. Downloads still require whole
+buffers. The Obsidian recovery journal stores binary ciphertext directly.
 
 ## Lifecycle and dependency ownership
 
@@ -167,37 +145,16 @@ runtime is caller-owned and is not disposed by SyncEngine. This keeps tests
 and explicitly managed hosts able to supply a deterministic hasher or budget
 without creating hidden pools.
 
-When a service is constructed in isolation without a runtime,
-`resolveSyncContentRuntime` creates one for that isolated service. The normal
-SyncEngine path always supplies the shared instance.
-
-## Security and correctness boundaries
-
-Workers receive plaintext bytes only to calculate a local SHA-256 digest; the
-worker does not perform network I/O or change the encryption boundary. Push
-still encrypts before upload, and pull still decrypts before local vault
-writes.
-
-When adding a new content path:
-
-1. Obtain the exact local file size before calling its reader.
-2. Use `runtime.readAndHash` for a local read whose result is hashed.
-3. Use `runtime.withReadBytes` when a local read is needed for a callback such
-   as merge or conflict handling.
-4. Use `runtime.hashAndReturnBytes` when already-materialized bytes must be
-   hashed and retained by the caller.
-5. Keep the runtime at the engine boundary; do not create a worker pool or
-   byte budget inside an operation service.
-
-The runtime's read reservation ends when hashing or the supplied callback ends.
-If a future operation retains large plaintext while encrypting, uploading, or
-writing it, the reservation boundary must be extended explicitly rather than
-assuming that the current read budget covers those later buffers.
+If a host injects a runtime, configure native file access on that runtime.
+Each host must preserve digest verification before upload and authenticated
+decryption before applying remote bytes. See [memory safety](sync-memory-safety.md)
+for remaining limits and device verification.
 
 ## Tests
 
 The behavior is covered by:
 
+- `packages/sync-client/src/sync/content/native-files.test.ts`
 - `packages/sync-client/src/sync/content/sha256-worker-pool.test.ts`
 - `packages/sync-client/src/sync/content/bytes-in-flight.test.ts`
 

@@ -1,5 +1,6 @@
 import type { Plugin } from "obsidian";
 
+import { desktopFiles } from "./native-files";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
@@ -13,6 +14,7 @@ import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncEngineDeps = Omit<
   SyncEngineDeps,
+  | "nativeFiles"
   | "vaultAdapter"
   | "vaultConfigSource"
   | "httpClient"
@@ -38,6 +40,7 @@ export function createObsidianSyncEngine(
 
   return new SyncEngine({
     ...deps,
+    nativeFiles: desktopFiles(deps.plugin),
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,

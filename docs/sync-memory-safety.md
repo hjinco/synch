@@ -1,14 +1,10 @@
 # Sync memory safety and large-file handling
 
-Status: investigation complete; read/hash backpressure implemented,
-full large-file handling pending
+Desktop scans and upload encryption now process large files incrementally.
+The v2 transport still requires a complete encrypted body. Mobile file reads,
+download decryption and text merges can still allocate whole files.
 
-Last reviewed: 2026-09-03
-
-This document tracks the memory-safety work required for large initial syncs
-and large binary files. The goal is to improve this incrementally without
-weakening end-to-end encryption, sync ordering, conflict handling, or retry
-behavior.
+Last reviewed on 2026-12-04.
 
 ## Incident summary
 
@@ -28,53 +24,43 @@ application-owned `Worker` or `postMessage` for blob processing. The
 WebCrypto, or native HTTP implementation detail. Synch still creates the
 large buffers that are passed through those layers.
 
-The current implementation now has an explicit SHA-256 worker pool, but it
-still materializes whole-file buffers and does not by itself solve the larger
-streaming problem.
-
 ## Current data flow
 
-### Local reconciliation
+### Local reconciliation and file events
 
-`SyncLocalReconcileService` hashes changed files with operation-level
-concurrency and the shared SHA-256 worker pool:
+On Obsidian desktop with a filesystem vault, files larger than 4 MiB use one
+reusable 4 MiB read buffer per active hash. The reader checks the file handle
+before reading and compares the path's identity, size and timestamps after
+reading. A changed file cannot produce a successful result. The same reader
+handles local hash checks during pull.
 
-- `packages/sync-client/src/sync/local/reconcile/reconcile.ts`
-- `apps/obsidian-plugin/src/adapters/vault-adapter.ts`
-
-Each `SyncVaultFile.readBytes()` call returns the complete file as a
-`Uint8Array`. The operation still limits the number of files to eight by
-default, and each read now enters the shared `SyncContentRuntime` byte budget
-before the reader starts. The budget limits the sum of admitted read-to-hash
-bytes, but it is not a complete process-memory cap and a single very large
-whole-file read can still exceed the environment's safe allocation size.
+Small files and hosts without native file access use the existing whole-file
+reader and SHA-256 worker pool. The public mobile adapter exposes
+`readBinary(path)` and `appendBinary(path, bytes)`. It does not expose a
+bounded range read. Splitting the result of `readBinary` would retain the
+original allocation.
 
 ### Push preparation
 
-The push path is the highest-risk path for an initial local upload:
+An oversized upload can skip reading only when its path and queued hash match
+the local entry and a fresh stat matches both cached size and modification
+time. As with scanning, edits preserving both values can escape this check.
+Missing or changed metadata requires hashing before blocking. A changed file
+gets new encrypted metadata and can be blocked in the same pass. Both paths
+count the v2 envelope overhead. Raising the limit unblocks eligible mutations,
+which still verify content before upload.
 
-1. `SyncPushService` loads up to 100 pending mutations.
-2. It prepares up to 12 mutations concurrently.
-3. `PushMutationPreparer` reads the complete file, hashes it, and encrypts the
-   complete file with the v2 AES-GCM envelope.
-4. Markdown prepared results retain `encryptedBytes` as a remote merge base;
-   binary prepared results release it after a successful upload.
+Desktop hashes and encrypts large files in a single pass. Every chunk feeds
+one SHA-256 digest and one AES-GCM operation. The nonce, authenticated blob
+identity, key derivation and final tag follow the existing v2 format. The
+client verifies the hash against the queued mutation before sending anything.
+A staged retry still verifies the local content.
 
-The read-to-hash part is now admitted through the shared byte budget. After a
-successful upload, binary prepared results no longer retain `encryptedBytes`;
-only Markdown retains the encrypted payload needed as a remote merge base.
-Encryption output, WebCrypto temporary buffers, HTTP body copies, and the
-remaining prepared results are still outside the byte reservation boundary.
-
-The current file-size check happens after the complete encryption step. A
-server or plan limit therefore prevents the upload but does not yet prevent
-the memory spike caused by reading and encrypting the oversized file. The
-pre-read stat is currently used for backpressure, not for an encrypted-size
-preflight rejection.
-
-`SyncBlobClient` now passes the shared `toArrayBuffer` result to the request
-client. Exact views avoid an additional full-size copy; partial views still
-need a copy.
+The shared budget reserves space for the request body, a transport copy and
+the input and output chunks. Whole-file uploads reserve plaintext plus three
+envelope-sized buffers. Reservations last through commit. Only Markdown needs
+a retained encrypted merge base. These estimates control how much work can
+start concurrently. Native allocations and garbage collection affect RSS.
 
 ### Pull preparation
 
@@ -110,6 +96,26 @@ can finish without a second reservation. Advertised sizes must be nonnegative
 safe integers and match received envelope sizes. Authentication and plaintext
 hash verification remain mandatory.
 
+### Interrupted downloads
+
+The Obsidian recovery journal stores authenticated ciphertext directly as
+binary data in IndexedDB. This avoids constructing large temporary strings
+during Base64 conversion. The reader accepts previous Base64 records. The CLI
+keeps its SQLite JSON representation. A downgrade during an interrupted
+download can leave an older plugin unable to read the new local journal.
+Finish recovery with the current plugin before downgrading.
+
+Recovery takes the byte budget exclusively before loading each journal because
+the stores cannot report its size separately. It reads the payload once and
+rechecks the state snapshot under the entry and path locks. If that snapshot
+is stale, recovery reloads the intent. A single interrupted write can still
+require the complete source, target and on-disk content in memory.
+
+When replacing a large desktop attachment, the client encrypts the previous
+file incrementally for recovery and checks its hash again before writing.
+It retains the existing conflict checks and only advances the cursor after a
+safe application. Text merges may still require complete local bytes.
+
 ### Transport boundary
 
 The API already accepts a `ReadableStream` and the R2/local-disk adapters can
@@ -142,99 +148,68 @@ Every implementation should preserve these invariants:
    reordering, truncation, or cross-blob substitution.
 8. Existing v2 blobs must remain readable during a format migration.
 
-## Incremental roadmap
+## What remains
 
-### P0: immediate crash-risk reduction
+The Obsidian plugin caps admission estimates at 128 MiB on mobile and
+512 MiB on desktop, with a smaller share on low-memory hosts. One operation
+larger than the budget may run alone. Neither ceiling bounds the process RSS.
 
-- [x] Bound SHA-256 worker concurrency and local read/hash admission through
-      the shared content runtime.
-- [x] Reduce push-batch retention of large buffers. After a binary upload
-      succeeds, discard `encryptedBytes`; only Markdown needs the encrypted
-      remote cache for merge bases.
-- [x] Avoid the unconditional upload-side `Uint8Array` copy.
-- [ ] Add a preflight size check before encryption. Prefer a platform `stat`
-      operation so an oversized file can be rejected before it is read.
-- [ ] Make the blocked-file state and retry path work when the decision is
-      made from stat information rather than from an already encrypted blob.
-- [ ] Add throttled initial-scan progress, including file and byte totals.
+1. Test bounded reads and staged writes on Android and iOS. Check actual
+   resident memory, including the native bridge. A short response alone
+   cannot establish that the host avoided reading the entire file.
+2. Bound transport memory on both upload and download. Evaluate multipart
+   writes and range reads for R2 and S3, with equivalent local storage support.
+   Keep one committed object per file. Never publish a partial revision.
+3. Before introducing a new envelope, check whether every supported client
+   can read it and whether staged recovery remains safe after interruption.
+   Continue reading v2 history. Keep old clients from receiving unreadable
+   revisions.
+4. Measure conflict copies, history preview, large Markdown merges and restart
+   recovery separately. These paths may still need complete buffers.
 
-P0 is a mitigation, not the final large-file solution. Serial processing still
-cannot make a single multi-gigabyte whole-file read safe.
+## Local measurements
 
-### P1: shared byte-based backpressure
+On 2026-12-04, the Node benchmark compared the changes with `2dcd16fc`
+on an Apple M4 running Node 24.13.0. Each cell is the median of three runs.
+RSS covers the entire client process, sampled every 20 ms. The four-file
+upload was rerun after allowing commits to release memory without waiting
+for the batching timer.
 
-The read-to-hash portion of P1 is implemented by
-[SyncContentRuntime](sync-content-processing.md): local reconciliation, push
-preparation, and local pull reads share a 512 MiB weighted budget, and the
-browser uses one bounded SHA-256 worker pool per `SyncEngine`. The remaining
-items below are still open.
+| Workload | Previous peak RSS | New peak RSS | Previous time | New time |
+| --- | ---: | ---: | ---: | ---: |
+| Scan one 100 MB file | 554 MiB | 332 MiB | 67 ms | 38 ms |
+| Upload one 100 MB file | 745 MiB | 639 MiB | 175 ms | 196 ms |
+| Download one 100 MB file | 1,458 MiB | 877 MiB | 1,779 ms | 213 ms |
+| Scan four 100 MB files | 1,240 MiB | 361 MiB | 126 ms | 123 ms |
+| Upload four 100 MB files | 1,814 MiB | 1,151 MiB | 390 ms | 514 ms |
+| Download four 100 MB files | 1,494 MiB | 986 MiB | 6,786 ms | 693 ms |
 
-- [x] Add a shared weighted semaphore/resource budget for local reconciliation,
-      push read/hash, and local pull reads.
-- [ ] Reserve an estimated peak footprint before reading. The estimate must
-      account for plaintext, encryption/decryption output, and known transport
-      copies; keep the estimate conservative.
-- [ ] Hold a lease until the buffer is no longer retained by the caller,
-      upload, commit preparation, cache write, or vault write.
-- [ ] Replace duplicated count-only `mapWithConcurrency` implementations with
-      one tested byte-aware scheduler.
-- [ ] Refactor push into a bounded producer/consumer pipeline so a whole batch
-      does not retain large encrypted payloads.
-- [x] Refactor pull to prepare and apply one dependency-safe path batch at a
-      time instead of preparing every blob in an apply window up front.
-- [ ] Add cancellation so stopping or disabling sync can release pending work
-      promptly.
+Upload timing excludes the initial scan. Lower upload concurrency trades
+some local throughput for a smaller peak. The isolated desktop hash check
+used about 4 MiB of additional ArrayBuffers at 10 MB, 100 MB and 1 GB.
+Whole encrypted requests and responses still scale with file size.
 
-Production vault access now exposes `getFileSize` for pre-read admission, but
-the ports still expose only complete file reads. Streaming or range reads
-remain a P2 requirement.
+## Verification
 
-### P2: true streaming and chunked blobs
+Use the [memory benchmark suite](../benchmarks/sync/README.md) for repeatable
+Node comparisons. It verifies the receiving vault and records scan and transfer
+memory separately. See the [native file tests](../packages/sync-client/src/sync/content/native-files.test.ts)
+for buffer reuse, replacement detection and WebCrypto compatibility.
 
-- [ ] Define a new versioned encrypted blob format for fixed-size chunks.
-- [ ] Stream or range-read local files so a complete plaintext file is never
-      required in the JavaScript heap.
-- [ ] Hash and encrypt chunks incrementally with bounded memory.
-- [ ] Add a resumable/chunk-capable client and API transport compatible with
-      Obsidian's HTTP constraints.
-- [ ] Use multipart or equivalent streaming upload for the S3 server adapter.
-- [ ] Keep v2 read compatibility and migrate only newly written blobs to the
-      new format until all supported clients can read it.
+For release testing, use a disposable vault with synthetic attachments and
+a server whose limits allow the encrypted fixtures. Run an initial scan,
+upload, fresh download and overwrite. Record idle and peak process memory
+and ArrayBuffer usage where available. Repeat with a single 10 MB, 100 MB
+and 1 GB attachment, then several large attachments and a small-note vault.
+Interrupt a write, restart, and compare every final hash. Repeat with a
+concurrent edit and verify that the edit survives. Check desktop, Android and
+iOS separately. The Node suite cannot establish a mobile memory ceiling.
 
-Do not implement P2 by merely splitting an already materialized whole-file
-buffer. That reduces encryption payload size but does not fix the initial
-`readBinary()` allocation.
+For [Android issue #71](https://github.com/hjinco/synch/issues/71), download
+one MP3 at a time at 30, 33 and 40 MiB. The reporter saw intermittent exits
+at 33 MiB and consistent exits at 40 MiB. Repeat each size on both affected
+devices if available. After an interrupted download, restart Obsidian and
+verify that sync completes and the file hash matches.
 
-## Tests and acceptance criteria
-
-The tests should verify behavior rather than implementation details:
-
-- [ ] A synthetic set of large files never exceeds the configured total
-      in-flight byte budget.
-- [ ] A file over the configured size limit is blocked without calling full
-      blob encryption.
-- [ ] A completed binary upload does not retain its encrypted payload until an
-      unrelated batch finishes.
-- [x] Pull writes can begin before all blobs in a large remote change set have
-      been prepared, subject to path dependencies.
-- [ ] Hashes, encrypted envelope authentication, retries, conflicts, and
-      cursor checkpoints remain correct.
-- [ ] Chunked encryption rejects tampered, reordered, truncated, and
-      cross-blob chunks.
-- [ ] A reproduction vault with several gigabytes of large binaries completes
-      initial sync without renderer termination and exposes useful progress.
-
-Use fake byte sizes and deferred readers in unit tests rather than allocating
-multi-gigabyte fixtures. Keep one end-to-end validation run against a real
-large-file vault before shipping the fix.
-
-## Related documentation and code
-
-- [Sync format](sync-format.md)
-- [Sync cursor checkpointing](sync-cursor-checkpointing.md)
-- `packages/sync-client/src/sync/local/reconcile/reconcile.ts`
-- `packages/sync-client/src/sync/push/pipeline.ts`
-- `packages/sync-client/src/sync/push/preparation/prepare.ts`
-- `packages/sync-client/src/sync/pull/preparation/blobs.ts`
-- `packages/sync-client/src/sync/pull/window.ts`
-- `packages/sync-client/src/sync/crypto/crypto.ts`
+See also [content processing](sync-content-processing.md) and the
+[sync format](sync-format.md).

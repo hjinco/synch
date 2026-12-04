@@ -62,7 +62,10 @@ export class SyncVaultEventHandler {
       if (signal.aborted) return;
       if (canRead && fromSyncable) {
         const changed = eventRecorder.recordRenameFromFile
-          ? await eventRecorder.recordRenameFromFile(oldPath, change.path, () => vaultAdapter.readFile(file), file.stat)
+          ? await eventRecorder.recordRenameFromFile(
+              oldPath, change.path, () => vaultAdapter.readFile(file), file.stat,
+              () => ({ path: file.path, ...file.stat }),
+            )
           : await eventRecorder.recordRename(oldPath, change.path, await vaultAdapter.readFile(file), file.stat);
         this.notifyLocalChangeIfNeeded(changed, change);
       } else if (fromSyncable) {
@@ -84,6 +87,7 @@ export class SyncVaultEventHandler {
           path,
           async () => await this.deps.vaultAdapter.readFile(file),
           file.stat,
+          () => ({ path: file.path, ...file.stat }),
         )
       : await this.deps.eventRecorder.recordUpsert(
           path,

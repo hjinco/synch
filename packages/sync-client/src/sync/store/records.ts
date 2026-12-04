@@ -112,7 +112,8 @@ export interface TextMergeIntent {
 export interface JournalBlob {
   blobId: string;
   hash: string;
-  ciphertext?: string;
+  /** Binary in structured storage. Older journals and JSON stores use Base64. */
+  ciphertext?: Uint8Array | string;
 }
 
 export interface RemoteWriteIntent {

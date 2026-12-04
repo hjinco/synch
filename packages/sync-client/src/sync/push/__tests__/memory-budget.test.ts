@@ -2,17 +2,19 @@ import { describe, expect, it } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../../test-support/fixtures/sync";
 import { BytesInFlightBudget } from "../../content/bytes-in-flight";
+import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { hashBytes } from "../../content/content";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { createPushService, createPushSession } from "./helpers";
 
 async function fixture(failCommit: boolean) {
   const store = createTestSyncStore();
-  const budget = new BytesInFlightBudget(30);
+  const budget = new BytesInFlightBudget(300);
   const runtime = new SyncContentRuntime({ byteBudget: budget });
   const files = new Map<string, Uint8Array>();
   for (const [i, size] of [20, 80, 10, 10].entries()) {
-    const path = `${i}.md`;
+    // Binary failures have no optional Markdown retry cache after a failed commit.
+    const path = `${i}.${failCommit ? "bin" : "md"}`;
     const bytes = new Uint8Array(size).fill(65 + i);
     files.set(path, bytes);
     const hash = await hashBytes(bytes);
@@ -34,8 +36,9 @@ async function fixture(failCommit: boolean) {
       readBytes: async (path) => {
         reads.push(path);
         const bytes = files.get(path)!;
-        if (bytes.byteLength > 30) expect(budget.bytesInFlight).toBe(bytes.byteLength);
-        else expect(budget.bytesInFlight).toBeLessThanOrEqual(30);
+        expect(budget.bytesInFlight).toBeGreaterThanOrEqual(bytes.byteLength * 4);
+        if (bytes.byteLength === 80) expect(budget.bytesInFlight).toBe(bytes.byteLength + 3 * encryptedSyncBlobSize(bytes.byteLength));
+        else expect(budget.bytesInFlight).toBeLessThanOrEqual(300);
         return bytes.slice();
       },
     },
@@ -56,7 +59,7 @@ async function fixture(failCommit: boolean) {
   return { store, budget, runtime, service, session, reads };
 }
 
-describe("push source-byte budget", () => {
+describe("push working memory budget", () => {
   it("keeps reservations through commit and admits oversized files alone", async () => {
     const f = await fixture(false);
     try {

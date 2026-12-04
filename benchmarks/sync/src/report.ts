@@ -1,6 +1,6 @@
-import type { Scenario, Runtime } from "./profiles";
+import { isMemoryScenario, type Scenario, type Runtime } from "./profiles";
 import type { SyncMetrics } from "./metrics";
-export type Metrics = ReturnType<SyncMetrics["snapshot"]> & { pageRequests: number; downloadRequests: number; downloadedBytes: number; effectiveMiBPerSec?: number };
+export type Metrics = ReturnType<SyncMetrics["snapshot"]> & { pageRequests: number; downloadRequests: number; downloadedBytes: number; effectiveMiBPerSec?: number; scanPeakRssBytes?: number; scanPeakArrayBuffersBytes?: number };
 const preparationPhases = ["server", "accountAndVault", "fixture", "seed", "clientConnect", "clientQueue", "incrementalSetup"] as const;
 export type PreparationTimings = Partial<Record<typeof preparationPhases[number], number>>;
 export type Sample = {
@@ -82,7 +82,7 @@ export function validateReport(input: unknown): asserts input is Report | Compar
         previous = step.afterMs;
       }
     }
-    if (scenario.version !== 1 || !oneOf(scenario.fixture, ["bulk", "notes", "mixed"])
+    if (scenario.version !== 1 || !oneOf(scenario.fixture, ["bulk", "notes", "mixed", "large", "large-batch"])
       || !oneOf(scenario.operation, ["pull", "push", "incremental"])
       || ["pageDelayMs", "downloadDelayMs", "uploadDelayMs", "commitDelayMs", "attachmentDelayMs"].some(k => !nonnegative(scenario[k]))) fail();
     for (const rawSample of samples) {
@@ -132,6 +132,27 @@ export function renderReport(input: Report | Comparison): string {
     text += `| ${current.scenarios[i].scenario.id} | ${before?.toFixed(1) ?? "—"} ms | ${after?.toFixed(1) ?? "—"} ms | ${range} | ${delta} | ${values(current).length}/${current.options.iterations}${complete ? "" : " (failed/incomplete)"} |\n`;
   }
   text += "\nNegative change means faster. Partial/failed runs are not valid performance comparisons. Raw JSON includes individual timings, completion metrics and sampled client RSS.\n";
+  if (current.scenarios.some(group => isMemoryScenario(group.scenario))) {
+    text += "\n### Median sampled client peaks (MiB)\n\n";
+    text += "| Scenario | Run | Scan RSS | Scan buffers | Transfer RSS | Transfer buffers |\n| --- | --- | ---: | ---: | ---: | ---: |\n";
+    for (const [index, report] of reports.entries()) {
+      const label = reports.length === 1 ? "Run" : index ? "Candidate" : "Base";
+      for (const { scenario, samples } of report.scenarios) {
+        if (!isMemoryScenario(scenario)) continue;
+        const measured = samples.filter(s => !s.rehearsal && s.status === "passed");
+        const mib = (key: keyof Metrics) => {
+          const value = median(measured.flatMap(s => {
+            const bytes = s.metrics?.[key];
+            return typeof bytes === "number" ? [bytes] : [];
+          }));
+          return value === null ? "—" : (value / 1024 ** 2).toFixed(1);
+        };
+        const scan = scenario.operation === "push" ? [mib("scanPeakRssBytes"), mib("scanPeakArrayBuffersBytes")] : ["—", "—"];
+        text += `| ${scenario.id} | ${label} | ${scan.join(" | ")} | ${mib("peakSampledRssBytes")} | ${mib("peakArrayBuffersBytes")} |\n`;
+      }
+    }
+    text += "\nRSS includes the entire client process. Buffers are ArrayBuffer allocations. Peaks can occur at different times.\n";
+  }
   for (const [i, report] of reports.entries()) text += `\n${reports.length === 2 ? (i ? "Candidate" : "Base") : "Source"}: ${report.source.commit}${report.source.dirtyHash ? ` (working tree ${report.source.dirtyHash.slice(0, 12)})` : ""}\n`;
   return text;
 }

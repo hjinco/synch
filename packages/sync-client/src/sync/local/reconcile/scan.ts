@@ -111,16 +111,3 @@ export interface ReconcileHashInput {
   existingHasPendingDelete: boolean;
   restoredDeletedEntry: LocalSyncEntryRow | null;
 }
-
-export function canSkipHash(
-  existing: LocalSyncEntryRow | null,
-  file: SyncVaultFile,
-): boolean {
-  return (
-    !!existing &&
-    !existing.deleted &&
-    !!existing.hash &&
-    existing.localMtime === file.mtime &&
-    existing.localSize === file.size
-  );
-}

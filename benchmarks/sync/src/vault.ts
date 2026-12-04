@@ -5,7 +5,7 @@ import type { SyncVaultAdapter, SyncVaultFile } from "@synch/sync-client/vault";
 /** Ordinary filesystem mutations, with no overlay or retained file contents. */
 export class FilesystemVault implements SyncVaultAdapter {
   constructor(readonly directory: string) {}
-  private path(path: string) {
+  path(path: string) {
     const root = resolve(this.directory), result = resolve(root, path);
     if (!result.startsWith(root + sep)) throw new Error(`Unsafe vault path: ${path}`);
     return result;

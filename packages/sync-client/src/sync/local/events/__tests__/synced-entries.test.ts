@@ -1,10 +1,46 @@
-import { describe, expect } from "vitest";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { FILE_CHUNK_BYTES } from "../../../content/native-files";
+import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
+import { describe, expect, onTestFinished, vi } from "vitest";
 import { it } from "../../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./helpers";
 
 describe("SyncEventRecorder synced entries", () => {
+  it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
+    const directory = await fs.mkdtemp(join(tmpdir(), "synch-rename-"));
+    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+    const resolve = (name: string) => join(directory, name);
+    const runtime = createTestContentRuntime({ nativeFiles: { fs, crypto, resolve }, maxBytesInFlight: 1 });
+    const recorder = createRecorder(store, { contentRuntime: runtime });
+    const size = FILE_CHUNK_BYTES + 1;
+    const bytes = new Uint8Array(size);
+    await fs.writeFile(resolve("b.bin"), bytes);
+    await store.upsertEntry(syncedEntry({ ...testFile("1", "a.bin"), revision: 2, hash: await hashBytes(bytes) }));
+    let path = "b.bin";
+    const current = () => ({ path, size, mtime: 1 });
+    const read = vi.fn(() => fs.readFile(resolve(path)));
+    const held = await runtime.reserve(1);
+    const first = recorder.recordRenameFromFile("a.bin", path, read, current(), current);
+    await fs.rename(resolve(path), resolve("c.bin"));
+    path = "c.bin";
+    if (edited) await fs.appendFile(resolve(path), "external edit");
+    const second = recorder.recordRenameFromFile("b.bin", path, read, current(), current);
+    held.release();
+    await Promise.all([first, second]);
+    expect(read).not.toHaveBeenCalled();
+    const disk = await fs.stat(resolve(path));
+    expect(await store.getLocalStateByPath(path)).toMatchObject({
+      entryId: "entry-1", hash: await hashBytes(await fs.readFile(resolve(path))),
+      localSize: disk.size, localMtime: Math.floor(disk.mtimeMs),
+    });
+    expect(await store.getDirtyEntryMutation("entry-1")).toMatchObject({ baseRevision: 2 });
+  });
+
   it("queues a delete mutation for a previously synced file", async ({ store }) => {
     const recorder = createRecorder(store);
 

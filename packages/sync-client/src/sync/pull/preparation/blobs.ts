@@ -66,17 +66,19 @@ export class PullBlobPreparer {
       throw new PullLocalSnapshotChangedError(path);
     }
 
+    const size = await this.deps.vaultAdapter.getFileSize(path);
+    if (!isAutoMergeTextPath(path)) {
+      const hash = await this.deps.contentRuntime.hashFile(path, size, () => this.deps.vaultAdapter.readBytes(path), reservation);
+      if (hash !== expectedHash) throw new PullLocalSnapshotChangedError(path);
+      return;
+    }
     const hashed = await this.deps.contentRuntime.readAndHash(
-      await this.deps.vaultAdapter.getFileSize(path),
+      size,
       async () => await this.deps.vaultAdapter.readBytes(path),
       reservation,
     );
     if (hashed.hash !== expectedHash) {
       throw new PullLocalSnapshotChangedError(path);
-    }
-
-    if (!isAutoMergeTextPath(path)) {
-      return;
     }
 
     const blobId = requireBlobId(plan.state);

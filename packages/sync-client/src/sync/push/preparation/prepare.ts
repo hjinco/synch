@@ -1,3 +1,4 @@
+import { canSkipHash } from "../../state/entry/local";
 import { isCurrentMutation } from "../selection/pending";
 import type { SyncedEntryMetadata } from "../../content/content";
 import type { SyncContentRuntime } from "../../content/content-runtime";
@@ -5,18 +6,19 @@ import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncTokenResponse } from "../../remote/access/client";
 import { isPortableVaultPath } from "../../rules/portable-path";
+import { SyncStateChangedError } from "../../errors";
 import {
-  SyncStateChangedError,
   syncStateCoordinator,
   withSyncState,
   type SyncStateSnapshot,
 } from "../../state/concurrency/coordinator";
-import { buildLocalMutation } from "../../state/mutation/build";
+import { buildLocalFileUpsert } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { PendingMutationRow } from "../../store/records";
 import { toCommitPayload } from "../commit/protocol";
 import type { PreparePushMutationResult, PushMutationDeps, PushMutationStore } from "../types";
-import { stageBlob } from "../upload/stage";
+import { exceedsLimit, preparePayload, uploadSource, uploadWorkingBytes } from "./payload";
+import { reusablePayload, stageBlob } from "../upload/stage";
 
 export class PushMutationPreparer {
   private readonly contentRuntime: SyncContentRuntime;
@@ -91,32 +93,36 @@ export class PushMutationPreparer {
       throw new Error(`Upsert mutation ${mutation.mutationId} metadata hash does not match.`);
     }
 
-    const fileSize = await this.getFileSize(store, mutation, metadata.path);
-    const reservation = await this.contentRuntime.reserve(fileSize ?? 0);
+    const blobId = mutation.blobId;
+    const path = metadata.path;
+    const stat = await this.deps.fileReader.statFile?.(path);
+    const fileSize = stat?.size ?? await this.getFileSize(store, mutation, path);
+    // Use the same evidence as reconciliation before trusting a cached hash.
+    if (stat && exceedsLimit(stat.size, maxFileSizeBytes)) {
+      const local = await store.getLocalStateById(mutation.entryId);
+      if (local?.path === path && local.hash === mutation.hash && canSkipHash(local, stat)) {
+        await this.blockUpsert(store, mutation, {
+          reason: "file_too_large", size: encryptedSyncBlobSize(stat.size), limit: maxFileSizeBytes,
+        });
+        return { kind: "blocked", reason: "file_too_large" };
+      }
+    }
+
+    const source = uploadSource(this.deps, fileSize);
+    const reservation = await this.contentRuntime.reserve(uploadWorkingBytes(source));
     let retained = false;
     const snapshot = syncStateCoordinator(store).watch();
     try {
       const transfer = new FileTransferLog(this.deps.diagnostics, "upload", metadata.path, fileSize);
-      const input = await transfer.run("read", async () => {
-        const bytes = await this.deps.fileReader.readBytes(metadata.path);
-        transfer.observeFileSize(bytes.byteLength);
-        return bytes;
+      const reuse = reusablePayload(this.deps, token.vaultId, mutation, blobId, path);
+      const payload = await preparePayload(this.deps, source, {
+        path, blobId, expectedHash: mutation.hash, limit: maxFileSizeBytes, reuse, transfer, reservation,
       });
-      const hashed = await transfer.run(
-        "verify",
-        () => this.contentRuntime.hashAndReturnBytes(input),
-        (result) => result.hash === mutation.hash,
-      );
-      const { bytes, hash: actualHash } = hashed;
-      if (actualHash !== mutation.hash) {
-        await this.requeueChangedUpsert(store, mutation, metadata.path, actualHash, snapshot);
-        return { kind: "retry" };
+      if (payload.kind === "changed") {
+        return await this.requeueChangedUpsert(store, mutation, path, payload, maxFileSizeBytes, snapshot);
       }
-      const blobId = mutation.blobId;
-      const encryptedSizeBytes = encryptedSyncBlobSize(bytes.byteLength);
-      const staged = maxFileSizeBytes > 0 && encryptedSizeBytes > maxFileSizeBytes
-        ? { kind: "tooLarge" as const, size: encryptedSizeBytes }
-        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, metadata.path, bytes);
+      const staged = payload.kind === "tooLarge" ? payload
+        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, path, payload.encryptedBytes);
       if (staged.kind === "tooLarge") {
         await this.blockUpsert(store, mutation, {
           reason: "file_too_large",
@@ -183,16 +189,19 @@ export class PushMutationPreparer {
     store: PushMutationStore,
     mutation: PendingMutationRow,
     path: string,
-    hash: string,
+    { hash, size }: { hash: string; size: number },
+    limit: number,
     snapshot: SyncStateSnapshot,
-  ): Promise<void> {
-    await withSyncState(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
+  ): Promise<PreparePushMutationResult> {
+    return withSyncState<PreparePushMutationResult>(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (!isCurrentMutation(current, mutation)) return;
+      if (!isCurrentMutation(current, mutation)) return { kind: "retry" };
       const existing = await store.getEntryById(mutation.entryId);
       const remote = await store.getRemoteStateById(mutation.entryId);
       const local = await store.getLocalStateById(mutation.entryId);
-      const queued = await buildLocalMutation({
+      const localPath = local?.path && local.path !== path && await this.deps.fileReader.areSameFilePaths?.(local.path, path)
+        ? local.path : path;
+      const update = await buildLocalFileUpsert({
         metadataCrypto: this.deps.syncCryptoContext,
         path,
         entryId: mutation.entryId,
@@ -204,20 +213,20 @@ export class PushMutationPreparer {
         },
         previousLocal: local ?? existing,
         hash,
-      });
+      }, localPath, null);
 
-      await store.replaceDirtyEntry(queued);
-      await store.applyLocalState({
-        entryId: queued.entryId,
-        path: local?.path && local.path !== path && await this.deps.fileReader.areSameFilePaths?.(local.path, path)
-          ? local.path : path,
-        blobId: queued.blobId,
-        hash,
-        deleted: false,
-        updatedAt: Date.now(),
-        localMtime: existing?.localMtime ?? null,
-        localSize: existing?.localSize ?? null,
-      });
+      // Persist the verified size and replacement together. The old mtime
+      // describes different bytes, so the next scan must refresh it.
+      update.local.localSize = size;
+      const blocked = exceedsLimit(size, limit);
+      if (blocked) {
+        update.dirty = {
+          ...update.dirty, status: "blocked", blockedReason: "file_too_large",
+          blockedEncryptedSizeBytes: encryptedSyncBlobSize(size), blockedMaxFileSizeBytes: limit,
+        };
+      }
+      await store.applyReconcileEntryUpdates([update]);
+      return blocked ? { kind: "blocked", reason: "file_too_large" } : { kind: "retry" };
     }, snapshot);
   }
 }

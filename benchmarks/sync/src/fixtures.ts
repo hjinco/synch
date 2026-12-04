@@ -26,7 +26,11 @@ function bytesFor(kind: Scenario["fixture"], entry: Omit<Entry, "hash">, changed
 /** Plaintext recipe matches the previous workloads; IDs and encryption are per-run. */
 export async function materialize(kind: Scenario["fixture"], directory: string): Promise<Fixture> {
   const recipes: Omit<Entry, "hash">[] = [];
-  if (kind === "bulk") {
+  if (kind === "large" || kind === "large-batch") {
+    for (let i = 0; i < (kind === "large" ? 1 : 4); i++) {
+      recipes.push({ path: `attachments/${i}.bin`, size: 100_000_000, seed: i, changed: false });
+    }
+  } else if (kind === "bulk") {
     for (const [folder, ext, count, size, seed, changedCount] of [
       ["notes", "md", 2048, 128 * 1024, 1, 128],
       ["attachments", "bin", 128, 4 * 1024 ** 2, 10000, 8],

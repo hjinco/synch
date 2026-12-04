@@ -1,7 +1,7 @@
 import type { ContentReservation } from "../../content/content-runtime";
 import { WriteRecovery } from "../../recovery/journal";
 import { commitTextMerge } from "../../recovery/text-merge";
-import { LocalFilesChangedError } from "../../state/concurrency/local-files-changed";
+import { LocalFilesChangedError } from "../../errors";
 import {
   removeVaultPathIfExists,
   renameAliasedVaultPath,
