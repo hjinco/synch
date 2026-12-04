@@ -1,5 +1,6 @@
 import {
   createKeyTransferReceiver,
+  isTransferPublicKey,
   decryptTransferredVaultKey,
   encryptVaultKeyForReceiver,
   keyTransferVerificationCode,
@@ -37,7 +38,12 @@ export class SharingManager {
   }
   async localRequest(vaultId: string): Promise<VaultKeyRequest | null> {
     const receiver = await this.secrets.read(this.scope(vaultId));
-    if (!receiver || receiver.expiresAt <= Date.now()) return null;
+    if (
+      !receiver ||
+      receiver.expiresAt <= Date.now() ||
+      (!receiver.preparedEnvelope && !isTransferPublicKey(receiver.publicKey))
+    )
+      return null;
     const request = await this.client.getRequest(vaultId, receiver.id);
     verifyRecipient(request, vaultId, this.userId, receiver);
     return request;
@@ -45,10 +51,14 @@ export class SharingManager {
   async begin(vaultId: string): Promise<VaultKeyRequest> {
     const scope = this.scope(vaultId);
     let receiver = await this.secrets.read(scope);
-    if (!receiver || receiver.expiresAt <= Date.now()) {
+    if (
+      !receiver ||
+      receiver.expiresAt <= Date.now() ||
+      !isTransferPublicKey(receiver.publicKey)
+    ) {
       receiver = {
         id: crypto.randomUUID(),
-        ...(await createKeyTransferReceiver()),
+        ...createKeyTransferReceiver(),
         expiresAt: Date.now() + 48 * 60 * 60 * 1000,
       };
       // Persist before sending. A network error must not orphan the private key.

@@ -12,6 +12,7 @@
     "typecheck": "tsgo --noEmit --skipLibCheck"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "hash-wasm": "^4.12.0"
   },
   "devDependencies": {

@@ -1,4 +1,18 @@
+import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 import { decodeBase64, encodeBase64, toArrayBuffer } from "./bytes";
+import {
+  TRANSFER_VERSION,
+  TRANSFER_ALGORITHM,
+  ENCAPSULATION_BYTES,
+  IV_BYTES,
+  isTransferPublicKey,
+  isTransferCiphertext,
+  type KeyTransferEnvelope,
+} from "./key-transfer-format";
+export {
+  isTransferPublicKey,
+  type KeyTransferEnvelope,
+} from "./key-transfer-format";
 
 export type KeyTransferContext = {
   requestId: string;
@@ -6,72 +20,48 @@ export type KeyTransferContext = {
   userId: string;
   accessVersion: number;
 };
-export type KeyTransferEnvelope = {
-  version: 1;
-  algorithm: "rsa-oaep-sha256";
-  ciphertext: string;
-};
-const algorithm = { name: "RSA-OAEP", hash: "SHA-256" } as const;
 
-/** Request-scoped receiver keys. The private key never leaves the receiving device. */
-export async function createKeyTransferReceiver(): Promise<{
-  publicKey: string;
-  privateKey: string;
-}> {
-  const keys = await crypto.subtle.generateKey(
-    {
-      ...algorithm,
-      modulusLength: 3072,
-      publicExponent: new Uint8Array([1, 0, 1]),
-    },
-    true,
-    ["encrypt", "decrypt"],
-  );
-  if (!("publicKey" in keys) || !("privateKey" in keys))
-    throw new Error("Receiver key generation failed");
-  return {
-    publicKey: encodeBase64(
-      new Uint8Array(
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- Cloudflare's exportKey type also includes JsonWebKey for binary formats.
-        (await crypto.subtle.exportKey("spki", keys.publicKey)) as ArrayBuffer,
-      ),
-    ),
-    privateKey: encodeBase64(
-      new Uint8Array(
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- Cloudflare's exportKey type also includes JsonWebKey for binary formats.
-        (await crypto.subtle.exportKey(
-          "pkcs8",
-          keys.privateKey,
-        )) as ArrayBuffer,
-      ),
-    ),
-  };
+/** Only the recipient stores the request-specific private seed. */
+export function createKeyTransferReceiver() {
+  const { publicKey, secretKey } = xwing.keygen();
+  try {
+    return {
+      publicKey: encodeBase64(publicKey),
+      privateKey: encodeBase64(secretKey),
+    };
+  } finally {
+    secretKey.fill(0);
+  }
 }
 
-export async function validateKeyTransferPublicKey(
-  publicKey: string,
-): Promise<void> {
-  await importReceiver(publicKey);
+function receiverBytes(value: string) {
+  if (!isTransferPublicKey(value)) throw new Error("Unsupported receiver key");
+  return decodeBase64(value);
 }
 
-async function importReceiver(publicKey: string): Promise<CryptoKey> {
-  const key = await crypto.subtle.importKey(
-    "spki",
-    toArrayBuffer(decodeBase64(publicKey)),
-    algorithm,
-    false,
-    ["encrypt"],
-  );
-  const params = key.algorithm as unknown as {
-    modulusLength: number;
-    publicExponent: Uint8Array;
-  };
-  if (
-    params.modulusLength !== 3072 ||
-    Array.from(params.publicExponent).join(",") !== "1,0,1"
-  )
-    throw new Error("Unsupported receiver key");
-  return key;
+function join(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.length;
+  }
+  return bytes;
+}
+
+// Each encapsulation supplies a fresh 256-bit key for exactly one AES-GCM message.
+async function wrappingKey(secret: Uint8Array, usage: "encrypt" | "decrypt") {
+  try {
+    return await crypto.subtle.importKey(
+      "raw",
+      toArrayBuffer(secret),
+      "AES-GCM",
+      false,
+      [usage],
+    );
+  } finally {
+    secret.fill(0);
+  }
 }
 
 function label(context: KeyTransferContext): Uint8Array<ArrayBuffer> {
@@ -87,7 +77,8 @@ function label(context: KeyTransferContext): Uint8Array<ArrayBuffer> {
     new TextEncoder().encode(
       JSON.stringify([
         "synch.vault-key-transfer",
-        1,
+        TRANSFER_VERSION,
+        TRANSFER_ALGORITHM,
         context.requestId,
         context.vaultId,
         context.userId,
@@ -102,12 +93,7 @@ export async function keyTransferVerificationCode(
   publicKey: string,
   context: KeyTransferContext,
 ): Promise<string> {
-  await importReceiver(publicKey);
-  const bytes = decodeBase64(publicKey);
-  const binding = label(context);
-  const data = new Uint8Array(binding.length + bytes.length);
-  data.set(binding);
-  data.set(bytes, binding.length);
+  const data = join(label(context), receiverBytes(publicKey));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   // 128 bits, grouped for manual comparison. Context and recipient key are bound.
   return Array.from(hash.slice(0, 16), (b) => b.toString(16).padStart(2, "0"))
@@ -122,15 +108,21 @@ export async function encryptVaultKeyForReceiver(
   context: KeyTransferContext,
 ): Promise<KeyTransferEnvelope> {
   if (key.byteLength !== 32) throw new Error("Invalid vault key length");
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "RSA-OAEP", label: label(context) },
-    await importReceiver(publicKey),
+  const binding = label(context);
+  const { cipherText, sharedSecret } = xwing.encapsulate(
+    receiverBytes(publicKey),
+  );
+  const aes = await wrappingKey(sharedSecret, "encrypt");
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const sealed = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: join(binding, cipherText) },
+    aes,
     toArrayBuffer(key),
   );
   return {
-    version: 1,
-    algorithm: "rsa-oaep-sha256",
-    ciphertext: encodeBase64(new Uint8Array(ciphertext)),
+    version: TRANSFER_VERSION,
+    algorithm: TRANSFER_ALGORITHM,
+    ciphertext: encodeBase64(join(cipherText, iv, new Uint8Array(sealed))),
   };
 }
 
@@ -140,26 +132,37 @@ export async function decryptTransferredVaultKey(
   context: KeyTransferContext,
 ): Promise<Uint8Array> {
   if (
-    envelope.version !== 1 ||
-    envelope.algorithm !== "rsa-oaep-sha256" ||
-    decodeBase64(envelope.ciphertext).length !== 384
+    envelope.version !== TRANSFER_VERSION ||
+    envelope.algorithm !== TRANSFER_ALGORITHM ||
+    !isTransferCiphertext(envelope.ciphertext)
   )
     throw new Error("Invalid key transfer envelope");
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    toArrayBuffer(decodeBase64(privateKey)),
-    algorithm,
-    false,
-    ["decrypt"],
+
+  const payload = decodeBase64(envelope.ciphertext);
+  const encapsulation = payload.subarray(0, ENCAPSULATION_BYTES);
+  const iv = payload.subarray(
+    ENCAPSULATION_BYTES,
+    ENCAPSULATION_BYTES + IV_BYTES,
   );
-  const plaintext = new Uint8Array(
-    await crypto.subtle.decrypt(
-      { name: "RSA-OAEP", label: label(context) },
-      key,
-      toArrayBuffer(decodeBase64(envelope.ciphertext)),
-    ),
-  );
-  if (plaintext.byteLength !== 32)
-    throw new Error("Invalid transferred key length");
-  return plaintext;
+  const sealed = payload.subarray(ENCAPSULATION_BYTES + IV_BYTES);
+  const secretKey = decodeBase64(privateKey);
+  try {
+    const aes = await wrappingKey(
+      xwing.decapsulate(encapsulation, secretKey),
+      "decrypt",
+    );
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: toArrayBuffer(iv),
+          additionalData: join(label(context), encapsulation),
+        },
+        aes,
+        toArrayBuffer(sealed),
+      ),
+    );
+  } finally {
+    secretKey.fill(0);
+  }
 }

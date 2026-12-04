@@ -1,13 +1,43 @@
+import { createKeyTransferReceiver } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
 import { SharingManager, type StoredKeyReceiver } from "./manager";
 import type { SharingClient, VaultKeyRequest } from "./client";
 
 describe("recipient key verification", () => {
+  it("replaces an unsent legacy receiver and reuses its replacement after a network error", async () => {
+    let saved: StoredKeyReceiver | null = {
+      id: "old",
+      publicKey: "legacy",
+      privateKey: "legacy",
+      expiresAt: Date.now() + 60000,
+    };
+    const start = vi.fn().mockRejectedValue(new Error("offline"));
+    const manager = new SharingManager(
+      {
+        apiBaseUrl: "https://api.example.com",
+        start,
+      } as unknown as SharingClient,
+      "user",
+      {
+        read: async () => saved,
+        write: async (_, value) => {
+          saved = value;
+        },
+      },
+    );
+    expect(await manager.localRequest("vault")).toBeNull();
+    await expect(manager.begin("vault")).rejects.toThrow("offline");
+    expect(saved?.id).not.toBe("old");
+    const replacement = saved;
+    await expect(manager.begin("vault")).rejects.toThrow("offline");
+    expect(saved).toEqual(replacement);
+    expect(start.mock.calls[1]).toEqual(start.mock.calls[0]);
+  });
+
   it("rejects a server-substituted public key and a request without a local receiver", async () => {
     const receiver: StoredKeyReceiver = {
       id: "request",
-      publicKey: "local key",
-      privateKey: "private",
+      ...createKeyTransferReceiver(),
       expiresAt: Date.now() + 60000,
     };
     const request = {

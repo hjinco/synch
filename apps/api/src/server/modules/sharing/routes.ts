@@ -1,3 +1,4 @@
+import { TRANSFER_VERSION, TRANSFER_ALGORITHM, isTransferPublicKey, isTransferCiphertext } from "../../../../web/vendor/key-transfer-format.js";
 import { Hono, type MiddlewareHandler } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
@@ -11,9 +12,9 @@ const id = z.uuid();
 const role = z.enum(["admin", "member"]);
 const envelope = z
 	.object({
-		version: z.literal(1),
-		algorithm: z.literal("rsa-oaep-sha256"),
-		ciphertext: z.string().regex(/^[A-Za-z0-9+/]{512}$/),
+		version: z.literal(TRANSFER_VERSION),
+		algorithm: z.literal(TRANSFER_ALGORITHM),
+		ciphertext: z.string().refine(isTransferCiphertext),
 	})
 	.strict();
 
@@ -171,38 +172,17 @@ export function registerSharingRoutes(
 			z
 				.object({
 					id,
-					publicKey: z
-						.string()
-						.min(400)
-						.max(1024)
-						.regex(/^[A-Za-z0-9+/]+={0,2}$/),
+					publicKey: z.string(),
 				})
 				.strict(),
 		),
 		async (c) => {
 			const input = c.req.valid("json");
-			try {
-				const key = await crypto.subtle.importKey(
-					"spki",
-					Uint8Array.from(atob(input.publicKey), (v) => v.charCodeAt(0)),
-					{ name: "RSA-OAEP", hash: "SHA-256" },
-					false,
-					["encrypt"],
-				);
-				const params = key.algorithm;
-				if (
-					!("modulusLength" in params) ||
-					!("publicExponent" in params) ||
-					!(params.publicExponent instanceof Uint8Array) ||
-					params.modulusLength !== 3072 ||
-					Array.from(params.publicExponent).join(",") !== "1,0,1"
-				)
-					throw new Error("Invalid key");
-			} catch {
+			if (!isTransferPublicKey(input.publicKey)) {
 				throw new SharingError(
 					400,
 					"invalid_receiver_key",
-					"Invalid receiver key",
+					"Invalid receiver key. Update Synch and start a new key request.",
 				);
 			}
 			return c.json(

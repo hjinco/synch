@@ -74,7 +74,7 @@ describe("personal vault passwords and administrator key handoff", () => {
     ).rejects.toThrow();
   });
   it("binds encrypted handoff and verification codes to the complete request context", async () => {
-    const receiver = await createKeyTransferReceiver();
+    const receiver = createKeyTransferReceiver();
     const key = crypto.getRandomValues(new Uint8Array(32));
     const envelope = await encryptVaultKeyForReceiver(
       key,
@@ -84,6 +84,25 @@ describe("personal vault passwords and administrator key handoff", () => {
     expect(
       await decryptTransferredVaultKey(envelope, receiver.privateKey, context),
     ).toEqual(key);
+    expect(envelope).toMatchObject({
+      version: 2,
+      algorithm: "x-wing-aes-256-gcm",
+    });
+    const bytes = Uint8Array.from(atob(envelope.ciphertext), (c) =>
+      c.charCodeAt(0),
+    );
+    // Alter the encapsulation, IV, encrypted key and tag independently.
+    for (const offset of [0, 1120, 1132, bytes.length - 1]) {
+      const changed = bytes.slice();
+      changed[offset] ^= 1;
+      await expect(
+        decryptTransferredVaultKey(
+          { ...envelope, ciphertext: btoa(String.fromCharCode(...changed)) },
+          receiver.privateKey,
+          context,
+        ),
+      ).rejects.toThrow();
+    }
     const code = await keyTransferVerificationCode(receiver.publicKey, context);
     expect(code).toMatch(/^[0-9a-f]{4}(?:-[0-9a-f]{4}){7}$/);
     for (const changed of [
@@ -99,7 +118,7 @@ describe("personal vault passwords and administrator key handoff", () => {
         decryptTransferredVaultKey(envelope, receiver.privateKey, changed),
       ).rejects.toThrow();
     }
-    const otherReceiver = await createKeyTransferReceiver();
+    const otherReceiver = createKeyTransferReceiver();
     await expect(
       decryptTransferredVaultKey(envelope, otherReceiver.privateKey, context),
     ).rejects.toThrow();

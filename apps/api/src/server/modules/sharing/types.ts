@@ -1,10 +1,6 @@
 import type { VaultKeyEnvelope } from "../vault";
 
-export type TransferEnvelope = {
-	version: 1;
-	algorithm: "rsa-oaep-sha256";
-	ciphertext: string;
-};
+export type { KeyTransferEnvelope as TransferEnvelope } from "../../../../web/vendor/key-transfer-format.js";
 export type KeyRequest = {
 	id: string;
 	vaultId: string;

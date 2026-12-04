@@ -10,6 +10,12 @@ import { EmailInvitationSender } from "./invitations/email";
 import { createSharingService, type SharingConfig } from "./service";
 import { createSharingStore } from "./storage";
 
+const transferEnvelope = {
+	version: 2,
+	algorithm: "x-wing-aes-256-gcm",
+	ciphertext: "encrypted",
+} as const;
+
 afterEach(() => { vi.restoreAllMocks(); });
 async function setup(config: Partial<SharingConfig> = {}) {
 	const db = await createTestAccountDb();
@@ -166,7 +172,7 @@ describe("organization vault sharing", () => {
 		expect(await vaultStore.readVaultBootstrapForUser("alice", "vault-a")).toBeNull();
 		const request = await service.startKeyRequest("alice", "vault-a", "enrollment", "receiver-key");
 		await expect(service.completeKeyRequest("alice", "vault-a", request.id, wrapper("alice"))).rejects.toMatchObject({ code: "request_changed" });
-		await service.approveKeyRequest("owner", "vault-a", request.id, { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted" });
+		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 		await service.completeKeyRequest("alice", "vault-a", request.id, wrapper("alice"));
 		expect(await access.require("alice", "vault-a")).toBe(1);
 		await expect(access.require("alice", created.id)).rejects.toMatchObject({ code: "vault_access_denied" });
@@ -178,7 +184,7 @@ describe("organization vault sharing", () => {
 		const invite = await service.invite(actor("owner"), "org", { email: actor("alice").email, role: "admin" });
 		await service.respond(actor("alice"), invite.id, true);
 		const request = await service.startKeyRequest("alice", "vault-a", "alice-key", "receiver-key");
-		await service.approveKeyRequest("owner", "vault-a", request.id, { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted" });
+		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 		await service.completeKeyRequest("alice", "vault-a", request.id, wrapper("alice"));
 		await service.startKeyRequest("alice", "vault-b", "pending-key", "receiver-key");
 		const bob = await service.invite(actor("alice"), "org", { email: actor("bob").email, role: "member" });
@@ -190,7 +196,7 @@ describe("organization vault sharing", () => {
 		expect((await store.keyRequest("pending-key"))?.status).toBe("pending");
 		expect((await service.organization("alice", "org")).vaults).toHaveLength(2);
 		await expect(service.requireVault("alice", "vault-a", "manage")).rejects.toMatchObject({ code: "forbidden" });
-		await expect(service.approveKeyRequest("alice", "vault-a", bobRequest.id, { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted" })).rejects.toMatchObject({ code: "forbidden" });
+		await expect(service.approveKeyRequest("alice", "vault-a", bobRequest.id, transferEnvelope)).rejects.toMatchObject({ code: "forbidden" });
 		await expect(service.invite(actor("alice"), "org", { email: actor("carol").email, role: "member" })).rejects.toMatchObject({ code: "forbidden" });
 		expect(await createVaultStore(db).readVaultBootstrapForUser("alice", "vault-a")).not.toBeNull();
 		await service.changeMember("owner", "org", "alice", "admin");
@@ -353,9 +359,7 @@ describe("organization vault sharing", () => {
 		await service.respond(actor("alice"), invite.id, true);
 		const request = await service.startKeyRequest("alice", "vault-a", "request", "receiver-key");
 		const envelope = wrapper("alice");
-		await service.approveKeyRequest("owner", "vault-a", request.id, {
-			version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted",
-		});
+		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 
 		const clock = vi.spyOn(Date, "now").mockReturnValue(request.expiresAt);
 		expect(await store.completeKeyRequest(request, envelope)).toBe(false);
@@ -395,11 +399,7 @@ describe("organization vault sharing", () => {
 			"request-1",
 			"public-key",
 		);
-		await service.approveKeyRequest("owner", "vault-a", request.id, {
-			version: 1,
-			algorithm: "rsa-oaep-sha256",
-			ciphertext: "encrypted",
-		});
+		await service.approveKeyRequest("owner", "vault-a", request.id, transferEnvelope);
 		await service.completeKeyRequest(
 			"alice",
 			"vault-a",
@@ -412,11 +412,7 @@ describe("organization vault sharing", () => {
 			"recovery",
 			"new-key",
 		);
-		await service.approveKeyRequest("owner", "vault-a", recovery.id, {
-			version: 1,
-			algorithm: "rsa-oaep-sha256",
-			ciphertext: "encrypted",
-		});
+		await service.approveKeyRequest("owner", "vault-a", recovery.id, transferEnvelope);
 		const newWrapper = {
 			...wrapper("alice"),
 			wrap: { ...wrapper("alice").wrap, ciphertext: "new-password-ciphertext" },
@@ -466,11 +462,7 @@ describe("organization vault sharing", () => {
 			"request-1",
 			"public-key",
 		);
-		await service.approveKeyRequest("owner", "vault-a", req.id, {
-			version: 1,
-			algorithm: "rsa-oaep-sha256",
-			ciphertext: "encrypted",
-		});
+		await service.approveKeyRequest("owner", "vault-a", req.id, transferEnvelope);
 		await service.completeKeyRequest(
 			"alice",
 			"vault-a",
@@ -507,11 +499,7 @@ describe("organization vault sharing", () => {
 			"new-membership",
 			"receiver-key",
 		);
-		await service.approveKeyRequest("owner", "vault-a", renewed.id, {
-			version: 1,
-			algorithm: "rsa-oaep-sha256",
-			ciphertext: "encrypted",
-		});
+		await service.approveKeyRequest("owner", "vault-a", renewed.id, transferEnvelope);
 		await service.completeKeyRequest(
 			"alice",
 			"vault-a",

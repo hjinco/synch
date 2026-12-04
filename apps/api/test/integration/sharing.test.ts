@@ -1,4 +1,10 @@
 import {
+	createKeyTransferReceiver,
+	encryptVaultKeyForReceiver,
+	decryptTransferredVaultKey,
+	type KeyTransferContext,
+} from "../../web/vendor/vault-crypto.js";
+import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 } from "../../src/server/modules/sync";
@@ -31,31 +37,24 @@ async function plus(organizationId: string) {
 		)
 		.run();
 }
-async function receiverKey() {
-	const key = await crypto.subtle.generateKey(
-		{
-			name: "RSA-OAEP",
-			hash: "SHA-256",
-			modulusLength: 3072,
-			publicExponent: new Uint8Array([1, 0, 1]),
-		},
-		true,
-		["encrypt", "decrypt"],
-	);
-	if (!("publicKey" in key)) throw new Error("invalid key pair");
-	return btoa(
-		String.fromCharCode(
-			...new Uint8Array(
-				(await crypto.subtle.exportKey("spki", key.publicKey)) as ArrayBuffer,
-			),
-		),
-	);
-}
 const mutation = (cookie: string, body?: unknown, method = "POST") => ({
 	method,
 	headers: { cookie, "content-type": "application/json" },
 	...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
+
+async function startTransfer(path: string, cookie: string, id: string) {
+	const receiver = createKeyTransferReceiver();
+	const result = await jsonRequest<{ vaultId: string; userId: string; accessVersion: number }>(
+		path, mutation(cookie, { id, publicKey: receiver.publicKey }),
+	);
+	expect(result.response.status).toBe(201);
+	const { vaultId, userId, accessVersion } = result.json!;
+	const context: KeyTransferContext = { requestId: id, vaultId, userId, accessVersion };
+	const key = crypto.getRandomValues(new Uint8Array(32));
+	const envelope = await encryptVaultKeyForReceiver(key, receiver.publicKey, context);
+	return { receiver, context, key, envelope };
+}
 
 describe("Plus organization sharing on Cloudflare", () => {
 	it("lists visible members and invitations without draining pending sharing refreshes", async () => {
@@ -117,9 +116,9 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect((await jsonRequest(`/v1/vaults/${created.json!.vault.id}`, mutation(owner.sessionCookie, undefined, "DELETE"))).response.status).toBe(202);
 		const id = crypto.randomUUID();
 		const path = `/v1/vaults/${owner.vaultId}/key-requests`;
-		expect((await jsonRequest(path, mutation(admin.sessionCookie, { id, publicKey: await receiverKey() }))).response.status).toBe(201);
+		const transfer = await startTransfer(path, admin.sessionCookie, id);
 		expect((await jsonRequest(`${path}/${id}/approve`, mutation(owner.sessionCookie, {
-			envelope: { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "A".repeat(512) },
+			envelope: transfer.envelope,
 		}))).response.status).toBe(200);
 		expect((await jsonRequest(`${path}/${id}/complete`, mutation(admin.sessionCookie, {
 			envelope: { ...DEFAULT_VAULT_WRAPPER.envelope, version: 2, binding: { vaultId: owner.vaultId, userId: admin.userId } },
@@ -208,24 +207,19 @@ describe("Plus organization sharing on Cloudflare", () => {
 		).toBe(403);
 		const requestId = crypto.randomUUID();
 		const path = `/v1/vaults/${owner.vaultId}/key-requests`;
-		const requested = await jsonRequest(
-			path,
-			mutation(member.sessionCookie, {
-				id: requestId,
-				publicKey: await receiverKey(),
-			}),
-		);
-		expect(requested.response.status).toBe(201);
+		expect((await jsonRequest(path, mutation(member.sessionCookie, {
+			id: requestId, publicKey: "A".repeat(564),
+		}))).response.status).toBe(400);
+		const transfer = await startTransfer(path, member.sessionCookie, requestId);
+		expect((await jsonRequest(`${path}/${requestId}/approve`, mutation(owner.sessionCookie, {
+			envelope: { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "A".repeat(512) },
+		}))).response.status).toBe(400);
 		expect(
 			(
 				await jsonRequest(
 					`${path}/${requestId}/approve`,
 					mutation(member.sessionCookie, {
-						envelope: {
-							version: 1,
-							algorithm: "rsa-oaep-sha256",
-							ciphertext: "A".repeat(512),
-						},
+						envelope: transfer.envelope,
 					}),
 				)
 			).response.status,
@@ -235,15 +229,18 @@ describe("Plus organization sharing on Cloudflare", () => {
 				await jsonRequest(
 					`${path}/${requestId}/approve`,
 					mutation(owner.sessionCookie, {
-						envelope: {
-							version: 1,
-							algorithm: "rsa-oaep-sha256",
-							ciphertext: "A".repeat(512),
-						},
+						envelope: transfer.envelope,
 					}),
 				)
 			).response.status,
 		).toBe(200);
+		const approved = await jsonRequest<{ envelopeJson: string }>(`${path}/${requestId}`, {
+			headers: { cookie: member.sessionCookie },
+		});
+		expect(approved.response.status).toBe(200);
+		expect(await decryptTransferredVaultKey(
+			JSON.parse(approved.json!.envelopeJson), transfer.receiver.privateKey, transfer.context,
+		)).toEqual(transfer.key);
 		const envelope = {
 			...DEFAULT_VAULT_WRAPPER.envelope,
 			version: 2,
@@ -355,11 +352,9 @@ describe("Plus organization sharing on Cloudflare", () => {
 		expect(reinvited.response.status).toBe(201);
 		expect((await jsonRequest(`/v1/invitations/${reinvited.json!.id}/accept`, mutation(member.sessionCookie))).response.status).toBe(200);
 		const renewedRequestId = crypto.randomUUID();
-		expect((await jsonRequest(path, mutation(member.sessionCookie, {
-			id: renewedRequestId, publicKey: await receiverKey(),
-		}))).response.status).toBe(201);
+		const renewedTransfer = await startTransfer(path, member.sessionCookie, renewedRequestId);
 		expect((await jsonRequest(`${path}/${renewedRequestId}/approve`, mutation(owner.sessionCookie, {
-			envelope: { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "A".repeat(512) },
+			envelope: renewedTransfer.envelope,
 		}))).response.status).toBe(200);
 		expect((await jsonRequest(`${path}/${renewedRequestId}/complete`, mutation(member.sessionCookie, {
 			envelope,
