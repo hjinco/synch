@@ -253,6 +253,7 @@ export class SyncPushService {
               store,
               mutation,
               batchResult,
+              path,
             );
           } catch (error) {
             this.deps.onFileSyncFailed?.({
@@ -262,7 +263,11 @@ export class SyncPushService {
             });
             throw error;
           }
-          if (result.status === "stale") {
+          if (result.status === "retry") {
+            progress.complete([mutation.mutationId]);
+            recordRequeue(mutation.entryId);
+            this.deps.onFileSyncFailed?.({ operation: mutation.op, path, reason: "requeued" });
+          } else if (result.status === "stale") {
             staleMutations.push({ entryId: mutation.entryId, baseRevision: mutation.baseRevision });
             this.deps.onFileSyncFailed?.({
               operation: mutation.op,

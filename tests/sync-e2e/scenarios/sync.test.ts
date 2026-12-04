@@ -84,14 +84,18 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
       expect(text).not.toContain(secret.trim());
     }
     const id = await a.engine.getEntryIdForPath(path);
+    const uploads = a.network.uploads.length;
     await a.rename(path, "renamed.md");
+    await a.rename("image.png", "Archive/image.png");
     await settle(a, b);
+    expect(a.network.uploads).toHaveLength(uploads);
+    expect(await b.vault.readBytes("Archive/image.png")).toEqual(new Uint8Array([0, 255, 23, 0, 14]));
     expect(await b.engine.getEntryIdForPath("renamed.md")).toBe(id);
     expect(await b.vault.exists(path)).toBe(false);
     await a.write("renamed.md", "updated\n");
     await settle(a, b);
     expect(await b.vault.readText("renamed.md")).toBe("updated\n");
-    await a.remove("renamed.md"); await a.remove("image.png");
+    await a.remove("renamed.md"); await a.remove("Archive/image.png");
     await settle(a, b);
     expect(await b.snapshot()).toEqual({});
     await stable();

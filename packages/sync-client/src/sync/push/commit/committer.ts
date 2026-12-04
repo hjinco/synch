@@ -1,3 +1,4 @@
+import { referencesBaseBlob } from "../upload/stage";
 import { isCurrentMutation } from "../selection/pending";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
@@ -17,6 +18,10 @@ import type {
   PushMutationStore,
 } from "../types";
 
+function isMissingBlob({ code }: RejectedCommit): boolean {
+  return code === "blob_not_staged" || code === "blob_not_found";
+}
+
 export class PushMutationCommitter {
   constructor(private readonly deps: Pick<PushMutationDeps,
     "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
@@ -26,14 +31,18 @@ export class PushMutationCommitter {
     store: PushMutationStore,
     mutation: PendingMutationRow,
     rejected: RejectedCommit,
+    path: string,
   ): Promise<PushMutationRejectionResult> {
     const ahead = staleRevisionDirection(rejected);
     if (ahead === "remote") return { status: "stale" };
-    // Preserve the async boundary before cache cleanup even for non-conflict rejections.
-    const event = await (ahead === "local" ? this.handleLocalAheadConflict(store, mutation) : null);
-    if (event) return { status: "conflict", conflictsCreated: event.conflictPath ? 1 : 0 };
-
-    this.forgetRemotelyStagedBlobIfMissing(rejected, mutation.blobId);
+    if (ahead === "local") {
+      const event = await this.handleLocalAheadConflict(store, mutation, path);
+      if (event) return { status: "conflict", conflictsCreated: event.conflictPath ? 1 : 0 };
+    }
+    if (isMissingBlob(rejected) && referencesBaseBlob(mutation)) {
+      await this.replaceMissingBaseBlob(store, mutation, path);
+      return { status: "retry" };
+    }
     throw new SyncRealtimeError(rejected.code, rejected.message);
   }
 
@@ -71,15 +80,33 @@ export class PushMutationCommitter {
     };
   }
 
+  private async replaceMissingBaseBlob(store: PushMutationStore, mutation: PendingMutationRow, path: string) {
+    const { entryId } = mutation;
+    await withSyncState(store, { entryIds: [entryId], paths: [path] }, async () => {
+      if (!isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation)) return;
+
+      // The old ID may still be pinned by history. Bind the metadata to a fresh
+      // ID and persist it before retrying so a restart cannot repeat the reuse.
+      const replacement = { ...mutation, mutationId: crypto.randomUUID(), blobId: crypto.randomUUID() };
+      const encryptedMetadata = await this.deps.syncCryptoContext.encryptMetadata(
+        { path, hash: mutation.hash }, metadataContextFromPendingMutation(replacement),
+      );
+      const local = await store.getLocalStateById(entryId);
+      await store.applyReconcileEntryUpdates([{
+        entryId,
+        dirty: { ...replacement, encryptedMetadata },
+        local: local && local.blobId === mutation.blobId && local.hash === mutation.hash
+          ? { ...local, blobId: replacement.blobId } : undefined,
+      }]);
+    });
+  }
+
   private async handleLocalAheadConflict(
     store: PushMutationStore,
     mutation: PendingMutationRow,
+    path: string,
   ): Promise<PushConflictEvent | null> {
-    const metadata = await this.deps.syncCryptoContext.decryptMetadata(
-      mutation.encryptedMetadata,
-      metadataContextFromPendingMutation(mutation),
-    );
-    return await withSyncState(store, { entryIds: [mutation.entryId], paths: [metadata.path] }, async () => {
+    return await withSyncState(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
       if (!isCurrentMutation(current, mutation)) {
         return null;
@@ -87,8 +114,8 @@ export class PushMutationCommitter {
       const conflictPath =
         mutation.op === "upsert"
           ? await this.writeConflictCopy(
-              metadata.path,
-              await this.deps.fileReader.readBytes(metadata.path),
+              path,
+              await this.deps.fileReader.readBytes(path),
             )
           : null;
 
@@ -96,7 +123,7 @@ export class PushMutationCommitter {
       const event = {
         entryId: mutation.entryId,
         op: mutation.op,
-        originalPath: metadata.path,
+        originalPath: path,
         conflictPath,
       };
       this.deps.onConflict?.(event);
@@ -109,8 +136,8 @@ export class PushMutationCommitter {
     this.deps.blobRetryCache?.delete(blobId);
   }
 
-  forgetRemotelyStagedBlobIfMissing({ code }: RejectedCommit, blobId: string | null): void {
-    if (blobId && (code === "blob_not_staged" || code === "blob_not_found")) {
+  forgetRemotelyStagedBlobIfMissing(rejected: RejectedCommit, blobId: string | null): void {
+    if (blobId && isMissingBlob(rejected)) {
       this.forgetStagedBlob(blobId);
     }
   }

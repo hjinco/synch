@@ -70,9 +70,9 @@ describe("SyncPushService requeue and batches", () => {
     expect(pushedHash).not.toBe(newerHash);
   });
 
-  it("preserves a newer same-content rename while an older push is being accepted", async ({ store }) => {
-    const oldPath = "Folder/note.md";
-    const nextPath = "Folder/renamed.md";
+  it.for(["note.md", "video.mp4"])("uploads %s once when it moves during a push", async (name, { store }) => {
+    const oldPath = `Folder/${name}`;
+    const nextPath = name;
     const baseHash = await hashBytes(encodeUtf8("base body"));
     const body = encodeUtf8("same body");
     const hash = await hashBytes(body);
@@ -88,6 +88,7 @@ describe("SyncPushService requeue and batches", () => {
     });
     await recorder.recordUpsert(oldPath, body);
 
+    const uploads: string[] = [];
     let currentPath = oldPath;
     let firstCommitAccepted = false;
     let nextCursor = 0;
@@ -110,13 +111,15 @@ describe("SyncPushService requeue and batches", () => {
           return body;
         },
       },
-      blobClient: { async uploadBlob() {} },
+      blobClient: { async uploadBlob(_vault, blobId) { uploads.push(blobId); } },
     });
 
     const result = await service.pushPendingMutations(session);
 
     expect(result.conflictsCreated).toBe(0);
     expect(result.mutationsPushed).toBe(2);
+    expect(uploads).toEqual([committed[0]?.blobId]);
+    expect(committed[1]?.blobId).toBe(committed[0]?.blobId);
     expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getRemoteStateById("entry-note")).toMatchObject({ path: nextPath, revision: 3, hash });

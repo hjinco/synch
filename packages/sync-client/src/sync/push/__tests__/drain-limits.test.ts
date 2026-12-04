@@ -270,7 +270,7 @@ describe("SyncPushService drain: limits", () => {
     expect(await store.getDirtyEntryMutation("entry-unlimited-size")).toBeNull();
   });
 
-  it("allows upserts that reuse the base blob", async ({ store }) => {
+  it("commits a rename without uploading the base blob", async ({ store }) => {
     const bytes = encodeUtf8("body");
     const hash = await hashBytes(bytes);
     await store.applyRemoteState({
@@ -317,7 +317,7 @@ describe("SyncPushService drain: limits", () => {
       mutationsPushed: 1,
       hasMore: false,
     });
-    expect(uploadBlob).toHaveBeenCalledTimes(1);
+    expect(uploadBlob).not.toHaveBeenCalled();
     expect(committed).toHaveLength(1);
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getRemoteStateById("entry-rename")).toMatchObject({

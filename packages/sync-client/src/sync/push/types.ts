@@ -51,7 +51,8 @@ export interface PushConflictEvent {
 
 export type PushMutationRejectionResult =
   | { status: "conflict"; conflictsCreated: number }
-  | { status: "stale" };
+  | { status: "stale" }
+  | { status: "retry" };
 
 export interface PreparedPushMutation {
   kind: "ready";

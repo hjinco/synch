@@ -1,11 +1,13 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";
+import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
+import { SyncEventRecorder } from "../../local/events/recorder";
 import { queueMutation } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import type { SyncStore } from "../../store/ports";
-import { createPushService, createPushSession } from "./helpers";
+import { createPushService, createPushSession, TEST_VAULT_KEY } from "./helpers";
 
 describe("SyncPushService retry uploads", () => {
   it("does not re-upload a blob after a failed commit", async () => {
@@ -63,35 +65,61 @@ describe("SyncPushService retry uploads", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
-  it("forgets a blob after its commit is accepted", async () => {
-    const { store, blobId, bytes, hash } = await arrangePendingUpsert();
-    const uploadedBlobIds: string[] = [];
-    const session = createPushSession(async (mutation) => ({
-      cursor: mutation.baseRevision + 1,
-      entryId: mutation.entryId,
-      revision: mutation.baseRevision + 1,
-    }));
-    const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploadedBlobIds);
+  it("reuses the committed Markdown blob after restarting the push service", async ({ store }) => {
+    const { blobId, hash, files, uploads } = await arrangeMovedNote(store);
+    const restarted = createRetryUploadService(store, files, uploads);
+    await expect(restarted.pushPendingMutations(createPushSession(accept))).resolves.toMatchObject({ mutationsPushed: 1 });
+    expect(uploads).toEqual([blobId]);
+    expect((await store.getBlob(blobId))?.hash).toBe(hash);
+  });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ mutationsPushed: 1 });
-    expect(uploadedBlobIds).toEqual([blobId]);
-
-    await queueMutation(store, {
-      mutationId: "mutation-note-replay",
-      entryId: "entry-note",
-      baseRevision: 1,
-      baseBlobId: blobId,
-      baseHash: hash,
-      blobId,
-      hash,
-      createdAt: 2,
-      path: "Folder/note.md",
+  it.for(["blob_not_found", "blob_not_staged"])("replaces a missing committed blob on %s", async (code, { store }) => {
+    const { hash, blobId, files, uploads } = await arrangeMovedNote(store);
+    const service = createRetryUploadService(store, files, uploads);
+    const session = createPushSession(async mutation => {
+      if (mutation.blobId === blobId) throw new SyncRealtimeError(code, "missing original blob");
+      return accept(mutation);
     });
+    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
+      mutationsPushed: 1, mutationsRequeued: 1,
+    });
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).not.toBe(blobId);
+    expect(await store.getRemoteStateById("entry-note")).toMatchObject({ revision: 2, blobId: uploads[1], hash });
+    expect(await store.getLocalStateById("entry-note")).toMatchObject({ blobId: uploads[1], hash });
+    expect(await store.listDirtyEntries()).toEqual([]);
+  });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ mutationsPushed: 1 });
-    expect(uploadedBlobIds).toEqual([blobId, blobId]);
+  it("uploads edits made after a rename was queued", async ({ store }) => {
+    const { blobId, files, uploads } = await arrangeMovedNote(store);
+    files["moved.md"] = encodeUtf8("edited after rename");
+    const service = createRetryUploadService(store, files, uploads);
+    await service.pushPendingMutations(createPushSession(accept));
+    expect(uploads).toHaveLength(2);
+    expect(uploads[1]).not.toBe(blobId);
+    expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+      path: "moved.md", hash: await hashBytes(files["moved.md"]), blobId: uploads[1],
+    });
+  });
 
-    await store.close();
+  it("keeps an edit queued while the server reports the previous blob missing", async ({ store }) => {
+    const { blobId, files, uploads, recorder } = await arrangeMovedNote(store);
+    const service = createRetryUploadService(store, files, uploads);
+    let editedBlobId: string | null | undefined;
+    const session = createPushSession(async mutation => {
+      if (mutation.blobId === blobId) {
+        files["moved.md"] = encodeUtf8("newer edit");
+        await recorder.recordUpsert("moved.md", files["moved.md"]);
+        editedBlobId = (await store.getDirtyEntryMutation("entry-note"))?.blobId;
+        throw new SyncRealtimeError("blob_not_found", "missing original blob");
+      }
+      return accept(mutation);
+    });
+    await service.pushPendingMutations(session);
+    expect(uploads).toEqual([blobId, editedBlobId]);
+    expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+      hash: await hashBytes(files["moved.md"]), blobId: editedBlobId,
+    });
   });
 
   it("re-uploads after the server reports the blob is missing", async () => {
@@ -159,6 +187,24 @@ describe("SyncPushService retry uploads", () => {
     expect(uploadedBlobIds.filter((blobId) => blobId === task.blobId)).toHaveLength(2);
   });
 });
+
+async function accept({ entryId, baseRevision }: { entryId: string; baseRevision: number }) {
+  return { cursor: baseRevision + 1, entryId, revision: baseRevision + 1 };
+}
+
+async function arrangeMovedNote(store: SyncStore) {
+  const { hash, blobId, bytes } = await arrangePendingUpsert(store);
+  const uploads: string[] = [];
+  const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploads);
+  await service.pushPendingMutations(createPushSession(accept));
+  const recorder = new SyncEventRecorder({
+    contentRuntime: createTestContentRuntime(),
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+  });
+  await recorder.recordRename("Folder/note.md", "moved.md", bytes);
+  return { hash, blobId, uploads, recorder, files: { "moved.md": bytes } };
+}
 
 async function arrangePendingUpsert(
   store: SyncStore = createTestSyncStore(),
