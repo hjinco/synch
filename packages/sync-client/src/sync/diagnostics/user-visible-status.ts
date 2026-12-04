@@ -42,14 +42,5 @@ export function getUserVisibleSyncDisplayPercent(
   state: UserVisibleSyncState,
   progress: UserVisibleSyncProgress | null = null,
 ): number {
-  const percent = getUserVisibleSyncPercent(progress);
-  if (percent !== null) {
-    return percent;
-  }
-
-  if (state === "up_to_date") {
-    return 100;
-  }
-
-  return 0;
+  return getUserVisibleSyncPercent(progress) ?? (state === "up_to_date" ? 100 : 0);
 }

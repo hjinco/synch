@@ -119,12 +119,9 @@ export class BytesInFlightBudget implements BytesInFlightBudgetLike {
 
     // FIFO admission prevents a stream of small files starving an oversized file.
     while (this.waiting.length > 0) {
-      if (!this.canAcquire(this.waiting[0].bytes)) return;
-      const reservation = this.waiting.shift();
-      if (!reservation) {
-        return;
-      }
-
+      const reservation = this.waiting[0];
+      if (!this.canAcquire(reservation.bytes)) return;
+      this.waiting.shift();
       this.reserve(reservation.bytes);
       reservation.resolve();
     }

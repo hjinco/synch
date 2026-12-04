@@ -148,6 +148,23 @@ describe("Sha256WorkerPool", () => {
     pool.dispose();
   });
 
+  it("rejects queued jobs in order before active jobs on disposal", async () => {
+    const { pool } = workerPool(1);
+    const reason = new Error("stopped");
+    const rejected: string[] = [];
+    const jobs = ["active", "first", "second"].map((name) =>
+      pool.hash(encodeUtf8(name)).catch((error: unknown) => {
+        expect(error).toBe(reason);
+        rejected.push(name);
+      }),
+    );
+
+    pool.dispose(reason);
+    await Promise.all(jobs);
+    expect(rejected).toEqual(["first", "second", "active"]);
+    await expect(pool.hash(encodeUtf8("later"))).rejects.toBe(reason);
+  });
+
   it("propagates a worker response error to the right request", async () => {
     const { workers, pool } = workerPool(1);
 

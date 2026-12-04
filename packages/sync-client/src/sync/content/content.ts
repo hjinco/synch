@@ -1,3 +1,6 @@
+import { digestToHex } from "./digest";
+import { toArrayBuffer } from "@synch/vault-crypto";
+
 export interface SyncedEntryMetadata {
   path: string;
   hash: string | null;
@@ -47,13 +50,8 @@ export function parseSyncedEntryMetadata(value: string): SyncedEntryMetadata {
   if (!Object.prototype.hasOwnProperty.call(record, "hash")) {
     throw new Error("Sync metadata is missing a hash.");
   }
-  const hash =
-    typeof record.hash === "string" && record.hash.trim()
-      ? record.hash.trim()
-      : record.hash === null
-        ? null
-        : "";
-  if (hash === "") {
+  const hash = typeof record.hash === "string" ? record.hash.trim() : record.hash;
+  if (hash !== null && (typeof hash !== "string" || !hash)) {
     throw new Error("Sync metadata hash must be a non-empty string or null.");
   }
 
@@ -64,17 +62,8 @@ export function parseSyncedEntryMetadata(value: string): SyncedEntryMetadata {
 }
 
 export async function hashBytes(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer instanceof ArrayBuffer &&
-      bytes.byteOffset === 0 &&
-      bytes.byteLength === bytes.buffer.byteLength
-      ? bytes.buffer
-      : bytes.slice().buffer,
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  const digest = await crypto.subtle.digest("SHA-256", toArrayBuffer(bytes));
+  return digestToHex(digest);
 }
 
 export function createDefaultContentHasher(): SyncContentHasher {

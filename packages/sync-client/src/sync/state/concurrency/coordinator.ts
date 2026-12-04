@@ -39,6 +39,7 @@ export class SyncStateCoordinator {
   private readonly snapshots = new Set<Set<string>>();
 
   watch(): SyncStateSnapshot {
+    // Existing snapshots see keys at acquisition. Later snapshots inherit active keys.
     const changed = new Set(this.active);
     this.snapshots.add(changed);
     return {
@@ -64,24 +65,19 @@ export class SyncStateCoordinator {
       await Promise.all(predecessors);
       for (const snapshot of snapshots) snapshot.assertCurrent(unique);
       for (const key of unique) this.active.add(key);
-      this.invalidate(unique);
+      for (const changed of this.snapshots) {
+        for (const key of unique) changed.add(key);
+      }
       started = true;
       return await work();
     } finally {
       if (started) {
-        this.invalidate(unique);
         for (const key of unique) this.active.delete(key);
       }
       for (const key of unique) {
         if (this.tails.get(key) === tail) this.tails.delete(key);
       }
       release();
-    }
-  }
-
-  private invalidate(keys: readonly string[]): void {
-    for (const changed of this.snapshots) {
-      for (const key of keys) changed.add(key);
     }
   }
 }

@@ -2,25 +2,21 @@ import { decodeUtf8 } from "../content/content";
 import { isNeverSyncReservedPath } from "../rules/reserved-paths";
 import type { SyncVaultAccess, SyncVaultWriter } from "./ports";
 
+type VaultDestination = Pick<SyncVaultWriter, "exists" | "mkdir" | "isProtectedVaultPath">;
+
 export async function writeVaultBytes(
-  writer: Pick<
-    SyncVaultWriter,
-    "exists" | "mkdir" | "writeText" | "writeBinary" | "isProtectedVaultPath"
-  >,
+  writer: VaultDestination & Pick<SyncVaultWriter, "writeText" | "writeBinary">,
   path: string,
   bytes: Uint8Array,
 ): Promise<void> {
   assertWritableVaultPath(writer, path);
   await ensureParentDirectories(writer, path);
-  if (isMarkdownPath(path)) {
-    const text = decodeUtf8(bytes);
-    if (text !== null) {
-      await writer.writeText(path, text);
-      return;
-    }
+  const text = path.toLowerCase().endsWith(".md") ? decodeUtf8(bytes) : null;
+  if (text === null) {
+    await writer.writeBinary(path, bytes);
+  } else {
+    await writer.writeText(path, text);
   }
-
-  await writer.writeBinary(path, bytes);
 }
 
 /** Install a prepared Markdown merge only while its source still owns the path. */
@@ -46,10 +42,7 @@ export async function replaceVaultTextIfUnchanged(
 }
 
 export async function writeVaultBinary(
-  writer: Pick<
-    SyncVaultWriter,
-    "exists" | "mkdir" | "writeBinary" | "isProtectedVaultPath"
-  >,
+  writer: VaultDestination & Pick<SyncVaultWriter, "writeBinary">,
   path: string,
   bytes: Uint8Array,
 ): Promise<void> {
@@ -70,10 +63,7 @@ export async function writeVaultBinaryIfAbsent(
 }
 
 export async function renameVaultPath(
-  writer: Pick<
-    SyncVaultWriter,
-    "exists" | "mkdir" | "rename" | "isProtectedVaultPath"
-  >,
+  writer: VaultDestination & Pick<SyncVaultWriter, "rename">,
   oldPath: string,
   newPath: string,
 ): Promise<void> {
@@ -119,12 +109,9 @@ export async function removeVaultPathIfExists(
   writer: Pick<SyncVaultWriter, "exists" | "remove" | "isProtectedVaultPath">,
   path: string | null | undefined,
 ): Promise<boolean> {
-  if (path) {
-    assertWritableVaultPath(writer, path);
-  }
-  if (!path || !(await writer.exists(path))) {
-    return false;
-  }
+  if (!path) return false;
+  assertWritableVaultPath(writer, path);
+  if (!(await writer.exists(path))) return false;
 
   await writer.remove(path);
   return true;
@@ -155,8 +142,4 @@ export async function ensureParentDirectories(
       await writer.mkdir(current);
     }
   }
-}
-
-function isMarkdownPath(path: string): boolean {
-  return path.toLowerCase().endsWith(".md");
 }

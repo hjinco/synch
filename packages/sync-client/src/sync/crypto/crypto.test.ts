@@ -1,3 +1,4 @@
+import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -21,6 +22,23 @@ const TEST_BLOB_CONTEXT = {
 };
 
 describe("sync crypto", () => {
+  it("reads metadata v1 and blob v2 written by 48f0f650", async () => {
+    const metadata = JSON.stringify({
+      version: 1,
+      nonce: "zd6J+Xm/zEnHvYSy",
+      ciphertext: "lqom2CW+gVKfFt0Vbg8dra4j0Hyvg15QNTygxpambWmINUwlIRFglK04nfxAu8e8iyjIrof9YyXi",
+    });
+    const blob = decodeBase64("U1lOQgK0ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9Pdb");
+
+    await expect(decryptSyncMetadata(TEST_VAULT_KEY, metadata, TEST_METADATA_CONTEXT)).resolves.toEqual({
+      path: "Folder/note.md",
+      hash: "hash-1",
+    });
+    await expect(decryptSyncBlob(TEST_VAULT_KEY, blob, TEST_BLOB_CONTEXT)).resolves.toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+  });
+
   it("round-trips encrypted metadata", async () => {
     const encrypted = await encryptSyncMetadata(TEST_VAULT_KEY, {
       path: "Folder/note.md",

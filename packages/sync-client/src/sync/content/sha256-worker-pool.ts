@@ -1,3 +1,5 @@
+import { toArrayBuffer } from "@synch/vault-crypto";
+import { digestToHex } from "./digest";
 import {
   createDefaultContentHasher,
   type SyncContentHasher,
@@ -64,10 +66,7 @@ export interface Sha256WorkerPoolOptions {
   createWorker?: () => Sha256WorkerLike;
 }
 
-interface HashJob {
-  id: number;
-  buffer: ArrayBuffer;
-  returnBuffer: boolean;
+interface HashJob extends HashWorkerRequest {
   resolve: (result: HashedBytes) => void;
   reject: (reason?: unknown) => void;
 }
@@ -114,7 +113,6 @@ export class Sha256WorkerPool implements SyncContentHasher {
       }
     } catch (error) {
       this.disposeWorkers();
-      this.revokeWorkerSourceUrl();
       throw error;
     }
   }
@@ -122,13 +120,13 @@ export class Sha256WorkerPool implements SyncContentHasher {
   async hash(bytes: Uint8Array): Promise<string> {
     // Keep the public hash(bytes) behavior non-destructive. Callers that can
     // transfer ownership should use hashAndReturnBytes instead.
-    const buffer = copyBytesToArrayBuffer(bytes);
+    const buffer = bytes.slice().buffer;
     const result = await this.enqueue(buffer, false);
     return result.hash;
   }
 
   async hashAndReturnBytes(bytes: Uint8Array): Promise<HashedBytes> {
-    const buffer = transferableBytesBuffer(bytes);
+    const buffer = toArrayBuffer(bytes);
     return await this.enqueue(buffer, true);
   }
 
@@ -138,9 +136,7 @@ export class Sha256WorkerPool implements SyncContentHasher {
     }
 
     this.disposedError = toError(reason);
-    while (this.queuedJobs.length > 0) {
-      this.queuedJobs.shift()?.reject(this.disposedError);
-    }
+    this.rejectQueued(this.disposedError);
 
     for (const slot of this.slots) {
       if (slot.job) {
@@ -151,7 +147,6 @@ export class Sha256WorkerPool implements SyncContentHasher {
     }
 
     this.disposeWorkers();
-    this.revokeWorkerSourceUrl();
   }
 
   private enqueue(buffer: ArrayBuffer, returnBuffer: boolean): Promise<HashedBytes> {
@@ -211,14 +206,9 @@ export class Sha256WorkerPool implements SyncContentHasher {
     }
 
     for (const slot of this.slots) {
-      if (slot.job || this.queuedJobs.length === 0) {
-        continue;
-      }
-
+      if (slot.job) continue;
       const job = this.queuedJobs.shift();
-      if (!job) {
-        continue;
-      }
+      if (!job) return;
 
       slot.job = job;
       try {
@@ -279,13 +269,16 @@ export class Sha256WorkerPool implements SyncContentHasher {
       this.attachWorker(slot);
     } catch (creationError) {
       this.workerCreationError = toError(creationError);
-      while (this.queuedJobs.length > 0) {
-        this.queuedJobs.shift()?.reject(this.workerCreationError);
-      }
+      this.rejectQueued(this.workerCreationError);
       return;
     }
 
     this.pump();
+  }
+
+  private rejectQueued(error: Error): void {
+    for (const job of this.queuedJobs) job.reject(error);
+    this.queuedJobs.length = 0;
   }
 
   private detachAndTerminate(slot: WorkerSlot): void {
@@ -299,9 +292,6 @@ export class Sha256WorkerPool implements SyncContentHasher {
     for (const slot of this.slots) {
       this.detachAndTerminate(slot);
     }
-  }
-
-  private revokeWorkerSourceUrl(): void {
     if (this.workerSourceUrl && typeof URL !== "undefined") {
       URL.revokeObjectURL(this.workerSourceUrl);
     }
@@ -348,24 +338,6 @@ function normalizeConcurrency(value: number, maximum: number): number {
   }
 
   return Math.max(1, Math.min(maximum, Math.floor(value)));
-}
-
-function copyBytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.slice().buffer;
-}
-
-function transferableBytesBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer instanceof ArrayBuffer &&
-    bytes.byteOffset === 0 &&
-    bytes.byteLength === bytes.buffer.byteLength
-    ? bytes.buffer
-    : bytes.slice().buffer;
-}
-
-function digestToHex(digest: ArrayBuffer): string {
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 function workerError(event: ErrorEvent | MessageEvent): Error {

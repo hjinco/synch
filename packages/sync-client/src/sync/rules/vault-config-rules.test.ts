@@ -34,6 +34,30 @@ describe("shouldSyncVaultConfigPath", () => {
     }
   });
 
+  it("does not let core plugin data override disabled root settings", () => {
+    const rules = {
+      ...DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      enabled: true,
+      mainSettings: false,
+      appearance: false,
+      hotkeys: false,
+      corePluginList: false,
+      communityPluginList: false,
+      corePluginData: true,
+    };
+    for (const file of [
+      "app.json",
+      "appearance.json",
+      "hotkeys.json",
+      "core-plugins.json",
+      "core-plugins-migration.json",
+      "community-plugins.json",
+    ]) {
+      expect(shouldSyncVaultConfigPath(`.obsidian/${file}`, rules, DEFAULT_CONFIG_DIR)).toBe(false);
+    }
+    expect(shouldSyncVaultConfigPath(".obsidian/graph.json", rules, DEFAULT_CONFIG_DIR)).toBe(true);
+  });
+
   it("keeps device-local and Synch-owned config files excluded", () => {
     const syncRules = {
       ...DEFAULT_VAULT_CONFIG_SYNC_RULES,

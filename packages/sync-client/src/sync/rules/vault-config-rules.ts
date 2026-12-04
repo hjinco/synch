@@ -1,3 +1,5 @@
+import { normalizeVaultPath } from "./reserved-paths";
+
 export interface VaultConfigSyncRules {
   enabled: boolean;
   mainSettings: boolean;
@@ -33,48 +35,27 @@ const DEVICE_LOCAL_CONFIG_PATHS = new Set([
 export function normalizeVaultConfigSyncRules(
   value: unknown,
 ): VaultConfigSyncRules {
+  const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES };
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { ...DEFAULT_VAULT_CONFIG_SYNC_RULES };
+    return rules;
   }
 
   const record = value as Record<string, unknown>;
-  return {
-    enabled: asBoolean(record.enabled, DEFAULT_VAULT_CONFIG_SYNC_RULES.enabled),
-    mainSettings: asBoolean(
-      record.mainSettings,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.mainSettings,
-    ),
-    appearance: asBoolean(
-      record.appearance,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.appearance,
-    ),
-    themesAndSnippets: asBoolean(
-      record.themesAndSnippets,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.themesAndSnippets,
-    ),
-    hotkeys: asBoolean(record.hotkeys, DEFAULT_VAULT_CONFIG_SYNC_RULES.hotkeys),
-    corePluginList: asBoolean(
-      record.corePluginList,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.corePluginList,
-    ),
-    corePluginData: asBoolean(
-      record.corePluginData,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.corePluginData,
-    ),
-    communityPluginList: asBoolean(
-      record.communityPluginList,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.communityPluginList,
-    ),
-    communityPluginFiles: asBoolean(
-      record.communityPluginFiles,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.communityPluginFiles,
-    ),
-    communityPluginData: asBoolean(
-      record.communityPluginData,
-      DEFAULT_VAULT_CONFIG_SYNC_RULES.communityPluginData,
-    ),
-  };
+  for (const key of Object.keys(rules) as (keyof VaultConfigSyncRules)[]) {
+    const setting = record[key];
+    if (typeof setting === "boolean") rules[key] = setting;
+  }
+  return rules;
 }
+
+const ROOT_SETTINGS = new Map<string, keyof VaultConfigSyncRules>([
+  ["app.json", "mainSettings"],
+  ["appearance.json", "appearance"],
+  ["hotkeys.json", "hotkeys"],
+  ["core-plugins.json", "corePluginList"],
+  ["core-plugins-migration.json", "corePluginList"],
+  ["community-plugins.json", "communityPluginList"],
+]);
 
 export function shouldSyncVaultConfigPath(
   path: string,
@@ -90,43 +71,23 @@ export function shouldSyncVaultConfigPath(
     return false;
   }
 
-  if (rules.mainSettings && relativePath === "app.json") {
-    return true;
+  if (!relativePath.includes("/")) {
+    const setting = ROOT_SETTINGS.get(relativePath);
+    if (setting) return Boolean(rules[setting]);
+    return Boolean(rules.corePluginData && relativePath.endsWith(".json"));
   }
-  if (rules.appearance && relativePath === "appearance.json") {
-    return true;
-  }
-  if (rules.hotkeys && relativePath === "hotkeys.json") {
-    return true;
-  }
-  if (
-    rules.corePluginList &&
-    (relativePath === "core-plugins.json" ||
-      relativePath === "core-plugins-migration.json")
-  ) {
-    return true;
-  }
-  if (rules.communityPluginList && relativePath === "community-plugins.json") {
-    return true;
-  }
-  if (
-    rules.themesAndSnippets &&
-    (relativePath.startsWith("themes/") ||
-      relativePath.startsWith("snippets/"))
-  ) {
-    return true;
-  }
-  if (rules.corePluginData && isRootConfigJson(relativePath)) {
-    return true;
-  }
-  if (rules.communityPluginFiles && isCommunityPluginFile(relativePath)) {
-    return true;
-  }
-  if (rules.communityPluginData && isCommunityPluginData(relativePath)) {
-    return true;
+  if (relativePath.startsWith("themes/") || relativePath.startsWith("snippets/")) {
+    return Boolean(rules.themesAndSnippets);
   }
 
-  return false;
+  const parts = relativePath.split("/");
+  if (parts.length !== 3 || parts[0] !== "plugins") return false;
+  const filename = parts[2];
+  if (filename === "data.json") return Boolean(rules.communityPluginData);
+  return (
+    Boolean(rules.communityPluginFiles) &&
+    ["manifest.json", "main.js", "styles.css"].includes(filename)
+  );
 }
 
 export function isDeniedVaultConfigPath(
@@ -159,41 +120,4 @@ function isDeniedConfigRelativePath(relativePath: string): boolean {
     relativePath.startsWith(SYNCH_PLUGIN_CONFIG_PREFIX) ||
     relativePath.includes(".sync-conflict-")
   );
-}
-
-function isCommunityPluginFile(relativePath: string): boolean {
-  const parts = relativePath.split("/");
-  return (
-    parts.length === 3 &&
-    parts[0] === "plugins" &&
-    ["manifest.json", "main.js", "styles.css"].includes(parts[2] ?? "")
-  );
-}
-
-function isRootConfigJson(relativePath: string): boolean {
-  return (
-    !relativePath.includes("/") &&
-    relativePath.endsWith(".json") &&
-    ![
-      "app.json",
-      "appearance.json",
-      "hotkeys.json",
-      "core-plugins.json",
-      "core-plugins-migration.json",
-      "community-plugins.json",
-    ].includes(relativePath)
-  );
-}
-
-function isCommunityPluginData(relativePath: string): boolean {
-  const parts = relativePath.split("/");
-  return parts.length === 3 && parts[0] === "plugins" && parts[2] === "data.json";
-}
-
-function normalizeVaultPath(path: string): string {
-  return path.trim().replace(/^\/+/, "").replace(/\/+$/, "");
-}
-
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
 }

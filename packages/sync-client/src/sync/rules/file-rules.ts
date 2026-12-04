@@ -1,4 +1,4 @@
-import { isReservedSyncPath } from "./reserved-paths";
+import { isReservedSyncPath, normalizeVaultPath } from "./reserved-paths";
 
 const IMAGE_EXTENSIONS = new Set([
   "png",
@@ -15,7 +15,6 @@ const IMAGE_EXTENSIONS = new Set([
 
 const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "wav", "flac", "ogg", "aac"]);
 const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "mkv", "webm", "avi", "m4v"]);
-const PDF_EXTENSIONS = new Set(["pdf"]);
 const SYNC_CONFLICT_FILE_PATTERN =
   /\.sync-conflict-\d{8}-\d{6}(?:-\d+)?(?:\.[^/.]+)?$/;
 /**
@@ -83,25 +82,13 @@ export function shouldSyncPath(
   configDir = "",
 ): boolean {
   const normalizedPath = normalizeVaultPath(path);
-  if (!normalizedPath) {
-    return false;
-  }
-
-  if (isSyncConflictFile(normalizedPath)) {
-    return false;
-  }
-
-  if (isExcludedByFolder(normalizedPath, rules.excludedFolders)) {
-    return false;
-  }
-
-  if (isReservedSyncPath(normalizedPath, configDir)) {
-    return false;
-  }
-
   if (
-    pathHasHiddenSegment(normalizedPath) &&
-    !isPathUnderFolders(normalizedPath, rules.includedHiddenFolders)
+    !normalizedPath ||
+    SYNC_CONFLICT_FILE_PATTERN.test(normalizedPath) ||
+    isPathUnderFolders(normalizedPath, rules.excludedFolders) ||
+    isReservedSyncPath(normalizedPath, configDir) ||
+    (pathHasHiddenSegment(normalizedPath) &&
+      !isPathUnderFolders(normalizedPath, rules.includedHiddenFolders))
   ) {
     return false;
   }
@@ -123,7 +110,7 @@ export function shouldSyncPath(
     return rules.includeVideos;
   }
 
-  if (PDF_EXTENSIONS.has(extension)) {
+  if (extension === "pdf") {
     return rules.includePdf;
   }
 
@@ -131,39 +118,15 @@ export function shouldSyncPath(
 }
 
 export function normalizeExcludedFolders(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const seen = new Set<string>();
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      continue;
-    }
-
-    const normalized = normalizeVaultPath(entry);
-    if (
-      !normalized ||
-      pathHasHiddenSegment(normalized) ||
-      isReservedSyncPath(normalized)
-    ) {
-      continue;
-    }
-
-    seen.add(normalized);
-  }
-
-  const sorted = [...seen].sort((left, right) => left.localeCompare(right));
-  return pruneSubpaths(sorted);
+  return normalizeFolders(value, false, "");
 }
 
-export function normalizeIncludedHiddenFolders(
-  value: unknown,
-  configDir = "",
-): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
+export function normalizeIncludedHiddenFolders(value: unknown, configDir = ""): string[] {
+  return normalizeFolders(value, true, configDir);
+}
+
+function normalizeFolders(value: unknown, hidden: boolean, configDir: string): string[] {
+  if (!Array.isArray(value)) return [];
 
   const seen = new Set<string>();
   for (const entry of value) {
@@ -174,7 +137,7 @@ export function normalizeIncludedHiddenFolders(
     const normalized = normalizeVaultPath(entry);
     if (
       !normalized ||
-      !pathHasHiddenSegment(normalized) ||
+      pathHasHiddenSegment(normalized) !== hidden ||
       isReservedSyncPath(normalized, configDir)
     ) {
       continue;
@@ -187,9 +150,7 @@ export function normalizeIncludedHiddenFolders(
   return pruneSubpaths(sorted);
 }
 
-export function normalizeVaultPath(path: string): string {
-  return path.trim().replace(/^\/+/, "").replace(/\/+$/, "");
-}
+export { normalizeVaultPath } from "./reserved-paths";
 
 export function pathHasHiddenSegment(path: string): boolean {
   return path.split("/").some((segment) => segment.startsWith("."));
@@ -207,32 +168,16 @@ export function isPathUnderFolders(
 function pruneSubpaths(sortedPaths: readonly string[]): string[] {
   const result: string[] = [];
   for (const path of sortedPaths) {
-    const coveredByExisting = result.some((parent) =>
-      path.startsWith(`${parent}/`),
-    );
-    if (!coveredByExisting) {
+    if (!isPathUnderFolders(path, result)) {
       result.push(path);
     }
   }
   return result;
 }
 
-function isExcludedByFolder(
-  path: string,
-  excludedFolders: ReadonlyArray<string>,
-): boolean {
-  return isPathUnderFolders(path, excludedFolders);
-}
-
 /** True for file types the vault can show as an image. */
 export function isImagePath(path: string): boolean {
   return IMAGE_EXTENSIONS.has(getExtension(path));
-}
-
-function isSyncConflictFile(path: string): boolean {
-  const parts = path.split("/");
-  const basename = parts[parts.length - 1] ?? "";
-  return SYNC_CONFLICT_FILE_PATTERN.test(basename);
 }
 
 /**
@@ -259,14 +204,8 @@ export function getConflictOriginalPath(path: string): string | null {
 }
 
 function getExtension(path: string): string {
-  const parts = path.split("/");
-  const basename = parts[parts.length - 1] ?? "";
-  const dotIndex = basename.lastIndexOf(".");
-  if (dotIndex < 0) {
-    return "";
-  }
-
-  return basename.slice(dotIndex + 1).toLowerCase();
+  const dot = path.lastIndexOf(".");
+  return dot > path.lastIndexOf("/") ? path.slice(dot + 1).toLowerCase() : "";
 }
 
 function asBoolean(value: unknown, fallback: boolean): boolean {

@@ -26,6 +26,13 @@ const WINDOWS_TRAILING_SPACE_OR_DOT = /[ .]$/;
 const WINDOWS_DEVICE_NAME =
   /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[\d¹²³]|LPT[\d¹²³]) *(?:\..*)?$/i;
 
+const WINDOWS_RULES: [RegExp, PortablePathViolationCode][] = [
+  [WINDOWS_RESERVED_CHARACTERS, "windows_reserved_character"],
+  [WINDOWS_CONTROL_CHARACTERS, "windows_control_character"],
+  [WINDOWS_TRAILING_SPACE_OR_DOT, "windows_trailing_space_or_dot"],
+  [WINDOWS_DEVICE_NAME, "windows_reserved_name"],
+];
+
 export function validatePortableVaultPath(path: string): PortablePathViolation[] {
   if (!path) {
     return [{ code: "empty_path", component: null, componentIndex: null }];
@@ -40,33 +47,8 @@ export function validatePortableVaultPath(path: string): PortablePathViolation[]
     if (component === "." || component === "..") {
       violations.push({ code: "dot_component", component, componentIndex });
     }
-    if (WINDOWS_RESERVED_CHARACTERS.test(component)) {
-      violations.push({
-        code: "windows_reserved_character",
-        component,
-        componentIndex,
-      });
-    }
-    if (WINDOWS_CONTROL_CHARACTERS.test(component)) {
-      violations.push({
-        code: "windows_control_character",
-        component,
-        componentIndex,
-      });
-    }
-    if (WINDOWS_TRAILING_SPACE_OR_DOT.test(component)) {
-      violations.push({
-        code: "windows_trailing_space_or_dot",
-        component,
-        componentIndex,
-      });
-    }
-    if (WINDOWS_DEVICE_NAME.test(component)) {
-      violations.push({
-        code: "windows_reserved_name",
-        component,
-        componentIndex,
-      });
+    for (const [pattern, code] of WINDOWS_RULES) {
+      if (pattern.test(component)) violations.push({ code, component, componentIndex });
     }
   }
   return violations;

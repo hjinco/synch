@@ -68,10 +68,6 @@ export function formatDiagnosticEvent(
         ...(event.path !== undefined ? { path: event.path } : {}),
         ...(event.sizeBytes !== undefined ? { sizeBytes: event.sizeBytes ?? "unknown" } : {}),
       });
-    case "sync_started":
-      return createRecord(timestamp, "info", event.type, {
-        source: event.source,
-      });
     case "sync_reconciled":
       return createRecord(timestamp, "info", event.type, {
         source: event.source,
@@ -79,6 +75,7 @@ export function formatDiagnosticEvent(
         filesQueuedForUpsert: event.filesQueuedForUpsert,
         filesQueuedForDelete: event.filesQueuedForDelete,
       });
+    case "sync_started":
     case "sync_completed":
       return createRecord(timestamp, "info", event.type, {
         source: event.source,
@@ -142,21 +139,12 @@ export function formatDiagnosticError(
   timestamp: string,
 ): SyncDiagnosticRecord {
   const details = getErrorDetails(input.error);
-  return {
-    timestamp,
-    level: input.classification === "offline" ? "warn" : "error",
-    event: "sync_error",
-    details: {
-      phase: input.phase,
-      ...(input.classification
-        ? { classification: input.classification }
-        : {}),
-      ...(details.name ? { name: details.name } : {}),
-      ...(details.message ? { message: details.message } : {}),
-      ...(details.code ? { code: details.code } : {}),
-      ...(details.status !== undefined ? { status: details.status } : {}),
-    },
-  };
+  const level = input.classification === "offline" ? "warn" : "error";
+  return createRecord(timestamp, level, "sync_error", {
+    phase: input.phase,
+    ...(input.classification ? { classification: input.classification } : {}),
+    ...details,
+  });
 }
 
 export function formatDiagnosticRecord(record: SyncDiagnosticRecord): string {
@@ -192,12 +180,7 @@ function createRecord(
   return { timestamp, level, event, details };
 }
 
-function getErrorDetails(error: unknown): {
-  name: string;
-  message: string;
-  code: string;
-  status: number | undefined;
-} {
+function getErrorDetails(error: unknown): Record<string, SyncDiagnosticValue> {
   const record = isRecord(error) ? error : null;
   const name =
     error instanceof Error
@@ -216,11 +199,13 @@ function getErrorDetails(error: unknown): {
           ? error
           : "";
 
+  const message = sanitizeErrorMessage(rawMessage);
+  const code = getSafeErrorCode(rawCode);
   return {
     name: SAFE_ERROR_NAMES.has(name) ? name : "Error",
-    message: sanitizeErrorMessage(rawMessage),
-    code: getSafeErrorCode(rawCode),
-    status,
+    ...(message ? { message } : {}),
+    ...(code ? { code } : {}),
+    ...(status !== undefined ? { status } : {}),
   };
 }
 
@@ -228,14 +213,12 @@ function sanitizeErrorMessage(message: string): string {
   const redacted = message
     .replace(
       /\b(authorization)(\s*[:=]\s*)[^\r\n]*/gi,
-      (_match, label: string, separator: string) =>
-        `${label}${separator}${REDACTED_DIAGNOSTIC_VALUE}`,
+      `$1$2${REDACTED_DIAGNOSTIC_VALUE}`,
     )
     .replace(/\bBearer\s+[^\s,;]+/gi, `Bearer ${REDACTED_DIAGNOSTIC_VALUE}`)
     .replace(
       /\b(access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|api[_-]?key|vault[_-]?key|password)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi,
-      (_match, label: string, separator: string) =>
-        `${label}${separator}${REDACTED_DIAGNOSTIC_VALUE}`,
+      `$1$2${REDACTED_DIAGNOSTIC_VALUE}`,
     )
     .replace(
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
@@ -248,10 +231,6 @@ function sanitizeErrorMessage(message: string): string {
   })
     .join("")
     .trim();
-  if (!normalized) {
-    return "";
-  }
-
   if (normalized.length <= MAX_SAFE_ERROR_MESSAGE_LENGTH) {
     return normalized;
   }

@@ -4,6 +4,8 @@ import { decodeBase64, encodeBase64, randomBytes, toArrayBuffer } from "@synch/v
 
 const SYNC_METADATA_ENVELOPE_VERSION = 1;
 const SYNC_BLOB_ENVELOPE_VERSION = 2;
+const METADATA_USAGE = `sync-metadata:v${SYNC_METADATA_ENVELOPE_VERSION}`;
+const BLOB_USAGE = `sync-blob:v${SYNC_BLOB_ENVELOPE_VERSION}`;
 const AES_GCM_NONCE_BYTES = 12;
 const KEY_USAGE_SALT = new Uint8Array();
 const SYNC_BLOB_MAGIC = new Uint8Array([0x53, 0x59, 0x4e, 0x42]);
@@ -122,12 +124,11 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     metadata: SyncedEntryMetadata,
     context: SyncMetadataCryptoContext,
   ): Promise<string> {
-    const key = await this.getUsageKey("sync-metadata", SYNC_METADATA_ENVELOPE_VERSION);
+    const key = await this.getUsageKey(METADATA_USAGE);
     return await encryptEnvelope(
       key,
       new TextEncoder().encode(serializeSyncedEntryMetadata(metadata)),
       encodeMetadataAad(context),
-      SYNC_METADATA_ENVELOPE_VERSION,
     );
   }
 
@@ -135,12 +136,11 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     encryptedMetadata: string,
     context: SyncMetadataCryptoContext,
   ): Promise<SyncedEntryMetadata> {
-    const key = await this.getUsageKey("sync-metadata", SYNC_METADATA_ENVELOPE_VERSION);
+    const key = await this.getUsageKey(METADATA_USAGE);
     const plaintext = await decryptEnvelope(
       key,
       encryptedMetadata,
       encodeMetadataAad(context),
-      SYNC_METADATA_ENVELOPE_VERSION,
     );
     return parseSyncedEntryMetadata(new TextDecoder().decode(plaintext));
   }
@@ -171,10 +171,10 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
   ): Promise<Uint8Array> {
     const nonce = randomBytes(AES_GCM_NONCE_BYTES);
     const ciphertext = await encryptAesGcm(
-      await this.getUsageKey("sync-blob", SYNC_BLOB_ENVELOPE_VERSION),
+      await this.getUsageKey(BLOB_USAGE),
       plaintext,
       nonce,
-      encodeBlobAad(context, SYNC_BLOB_ENVELOPE_VERSION),
+      encodeBlobAad(context),
     );
     const envelope = new Uint8Array(SYNC_BLOB_CIPHERTEXT_OFFSET + ciphertext.byteLength);
     envelope.set(SYNC_BLOB_MAGIC, 0);
@@ -190,32 +190,28 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
   ): Promise<Uint8Array> {
     const { nonce, ciphertext } = parseBinaryBlobEnvelope(encryptedBlob);
     return await decryptAesGcm(
-      await this.getUsageKey("sync-blob", SYNC_BLOB_ENVELOPE_VERSION),
+      await this.getUsageKey(BLOB_USAGE),
       ciphertext,
       nonce,
-      encodeBlobAad(context, SYNC_BLOB_ENVELOPE_VERSION),
+      encodeBlobAad(context),
     );
   }
 
-  private async getUsageKey(usage: string, envelopeVersion: number): Promise<CryptoKey> {
-    this.assertActive();
-    const cacheKey = `${usage}:v${envelopeVersion}`;
-    const cached = this.usageKeys.get(cacheKey);
+  private async getUsageKey(usage: string): Promise<CryptoKey> {
+    if (this.disposed) {
+      throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
+    }
+    const cached = this.usageKeys.get(usage);
     if (cached) {
       return cached;
     }
 
-    const key = await deriveUsageKey(
-      await this.getImportedKey(),
-      usage,
-      envelopeVersion,
-    );
-    this.usageKeys.set(cacheKey, key);
+    const key = await deriveUsageKey(await this.getImportedKey(), usage);
+    this.usageKeys.set(usage, key);
     return key;
   }
 
   private async getImportedKey(): Promise<CryptoKey> {
-    this.assertActive();
     if (!this.importedKey) {
       this.importedKey = await crypto.subtle.importKey(
         "raw",
@@ -227,33 +223,30 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     }
     return this.importedKey;
   }
+}
 
-  private assertActive(): void {
-    if (this.disposed) {
-      throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
-    }
-  }
+function aesGcmParams(nonce: Uint8Array, additionalData: Uint8Array): AesGcmParams {
+  return {
+    name: "AES-GCM",
+    iv: toArrayBuffer(nonce),
+    additionalData: toArrayBuffer(additionalData),
+  };
 }
 
 async function encryptEnvelope(
   key: CryptoKey,
   plaintext: Uint8Array,
   additionalData: Uint8Array,
-  envelopeVersion = SYNC_METADATA_ENVELOPE_VERSION,
 ): Promise<string> {
   const nonce = randomBytes(AES_GCM_NONCE_BYTES);
   const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: "AES-GCM",
-      iv: toArrayBuffer(nonce),
-      additionalData: toArrayBuffer(additionalData),
-    },
+    aesGcmParams(nonce, additionalData),
     key,
     toArrayBuffer(plaintext),
   );
 
   return JSON.stringify({
-    version: envelopeVersion,
+    version: SYNC_METADATA_ENVELOPE_VERSION,
     nonce: encodeBase64(nonce),
     ciphertext: encodeBase64(new Uint8Array(ciphertext)),
   } satisfies EncryptedEnvelope);
@@ -263,15 +256,10 @@ async function decryptEnvelope(
   key: CryptoKey,
   serializedEnvelope: string,
   additionalData: Uint8Array,
-  envelopeVersion = SYNC_METADATA_ENVELOPE_VERSION,
 ): Promise<Uint8Array> {
-  const envelope = parseEncryptedEnvelope(serializedEnvelope, envelopeVersion);
+  const envelope = parseEncryptedEnvelope(serializedEnvelope);
   const plaintext = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: toArrayBuffer(decodeBase64(envelope.nonce)),
-      additionalData: toArrayBuffer(additionalData),
-    },
+    aesGcmParams(decodeBase64(envelope.nonce), additionalData),
     key,
     toArrayBuffer(decodeBase64(envelope.ciphertext)),
   );
@@ -286,11 +274,7 @@ async function encryptAesGcm(
   additionalData: Uint8Array,
 ): Promise<Uint8Array> {
   const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: "AES-GCM",
-      iv: toArrayBuffer(nonce),
-      additionalData: toArrayBuffer(additionalData),
-    },
+    aesGcmParams(nonce, additionalData),
     key,
     toArrayBuffer(plaintext),
   );
@@ -304,11 +288,7 @@ async function decryptAesGcm(
   additionalData: Uint8Array,
 ): Promise<Uint8Array> {
   const plaintext = await crypto.subtle.decrypt(
-    {
-      name: "AES-GCM",
-      iv: toArrayBuffer(nonce),
-      additionalData: toArrayBuffer(additionalData),
-    },
+    aesGcmParams(nonce, additionalData),
     key,
     // WebCrypto accepts a typed-array view without requiring an ArrayBuffer
     // copy. The runtime input is an ArrayBuffer-backed view, while the
@@ -322,14 +302,13 @@ async function decryptAesGcm(
 async function deriveUsageKey(
   importedKey: CryptoKey,
   usage: string,
-  envelopeVersion: number,
 ): Promise<CryptoKey> {
   return await crypto.subtle.deriveKey(
     {
       name: "HKDF",
       hash: "SHA-256",
       salt: toArrayBuffer(KEY_USAGE_SALT),
-      info: new TextEncoder().encode(`${usage}:v${envelopeVersion}`),
+      info: new TextEncoder().encode(usage),
     },
     importedKey,
     {
@@ -354,9 +333,9 @@ function encodeMetadataAad(context: SyncMetadataCryptoContext): Uint8Array {
   );
 }
 
-function encodeBlobAad(context: SyncBlobCryptoContext, envelopeVersion: number): Uint8Array {
+function encodeBlobAad(context: SyncBlobCryptoContext): Uint8Array {
   return new TextEncoder().encode(
-    ["synch.sync-blob", `v${envelopeVersion}`, context.blobId].join("\n"),
+    ["synch.sync-blob", `v${SYNC_BLOB_ENVELOPE_VERSION}`, context.blobId].join("\n"),
   );
 }
 
@@ -385,7 +364,6 @@ function parseBinaryBlobEnvelope(value: Uint8Array): {
 
 function parseEncryptedEnvelope(
   value: string,
-  envelopeVersion = SYNC_METADATA_ENVELOPE_VERSION,
 ): EncryptedEnvelope {
   let parsed: unknown;
   try {
@@ -399,7 +377,7 @@ function parseEncryptedEnvelope(
   }
 
   const record = parsed as Partial<EncryptedEnvelope>;
-  if (record.version !== envelopeVersion) {
+  if (record.version !== SYNC_METADATA_ENVELOPE_VERSION) {
     throw new Error(`Unsupported sync payload version: ${record.version ?? "unknown"}.`);
   }
   if (typeof record.nonce !== "string" || !record.nonce.trim()) {

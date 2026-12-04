@@ -76,6 +76,23 @@ export interface BlobRecord extends CachedSyncBlobRow {
   refEntryId: string | null;
 }
 
+const NO_PENDING_MUTATION = {
+  dirty: false,
+  pendingMutationId: null,
+  pendingOp: null,
+  pendingStatus: null,
+  pendingBlockedReason: null,
+  pendingBlockedEncryptedSizeBytes: null,
+  pendingBlockedMaxFileSizeBytes: null,
+  pendingBaseRevision: null,
+  pendingBaseBlobId: null,
+  pendingBaseHash: null,
+  pendingBlobId: null,
+  pendingHash: null,
+  pendingEncryptedMetadata: null,
+  pendingCreatedAt: null,
+};
+
 export function createEmptyEntryRecord(entryId: string): EntryRecord {
   return {
     entryId,
@@ -99,20 +116,7 @@ export function createEmptyEntryRecord(entryId: string): EntryRecord {
     localUpdatedAt: 0,
     localMtime: null,
     localSize: null,
-    dirty: false,
-    pendingMutationId: null,
-    pendingOp: null,
-    pendingStatus: null,
-    pendingBlockedReason: null,
-    pendingBlockedEncryptedSizeBytes: null,
-    pendingBlockedMaxFileSizeBytes: null,
-    pendingBaseRevision: null,
-    pendingBaseBlobId: null,
-    pendingBaseHash: null,
-    pendingBlobId: null,
-    pendingHash: null,
-    pendingEncryptedMetadata: null,
-    pendingCreatedAt: null,
+    ...NO_PENDING_MUTATION,
   };
 }
 
@@ -288,23 +292,7 @@ export function toDirtyEntryRecord(
 }
 
 export function clearPendingMutation(entry: EntryRecord): EntryRecord {
-  return {
-    ...entry,
-    dirty: false,
-    pendingMutationId: null,
-    pendingOp: null,
-    pendingStatus: null,
-    pendingBlockedReason: null,
-    pendingBlockedEncryptedSizeBytes: null,
-    pendingBlockedMaxFileSizeBytes: null,
-    pendingBaseRevision: null,
-    pendingBaseBlobId: null,
-    pendingBaseHash: null,
-    pendingBlobId: null,
-    pendingHash: null,
-    pendingEncryptedMetadata: null,
-    pendingCreatedAt: null,
-  };
+  return { ...entry, ...NO_PENDING_MUTATION };
 }
 
 export function hasPendingMutationRecord(row: EntryRecord): boolean {
@@ -421,19 +409,12 @@ export function applyAcceptedPushToEntry(
       localHash: accepted.localHash,
       localDeleted: false,
       localUpdatedAt: accepted.acceptedAt,
-      localMtime: updated.localMtime,
-      localSize: updated.localSize,
     };
   }
 
   const currentPending = toPendingMutationRow(updated);
-  if (!currentPending) {
-    copyRemoteToBase(updated);
-    return updated;
-  }
-
-  if (currentPending.mutationId === mutation.mutationId) {
-    updated = clearPendingMutation(updated);
+  if (!currentPending || currentPending.mutationId === mutation.mutationId) {
+    if (currentPending) updated = clearPendingMutation(updated);
     copyRemoteToBase(updated);
     return updated;
   }

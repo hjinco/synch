@@ -14,7 +14,7 @@ export function classifySyncPath(
   path: string,
   configDir = "",
 ): SyncPathSafetyClass {
-  const normalized = normalizeReservedPath(path);
+  const normalized = normalizeVaultPath(path);
   if (!normalized) {
     return "normal";
   }
@@ -39,6 +39,6 @@ export function isNeverSyncReservedPath(path: string): boolean {
   return classifySyncPath(path) === "reserved-never-sync";
 }
 
-function normalizeReservedPath(path: string): string {
+export function normalizeVaultPath(path: string): string {
   return path.trim().replace(/^\/+/, "").replace(/\/+$/, "");
 }

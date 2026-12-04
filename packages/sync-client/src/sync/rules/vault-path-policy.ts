@@ -27,21 +27,13 @@ export function decideVaultPathSync(
   path: string,
   rules: VaultPathPolicyRules,
 ): VaultPathPolicyDecision {
-  if (isForbiddenVaultPath(path, rules.configDir)) {
-    return { kind: "forbidden" };
-  }
+  const kind = classifyVaultPath(path, rules.configDir);
+  if (kind === "reserved-never-sync") return { kind: "forbidden" };
 
-  if (classifySyncPath(path, rules.configDir) === "reserved-config-managed") {
-    return shouldSyncVaultConfigPath(path, rules.vaultConfigRules, rules.configDir)
-      ? { kind: "sync" }
-      : { kind: "ignore-local" };
-  }
-
-  if (shouldSyncPath(path, rules.fileRules, rules.configDir)) {
-    return { kind: "sync" };
-  }
-
-  return { kind: "ignore-local" };
+  const sync = kind === "reserved-config-managed"
+    ? shouldSyncVaultConfigPath(path, rules.vaultConfigRules, rules.configDir)
+    : shouldSyncPath(path, rules.fileRules, rules.configDir);
+  return sync ? { kind: "sync" } : { kind: "ignore-local" };
 }
 
 /** Managed configuration has its own selection and conflict policy. */
@@ -61,23 +53,13 @@ export function shouldApplyRemoteVaultPath(
   if (!options.deleted && !isPortableVaultPath(path)) {
     return false;
   }
-  if (isForbiddenVaultPath(path, rules.configDir)) {
-    return false;
+  const kind = classifyVaultPath(path, rules.configDir);
+  if (kind === "reserved-never-sync") return false;
+  if (kind === "reserved-config-managed") {
+    return shouldSyncVaultConfigPath(path, rules.vaultConfigRules, rules.configDir);
   }
 
-  if (classifySyncPath(path, rules.configDir) === "reserved-config-managed") {
-    return shouldSyncVaultConfigPath(
-      path,
-      rules.vaultConfigRules,
-      rules.configDir,
-    );
-  }
-
-  if (pathHasHiddenSegment(path)) {
-    return isPathUnderFolders(path, rules.fileRules.includedHiddenFolders);
-  }
-
-  return true;
+  return !pathHasHiddenSegment(path) || isPathUnderFolders(path, rules.fileRules.includedHiddenFolders);
 }
 
 export function shouldUseLatestRemoteVaultConfig(
@@ -91,8 +73,13 @@ export function shouldUseLatestRemoteVaultConfig(
 }
 
 export function isForbiddenVaultPath(path: string, configDir: string): boolean {
-  return (
-    classifySyncPath(path, configDir) === "reserved-never-sync" ||
-    isDeniedVaultConfigPath(path, configDir)
-  );
+  return classifyVaultPath(path, configDir) === "reserved-never-sync";
+}
+
+function classifyVaultPath(path: string, configDir: string) {
+  const kind = classifySyncPath(path, configDir);
+  if (kind === "reserved-never-sync" || isDeniedVaultConfigPath(path, configDir)) {
+    return "reserved-never-sync";
+  }
+  return kind;
 }
