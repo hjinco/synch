@@ -59,18 +59,172 @@ describe("SyncLocalReconcileService queueing", () => {
     });
   });
 
+  it("keeps omitted photos out of both delete and rename candidates", async ({ store }) => {
+    const bytes = encodeUtf8("photo");
+    const hash = await hashBytes(bytes);
+    const photos = new Map<string, ReturnType<typeof localFile>>();
+    for (let i = 0; i < 8; i++) {
+      const path = `Attachments/${i}.jpg`;
+      photos.set(path, localFile(path, bytes));
+      await store.upsertEntry(syncedEntry({ ...testFile(String(i), path), revision: 2, hash }));
+    }
+    const service = createReconcileService(store, {
+      scanner: {
+        ...scanFiles(localFile("copy.jpg", bytes)),
+        lookupFile: async path => photos.get(path) ?? null,
+      },
+    });
+    expect(await service.reconcileOnce()).toMatchObject({ filesQueuedForDelete: 0, filesQueuedForUpsert: 1 });
+    for (const path of photos.keys()) expect(await store.getLocalStateByPath(path)).toMatchObject({ path, hash });
+    expect(await store.listDirtyEntries()).toHaveLength(1);
+  });
+
+  it.for(["unchanged", "edited", "pending delete"])("preserves identity across a case-only rename (%s)", async (scenario, { store }) => {
+    const bytes = encodeUtf8("photo");
+    const hash = await hashBytes(bytes);
+    await store.upsertEntry(syncedEntry({ ...testFile("photo", "A.jpg"), revision: 2, hash }));
+    if (scenario === "pending delete") {
+      await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+    }
+    const current = scenario === "unchanged" ? bytes : encodeUtf8("edited");
+    const service = createReconcileService(store, {
+      scanner: {
+        ...scanFiles(localFile("a.jpg", current)),
+        lookupFile: async () => localFile("a.jpg", current),
+        areSameFilePaths: async () => true,
+      },
+    });
+    expect(await service.reconcileOnce()).toMatchObject({ filesQueuedForUpsert: 1, filesQueuedForDelete: 0 });
+    const pending = await store.listDirtyEntries();
+    expect(pending).toMatchObject([{ entryId: "entry-photo", op: "upsert", baseRevision: 2 }]);
+    expect(await decryptPendingMetadata(pending[0])).toEqual({ path: "a.jpg", hash: await hashBytes(current) });
+    expect(await store.getLocalStateByPath("a.jpg")).toMatchObject({ entryId: "entry-photo" });
+    expect(await store.getLocalStateByPath("A.jpg")).toBeNull();
+  });
+
+  it.for(["unchanged", "edited"])("uses the stored spelling when the listing lags a rename (%s)", async (state, { store }) => {
+    const original = encodeUtf8("photo");
+    const path = "a.jpg";
+    const hash = await hashBytes(original);
+    await store.upsertEntry(syncedEntry({ ...testFile("photo", path), revision: 2, hash }));
+    const current = state === "edited" ? encodeUtf8("edited") : original;
+    const service = createReconcileService(store, {
+      scanner: {
+        ...scanFiles(localFile("A.jpg", original)),
+        lookupFile: async () => localFile(path, current),
+        areSameFilePaths: async () => true,
+      },
+    });
+    await service.reconcileOnce();
+    expect(await store.getLocalStateById("entry-photo")).toMatchObject({ path, hash: await hashBytes(current) });
+    const pending = await store.listDirtyEntries();
+    expect(pending).toHaveLength(state === "edited" ? 1 : 0);
+    if (state === "edited") expect(await decryptPendingMetadata(pending[0])).toMatchObject({ path });
+  });
+
+  it.for(["tracked", "pending delete", "stale listing"])("keeps an excluded alias safe across rule changes (%s)", async (state, { store }) => {
+    const path = "private/photo.jpg";
+    await store.upsertEntry(syncedEntry({ ...testFile("photo", path), revision: 2, hash: "old" }));
+    if (state !== "tracked") {
+      await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+    }
+    const file = localFile("Private/photo.jpg", encodeUtf8("excluded"));
+    const read = vi.spyOn(file, "readBytes");
+    const stale = { ...file, path };
+    const service = createReconcileService(store, {
+      scanner: { ...scanFiles(...(state === "stale listing" ? [stale] : [])), lookupFile: async () => file },
+      shouldSyncPath: name => !name.startsWith("Private/"),
+      isDeviceFileExcluded: name => name.startsWith("Private/"),
+    });
+    await service.reconcileOnce();
+    await service.reconcileOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getRemoteStateById("entry-photo")).toMatchObject({ path, revision: 2 });
+
+    await createReconcileService(store, {
+      scanner: { ...scanFiles(file), lookupFile: async () => file },
+    }).reconcileOnce();
+    const pending = await store.listDirtyEntries();
+    expect(pending).toMatchObject([{ entryId: "entry-photo", op: "upsert", baseRevision: 2 }]);
+    expect(await decryptPendingMetadata(pending[0])).toMatchObject({ path: file.path });
+  });
+
+  it.for(["missing", "present", "pending delete"])("resumes a local deletion after including a folder alias (%s)", async (state, { store }) => {
+    const path = "private/photo.jpg";
+    const entry = syncedEntry({ ...testFile("photo", path), revision: 2, hash: "old" });
+    await store.upsertEntry(entry);
+    if (state === "pending delete") {
+      await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+    }
+    let excluded = true;
+    const isExcluded = (name: string) => excluded && name.startsWith("Private/");
+    const service = createReconcileService(store, {
+      scanner: {
+        ...scanFiles(),
+        lookupFile: async () => excluded && state === "present"
+          ? localFile("Private/photo.jpg", encodeUtf8("photo")) : null,
+      },
+      shouldSyncPath: name => !isExcluded(name),
+      isDeviceFileExcluded: isExcluded,
+      isExcludedAlias: async name => excluded && name === path,
+    });
+    await service.reconcileOnce();
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({ path, deleted: false });
+    excluded = false;
+    expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
+    expect(await store.getDirtyEntryMutation(entry.entryId)).toMatchObject({ op: "delete", baseRevision: 2 });
+  });
+
+  it("keeps an omitted replacement's ownership when a pending delete aliases it", async ({ store }) => {
+    const bytes = encodeUtf8("replacement");
+    await store.upsertEntry(syncedEntry({ ...testFile("old", "photo.jpg"), revision: 2, hash: "old" }));
+    await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+    await store.upsertEntry(syncedEntry({
+      ...testFile("replacement", "Photo.jpg"), revision: 1, hash: await hashBytes(bytes),
+    }));
+    await createReconcileService(store, {
+      scanner: {
+        ...scanFiles(),
+        lookupFile: async () => localFile("Photo.jpg", bytes),
+        areSameFilePaths: async (a, b) => a.toLowerCase() === b.toLowerCase(),
+      },
+    }).reconcileOnce();
+    expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "entry-old", op: "delete" }]);
+    expect(await store.getLocalStateByPath("Photo.jpg")).toMatchObject({ entryId: "entry-replacement" });
+    expect(await store.getLocalStateByPath("photo.jpg")).toBeNull();
+  });
+
+  it("leaves the scan unapplied if storage cannot confirm absence", async ({ store }) => {
+    await store.upsertEntry(syncedEntry({ ...testFile("photo"), revision: 2, hash: "old" }));
+    const record = vi.fn();
+    const service = createReconcileService(store, {
+      diagnostics: { record },
+      scanner: { ...scanFiles(), lookupFile: async () => { throw new Error("storage unavailable"); } },
+    });
+    await expect(service.reconcileOnce()).rejects.toThrow("storage unavailable");
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("queues new files and server-backed deletes from a local snapshot", async ({ store }) => {
     await store.upsertEntry(
       syncedEntry({ ...testFile("deleted"), revision: 2, blobId: "blob-old", hash: "old-hash" }),
     );
 
+    const record = vi.fn();
     const service = createReconcileService(store, {
-      scanner: scanFiles(localFile("Folder/new.md", encodeUtf8("new body"))),
+      diagnostics: { record },
+      scanner: { ...scanFiles(localFile("Folder/new.md", encodeUtf8("new body"))), lookupFile: async () => null },
     });
 
     const result = await service.reconcileOnce();
 
     expect(result).toEqual({ filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 1 });
+    expect(record).toHaveBeenCalledWith({
+      type: "local_file_queued", operation: "delete", path: "Folder/deleted.md", source: "scan",
+    });
 
     const pending = await store.listDirtyEntries();
     expect(pending).toHaveLength(2);

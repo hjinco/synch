@@ -135,6 +135,7 @@ export class SyncEngine {
       onFileQueued: (event) => {
         this.deps.diagnostics.record({
           type: "local_file_queued",
+          source: "event",
           ...event,
         });
       },

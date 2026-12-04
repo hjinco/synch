@@ -5,5 +5,9 @@
 ## Changed
 
 - Idle connections can now stay open without waking the Cloudflare server for each connection check. Update both the plugin and server to use this optimization.
+- Sync diagnostics show whether a scan or an Obsidian event queued a deletion.
 
 ## Fixed
+
+- Synchrun checks storage before treating a file missing from Obsidian’s file list as deleted.
+- Renaming a file by changing only its capitalization preserves its sync history, even if you also edit the file.

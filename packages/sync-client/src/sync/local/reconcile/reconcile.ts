@@ -8,23 +8,22 @@ import {
 } from "../../state/concurrency/coordinator";
 import { canSkipHash, localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
-import type { SyncVaultScanner } from "../../vault/ports";
+import type { SyncDiagnostics } from "../../diagnostics/types";
+import type { SyncVaultFile } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 import { applyScan, type SyncLocalReconcileStore } from "./apply";
 import {
-  filterKnownEntries,
-  indexScan,
+  scanKnownEntries,
   type ReconcileHashInput,
+  type ScanPolicy,
 } from "./scan";
 
 const DEFAULT_RECONCILE_HASH_CONCURRENCY = 8;
 
-export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps {
+export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps, ScanPolicy {
   getSyncStore: () => SyncLocalReconcileStore | null;
   getRemoteVaultKey: () => Uint8Array;
-  scanner: SyncVaultScanner;
-  shouldSyncPath(path: string): boolean;
-  isDeviceFileExcluded?: (path: string) => boolean;
+  diagnostics?: Pick<SyncDiagnostics, "record">;
   hashConcurrency?: number;
 }
 
@@ -66,38 +65,25 @@ export class SyncLocalReconcileService {
     prepared: SyncStateSnapshot,
     checkSelection?: () => void,
   ): Promise<ReconcileOnceResult> {
-    const scannedFiles = await this.deps.scanner.listFiles();
-    const excludes = this.deps.isDeviceFileExcluded;
-    const localFiles = excludes ? scannedFiles.filter(file => !excludes(file.path)) : scannedFiles;
-    const localPaths = new Set<string>();
-    for (const file of localFiles) {
-      localPaths.add(file.path);
-    }
+    const files = new Map<string, SyncVaultFile>();
+    for (const file of await this.deps.scanner.listFiles()) files.set(file.path, file);
     const snapshot = await store.listReconcileEntryStates();
-    const { retained, cleanupUpdates: updates, excludedEntryIds, baselines } = await filterKnownEntries(this.deps, snapshot, metadataCrypto);
-    const { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates } =
-      await indexScan(metadataCrypto, retained, localPaths);
+    const {
+      cleanupUpdates: updates, excludedEntryIds, baselines,
+      localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates,
+    } = await scanKnownEntries(this.deps, snapshot, files, metadataCrypto);
     const reusedEntryIds = new Set<string>();
     let filesQueuedForUpsert = 0;
-    let filesQueuedForDelete = 0;
+    const queuedDeletes: string[] = [];
 
     const hashInputs: ReconcileHashInput[] = [];
-    for (const file of localFiles) {
-      const existing = localByPath.get(file.path)?.local ?? null;
-      const pendingDeleteEntry = pendingDeletes.get(file.path) ?? null;
-      const existingHasPendingDelete =
-        !!existing && pendingDeleteEntry?.entryId === existing.entryId;
-      const restoredDeletedEntry = existing ? null : pendingDeleteEntry;
-      if (!existingHasPendingDelete && canSkipHash(existing, file)) {
-        continue;
-      }
-
-      hashInputs.push({
-        file,
-        existing,
-        existingHasPendingDelete,
-        restoredDeletedEntry,
-      });
+    for (const file of files.values()) {
+      const tracked = localByPath.get(file.path);
+      const existing = tracked?.local ?? pendingDeletes.get(file.path) ?? null;
+      // A rename or restoration must update metadata even when the bytes match.
+      const needsUpsert = !!existing && (existing.path !== file.path || existing.deleted || tracked?.dirty?.op === "delete");
+      if (!needsUpsert && canSkipHash(existing, file)) continue;
+      hashInputs.push({ file, existing, needsUpsert });
     }
 
     const hashedFiles = await mapWithConcurrency(
@@ -112,30 +98,24 @@ export class SyncLocalReconcileService {
       },
     );
 
-    for (const {
-      file,
-      existing,
-      existingHasPendingDelete,
-      restoredDeletedEntry,
-      hash,
-    } of hashedFiles) {
-      const matched = localStateForMatchingHash(existing, hash, file);
-      if (matched && !existingHasPendingDelete) {
+    for (const { file, existing, needsUpsert, hash } of hashedFiles) {
+      const matched = !needsUpsert && localStateForMatchingHash(existing, hash, file);
+      if (matched) {
         updates.push({ entryId: matched.entryId, local: matched });
         continue;
       }
 
-      const renameMatch =
-        !existing && !restoredDeletedEntry
-          ? renameCandidates.get(hash)?.shift() ?? null
-          : null;
-      const entry = existing ?? restoredDeletedEntry ?? renameMatch;
+      // A known remote path (including a confirmed alias) is stronger
+      // evidence of ownership than another missing file with identical bytes.
+      const owner = visibleRemoteByPath.get(file.path);
+      const renameMatch = existing || owner ? null : renameCandidates.get(hash)?.shift() ?? null;
+      const entry = existing ?? renameMatch;
       if (renameMatch) {
         reusedEntryIds.add(renameMatch.entryId);
       }
       const remote = entry
         ? remoteById.get(entry.entryId) ?? null
-        : visibleRemoteByPath.get(file.path) ?? null;
+        : owner ?? null;
       const entryId = entry?.entryId ?? remote?.entryId ?? crypto.randomUUID();
 
       updates.push(await buildLocalFileUpsert({
@@ -171,15 +151,19 @@ export class SyncLocalReconcileService {
         dirty: await buildLocalMutation({ ...deletion.mutation, metadataCrypto }),
         local: deletion.local,
       });
-      filesQueuedForDelete += 1;
+      queuedDeletes.push(entry.path);
     }
 
     await applyScan(store, snapshot, updates, baselines, excludedEntryIds, prepared, checkSelection);
 
+    for (const path of queuedDeletes) {
+      this.deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
+    }
+
     return {
-      filesScanned: localFiles.length,
+      filesScanned: files.size,
       filesQueuedForUpsert,
-      filesQueuedForDelete,
+      filesQueuedForDelete: queuedDeletes.length,
     };
   }
 }

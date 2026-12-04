@@ -20,7 +20,6 @@ import {
 import { SyncAutoLoop } from "../scheduler/loop";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
-import type { SyncVaultFile } from "../vault/ports";
 import type { SyncEngineDeps } from "./contracts";
 import { FileSelection } from "./file-selection";
 import { ReconcilePolling } from "./lifecycle";
@@ -44,6 +43,10 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
   const { vaultAdapter, vaultConfigSource } = deps;
+  const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
+  const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
+    (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
+  const isExcludedAlias = (path: string) => selection.isExcludedAlias(path, resolvePath);
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
     isExcludedByDeviceFileRules(path, selection.rules());
@@ -72,7 +75,6 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   const blobs = new SyncBlobClient(requestClient, transfers);
   const pipeline = {
     ...shared,
-    isDeviceFileExcluded,
     diagnostics: deps.diagnostics,
     getSyncToken: access.getSyncToken,
     blobClient: blobs,
@@ -82,6 +84,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     ...pipeline,
     getDeviceFileRulesVersion: () => selection.version,
     fileReader: vaultAdapter,
+    isDeviceFileExcluded,
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
@@ -90,20 +93,18 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     ...shared,
     isDeviceFileExcluded,
     shouldSyncPath: (path) => selection.includes(path),
+    isExcludedAlias,
+    diagnostics: deps.diagnostics,
     scanner: {
+      lookupFile,
       areSameFilePaths,
       isExcludedPath: vaultAdapter.isExcludedPath?.bind(vaultAdapter),
-      listFiles: async () => {
-        const byPath = new Map<string, SyncVaultFile>();
-        for (const source of [vaultAdapter, vaultConfigSource]) {
-          for (const file of await source.listFiles()) byPath.set(file.path, file);
-        }
-        return [...byPath.values()];
-      },
+      listFiles: async () => [...await vaultAdapter.listFiles(), ...await vaultConfigSource.listFiles()],
     },
   });
   const pullDeps: SyncPullServiceDeps = {
     ...pipeline,
+    isDeviceFileExcluded,
     onLocalMutationQueued: host.notifyLocalChange,
     getDeviceFileRulesVersion: () => selection.version || undefined,
     assertFileRulesScanned: () => selection.assertScanned(),

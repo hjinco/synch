@@ -90,6 +90,7 @@ export type SyncDiagnosticEvent =
     }
   | {
       type: "local_file_queued";
+      source?: "scan" | "event";
       operation: SyncDiagnosticFileOperation;
       path: string;
       oldPath?: string;

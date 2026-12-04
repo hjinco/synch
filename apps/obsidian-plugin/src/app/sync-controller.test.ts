@@ -92,6 +92,38 @@ describe("SyncController", () => {
     },
   );
 
+  it("keeps synced photos omitted by Obsidian and records only confirmed scan deletes", async () => {
+    const plugin = createTestPlugin();
+    const diagnostics = new InMemorySyncDiagnostics("test");
+    const controller = createController({ plugin, diagnostics });
+    await controller.initializeStore("vault-1", new AbortController().signal);
+    const store = await createDexieSyncStore(plugin);
+    try {
+      for (let i = 0; i < 8; i++) {
+        const path = `Attachments/photo-${i}.jpg`;
+        const bytes = Uint8Array.of(255, 216, i);
+        await plugin.app.vault.adapter.writeBinary(path, bytes.buffer);
+        await store.upsertEntry({
+          entryId: `photo-${i}`, path, revision: 3, blobId: `blob-${i}`, hash: await hashBytes(bytes),
+          deleted: false, updatedAt: 1, localMtime: null, localSize: null,
+        });
+      }
+      expect(plugin.app.vault.getFiles()).toEqual([]);
+      await controller.syncNow();
+      expect(await store.listDirtyEntries()).toEqual([]);
+
+      await plugin.app.vault.adapter.remove("Attachments/photo-0.jpg");
+      await controller.syncNow();
+      expect(await store.listDirtyEntries()).toMatchObject([{ op: "delete", entryId: "photo-0", baseRevision: 3 }]);
+      expect(diagnostics.getSnapshot().text).toContain(
+        'local_file_queued operation="delete" path="Attachments/photo-0.jpg" source="scan"',
+      );
+    } finally {
+      await store.close();
+      await controller.stop();
+    }
+  });
+
   it("publishes the local store only after verifying its remote vault", async () => {
     const controller = createController();
     const { signal } = new AbortController();

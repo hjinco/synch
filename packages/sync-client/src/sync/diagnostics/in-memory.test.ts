@@ -33,7 +33,7 @@ describe("InMemorySyncDiagnostics", () => {
   it("records file paths and per-file sync flow", () => {
     const diagnostics = createDiagnostics();
 
-    diagnostics.record({ type: "local_file_queued", operation: "modify", path: "Projects/plan.md" });
+    diagnostics.record({ type: "local_file_queued", operation: "modify", path: "Projects/plan.md", source: "event" });
     diagnostics.record({
       type: "file_sync_started",
       direction: "upload",
@@ -49,7 +49,7 @@ describe("InMemorySyncDiagnostics", () => {
     });
 
     const text = diagnostics.getSnapshot().text;
-    expect(text).toContain('local_file_queued operation="modify" path="Projects/plan.md"');
+    expect(text).toContain('local_file_queued operation="modify" path="Projects/plan.md" source="event"');
     expect(text).toContain('file_sync_started direction="upload" operation="upsert" path="Projects/plan.md"');
     expect(text).toContain(
       'file_sync_completed direction="upload" operation="upsert" path="Projects/plan.md" revision=12',

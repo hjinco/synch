@@ -108,6 +108,7 @@ export function formatDiagnosticEvent(
       return createRecord(timestamp, "info", event.type, {
         operation: event.operation,
         path: event.path,
+        ...(event.source ? { source: event.source } : {}),
         ...(event.oldPath ? { oldPath: event.oldPath } : {}),
       });
     case "file_sync_started":
