@@ -1,0 +1,16 @@
+{
+  "name": "synch",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "build": "node scripts/obsidian-release/build.mjs",
+    "lint": "pnpm -C apps/obsidian-plugin lint",
+    "test": "pnpm -r --if-present run test --run",
+    "typecheck": "pnpm -r --if-present run typecheck"
+  },
+  "devDependencies": {
+    "@typescript/native-preview": "^7.0.0-dev.20260423.1",
+    "typescript": "^5.9.3"
+  }
+}

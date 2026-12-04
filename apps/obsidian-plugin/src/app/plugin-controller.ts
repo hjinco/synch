@@ -1,0 +1,1023 @@
+import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
+import { SharingModal } from "../ui/sharing/sharing-modal";
+import type { UserVisibleSyncProgress } from "@synch/sync-client/engine";
+import { Notice, type Plugin, TFolder } from "obsidian";
+
+import { SynchReadinessCoordinator } from "./readiness-coordinator";
+import { SynchPluginSessionStore } from "./session-store";
+import { SynchOrganizationRoleService } from "./organization-role-service";
+import { SynchSubscriptionService } from "./subscription-service";
+import { SynchPluginUpdateService } from "./update-service";
+import { defaultHttpClient } from "../adapters/http";
+import {
+  openExternalUrl,
+  SYNCH_DEVICE_LOGIN_RETURN_URI,
+} from "../adapters/external-browser";
+import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
+import {
+  RemoteVaultClient,
+  SharingClient,
+  SharingManager,
+  SyncAccessClient,
+  type SyncTokenResponse,
+  SyncTokenManager,
+  isRemoteVaultUnavailableError,
+  RemoteVaultManager,
+} from "@synch/sync-client/remote";
+
+import { getSynchLocale, t, type SynchErrorContextKey } from "../i18n";
+import { formatSynchErrorNotice } from "./status/error-notices";
+import { formatAuthNotice, formatAuthStatusLabel } from "./status/auth-status-label";
+import {
+  formatRemoteVaultNotice,
+  formatRemoteVaultStatusLabel,
+} from "./status/remote-vault-status-label";
+
+import { ObsidianAuthSessionTokenStore } from "../adapters/auth-session-storage";
+import { SynchPluginDataStore } from "../adapters/plugin-data";
+import type { SynchSettingsController } from "../ui/settings/controller";
+import { SynchSettingsStore } from "../settings/store";
+import { SynchRemoteVaultController } from "../ui/remote-vault/remote-vault-controller";
+import { SynchVersionHistoryController } from "../ui/version-history/version-history-controller";
+import { SynchConflictController } from "../ui/conflicts/conflict-controller";
+import type { ConflictAction } from "../ui/conflicts/conflict-files";
+import type { ConflictPreview } from "../ui/conflicts/conflict-preview";
+import type { SynchUiEvent } from "../ui/ui-events";
+import type { HistoryRequestSource, VersionHistoryViewState } from "../ui/version-history/version-history-view";
+import type {
+  SynchDeletedFile,
+  SynchDeletedFileCursor,
+  SynchDeletedFilesPage,
+  SynchDeletedFilesPurgeResult,
+  SynchDeletedFilesRestoreResult,
+  SynchEntryVersionCursor,
+  SynchBlockedSyncFile,
+  SynchCommunityPluginUpdateStatus,
+  SynchConflictFile,
+  SynchServerCompatibilityStatus,
+  SynchStorageDisplayState,
+  SynchStorageStatus,
+  SynchSubscriptionStatus,
+  SynchSyncLogs,
+  SynchSyncState,
+  SynchVersionPreview,
+} from "../ui/contracts";
+import {
+  normalizeSyncFileRules,
+  normalizeVaultPath,
+  type SyncFileRules,
+  type SyncConflictPolicy,
+  type VaultConfigSyncRules,
+  isReservedSyncPath,
+  type PresenceSelection,
+} from "@synch/sync-client/core";
+
+import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
+import type { SyncFailurePhase } from "@synch/sync-client/diagnostics";
+
+import { SyncController } from "./sync-controller";
+import type { PresenceRelay } from "../ui/presence/presence-relay";
+
+import { getStorageDisplayState as resolveStorageDisplayState } from "../adapters/storage-warning";
+
+export interface SynchPluginControllerDeps {
+  plugin: Plugin;
+  refreshUi: () => void;
+  emitUiEvent?: (event: SynchUiEvent) => void;
+}
+
+export class SynchPluginController implements SynchSettingsController {
+  private readonly lifetime = new AbortController();
+  private startup: Promise<void> | null = null;
+  private readonly plugin = this.deps.plugin;
+  private readonly diagnostics = new ObsidianSyncDiagnostics(this.plugin);
+  private diagnosticsUnsubscribe: (() => void) | null = null;
+  private readonly pluginDataStore = new SynchPluginDataStore(this.plugin);
+  private readonly settingsStore = new SynchSettingsStore(this.pluginDataStore);
+  private needsMoreStorage = false;
+  private readonly sessionStore = new SynchPluginSessionStore({
+    plugin: this.plugin,
+    refreshUi: () => {
+      this.refreshUi();
+    },
+  });
+  private readonly updateService = new SynchPluginUpdateService({
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    getPluginVersion: () => this.plugin.manifest.version,
+    refreshUi: () => {
+      this.refreshUi();
+    },
+    onPluginUpdateRequired: () => {
+      this.syncController.suspendVaultEvents();
+      this.syncController.stopAutoSyncAndMarkNotReady();
+    },
+    notify: (message, timeout) => {
+      new Notice(message, timeout);
+    },
+  });
+  private readonly organizationRoleService = new SynchOrganizationRoleService({
+    getOrganizationId: () => this.remoteVaultManager.getActiveSession()?.summary.organizationId,
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
+    getAuthSessionToken: () => this.authManager.getAuthSessionToken(),
+    refreshUi: () => this.refreshUi(),
+  });
+
+  private readonly subscriptionService = new SynchSubscriptionService({
+    getOrganizationId: () => this.remoteVaultManager.getActiveSession()?.summary.organizationId,
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
+    getAuthSessionToken: () => this.authManager.getAuthSessionToken(),
+    refreshUi: () => {
+      this.refreshUi();
+    },
+  });
+  private readonly authManager = new AuthManager({
+    sessionTokenStore: new ObsidianAuthSessionTokenStore(this.plugin),
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    authClient: new AuthClient(defaultHttpClient, "synch-obsidian-plugin"),
+    refreshUi: () => {
+      this.refreshUi();
+    },
+    getLocale: () => getSynchLocale(),
+    deviceLoginReturnUri: SYNCH_DEVICE_LOGIN_RETURN_URI,
+    openExternalUrl: (url) =>
+      openExternalUrl(url, { redirectLocalhost: true }),
+    notify: (event) => {
+      new Notice(
+        formatAuthNotice(event, this.authManager.getAuthStatus()),
+      );
+    },
+  });
+  private readonly remoteVaultManager = new RemoteVaultManager({
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    getAuthSessionToken: () => this.authManager.getAuthSessionToken(),
+    hasAuthenticatedSession: () => this.authManager.hasAuthenticatedSession(),
+    getStoredRemoteVaultId: () => this.sessionStore.getStoredRemoteVaultId(),
+    getStoredRemoteVaultKeySecret: () =>
+      this.sessionStore.getStoredRemoteVaultKeySecret(),
+    saveStoredRemoteVaultKeySecret: async (vault) => {
+      this.readinessCoordinator.connectionChanged("vault");
+      await this.sessionStore.saveStoredRemoteVaultKeySecret(vault);
+    },
+    refreshUi: () => {
+      this.refreshUi();
+    },
+    notify: (event) => {
+      new Notice(formatRemoteVaultNotice(event));
+    },
+    remoteVaultClient: new RemoteVaultClient(defaultHttpClient),
+  });
+  private readonly syncTokenManager = new SyncTokenManager({
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    getAuthSessionToken: () => this.authManager.getAuthSessionToken(),
+    getRemoteVaultId: () => this.remoteVaultManager.getRemoteVaultId(),
+    getLocalVaultId: async () => await this.syncController.readLocalVaultId(),
+    syncAccessClient: new SyncAccessClient(defaultHttpClient),
+  });
+  private readonly syncController = new SyncController({
+    plugin: this.plugin,
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    getSyncToken: async () => await this.getSyncTokenForActiveRemoteVault(),
+    invalidateSyncToken: () => {
+      this.clearSyncTokenState();
+    },
+    getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
+    getSyncFileRules: () => this.getSyncFileRules(),
+    getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
+    getSyncIntervalMs: () => this.getSyncIntervalMs(),
+    getConflictPolicy: () => this.getConflictPolicy(),
+    hasActiveRemoteVaultSession: () => this.hasActiveRemoteVaultSession(),
+    hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
+    hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
+    diagnostics: this.diagnostics,
+    notifyError: (error, phase) => {
+      this.notifyError(error, getErrorContextKeyForPhase(phase));
+    },
+    notify: (message, timeout) => {
+      new Notice(message, timeout);
+    },
+    formatSyncConflictNotice: (event) => {
+      if (event.reason === "remote_path_collision" && event.conflictPath) {
+        return t("sync.pathCollision", { path: event.conflictPath });
+      }
+
+      if (event.op === "upsert" && event.conflictPath) {
+        return t("sync.conflictLocalSaved", { path: event.conflictPath });
+      }
+
+      return t("sync.conflictRemoteKept", { path: event.originalPath });
+    },
+    formatRollbackDetectedNotice: (event) =>
+      t("sync.rollbackDetected", { path: event.path ?? event.entryId }),
+    onSyncStatusChange: () => {
+      if (this.syncController.getSyncState() === "up_to_date") {
+        this.clearStorageIssue();
+      }
+      this.emitUiEvent({ type: "sync-status-changed" });
+    },
+    onStorageStatusChange: () => {
+      this.emitUiEvent({ type: "storage-status-changed" });
+    },
+    onBlockedSyncFilesChange: () => {
+      this.emitUiEvent({ type: "file-size-blocked-changed" });
+    },
+    onSyncPaused: async () => {
+      await this.setSyncEnabled(false);
+    },
+    onStorageQuotaExceeded: async () => {
+      this.needsMoreStorage = true;
+      await this.setSyncEnabled(false);
+      this.emitUiEvent({ type: "storage-status-changed" });
+      new Notice(t("storage.quotaExceeded"));
+    },
+    onRemoteVaultUnavailable: async (error) => {
+      this.clearStorageIssue();
+      await this.readinessCoordinator.disconnectUnavailableRemoteVault(error);
+    },
+  });
+  private readonly readinessCoordinator = new SynchReadinessCoordinator({
+    syncController: this.syncController,
+    remoteVaultManager: this.remoteVaultManager,
+    sessionStore: this.sessionStore,
+    signal: this.lifetime.signal,
+    onStoreReady: () => this.versionHistoryController.updateStoreAvailability("ready"),
+    waitForStartup: () => this.waitForStartup(),
+    isPluginUpdateRequired: () => this.updateService.isPluginUpdateRequired(),
+    refreshAuthReadiness: async () => await this.authManager.refreshReadiness(),
+    isSyncEnabled: () => this.isSyncEnabled(),
+    clearSyncTokenState: () => {
+      this.clearSyncTokenState();
+    },
+    notifyError: (error, contextKey) => {
+      this.notifyError(error, contextKey);
+    },
+    emitUiEvent: (event) => {
+      this.emitUiEvent(event);
+    },
+  });
+  private readonly versionHistoryController = new SynchVersionHistoryController({
+    plugin: this.plugin,
+    syncController: this.syncController,
+    isSyncEnabled: () => this.isSyncEnabled(),
+    getSyncFileRules: () => this.getSyncFileRules(),
+    hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
+    hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
+    refreshUi: () => this.refreshUi(),
+  });
+  private readonly conflictController = new SynchConflictController({ plugin: this.plugin });
+  private readonly remoteVaultController = new SynchRemoteVaultController({
+    plugin: this.plugin,
+    remoteVaultManager: this.remoteVaultManager,
+    syncController: this.syncController,
+    clearSyncTokenState: () => {
+      this.clearSyncTokenState();
+    },
+    getApiBaseUrl: () => this.getApiBaseUrl(),
+    getSyncFileRules: () => this.getSyncFileRules(),
+    getStoredRemoteVaultId: () => this.sessionStore.getStoredRemoteVaultId(),
+    createVaultAccessContext: () => this.createVaultAccessContext(),
+    hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
+    initializeSyncStoreForActiveRemoteVault: async () => {
+      await this.readinessCoordinator.initializeSyncStoreForActiveRemoteVault();
+    },
+    ensureAutoSyncState: async () => {
+      await this.ensureAutoSyncState();
+    },
+    resetSyncConnection: async () => {
+      await this.readinessCoordinator.resetSyncConnection();
+    },
+    notifyError: (error, contextKey) => {
+      this.notifyError(error, contextKey);
+    },
+  });
+
+  constructor(private readonly deps: SynchPluginControllerDeps) {
+    this.diagnosticsUnsubscribe = this.diagnostics.subscribe(() => {
+      this.emitUiEvent({ type: "sync-log-changed" });
+    });
+  }
+
+  async initialize(layoutReady: Promise<void>): Promise<void> {
+    void this.diagnostics.initialize();
+    await this.pluginDataStore.initialize();
+    await this.sessionStore.migrateLegacySecrets();
+    await this.sessionStore.loadStoredRemoteVaultKeySecret();
+    this.initializeSettings();
+    const storedConnection = await this.syncController.readStoredConnection();
+    this.sessionStore.setStoredRemoteVaultId(storedConnection?.remoteVaultId ?? null);
+    if (!this.hasConnectedRemoteVault()) this.syncController.discardVaultEvents();
+    if (!this.lifetime.signal.aborted) {
+      this.startup = this.finishStartup(layoutReady);
+    }
+  }
+
+  /** Vault operations need the loaded file index and the initial server checks. */
+  async waitForStartup(): Promise<boolean> {
+    await this.startup;
+    return !this.lifetime.signal.aborted;
+  }
+
+  private async finishStartup(layoutReady: Promise<void>): Promise<void> {
+    const stopped = new Promise<void>((resolve) => {
+      this.lifetime.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    const checks = Promise.all([
+      layoutReady,
+      this.updateService.checkServerCompatibility(this.lifetime.signal),
+      this.authManager.initialize(),
+    ]);
+    await Promise.race([checks, stopped]);
+    this.startup = null;
+    this.refreshUi();
+  }
+
+  async stop(): Promise<void> {
+    this.lifetime.abort();
+    this.syncController.suspendVaultEvents();
+    this.diagnosticsUnsubscribe?.();
+    this.diagnosticsUnsubscribe = null;
+    await this.diagnostics.close(this.syncController.stop());
+  }
+
+  queueQuitInFlightSyncWait(
+    tasks: { addPromise: (promise: Promise<unknown>) => void },
+    timeoutMs: number,
+  ): void {
+    this.syncController.queueQuitInFlightSyncWait(tasks, timeoutMs);
+  }
+
+  registerVaultEvents(): void {
+    if (this.updateService.isPluginUpdateRequired()) {
+      return;
+    }
+
+    this.syncController.registerVaultEvents();
+  }
+
+  ensureAutoSyncState(): Promise<void> {
+    return this.readinessCoordinator.ensureAutoSyncState();
+  }
+
+  queueAutoSyncResume(): void {
+    this.readinessCoordinator.queueAutoSyncResume();
+  }
+
+  getCommunityPluginUpdateStatus(): SynchCommunityPluginUpdateStatus {
+    return this.updateService.getCommunityPluginUpdateStatus();
+  }
+
+  getServerCompatibilityStatus(): SynchServerCompatibilityStatus {
+    return this.updateService.getServerCompatibilityStatus();
+  }
+
+  async ensureCommunityPluginUpdateCheck(): Promise<void> {
+    await this.updateService.ensureCommunityPluginUpdateCheck();
+  }
+
+  async retryCommunityPluginUpdateCheck(): Promise<void> {
+    await this.updateService.retryCommunityPluginUpdateCheck();
+  }
+
+  getOrganizationRole(): string | null {
+    return this.organizationRoleService.getOrganizationRole();
+  }
+
+  isOrganizationRoleApiUnavailable(): boolean {
+    return this.organizationRoleService.isOrganizationRoleApiUnavailable();
+  }
+
+  async ensureOrganizationRoleCheck(): Promise<void> {
+    await this.organizationRoleService.ensureOrganizationRoleCheck();
+  }
+
+  getSubscriptionStatus(): SynchSubscriptionStatus {
+    return this.subscriptionService.getSubscriptionStatus();
+  }
+
+  async ensureSubscriptionStatusCheck(): Promise<void> {
+    await this.subscriptionService.ensureSubscriptionStatusCheck();
+  }
+
+  async retrySubscriptionStatusCheck(): Promise<void> {
+    await this.subscriptionService.retrySubscriptionStatusCheck();
+  }
+
+  openBillingManagementPage(): void {
+    this.subscriptionService.openBillingManagementPage();
+  }
+
+  openUpgradePage(): void {
+    this.subscriptionService.openUpgradePage();
+  }
+
+  getAuthStatusLabel(): string {
+    return this.startup ? t("loading") : formatAuthStatusLabel(this.authManager.getAuthStatus());
+  }
+
+  getAuthReadiness(): AuthReadiness | { state: "checking" } {
+    return this.startup ? { state: "checking" } : this.authManager.getReadiness();
+  }
+
+  hasAuthenticatedSession(): boolean {
+    return !this.startup && this.authManager.hasAuthenticatedSession();
+  }
+
+  isDeviceLoginInProgress(): boolean {
+    return this.authManager.isDeviceLoginInProgress();
+  }
+
+  cancelDeviceLogin(): void {
+    this.authManager.cancelDeviceLogin();
+  }
+
+  getRemoteVaultStatusLabel(): string {
+    return formatRemoteVaultStatusLabel(
+      this.remoteVaultManager.getRemoteVaultStatus(),
+    );
+  }
+
+  hasConnectedRemoteVault(): boolean {
+    return this.remoteVaultManager.hasConnectedRemoteVault();
+  }
+
+  getSyncState(): SynchSyncState {
+    if (this.updateService.isPluginUpdateRequired()) {
+      return "update_required";
+    }
+
+    return this.syncController.getSyncState();
+  }
+
+  getSyncPercent(): number {
+    return this.syncController.getSyncPercent();
+  }
+
+  getSyncProgress(): UserVisibleSyncProgress {
+    return this.syncController.getSyncProgress();
+  }
+
+  getSyncLogCount(): number {
+    return this.diagnostics.count;
+  }
+
+  getSyncLogs(): SynchSyncLogs {
+    return this.diagnostics.getSnapshot();
+  }
+
+  clearSyncLogs(): Promise<void> {
+    return this.diagnostics.clear();
+  }
+
+  subscribeSyncLogs(listener: () => void): () => void {
+    return this.diagnostics.subscribe(listener);
+  }
+
+  isSyncEnabled(): boolean {
+    return this.settingsStore.getSnapshot().syncEnabled;
+  }
+
+  private syncEnabledRequest = 0;
+
+  async setSyncEnabled(enabled: boolean): Promise<void> {
+    const request = ++this.syncEnabledRequest;
+    if (enabled && (!await this.waitForStartup() || request !== this.syncEnabledRequest)) return;
+    if (enabled && this.updateService.isPluginUpdateRequired()) {
+      new Notice(this.updateService.getPluginUpdateRequiredMessage());
+      this.syncController.stopAutoSyncAndMarkNotReady();
+      this.refreshUi();
+      return;
+    }
+
+    if (enabled && !this.isSyncEnabled() && this.hasConnectedRemoteVault() && this.hasAuthenticatedSession()) {
+      const vaultId = this.remoteVaultManager.getRemoteVaultId() ?? this.sessionStore.getStoredRemoteVaultId();
+      const apiBaseUrl = this.getApiBaseUrl();
+      const sessionToken = this.authManager.getAuthSessionToken();
+      if (vaultId) {
+        try {
+          const connection = await this.syncController.readStoredConnection();
+          if (!connection || connection.remoteVaultId !== vaultId) return;
+          await new SyncAccessClient(defaultHttpClient).issueSyncToken(
+            apiBaseUrl, sessionToken,
+            { vaultId, localVaultId: connection.localVaultId, resumeSync: true },
+          );
+        } catch (error) {
+          if (request === this.syncEnabledRequest) this.notifyError(error, "error.autoSyncResume");
+          return;
+        }
+        if (request !== this.syncEnabledRequest || apiBaseUrl !== this.getApiBaseUrl() ||
+            sessionToken !== this.authManager.getAuthSessionToken() ||
+            vaultId !== (this.remoteVaultManager.getRemoteVaultId() ?? this.sessionStore.getStoredRemoteVaultId())) return;
+        this.clearSyncTokenState();
+      }
+    }
+
+    const changed = await this.settingsStore.updateSyncEnabled(enabled);
+    if (!enabled) {
+      this.syncController.stopAutoSyncAndMarkPaused();
+      if (changed) {
+        this.refreshUi();
+      }
+      return;
+    }
+
+    if (changed) {
+      this.refreshUi();
+    }
+    await this.ensureAutoSyncState();
+    if (changed && this.isSyncEnabled()) this.versionHistoryController.refreshWaitingViews();
+  }
+
+  getConflictPolicy(): SyncConflictPolicy {
+    return this.settingsStore.getSnapshot().conflictPolicy;
+  }
+
+  async setConflictPolicy(value: SyncConflictPolicy): Promise<void> {
+    if (await this.settingsStore.updateConflictPolicy(value)) {
+      this.refreshUi();
+    }
+  }
+
+  getSyncIntervalMs(): number {
+    return this.settingsStore.getSnapshot().syncIntervalMs;
+  }
+
+  async setSyncIntervalMs(value: number): Promise<void> {
+    const changed = await this.settingsStore.updateSyncIntervalMs(value);
+    if (!changed) {
+      return;
+    }
+
+    this.refreshUi();
+    if (this.isSyncEnabled()) {
+      await this.ensureAutoSyncState();
+    }
+  }
+
+  async syncNow(): Promise<void> {
+    await this.readinessCoordinator.runWhenReady(() => this.syncController.syncNow());
+  }
+
+  getStorageStatus(): SynchStorageStatus | null {
+    return this.syncController.getStorageStatus();
+  }
+
+  getStorageDisplayState(): SynchStorageDisplayState {
+    return resolveStorageDisplayState(
+      this.syncController.getStorageStatus(),
+      this.needsMoreStorage,
+    );
+  }
+
+  getApiBaseUrl(): string {
+    return this.settingsStore.getSnapshot().apiBaseUrl;
+  }
+
+  watchStorageStatus(): void {
+    this.syncController.watchStorageStatus();
+  }
+
+  unwatchStorageStatus(): void {
+    this.syncController.unwatchStorageStatus();
+  }
+
+  async getPresenceEntryId(path: string): Promise<string | null> {
+    try {
+      if (!this.syncController.shouldSyncPath(path)) {
+        return null;
+      }
+      return await this.syncController.getEntryIdForPath(path);
+    } catch {
+      return null;
+    }
+  }
+
+  async getPresencePath(entryId: string): Promise<string | null> {
+    try {
+      const path = await this.syncController.getPathForEntryId(entryId);
+      return path && this.syncController.shouldSyncPath(path) ? path : null;
+    } catch {
+      return null;
+    }
+  }
+
+  setPresenceRelay(relay: PresenceRelay | null): void {
+    this.syncController.setPresenceRelay(relay);
+  }
+
+  watchPresence(entryIds: string[]): void {
+    this.syncController.watchPresence(entryIds);
+  }
+
+  unwatchPresence(): void {
+    this.syncController.unwatchPresence();
+  }
+
+  updatePresence(entryId: string, selection: PresenceSelection): void {
+    this.syncController.updatePresence(entryId, selection);
+  }
+
+  clearPresence(): void {
+    this.syncController.clearPresence();
+  }
+
+  private cachedFileRules?: { source: SyncFileRules; configDir: string; normalized: SyncFileRules };
+
+  getSyncFileRules(): SyncFileRules {
+    const source = this.settingsStore.getSnapshot().fileRules;
+    const configDir = this.configDir();
+    if (this.cachedFileRules?.source !== source || this.cachedFileRules.configDir !== configDir) {
+      this.cachedFileRules = { source, configDir, normalized: normalizeSyncFileRules(source, configDir) };
+    }
+    return this.cachedFileRules.normalized;
+  }
+
+  getVaultConfigSyncRules(): VaultConfigSyncRules {
+    return this.settingsStore.getSnapshot().vaultConfigSync;
+  }
+
+  listSelectableExcludedFolderPaths(): string[] {
+    return this.plugin.app.vault
+      .getAllLoadedFiles()
+      .filter((file): file is TFolder => file instanceof TFolder)
+      .map((folder) => folder.path)
+      .filter((path) => path.length > 0)
+      .filter((path) => !path.split("/").some((segment) => segment.startsWith(".")))
+      .sort((left, right) => left.localeCompare(right));
+  }
+
+  async updateSyncFileRule<K extends keyof SyncFileRules>(
+    key: K,
+    value: SyncFileRules[K],
+  ): Promise<void> {
+    await this.updateSyncFileRules({
+      [key]: value,
+    });
+  }
+
+  async updateExcludedFolders(paths: string[]): Promise<void> {
+    await this.updateSyncFileRules({
+      excludedFolders: paths,
+    });
+  }
+
+  async updateIncludedHiddenFolders(paths: string[]): Promise<void> {
+    await this.updateSyncFileRules({
+      includedHiddenFolders: paths,
+    });
+  }
+
+  async updateVaultConfigSyncRule<K extends keyof VaultConfigSyncRules>(
+    key: K,
+    value: VaultConfigSyncRules[K],
+  ): Promise<void> {
+    await this.updateVaultConfigSyncRules({
+      ...this.getVaultConfigSyncRules(),
+      [key]: value,
+    });
+  }
+
+  async listSelectableIncludedHiddenFolderPaths(): Promise<string[]> {
+    const folders: string[] = [];
+    await this.collectSelectableHiddenFolders("", folders);
+    return folders.sort((left, right) => left.localeCompare(right));
+  }
+
+  async updateApiBaseUrl(value: string): Promise<void> {
+    if (this.hasAuthenticatedSession()) {
+      throw new Error("Sign out before changing the API server.");
+    }
+    if (this.isDeviceLoginInProgress()) {
+      throw new Error("Finish or cancel sign-in before changing the API server.");
+    }
+    if (this.hasConnectedRemoteVault()) {
+      throw new Error("Disconnect the current vault before changing the API server.");
+    }
+
+    const changed = await this.settingsStore.updateApiBaseUrl(value);
+    if (changed) {
+      this.readinessCoordinator.connectionChanged("vault");
+      this.updateService.clearCommunityPluginUpdateStatus();
+      this.refreshUi();
+    }
+  }
+
+  async getSyncTokenForActiveRemoteVault(): Promise<SyncTokenResponse> {
+    const signal = this.readinessCoordinator.connectionSignal;
+    try {
+      const token = await this.syncTokenManager.getTokenForActiveRemoteVault();
+      if (!signal.aborted) return token;
+    } catch (error) {
+      if (!signal.aborted) {
+        if (isRemoteVaultUnavailableError(error)) {
+          await this.readinessCoordinator.disconnectUnavailableRemoteVault(error);
+        }
+        throw error;
+      }
+    }
+    throw new DOMException("The vault connection changed.", "AbortError");
+  }
+
+  async beginDeviceLogin(): Promise<void> {
+    const previousToken = this.authManager.getAuthSessionToken();
+    let loginStarted = false;
+
+    try {
+      loginStarted = await this.authManager.beginDeviceLogin();
+    } finally {
+      if (loginStarted) {
+        if (previousToken !== this.authManager.getAuthSessionToken()) {
+          this.readinessCoordinator.connectionChanged("authentication");
+        }
+        this.subscriptionService.clearSubscriptionStatus();
+        this.clearSyncTokenState();
+        await this.ensureAutoSyncState();
+      }
+    }
+  }
+
+  async signOutDevice(): Promise<void> {
+    try {
+      await this.remoteVaultController.disconnectRemoteVault();
+      await this.authManager.signOutDevice();
+    } finally {
+      this.subscriptionService.clearSubscriptionStatus();
+      this.clearSyncTokenState();
+      this.remoteVaultManager.clearSession();
+      await this.sessionStore.saveStoredRemoteVaultKeySecret(null);
+      await this.readinessCoordinator.resetSyncConnection();
+      this.clearStorageIssue();
+    }
+  }
+
+  private clearSyncTokenState(): void {
+    this.syncTokenManager.clear();
+  }
+
+  async createRemoteVaultFromPrompt(): Promise<void> {
+    await this.remoteVaultController.createRemoteVaultFromPrompt();
+  }
+
+  async connectRemoteVaultFromPrompt(): Promise<void> {
+    await this.remoteVaultController.connectRemoteVaultFromPrompt();
+  }
+
+  private async createVaultAccessContext() {
+    const apiBaseUrl = this.getApiBaseUrl();
+    const token = this.authManager.getAuthSessionToken();
+    const isCurrentAccount = () => this.getApiBaseUrl() === apiBaseUrl && this.authManager.getAuthSessionToken() === token;
+    const user = await new AuthClient(defaultHttpClient, "synch-obsidian-plugin").getAuthenticatedUser(apiBaseUrl, token);
+    if (!isCurrentAccount()) throw new Error(t("sharing.accountChanged"));
+    if (!user) throw new Error("Sign in before managing vault access.");
+    const manager = new SharingManager(new SharingClient(defaultHttpClient, apiBaseUrl, token), user.userId, new ObsidianKeyReceiverStore(this.plugin));
+    return { manager, isCurrentAccount };
+  }
+
+  async openVaultSharing(): Promise<void> {
+    try {
+      const { manager, isCurrentAccount } = await this.createVaultAccessContext();
+      const apiBaseUrl = manager.client.apiBaseUrl;
+      new SharingModal(this.plugin.app, manager, () => this.remoteVaultManager.getActiveSession(), isCurrentAccount, () => {
+        const url = new URL("/organizations", apiBaseUrl);
+        const organizationId = this.remoteVaultManager.getActiveSession()?.summary.organizationId;
+        if (organizationId) url.searchParams.set("organizationId", organizationId);
+        url.searchParams.set("lang", getSynchLocale());
+        openExternalUrl(url.toString());
+      }).open();
+    } catch (error) { this.notifyError(error, "error.vaultConnection"); }
+  }
+
+  openRemoteVaultManagementPage(): void {
+    this.remoteVaultController.openRemoteVaultManagementPage();
+  }
+
+  async disconnectRemoteVault(): Promise<void> {
+    await this.remoteVaultController.disconnectRemoteVault();
+    this.clearStorageIssue();
+  }
+
+  async openVersionHistoryPane(): Promise<void> {
+    await this.versionHistoryController.openPane();
+  }
+
+  async ensureVersionHistoryPane(): Promise<void> {
+    await this.versionHistoryController.ensurePane();
+  }
+
+  async openConflictPane(): Promise<void> {
+    await this.conflictController.openPane();
+  }
+
+  refreshConflictViews(paths?: readonly string[]): void {
+    this.conflictController.refreshViews(paths);
+  }
+
+  // `SynchConflictView` talks to the plugin through this surface; the conflict
+  // controller already implements it, so these stay thin delegations.
+
+  async listConflicts(): Promise<SynchConflictFile[]> {
+    return await this.conflictController.listConflicts();
+  }
+
+  async previewConflict(
+    copyPath: string,
+  ): Promise<ConflictPreview> {
+    return await this.conflictController.previewConflict(copyPath);
+  }
+
+  async resolveConflict(copyPath: string, action: ConflictAction, preview: ConflictPreview): Promise<void> {
+    await this.conflictController.resolveConflict(copyPath, action, preview);
+  }
+
+  hideConflict(copyPath: string): void {
+    this.conflictController.hideConflict(copyPath);
+  }
+
+  async listActiveFileVersions(
+    before: SynchEntryVersionCursor | null,
+    limit: number,
+    source: HistoryRequestSource,
+  ): Promise<VersionHistoryViewState> {
+    return await this.versionHistoryController.listActiveFileVersions(before, limit, source);
+  }
+
+  async previewActiveFileVersion(versionId: string): Promise<SynchVersionPreview> {
+    return await this.versionHistoryController.previewActiveFileVersion(versionId);
+  }
+
+  async restoreActiveFileVersion(versionId: string): Promise<void> {
+    return await this.versionHistoryController.restoreActiveFileVersion(versionId);
+  }
+
+  async listDeletedFiles(
+    before: SynchDeletedFileCursor | null,
+    limit: number,
+  ): Promise<SynchDeletedFilesPage> {
+    return await this.versionHistoryController.listDeletedFiles(before, limit);
+  }
+
+  async listBlockedSyncFiles(): Promise<SynchBlockedSyncFile[]> {
+    return await this.syncController.listBlockedSyncFiles();
+  }
+
+  async previewDeletedFile(
+    entryId: string,
+    fallbackPath: string,
+  ): Promise<SynchVersionPreview> {
+    return await this.versionHistoryController.previewDeletedFile(
+      entryId,
+      fallbackPath,
+    );
+  }
+
+  async restoreDeletedFiles(
+    files: SynchDeletedFile[],
+  ): Promise<SynchDeletedFilesRestoreResult> {
+    return await this.versionHistoryController.restoreDeletedFiles(files);
+  }
+
+  async purgeDeletedFiles(
+    files: SynchDeletedFile[],
+  ): Promise<SynchDeletedFilesPurgeResult> {
+    return await this.versionHistoryController.purgeDeletedFiles(files);
+  }
+
+  finishVersionHistoryStartup(): void {
+    this.versionHistoryController.updateStoreAvailability("unavailable");
+  }
+
+  refreshVersionHistoryViews(): void {
+    this.versionHistoryController.refreshViews();
+  }
+
+  private refreshUi(): void {
+    if (!this.lifetime.signal.aborted) this.deps.refreshUi();
+  }
+
+  private emitUiEvent(event: SynchUiEvent): void {
+    if (this.lifetime.signal.aborted) return;
+    if (this.deps.emitUiEvent) {
+      this.deps.emitUiEvent(event);
+      return;
+    }
+
+    this.refreshUi();
+  }
+
+  private notifyError(error: unknown, contextKey: SynchErrorContextKey): void {
+    new Notice(formatSynchErrorNotice(error, contextKey));
+  }
+
+  private getActiveRemoteVaultKey(): Uint8Array {
+    const session = this.remoteVaultManager.getActiveSession();
+    if (!session) {
+      throw new Error("Vault session is not loaded.");
+    }
+
+    return session.remoteVaultKey;
+  }
+
+  private initializeSettings(): void {
+    try {
+      this.settingsStore.initialize();
+    } catch (error) {
+      this.notifyError(error, "error.pluginSettingsInitialization");
+    }
+  }
+
+  private clearStorageIssue(): void {
+    if (!this.needsMoreStorage) {
+      return;
+    }
+
+    this.needsMoreStorage = false;
+    this.emitUiEvent({ type: "storage-status-changed" });
+  }
+
+  private async updateSyncFileRules(changes: Partial<SyncFileRules>): Promise<void> {
+    await this.syncController.updateDeviceFileRules(async (onChange) => {
+      const changed = await this.settingsStore.updateFileRules(
+        { ...this.getSyncFileRules(), ...changes }, this.configDir(), onChange,
+      );
+      if (!changed) return false;
+      if (this.isSyncEnabled()) return true;
+      this.syncController.stopAutoSyncAndMarkPaused();
+      return false;
+    });
+  }
+
+  private async updateVaultConfigSyncRules(
+    nextRules: VaultConfigSyncRules,
+  ): Promise<void> {
+    const changed = await this.settingsStore.updateVaultConfigSyncRules(nextRules);
+    if (!changed) {
+      return;
+    }
+
+    if (!this.isSyncEnabled()) {
+      this.syncController.stopAutoSyncAndMarkPaused();
+      return;
+    }
+
+    await this.syncController.reconcileAfterFileRuleChange();
+  }
+
+  private hasActiveRemoteVaultSession(): boolean {
+    return this.remoteVaultManager.getActiveSession() !== null;
+  }
+
+  private async collectSelectableHiddenFolders(
+    folder: string,
+    result: string[],
+  ): Promise<void> {
+    let listed: { folders: string[] };
+    try {
+      listed = await this.plugin.app.vault.adapter.list(folder);
+    } catch {
+      return;
+    }
+
+    for (const child of listed.folders) {
+      const normalized = normalizeVaultPath(child);
+      if (
+        !normalized ||
+        isReservedSyncPath(normalized, this.configDir())
+      ) {
+        continue;
+      }
+
+      if (normalized.split("/").some((segment) => segment.startsWith("."))) {
+        result.push(normalized);
+      }
+
+      await this.collectSelectableHiddenFolders(normalized, result);
+    }
+  }
+
+  private configDir(): string {
+    return this.plugin.app.vault.configDir;
+  }
+}
+
+function getErrorContextKeyForPhase(
+  phase: SyncFailurePhase,
+): SynchErrorContextKey {
+  switch (phase) {
+    case "store_initialization":
+      return "error.localSyncStoreInitialization";
+    case "auto_sync_initialization":
+      return "error.autoSyncInitialization";
+    case "auto_sync_resume":
+      return "error.autoSyncResume";
+    case "sync_event_handling":
+      return "error.syncEventHandling";
+    case "file_rule_update":
+      return "error.syncFileRuleUpdate";
+    case "local_state_reset":
+      return "error.localSyncStateReset";
+    case "hidden_folder_scan":
+      return "error.hiddenFolderScan";
+    case "auto_sync":
+      return "error.autoSync";
+  }
+}

@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from "vitest";
+import { createState, createStatusPlugin } from "./__tests__/status-helpers";
+
+import { t } from "../../i18n";
+import {
+  getStatusBarIcon,
+  getStatusBarStateClass,
+  SynchStatusBar,
+} from "./status-bar";
+import type {
+  SynchSyncState,
+} from "../contracts";
+
+function expectElementState(
+  item: HTMLElement,
+  syncState: SynchSyncState,
+  percent: number,
+): void {
+  expect(item.classList).toContain("synch-status-bar");
+  expect(item.classList).toContain(getStatusBarStateClass(syncState));
+  expect(item.hasAttribute("title")).toBe(false);
+  expect(item.getAttribute("aria-label")).toBe(expectedSyncStatusLabel(syncState, percent));
+  expect(item.getAttribute("data-synch-sync-state")).toBe(syncState);
+  expect(item.getAttribute("data-synch-sync-percent")).toBe(String(percent));
+  expect(item.getAttribute("data-synch-storage-warning")).toBe("false");
+  expect(item.getAttribute("data-synch-storage-state")).toBe("normal");
+  expect(item.children[0].getAttribute("data-icon")).toBe(getStatusBarIcon(syncState));
+}
+
+function expectedSyncStatusLabel(syncState: SynchSyncState, percent: number): string {
+  if (syncState === "update_required") {
+    return t("plugin.updateRequiredStatus");
+  }
+
+  if (syncState === "paused") {
+    return t("sync.state.paused");
+  }
+
+  if (syncState === "reconciling") {
+    return t("sync.state.reconciling");
+  }
+
+  return t("sync.status", {
+    label: t(`sync.state.${syncState}`),
+    percent,
+  });
+}
+
+function renderStatusBar(...args: Parameters<typeof createState>) {
+  const plugin = createStatusPlugin();
+  new SynchStatusBar(plugin, createState(...args)).initialize();
+  return plugin;
+}
+
+describe("SynchStatusBar", () => {
+  it("creates a custom Synch status bar item", () => {
+    const plugin = renderStatusBar("syncing", 37);
+
+    expect(plugin.addedStatusBarItems).toHaveLength(1);
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.textContent).toBe("");
+    expect(item.getAttribute("role")).toBe("button");
+    expect(item.children).toHaveLength(1);
+    expect(item.children[0].classList).toContain("synch-status-bar-icon");
+    expect(item.children[0].getAttribute("aria-hidden")).toBe("true");
+    expectElementState(item, "syncing", 37);
+  });
+
+  it("does not require the native Obsidian sync status bar item", () => {
+    const plugin = renderStatusBar("offline", 0);
+
+    expect(plugin.addedStatusBarItems).toHaveLength(1);
+    expectElementState(plugin.addedStatusBarItems[0], "offline", 0);
+  });
+
+  it("opens the Synch settings tab when clicked", () => {
+    const plugin = renderStatusBar("up_to_date", 100);
+    plugin.addedStatusBarItems[0].click();
+
+    expect(plugin.openedSettings).toEqual(["open", "synch"]);
+  });
+
+  it.each([
+    ["not_ready", 0],
+    ["paused", 0],
+    ["pending", 100],
+    ["reconciling", 100],
+    ["syncing", 37],
+    ["offline", 0],
+    ["reconnecting", 0],
+    ["up_to_date", 100],
+    ["attention_needed", 0],
+  ] satisfies Array<[SynchSyncState, number]>)(
+    "maps %s to status bar attributes and classes",
+    (syncState, percent) => {
+      const plugin = renderStatusBar(syncState, percent);
+
+      expectElementState(plugin.addedStatusBarItems[0], syncState, percent);
+    },
+  );
+
+  it("shows a storage warning without changing the sync state", () => {
+    const plugin = renderStatusBar("up_to_date", 100, { storageUsedBytes: 95, storageLimitBytes: 100 });
+
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.classList).toContain("synch-status-up-to-date");
+    expect(item.classList).toContain("synch-status-storage-warning");
+    expect(item.getAttribute("aria-label")).toBe(t("status.storageAlmostFull"));
+    expect(item.getAttribute("data-synch-sync-state")).toBe("up_to_date");
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
+  it("shows when more storage is needed after the quota is exceeded", () => {
+    const plugin = renderStatusBar(
+      "paused",
+      0,
+      { storageUsedBytes: 101, storageLimitBytes: 100 },
+      "needs_more_storage",
+    );
+
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.classList).toContain("synch-status-paused");
+    expect(item.classList).toContain("synch-status-storage-needs-more");
+    expect(item.classList).not.toContain("synch-status-storage-warning");
+    expect(item.getAttribute("aria-label")).toBe(t("storage.needsMore"));
+    expect(item.getAttribute("data-synch-storage-warning")).toBe("true");
+    expect(item.getAttribute("data-synch-storage-state")).toBe("needs_more_storage");
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+  });
+
+  it("shows plugin update required as an alert state", () => {
+    const plugin = renderStatusBar("update_required", 0);
+
+    const item = plugin.addedStatusBarItems[0];
+    expect(item.classList).toContain("synch-status-update-required");
+    expect(item.getAttribute("aria-label")).toBe(t("plugin.updateRequiredStatus"));
+    expect(item.getAttribute("data-synch-sync-state")).toBe("update_required");
+    expect(item.children[0].getAttribute("data-icon")).toBe("triangle-alert");
+  });
+});

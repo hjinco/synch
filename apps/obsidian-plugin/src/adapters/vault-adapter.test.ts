@@ -1,0 +1,181 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
+import { createTestPlugin } from "../test-support/test-plugin";
+import { ObsidianSyncVaultAdapter } from "./vault-adapter";
+
+function createAdapter() {
+  const plugin = createTestPlugin();
+  return { plugin, adapter: new ObsidianSyncVaultAdapter(plugin, () => DEFAULT_SYNC_FILE_RULES) };
+}
+
+describe("ObsidianSyncVaultAdapter", () => {
+  it("finds attachments on disk even when the vault index omits them", async () => {
+    const { adapter } = createAdapter();
+    const path = "Attachments/photo.jpg";
+    const bytes = Uint8Array.of(1, 2, 3);
+    await adapter.writeBinary(path, bytes);
+    expect(await adapter.listFiles()).toEqual([]);
+    const file = await adapter.lookupFile(path);
+    expect(file).toMatchObject({ path, size: 3 });
+    expect(await file?.readBytes()).toEqual(bytes);
+    expect(await adapter.lookupFile("missing.jpg")).toBeNull();
+  });
+
+  it("returns the stored spelling of each path segment for an unlisted alias", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    await adapter.mkdir("Private");
+    await adapter.writeText("Private/Photo.jpg", "photo");
+    const stat = await storage.stat("Private/Photo.jpg");
+    vi.spyOn(storage, "stat").mockResolvedValue(stat);
+    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) =>
+      !sensitive || path === "Private" || path === "Private/Photo.jpg");
+
+    const file = await adapter.lookupFile("private/photo.jpg");
+    expect(file?.path).toBe("Private/Photo.jpg");
+    expect(await file?.readBytes()).toEqual(new TextEncoder().encode("photo"));
+  });
+
+  it("resolves existing folders before a download creates a new path", async () => {
+    const { plugin, adapter } = createAdapter();
+    await adapter.mkdir("Private");
+    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(async (path, sensitive) =>
+      path === "Private" || (!sensitive && path === "private"));
+    expect(await adapter.resolvePath("private/new/photo.jpg")).toBe("Private/new/photo.jpg");
+    expect(await adapter.resolvePath("other/new/photo.jpg")).toBe("other/new/photo.jpg");
+  });
+
+  it("refuses to infer deletion from conflicting or failed storage checks", async () => {
+    const { plugin, adapter } = createAdapter();
+    await adapter.writeText("note.md", "body");
+    vi.spyOn(plugin.app.vault.adapter, "stat")
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(adapter.lookupFile("note.md")).rejects.toThrow("Cannot confirm");
+    await expect(adapter.lookupFile("note.md")).rejects.toThrow("storage unavailable");
+  });
+
+  it("reads the current size and modification time from disk for upload checks", async () => {
+    const { plugin, adapter } = createAdapter();
+    vi.spyOn(plugin.app.vault.adapter, "stat")
+      .mockResolvedValueOnce({ type: "file", size: 7, mtime: 10, ctime: 1 })
+      .mockResolvedValueOnce({ type: "file", size: 7, mtime: 11, ctime: 1 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11 });
+  });
+
+  it("compares the current note inside the host update and preserves newer content", async () => {
+    const { plugin, adapter } = createAdapter();
+    const note = "\uFEFFnewer content";
+    await adapter.writeText("note.md", note);
+    expect(await adapter.writeTextIfUnchanged("note.md", "older content", "merge")).toBe(false);
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe(note);
+    expect(await adapter.writeTextIfUnchanged("note.md", note, "\uFEFFmerge")).toBe(true);
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("\uFEFFmerge");
+    expect(await adapter.writeTextIfUnchanged("missing.md", note, "merge")).toBe(false);
+    await adapter.mkdir("folder");
+    expect(await adapter.writeTextIfUnchanged("folder", note, "merge")).toBe(false);
+  });
+
+  it("preserves malformed UTF-8 even when a lossy read would match the source text", async () => {
+    const { plugin, adapter } = createAdapter();
+    const malformed = Uint8Array.of(97, 255, 98);
+    const process = vi.spyOn(plugin.app.vault.adapter, "process");
+    await adapter.writeBinary("note.md", malformed);
+    expect(await adapter.writeTextIfUnchanged("note.md", "a\uFFFDb", "merged")).toBe(false);
+    expect(await adapter.readBytes("note.md")).toEqual(malformed);
+    await adapter.writeText("note.md", "a\uFFFDb");
+    expect(await adapter.writeTextIfUnchanged("note.md", "a\uFFFDb", "merged")).toBe(false);
+    expect(adapter.canCompareTextForWrite(malformed)).toBe(false);
+    expect(adapter.canCompareTextForWrite(new TextEncoder().encode("a\uFFFDb"))).toBe(false);
+    expect(process).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes aliases of parent folders from separate files on a case-sensitive vault", async () => {
+    const { plugin, adapter } = createAdapter();
+    await adapter.writeText("Notes/a.md", "first");
+    await adapter.writeText("notes/a.md", "second");
+    await adapter.mkdir("Notes");
+    await adapter.mkdir("notes");
+    expect(await adapter.areSameFilePaths("Notes/a.md", "notes/a.md")).toBe(false);
+
+    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(async (path, sensitive) =>
+      !sensitive || path !== "notes");
+    expect(await adapter.areSameFilePaths("Notes/a.md", "notes/a.md")).toBe(true);
+  });
+
+  it("counts hidden siblings before renaming a parent folder", async () => {
+    const { adapter } = createAdapter();
+    await adapter.writeText("Notes/a.md", "note");
+    expect(await adapter.isOnlyChild("Notes/a.md")).toBe(true);
+    await adapter.writeText("Notes/.hidden", "local only");
+    expect(await adapter.isOnlyChild("Notes/a.md")).toBe(false);
+  });
+
+  it("preserves a file created while an interrupted download is being installed", async () => {
+    const { plugin, adapter } = createAdapter();
+    const copy = plugin.app.vault.adapter.copy.bind(plugin.app.vault.adapter);
+    vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (source, path) => {
+      await adapter.writeText(path, "new edit");
+      await copy(source, path);
+    });
+    const payload = Uint8Array.of(1, 2);
+    expect(await adapter.writeBytesIfAbsent("note.md", payload, "operation")).toBe(false);
+    expect(await plugin.app.vault.adapter.read("note.md")).toBe("new edit");
+    expect(await adapter.writeBytesIfAbsent("download.bin", payload, "operation")).toBe(true);
+    expect(await adapter.readBytes("download.bin")).toEqual(payload);
+    expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
+  it("treats a note below a replaced parent as missing and propagates I/O errors", async () => {
+    const { plugin, adapter } = createAdapter();
+    const stat = vi.spyOn(plugin.app.vault.adapter, "stat");
+    stat.mockRejectedValueOnce(Object.assign(new Error("not a directory"), { code: "ENOTDIR" }));
+    expect(await adapter.statKind("replaced/note.md")).toBe(null);
+    const failure = Object.assign(new Error("unavailable"), { code: "EIO" });
+    stat.mockRejectedValueOnce(failure);
+    await expect(adapter.statKind("note.md")).rejects.toBe(failure);
+  });
+
+  it.each([
+    Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
+    new Error("Native copy failed"),
+  ])("propagates a copy error after it writes a partial destination (%s)", async (failure) => {
+    const { plugin, adapter } = createAdapter();
+    const partial = Uint8Array.of(1);
+    vi.spyOn(plugin.app.vault.adapter, "copy").mockImplementationOnce(async (_source, path) => {
+      await adapter.writeBinary(path, partial);
+      throw failure;
+    });
+    await expect(adapter.writeBytesIfAbsent("download.bin", Uint8Array.of(1, 2), "operation")).rejects.toBe(failure);
+    expect(await adapter.readBytes("download.bin")).toEqual(partial);
+    expect((await plugin.app.vault.adapter.list(plugin.manifest.dir!)).files).toEqual([]);
+  });
+
+  it("lists files from included hidden folders through the adapter", async () => {
+    const plugin = createTestPlugin();
+    await plugin.app.vault.adapter.mkdir(".assets");
+    await plugin.app.vault.adapter.mkdir(".assets/nested");
+    await plugin.app.vault.adapter.writeBinary(
+      ".assets/nested/file.md",
+      new TextEncoder().encode("hidden").buffer,
+    );
+    await plugin.app.vault.adapter.mkdir(".git");
+    await plugin.app.vault.adapter.writeBinary(
+      ".git/config",
+      new TextEncoder().encode("ignored").buffer,
+    );
+    const adapter = new ObsidianSyncVaultAdapter(plugin, () => ({
+      ...DEFAULT_SYNC_FILE_RULES,
+      includedHiddenFolders: [".assets", ".git"],
+    }));
+
+    const files = await adapter.listFiles();
+
+    expect(files.map((file) => file.path)).toEqual([".assets/nested/file.md"]);
+    await expect(files[0]?.readBytes()).resolves.toEqual(
+      new TextEncoder().encode("hidden"),
+    );
+  });
+});

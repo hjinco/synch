@@ -1,0 +1,66 @@
+import { requestAuthenticatedJson } from "../http/authenticated-json";
+import {
+  stripTrailingSlash,
+  type HttpClient,
+} from "../http/request";
+import { remoteVaultUnavailableFromApiError } from "./unavailable";
+import { SharingClient } from "../sharing/client";
+import type {
+  CreateRemoteVaultResponse,
+  RemoteVaultBootstrapResponse,
+  RemoteVaultKeyWrapper,
+  RemoteVaultSummaryResponse,
+} from "./types";
+
+export class RemoteVaultClient {
+  constructor(private readonly httpClient: HttpClient) {}
+
+  async listRemoteVaults(
+    apiBaseUrl: string,
+    sessionToken: string,
+  ): Promise<RemoteVaultSummaryResponse> {
+    return await requestAuthenticatedJson<RemoteVaultSummaryResponse>(this.httpClient, {
+      url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
+      token: sessionToken,
+      failureMessage: vaultRequestFailure,
+    });
+  }
+
+  async listOrganizations(apiBaseUrl: string, sessionToken: string): Promise<{ id: string; name: string; role: string }[]> {
+    return new SharingClient(this.httpClient, apiBaseUrl, sessionToken).organizationSummaries();
+  }
+
+  async createRemoteVault(
+    apiBaseUrl: string,
+    sessionToken: string,
+    input: { name: string; organizationId?: string; initialWrapper: RemoteVaultKeyWrapper },
+  ): Promise<CreateRemoteVaultResponse> {
+    return await requestAuthenticatedJson<CreateRemoteVaultResponse>(this.httpClient, {
+      url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults`,
+      token: sessionToken,
+      failureMessage: vaultRequestFailure,
+      method: "POST",
+      body: input,
+    });
+  }
+
+  async getRemoteVaultBootstrap(
+    apiBaseUrl: string,
+    sessionToken: string,
+    vaultId: string,
+  ): Promise<RemoteVaultBootstrapResponse> {
+    try {
+      return await requestAuthenticatedJson<RemoteVaultBootstrapResponse>(this.httpClient, {
+        url: `${stripTrailingSlash(apiBaseUrl)}/v1/vaults/${encodeURIComponent(vaultId)}/bootstrap`,
+        token: sessionToken,
+        failureMessage: vaultRequestFailure,
+      });
+    } catch (error) {
+      throw remoteVaultUnavailableFromApiError(error, vaultId) ?? error;
+    }
+  }
+}
+
+function vaultRequestFailure(status: number): string {
+  return `vault request failed with status ${status}`;
+}

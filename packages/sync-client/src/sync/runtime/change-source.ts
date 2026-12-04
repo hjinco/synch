@@ -1,0 +1,25 @@
+import type { SyncEventRecorder } from "../local/events/recorder";
+
+type FileOperation = "create" | "modify" | "rename" | "delete";
+
+type FileEvent = { operation: FileOperation; path: string; oldPath?: string };
+
+export interface SyncChangeSourceContext {
+  eventRecorder: Pick<
+    SyncEventRecorder,
+    "recordUpsert" | "recordRename" | "recordDelete"
+  > &
+    Partial<
+      Pick<SyncEventRecorder, "recordUpsertFromFile" | "recordRenameFromFile">
+    >;
+  notifyLocalChange: () => void;
+  runLocalMutationWork: <T>(work: () => Promise<T>, operation?: FileOperation) => Promise<T>;
+  hasActiveRemoteVaultSession: () => boolean;
+  onError: (error: unknown) => void;
+  onFileQueued?: (event: FileEvent) => void;
+  onFileError?: (event: FileEvent & { error: unknown }) => void;
+}
+
+export interface SyncChangeSource {
+  start(context: SyncChangeSourceContext): void;
+}

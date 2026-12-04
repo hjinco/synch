@@ -1,0 +1,152 @@
+import { requestAuthenticatedJson } from "../http/authenticated-json";
+import type {
+  KeyTransferEnvelope,
+  RemoteVaultKeyEnvelope,
+} from "@synch/vault-crypto";
+import {
+  ApiRequestError,
+  stripTrailingSlash,
+  type HttpClient,
+} from "../http/request";
+
+export type SharingRole = "owner" | "admin" | "member";
+export interface SharingOrganizationSummary {
+  id: string;
+  name: string;
+  role: SharingRole;
+}
+
+/** Only the collection endpoint can establish that a server predates sharing. */
+export class OrganizationApiUnavailableError extends Error {
+  constructor() {
+    super("This server does not support organization sharing.");
+    this.name = "OrganizationApiUnavailableError";
+  }
+}
+export interface SharingVault {
+  id: string;
+  name: string;
+  shared: boolean;
+  personal: boolean;
+  canManage: boolean;
+  status: "active" | "pending_key" | "revoked" | null;
+  members: {
+    userId: string;
+    name: string;
+    email: string;
+    canManage: boolean;
+    status: string;
+  }[];
+}
+export interface SharingOrganization extends SharingOrganizationSummary {
+  sharing: { enabled: boolean; memberLimit: number };
+  vaults: SharingVault[];
+}
+export interface VaultKeyRequest {
+  id: string;
+  vaultId: string;
+  userId: string;
+  accessVersion: number;
+  publicKey: string;
+  purpose: "enrollment" | "recovery";
+  status: "pending" | "approved" | "completed" | "canceled";
+  envelopeJson: string | null;
+  approvedBy: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** Captures one authenticated account and server for the lifetime of a key transfer. */
+export class SharingClient {
+  readonly apiBaseUrl: string;
+  constructor(
+    private readonly http: HttpClient,
+    apiBaseUrl: string,
+    private readonly token: string,
+  ) {
+    this.apiBaseUrl = stripTrailingSlash(apiBaseUrl);
+  }
+  async organizationSummaries(): Promise<SharingOrganizationSummary[]> {
+    try {
+      return (await this.request<{ organizations: SharingOrganizationSummary[] }>(
+        "/v1/organizations",
+      )).organizations;
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 404) {
+        throw new OrganizationApiUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  async organizations(): Promise<SharingOrganization[]> {
+    const organizations = await this.organizationSummaries();
+    return Promise.all(
+      organizations.map((org) =>
+        this.request<SharingOrganization>(
+          `/v1/organizations/${encodeURIComponent(org.id)}`,
+        ),
+      ),
+    );
+  }
+  async requests(vaultId: string): Promise<VaultKeyRequest[]> {
+    return (
+      await this.request<{ requests: VaultKeyRequest[] }>(requestsPath(vaultId))
+    ).requests;
+  }
+  getRequest(vaultId: string, id: string): Promise<VaultKeyRequest> {
+    return this.request(requestPath(vaultId, id));
+  }
+  start(
+    vaultId: string,
+    id: string,
+    publicKey: string,
+  ): Promise<VaultKeyRequest> {
+    return this.request(requestsPath(vaultId), "POST", { id, publicKey });
+  }
+  async approve(
+    request: VaultKeyRequest,
+    envelope: KeyTransferEnvelope,
+  ): Promise<void> {
+    const path = requestPath(request.vaultId, request.id);
+    await this.request(`${path}/approve`, "POST", { envelope });
+  }
+  async complete(
+    request: VaultKeyRequest,
+    envelope: RemoteVaultKeyEnvelope,
+  ): Promise<void> {
+    const path = requestPath(request.vaultId, request.id);
+    await this.request(`${path}/complete`, "POST", { envelope });
+  }
+  async changePassword(
+    vaultId: string,
+    envelope: RemoteVaultKeyEnvelope,
+  ): Promise<void> {
+    await this.request(
+      `/v1/vaults/${encodeURIComponent(vaultId)}/password-wrapper`,
+      "PUT",
+      { envelope },
+    );
+  }
+  private request<T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+  ): Promise<T> {
+    return requestAuthenticatedJson(this.http, {
+      url: this.apiBaseUrl + path,
+      token: this.token,
+      failureMessage: () => "Sharing request failed",
+      method,
+      body,
+    });
+  }
+}
+
+function requestsPath(vaultId: string) {
+  return `/v1/vaults/${encodeURIComponent(vaultId)}/key-requests`;
+}
+
+function requestPath(vaultId: string, id: string) {
+  return `${requestsPath(vaultId)}/${encodeURIComponent(id)}`;
+}
