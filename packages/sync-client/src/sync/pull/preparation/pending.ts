@@ -46,11 +46,7 @@ export class PullPendingMutationHandler {
     remoteBlob: PreparedEntryBlob | null,
     reservation?: ContentReservation,
   ): Promise<PreparedPendingConflict> {
-    const metadata = await decryptSyncMetadata(
-      this.deps.getRemoteVaultKey(),
-      pending.encryptedMetadata,
-      metadataContextFromPendingMutation(pending),
-    );
+    const metadata = await pendingMetadata(this.deps.getRemoteVaultKey(), pending);
     const useRemote = await this.useRemoteVersionForPath(metadata.path);
     if (
       useRemote || await isSameEntryPendingMutationAlreadyRemote(
@@ -64,8 +60,6 @@ export class PullPendingMutationHandler {
     ) {
       return {
         pending,
-        event: null,
-        conflictBytes: null,
         merge: { kind: !useRemote && pending.op === "upsert" ? "already-present" : "remote" },
       };
     }
@@ -78,25 +72,15 @@ export class PullPendingMutationHandler {
       remoteBlob,
       reservation,
     );
-    if (merge) {
-      return {
-        pending,
-        event: null,
-        conflictBytes: null,
-        merge,
-      };
-    }
-
-    return { merge: null, ...await this.prepareConflictCopy(pending, metadata.path, reservation) };
+    if (merge) return { pending, merge };
+    return this.prepareConflictCopy(pending, metadata.path, reservation);
   }
 
   async prepareSupersededConflict(
     pending: PendingMutationRow,
     reservation: ContentReservation,
   ): Promise<PreparedConflictCopy | null> {
-    const { path } = await decryptSyncMetadata(
-      this.deps.getRemoteVaultKey(), pending.encryptedMetadata, metadataContextFromPendingMutation(pending),
-    );
+    const { path } = await pendingMetadata(this.deps.getRemoteVaultKey(), pending);
     if (await this.useRemoteVersionForPath(path)) return null;
     return await this.prepareConflictCopy(pending, path, reservation);
   }
@@ -139,21 +123,13 @@ export class PullPendingMutationHandler {
       originalPath: path,
       conflictPath,
     };
-    return {
-      pending,
-      event,
-      conflictBytes,
-    };
+    return { pending, event, conflictBytes };
   }
 
   async applyPreparedPendingConflict(
     store: PullEntryStateStore,
     prepared: PreparedConflictCopy,
   ): Promise<void> {
-    if (!prepared.event) {
-      return;
-    }
-
     if (prepared.event.conflictPath && prepared.conflictBytes) {
       await writeVaultBinary(
         this.deps.vaultAdapter,
@@ -182,11 +158,7 @@ export class PullPendingMutationHandler {
 
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     for (const pending of await store.listDirtyEntries()) {
-      const metadata = await decryptSyncMetadata(
-        remoteVaultKey,
-        pending.encryptedMetadata,
-        metadataContextFromPendingMutation(pending),
-      );
+      const metadata = await pendingMetadata(remoteVaultKey, pending);
       if (candidatePaths.has(metadata.path)) {
         return pending;
       }
@@ -218,4 +190,8 @@ async function isSameEntryPendingMutationAlreadyRemote(
       reservation,
     )
   ).hash === metadata.hash;
+}
+
+function pendingMetadata(key: Uint8Array, pending: PendingMutationRow) {
+  return decryptSyncMetadata(key, pending.encryptedMetadata, metadataContextFromPendingMutation(pending));
 }

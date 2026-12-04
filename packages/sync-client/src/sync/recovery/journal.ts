@@ -60,12 +60,11 @@ export class WriteRecovery {
           const finished = intent.kind === "download"
             ? await this.downloads.recover(store, intent, reservation)
             : await this.merges.recover(store, intent, reservation);
-          if (finished) {
-            if (intent.kind === "download") {
-              await this.deps.vaultAdapter.discardStagedWrite?.(intent.journalId);
-            }
-            await store.textMerges.remove(entryId);
-          } else this.invalidate(store);
+          if (!finished) return this.invalidate(store);
+          if (intent.kind === "download") {
+            await this.deps.vaultAdapter.discardStagedWrite?.(intent.journalId);
+          }
+          await store.textMerges.remove(entryId);
         });
       } finally {
         reservation.release();

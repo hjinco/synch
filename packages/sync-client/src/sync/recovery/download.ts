@@ -45,13 +45,21 @@ export class DownloadRecovery {
     if (disk) {
       const oldBlobId = plan.existing?.blobId;
       const cached = oldBlobId && plan.existing?.hash === disk.hash ? await store.getBlob(oldBlobId) : null;
-      source = cached?.hash === disk.hash ? { blobId: cached.blobId, hash: disk.hash }
-        : await this.stageBytes(disk.bytes, disk.hash, crypto.randomUUID(), reservation);
+      if (cached?.hash === disk.hash) {
+        source = { blobId: cached.blobId, hash: disk.hash };
+      } else {
+        const sourceId = crypto.randomUUID();
+        reservation.retain(disk.bytes.byteLength * 4);
+        const encrypted = await encryptSyncBlob(this.deps.getRemoteVaultKey(), disk.bytes, { blobId: sourceId });
+        source = { hash: disk.hash, blobId: sourceId, ciphertext: encodeBase64(encrypted) };
+      }
     }
     // PullBlobPreparer caches the authenticated remote blob for every Markdown file.
-    if (journalCiphertext) reservation.retain(journalCiphertext.byteLength * 2);
     const target: JournalBlob = { blobId, hash: plan.hash };
-    if (journalCiphertext) target.ciphertext = encodeBase64(journalCiphertext);
+    if (journalCiphertext) {
+      reservation.retain(journalCiphertext.byteLength * 2);
+      target.ciphertext = encodeBase64(journalCiphertext);
+    }
     const journalId = crypto.randomUUID();
     await store.textMerges.put({
       kind: "download", entryId, path, revision, remoteUpdatedAt: updatedAt,
@@ -62,8 +70,7 @@ export class DownloadRecovery {
     const installed = await transfer.run("write", async () => {
       if (mergeSource !== undefined) return await replaceVaultTextIfUnchanged(vault, path, mergeSource, bytes);
       if (!disk && vault.writeBytesIfAbsent) return await writeVaultBinaryIfAbsent(vault, path, bytes, journalId);
-      if (disk && isAutoMergeTextPath(path) && decodeUtf8(bytes) !== null &&
-          vault.canCompareTextForWrite?.(disk.bytes, path) !== false) {
+      if (disk && this.canReplaceText(path, disk.bytes, bytes)) {
         return await replaceVaultTextIfUnchanged(vault, path, disk.bytes, bytes);
       }
       // Check again after persisting the journal; editors do not hold sync's state lock.
@@ -77,12 +84,9 @@ export class DownloadRecovery {
     }
   }
 
-  private async stageBytes(
-    bytes: Uint8Array, hash: string, blobId: string, reservation: ContentReservation,
-  ): Promise<JournalBlob> {
-    reservation.retain(bytes.byteLength * 4);
-    const encrypted = await encryptSyncBlob(this.deps.getRemoteVaultKey(), bytes, { blobId });
-    return { hash, blobId, ciphertext: encodeBase64(encrypted) };
+  private canReplaceText(path: string, source: Uint8Array, replacement: Uint8Array): boolean {
+    return isAutoMergeTextPath(path) && decodeUtf8(replacement) !== null &&
+      this.deps.vaultAdapter.canCompareTextForWrite?.(source, path) !== false;
   }
 
   private async readJournalBlob(
@@ -110,20 +114,17 @@ export class DownloadRecovery {
     if ((state?.remote?.revision ?? 0) > intent.revision) return true;
     if (state?.remote?.revision === intent.revision && state.local?.hash === target.hash &&
         state.local.path === installedPath && !state.dirty) return true;
-    const renamedPath = state?.dirty?.op === "upsert" && state.dirty.mutationId !== intent.pendingMutationId
-      ? state.local?.path : null;
-    const path = renamedPath ?? installedPath;
-    if (path !== intent.path && (this.deps.isDeviceFileExcluded?.(path) ||
-        this.deps.shouldApplyRemotePath?.(path, false) === false || await this.deps.vaultAdapter.isExcludedPath?.(path))) {
-      return false;
-    }
+    const newerMutation = state?.dirty?.mutationId !== intent.pendingMutationId ? state?.dirty : null;
+    const path = newerMutation?.op === "upsert" ? state?.local?.path ?? installedPath : installedPath;
+    const renamed = path !== installedPath;
+    if (path !== intent.path && await this.files.isExcluded(path)) return false;
     const disk = await this.files.readFile(path, reservation);
     // A process can stop after moving ambiguous bytes aside and before installing
     // the complete file. Only this recorded move authorizes filling an empty path.
     const moved = intent.displaced && await this.deps.vaultAdapter.exists(intent.displaced.path);
-    if (!disk && !moved) return true;
-    const renamedSource = path !== installedPath && !!disk && disk.hash === source?.hash;
-    if (!renamedSource && disk && disk.hash === source?.hash && !moved) return true;
+    const sourceIntact = !!disk && disk.hash === source?.hash;
+    if (!moved && (!disk || (sourceIntact && !renamed))) return true;
+    const renamedSource = renamed && sourceIntact;
 
     const owner = await store.getLocalStateByPath(path);
     const restorePrevious = intent.displaced?.restorePrevious ?? (!!owner && owner.entryId !== entryId);
@@ -137,8 +138,7 @@ export class DownloadRecovery {
       }
       const replacement = restorePrevious ? previous : received;
       const vault = this.deps.vaultAdapter;
-      if (disk && desired && isAutoMergeTextPath(path) && decodeUtf8(replacement) !== null &&
-          vault.canCompareTextForWrite?.(disk.bytes, path) !== false) {
+      if (disk && desired && this.canReplaceText(path, disk.bytes, replacement)) {
         if (!renamedSource) await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
         if (!await replaceVaultTextIfUnchanged(vault, path, disk.bytes, replacement)) {
           throw new LocalFilesChangedError([path]);
@@ -166,7 +166,7 @@ export class DownloadRecovery {
       entryId, path: intent.path, revision: intent.revision, blobId: target.blobId,
       hash: target.hash, deleted: false, updatedAt: intent.remoteUpdatedAt,
     };
-    if (path !== installedPath) {
+    if (renamed) {
       // The rename watcher can run before recovery. Keep this entry's identity
       // but upload the repaired bytes at its new path, based on the incoming revision.
       if (isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
@@ -179,7 +179,7 @@ export class DownloadRecovery {
       this.deps.onLocalMutationQueued?.();
       return true;
     }
-    if (state?.dirty && state.dirty.mutationId !== intent.pendingMutationId && state.dirty.hash !== disk?.hash) return true;
+    if (newerMutation && newerMutation.hash !== disk?.hash) return true;
     await store.upsertEntry({ ...base, localMtime: null, localSize: null }, installedPath);
     if (state?.dirty) await store.clearDirtyEntryByMutationId(state.dirty.mutationId);
     return true;

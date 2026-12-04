@@ -1,5 +1,10 @@
 import { decryptSyncMetadata } from "../crypto/crypto";
-import type { DeletedEntryPageCursor, PurgeDeletedEntryPayload } from "../remote/realtime/protocol";
+import type {
+  DeletedEntryPageCursor,
+  PurgeDeletedEntryBatchResult,
+  PurgeDeletedEntryPayload,
+  RestoreEntryVersionBatchResult,
+} from "../remote/realtime/protocol";
 import type {
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,
@@ -46,19 +51,23 @@ export async function purgeDeletedEntries(
   entries: PurgeDeletedEntryPayload[],
 ): Promise<SyncDeletedEntriesPurgeResult> {
   return await deps.withRealtimeSession(async (session) => {
-    const purged = await session.purgeDeletedEntries(entries);
-    return {
-      purged: purged.results.filter((result) => result.status === "accepted").length,
-      failures: purged.results.flatMap((result) =>
-        result.status === "rejected"
-          ? [
-              {
-                entryId: result.entryId,
-                message: result.message,
-              },
-            ]
-          : [],
-      ),
-    };
+    const { results } = await session.purgeDeletedEntries(entries);
+    const { accepted: purged, failures } = summarizeBatch(results);
+    return { purged, failures };
   });
+}
+
+export function summarizeBatch(
+  results: readonly (PurgeDeletedEntryBatchResult | RestoreEntryVersionBatchResult)[],
+) {
+  let accepted = 0;
+  const failures: SyncDeletedEntriesPurgeResult["failures"] = [];
+  for (const result of results) {
+    if (result.status === "accepted") {
+      accepted++;
+    } else if (result.status === "rejected") {
+      failures.push({ entryId: result.entryId, message: result.message });
+    }
+  }
+  return { accepted, failures };
 }

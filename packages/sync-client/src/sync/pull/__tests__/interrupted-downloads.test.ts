@@ -117,6 +117,27 @@ describe("interrupted download recovery", () => {
     },
   );
 
+  it.each([
+    ["note.md", "Cannot recover download: content hash mismatch."],
+    ["picture.bin", "Interrupted write has an invalid content hash."],
+  ])("keeps the file and journal when recovered bytes fail verification for %s", async (path, message) => {
+    const t = await fixture(path, true);
+    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
+      t.adapter.files.set(path, encode(partial));
+      throw new Error("interrupted write");
+    });
+    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
+    const intent = await t.store.textMerges.get("entry");
+    if (intent?.kind !== "download") throw new Error("Expected a download journal");
+    const invalid = { ...intent, target: { ...intent.target, hash: await hashText("different") } };
+    await t.store.textMerges.put(invalid);
+
+    await expect(t.service().recoverPendingWrites()).rejects.toThrow(message);
+    expect(t.adapter.text(path)).toBe(partial);
+    expect(t.adapter.conflictPaths()).toEqual([]);
+    expect(await t.store.textMerges.get("entry")).toEqual(invalid);
+  });
+
   it.each(["interrupt", "save"])("preserves a binary recovery competing with another %s", async (action) => {
     const path = "picture.bin";
     const t = await fixture(path);

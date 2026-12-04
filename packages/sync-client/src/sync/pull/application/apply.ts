@@ -34,15 +34,7 @@ export class ApplyGroup {
       if (local?.path && await this.deps.vaultAdapter.isExcludedPath?.(local.path)) {
         await store.clearLocalState(plan.state.entryId);
       }
-      await store.applyRemoteState({
-        entryId: plan.state.entryId,
-        path: plan.metadata.path,
-        revision: plan.state.revision,
-        blobId: plan.state.deleted ? null : plan.state.blobId,
-        hash: plan.metadata.hash,
-        deleted: plan.state.deleted,
-        updatedAt: plan.state.updatedAt,
-      });
+      await store.applyRemoteState(remoteState(plan, plan.metadata.path));
     }
   }
 
@@ -170,16 +162,12 @@ export class ApplyGroup {
             }
             // Store the remote spelling and the filesystem's local spelling
             // together if a shared parent directory could not be renamed.
+            const adopted = plan.skipVaultWrite ? plan.adoptedLocalEntry?.entry : null;
+            const existing = plan.skipVaultWrite ? plan.existing : null;
             await store.upsertEntry({
-              entryId: plan.state.entryId,
-              path: plan.state.deleted ? plan.metadata.path : plan.finalPath,
-              revision: plan.state.revision,
-              blobId: plan.state.deleted ? null : plan.state.blobId,
-              hash: plan.hash,
-              deleted: plan.state.deleted,
-              updatedAt: plan.state.updatedAt,
-              localMtime: this.localMtimeForAppliedPlan(plan),
-              localSize: this.localSizeForAppliedPlan(plan),
+              ...remoteState(plan, plan.state.deleted ? plan.metadata.path : plan.finalPath),
+              localMtime: adopted?.localMtime ?? existing?.localMtime ?? null,
+              localSize: adopted?.localSize ?? existing?.localSize ?? null,
             }, localPaths.get(plan));
           }
           for (const mutationId of prepared.pendingToClear) {
@@ -216,30 +204,6 @@ export class ApplyGroup {
       throw error;
     }
     return { filesDeleted, filesWritten: pathsToWrite.length, mergeCopies };
-  }
-
-  private localMtimeForAppliedPlan(plan: PlannedEntryState): number | null {
-    if (!plan.skipVaultWrite) {
-      return null;
-    }
-
-    return (
-      plan.adoptedLocalEntry?.entry.localMtime ??
-      plan.existing?.localMtime ??
-      null
-    );
-  }
-
-  private localSizeForAppliedPlan(plan: PlannedEntryState): number | null {
-    if (!plan.skipVaultWrite) {
-      return null;
-    }
-
-    return (
-      plan.adoptedLocalEntry?.entry.localSize ??
-      plan.existing?.localSize ??
-      null
-    );
   }
 
   private async applyAdoptedLocalEntries(
@@ -285,15 +249,7 @@ export class ApplyGroup {
 
       const incoming = incomingByEntryId.get(entryId);
       if (incoming) {
-        await store.applyRemoteState({
-          entryId,
-          path: incoming.state.deleted ? incoming.metadata.path : null,
-          revision: incoming.state.revision,
-          blobId: incoming.state.deleted ? null : incoming.state.blobId,
-          hash: incoming.state.deleted ? null : incoming.metadata.hash,
-          deleted: incoming.state.deleted,
-          updatedAt: incoming.state.updatedAt,
-        });
+        await store.applyRemoteState(remoteState(incoming, incoming.state.deleted ? incoming.metadata.path : null));
         continue;
       }
 
@@ -332,4 +288,16 @@ export class ApplyGroup {
 
     return await this.deps.eventGate.suppressPaths(uniqueSyncPaths(paths), action);
   }
+}
+
+function remoteState({ state, metadata }: PullEntryStateManifestItem, path: string | null) {
+  return {
+    entryId: state.entryId,
+    path,
+    revision: state.revision,
+    blobId: state.deleted ? null : state.blobId,
+    hash: metadata.hash,
+    deleted: state.deleted,
+    updatedAt: state.updatedAt,
+  };
 }

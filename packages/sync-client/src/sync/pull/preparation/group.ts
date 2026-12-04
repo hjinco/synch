@@ -32,11 +32,12 @@ export async function prepareApplicationGroup(
       if (pendingIds.has(pending.mutationId)) continue;
       pendingIds.add(pending.mutationId);
       if (pending.entryId === plan.state.entryId) pendingMutationId ??= pending.mutationId;
-      if (conflict.merge) {
+      if ("merge" in conflict) {
         if (conflict.merge.kind !== "local") prepared.pendingToClear.push(pending.mutationId);
         if (conflict.merge.kind !== "remote") merge = conflict.merge;
+      } else {
+        prepared.conflictCopies.push(conflict);
       }
-      if (conflict.event) prepared.conflictCopies.push(conflict);
       prepared.targets.includePendingConflict(conflict);
     }
     if (merge?.kind === "local" || merge?.kind === "keep-source") prepared.localMerges.set(plan, merge);

@@ -279,22 +279,31 @@ describe("SyncVersionHistoryService", () => {
     });
   });
 
-  it("previews an active image version as verified image bytes", async ({ store }) => {
-    await store.upsertEntry({ ...activeEntry, path: "Images/photo.png" });
-    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
-    const version = await createEntryVersion({ path: "Images/photo.png", bytes });
-    const blobClient = await encryptedBlobs({ "blob-old": bytes });
-    const service = createService(store, { blobClient });
+  for (const [format, mimeType, signature] of [
+    ["PNG", "image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]],
+    ["JPEG", "image/jpeg", [0xff, 0xd8, 0xff]],
+    ["GIF87a", "image/gif", [71, 73, 70, 56, 55, 97]],
+    ["GIF89a", "image/gif", [71, 73, 70, 56, 57, 97]],
+    ["WebP", "image/webp", [82, 73, 70, 70, 255, 0, 128, 0, 87, 69, 66, 80]],
+    ["AVIF", "image/avif", [0, 0, 0, 32, 102, 116, 121, 112, 97, 118, 105, 102]],
+  ] as const) {
+    it(`previews verified ${format} bytes regardless of extension`, async ({ store }) => {
+      await store.upsertEntry({ ...activeEntry, path: "Images/photo.png" });
+      const bytes = new Uint8Array(signature);
+      const version = await createEntryVersion({ path: "Images/photo.png", bytes });
+      const blobClient = await encryptedBlobs({ "blob-old": bytes });
+      const service = createService(store, { blobClient });
 
-    await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
-      status: "image",
-      path: "Images/photo.png",
-      reason: "before_delete",
-      capturedAt: 200,
-      mimeType: "image/png",
-      bytes,
+      await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
+        status: "image",
+        path: "Images/photo.png",
+        reason: "before_delete",
+        capturedAt: 200,
+        mimeType,
+        bytes,
+      });
     });
-  });
+  }
 
   it("follows the history cursor to preview the newest upsert after a page of deletions", async ({ store }) => {
     await store.upsertEntry(deletedEntry);

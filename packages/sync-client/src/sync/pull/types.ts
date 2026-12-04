@@ -73,13 +73,13 @@ export type PreparedPendingMerge =
 
 export type PreparedConflictCopy = {
   pending: PendingMutationRow;
-  event: PullConflictEvent | null;
+  event: PullConflictEvent;
   conflictBytes: Uint8Array | null;
 };
 
-export type PreparedPendingConflict = PreparedConflictCopy & {
-  merge: PreparedPendingMerge | null;
-};
+export type PreparedPendingConflict =
+  | PreparedConflictCopy
+  | { pending: PendingMutationRow; merge: PreparedPendingMerge };
 
 export type PreparedVaultWrite = {
   path: string;
@@ -94,45 +94,6 @@ export function uniqueSyncPaths(
   paths: ReadonlyArray<string | null | undefined>,
 ): Array<string> {
   return [...new Set(paths.filter((path): path is string => !!path))];
-}
-
-export function isDeferredByCursorThreshold(
-  item: PullEntryStateManifestItem,
-  deferredCursorThreshold: number | null,
-): boolean {
-  return (
-    deferredCursorThreshold !== null &&
-    item.state.updatedSeq >= deferredCursorThreshold
-  );
-}
-
-export async function mapWithConcurrency<TInput, TOutput>(
-  items: ReadonlyArray<TInput>,
-  concurrency: number,
-  worker: (item: TInput, index: number) => Promise<TOutput>,
-): Promise<TOutput[]> {
-  if (items.length === 0) {
-    return [];
-  }
-
-  const normalizedConcurrency = Number.isFinite(concurrency)
-    ? Math.floor(concurrency)
-    : 1;
-  const workerCount = Math.max(1, Math.min(normalizedConcurrency, items.length));
-  const results = new Array<TOutput>(items.length);
-  let nextIndex = 0;
-
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex;
-        nextIndex += 1;
-        results[index] = await worker(items[index], index);
-      }
-    }),
-  );
-
-  return results;
 }
 
 export function pathsToRemoveForPlan(
@@ -150,15 +111,6 @@ export function pathsToRemoveForPlan(
 
   return !plan.existing?.deleted && plan.existing?.path !== plan.finalPath
     ? [plan.existing?.path] : [];
-}
-
-export function metadataContextFromRemoteState(state: RemoteEntryState) {
-  return {
-    entryId: state.entryId,
-    revision: state.revision,
-    op: state.deleted ? ("delete" as const) : ("upsert" as const),
-    blobId: state.blobId,
-  };
 }
 
 export function requireBlobId(state: RemoteEntryState): string {

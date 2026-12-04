@@ -2,6 +2,7 @@ import { syncStateKeys, type SyncStateResources } from "../../state/concurrency/
 import type {
   PlannedEntryState,
   PreparedConflictCopy,
+  PreparedPendingConflict,
   PreparedPendingMerge,
   PreparedVaultWrite,
   PullEntryStateManifestItem,
@@ -40,11 +41,13 @@ export class PullApplicationTargets {
     }
   }
 
-  includePendingConflict({ pending, event }: PreparedConflictCopy): void {
+  includePendingConflict(conflict: PreparedPendingConflict): void {
     // A pending delete may have no visible path and still needs a lock and rollback.
-    this.dirtyEntryIds.add(pending.entryId);
-    if (event?.originalPath) this.paths.add(event.originalPath);
-    if (event?.conflictPath) this.paths.add(event.conflictPath);
+    this.dirtyEntryIds.add(conflict.pending.entryId);
+    if (!("event" in conflict)) return;
+    const { originalPath, conflictPath } = conflict.event;
+    if (originalPath) this.paths.add(originalPath);
+    if (conflictPath) this.paths.add(conflictPath);
   }
 
   lockResources(): SyncStateResources {

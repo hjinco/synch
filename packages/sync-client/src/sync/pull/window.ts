@@ -149,7 +149,7 @@ export class PullEntryStateApplier {
             store, token, prepared, reservation, options,
           );
           for (const conflict of prepared.conflictCopies) {
-            const path = conflict.event?.conflictPath;
+            const path = conflict.event.conflictPath;
             // Conflict copies were allocated only after checking nonexistence.
             if (path && !localFiles.has(path)) localFiles.set(path, null);
           }
@@ -179,7 +179,7 @@ export class PullEntryStateApplier {
             totals.entriesApplied += prepared.plans.length + prepared.superseded.length;
             totals.filesWritten += applied.filesWritten;
             totals.conflictsCreated += applied.mergeCopies + prepared.plans.filter((plan) => plan.pathConflict?.conflictPath).length
-              + prepared.conflictCopies.filter((conflict) => conflict.event?.conflictPath).length;
+              + prepared.conflictCopies.filter((conflict) => conflict.event.conflictPath).length;
             for (const item of [...prepared.plans, ...prepared.superseded, ...prepared.skipped]) {
               completed.add(item.state.entryId);
             }

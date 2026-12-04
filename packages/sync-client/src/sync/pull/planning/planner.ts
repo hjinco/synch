@@ -9,7 +9,7 @@ import type { SyncVaultAccess, SyncVaultPathExclusions } from "../../vault/ports
 
 import {
   type AdoptedLocalEntry,
-  isDeferredByCursorThreshold,
+  requireBlobId,
   type PlannedEntryState,
   type PullConflictEvent,
   type PullEntryStateManifestItem,
@@ -64,15 +64,7 @@ export class PullManifestPlanner {
       }
 
       const existing = await store.getEntryById(item.state.entryId);
-      if (existing && existing.revision > 0 && item.state.revision < existing.revision) {
-        this.deps.onRollbackDetected?.({
-          entryId: item.state.entryId,
-          path: item.metadata.path,
-          localRevision: existing.revision,
-          remoteRevision: item.state.revision,
-        });
-        continue;
-      }
+      if (this.isRollback(item, existing)) continue;
       if (!options.appliedEntryIds?.has(item.state.entryId)) skipped.push(item);
     }
     // Rejected entries retain their local paths. They must not count as moving
@@ -86,19 +78,7 @@ export class PullManifestPlanner {
       const winnerEntryId = latestManagedEntryByPath.get(item.metadata.path);
       if (winnerEntryId && winnerEntryId !== item.state.entryId) {
         const existing = await store.getEntryById(item.state.entryId);
-        if (
-          existing &&
-          existing.revision > 0 &&
-          item.state.revision < existing.revision
-        ) {
-          this.deps.onRollbackDetected?.({
-            entryId: item.state.entryId,
-            path: item.metadata.path,
-            localRevision: existing.revision,
-            remoteRevision: item.state.revision,
-          });
-          continue;
-        }
+        if (this.isRollback(item, existing)) continue;
         superseded.push(item);
         continue;
       }
@@ -144,7 +124,7 @@ export class PullManifestPlanner {
 
           const pathOwner = await store.getEntryByPath(metadata.path);
           const adoptedLocalEntry = pathOwner
-            ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner, metadata.hash)
+            ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner)
             : null;
           const externalPathOwner =
             pathOwner &&
@@ -163,48 +143,26 @@ export class PullManifestPlanner {
       }
     }
 
-    const deferredCursorThreshold =
-      deferredEntryIds.size > 0
-        ? Math.min(
-            ...activeManifest
-              .filter((item) => deferredEntryIds.has(item.state.entryId))
-              .map((item) => item.state.updatedSeq),
-          )
-        : null;
-    const deltaEntryIds = new Set(
-      activeManifest
-        .filter((item) => !isDeferredByCursorThreshold(item, deferredCursorThreshold))
-        .map((item) => item.state.entryId),
-    );
+    // Hold the entire suffix so a checkpoint cannot pass a deferred owner.
+    let firstDeferred = Infinity;
+    for (const { state } of activeManifest) {
+      if (deferredEntryIds.has(state.entryId)) firstDeferred = Math.min(firstDeferred, state.updatedSeq);
+    }
+    const isDeferred = ({ state }: PullEntryStateManifestItem) =>
+      deferredEntryIds.size > 0 && state.updatedSeq >= firstDeferred;
+    const deltaEntryIds = new Set(activeManifest.filter((item) => !isDeferred(item)).map((item) => item.state.entryId));
+    const deferred: PullEntryStateManifestItem[] = [];
     const reservedPaths = new Map<string, string>();
     const plans: PlannedEntryState[] = [];
-    const deferred: PullEntryStateManifestItem[] = [];
 
     for (const item of activeManifest) {
       const { state, metadata, kind } = item;
-      if (isDeferredByCursorThreshold(item, deferredCursorThreshold)) {
+      if (isDeferred(item)) {
         deferred.push(item);
         continue;
       }
-
       let existing = existingById.get(state.entryId) ?? null;
-      // A well-behaved server only ever hands out strictly increasing
-      // revisions for a given entry - every legitimate mutation, delete, or
-      // restore bumps it. The AEAD binds (entryId, revision, op, blobId), so
-      // a stale-but-genuine ciphertext decrypts cleanly; nothing in the
-      // crypto layer signals that it's *old*. A malicious or compromised
-      // server can replay one verbatim and have it accepted as current
-      // unless something checks recency here - so skip (not defer: this
-      // isn't a legitimate item to retry later) rather than apply it.
-      if (existing && existing.revision > 0 && state.revision < existing.revision) {
-        this.deps.onRollbackDetected?.({
-          entryId: state.entryId,
-          path: metadata.path,
-          localRevision: existing.revision,
-          remoteRevision: state.revision,
-        });
-        continue;
-      }
+      if (this.isRollback(item, existing)) continue;
 
       // A remote rename out of an excluded tree must download into its new
       // location without reading, moving or deleting the excluded source.
@@ -214,19 +172,17 @@ export class PullManifestPlanner {
       }
 
       let finalPath: string | null = null;
-      let hash: string | null = null;
       let pathConflict: PullConflictEvent | null = null;
       let adoptedLocalEntry: AdoptedLocalEntry | null = null;
       let vaultMove: PlannedEntryState["vaultMove"] = null;
       let supersededPathOwner: SyncEntryRow | null = null;
 
       if (kind === "live") {
-        hash = metadata.hash;
-
+        finalPath = metadata.path;
         const duplicateEntryId = reservedPaths.get(metadata.path);
         const pathOwner = await store.getEntryByPath(metadata.path);
         adoptedLocalEntry = pathOwner
-          ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner, hash)
+          ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner)
           : null;
         const externalPathOwner =
           pathOwner &&
@@ -246,7 +202,6 @@ export class PullManifestPlanner {
           if ((!duplicateEntryId && ownerMovedAway) || this.deps.shouldUseLatestRemoteVersion?.(metadata.path)) {
             supersededPathOwner =
               pathOwner && pathOwner.entryId !== state.entryId ? pathOwner : null;
-            finalPath = metadata.path;
           } else {
             pathConflict = await this.createPathCollisionEvent(
               state.entryId,
@@ -255,8 +210,6 @@ export class PullManifestPlanner {
             );
             finalPath = pathConflict.conflictPath;
           }
-        } else {
-          finalPath = metadata.path;
         }
 
         if (!finalPath) {
@@ -281,13 +234,26 @@ export class PullManifestPlanner {
         skipVaultWrite: false,
         metadata,
         finalPath,
-        hash,
+        hash: metadata.hash,
         pathConflict,
         supersededPathOwner,
       });
     }
 
     return { plans, deferred, superseded, skipped };
+  }
+
+  // Authentication binds the revision but cannot prevent replay of older ciphertext.
+  private isRollback({ state, metadata }: PullEntryStateManifestItem, existing: SyncEntryRow | null): boolean {
+    const localRevision = existing?.revision ?? 0;
+    if (!(localRevision > 0 && state.revision < localRevision)) return false;
+    this.deps.onRollbackDetected?.({
+      entryId: state.entryId,
+      path: metadata.path,
+      localRevision,
+      remoteRevision: state.revision,
+    });
+    return true;
   }
 
   private async planVaultMove(
@@ -329,7 +295,6 @@ export class PullManifestPlanner {
     state: RemoteEntryState,
     metadata: SyncedEntryMetadata,
     pathOwner: SyncEntryRow,
-    remoteHash: string,
   ): Promise<AdoptedLocalEntry | null> {
     if (
       pathOwner.entryId === state.entryId ||
@@ -357,7 +322,7 @@ export class PullManifestPlanner {
     return {
       entry: pathOwner,
       pending,
-      hashMatches: pendingMetadata.hash === remoteHash && pathOwner.hash === remoteHash,
+      hashMatches: pendingMetadata.hash === metadata.hash && pathOwner.hash === metadata.hash,
     };
   }
 
@@ -384,14 +349,13 @@ export class PullManifestPlanner {
       );
     }
 
-    const event = {
+    return {
       entryId,
-      op: "upsert" as const,
-      reason: "remote_path_collision" as const,
+      op: "upsert",
+      reason: "remote_path_collision",
       originalPath: path,
       conflictPath,
     };
-    return event;
   }
 }
 
@@ -403,9 +367,7 @@ export interface PullManifestStore
 export function validateManifestItem(item: PullEntryStateManifestItem): ValidatedManifestItem {
   const { state, metadata } = item;
   if (!state.deleted) {
-    if (!state.blobId) {
-      throw new Error(`Entry state ${state.entryId}@${state.revision} is missing a blob.`);
-    }
+    requireBlobId(state);
     if (!metadata.hash) {
       throw new Error(`Entry state ${state.entryId}@${state.revision} is missing a hash.`);
     }

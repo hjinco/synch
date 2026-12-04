@@ -1,12 +1,21 @@
 import { encryptSyncMetadata } from "../crypto/crypto";
-import type { EntryVersion, RestoreEntryVersionPayload } from "../remote/realtime/protocol";
+import type {
+  EntryVersion,
+  RestoreEntryVersionPayload,
+} from "../remote/realtime/protocol";
 import type {
   RestorableEntry,
   SyncDeletedEntriesRestoreResult,
   SyncDeletedEntryRestoreFailure,
   SyncVersionHistoryServiceDeps,
 } from "./contracts";
+import { summarizeBatch } from "./deleted";
 import { decryptVersionMetadata, findLatestRestorableEntryVersion } from "./versions";
+
+type RestoreDeps = Pick<
+  SyncVersionHistoryServiceDeps,
+  "getStore" | "runLocalMutationWork" | "getRemoteVaultKey" | "withRealtimeSession" | "pullOnce"
+>;
 
 async function createRestoreEntryVersionPayload(
   deps: Pick<SyncVersionHistoryServiceDeps, "getRemoteVaultKey">,
@@ -34,9 +43,8 @@ async function createRestoreEntryVersionPayload(
   };
 }
 
-
 export async function restoreEntryVersionForPath(
-  deps: Pick<SyncVersionHistoryServiceDeps, "getStore" | "runLocalMutationWork" | "getRemoteVaultKey" | "withRealtimeSession" | "pullOnce">,
+  deps: RestoreDeps,
   path: string,
   version: EntryVersion,
 ): Promise<void> {
@@ -59,9 +67,8 @@ export async function restoreEntryVersionForPath(
   });
 }
 
-
 export async function restoreDeletedEntries(
-  deps: Pick<SyncVersionHistoryServiceDeps, "getStore" | "runLocalMutationWork" | "getRemoteVaultKey" | "withRealtimeSession" | "pullOnce">,
+  deps: RestoreDeps,
   entries: RestorableEntry[],
 ): Promise<SyncDeletedEntriesRestoreResult> {
   return await deps.runLocalMutationWork(async () => {
@@ -97,7 +104,7 @@ export async function restoreDeletedEntries(
         } catch (error) {
           failures.push({
             entryId: entry.entryId,
-            message: toRestoreFailureMessage(error),
+            message: error instanceof Error ? error.message : String(error),
           });
         }
       }
@@ -107,19 +114,9 @@ export async function restoreDeletedEntries(
       }
 
       const restored = await session.restoreEntryVersions(payloads);
-      const accepted = restored.results.filter(
-        (result) => result.status === "accepted",
-      );
-      for (const rejected of restored.results) {
-        if (rejected.status === "rejected") {
-          failures.push({
-            entryId: rejected.entryId,
-            message: rejected.message,
-          });
-        }
-      }
-
-      if (accepted.length > 0) {
+      const batch = summarizeBatch(restored.results);
+      for (const failure of batch.failures) failures.push(failure);
+      if (batch.accepted > 0) {
         await deps.pullOnce(session);
       }
     });
@@ -129,8 +126,4 @@ export async function restoreDeletedEntries(
       failures,
     };
   });
-}
-
-function toRestoreFailureMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

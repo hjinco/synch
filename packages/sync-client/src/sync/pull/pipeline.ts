@@ -1,3 +1,4 @@
+import type { EntryStatePageCursor } from "../remote/changes";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
 import { WriteRecovery } from "../recovery/journal";
@@ -8,6 +9,7 @@ import type { SyncCursorStore, SyncRemoteEntryStore, SyncStore } from "../store/
 import { getSafeCheckpointCursor } from "./checkpoint/cursor";
 import type {
   PullEntryStateApplierDeps,
+  PullEntryStateApplyResult,
   PullEntryStateManifestItem,
   PullEntryStateStore,
   PullEntryStateVaultAdapter,
@@ -34,12 +36,8 @@ export interface SyncPullServiceDeps extends PullEntryStateApplierDeps {
 export interface SyncPullStore extends SyncCursorStore, PullEntryStateStore, Pick<SyncStore, "deferredFiles">,
   Pick<SyncRemoteEntryStore, "listRemoteStates"> {}
 
-export interface PullOnceResult {
+export interface PullOnceResult extends PullEntryStateApplyResult {
   cursor: number;
-  entriesApplied: number;
-  filesWritten: number;
-  filesDeleted: number;
-  conflictsCreated: number;
 }
 
 export class SyncPullService {
@@ -132,7 +130,7 @@ export class SyncPullService {
 
     const preparePage = async (
       target: number | null,
-      after: { updatedSeq: number; entryId: string } | null,
+      after: EntryStatePageCursor | null,
     ) => {
       const page = await session.listEntryStates({
         sinceCursor: requestCursor,
@@ -152,7 +150,7 @@ export class SyncPullService {
     // Observe errors immediately, but propagate them only when consuming the page.
     const startPage = (
       target: number | null,
-      after: { updatedSeq: number; entryId: string } | null,
+      after: EntryStatePageCursor | null,
     ) => preparePage(target, after).then(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ ok: false as const, error }),
@@ -223,13 +221,7 @@ export class SyncPullService {
       await store.setCursor(cursor);
     }
 
-    return {
-      cursor,
-      entriesApplied: totals.entriesApplied,
-      filesWritten: totals.filesWritten,
-      filesDeleted: totals.filesDeleted,
-      conflictsCreated: totals.conflictsCreated,
-    };
+    return { cursor, ...totals };
   }
 
   /** An old tombstone or move can release a path claimed in the new delta. */
