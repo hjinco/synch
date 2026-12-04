@@ -15,6 +15,12 @@ export function createCoordinatorRuntime(
 	env: CloudflareRuntimeEnv,
 	createPolicy: CoordinatorPolicyFactory,
 ) {
+	// Only this exact liveness probe can be answered during hibernation.
+	// Legacy request IDs and all vault operations still reach the message handler.
+	ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(
+		JSON.stringify({ type: "heartbeat", requestId: "heartbeat" }),
+		JSON.stringify({ type: "heartbeat_ack", requestId: "heartbeat" }),
+	));
 	const db = createDb(env.DB);
 	const storage = new DurableCoordinatorStorage(ctx);
 	const storageHandle = new DurableObjectCoordinatorStorageHandle(ctx.storage);

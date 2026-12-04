@@ -85,11 +85,12 @@ export class CoordinatorSyncAccessService {
 					this.store.deleteRevocation(VAULT_SUSPENSION_KEY);
 				}
 			} finally {
-				// Reload even after a partial persistence failure; never keep a stale cache.
+				// Enforce even partially persisted revocations on idle sockets.
+				// Cloudflare can answer heartbeats without running require().
 				this.revocations = undefined;
 				this.load();
+				this.closeDeniedSockets();
 			}
-			this.closeDeniedSockets();
 		});
 		this.refreshTail = refresh;
 		return refresh;

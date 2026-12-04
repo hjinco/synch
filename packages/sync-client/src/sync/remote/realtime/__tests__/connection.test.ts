@@ -169,7 +169,7 @@ describe("SyncRealtimeClient connection health", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the session open when heartbeat acknowledgements arrive", async () => {
+  it("sends identical frames for Cloudflare auto-response across heartbeat ticks", async () => {
     vi.useFakeTimers();
 
     const onClose = vi.fn();
@@ -184,13 +184,31 @@ describe("SyncRealtimeClient connection health", () => {
       },
     });
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    await replyToRequest(socket, { type: "heartbeat_ack" });
+    for (const index of [1, 2]) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(socket.sent[index]).toBe('{"type":"heartbeat","requestId":"heartbeat"}');
+      socket.emitMessage({ type: "heartbeat_ack", requestId: "heartbeat" });
+    }
     await vi.advanceTimersByTimeAsync(250);
 
     expect(errors).toEqual([]);
     expect(onClose).not.toHaveBeenCalled();
     session.close();
+  });
+
+  it("does not replace an outstanding heartbeat or extend its deadline", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const { socket } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 100, heartbeatTimeoutMs: 250 },
+      callbacks: { onClose, onError: vi.fn() },
+    });
+
+    await vi.advanceTimersByTimeAsync(349);
+    expect(socket.sent).toHaveLength(2); // hello and one heartbeat
+    expect(onClose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("detaches the local vault over the realtime control channel", async () => {

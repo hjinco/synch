@@ -73,6 +73,17 @@ describe("coordinator-local sync access", () => {
 		expect(readSnapshot).toHaveBeenCalledTimes(1);
 	});
 
+	it("disconnects idle members when a later write in the same refresh fails", async () => {
+		const { service, store, sockets, setSnapshot } = await setup();
+		setSnapshot({ grants: [{ userId: member.userId, accessVersion: 2 }] });
+		vi.spyOn(store, "deleteRevocation").mockImplementationOnce(() => {
+			throw new Error("write failed");
+		});
+
+		await expect(service.refresh(member.vaultId)).rejects.toThrow("write failed");
+		expect(sockets.listSocketSessions().map(({ connectionId }) => connectionId)).toEqual(["owner"]);
+	});
+
 	it("reports revoked access before a vault pause", async () => {
 		const { service, setSnapshot } = await setup(() => {
 			throw new VaultAccessError(503, "sync_paused", "paused");
