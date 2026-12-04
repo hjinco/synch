@@ -1,5 +1,8 @@
-import { selectSyncWebSocketProtocol } from "../../../server/features/sync-access/adapters/inbound/http/request-auth";
-import type { ServerControlMessage, SocketSession } from "../../../server/features/sync-coordinator/application/dto/types";
+import { selectSyncWebSocketProtocol } from "../../../server/modules/sync";
+import type {
+	ServerControlMessage,
+	SocketSession,
+} from "../../../server/features/sync-coordinator/application/dto/types";
 import { SocketBroadcaster } from "../../../server/features/sync-coordinator/adapters/outbound/socket/socket-broadcaster";
 import type { SocketGateway } from "../../../server/features/sync-coordinator/application/ports/outbound";
 import { shouldReplaceSocketSession } from "../../../server/features/sync-coordinator/domain/socket-policy";

@@ -1,11 +1,13 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData } from "ws";
+import { VaultAccessError } from "../../../server/engine/errors";
 
-import { SharingError } from "../../../server/modules/sharing";
-import { SYNC_WEBSOCKET_PROTOCOL } from "../../../server/features/sync-access/application";
-import { readSyncTokenFromRequest } from "../../../server/features/sync-access/adapters/inbound/http/request-auth";
-import { decodeSocketMessage } from "../../../server/features/sync-coordinator/adapters/inbound/websocket/protocol";
+import {
+	decodeSocketMessage,
+	readSyncTokenFromRequest,
+	SYNC_WEBSOCKET_PROTOCOL,
+} from "../../../server/modules/sync";
 import type { NodeCoordinatorNamespace } from "./coordinator-namespace";
 
 const SOCKET_PATH_PATTERN = /^\/v1\/vaults\/([^/]+)\/socket$/;
@@ -70,7 +72,7 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 			coordinator.socketConnectionService.assertSessionAccess(session);
 		} catch (error) {
 			socket.once("finish", () => socket.destroy());
-			if (error instanceof SharingError && error.code === "sync_paused") {
+			if (error instanceof VaultAccessError && error.code === "sync_paused") {
 				socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n" +
 					JSON.stringify({ error: error.code, message: error.message }));
 			} else {

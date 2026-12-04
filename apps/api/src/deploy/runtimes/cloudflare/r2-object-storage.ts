@@ -1,4 +1,4 @@
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
 
 const R2_LIST_BATCH_SIZE = 1000;
 

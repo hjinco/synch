@@ -9,7 +9,7 @@ import {
 	markUnpinnedBlobPendingDelete,
 } from "../../../application/services/blob-record-operations";
 import { earliestGcDeadline } from "../../../domain/blob-gc-policy";
-import { stageBlobForTest } from "../../../test-helpers";
+import { stageBlobForTest } from "../../../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,

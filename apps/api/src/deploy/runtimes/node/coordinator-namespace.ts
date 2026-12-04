@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-import type { CoordinatorStub } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
+import type { CoordinatorStub } from "../../../server/modules/sync";
 import type { NodeCoordinatorRuntime } from "./coordinator";
 import {
 	createNodeCoordinatorRuntime,
@@ -17,7 +17,7 @@ const VAULT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
  * alive for the life of the process (there's no DO-style eviction/hibernation
  * here - a self-hosted deployment is expected to hold far fewer vaults than
  * a multi-tenant Cloudflare account). Satisfies the same `getByName()` shape
- * `CoordinatorProxyRepository` already depends on, so nothing above it
+ * `CoordinatorClient` already depends on, so nothing above it
  * (`proxy-routes.ts`, `routes.ts`) needs to change.
  */
 export class NodeCoordinatorNamespace {

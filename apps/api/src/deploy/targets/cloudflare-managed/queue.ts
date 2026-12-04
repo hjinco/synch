@@ -1,13 +1,21 @@
 import { createVaultPurgeService } from "../../../server/composition/features/create-vault-feature";
-import { CoordinatorProxyRepository } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
 import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
-import { CoordinatorVaultPolicyWriter, SubscriptionPolicyRefreshConsumer } from "../../../server/modules/subscription";
+import {
+	CoordinatorVaultPolicyWriter,
+	SubscriptionPolicyRefreshConsumer,
+} from "../../../server/modules/subscription";
+import { CoordinatorClient } from "../../../server/modules/sync";
 import type {
 	VaultPurgeMessage,
 	VaultRetentionEmailMessage,
 } from "../../../server/modules/vault";
-import { DrizzleVaultStore, EmailRetentionNotificationSender, VaultPurgeConsumer, VaultRetentionEmailConsumer } from "../../../server/modules/vault";
+import {
+	DrizzleVaultStore,
+	EmailRetentionNotificationSender,
+	VaultPurgeConsumer,
+	VaultRetentionEmailConsumer,
+} from "../../../server/modules/vault";
 import { managedPolicy } from "../../editions/managed";
 import { createDb } from "../../runtimes/cloudflare/app-db";
 import { CloudflareVaultRetentionEmailQueue } from "../../runtimes/cloudflare/retention-queue";
@@ -20,18 +28,18 @@ export type QueueMessage =
 
 export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 	const db = createDb(env.DB);
-	const coordinatorProxyRepository = new CoordinatorProxyRepository(env.SYNC_COORDINATOR);
+	const coordinatorClient = new CoordinatorClient(env.SYNC_COORDINATOR);
 	const vaults = new DrizzleVaultStore(db);
 	const subscriptions = managedPolicy(db, readPolarProductIdsByPlanId(env), {
 		vaultReader: vaults,
-		vaultPolicyWriter: new CoordinatorVaultPolicyWriter(coordinatorProxyRepository),
+		vaultPolicyWriter: new CoordinatorVaultPolicyWriter(coordinatorClient),
 	});
 	const notifications = env.RETENTION_NOTIFICATION_QUEUE
 		? new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE)
 		: undefined;
 
 	return new QueueConsumer(
-		new VaultPurgeConsumer(createVaultPurgeService(vaults, coordinatorProxyRepository), notifications),
+		new VaultPurgeConsumer(createVaultPurgeService(vaults, coordinatorClient), notifications),
 		new SubscriptionPolicyRefreshConsumer(subscriptions),
 		new VaultRetentionEmailConsumer(new EmailRetentionNotificationSender(env.EMAIL, env.AUTH_EMAIL_FROM)),
 	);

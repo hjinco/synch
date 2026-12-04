@@ -4,7 +4,7 @@ import {
 	MAX_REPAIRABLE_STALE_STAGED_BLOBS,
 	VaultService,
 } from "./vault-service";
-import { stageBlobForTest } from "../../test-helpers";
+import { stageBlobForTest } from "../../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,

@@ -8,8 +8,9 @@ adapters and runtime entrypoints.
 
 | Location | Responsibility |
 | --- | --- |
-| `src/server/modules/` | Import modules through their public entrypoints. Auth, billing, subscriptions, vaults, sharing, plugin versions and redirects live here. |
-| `src/server/features/` | Sync access, blob transfer and per-vault coordination |
+| `src/server/modules/` | Import modules through their public entrypoints. Auth, billing, subscriptions, vaults, sharing, sync transport, plugin versions and redirects live here. |
+| `src/server/engine/` | Vault access decisions and engine errors |
+| `src/server/features/` | Per-vault coordination |
 | `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
 | `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |
 | `src/server/db/`, `drizzle/`, `drizzle-do/` | Shared schemas and migrations |

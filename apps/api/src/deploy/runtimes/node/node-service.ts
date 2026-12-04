@@ -1,6 +1,9 @@
 import type { WebSocket as WsWebSocket } from "ws";
 
-import type { ServerControlMessage, SocketSession } from "../../../server/features/sync-coordinator/application/dto/types";
+import type {
+	ServerControlMessage,
+	SocketSession,
+} from "../../../server/features/sync-coordinator/application/dto/types";
 import { SocketBroadcaster } from "../../../server/features/sync-coordinator/adapters/outbound/socket/socket-broadcaster";
 import type { SocketGateway } from "../../../server/features/sync-coordinator/application/ports/outbound";
 import { shouldReplaceSocketSession } from "../../../server/features/sync-coordinator/domain/socket-policy";

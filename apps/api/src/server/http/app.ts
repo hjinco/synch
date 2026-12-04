@@ -3,26 +3,21 @@ import { cors } from "hono/cors";
 import type { SharingService } from "../modules/sharing";
 import { registerSharingRoutes } from "../modules/sharing";
 
-import { mapSyncAccessApplicationError } from "../features/sync-access/adapters/inbound/http/error-mapper";
-import { registerSyncAccessRoutes } from "../features/sync-access/adapters/inbound/http/routes";
-import type { IssueSyncToken } from "../features/sync-access/application";
-import { mapBlobTransferApplicationError } from "../features/sync-blob-transfer/adapters/inbound/http/error-mapper";
-import { registerBlobTransferRoutes } from "../features/sync-blob-transfer/adapters/inbound/http/routes";
-import type {
-	DownloadBlob,
-	UploadBlob,
-} from "../features/sync-blob-transfer/application";
-import { registerCoordinatorAdminRoutes } from "../features/sync-coordinator/adapters/inbound/http/admin-routes";
-import {
-	registerCoordinatorProxyRoutes,
-	type CoordinatorRequestTokenVerifier,
-} from "../features/sync-coordinator/adapters/inbound/http/proxy-routes";
-import type { CoordinatorProxyRepository } from "../features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
 import type { AuthHttpHandler, SessionReader } from "../modules/auth";
 import { registerAuthPageRoutes, registerAuthRoutes } from "../modules/auth";
 import type { AuthProviders } from "../modules/auth/page-data";
 import { registerPluginVersionRoutes } from "../modules/plugin-version";
 import { registerRedirectRoutes } from "../modules/redirect";
+import type { CoordinatorClient, DownloadBlob, IssueSyncToken, UploadBlob } from "../modules/sync";
+import {
+	mapBlobTransferApplicationError,
+	mapSyncAccessApplicationError,
+	registerBlobTransferRoutes,
+	registerCoordinatorAdminRoutes,
+	registerCoordinatorProxyRoutes,
+	registerSyncAccessRoutes,
+	type CoordinatorRequestTokenVerifier,
+} from "../modules/sync";
 import type { VaultService } from "../modules/vault";
 import { mapVaultApplicationError, registerVaultRoutes } from "../modules/vault";
 import { createRequireTrustedWriteOrigin } from "../platform/http/trusted-write-origin";
@@ -36,7 +31,7 @@ export type AppDependencies = {
 	syncTokenRequestVerifier: CoordinatorRequestTokenVerifier;
 	uploadBlob: UploadBlob;
 	downloadBlob: DownloadBlob;
-	coordinatorProxyRepository: CoordinatorProxyRepository;
+	coordinatorClient: CoordinatorClient;
 	vaultService: VaultService;
 	routes?: {
 		register(app: Hono, context: {
@@ -102,10 +97,10 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	});
 	registerCoordinatorProxyRoutes(app, {
 		syncTokenVerifier: deps.syncTokenRequestVerifier,
-		coordinatorProxyRepository: deps.coordinatorProxyRepository,
+		coordinatorClient: deps.coordinatorClient,
 	});
 	registerCoordinatorAdminRoutes(app, {
-		coordinatorProxyRepository: deps.coordinatorProxyRepository,
+		coordinatorClient: deps.coordinatorClient,
 		adminToken: config.adminToken,
 	});
 

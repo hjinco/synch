@@ -6,7 +6,7 @@ import { createNodeWebSocketUpgradeHandler } from "../../runtimes/node/websocket
 import { shutdownNodeServer } from "../../runtimes/node/shutdown";
 import { LocalDiskBlobObjectStorage } from "../../runtimes/node/local-disk-object-storage";
 import { S3BlobObjectStorage } from "../../runtimes/node/s3-object-storage";
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { createNodeRuntime } from "./application";
 
 function createBlobStorage(config: NodeBlobConfig): BlobObjectStorage {

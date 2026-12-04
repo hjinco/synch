@@ -1,9 +1,7 @@
+import { VaultAccessError } from "../../../../engine/errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-	CoordinatorSyncAccessService,
-	type SyncAccessSnapshot,
-} from "./sync-access-service";
-import { SharingError } from "../../../../modules/sharing/types";
+import type { SyncAccessSnapshot } from "../../../../engine/access/decisions";
+import { CoordinatorSyncAccessService } from "./sync-access-service";
 import { SocketConnectionService } from "./socket-connection-service";
 import { SqliteSyncAccessStore } from "../../adapters/outbound/sqlite/sync-access-store";
 import {
@@ -11,7 +9,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	testSession,
 } from "../../../../../../test/helpers/sqlite-coordinator";
-import { createMockCoordinatorSocketService } from "../../test-helpers";
+import { createMockCoordinatorSocketService } from "../../../../../../test/helpers/coordinator";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -77,7 +75,7 @@ describe("coordinator-local sync access", () => {
 
 	it("reports revoked access before a vault pause", async () => {
 		const { service, setSnapshot } = await setup(() => {
-			throw new SharingError(503, "sync_paused", "paused");
+			throw new VaultAccessError(503, "sync_paused", "paused");
 		});
 		setSnapshot({ grants: [{ userId: member.userId, accessVersion: 2 }] });
 		await service.refresh(member.vaultId);

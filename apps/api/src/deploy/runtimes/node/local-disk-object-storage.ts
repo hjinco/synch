@@ -5,8 +5,8 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
-import { limitBodySize } from "../../../server/features/sync-blob-transfer/adapters/outbound/body-size";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
+import { limitBodySize } from "../../../server/modules/sync";
 
 export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 	private get uploadsDir(): string {

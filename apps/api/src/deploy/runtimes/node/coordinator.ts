@@ -1,10 +1,13 @@
 import { formatLogError } from "../../../server/platform/logging";
-import type { VerifiedVaultAccess } from "../../../server/features/sync-coordinator/application/services/sync-access-service";
+import type { VerifiedVaultAccess } from "../../../server/engine/access/decisions";
 import type Database from "better-sqlite3";
 
-import { createCoordinatorApplication, type CoordinatorApplicationConfig } from "../../../server/composition/coordinator";
+import {
+	createCoordinatorApplication,
+	type CoordinatorApplicationConfig,
+} from "../../../server/composition/coordinator";
 import type { AppDb } from "../../../server/db/client";
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { NodeMaintenanceScheduler } from "./node-maintenance-scheduler";
 import { NodeSocketGateway } from "./node-service";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";

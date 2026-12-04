@@ -1,5 +1,10 @@
 import { drizzle as drizzleDurable } from "drizzle-orm/durable-sqlite";
-import type { CoordinatorDb, CoordinatorSqlCursor, CoordinatorSqlValue, CoordinatorStorageHandle } from "../../../server/features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
+import type {
+	CoordinatorDb,
+	CoordinatorSqlCursor,
+	CoordinatorSqlValue,
+	CoordinatorStorageHandle,
+} from "../../../server/features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
 import * as doSchema from "../../../server/db/do";
 
 export class DurableObjectCoordinatorStorageHandle implements CoordinatorStorageHandle {

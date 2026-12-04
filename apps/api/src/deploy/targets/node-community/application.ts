@@ -1,20 +1,20 @@
-import { communityAuth, communityPolicy, inlineVaultPurge } from "../../editions/community";
-import { CoordinatorProxyRepository } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
-import { isOrganizationVaultsPath, publicUiPaths } from "../../../server/http/public-ui-paths.mjs";
 import { serveStatic } from "@hono/node-server/serve-static";
-import type { Context, Env } from "hono";
 import { createClient } from "@libsql/client";
 import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
 import { migrate as migrateLibsql } from "drizzle-orm/libsql/migrator";
+import type { Context, Env } from "hono";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { isOrganizationVaultsPath, publicUiPaths } from "../../../server/http/public-ui-paths.mjs";
+import { CoordinatorClient } from "../../../server/modules/sync";
+import { communityAuth, communityPolicy, inlineVaultPurge } from "../../editions/community";
 
-import type { OidcProviderConfig } from "../../../server/modules/auth";
 import { createApiApplication } from "../../../server/composition/api";
-import { resolveNodeAsset } from "../../runtimes/node/assets";
-import { createLibsqlDb } from "../../runtimes/node/app-db";
 import * as schema from "../../../server/db/d1";
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
+import type { OidcProviderConfig } from "../../../server/modules/auth";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
+import { createLibsqlDb } from "../../runtimes/node/app-db";
+import { resolveNodeAsset } from "../../runtimes/node/assets";
 import { NodeCoordinatorNamespace } from "../../runtimes/node/coordinator-namespace";
 
 const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle");
@@ -69,7 +69,7 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 		syncTokenSecret: config.syncTokenSecret,
 		syncTokenTtlSeconds: config.syncTokenTtlSeconds,
 	});
-	const coordinator = new CoordinatorProxyRepository(coordinatorNamespace);
+	const coordinator = new CoordinatorClient(coordinatorNamespace);
 	const application = createApiApplication(
 		{
 			db,

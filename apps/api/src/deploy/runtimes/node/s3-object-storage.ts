@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 
 import { AwsClient } from "aws4fetch";
 
-import type { BlobObjectStorage } from "../../../server/features/sync-blob-transfer/application/ports/outbound/blob-object-storage";
-import { limitBodySize } from "../../../server/features/sync-blob-transfer/adapters/outbound/body-size";
+import type { BlobObjectStorage } from "../../../server/modules/sync";
+import { limitBodySize } from "../../../server/modules/sync";
 
 const LIST_BATCH_SIZE = 1000;
 

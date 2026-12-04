@@ -1,7 +1,7 @@
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "../../src/server/features/sync-access/application";
+} from "../../src/server/modules/sync";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";

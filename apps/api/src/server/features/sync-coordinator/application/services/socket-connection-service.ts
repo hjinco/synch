@@ -1,7 +1,7 @@
+import { StaleSocketSessionError } from "../../../../engine/errors";
 import type { SyncTokenVerifier } from "../ports/outbound";
 import type { SocketSession } from "../dto/types";
 import type { HealthService } from "./health-service";
-import { SyncAccessApplicationError } from "../../../sync-access/application";
 
 export interface VaultInitializer {
 	ensureVaultState(vaultId: string): Promise<void>;
@@ -21,7 +21,7 @@ export class SocketConnectionService {
 	assertSessionAccess(session: SocketSession): void {
 		const expiresAt = this.preparedExpiry.get(session) ?? 0;
 		if (expiresAt <= Date.now()) {
-			throw new SyncAccessApplicationError("invalid_token");
+			throw new StaleSocketSessionError();
 		}
 		this.assertCurrentAccess?.(session);
 		this.preparedExpiry.delete(session);

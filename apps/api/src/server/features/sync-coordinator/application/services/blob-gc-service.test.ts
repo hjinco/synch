@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	createTestCoordinatorState,
 	createTestUnitOfWork,
-} from "../../test-helpers";
+} from "../../../../../../test/helpers/coordinator";
 import { BlobGcService, GC_BATCH_SIZE } from "./blob-gc-service";
 
 function candidate(blobId: string) {

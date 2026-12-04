@@ -1,16 +1,15 @@
-import type { SyncTokenClaims } from "../../features/sync-access/application/dto/token";
-import type { VaultService } from "../../modules/vault";
-import type { CoordinatorProxyRepository } from "../../features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
-import { createRequestTokenVerifier } from "../../features/sync-access/adapters/inbound/http/request-auth";
-import { JoseSyncTokenCodec } from "../../features/sync-access/adapters/outbound/jose-sync-token-codec";
+import type { CoordinatorClient, SyncTokenClaims } from "../../modules/sync";
 import {
+	createRequestTokenVerifier,
 	IssueSyncTokenService,
+	JoseSyncTokenCodec,
 	VerifySyncTokenService,
-} from "../../features/sync-access/application/services/sync-token-service";
+} from "../../modules/sync";
+import type { VaultService } from "../../modules/vault";
 
 export function createSyncAccessFeature(config: {
 	vaultService: VaultService;
-	coordinator: Pick<CoordinatorProxyRepository, "readSyncPause" | "resumeSync">;
+	coordinator: Pick<CoordinatorClient, "readSyncPause" | "resumeSync">;
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
 	accessReader?: (userId: string, vaultId: string) => Promise<number>;

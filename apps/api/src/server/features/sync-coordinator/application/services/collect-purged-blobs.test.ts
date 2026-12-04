@@ -4,7 +4,7 @@ import { BlobGcService } from "./blob-gc-service";
 import {
 	createTestCoordinatorState,
 	createTestUnitOfWork,
-} from "../../test-helpers";
+} from "../../../../../../test/helpers/coordinator";
 
 function blob(blobId: string) {
 	return {

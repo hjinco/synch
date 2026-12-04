@@ -7,7 +7,7 @@ import {
 	createCoordinatorService,
 	createTestCoordinatorState,
 	socketServiceMock,
-} from "../../test-helpers";
+} from "../../../../../../test/helpers/coordinator";
 
 describe("coordinator blob lifecycle", () => {
 	it("coalesces storage status broadcasts and sends the latest snapshot", async () => {

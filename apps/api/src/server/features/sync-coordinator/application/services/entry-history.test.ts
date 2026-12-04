@@ -6,7 +6,7 @@ import {
 	createTestCoordinatorState,
 	testSocketSession,
 	testWebSocket,
-} from "../../test-helpers";
+} from "../../../../../../test/helpers/coordinator";
 
 function createRestoreState(revision = 2) {
 	return createTestCoordinatorState({

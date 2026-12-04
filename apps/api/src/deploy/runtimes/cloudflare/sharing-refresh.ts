@@ -1,4 +1,4 @@
-import { CoordinatorProxyRepository } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
+import { CoordinatorClient } from "../../../server/modules/sync";
 import { DrizzleSharingStore, flushSharingRefreshes } from "../../../server/modules/sharing";
 import { createDb } from "./app-db";
 import type { CloudflareRuntimeEnv } from "./config";
@@ -9,6 +9,6 @@ export async function runSharingRefreshSchedule(
 	env: CloudflareRuntimeEnv,
 ): Promise<void> {
 	const sharingStore = new DrizzleSharingStore(createDb(env.DB));
-	await flushSharingRefreshes(sharingStore, new CoordinatorProxyRepository(env.SYNC_COORDINATOR));
+	await flushSharingRefreshes(sharingStore, new CoordinatorClient(env.SYNC_COORDINATOR));
 	await sharingStore.pruneExpiredRequests();
 }

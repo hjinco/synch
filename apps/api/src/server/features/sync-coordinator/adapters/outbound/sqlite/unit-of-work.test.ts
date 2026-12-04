@@ -7,7 +7,7 @@ import {
 	deleteCollectibleBlobRecords,
 	deleteUnreferencedStagedBlob,
 } from "../../../application/services/blob-record-operations";
-import { stageBlobForTest } from "../../../test-helpers";
+import { stageBlobForTest } from "../../../../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,

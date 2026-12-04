@@ -1,23 +1,14 @@
-import { SharingError } from "../../../../modules/sharing";
+import type {
+	SyncAccessSnapshot,
+	VaultAccessDecision,
+	VerifiedVaultAccess,
+} from "../../../../engine/access/decisions";
+import { VaultAccessError } from "../../../../engine/errors";
 import type { SocketGateway } from "../ports/outbound";
 import type {
-	SyncAccessStore,
 	SyncAccessRevocation,
+	SyncAccessStore,
 } from "../ports/outbound/sync-access-store";
-
-/** The API has already verified the token's signature, expiry and vault scope. */
-export type VerifiedVaultAccess = {
-	vaultId: string;
-	userId: string;
-	accessVersion: number;
-};
-export type VaultAccessDecision =
-	| { ok: true }
-	| { ok: false; status: 403 | 503; code: string; message: string };
-export type SyncAccessSnapshot = {
-	suspended: boolean;
-	grants: { userId: string; accessVersion: number }[];
-};
 
 const VAULT_SUSPENSION_KEY = "vault";
 const userRevocationKey = (userId: string) => `user:${userId}`;
@@ -49,7 +40,7 @@ export class CoordinatorSyncAccessService {
 			this.require(input);
 			return { ok: true };
 		} catch (error) {
-			if (error instanceof SharingError) {
+			if (error instanceof VaultAccessError) {
 				return {
 					ok: false,
 					status: error.status === 503 ? 503 : 403,
@@ -123,13 +114,13 @@ export class CoordinatorSyncAccessService {
 		return Math.min(...[...(this.revocations?.values() ?? [])].map((entry) => entry.expiresAt));
 	}
 
-	private denial(userId: string, version: number): SharingError | null {
+	private denial(userId: string, version: number): VaultAccessError | null {
 		if (this.revocations?.has(VAULT_SUSPENSION_KEY)) {
-			return new SharingError(403, "sharing_suspended", "Shared vault sync is paused until the organization renews Sync Plus");
+			return new VaultAccessError(403, "sharing_suspended", "Shared vault sync is paused until the organization renews Sync Plus");
 		}
 		const revoked = this.revocations?.get(userRevocationKey(userId));
 		if (revoked?.minimumVersion != null && version < revoked.minimumVersion) {
-			return new SharingError(403, "vault_access_denied", "This sync session is no longer authorized");
+			return new VaultAccessError(403, "vault_access_denied", "This sync session is no longer authorized");
 		}
 		return null;
 	}

@@ -1,7 +1,6 @@
 import type { AppDb } from "../db/client";
-import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "../features/sync-access/domain/token-policy";
-import { createCoordinatorApp } from "../features/sync-coordinator/adapters/inbound/http/routes";
-import { CoordinatorControlMessageHandler } from "../features/sync-coordinator/adapters/inbound/websocket/control-message-handler";
+import type { VerifiedVaultAccess } from "../engine/access/decisions";
+import { VaultAccessError } from "../engine/errors";
 import { VaultSyncStatusRepository } from "../features/sync-coordinator/adapters/outbound/health-persistence/status-repository";
 import {
 	CoordinatorHealthStore,
@@ -27,12 +26,17 @@ import { HealthService } from "../features/sync-coordinator/application/services
 import { MaintenanceService } from "../features/sync-coordinator/application/services/maintenance-service";
 import { MutationService } from "../features/sync-coordinator/application/services/mutation-service";
 import { SocketConnectionService } from "../features/sync-coordinator/application/services/socket-connection-service";
-import { CoordinatorSyncAccessService, type VerifiedVaultAccess } from "../features/sync-coordinator/application/services/sync-access-service";
+import { CoordinatorSyncAccessService } from "../features/sync-coordinator/application/services/sync-access-service";
 import { VaultService } from "../features/sync-coordinator/application/services/vault-service";
 import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "../features/sync-coordinator/domain/blob-gc-policy";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "../features/sync-coordinator/domain/health-policy";
-import { DrizzleSharingStore, SharingAccess, SharingError } from "../modules/sharing";
+import { DrizzleSharingStore, SharingAccess } from "../modules/sharing";
 import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../modules/subscription";
+import {
+	CoordinatorControlMessageHandler,
+	createCoordinatorApp,
+	DEFAULT_SYNC_TOKEN_TTL_SECONDS,
+} from "../modules/sync";
 import { DrizzleVaultStore } from "../modules/vault";
 import {
 	blobObjectKey,
@@ -100,7 +104,7 @@ export function createCoordinatorApplication(
 		) * 1000,
 		() => {
 			if (cursorStore.readSyncPause()) {
-				throw new SharingError(503, "sync_paused", "vault sync is temporarily paused for repair");
+				throw new VaultAccessError(503, "sync_paused", "vault sync is temporarily paused for repair");
 			}
 		},
 	);

@@ -10,7 +10,7 @@ import { createScheduledController } from "cloudflare:test";
 import {
 	SYNC_WEBSOCKET_PROTOCOL,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "../../src/server/features/sync-access/application";
+} from "../../src/server/modules/sync";
 import { apiRequest, issueSyncToken, signUpAccount, signUpAndCreateVault } from "../helpers/api";
 
 describe("scheduled sharing refresh", () => {

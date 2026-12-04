@@ -1,5 +1,5 @@
 import type { ApiApplicationConfig } from "../../../server/composition/api";
-import { CoordinatorProxyRepository } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
+import { CoordinatorClient } from "../../../server/modules/sync";
 import { logServerError } from "../../../server/platform/logging";
 import { createDb } from "./app-db";
 import { R2BlobObjectStorage } from "./r2-object-storage";
@@ -14,7 +14,7 @@ export function cloudflareHttp(env: CloudflareRuntimeEnv, request: Request, auth
 		deps: {
 			db: createDb(env.DB),
 			blobStorage: new R2BlobObjectStorage(env.SYNC_BLOBS),
-			coordinator: new CoordinatorProxyRepository(env.SYNC_COORDINATOR),
+			coordinator: new CoordinatorClient(env.SYNC_COORDINATOR),
 		},
 		config: {
 			corsOrigin: config.corsOrigin,

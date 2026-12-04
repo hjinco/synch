@@ -22,7 +22,7 @@ import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local
 import {
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 	SYNC_WEBSOCKET_PROTOCOL,
-} from "../../src/server/features/sync-access/application";
+} from "../../src/server/modules/sync";
 import { createApiRequest, createTestApiClient, uniqueId } from "../helpers/api-client";
 import { createFakeIdp } from "../helpers/fake-idp";
 import { startFakeIdpServer } from "./fake-idp-server";
