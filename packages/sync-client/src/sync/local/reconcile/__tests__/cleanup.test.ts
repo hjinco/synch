@@ -2,8 +2,33 @@ import { describe, expect } from "vitest";
 import { it } from "../../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import { createReconcileService, scanFiles } from "./helpers";
+import { DEFAULT_SYNC_FILE_RULES } from "../../../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../rules/vault-config-rules";
+import { decideVaultPathSync, isExcludedByDeviceFileRules } from "../../../rules/vault-path-policy";
 
 describe("SyncLocalReconcileService cleanup", () => {
+  it("cancels a pending config delete when config sync is disabled and keeps the remote baseline", async ({ store }) => {
+    const path = ".obsidian/app.json";
+    const entry = syncedEntry({ ...testFile("config", path), revision: 3, hash: "original" });
+    await store.upsertEntry(entry);
+    const rules = {
+      configDir: ".obsidian",
+      fileRules: DEFAULT_SYNC_FILE_RULES,
+      vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true },
+    };
+    const service = createReconcileService(store, {
+      scanner: scanFiles(),
+      shouldSyncPath: path => decideVaultPathSync(path, rules).kind === "sync",
+      isDeviceFileExcluded: path => isExcludedByDeviceFileRules(path, rules),
+    });
+    expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
+    rules.vaultConfigRules.enabled = false;
+    await service.reconcileOnce();
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getRemoteStateById(entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });
+    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({ path: null, deleted: true });
+  });
+
   it("drops unsynced files that disappeared before they were ever pushed", async ({ store }) => {
     await store.upsertEntry(
       syncedEntry({

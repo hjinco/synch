@@ -24,6 +24,7 @@ export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps, S
   getSyncStore: () => SyncLocalReconcileStore | null;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
+  onCanceledDeletes?: (entries: Map<string, string>) => void;
   hashConcurrency?: number;
 }
 
@@ -69,7 +70,7 @@ export class SyncLocalReconcileService {
     for (const file of await this.deps.scanner.listFiles()) files.set(file.path, file);
     const snapshot = await store.listReconcileEntryStates();
     const {
-      cleanupUpdates: updates, excludedEntryIds, baselines,
+      cleanupUpdates: updates, excludedEntryIds, baselines, canceledDeletes,
       localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates,
     } = await scanKnownEntries(this.deps, snapshot, files, metadataCrypto);
     const reusedEntryIds = new Set<string>();
@@ -155,6 +156,11 @@ export class SyncLocalReconcileService {
     }
 
     await applyScan(store, snapshot, updates, baselines, excludedEntryIds, prepared, checkSelection);
+
+    for (const update of updates) {
+      if (update.dirty) canceledDeletes.delete(update.entryId);
+    }
+    this.deps.onCanceledDeletes?.(canceledDeletes);
 
     for (const path of queuedDeletes) {
       this.deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });

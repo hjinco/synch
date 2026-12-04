@@ -53,6 +53,7 @@ export async function scanKnownEntries(
   const retained: ScanEntry[] = [];
   const cleanupUpdates: SyncReconcileEntryUpdate[] = [];
   const excludedEntryIds: string[] = [];
+  const canceledDeletes = new Map<string, string>();
   const clearExcluded = ({ entryId, remote }: SyncReconcileEntryState) => {
     cleanupUpdates.push({ entryId, clearDirty: true, deleteEntry: !remote || remote.revision === 0 });
   };
@@ -69,7 +70,10 @@ export async function scanKnownEntries(
   }
 
   scan: for (const entry of entries) {
-    const { local, dirty } = entry;
+    const { local, dirty, remote } = entry;
+    if (local?.deleted && !dirty && remote?.path && !remote.deleted) {
+      canceledDeletes.set(entry.entryId, remote.path);
+    }
     // Deleted rows have no local path. Their mutation still names the file
     // whose selection may have changed since the delete was queued.
     const mutationPath = dirty && (dirty.op === "delete" || deps.scanner.isExcludedPath || !local?.path)
@@ -89,6 +93,12 @@ export async function scanKnownEntries(
     const path = deletePath ?? local?.path ?? mutationPath;
     if (dirty && path && !files.has(path) && await isExcluded(path)) {
       excludedMutations.push(entry);
+    } else if (deletePath && !deps.shouldSyncPath(deletePath)) {
+      // Keep the local deletion recorded, but cancel its upload. Re-enabling
+      // settings can then restore the remote copy if the file is still absent.
+      clearExcluded(entry);
+      if (remote?.path && !remote.deleted) canceledDeletes.set(entry.entryId, remote.path);
+      continue;
     }
     safeEntries.push(deletePath ? { ...entry, deletePath } : entry);
   }
@@ -113,7 +123,7 @@ export async function scanKnownEntries(
     baselines.delete(entry.entryId);
     forgetLocal(entry);
   });
-  return { ...index, cleanupUpdates, excludedEntryIds, baselines };
+  return { ...index, cleanupUpdates, excludedEntryIds, baselines, canceledDeletes };
 }
 
 async function indexScan(
@@ -164,7 +174,9 @@ async function indexScan(
     const { entryId, local, remote } = entry;
     if (local?.path && !local.deleted) localByPath.set(local.path, entry);
     if (remote) remoteById.set(entryId, remote);
-    if (remote?.path && !remote.deleted && (!local || local?.path === remote.path)) {
+    // A file recreated after a canceled delete still belongs to its remote entry.
+    const unclaimed = !local || (local.deleted && !entry.dirty);
+    if (remote?.path && !remote.deleted && (unclaimed || local?.path === remote.path)) {
       visibleRemoteByPath.set(remote.path, remote);
     }
   }

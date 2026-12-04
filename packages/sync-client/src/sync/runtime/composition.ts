@@ -2,6 +2,7 @@ import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
 import { SyncVersionHistoryService } from "../history/service";
+import { reapplyAllowedRemoteVaultConfig } from "../local/config/reapply";
 import { SyncEventRecorder } from "../local/events/recorder";
 import { type ReconcileOnceResult, SyncLocalReconcileService } from "../local/reconcile/reconcile";
 import type { SyncPullServiceDeps } from "../pull/pipeline";
@@ -12,6 +13,7 @@ import { SyncAuthorizedRequestClient } from "../remote/access/request-client";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
+import { classifySyncPath } from "../rules/reserved-paths";
 import {
   isExcludedByDeviceFileRules,
   shouldApplyRemoteVaultPath,
@@ -84,7 +86,10 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     ...pipeline,
     getDeviceFileRulesVersion: () => selection.version,
     fileReader: vaultAdapter,
-    isDeviceFileExcluded,
+    // Config switches can change while a batch is being verified. The push
+    // guard runs both during preparation and immediately before commit.
+    isDeviceFileExcluded: path => classifySyncPath(path, deps.getConfigDir()) === "reserved-config-managed"
+      ? !selection.includes(path) : isDeviceFileExcluded(path),
     isExcludedAlias,
     deleteVerification: lookupFile ? {
       lookupFile,
@@ -94,11 +99,20 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
+  // Rebuild candidates from the persisted local deletion and live remote row
+  // on every scan, including startup. Recheck dirty state after pulling changes.
+  let canceledDeletes = new Map<string, string>();
+  const pendingSettings = () => {
+    const rules = selection.rules();
+    return [...canceledDeletes].filter(([, path]) => shouldUseLatestRemoteVaultConfig(path, rules))
+      .map(([id]) => id);
+  };
   const reconcile = new SyncLocalReconcileService({
     ...shared,
     isDeviceFileExcluded,
     shouldSyncPath: (path) => selection.includes(path),
     isExcludedAlias,
+    onCanceledDeletes: files => { canceledDeletes = files; },
     diagnostics: deps.diagnostics,
     scanner: {
       lookupFile,
@@ -131,9 +145,20 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     if (store) await recovery.recover(store);
   };
   const local = new LocalWork(activity, recover);
+  const reapplyConfig = (ids?: readonly string[]) => local.run(() => reapplyAllowedRemoteVaultConfig({
+    store: host.requireStore(),
+    getRules: () => deps.getVaultConfigSyncRules(),
+    configDir: deps.getConfigDir(),
+    vaultWriter: vaultAdapter,
+    eventGate,
+    blobClient: blobs,
+    getSyncToken: access.getSyncToken,
+    getRemoteVaultKey: shared.getRemoteVaultKey,
+    contentRuntime: content,
+  }, ids));
   const loop = new SyncAutoLoop({
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
-    hasNewlyIncludedFiles: () => pull.hasNewlyIncludedFiles(),
+    hasNewlyIncludedFiles: async () => pendingSettings().length > 0 || await pull.hasNewlyIncludedFiles(),
     ...access,
     getSyncStore: host.getStore,
     realtimeClient: new SyncRealtimeClient({
@@ -158,7 +183,14 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     pullOnce: async (session, mode) =>
       await activity.run("pull", async (report) => {
         if (mode !== "read-only") await selection.ensureScanned(host.reconcile);
-        return await pull.pullOnce(session, report, mode);
+        const result = await pull.pullOnce(session, report, mode);
+        const ids = mode === "read-only" ? [] : pendingSettings();
+        if (ids.length) {
+          const candidates = canceledDeletes;
+          await reapplyConfig(ids);
+          for (const id of ids) candidates.delete(id);
+        }
+        return result;
       }),
     recoverEntryStates: async (session, entryIds) =>
       await activity.run("pull", async (report) => {
@@ -197,6 +229,15 @@ export function createRuntime(deps: SyncEngineDeps, host: {
 
   return {
     activity, blobs, content, eventGate, history, local, loop, polling, reconcile, recorder, selection, vaultAdapter,
+    async reapplyConfig() {
+      try {
+        return await reapplyConfig();
+      } catch (error) {
+        // The normal pull retry handles a failed download even at an unchanged cursor.
+        if (pendingSettings().length) loop.requestPull();
+        throw error;
+      }
+    },
     async dispose() {
       await transfers.dispose();
       if (ownsContent) await content.dispose();

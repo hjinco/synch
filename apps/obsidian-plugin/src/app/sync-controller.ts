@@ -523,6 +523,7 @@ export class SyncController {
 
     try {
       this.setSyncStatus("syncing");
+      this.syncEngine.refreshHiddenFolderReconcileTimer();
       await this.syncEngine.reapplyAllowedRemoteVaultConfig();
       if (this.serverPaused) return;
       if (this.deps.getSyncIntervalMs() > 0) {
@@ -533,7 +534,6 @@ export class SyncController {
       this.recordSyncStarted("local_change");
       const reconcile = await this.syncEngine.reconcileOnce();
       this.recordSyncReconciled("local_change", reconcile);
-      this.syncEngine.refreshHiddenFolderReconcileTimer();
       if (await this.syncEngine.syncNow()) {
         this.recordSyncCompleted("local_change");
       }

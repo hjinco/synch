@@ -366,6 +366,49 @@ describe("SyncEngine", () => {
     });
   });
 
+  it.for(["missing", "recreated"])("re-enables sync for a %s setting after canceling its deletion", async (state, { store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = `${CONFIG_DIR}/app.json`;
+    const bytes = encodeUtf8('{"theme":"remote"}');
+    const blobId = "blob-config";
+    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await store.upsertEntry(syncedEntry({
+      entryId: "entry-config", path, revision: 1, blobId, hash: await hashBytes(bytes),
+    }));
+    let enabled = true;
+    const { engine, setHttpHandler } = createTestEngine(vault, {
+      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled }),
+    });
+    const recreated = encodeUtf8('{"theme":"local"}');
+    setHttpHandler(async () => {
+      if (state === "recreated") vault.seedFile(path, recreated);
+      return { status: 200, arrayBuffer: encrypted.slice().buffer };
+    });
+    engine.setStore(store);
+    try {
+      expect((await engine.reconcileOnce()).filesQueuedForDelete).toBe(1);
+      enabled = false;
+      await engine.reconcileOnce();
+      expect(await store.listDirtyEntries()).toEqual([]);
+      enabled = true;
+      const applied = await engine.reapplyAllowedRemoteVaultConfig();
+      await engine.reconcileOnce();
+      if (state === "recreated") {
+        expect(applied).toBe(0);
+        expect(await vault.readBytes(path)).toEqual(recreated);
+        expect(await store.listDirtyEntries()).toMatchObject([{
+          entryId: "entry-config", op: "upsert", baseRevision: 1, hash: await hashBytes(recreated),
+        }]);
+      } else {
+        expect(applied).toBe(1);
+        expect(await vault.readBytes(path)).toEqual(bytes);
+        expect(await store.listDirtyEntries()).toEqual([]);
+      }
+    } finally {
+      await engine.dispose();
+    }
+  });
+
   it.for(["private", "Private"])("checks stored folder spelling (%s) for scans and queued edits", async (folder, { store }) => {
     const path = "private/photo.jpg";
     const vault = new InMemoryVaultAdapter();
@@ -471,6 +514,81 @@ describe("SyncEngine", () => {
     } finally {
       open.mockRestore();
       await engine.dispose();
+    }
+  });
+
+  it("stops a setting deletion disabled during the final storage check", async ({ store }) => {
+    const path = `${CONFIG_DIR}/app.json`;
+    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
+    const lookupFile = vi.fn(async () => null);
+    const vault = Object.assign(new InMemoryVaultAdapter(), { lookupFile });
+    const { engine } = createTestEngine(vault, { getVaultConfigSyncRules: () => rules });
+    await store.upsertEntry(syncedEntry({ entryId: "config", path, revision: 1, blobId: "base", hash: "original" }));
+    const session = singlePageSession(0, []);
+    const commit = vi.spyOn(session, "commitMutations");
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    engine.setStore(store);
+    try {
+      expect((await engine.reconcileOnce()).filesQueuedForDelete).toBe(1);
+      lookupFile.mockImplementationOnce(async () => {
+        rules.mainSettings = false;
+        return null;
+      });
+      await engine.startAutoSync();
+      await engine.syncNow();
+      expect(rules.mainSettings).toBe(false);
+      expect(commit).not.toHaveBeenCalled();
+      await engine.reconcileOnce();
+      expect(await store.listDirtyEntries()).toEqual([]);
+      expect(await store.getRemoteStateById("config")).toMatchObject({ revision: 1, deleted: false });
+    } finally {
+      open.mockRestore();
+      await engine.dispose();
+    }
+  });
+
+  it.for(["restart", "connected"])("retries a canceled setting with no new remote changes (%s)", async (mode, { store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = `${CONFIG_DIR}/app.json`;
+    const bytes = encodeUtf8('{"theme":"remote"}');
+    const blobId = "blob-config";
+    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await store.upsertEntry(syncedEntry({
+      entryId: "entry-config", path, revision: 1, blobId, hash: await hashBytes(bytes),
+    }));
+    let enabled = true;
+    const options = { getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled }) };
+    let context = createTestEngine(vault, options);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(singlePageSession(0, []));
+    let attempts = 0;
+    const download = async () => {
+      if (++attempts === 1) throw new Error("offline");
+      return { status: 200, arrayBuffer: encrypted.slice().buffer };
+    };
+    context.engine.setStore(store);
+    context.setHttpHandler(download);
+    try {
+      await context.engine.reconcileOnce();
+      enabled = false;
+      await context.engine.reconcileOnce();
+      if (mode === "connected") await context.engine.startAutoSync();
+      enabled = true;
+      await expect(context.engine.reapplyAllowedRemoteVaultConfig()).rejects.toThrow();
+      if (mode === "restart") {
+        await context.engine.dispose();
+        context = createTestEngine(vault, options);
+        context.setHttpHandler(download);
+        context.engine.setStore(store);
+        await context.engine.reconcileOnce();
+        await context.engine.startAutoSync();
+      }
+      await context.engine.flushDebouncedPushAndWaitForInFlight();
+      expect(attempts).toBe(2);
+      expect(await vault.readBytes(path)).toEqual(bytes);
+      expect(await store.listDirtyEntries()).toEqual([]);
+    } finally {
+      open.mockRestore();
+      await context.engine.dispose();
     }
   });
 
