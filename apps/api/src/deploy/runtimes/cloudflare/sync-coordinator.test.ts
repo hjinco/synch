@@ -34,9 +34,11 @@ describe("SyncCoordinator error boundaries", () => {
 	let runtime: ReturnType<typeof createRuntime>;
 	let coordinator: SyncCoordinator;
 	let consoleError: ReturnType<typeof vi.spyOn>;
+	let consoleWarn: ReturnType<typeof vi.spyOn>;
 
 	beforeEach(() => {
 		consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+		consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		runtime = createRuntime();
 		runtimeMocks.createCoordinatorRuntime.mockReturnValue(runtime);
 		coordinator = new SyncCoordinator(
@@ -165,6 +167,46 @@ describe("SyncCoordinator error boundaries", () => {
 		);
 		expect(runtime.socketMessageHandler.handle).not.toHaveBeenCalled();
 		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	it.each([1000, 1001, 1005, 4409])("silently cleans up expected close %i", async (code) => {
+		await coordinator.webSocketClose({} as WebSocket, code, "", true);
+
+		expect(consoleWarn).not.toHaveBeenCalled();
+		expect(consoleError).not.toHaveBeenCalled();
+		expect(runtime.socketMessageHandler.handleDisconnect).toHaveBeenCalledWith("connection-1");
+		expect(runtime.services.handleSocketClose).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		{ code: 1006, wasClean: false },
+		{ code: 1000, wasClean: false },
+		{ code: 1011, wasClean: true },
+	])("warns on unexpected close $code (clean: $wasClean) without the reason", async ({ code, wasClean }) => {
+		await coordinator.webSocketClose({} as WebSocket, code, "private peer text", wasClean);
+
+		expect(consoleWarn).toHaveBeenCalledExactlyOnceWith({
+			message: "Unexpected sync WebSocket termination",
+			objectId: "durable-object-1",
+			connectionId: "connection-1",
+			event: "webSocketClose",
+			code,
+			wasClean,
+		});
+		expect(runtime.services.handleSocketClose).toHaveBeenCalledOnce();
+	});
+
+	it("logs the socket error type without the error payload", async () => {
+		await coordinator.webSocketError({} as WebSocket, new TypeError("private error text"));
+
+		expect(consoleWarn).toHaveBeenCalledExactlyOnceWith({
+			message: "Unexpected sync WebSocket termination",
+			objectId: "durable-object-1",
+			connectionId: "connection-1",
+			event: "webSocketError",
+			errorType: "TypeError",
+		});
+		expect(runtime.services.handleSocketClose).toHaveBeenCalledOnce();
 	});
 
 	it("does not reject when websocket termination cleanup fails", async () => {

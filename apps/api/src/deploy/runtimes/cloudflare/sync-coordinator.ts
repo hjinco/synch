@@ -9,6 +9,13 @@ import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coord
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 
+// Normal closure, going away, close without a status, or replacement by a newer session.
+const EXPECTED_CLOSE_CODES = new Set([1000, 1001, 1005, 4409]);
+
+type SocketTermination =
+	| { event: "webSocketClose"; code: number; wasClean: boolean }
+	| { event: "webSocketError"; errorType: string };
+
 export abstract class CloudflareSyncCoordinator extends DurableObject {
 	private readonly runtime: ReturnType<typeof createCoordinatorRuntime>;
 
@@ -139,15 +146,18 @@ export abstract class CloudflareSyncCoordinator extends DurableObject {
 
 	async webSocketClose(
 		ws: WebSocket,
-		_code: number,
+		code: number,
 		_reason: string,
-		_wasClean: boolean,
+		wasClean: boolean,
 	): Promise<void> {
-		await this.handleWebSocketTermination(ws, "webSocketClose");
+		await this.handleWebSocketTermination(ws, { event: "webSocketClose", code, wasClean });
 	}
 
-	async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
-		await this.handleWebSocketTermination(ws, "webSocketError");
+	async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+		await this.handleWebSocketTermination(ws, {
+			event: "webSocketError",
+			errorType: error instanceof Error ? error.name : "unknown",
+		});
 	}
 
 	private async withRpcError<T>(
@@ -168,13 +178,28 @@ export abstract class CloudflareSyncCoordinator extends DurableObject {
 
 	private async handleWebSocketTermination(
 		ws: WebSocket,
-		operationName: "webSocketClose" | "webSocketError",
+		termination: SocketTermination,
 	): Promise<void> {
+		const operationName = termination.event;
 		let connectionId: string | null = null;
 		try {
 			connectionId = this.runtime.socketGateway.connectionIdFor(ws);
 		} catch (error) {
 			this.logError(operationName + ":connection", error);
+		}
+
+		if (
+			termination.event === "webSocketError" ||
+			!termination.wasClean ||
+			!EXPECTED_CLOSE_CODES.has(termination.code)
+		) {
+			// Close reasons and error messages can contain peer-supplied data.
+			console.warn({
+				message: "Unexpected sync WebSocket termination",
+				objectId: this.ctx.id.toString(),
+				connectionId,
+				...termination,
+			});
 		}
 
 		try {
