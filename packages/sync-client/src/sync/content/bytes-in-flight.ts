@@ -17,7 +17,7 @@ interface WaitingReservation {
 }
 
 /**
- * Limits source bytes held by active sync operations. Files larger than the
+ * Limits estimated working bytes held by active sync operations. Files larger than the
  * normal budget are admitted exclusively when no other reservation is active.
  */
 export class BytesInFlightBudget implements BytesInFlightBudgetLike {

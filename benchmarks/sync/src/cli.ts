@@ -59,7 +59,7 @@ export async function createReport(config: BenchmarkOptions, checkout = root, so
   return {
     schemaVersion: 1, kind: "run", runtime: config.runtime, definition: await definitionFingerprint(checkout),
     source: source ?? await sourceIdentity(checkout),
-    environment: { node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), store: "in-memory", vault: "filesystem", hashBackend: "node-webcrypto", cache: "OS-uncontrolled", rssSampleIntervalMs: 20, wrangler: await version("apps/api/node_modules/wrangler"), serverTsx: await version("apps/api/node_modules/tsx"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) },
+    environment: { node: process.version, platform: platform(), arch: arch(), osRelease: release(), cpu: cpus()[0]?.model ?? "unknown", parallelism: availableParallelism(), store: "in-memory", vault: "filesystem", hashBackend: "client-selected", nativeFileAccess: "available", cache: "OS-uncontrolled", rssSampleIntervalMs: 20, wrangler: await version("apps/api/node_modules/wrangler"), serverTsx: await version("apps/api/node_modules/tsx"), config: sha(await readFile(join(checkout, "apps/api/wrangler.jsonc"))) },
     options: { iterations: config.iterations, warmup: config.warmup, isolation: "fresh-process/prepared-session" },
     scenarios: config.scenarios.map(scenario => ({ scenario, samples: [] })),
   };

@@ -42,7 +42,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     getBaselineProgress: async () => await host.getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
   });
   const ownsContent = !deps.contentRuntime;
-  const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight });
+  const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
   const { vaultAdapter, vaultConfigSource } = deps;
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&

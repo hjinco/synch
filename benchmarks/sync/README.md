@@ -20,6 +20,7 @@ From the repository root:
 pnpm bench:sync -- --runtime cloudflare --suite quick
 pnpm bench:sync -- --runtime node --suite full
 pnpm bench:sync:compare -- --base origin/main --runtime node --suite bandwidth
+pnpm bench:sync:compare -- --base HEAD --runtime node --suite memory --output /tmp/sync-memory.json
 pnpm bench:sync -- --runtime node --scenario pull-notes-no-delay --iterations 1 --warmup 0 --output /tmp/sync-run.json
 pnpm bench:sync:compare -- --base origin/main --runtime cloudflare --suite quick
 ```
@@ -47,6 +48,23 @@ from concurrent validation runs or different environments.
 
 `quick` runs the six mixed/pagination profiles. `bandwidth` runs four shared-capacity profiles.
 `full` includes both suites and three bulk scenarios.
+The separate `memory` suite runs `push-large`, `pull-large`, `push-large-batch`
+and `pull-large-batch`. The single-file cases use one 100,000,000-byte
+attachment. Batch cases use four. Use a local server that permits the
+encrypted size and total storage. The benchmark supplies native file access
+to exercise the desktop path. Older clients ignore this option.
+
+To isolate desktop hashing from HTTP, run the following from the repository
+root. Each process creates a sparse file, samples allocation growth and
+verifies its digest independently. This checks memory scaling only. Sparse
+files do not represent physical disk throughput.
+
+```sh
+for size in 10000000 100000000 1000000000; do
+  pnpm -C benchmarks/sync exec tsx src/scan-memory.ts "$size"
+done
+```
+
 Each profile uses no warmup and three measured samples by default.
 Increase `--iterations` when differences are small or sample timings vary widely.
 `--iterations` accepts 1–100; `--warmup` accepts 0–10. A single sample is useful for
@@ -147,7 +165,15 @@ All event timestamps are milliseconds since measurement started:
 - `initialRssBytes`, `peakSampledRssBytes`, `sampledRssIncreaseBytes`: whole-client
   process RSS sampled every 20 ms and at the end. Excludes separate server and seed
   processes; misses brief peaks and includes retained client runtime allocations.
+- `peakArrayBuffersBytes` and `peakHeapUsedBytes` track the largest sampled
+  buffer and JS heap allocations during sync. They can peak at different times.
+- `scanMs`, `scanPeakRssBytes`, `scanRssIncreaseBytes` and
+  `scanPeakArrayBuffersBytes` cover explicit push reconciliation before
+  transfer timing. Pull has no local queue scan and reports zero for these
+  fields. Compare absolute RSS peaks too, since retained scan memory affects
+  the starting RSS for push.
 
+The memory suite also prints median sampled peaks in MiB.
 The console/PR table reports run medians, candidate min/max and successful sample counts. Raw samples
 allow inspecting spread; three runs do not justify a run-level p95. Per-file p95 is
 not a run-level percentile. Missing events are null, not zero. Incomplete results

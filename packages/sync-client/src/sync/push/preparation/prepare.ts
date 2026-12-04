@@ -1,3 +1,4 @@
+import { FileChangedDuringRead } from "../../content/native-files";
 import { isCurrentMutation } from "../selection/pending";
 import type { SyncedEntryMetadata } from "../../content/content";
 import type { SyncContentRuntime } from "../../content/content-runtime";
@@ -16,7 +17,8 @@ import { metadataContextFromPendingMutation } from "../../crypto/mutation-metada
 import type { PendingMutationRow } from "../../store/records";
 import { toCommitPayload } from "../commit/protocol";
 import type { PreparePushMutationResult, PushMutationDeps, PushMutationStore } from "../types";
-import { stageBlob } from "../upload/stage";
+import { exceedsLimit, preparePayload, uploadSource, uploadWorkingBytes } from "./payload";
+import { reusablePayload, stageBlob } from "../upload/stage";
 
 export class PushMutationPreparer {
   private readonly contentRuntime: SyncContentRuntime;
@@ -92,31 +94,36 @@ export class PushMutationPreparer {
     }
 
     const fileSize = await this.getFileSize(store, mutation, metadata.path);
-    const reservation = await this.contentRuntime.reserve(fileSize ?? 0);
+    const blobId = mutation.blobId;
+    const path = metadata.path;
+    // A cached size alone may be stale. A different live size may belong to an
+    // unobserved edit, which must be hashed and requeued before blocking.
+    if (this.deps.fileReader.getFileSize && fileSize !== null && exceedsLimit(fileSize, maxFileSizeBytes)) {
+      const local = await store.getLocalStateById(mutation.entryId);
+      if (local?.localSize === fileSize && local.hash === mutation.hash) {
+        await this.blockUpsert(store, mutation, {
+          reason: "file_too_large", size: encryptedSyncBlobSize(fileSize), limit: maxFileSizeBytes,
+        });
+        return { kind: "blocked", reason: "file_too_large" };
+      }
+    }
+
+    const source = uploadSource(this.deps, fileSize);
+    const reservation = await this.contentRuntime.reserve(uploadWorkingBytes(source));
     let retained = false;
     const snapshot = syncStateCoordinator(store).watch();
     try {
       const transfer = new FileTransferLog(this.deps.diagnostics, "upload", metadata.path, fileSize);
-      const input = await transfer.run("read", async () => {
-        const bytes = await this.deps.fileReader.readBytes(metadata.path);
-        transfer.observeFileSize(bytes.byteLength);
-        return bytes;
+      const reuse = reusablePayload(this.deps, token.vaultId, mutation, blobId, path);
+      const payload = await preparePayload(this.deps, source, {
+        path, blobId, expectedHash: mutation.hash, limit: maxFileSizeBytes, reuse, transfer, reservation,
       });
-      const hashed = await transfer.run(
-        "verify",
-        () => this.contentRuntime.hashAndReturnBytes(input),
-        (result) => result.hash === mutation.hash,
-      );
-      const { bytes, hash: actualHash } = hashed;
-      if (actualHash !== mutation.hash) {
-        await this.requeueChangedUpsert(store, mutation, metadata.path, actualHash, snapshot);
+      if (payload.kind === "changed") {
+        await this.requeueChangedUpsert(store, mutation, path, payload.hash, snapshot);
         return { kind: "retry" };
       }
-      const blobId = mutation.blobId;
-      const encryptedSizeBytes = encryptedSyncBlobSize(bytes.byteLength);
-      const staged = maxFileSizeBytes > 0 && encryptedSizeBytes > maxFileSizeBytes
-        ? { kind: "tooLarge" as const, size: encryptedSizeBytes }
-        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, metadata.path, bytes);
+      const staged = payload.kind === "tooLarge" ? payload
+        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, path, payload.encryptedBytes);
       if (staged.kind === "tooLarge") {
         await this.blockUpsert(store, mutation, {
           reason: "file_too_large",
@@ -141,7 +148,7 @@ export class PushMutationPreparer {
         encryptedBytes: staged.encryptedBytes,
       };
     } catch (error) {
-      if (error instanceof SyncStateChangedError) return { kind: "retry" };
+      if (error instanceof SyncStateChangedError || error instanceof FileChangedDuringRead) return { kind: "retry" };
       throw error;
     } finally {
       snapshot.dispose();

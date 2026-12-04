@@ -19,8 +19,8 @@ export class PullLocalFileSnapshots {
         result.set(path, null);
         continue;
       }
-      const { hash } = await this.deps.contentRuntime.readAndHash(
-        await this.deps.vaultAdapter.getFileSize(path),
+      const hash = await this.deps.contentRuntime.hashFile(
+        path, await this.deps.vaultAdapter.getFileSize(path),
         async () => await this.deps.vaultAdapter.readBytes(path), reservation,
       );
       result.set(path, hash);
@@ -104,10 +104,10 @@ export class PullLocalFileSnapshots {
     for (const path of paths) {
       const changed = await recorder.recordFileDuringPull(path, async () => {
         if (!(await this.deps.vaultAdapter.exists(path))) return null;
-        return (await this.deps.contentRuntime.readAndHash(
-          await this.deps.vaultAdapter.getFileSize(path),
+        return this.deps.contentRuntime.hashFile(
+          path, await this.deps.vaultAdapter.getFileSize(path),
           () => this.deps.vaultAdapter.readBytes(path), reservation,
-        )).hash;
+        );
       });
       if (changed) this.deps.onLocalMutationQueued?.();
     }

@@ -2,7 +2,7 @@ export type Runtime = "node" | "cloudflare";
 export type Scenario = {
   id: string;
   version: 1;
-  fixture: "bulk" | "notes" | "mixed";
+  fixture: "bulk" | "notes" | "mixed" | "large" | "large-batch";
   operation: "pull" | "incremental" | "push";
   bandwidth?: import("./bandwidth").BandwidthStep[];
   pageDelayMs: number;
@@ -31,13 +31,23 @@ for (const operation of ["pull", "push"] as const) {
     });
   }
 }
+for (const fixture of ["large", "large-batch"] as const) {
+  for (const operation of ["push", "pull"] as const) {
+    scenarios.push({ ...direct, id: `${operation}-${fixture}`, fixture, operation });
+  }
+}
 export const directScenario = { ...direct, id: "setup", fixture: "notes", operation: "push" } satisfies Scenario;
+export function isMemoryScenario(s: Scenario) {
+  return s.fixture === "large" || s.fixture === "large-batch";
+}
+
 export function selectScenarios(suite: string, id?: string) {
-  if (suite !== "quick" && suite !== "full" && suite !== "bandwidth") throw new Error(`Unknown suite: ${suite}`);
+  if (suite !== "quick" && suite !== "full" && suite !== "bandwidth" && suite !== "memory") throw new Error(`Unknown suite: ${suite}`);
   if (id) {
     const selected = scenarios.find(s => s.id === id);
     if (!selected) throw new Error(`Unknown scenario: ${id}`);
     return [selected];
   }
-  return scenarios.filter(s => suite === "full" || (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth));
+  if (suite === "memory") return scenarios.filter(isMemoryScenario);
+  return scenarios.filter(s => !isMemoryScenario(s)).filter(s => suite === "full" || (suite === "bandwidth" ? !!s.bandwidth : s.fixture !== "bulk" && !s.bandwidth));
 }

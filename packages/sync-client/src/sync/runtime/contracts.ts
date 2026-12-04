@@ -1,3 +1,4 @@
+import type { NativeFileAccess } from "../content/native-files";
 import type { OfflineDetector } from "../../http/network-status";
 import type { HttpClient } from "../../http/request";
 import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
@@ -18,6 +19,7 @@ export interface SyncEngineDeps {
   /** Caller-owned when supplied; otherwise the engine creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;
+  nativeFiles?: NativeFileAccess;
   vaultAdapter: SyncVaultAdapter;
   vaultConfigSource: SyncVaultConfigSource;
   httpClient: HttpClient;

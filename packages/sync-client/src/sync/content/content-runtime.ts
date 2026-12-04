@@ -1,3 +1,4 @@
+import { FILE_CHUNK_BYTES, hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
   type SyncContentHasher,
@@ -26,17 +27,19 @@ export interface SyncContentRuntimeDeps {
 }
 
 export interface SyncContentRuntimeOptions {
+  nativeFiles?: NativeFileAccess;
   hasher?: SyncContentHasher;
   byteBudget?: BytesInFlightBudgetLike;
   maxBytesInFlight?: number;
 }
 
 /**
- * Shared hashing and source-byte admission for a sync engine.
+ * Shared hashing and working memory admission for a sync engine.
  * It keeps the CPU worker pool and the byte budget separate internally while
  * allowing a file reservation to outlive preparation until its final consumer.
  */
 export class SyncContentRuntime {
+  private readonly nativeFiles?: NativeFileAccess;
   private readonly hasher: SyncContentHasher;
   private readonly byteBudget: BytesInFlightBudgetLike;
   private readonly ownsHasher: boolean;
@@ -48,8 +51,13 @@ export class SyncContentRuntime {
   constructor(options: SyncContentRuntimeOptions = {}) {
     this.ownsHasher = !options.hasher;
     this.ownsByteBudget = !options.byteBudget;
+    this.nativeFiles = options.nativeFiles;
     this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
     this.byteBudget = options.byteBudget ?? new BytesInFlightBudget(options.maxBytesInFlight);
+  }
+
+  get hasWaitingReservations(): boolean {
+    return this.byteBudget.pendingReservations > 0;
   }
 
   /** Reserves caller-estimated bytes; this is not a process heap measurement. */
@@ -128,6 +136,29 @@ export class SyncContentRuntime {
 
   async hashAndReturnBytes(bytes: Uint8Array): Promise<HashedBytes> {
     return await this.hasher.hashAndReturnBytes(bytes);
+  }
+
+  nativeReader(size: number): NativeFileAccess | undefined {
+    return size > FILE_CHUNK_BYTES ? this.nativeFiles : undefined;
+  }
+
+  /** Reserve before taking path locks. Pull callers already own their group reservation. */
+  fileHash(path: string, size: number, read: () => Promise<Uint8Array>) {
+    const native = this.nativeReader(size);
+    return native
+      ? { bytes: FILE_CHUNK_BYTES, run: () => hashNativeFile(native, path, size) }
+      : { bytes: size, run: async () => (await this.hashAndReturnBytes(await read())).hash };
+  }
+
+  async hashFile(path: string, size: number, read: () => Promise<Uint8Array>, reservation?: ContentReservation) {
+    if (reservation) {
+      const native = this.nativeReader(size);
+      if (!native) return (await this.readAndHash(size, read, reservation)).hash;
+      reservation.retain(FILE_CHUNK_BYTES);
+      return hashNativeFile(native, path, size);
+    }
+    const job = this.fileHash(path, size, read);
+    return this.withReservation(job.bytes, job.run);
   }
 
   async readAndHash(

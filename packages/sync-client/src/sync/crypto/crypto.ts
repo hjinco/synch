@@ -1,3 +1,4 @@
+import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncedEntryMetadata } from "../content/content";
 import { parseSyncedEntryMetadata, serializeSyncedEntryMetadata } from "../content/content";
 import { decodeBase64, encodeBase64, randomBytes, toArrayBuffer } from "@synch/vault-crypto";
@@ -17,6 +18,18 @@ const AES_GCM_TAG_BYTES = 16;
 /** Exact size of the current binary envelope, including its authentication tag. */
 export function encryptedSyncBlobSize(plaintextBytes: number): number {
   return SYNC_BLOB_CIPHERTEXT_OFFSET + plaintextBytes + AES_GCM_TAG_BYTES;
+}
+
+function keyInfo(usage: string) {
+  return new TextEncoder().encode(usage);
+}
+
+function createBlobEnvelope(size: number, nonce = randomBytes(AES_GCM_NONCE_BYTES)) {
+  const envelope = new Uint8Array(encryptedSyncBlobSize(size));
+  envelope.set(SYNC_BLOB_MAGIC);
+  envelope[SYNC_BLOB_VERSION_OFFSET] = SYNC_BLOB_ENVELOPE_VERSION;
+  envelope.set(nonce, SYNC_BLOB_NONCE_OFFSET);
+  return { envelope, nonce, ciphertext: envelope.subarray(SYNC_BLOB_CIPHERTEXT_OFFSET) };
 }
 
 export type SyncCryptoErrorCode = "disposed";
@@ -51,6 +64,7 @@ export interface SyncCryptoContext {
     encryptedMetadata: string,
     context: SyncMetadataCryptoContext,
   ): Promise<SyncedEntryMetadata>;
+  encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
   encryptBlob(
     plaintext: Uint8Array,
     context: SyncBlobCryptoContext,
@@ -145,6 +159,31 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     return parseSyncedEntryMetadata(new TextDecoder().decode(plaintext));
   }
 
+  /** One v2 authentication tag covers the entire file, including across read boundaries. */
+  async encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext) {
+    if (this.disposed) throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
+    const { envelope, nonce, ciphertext } = createBlobEnvelope(size);
+    const key = new Uint8Array(host.crypto.hkdfSync("sha256", this.remoteVaultKey, KEY_USAGE_SALT, keyInfo(BLOB_USAGE), 32));
+    const cipher = (() => {
+      try {
+        return host.crypto.createCipheriv("aes-256-gcm", key, nonce);
+      } finally {
+        key.fill(0);
+      }
+    })();
+    cipher.setAAD(encodeBlobAad(context));
+    let offset = 0;
+    const append = (bytes: Uint8Array) => {
+      ciphertext.set(bytes, offset);
+      offset += bytes.length;
+    };
+    const hash = await hashNativeFile(host, path, size, chunk => append(cipher.update(chunk)));
+    append(cipher.final());
+    append(cipher.getAuthTag());
+    if (offset !== ciphertext.length) throw new Error("Unexpected encrypted file length.");
+    return { hash, encryptedBytes: envelope };
+  }
+
   async encryptBlob(
     plaintext: Uint8Array,
     context: SyncBlobCryptoContext,
@@ -176,12 +215,9 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
       nonce,
       encodeBlobAad(context),
     );
-    const envelope = new Uint8Array(SYNC_BLOB_CIPHERTEXT_OFFSET + ciphertext.byteLength);
-    envelope.set(SYNC_BLOB_MAGIC, 0);
-    envelope[SYNC_BLOB_VERSION_OFFSET] = SYNC_BLOB_ENVELOPE_VERSION;
-    envelope.set(nonce, SYNC_BLOB_NONCE_OFFSET);
-    envelope.set(ciphertext, SYNC_BLOB_CIPHERTEXT_OFFSET);
-    return envelope;
+    const output = createBlobEnvelope(plaintext.byteLength, nonce);
+    output.ciphertext.set(ciphertext);
+    return output.envelope;
   }
 
   private async decryptBinaryBlobEnvelope(
@@ -308,7 +344,7 @@ async function deriveUsageKey(
       name: "HKDF",
       hash: "SHA-256",
       salt: toArrayBuffer(KEY_USAGE_SALT),
-      info: new TextEncoder().encode(usage),
+      info: keyInfo(usage),
     },
     importedKey,
     {

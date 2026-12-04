@@ -1,9 +1,8 @@
-import { decodeBase64, encodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { isAutoMergeTextPath } from "../conflict/text-merge-policy";
 import { decodeUtf8 } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
-import { decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
+import { createSyncCryptoContext, decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import { LocalFilesChangedError } from "../state/concurrency/local-files-changed";
 import type { JournalBlob, RemoteWriteIntent } from "../store/records";
@@ -14,7 +13,7 @@ import {
   writeVaultBytes,
 } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
-import { isInterruptedWrite, JournalFiles } from "./files";
+import { isInterruptedWrite, journalBytes, JournalFiles } from "./files";
 
 interface DownloadWrite {
   plan: {
@@ -39,26 +38,12 @@ export class DownloadRecovery {
     const path = plan.finalPath;
     const { entryId, revision, updatedAt, blobId } = plan.state;
     if (!path || !blobId || !plan.hash) throw new Error("Cannot stage a remote write without content.");
-    const disk = expectedHash === null ? null : await this.files.readFile(path, reservation);
-    if ((disk?.hash ?? null) !== expectedHash) throw new LocalFilesChangedError([path]);
-    let source: JournalBlob | null = null;
-    if (disk) {
-      const oldBlobId = plan.existing?.blobId;
-      const cached = oldBlobId && plan.existing?.hash === disk.hash ? await store.getBlob(oldBlobId) : null;
-      if (cached?.hash === disk.hash) {
-        source = { blobId: cached.blobId, hash: disk.hash };
-      } else {
-        const sourceId = crypto.randomUUID();
-        reservation.retain(disk.bytes.byteLength * 4);
-        const encrypted = await encryptSyncBlob(this.deps.getRemoteVaultKey(), disk.bytes, { blobId: sourceId });
-        source = { hash: disk.hash, blobId: sourceId, ciphertext: encodeBase64(encrypted) };
-      }
-    }
+    const { source, text } = await this.captureSource(store, plan, path, expectedHash, reservation);
     // PullBlobPreparer caches the authenticated remote blob for every Markdown file.
     const target: JournalBlob = { blobId, hash: plan.hash };
     if (journalCiphertext) {
       reservation.retain(journalCiphertext.byteLength * 2);
-      target.ciphertext = encodeBase64(journalCiphertext);
+      target.ciphertext = journalCiphertext;
     }
     const journalId = crypto.randomUUID();
     await store.textMerges.put({
@@ -69,12 +54,12 @@ export class DownloadRecovery {
     const vault = this.deps.vaultAdapter;
     const installed = await transfer.run("write", async () => {
       if (mergeSource !== undefined) return await replaceVaultTextIfUnchanged(vault, path, mergeSource, bytes);
-      if (!disk && vault.writeBytesIfAbsent) return await writeVaultBinaryIfAbsent(vault, path, bytes, journalId);
-      if (disk && this.canReplaceText(path, disk.bytes, bytes)) {
-        return await replaceVaultTextIfUnchanged(vault, path, disk.bytes, bytes);
+      if (!source && vault.writeBytesIfAbsent) return await writeVaultBinaryIfAbsent(vault, path, bytes, journalId);
+      if (text && this.canReplaceText(path, text, bytes)) {
+        return await replaceVaultTextIfUnchanged(vault, path, text, bytes);
       }
       // Check again after persisting the journal; editors do not hold sync's state lock.
-      if ((await this.files.readFile(path, reservation))?.hash !== (expectedHash ?? undefined)) return false;
+      if (await this.files.readHash(path, reservation) !== expectedHash) return false;
       await writeVaultBytes(vault, path, bytes);
       return true;
     }, (written) => written);
@@ -82,6 +67,43 @@ export class DownloadRecovery {
       await store.textMerges.remove(entryId);
       throw new LocalFilesChangedError([path]);
     }
+  }
+
+  /** Only a conditional text replacement needs to keep the original plaintext alive. */
+  private async captureSource(
+    store: RecoveryStore, plan: DownloadWrite["plan"], path: string, expectedHash: string | null,
+    reservation: ContentReservation,
+  ): Promise<{ source: JournalBlob | null; text?: Uint8Array }> {
+    if (expectedHash === null) return { source: null };
+    if (!isAutoMergeTextPath(path)) {
+      const vault = this.deps.vaultAdapter;
+      if (!await vault.exists(path)) throw new LocalFilesChangedError([path]);
+      const size = await vault.getFileSize(path);
+      const native = this.deps.contentRuntime.nativeReader(size);
+      if (native) {
+        const blobId = crypto.randomUUID();
+        const context = createSyncCryptoContext(this.deps.getRemoteVaultKey());
+        try {
+          reservation.retain(size * 2);
+          const sealed = await context.encryptFile(native, path, size, { blobId });
+          if (sealed.hash !== expectedHash) throw new LocalFilesChangedError([path]);
+          return { source: { blobId, hash: sealed.hash, ciphertext: sealed.encryptedBytes } };
+        } finally {
+          context.dispose();
+        }
+      }
+    }
+
+    const disk = await this.files.readFile(path, reservation);
+    if (disk?.hash !== expectedHash) throw new LocalFilesChangedError([path]);
+    const text = isAutoMergeTextPath(path) ? disk.bytes : undefined;
+    const oldBlobId = plan.existing?.blobId;
+    const cached = oldBlobId && plan.existing?.hash === disk.hash ? await store.getBlob(oldBlobId) : null;
+    if (cached?.hash === disk.hash) return { source: { blobId: cached.blobId, hash: disk.hash }, text };
+    const blobId = crypto.randomUUID();
+    reservation.retain(disk.bytes.byteLength * 4);
+    const ciphertext = await encryptSyncBlob(this.deps.getRemoteVaultKey(), disk.bytes, { blobId });
+    return { source: { hash: disk.hash, blobId, ciphertext }, text };
   }
 
   private canReplaceText(path: string, source: Uint8Array, replacement: Uint8Array): boolean {
@@ -171,7 +193,7 @@ export class DownloadRecovery {
       // but upload the repaired bytes at its new path, based on the incoming revision.
       if (isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
         await store.putBlob({
-          blobId: target.blobId, hash: target.hash, encryptedBytes: decodeBase64(target.ciphertext),
+          blobId: target.blobId, hash: target.hash, encryptedBytes: journalBytes(target.ciphertext),
           role: "remote", refEntryId: entryId, cachedAt: Date.now(),
         });
       }

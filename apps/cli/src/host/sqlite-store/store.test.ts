@@ -72,6 +72,18 @@ describe("SqliteSyncStore basics", () => {
     expect(await store.readLocalVaultId()).toBe(localVaultId);
   });
 
+  it("keeps binary download journals compatible with SQLite JSON records", async () => {
+    await store.textMerges.put({
+      kind: "download", entryId: "file", path: "file.bin", revision: 1, remoteUpdatedAt: 1,
+      journalId: "install", createdAt: 1, pendingMutationId: null,
+      source: { blobId: "old", hash: "a", ciphertext: "YQ==" },
+      target: { blobId: "new", hash: "b", ciphertext: Uint8Array.of(0, 98, 0).subarray(1, 2) },
+    });
+    expect(await store.textMerges.get("file")).toMatchObject({
+      source: { ciphertext: "YQ==" }, target: { ciphertext: "Yg==" },
+    });
+  });
+
   it("reopens an interrupted text merge with the same upload identity", async () => {
     const intent: TextMergeIntent = {
       entryId: "note", path: "note.md", sourceHash: "local-hash", sourceMutationId: "original",

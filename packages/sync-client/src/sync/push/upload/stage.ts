@@ -4,26 +4,29 @@ import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { PendingMutationRow } from "../../store/records";
 import type { PushMutationDeps } from "../types";
 
+/** Undefined needs fresh encryption. Null means the staged binary has no local consumer. */
+export function reusablePayload(
+  deps: Pick<PushMutationDeps, "remotelyStagedBlobIds" | "blobRetryCache">,
+  vaultId: string, mutation: PendingMutationRow, blobId: string, path: string,
+): Uint8Array | null | undefined {
+  if (!deps.remotelyStagedBlobIds.has(blobId)) return undefined;
+  if (!isAutoMergeTextPath(path)) return null;
+  return deps.blobRetryCache?.get(mutation, vaultId) ?? undefined;
+}
+
 export async function stageBlob(
-  deps: Pick<PushMutationDeps, "remotelyStagedBlobIds" | "blobRetryCache" | "syncCryptoContext" | "assertUploadAllowed" | "blobClient">,
+  deps: Pick<PushMutationDeps, "remotelyStagedBlobIds" | "blobRetryCache" | "assertUploadAllowed" | "blobClient">,
   transfer: FileTransferLog,
   vaultId: string,
   mutation: PendingMutationRow,
   blobId: string,
   path: string,
-  bytes: Uint8Array,
+  encryptedBytes: Uint8Array | null,
 ): Promise<{ kind: "staged"; encryptedBytes: Uint8Array | null } | { kind: "tooLarge"; size: number } | { kind: "quota" }> {
   const staged = deps.remotelyStagedBlobIds.has(blobId);
   const retainEncryptedBytes = isAutoMergeTextPath(path);
-  // The caller validates the hash before staging, even when upload can be reused.
-  // Binary payloads have no local consumer after staging; Markdown needs a
-  // merge base, regenerating it only if the bounded retry cache missed.
-  const encryptedBytes = staged && !retainEncryptedBytes
-    ? null
-    : (staged ? deps.blobRetryCache?.get(mutation, vaultId) : null)
-      ?? await transfer.run("encrypt", () => deps.syncCryptoContext.encryptBlob(bytes, { blobId }));
-
-  if (!staged && encryptedBytes) {
+  if (!staged) {
+    if (!encryptedBytes) throw new Error("Upload needs a verified encrypted payload.");
     try {
       const beforeRequest = () => deps.assertUploadAllowed?.(path);
       beforeRequest();

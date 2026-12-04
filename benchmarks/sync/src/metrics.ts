@@ -10,6 +10,8 @@ export class SyncMetrics {
   private commitRequests = 0;
   private initialRssBytes = 0;
   private peakSampledRssBytes = 0;
+  private peakArrayBuffersBytes = 0;
+  private peakHeapUsedBytes = 0;
   private sampler: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -21,6 +23,7 @@ export class SyncMetrics {
     this.startedAt = this.now();
     this.initialRssBytes = this.rss();
     this.peakSampledRssBytes = this.initialRssBytes;
+    this.sampleMemory();
     this.sampler = setInterval(() => this.sampleMemory(), 20);
   }
 
@@ -71,6 +74,8 @@ export class SyncMetrics {
       uploadRequests: this.uploadRequests,
       uploadedBytes: this.uploadedBytes,
       commitRequests: this.commitRequests,
+      peakArrayBuffersBytes: this.peakArrayBuffersBytes,
+      peakHeapUsedBytes: this.peakHeapUsedBytes,
       initialRssBytes: this.initialRssBytes,
       peakSampledRssBytes: this.peakSampledRssBytes,
       sampledRssIncreaseBytes: this.peakSampledRssBytes - this.initialRssBytes,
@@ -79,6 +84,9 @@ export class SyncMetrics {
 
   private elapsed(): number { return this.now() - this.startedAt; }
   private sampleMemory(): void {
+    const memory = process.memoryUsage();
+    this.peakArrayBuffersBytes = Math.max(this.peakArrayBuffersBytes, memory.arrayBuffers);
+    this.peakHeapUsedBytes = Math.max(this.peakHeapUsedBytes, memory.heapUsed);
     this.peakSampledRssBytes = Math.max(this.peakSampledRssBytes, this.rss());
   }
 }

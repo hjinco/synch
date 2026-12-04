@@ -3,6 +3,7 @@ import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, queueNewFile, testFile } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
+import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
@@ -39,6 +40,44 @@ describe("SyncPushService drain: limits", () => {
       entryId: "entry-too-large",
       path: "Folder/too-large.md",
       hash,
+    });
+  });
+
+  it("blocks a known oversized file before reading and retries it after a plan change", async ({ store }) => {
+    const bytes = encodeUtf8("payload");
+    await queueNewFile(store, "preflight", bytes);
+    const readBytes = vi.fn(async () => bytes);
+    const service = createPushService(store, {
+      fileReader: { getFileSize: async () => bytes.length, readBytes },
+      blobClient: { uploadBlob: async () => {} },
+    });
+    const session = createPushSession(async mutation => ({ cursor: 1, entryId: mutation.entryId, revision: 1 }));
+    session.maxFileSizeBytes = bytes.length;
+    await service.pushPendingMutations(session);
+    expect(readBytes).not.toHaveBeenCalled();
+    expect(await store.getDirtyEntryMutation("entry-preflight")).toMatchObject({
+      status: "blocked", blockedReason: "file_too_large", blockedEncryptedSizeBytes: encryptedSyncBlobSize(bytes.length),
+    });
+    session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
+    expect(await service.unblockFileSizeBlockedMutations(session.maxFileSizeBytes)).toBe(1);
+    expect((await service.pushPendingMutations(session)).mutationsPushed).toBe(1);
+    expect(readBytes).toHaveBeenCalledOnce();
+  });
+
+  it("requeues an unobserved edit before blocking the larger replacement", async ({ store }) => {
+    await queueNewFile(store, "grown", encodeUtf8("old"));
+    const updated = encodeUtf8("longer replacement");
+    const uploadBlob = vi.fn(async () => {});
+    const service = createPushService(store, {
+      fileReader: { getFileSize: async () => updated.length, readBytes: async () => updated },
+      blobClient: { uploadBlob },
+    });
+    const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
+    session.maxFileSizeBytes = encryptedSyncBlobSize(3);
+    await service.pushPendingMutations(session);
+    expect(uploadBlob).not.toHaveBeenCalled();
+    expect(await store.getDirtyEntryMutation("entry-grown")).toMatchObject({
+      hash: await hashBytes(updated), status: "blocked", blockedEncryptedSizeBytes: encryptedSyncBlobSize(updated.length),
     });
   });
 

@@ -1,3 +1,5 @@
+import * as fs from "node:fs/promises";
+import * as crypto from "node:crypto";
 import { SyncEngine, type SyncEngineDeps } from "@synch/sync-client/engine";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 import { createTestSyncStore } from "@synch/sync-client/testing";
@@ -11,6 +13,7 @@ import { directScenario, type Scenario } from "./profiles";
 export class Device {
   readonly store = createTestSyncStore();
   readonly vault: FilesystemVault;
+  private readonly scan = new SyncMetrics();
   readonly metrics = new SyncMetrics();
   readonly engine: SyncEngine;
   readonly errors: string[] = [];
@@ -65,6 +68,7 @@ export class Device {
     this.vault = new FilesystemVault(directory);
     const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
     this.engine = new SyncEngine({
+      nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       httpClient: { request: async input => {
         const shaped = this.measuring && input.url.includes("/blobs/") ? this.bandwidth : undefined;
@@ -96,7 +100,8 @@ export class Device {
     if (!(await this.engine.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
   }
   async queue(paths: string[]) {
-    await this.engine.reconcileOnce();
+    this.scan.start();
+    try { await this.engine.reconcileOnce(); } finally { this.scan.stop(); }
     const entries = new Map((await this.store.listEntries()).map(e => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
     if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
@@ -125,7 +130,11 @@ export class Device {
     this.metrics.start();
     try { await this.sync(); }
     finally { this.metrics.stop(); this.measuring = false; }
-    return { ...this.metrics.snapshot(), pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
+    const scan = this.scan.snapshot();
+    return { ...this.metrics.snapshot(),
+      scanPeakRssBytes: scan.peakSampledRssBytes, scanPeakArrayBuffersBytes: scan.peakArrayBuffersBytes,
+      scanRssIncreaseBytes: scan.sampledRssIncreaseBytes, scanMs: scan.totalMs,
+      pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
   }
   async close() {
     try { await this.engine.dispose(); } finally { this.transport.close(); await this.store.close(); }

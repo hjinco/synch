@@ -184,12 +184,12 @@ async function isSameEntryPendingMutationAlreadyRemote(
   }
 
   return (
-    await contentRuntime.readAndHash(
-      await vaultAdapter.getFileSize(metadata.path),
+    await contentRuntime.hashFile(
+      metadata.path, await vaultAdapter.getFileSize(metadata.path),
       async () => await vaultAdapter.readBytes(metadata.path),
       reservation,
     )
-  ).hash === metadata.hash;
+  ) === metadata.hash;
 }
 
 function pendingMetadata(key: Uint8Array, pending: PendingMutationRow) {

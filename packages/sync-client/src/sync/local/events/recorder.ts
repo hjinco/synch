@@ -89,15 +89,12 @@ export class SyncEventRecorder {
     const suppressed = () => paths.some((eventPath) => this.isSuppressed(eventPath));
     if (suppressed()) return false;
 
+    const job = typeof content === "function"
+      ? this.deps.contentRuntime.fileHash(path, localStat?.size ?? 0, content)
+      : { bytes: 0, run: () => this.deps.contentRuntime.hash(content) };
     const record = () => withSyncState(this.requireStore(), { paths }, async () => {
-      let bytes: Uint8Array;
-      if (typeof content === "function") {
-        if (suppressed()) return false;
-        bytes = await content();
-      } else {
-        bytes = content;
-      }
-      const hash = await this.deps.contentRuntime.hash(bytes);
+      if (suppressed()) return false;
+      const hash = await job.run();
       return oldPath === undefined
         ? this.recordUpsertWithHash(path, hash, localStat)
         : this.recordRenameWithHash(oldPath, path, hash, localStat);
@@ -106,7 +103,7 @@ export class SyncEventRecorder {
     // A pull may already hold the byte budget while waiting for the same paths.
     // Reserve before locking when this event still needs to read the file.
     return typeof content === "function"
-      ? this.deps.contentRuntime.withReservation(localStat?.size ?? 0, record)
+      ? this.deps.contentRuntime.withReservation(job.bytes, record)
       : record();
   }
 

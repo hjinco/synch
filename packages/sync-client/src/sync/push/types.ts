@@ -20,7 +20,7 @@ import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/por
 
 export interface PushMutationDeps extends SyncContentRuntimeDeps {
   diagnostics?: SyncDiagnostics;
-  syncCryptoContext: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata" | "encryptBlob">;
+  syncCryptoContext: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata" | "encryptBlob" | "encryptFile">;
   isDeviceMutationExcluded?: (path: string) => boolean;
   assertUploadAllowed?: (path: string) => void;
   fileReader: LocalFileReader;
