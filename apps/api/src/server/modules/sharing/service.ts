@@ -1,10 +1,10 @@
-import type { SharingStore } from "./store";
+import type { SharingStore } from "./storage/contracts";
 import type { SubscriptionPolicyReader } from "../subscription";
-import { SharingAuthorization } from "./authorization";
-import { InvitationService, type InvitationConfig } from "./invitation-service";
-import { KeyRequestService } from "./key-request-service";
-import { OrganizationService } from "./organization-service";
-import { SharingRefreshService, type SharingInvalidator } from "./refresh";
+import { SharingAuthorization } from "./access/authorization";
+import { InvitationService, type InvitationConfig } from "./invitations/service";
+import { KeyRequestService } from "./key-requests/service";
+import { OrganizationService } from "./organizations/service";
+import { SharingRefreshService, type SharingInvalidator } from "./access/refresh";
 
 export type SharingConfig = InvitationConfig & { billingBaseURL?: string };
 export type SharingService = ReturnType<typeof createSharingService>;

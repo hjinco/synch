@@ -1,34 +1,19 @@
-import { DrizzleVaultStore } from "../vault/drizzle-vault-store";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createClient, type Client } from "@libsql/client";
-import { drizzle } from "drizzle-orm/libsql";
-import { migrate } from "drizzle-orm/libsql/migrator";
-import { fileURLToPath } from "node:url";
 import { eq, sql } from "drizzle-orm";
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
-import * as s from "../../db/d1";
-import { DrizzleSharingStore } from "./drizzle-sharing-store";
-import { createSharingService, type SharingConfig } from "./service";
-import { EmailInvitationSender } from "./email-invitation-sender";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestAccountDb } from "../../../../test/helpers/account-db";
 import { createSharingFeature } from "../../composition/sharing";
-import { SharingAccess } from "./access";
-import { getSubscriptionPlanPolicy } from "../subscription/policy";
+import * as s from "../../db/d1";
+import { getSubscriptionPlanPolicy } from "../subscription";
+import { createVaultStore } from "../vault";
+import { SharingAccess } from "./access/sync";
+import { EmailInvitationSender } from "./invitations/email";
+import { createSharingService, type SharingConfig } from "./service";
+import { createSharingStore } from "./storage";
 
-const clients: Client[] = [];
-afterEach(() => {
-	clients.splice(0).forEach((c) => c.close());
-	vi.restoreAllMocks();
-});
+afterEach(() => { vi.restoreAllMocks(); });
 async function setup(config: Partial<SharingConfig> = {}) {
-	const client = createClient({ url: ":memory:" });
-	clients.push(client);
-	await migrate(drizzle(client), {
-		migrationsFolder: fileURLToPath(
-			new URL("../../../../drizzle", import.meta.url).href,
-		),
-	});
-	const db = createLibsqlDb(client);
-	const store = new DrizzleSharingStore(db);
+	const db = await createTestAccountDb();
+	const store = createSharingStore(db);
 	for (const id of ["owner", "alice", "bob", "carol"])
 		await db.insert(s.user).values({
 			id,
@@ -167,7 +152,7 @@ describe("organization vault sharing", () => {
 		await service.resend("owner", "org", invite.id);
 		expect((await service.invitation(actor("alice"), invite.id)).vaults).toHaveLength(2);
 		await service.respond(actor("alice"), invite.id, true);
-		const vaultStore = new DrizzleVaultStore(db);
+		const vaultStore = createVaultStore(db);
 		const created = await vaultStore.createVaultForUser("owner", "org", "Later", {
 			kind: "password", envelope: { ...wrapper("owner"), version: 1, binding: undefined },
 		});
@@ -204,10 +189,10 @@ describe("organization vault sharing", () => {
 		expect(await access.require("alice", "vault-a")).toBe(1);
 		expect((await store.keyRequest("pending-key"))?.status).toBe("pending");
 		expect((await service.organization("alice", "org")).vaults).toHaveLength(2);
-		await expect(service.requireVault("alice", "vault-a", true)).rejects.toMatchObject({ code: "forbidden" });
+		await expect(service.requireVault("alice", "vault-a", "manage")).rejects.toMatchObject({ code: "forbidden" });
 		await expect(service.approveKeyRequest("alice", "vault-a", bobRequest.id, { version: 1, algorithm: "rsa-oaep-sha256", ciphertext: "encrypted" })).rejects.toMatchObject({ code: "forbidden" });
 		await expect(service.invite(actor("alice"), "org", { email: actor("carol").email, role: "member" })).rejects.toMatchObject({ code: "forbidden" });
-		expect(await new DrizzleVaultStore(db).readVaultBootstrapForUser("alice", "vault-a")).not.toBeNull();
+		expect(await createVaultStore(db).readVaultBootstrapForUser("alice", "vault-a")).not.toBeNull();
 		await service.changeMember("owner", "org", "alice", "admin");
 		expect(await access.require("alice", "vault-a")).toBe(1);
 	});
@@ -342,7 +327,7 @@ describe("organization vault sharing", () => {
 				]);
 			}
 		expect(await store.members("org")).toHaveLength(3);
-		const vaultStore = new DrizzleVaultStore(db);
+		const vaultStore = createVaultStore(db);
 		const vaults = await Promise.allSettled(
 			[0, 1, 2, 3].map((i) =>
 				vaultStore.createVaultForUser(
@@ -436,7 +421,7 @@ describe("organization vault sharing", () => {
 			...wrapper("alice"),
 			wrap: { ...wrapper("alice").wrap, ciphertext: "new-password-ciphertext" },
 		};
-		await new DrizzleVaultStore(db).upsertPasswordWrapperForUser(
+		await createVaultStore(db).upsertPasswordWrapperForUser(
 			"alice",
 			"vault-a",
 			newWrapper,

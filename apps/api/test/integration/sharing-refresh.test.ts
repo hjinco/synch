@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import * as schema from "../../src/server/db/d1";
-import { DrizzleSharingStore } from "../../src/server/modules/sharing/drizzle-sharing-store";
+import { createSharingStore } from "../../src/server/modules/sharing/storage";
 import community from "../../src/deploy/targets/cloudflare-community/worker";
 import managed from "../../src/deploy/targets/cloudflare-managed/worker";
 import { SHARING_REFRESH_CRON } from "../../src/deploy/runtimes/cloudflare/sharing-refresh";
@@ -37,7 +37,7 @@ describe("scheduled sharing refresh", () => {
 		socket.accept();
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
 		try {
-			const store = new DrizzleSharingStore(db);
+			const store = createSharingStore(db);
 			await store.removeOrganizationMember(owner.organizationId, member.userId);
 			const tasks = await store.refreshes();
 			expect(tasks).toHaveLength(1);

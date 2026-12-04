@@ -1,10 +1,23 @@
-import type { VaultPurgeResult } from "./vault-types";
-import { VaultApplicationError } from "./vault-errors";
-import type { VaultDependencies } from "./vault-service";
-import { userCanManageVault } from "./access";
+import type { VaultPurgeResult } from "./types";
+import { VaultApplicationError } from "./errors";
+import { canManageVault } from "./policy";
+import type { VaultStore } from "./storage/contracts";
+import type { VaultPurgeQueue } from "./purge/queue";
 
-export async function deleteVault(deps: VaultDependencies, userId: string, vaultId: string): Promise<VaultPurgeResult> {
-	if (!(await userCanManageVault(deps, userId, vaultId))) {
+type DeleteDependencies = {
+	store: Pick<
+		VaultStore,
+		"readVaultAuthorizationFacts" | "markVaultDeletionQueued" | "markVaultDeletionQueueFailed"
+	>;
+	purgeQueue: VaultPurgeQueue;
+};
+
+export async function deleteVault(
+	deps: DeleteDependencies,
+	userId: string,
+	vaultId: string,
+): Promise<VaultPurgeResult> {
+	if (!canManageVault(await deps.store.readVaultAuthorizationFacts(userId, vaultId))) {
 		throw new VaultApplicationError("forbidden");
 	}
 

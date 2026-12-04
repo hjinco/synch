@@ -1,7 +1,7 @@
 import type { AppDb } from "../db/client";
 import {
 	createSharingService,
-	DrizzleSharingStore,
+	createSharingStore,
 	EmailInvitationSender,
 	flushSharingRefreshes,
 	SharingAccess,
@@ -19,7 +19,7 @@ export function createSharingFeature(deps: {
 	email?: EmailSender;
 	emailFrom?: string;
 }) {
-	const store = new DrizzleSharingStore(deps.db);
+	const store = createSharingStore(deps.db);
 	return {
 		access: new SharingAccess(store, deps.policyReader),
 		service: createSharingService(store, deps.policyReader, deps.invalidator, {
@@ -35,7 +35,7 @@ export function createSharingFeature(deps: {
 }
 
 export async function runSharingMaintenance(db: AppDb, invalidator: SharingInvalidator) {
-	const store = new DrizzleSharingStore(db);
+	const store = createSharingStore(db);
 	await flushSharingRefreshes(store, invalidator);
 	await store.pruneExpiredRequests();
 }

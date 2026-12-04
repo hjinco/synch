@@ -1,0 +1,41 @@
+import type { QueueDelivery } from "../../../platform/queue";
+import type { VaultPurgeMessage } from "../queue-messages";
+import type { PurgeVault } from "./run";
+import type { RetentionEmailQueue } from "../retention/queue";
+import type { VaultInactivityNotice } from "../retention/types";
+
+export class VaultPurgeConsumer {
+	constructor(
+		private readonly purgeVaultService: PurgeVault,
+		private readonly retentionEmailQueue?: RetentionEmailQueue,
+	) {}
+
+	async handleMessage(message: QueueDelivery<VaultPurgeMessage>): Promise<void> {
+		const body = message.body;
+		if (body?.type !== "vault_purge" || !body.vaultId.trim()) {
+			message.ack();
+			return;
+		}
+
+		try {
+			await this.purgeVaultService.purgeVault(body.vaultId);
+			if (body.reason === "inactivity" && isDeliverableNotice(body.notice)) {
+				await this.retentionEmailQueue?.enqueueDeletionNotice({
+					vaultId: body.vaultId,
+					deletedAt: Date.now(),
+					notice: body.notice,
+				});
+			}
+			message.ack();
+		} catch {
+			message.retry();
+		}
+	}
+
+}
+
+function isDeliverableNotice(
+	notice: VaultInactivityNotice | undefined,
+): notice is VaultInactivityNotice {
+	return typeof notice?.ownerEmail === "string" && notice.ownerEmail.includes("@");
+}

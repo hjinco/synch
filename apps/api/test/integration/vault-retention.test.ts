@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
 import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/server/modules/vault/policy";
-import { VaultPurgeConsumer } from "../../src/server/modules/vault/jobs/purge-consumer";
-import { VaultRetentionEmailConsumer } from "../../src/server/modules/vault/jobs/retention-email-consumer";
+import { VaultPurgeConsumer } from "../../src/server/modules/vault/purge/consumer";
+import { VaultRetentionEmailConsumer } from "../../src/server/modules/vault/retention/consumer";
 import {
 	CloudflareVaultPurgeQueue,
 } from "../../src/deploy/runtimes/cloudflare/purge-queue";
@@ -17,8 +17,8 @@ import {
 import {
 	CloudflareVaultRetentionEmailQueue,
 } from "../../src/deploy/runtimes/cloudflare/retention-queue";
-import { DrizzleVaultStore } from "../../src/server/modules/vault/drizzle-vault-store";
-import { EmailRetentionNotificationSender } from "../../src/server/modules/vault/email-retention-notification-sender";
+import { createVaultStore } from "../../src/server/modules/vault/storage";
+import { EmailRetentionNotificationSender } from "../../src/server/modules/vault/retention/email";
 import { signUpAndCreateVault } from "../helpers/api";
 
 /**
@@ -38,7 +38,7 @@ function recordingQueue<T>(): { sent: T[]; queue: Queue<T> } {
 }
 
 function freeRetentionService(
-	repository: DrizzleVaultStore,
+	repository: ReturnType<typeof createVaultStore>,
 	purgeQueue: CloudflareVaultPurgeQueue,
 ) {
 	return new RunVaultRetentionService(
@@ -64,7 +64,7 @@ describe("vault inactivity retention integration", () => {
 		const now = Date.now();
 		await backdateVault(fixture.vaultId, now - FREE_VAULT_INACTIVITY_DELETE_AFTER_MS);
 
-		const repository = new DrizzleVaultStore(createDb(env.DB));
+		const repository = createVaultStore(createDb(env.DB));
 		const purges = recordingQueue<VaultPurgeMessage>();
 		await freeRetentionService(
 			repository,
@@ -141,7 +141,7 @@ describe("vault inactivity retention integration", () => {
 			.bind(fixture.vaultId, now, now, now, now)
 			.run();
 
-		const repository = new DrizzleVaultStore(createDb(env.DB));
+		const repository = createVaultStore(createDb(env.DB));
 		const purges = recordingQueue<VaultPurgeMessage>();
 		await freeRetentionService(
 			repository,

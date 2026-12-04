@@ -1,9 +1,9 @@
-export { SharingAccess } from "./access";
-export { DrizzleSharingStore } from "./drizzle-sharing-store";
-export { EmailInvitationSender } from "./email-invitation-sender";
-export { isOrganizationManager } from "./policy";
-export { flushSharingRefreshes } from "./refresh";
-export type { SharingInvalidator } from "./refresh";
+export { SharingAccess } from "./access/sync";
+export { createSharingStore } from "./storage";
+export { EmailInvitationSender } from "./invitations/email";
+export { isOrganizationManager } from "./access/policy";
+export { flushSharingRefreshes } from "./access/refresh";
+export type { SharingInvalidator } from "./access/refresh";
 export { registerSharingRoutes } from "./routes";
 export { createSharingService } from "./service";
 export type { SharingConfig, SharingService } from "./service";

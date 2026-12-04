@@ -189,11 +189,11 @@ export function registerSharingRoutes(
 					false,
 					["encrypt"],
 				);
-				const params = key.algorithm as unknown as {
-					modulusLength: number;
-					publicExponent: Uint8Array;
-				};
+				const params = key.algorithm;
 				if (
+					!("modulusLength" in params) ||
+					!("publicExponent" in params) ||
+					!(params.publicExponent instanceof Uint8Array) ||
 					params.modulusLength !== 3072 ||
 					Array.from(params.publicExponent).join(",") !== "1,0,1"
 				)

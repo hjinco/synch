@@ -1,15 +1,16 @@
 import type { AppDb } from "../db/client";
-import { DrizzleSharingStore, isOrganizationManager } from "../modules/sharing";
+import { createSharingStore, isOrganizationManager } from "../modules/sharing";
 import type { SubscriptionPolicyReader } from "../modules/subscription";
 import type { InactiveVaultPurgeQueue, VaultPurgeQueue } from "../modules/vault";
 import {
 	CoordinatorPurgeWriter,
 	createVaultOperations,
-	DrizzleVaultStore,
+	createVaultStore,
 	InlineVaultPurgeQueue,
 	RunVaultRetentionService,
 	VaultPurgeService,
 	type CoordinatorPurgeTransport,
+	type PurgeStore,
 } from "../modules/vault";
 
 export function createVaultService(config: {
@@ -17,8 +18,8 @@ export function createVaultService(config: {
 	policyReader: SubscriptionPolicyReader;
 	vaultPurgeQueue: VaultPurgeQueue;
 }) {
-	const store = new DrizzleVaultStore(config.db);
-	const sharingStore = new DrizzleSharingStore(config.db);
+	const store = createVaultStore(config.db);
+	const sharingStore = createSharingStore(config.db);
 
 	return createVaultOperations({
 		store,
@@ -31,7 +32,7 @@ export function createVaultService(config: {
 	});
 }
 
-export function createVaultPurgeService(store: DrizzleVaultStore, transport: CoordinatorPurgeTransport) {
+export function createVaultPurgeService(store: PurgeStore, transport: CoordinatorPurgeTransport) {
 	return new VaultPurgeService(store, new CoordinatorPurgeWriter(transport));
 }
 
@@ -40,7 +41,7 @@ export function createVaultRetentionFeature(config: {
 	policyReader: SubscriptionPolicyReader;
 	vaultPurgeQueue: InactiveVaultPurgeQueue;
 }) {
-	const store = new DrizzleVaultStore(config.db);
+	const store = createVaultStore(config.db);
 	return new RunVaultRetentionService(
 		store,
 		config.policyReader,
@@ -49,5 +50,5 @@ export function createVaultRetentionFeature(config: {
 }
 
 export function inlineVaultPurge(db: AppDb, coordinator: CoordinatorPurgeTransport) {
-	return new InlineVaultPurgeQueue(createVaultPurgeService(new DrizzleVaultStore(db), coordinator));
+	return new InlineVaultPurgeQueue(createVaultPurgeService(createVaultStore(db), coordinator));
 }

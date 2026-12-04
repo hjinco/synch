@@ -1,7 +1,7 @@
 import {
 	VaultApplicationError,
 	type VaultApplicationErrorCode,
-} from "./vault-errors";
+} from "./errors";
 
 export function mapVaultApplicationError(error: unknown): Response | undefined {
 	if (!(error instanceof VaultApplicationError) && !isVaultApplicationErrorLike(error)) {

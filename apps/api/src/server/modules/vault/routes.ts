@@ -6,7 +6,7 @@ import type { SessionReader } from "../auth";
 import { createEnsureAuthenticatedSession } from "../../platform/http/authenticated-session";
 import { vaultParams } from "../../platform/http/vault-params";
 import type { VaultKeyWrapperRecord, VaultRecord, VaultService } from ".";
-import { vaultKeyEnvelopeSchema } from "./vault-key-envelope";
+import { vaultKeyEnvelopeSchema } from "./keys/envelope";
 
 export function registerVaultRoutes(
 	app: Hono,

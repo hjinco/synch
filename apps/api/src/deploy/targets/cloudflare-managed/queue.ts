@@ -12,7 +12,7 @@ import type {
 	VaultRetentionEmailMessage,
 } from "../../../server/modules/vault";
 import {
-	DrizzleVaultStore,
+	createVaultStore,
 	EmailRetentionNotificationSender,
 	VaultPurgeConsumer,
 	VaultRetentionEmailConsumer,
@@ -30,7 +30,7 @@ export type QueueMessage =
 export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 	const db = createDb(env.DB);
 	const coordinatorClient = new CoordinatorClient(env.SYNC_COORDINATOR);
-	const vaults = new DrizzleVaultStore(db);
+	const vaults = createVaultStore(db);
 	const subscriptions = createPolicyRefresh(
 		managedPolicy(db, readPolarProductIdsByPlanId(env)),
 		vaults,

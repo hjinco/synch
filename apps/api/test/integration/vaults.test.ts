@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import * as schema from "../../src/server/db/d1";
 import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
-import { DrizzleVaultStore } from "../../src/server/modules/vault/drizzle-vault-store";
+import { createVaultStore } from "../../src/server/modules/vault/storage";
 import {
 	DEFAULT_VAULT_WRAPPER,
 	jsonRequest,
@@ -315,7 +315,7 @@ describe("vault integration", () => {
 	it("rolls back vault creation when the initial wrapper cannot be stored", async () => {
 		const account = await signUpAccount();
 		const db = createDb(env.DB);
-		const repository = new DrizzleVaultStore(db);
+		const repository = createVaultStore(db);
 		const organizationId = await repository.readDefaultOrganizationIdForUser(account.userId);
 		if (!organizationId) {
 			throw new Error("test account is missing an organization");

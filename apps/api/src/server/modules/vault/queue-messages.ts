@@ -1,4 +1,4 @@
-import type { VaultInactivityNotice } from "./retention-types";
+import type { VaultInactivityNotice } from "./retention/types";
 
 export type VaultPurgeMessage =
 	| {

@@ -13,7 +13,7 @@ import {
 	SyncCoordinatorApplicationError,
 	type CoordinatorSocketCounter,
 } from "../engine";
-import { DrizzleSharingStore, SharingAccess } from "../modules/sharing";
+import { createSharingStore, SharingAccess } from "../modules/sharing";
 import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../modules/subscription";
 import {
 	CoordinatorControlMessageHandler,
@@ -22,7 +22,7 @@ import {
 	DEFAULT_SYNC_TOKEN_TTL_SECONDS,
 	VaultSyncStatusRepository,
 } from "../modules/sync";
-import { DrizzleVaultStore } from "../modules/vault";
+import { createVaultStore } from "../modules/vault";
 import { blobObjectKey, blobObjectKeyPrefix } from "../platform/blob/object-key";
 import { createSyncTokenFeature } from "./sync-access";
 
@@ -55,9 +55,9 @@ export function createCoordinatorApplication(
 	deps: CoordinatorApplicationDependencies,
 	config: CoordinatorApplicationConfig,
 ) {
-	const vaultOrganizationReader = new DrizzleVaultStore(deps.db);
+	const vaultOrganizationReader = createVaultStore(deps.db);
 	const syncStatusRepository = new VaultSyncStatusRepository(deps.db);
-	const sharingStore = new DrizzleSharingStore(deps.db);
+	const sharingStore = createSharingStore(deps.db);
 	const sharingAccess = new SharingAccess(sharingStore, config.policyReader);
 	const canApplyPolicy = async (vaultId: string) => !(await sharingAccess.isSuspended(vaultId));
 	const engine = createVaultEngine({

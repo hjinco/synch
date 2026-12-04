@@ -1,20 +1,19 @@
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
-import * as schema from "../../db/d1";
-import { DrizzleSharingStore } from "./drizzle-sharing-store";
-import { createSharingService } from "./service";
-import { getSubscriptionPlanPolicy } from "../subscription/policy";
-import { readMigrationFiles } from "drizzle-orm/migrator";
 import { createClient } from "@libsql/client";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { accountMigrations } from "../../../../test/helpers/account-db";
+import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
+import * as schema from "../../db/d1";
+import { getSubscriptionPlanPolicy } from "../subscription";
+import { createSharingService } from "./service";
+import { createSharingStore } from "./storage";
 
 it("preserves legacy passwords when migrating existing shared vaults", async () => {
 	const client = createClient({ url: ":memory:" });
 	try {
 		const migrations = readMigrationFiles({
-			migrationsFolder: fileURLToPath(
-				new URL("../../../../drizzle", import.meta.url).href,
-			),
+			migrationsFolder: accountMigrations,
 		});
 		for (const migration of migrations.slice(0, 7))
 			for (const sql of migration.sql) await client.execute(sql);
@@ -107,7 +106,7 @@ it("migrates organization access without changing existing keys or restoring rev
 		expect((await client.execute(enrollmentSql)).rows).toEqual(enrollmentBefore);
 		expect((await client.execute("PRAGMA table_info(vault_membership)")).rows.map(row => row.name)).not.toContain("explicit_access");
 		expect((await client.execute("SELECT name FROM sqlite_master WHERE name='invitation_vault'")).rows).toEqual([]);
-		const store = new DrizzleSharingStore(db);
+		const store = createSharingStore(db);
 		expect((await store.vault("shared"))?.sharedAt?.getTime()).toBe(1);
 		expect((await store.vault("unassigned"))?.sharedAt).not.toBeNull();
 		expect((await store.vault("personal"))?.sharedAt).toBeNull();
