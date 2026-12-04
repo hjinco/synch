@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test-support/clock/deferred";
-import { SyncStateChangedError, SyncStateCoordinator } from "./coordinator";
+import { SyncStateChangedError } from "../../errors";
+import { SyncStateCoordinator } from "./coordinator";
 
 describe("sync state coordination", () => {
   it("orders overlapping rename keys, admits unrelated work, and releases failed work", async () => {

@@ -4,7 +4,7 @@ import { decodeUtf8 } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { createSyncCryptoContext, decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
-import { LocalFilesChangedError } from "../state/concurrency/local-files-changed";
+import { LocalFilesChangedError } from "../errors";
 import type { JournalBlob, RemoteWriteIntent } from "../store/records";
 import {
   renameVaultPath,
@@ -59,7 +59,13 @@ export class DownloadRecovery {
         return await replaceVaultTextIfUnchanged(vault, path, text, bytes);
       }
       // Check again after persisting the journal; editors do not hold sync's state lock.
-      if (await this.files.readHash(path, reservation) !== expectedHash) return false;
+      try {
+        if (await this.files.readHash(path, reservation) !== expectedHash) return false;
+      } catch (error) {
+        // No write has started. Discard this intent before replanning the changed file.
+        if (error instanceof LocalFilesChangedError) return false;
+        throw error;
+      }
       await writeVaultBytes(vault, path, bytes);
       return true;
     }, (written) => written);

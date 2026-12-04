@@ -1,9 +1,8 @@
-import { FileChangedDuringRead } from "../../content/native-files";
 import type { SyncContentRuntime, SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
 import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import {
-  retrySyncStateWork, SyncStateChangedError,
+  retrySyncStateWork,
   syncStateCoordinator,
   type SyncStateSnapshot,
 } from "../../state/concurrency/coordinator";
@@ -53,9 +52,6 @@ export class SyncLocalReconcileService {
         const snapshot = syncStateCoordinator(store).watch();
         try {
           return await this.reconcileWithMetadataCrypto(store, metadataCrypto, snapshot, checkSelection);
-        } catch (error) {
-          if (error instanceof FileChangedDuringRead) throw new SyncStateChangedError();
-          throw error;
         } finally {
           snapshot.dispose();
         }

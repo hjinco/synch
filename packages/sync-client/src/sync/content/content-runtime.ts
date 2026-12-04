@@ -68,6 +68,11 @@ export class SyncContentRuntime {
     return this.ownReservation(size);
   }
 
+  /** Unknown-size journals use oversized admission until recovery releases all buffers. */
+  reserveExclusive(): Promise<ContentReservation> {
+    return this.reserve(this.byteBudget.maxBytes + 1);
+  }
+
   /** Optional caches must never wait while holding an input. */
   tryReserve(size: number): ContentReservation | null {
     return this.byteBudget.tryAcquire(size) ? this.ownReservation(size) : null;
@@ -142,23 +147,13 @@ export class SyncContentRuntime {
     return size > FILE_CHUNK_BYTES ? this.nativeFiles : undefined;
   }
 
-  /** Reserve before taking path locks. Pull callers already own their group reservation. */
-  fileHash(path: string, size: number, read: () => Promise<Uint8Array>) {
-    const native = this.nativeReader(size);
-    return native
-      ? { bytes: FILE_CHUNK_BYTES, run: () => hashNativeFile(native, path, size) }
-      : { bytes: size, run: async () => (await this.hashAndReturnBytes(await read())).hash };
-  }
-
   async hashFile(path: string, size: number, read: () => Promise<Uint8Array>, reservation?: ContentReservation) {
-    if (reservation) {
-      const native = this.nativeReader(size);
-      if (!native) return (await this.readAndHash(size, read, reservation)).hash;
-      reservation.retain(FILE_CHUNK_BYTES);
-      return hashNativeFile(native, path, size);
-    }
-    const job = this.fileHash(path, size, read);
-    return this.withReservation(job.bytes, job.run);
+    const native = this.nativeReader(size);
+    if (!native) return (await this.readAndHash(size, read, reservation)).hash;
+    const run = () => hashNativeFile(native, path, size);
+    if (!reservation) return this.withReservation(FILE_CHUNK_BYTES, run);
+    reservation.retain(FILE_CHUNK_BYTES);
+    return run();
   }
 
   async readAndHash(

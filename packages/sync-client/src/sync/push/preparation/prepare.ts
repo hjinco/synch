@@ -1,4 +1,3 @@
-import { FileChangedDuringRead } from "../../content/native-files";
 import { isCurrentMutation } from "../selection/pending";
 import type { SyncedEntryMetadata } from "../../content/content";
 import type { SyncContentRuntime } from "../../content/content-runtime";
@@ -6,8 +5,8 @@ import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncTokenResponse } from "../../remote/access/client";
 import { isPortableVaultPath } from "../../rules/portable-path";
+import { SyncStateChangedError } from "../../errors";
 import {
-  SyncStateChangedError,
   syncStateCoordinator,
   withSyncState,
   type SyncStateSnapshot,
@@ -148,7 +147,7 @@ export class PushMutationPreparer {
         encryptedBytes: staged.encryptedBytes,
       };
     } catch (error) {
-      if (error instanceof SyncStateChangedError || error instanceof FileChangedDuringRead) return { kind: "retry" };
+      if (error instanceof SyncStateChangedError) return { kind: "retry" };
       throw error;
     } finally {
       snapshot.dispose();

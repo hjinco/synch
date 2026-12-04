@@ -1,3 +1,5 @@
+import { LocalFilesChangedError } from "../errors";
+
 interface FileIdentity {
   isFile(): boolean;
   size: number;
@@ -34,36 +36,34 @@ export interface NativeFileAccess {
 
 export const FILE_CHUNK_BYTES = 4 * 1024 ** 2;
 
-export class FileChangedDuringRead extends Error {
-  constructor() {
-    super("Vault file changed while reading.");
-    this.name = "FileChangedDuringRead";
-  }
-}
-
 /** Reuse one read buffer. Consumers must finish with each view before returning. */
 export async function hashNativeFile(
   host: NativeFileAccess, path: string, size: number, consume?: (chunk: Uint8Array) => void,
 ): Promise<string> {
   const filename = host.resolve(path);
-  const file = await host.fs.open(filename, "r");
+  const changedIfMissing = (error: unknown): never => {
+    if (error && typeof error === "object" && "code" in error &&
+        (error.code === "ENOENT" || error.code === "ENOTDIR")) throw new LocalFilesChangedError([path]);
+    throw error;
+  };
+  const file = await host.fs.open(filename, "r").catch(changedIfMissing);
   try {
     const before = await file.stat();
-    if (!before.isFile() || before.size !== size) throw new FileChangedDuringRead();
+    if (!before.isFile() || before.size !== size) throw new LocalFilesChangedError([path]);
     const hash = host.crypto.createHash("sha256");
     const buffer = new Uint8Array(Math.min(size, FILE_CHUNK_BYTES));
     let offset = 0;
     while (offset < size) {
       const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
-      if (!bytesRead) throw new FileChangedDuringRead();
+      if (!bytesRead) throw new LocalFilesChangedError([path]);
       const chunk = buffer.subarray(0, bytesRead);
       hash.update(chunk);
       consume?.(chunk);
       offset += bytesRead;
     }
-    const after = await host.fs.stat(filename);
+    const after = await host.fs.stat(filename).catch(changedIfMissing);
     if (after.dev !== before.dev || after.ino !== before.ino || after.size !== size ||
-        after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new FileChangedDuringRead();
+        after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) throw new LocalFilesChangedError([path]);
     return hash.digest("hex");
   } finally {
     await file.close();

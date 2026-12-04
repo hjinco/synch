@@ -102,6 +102,12 @@ keeps its SQLite JSON representation. A downgrade during an interrupted
 download can leave an older plugin unable to read the new local journal.
 Finish recovery with the current plugin before downgrading.
 
+Recovery takes the byte budget exclusively before loading each journal because
+the stores cannot report its size separately. It reads the payload once and
+rechecks the state snapshot under the entry and path locks. If that snapshot
+is stale, recovery reloads the intent. A single interrupted write can still
+require the complete source, target and on-disk content in memory.
+
 When replacing a large desktop attachment, the client encrypts the previous
 file incrementally for recovery and checks its hash again before writing.
 It retains the existing conflict checks and only advances the cursor after a

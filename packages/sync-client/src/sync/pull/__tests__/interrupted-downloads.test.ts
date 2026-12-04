@@ -1,3 +1,4 @@
+import { withSyncState } from "../../state/concurrency/coordinator";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +28,7 @@ const remote = "A\nb\nC\nd\ne\n";
 const partial = remote.slice(0, -2);
 const local = "A\nb\nc\nd\ne\n";
 
-async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime()) {
+async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime(), incoming = remote) {
   const store = createTestSyncStore();
   const vault = createVaultAdapter(create ? {} : { [path]: base });
   const adapter = {
@@ -38,7 +39,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
       return true;
     },
   };
-  const hash = await hashText(remote);
+  const hash = await hashText(incoming);
   if (!create) {
     const hash = await hashText(base);
     await store.upsertEntry({
@@ -60,7 +61,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
   const deps = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime, getSyncToken: async () => createToken(), vaultAdapter: adapter,
-    blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } }),
+    blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(incoming)) } }),
   };
   return {
     store,
@@ -72,6 +73,92 @@ async function fixture(path: string, create = false, contentRuntime = createTest
 }
 
 describe("interrupted download recovery", () => {
+  it.each(["snapshot", "backup", "final check"])("replans a native read race during %s", async phase => {
+    const directory = await fs.mkdtemp(join(tmpdir(), "synch-race-"));
+    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+    const path = "picture.bin";
+    const resolve = (name: string) => join(directory, name);
+    const bytes = new Uint8Array(FILE_CHUNK_BYTES + 1);
+    await fs.writeFile(resolve(path), bytes);
+    let injected = false;
+    let journaled = false;
+    let encrypting = false;
+    const runtime = createTestContentRuntime({ nativeFiles: {
+      resolve,
+      crypto: { ...crypto, createCipheriv(...args) {
+        encrypting = true;
+        return crypto.createCipheriv(...args);
+      } },
+      fs: { open: fs.open, async stat(filename) {
+        const stat = await fs.stat(filename);
+        const stage = journaled ? "final check" : encrypting ? "backup" : "snapshot";
+        encrypting = false;
+        if (!injected && stage === phase) {
+          injected = true;
+          stat.mtimeMs++;
+        }
+        return stat;
+      } },
+    } });
+    const t = await fixture(path, false, runtime);
+    t.adapter.files.set(path, bytes);
+    await t.store.upsertEntry({
+      entryId: "entry", path, hash: crypto.createHash("sha256").update(bytes).digest("hex"),
+      revision: 2, blobId: "original", deleted: false, updatedAt: 2,
+    });
+    const put = t.store.textMerges.put.bind(t.store.textMerges);
+    vi.spyOn(t.store.textMerges, "put").mockImplementation(async intent => {
+      expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+      journaled = true;
+      await put(intent);
+    });
+    await t.service().pullOnce(t.session());
+    expect(injected).toBe(true);
+    expect(t.adapter.text(path)).toBe(remote);
+    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+  });
+
+  it("admits recovery before reading the journal and loads each intent once", async () => {
+    const runtime = createTestContentRuntime({ maxBytesInFlight: 1024 });
+    const incoming = remote + "x".repeat(FILE_CHUNK_BYTES);
+    const t = await fixture("picture.bin", true, runtime, incoming);
+    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async path => {
+      t.adapter.files.set(path, encode(partial));
+      throw new Error("interrupted");
+    });
+    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
+    const get = vi.spyOn(t.store.textMerges, "get");
+    const held = await runtime.reserve(1);
+    const recovery = t.service().recoverPendingWrites();
+    try {
+      await vi.waitFor(() => expect(runtime.hasWaitingReservations).toBe(true));
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      held.release();
+      await recovery;
+    }
+    expect(get).toHaveBeenCalledOnce();
+    expect(t.adapter.text("picture.bin")).toBe(incoming);
+  });
+
+  it("drops a stale journal snapshot if another writer finishes before locking", async () => {
+    const t = await fixture("picture.bin", true);
+    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async path => {
+      t.adapter.files.set(path, encode(partial));
+      throw new Error("interrupted");
+    });
+    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
+    const get = t.store.textMerges.get.bind(t.store.textMerges);
+    vi.spyOn(t.store.textMerges, "get").mockImplementationOnce(async id => {
+      const stale = await get(id);
+      await withSyncState(t.store, { entryIds: [id] }, () => t.store.textMerges.remove(id));
+      return stale;
+    });
+    await t.service().recoverPendingWrites();
+    expect(t.adapter.text("picture.bin")).toBe(partial);
+    expect(t.store.textMerges.get).toHaveBeenCalledTimes(2);
+  });
+
   it("updates a read-only replica without replaying or creating write journals", async () => {
     const path = "note.md";
     const t = await fixture(path);
