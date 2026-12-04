@@ -32,3 +32,15 @@ describe("organization API discovery", () => {
     await expect(client.organizations()).rejects.toThrow("offline");
   });
 });
+
+it("encodes vault and request IDs as separate path segments", async () => {
+  const { client, request } = setup([
+    { status: 200, json: { requests: [] } },
+    { status: 200, json: {} },
+  ]);
+  await client.requests("a/b");
+  await client.getRequest("a/b", "c?#");
+  const url = "https://server.example/v1/vaults/a%2Fb/key-requests";
+  expect(request).toHaveBeenNthCalledWith(1, expect.objectContaining({ url }));
+  expect(request).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: url + "/c%3F%23" }));
+});

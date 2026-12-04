@@ -19,13 +19,11 @@ export interface RemoteVaultRecord {
   createdAt: string;
 }
 
-export interface RemoteVaultKeyWrapperRecord {
+export interface RemoteVaultKeyWrapperRecord extends RemoteVaultKeyWrapper {
   id: string;
   vaultId: string;
   keyVersion: number;
-  kind: "password" | "member" | "recovery";
   userId: string | null;
-  envelope: RemoteVaultKeyEnvelope;
   createdAt: string;
   revokedAt: string | null;
 }

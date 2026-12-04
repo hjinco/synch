@@ -11,6 +11,8 @@ import {
 import { SharingClient, type VaultKeyRequest } from "./client";
 import { transferContext, validatePassword, verifyRecipient } from "./request";
 
+const START_NEW_REQUEST = "Start a new request on this device.";
+
 export interface StoredKeyReceiver {
   id: string;
   publicKey: string;
@@ -58,7 +60,7 @@ export class SharingManager {
       receiver.publicKey,
     );
     verifyRecipient(request, vaultId, this.userId, receiver);
-    if (request.status === "canceled" || request.expiresAt <= Date.now()) {
+    if (isCanceledOrExpired(request)) {
       await this.secrets.write(scope, null);
       throw new Error(
         "The request expired or was canceled. Start a new request.",
@@ -78,12 +80,8 @@ export class SharingManager {
   }
   async recipientVerificationCode(vaultId: string): Promise<string> {
     const request = await this.localRequest(vaultId);
-    if (
-      !request ||
-      request.status === "canceled" ||
-      request.expiresAt <= Date.now()
-    )
-      throw new Error("Start a new request on this device.");
+    if (!request || isCanceledOrExpired(request))
+      throw new Error(START_NEW_REQUEST);
     return this.verificationCode(request);
   }
   async approve(
@@ -118,7 +116,7 @@ export class SharingManager {
     const scope = this.scope(vaultId);
     const receiver = await this.secrets.read(scope);
     if (!receiver || receiver.expiresAt <= Date.now())
-      throw new Error("Start a new request on this device.");
+      throw new Error(START_NEW_REQUEST);
     const request = await this.client.getRequest(vaultId, receiver.id);
     verifyRecipient(request, vaultId, this.userId, receiver);
     if (
@@ -137,7 +135,7 @@ export class SharingManager {
       );
     } else {
       if (!request.envelopeJson || request.status !== "approved")
-        throw new Error("Start a new request on this device.");
+        throw new Error(START_NEW_REQUEST);
       key = await decryptTransferredVaultKey(
         JSON.parse(request.envelopeJson) as KeyTransferEnvelope,
         receiver.privateKey,
@@ -171,4 +169,8 @@ export class SharingManager {
     });
     await this.client.changePassword(vaultId, envelope);
   }
+}
+
+function isCanceledOrExpired(request: VaultKeyRequest): boolean {
+  return request.status === "canceled" || request.expiresAt <= Date.now();
 }

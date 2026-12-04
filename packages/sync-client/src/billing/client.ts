@@ -44,7 +44,7 @@ export function parseBillingStatus(value: unknown): BillingStatus {
     throw new Error("invalid billing status response");
   }
 
-  const json = value as Partial<BillingStatus>;
+  const json = value as Record<string, unknown>;
   if (
     !isBillingPlanId(json.planId) ||
     !isBillingIntervalOrNull(json.billingInterval) ||

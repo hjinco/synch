@@ -48,7 +48,7 @@ export class RemoteVaultManager {
 
   getRemoteVaultStatus(): RemoteVaultStatus {
     if (this.session) {
-      return { state: "loaded", label: formatVaultLabel(this.session.summary) };
+      return { state: "loaded", label: this.session.summary.vaultName };
     }
 
     const storedVaultId = this.deps.getStoredRemoteVaultId();
@@ -87,7 +87,8 @@ export class RemoteVaultManager {
     this.deps.refreshUi();
 
     if (vault && options.notify !== false) {
-      this.notify({ type: "disconnected", label: formatStoredVaultLabel(vault) });
+      const label = typeof vault === "string" ? vault : vault.vaultName || vault.vaultId;
+      this.deps.notify({ type: "disconnected", label });
     }
   }
 
@@ -112,13 +113,7 @@ export class RemoteVaultManager {
     ) return;
 
     this.session = {
-      summary: {
-        vaultId: bootstrap.vault.id,
-        organizationId: bootstrap.vault.organizationId,
-        vaultName: bootstrap.vault.name,
-        activeKeyVersion: bootstrap.vault.activeKeyVersion,
-        bootstrappedAt: new Date().toISOString(),
-      },
+      summary: sessionSummary(bootstrap.vault),
       remoteVaultKey: storedVaultKey.remoteVaultKey,
     };
     this.deps.refreshUi();
@@ -166,16 +161,10 @@ export class RemoteVaultManager {
       },
     );
 
-    const bootstrap = await this.remoteVaultClient.getRemoteVaultBootstrap(
-      this.deps.getApiBaseUrl(),
-      this.deps.getAuthSessionToken(),
-      vault.id,
-    );
+    const bootstrap = await this.fetchBootstrap(vault.id);
     await this.loadBootstrapRemoteVaultSession(bootstrap, input.password);
 
-    const summary = this.requireSession().summary;
-    this.notify({ type: "created_connected", label: summary.vaultName });
-    return summary;
+    return this.reportConnection("created_connected");
   }
 
   async bootstrapRemoteVault(
@@ -194,16 +183,18 @@ export class RemoteVaultManager {
       throw new Error("Password is required.");
     }
 
-    const bootstrap = await this.remoteVaultClient.getRemoteVaultBootstrap(
+    const bootstrap = await this.fetchBootstrap(vaultId);
+    await this.loadBootstrapRemoteVaultSession(bootstrap, password, beforeActivate);
+
+    return this.reportConnection("connected");
+  }
+
+  private fetchBootstrap(vaultId: string) {
+    return this.remoteVaultClient.getRemoteVaultBootstrap(
       this.deps.getApiBaseUrl(),
       this.deps.getAuthSessionToken(),
       vaultId,
     );
-    await this.loadBootstrapRemoteVaultSession(bootstrap, password, beforeActivate);
-
-    const summary = this.requireSession().summary;
-    this.notify({ type: "connected", label: summary.vaultName });
-    return summary;
   }
 
   private async loadBootstrapRemoteVaultSession(
@@ -224,21 +215,8 @@ export class RemoteVaultManager {
       remoteVaultKey.fill(0);
       throw error;
     }
-    const summary: RemoteVaultSessionSummary = {
-      vaultId: bootstrap.vault.id,
-      organizationId: bootstrap.vault.organizationId,
-      vaultName: bootstrap.vault.name,
-      activeKeyVersion: bootstrap.vault.activeKeyVersion,
-      bootstrappedAt: new Date().toISOString(),
-    };
-
-    this.session = {
-      summary,
-      remoteVaultKey,
-    };
-    await this.deps.saveStoredRemoteVaultKeySecret({
-      remoteVaultKey,
-    });
+    this.session = { summary: sessionSummary(bootstrap.vault), remoteVaultKey };
+    await this.deps.saveStoredRemoteVaultKeySecret({ remoteVaultKey });
     this.deps.refreshUi();
   }
 
@@ -248,33 +226,21 @@ export class RemoteVaultManager {
     }
   }
 
-  private notify(event: RemoteVaultNoticeEvent): void {
-    this.deps.notify(event);
-  }
+  private reportConnection(type: "created_connected" | "connected"): RemoteVaultSessionSummary {
+    if (!this.session) throw new Error("Vault session is not loaded.");
 
-  private requireSession(): RemoteVaultSession {
-    if (!this.session) {
-      throw new Error("Vault session is not loaded.");
-    }
-
-    return this.session;
+    const { summary } = this.session;
+    this.deps.notify({ type, label: summary.vaultName });
+    return summary;
   }
 }
 
-function formatVaultLabel(vault: Pick<RemoteVaultSessionSummary, "vaultId" | "vaultName">): string {
-  return vault.vaultName;
-}
-
-function formatStoredVaultLabel(
-  vault: string | RemoteVaultSessionSummary,
-): string {
-  if (typeof vault === "string") {
-    return vault;
-  }
-
-  if (vault.vaultName) {
-    return vault.vaultName;
-  }
-
-  return vault.vaultId;
+function sessionSummary(vault: RemoteVaultRecord): RemoteVaultSessionSummary {
+  return {
+    vaultId: vault.id,
+    organizationId: vault.organizationId,
+    vaultName: vault.name,
+    activeKeyVersion: vault.activeKeyVersion,
+    bootstrappedAt: new Date().toISOString(),
+  };
 }

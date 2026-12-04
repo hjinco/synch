@@ -27,36 +27,23 @@ export class ApiRequestError extends Error {
   }
 }
 
-export function extractErrorMessage(value: unknown): string {
-  if (!value || typeof value !== "object") {
-    return "";
-  }
+function firstErrorField(value: unknown, fields: string[]): string {
+  if (!value || typeof value !== "object") return "";
 
   const record = value as Record<string, unknown>;
-  if (typeof record.message === "string" && record.message.trim()) {
-    return record.message;
+  for (const field of fields) {
+    const text = record[field];
+    if (typeof text === "string" && text.trim()) return text;
   }
-  if (typeof record.error === "string" && record.error.trim()) {
-    return record.error;
-  }
-
   return "";
 }
 
+export function extractErrorMessage(value: unknown): string {
+  return firstErrorField(value, ["message", "error"]);
+}
+
 export function extractErrorCode(value: unknown): string {
-  if (!value || typeof value !== "object") {
-    return "";
-  }
-
-  const record = value as Record<string, unknown>;
-  if (typeof record.error === "string" && record.error.trim()) {
-    return record.error;
-  }
-  if (typeof record.code === "string" && record.code.trim()) {
-    return record.code;
-  }
-
-  return "";
+  return firstErrorField(value, ["error", "code"]);
 }
 
 export function createApiRequestError(

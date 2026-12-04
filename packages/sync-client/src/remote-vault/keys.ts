@@ -1,24 +1,20 @@
 import { unwrapRemoteVaultKeyWithPassword } from "@synch/vault-crypto";
-import type { RemoteVaultBootstrapResponse, RemoteVaultKeyWrapperRecord } from "./types";
+import type { RemoteVaultKeyWrapperRecord } from "./types";
 
 export async function unwrapRemoteVaultKey(
   password: string,
-  envelope: RemoteVaultBootstrapResponse["wrappers"][number]["envelope"],
+  envelope: RemoteVaultKeyWrapperRecord["envelope"],
   binding: { vaultId: string; userId: string },
 ): Promise<Uint8Array> {
   try {
     return await unwrapRemoteVaultKeyWithPassword(password, envelope, binding);
   } catch (error) {
-    if (isCryptoOperationError(error)) {
+    if (error instanceof DOMException && error.name === "OperationError") {
       throw new Error("Unable to unlock vault. Check the password and try again.");
     }
 
     throw error;
   }
-}
-
-function isCryptoOperationError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "OperationError";
 }
 
 export function findPasswordWrapper(

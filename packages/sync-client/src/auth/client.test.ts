@@ -123,6 +123,16 @@ describe("AuthClient", () => {
       intervalMs: 5_000,
       message: "Waiting for approval",
     });
+    expect(httpClient.request).toHaveBeenCalledWith({
+      url: "https://api.example.com/v1/auth/device/token",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: "device-code",
+        client_id: "synch-cli",
+      }),
+    });
     await expect(
       client.pollDeviceAuthorization("https://api.example.com", "device-code"),
     ).resolves.toEqual({

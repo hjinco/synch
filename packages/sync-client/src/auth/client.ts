@@ -43,20 +43,12 @@ export interface AuthenticatedUserSession {
   name: string;
 }
 
-type DeviceTokenSuccess = {
-  access_token: string;
-  token_type: string;
-  expires_in: number;
-  scope: string;
-};
-
 type DeviceTokenError = {
   error?: string;
   error_description?: string;
 };
 
 type SessionResponse = {
-  session?: { id: string };
   user?: {
     id: string;
     email: string;
@@ -75,35 +67,16 @@ export class AuthClient {
   }
 
   async startDeviceAuthorization(apiBaseUrl: string): Promise<DeviceAuthorizationStart> {
-    const response = await this.requestAuth(apiBaseUrl, "device/code", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        client_id: this.clientId,
-      }),
-    });
+    const response = await this.postDevice(apiBaseUrl, "code", {});
 
     if (response.status !== 200) {
       const detail =
         extractErrorMessage(response.json) || extractErrorCode(response.json);
-      throw new Error(
-        detail
-          ? `device authorization failed with status ${response.status}: ${detail}`
-          : `device authorization failed with status ${response.status}`,
-      );
+      const message = `device authorization failed with status ${response.status}`;
+      throw new Error(detail ? `${message}: ${detail}` : message);
     }
 
-    const json = (response.json ?? {}) as Partial<{
-      device_code: string;
-      user_code: string;
-      verification_uri: string;
-      verification_uri_complete: string;
-      expires_in: number;
-      interval: number;
-    }>;
-
+    const json = (response.json ?? {}) as Record<string, unknown>;
     if (
       typeof json.device_code !== "string" ||
       typeof json.user_code !== "string" ||
@@ -129,20 +102,13 @@ export class AuthClient {
     apiBaseUrl: string,
     deviceCode: string,
   ): Promise<DeviceAuthorizationPollResult> {
-    const response = await this.requestAuth(apiBaseUrl, "device/token", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        device_code: deviceCode,
-        client_id: this.clientId,
-      }),
+    const response = await this.postDevice(apiBaseUrl, "token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: deviceCode,
     });
 
     if (response.status === 200) {
-      const json = response.json as Partial<DeviceTokenSuccess>;
+      const json = response.json as Record<string, unknown>;
       if (
         typeof json.access_token !== "string" ||
         typeof json.expires_in !== "number" ||
@@ -233,6 +199,14 @@ export class AuthClient {
         authorization: `Bearer ${sessionToken}`,
       },
       body: JSON.stringify({}),
+    });
+  }
+
+  private postDevice(apiBaseUrl: string, action: "code" | "token", fields: Record<string, string>) {
+    return this.requestAuth(apiBaseUrl, `device/${action}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...fields, client_id: this.clientId }),
     });
   }
 

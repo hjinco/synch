@@ -37,14 +37,7 @@ export function isOfflineLikeError(
     return true;
   }
 
-  const message = getErrorText(error).toLowerCase();
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+  const message = text.toLowerCase();
   return OFFLINE_ERROR_MARKERS.some((marker) => message.includes(marker));
-}
-
-function getErrorText(error: unknown): string {
-  if (error instanceof Error) {
-    return `${error.name} ${error.message}`;
-  }
-
-  return String(error);
 }
