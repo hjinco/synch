@@ -1,9 +1,27 @@
-import { useTestTimers } from "../../../../test-support/clock/timers";
+import { useTestTimers } from "../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/clock/deferred";
+import { createDeferred } from "../../../test-support/clock/deferred";
 import { createPushResult, it } from "./helpers";
 
 describe("SyncAutoLoop local changes", () => {
+  it("waits for a debounced upload before reporting idle after a pull", async ({ sync }) => {
+    useTestTimers();
+    const onIdle = vi.fn();
+    const loop = sync.create({ onIdle, pushDebounceMs: 100 });
+    await loop.start();
+    onIdle.mockClear();
+
+    loop.notifyLocalChange();
+    loop.requestPull();
+    await loop.waitForInFlightDrain();
+    expect(sync.pullOnce).toHaveBeenCalledOnce();
+    expect(onIdle).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sync.pushPendingMutations).toHaveBeenCalledOnce();
+    expect(onIdle).toHaveBeenCalledOnce();
+  });
+
   it("keeps local changes pending until a periodic sync is requested", async ({ sync }) => {
     const onSyncDeferred = vi.fn();
     const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred });

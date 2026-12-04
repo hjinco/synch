@@ -3,7 +3,7 @@ import type {
   EntryStatePageCursor,
   ListEntryStatesResponse,
 } from "./changes";
-import type { PresenceSelection } from "../core/presence";
+import type { PresenceSelection } from "./presence";
 
 export interface SyncRealtimeCallbacks {
   onCursorAdvanced: (cursor: number) => void;

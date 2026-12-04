@@ -8,7 +8,7 @@ import type { SyncBlobClient } from "../remote/blob-client";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncRealtimeSession } from "../remote/realtime-client";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import type { SyncOperationProgress } from "../runtime/user-visible-status";
+import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { getContiguousAcceptedCursor } from "../state/cursor/accepted";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
 import type { PendingMutationRow, SyncStore } from "../store/store";

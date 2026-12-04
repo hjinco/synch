@@ -1,7 +1,7 @@
 import {
   isPresenceSelection,
   type PresenceSelection,
-} from "../core/presence";
+} from "./presence";
 import type {
   CommitMutationPayload,
   SyncRealtimeSession,

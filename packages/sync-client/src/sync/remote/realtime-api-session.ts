@@ -18,7 +18,7 @@ import type {
 import { SyncRealtimeError } from "./realtime-types";
 import type { EntryStatePageCursor, ListEntryStatesResponse } from "./changes";
 import type { SyncRealtimeSocketSession } from "./realtime-socket-session";
-import type { PresenceSelection } from "../core/presence";
+import type { PresenceSelection } from "./presence";
 
 export class SyncRealtimeApiSession implements SyncRealtimeSession {
   readonly serverCursor: number;

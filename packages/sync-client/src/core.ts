@@ -5,7 +5,7 @@ export * from "./sync/content/content-runtime";
 export * from "./sync/crypto/crypto";
 export * from "./sync/content/bytes-in-flight";
 export * from "./sync/rules/file-rules";
-export * from "./sync/core/presence";
+export * from "./sync/remote/presence";
 export * from "./sync/rules/reserved-paths";
 export * from "./sync/content/sha256-worker-pool";
 export * from "./sync/rules/vault-config-rules";

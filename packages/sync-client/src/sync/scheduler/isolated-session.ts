@@ -1,9 +1,5 @@
 import type { SyncTokenResponse } from "../remote/client";
-import {
-  SyncRealtimeError,
-  type SyncRealtimeClient,
-  type SyncRealtimeSession,
-} from "../remote/realtime-client";
+import { SyncRealtimeError, type SyncRealtimeClient, type SyncRealtimeSession } from "../remote/realtime-client";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
 
 interface PullOnlySessionDeps {

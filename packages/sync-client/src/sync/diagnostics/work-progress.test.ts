@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SyncWorkProgress } from "./work-progress";
-import { getUserVisibleSyncPercent } from "../runtime/user-visible-status";
+import { getUserVisibleSyncPercent } from "./user-visible-status";
 
 describe("SyncWorkProgress", () => {
   it("counts registered revisions once across retries and seals the denominator", () => {

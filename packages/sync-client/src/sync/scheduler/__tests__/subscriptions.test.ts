@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeConnectionError, type SyncRealtimeSession } from "../../../remote/realtime-client";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { SyncRealtimeConnectionError, type SyncRealtimeSession } from "../../remote/realtime-client";
 import { createAutoLoop, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];

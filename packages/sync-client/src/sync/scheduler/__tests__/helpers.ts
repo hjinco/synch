@@ -1,15 +1,16 @@
 import { vi } from "vitest";
-import type { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
-import { testSession } from "../../../../test-support/remote/realtime-session";
-import { it as storeTest } from "../../../../test-support/memory/store-test";
-import { createToken } from "../../../../test-support/fixtures/sync";
+import type { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { testSession } from "../../../test-support/remote/realtime-session";
+import { it as storeTest } from "../../../test-support/memory/store-test";
+import { createToken } from "../../../test-support/fixtures/sync";
 import type {
   CommitMutationPayload,
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
-} from "../../../remote/realtime-client";
-import { SyncAutoLoop, type SyncAutoLoopDeps } from "../../auto-sync";
-import type { PushPendingMutationsResult } from "../../../push/pipeline";
+} from "../../remote/realtime-client";
+import type { SyncAutoLoopDeps } from "../contracts";
+import { SyncAutoLoop } from "../loop";
+import type { PushPendingMutationsResult } from "../../push/pipeline";
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},

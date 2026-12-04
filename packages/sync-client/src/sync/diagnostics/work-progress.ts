@@ -1,4 +1,4 @@
-import type { SyncOperationProgress } from "../runtime/user-visible-status";
+import type { SyncOperationProgress } from "./user-visible-status";
 
 /** Counts only members of one invocation, independently of mutable remote totals. */
 export class SyncWorkProgress {

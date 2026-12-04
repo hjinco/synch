@@ -1,0 +1,63 @@
+import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
+import type { PullMode } from "../pull/types";
+import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../push/pipeline";
+import type { SyncTokenResponse } from "../remote/client";
+import type {
+  PresenceUpdatedPush,
+  SyncRealtimeClient,
+  SyncRealtimeSession,
+  SyncStorageStatus,
+} from "../remote/realtime-client";
+import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
+import type { SyncConnectionState } from "./transitions";
+
+export interface SyncAutoLoopDeps {
+  getApiBaseUrl: () => string;
+  getSyncToken: () => Promise<SyncTokenResponse>;
+  getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
+  pushPendingMutations: (
+    session: SyncRealtimeSession,
+    shouldYield: () => boolean,
+    options?: PushPendingMutationsOptions,
+  ) => Promise<PushPendingMutationsResult>;
+  unblockFileSizeBlockedMutations?: (
+    session: SyncRealtimeSession,
+  ) => Promise<number>;
+  isDeferredEntry?: (id: string) => Promise<boolean>;
+  hasNewlyIncludedFiles?: () => Promise<boolean>;
+  pullOnce: (session: SyncRealtimeSession, mode?: PullMode) => Promise<unknown>;
+  recoverEntryStates?: (session: SyncRealtimeSession, entryIds: string[]) => Promise<void>;
+  realtimeClient: SyncRealtimeClientLike;
+  pushDebounceMs?: number;
+  reconnectDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+  syncRetryBaseDelayMs?: number;
+  syncRetryMaxDelayMs?: number;
+  shouldDeferSyncWork?: () => boolean;
+  onConnectionStateChange?: (state: SyncConnectionState) => void;
+  onStorageStatusChange?: (status: SyncStorageStatus | null) => void;
+  onPresenceUpdated?: (update: PresenceUpdatedPush) => void;
+  onPresenceCleared?: (presenceId: string) => void;
+  onPresenceAvailabilityChanged?: (enabled: boolean) => void;
+  onPresenceSessionReset?: () => void;
+  onSyncScheduled?: () => void;
+  onSyncDeferred?: () => void;
+  onIdle?: () => void;
+  onRetryScheduled?: (input: { attempt: number; delayMs: number }) => void;
+  onError?: (error: unknown) => void;
+  onTerminalStop?: (reason: SyncTerminalStopReason) => void;
+  onRemoteVaultUnavailable?: (error: RemoteVaultUnavailableError) => void | Promise<void>;
+  onStorageQuotaExceeded?: () => void | Promise<void>;
+}
+
+export type SyncStopScope = "auto-sync" | "all-sessions";
+
+export type SyncTerminalStopReason =
+  | { type: "sync_paused"; error: Error }
+  | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
+  | { type: "sync_history_mismatch"; error: Error }
+  | { type: "storage_quota_exceeded" };
+
+export interface SyncRealtimeClientLike {
+  openSession: SyncRealtimeClient["openSession"];
+}

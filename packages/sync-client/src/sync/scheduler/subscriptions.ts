@@ -1,4 +1,4 @@
-import type { PresenceSelection } from "../core/presence";
+import type { PresenceSelection } from "../remote/presence";
 import {
   SyncRealtimeConnectionError,
   type SyncRealtimeSession,

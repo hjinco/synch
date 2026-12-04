@@ -1,13 +1,13 @@
-import { useTestTimers } from "../../../../test-support/clock/timers";
+import { useTestTimers } from "../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { ApiRequestError } from "../../../../http/request";
-import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
-import { SyncBlobDownloadError, SyncBlobUploadError } from "../../../remote/blob-client";
+import { ApiRequestError } from "../../../http/request";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { SyncBlobDownloadError, SyncBlobUploadError } from "../../remote/blob-client";
 import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
   type SyncRealtimeCallbacks,
-} from "../../../remote/realtime-client";
+} from "../../remote/realtime-client";
 import {
   createAutoLoop,
   createPushResult,

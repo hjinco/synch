@@ -4,9 +4,9 @@ import { createDeferred } from "../../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncAutoLoop } from "../../engine/auto-sync";
+import { SyncAutoLoop } from "../../scheduler/loop";
 import { PushNoProgressError, SyncPushService } from "../pipeline";
-import { createRealtimeClient } from "../../engine/__tests__/auto-sync/helpers";
+import { createRealtimeClient } from "../../scheduler/__tests__/helpers";
 import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
 
 async function fixture(count: number) {

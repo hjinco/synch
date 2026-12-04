@@ -4,7 +4,7 @@ import { it } from "../../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
-import type { UserVisibleSyncProgress } from "../../runtime/user-visible-status";
+import type { UserVisibleSyncProgress } from "../../diagnostics/user-visible-status";
 import {
   createBlobClient,
   createEventGate,

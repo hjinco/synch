@@ -1,10 +1,10 @@
-import { useTestTimers } from "../../../../test-support/clock/timers";
+import { useTestTimers } from "../../../test-support/clock/timers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test-support/clock/deferred";
-import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../../../remote/realtime-client";
-import { type SyncAutoLoopDeps } from "../../auto-sync";
-import type { PushPendingMutationsResult } from "../../../push/pipeline";
+import { createDeferred } from "../../../test-support/clock/deferred";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../../remote/realtime-client";
+import type { SyncAutoLoopDeps } from "../contracts";
+import type { PushPendingMutationsResult } from "../../push/pipeline";
 import {
   createAutoLoop,
   createPushResult,
@@ -170,6 +170,25 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(sessions).toHaveLength(2);
     expect(oldWork).not.toHaveBeenCalled();
     expect(sessions[0].close).toHaveBeenCalledOnce();
+  });
+
+  it("reports a live connection during manual sync and waits for the batch before idle", async () => {
+    const events: string[] = [];
+    const { autoLoop } = createLoop({
+      onConnectionStateChange: (state) => events.push(state),
+      pullOnce: async () => { events.push("pull"); },
+      pushPendingMutations: async () => {
+        events.push("push");
+        return createPushResult();
+      },
+      onIdle: () => events.push("idle"),
+    });
+
+    const starting = autoLoop.start();
+    const syncing = autoLoop.syncNow();
+    await starting;
+    expect(await syncing).toBe(true);
+    expect(events).toEqual(["connecting", "live", "pull", "push", "idle"]);
   });
 
   it("waits for connection initialization before completing manual sync", async () => {

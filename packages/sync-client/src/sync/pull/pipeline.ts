@@ -3,7 +3,7 @@ import { WriteRecovery } from "../recovery/journal";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncRealtimeSession } from "../remote/realtime-client";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
-import type { SyncOperationProgress } from "../runtime/user-visible-status";
+import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import type { SyncCursorStore, SyncRemoteEntryStore } from "../store/ports";
 import type { SyncStore } from "../store/store";
 import { getSafeCheckpointCursor } from "./checkpoint/cursor";

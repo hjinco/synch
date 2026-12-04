@@ -6,7 +6,8 @@ import { it } from "../../test-support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../content/content";
 import type { EntryVersion } from "../remote/realtime-types";
-import { SyncVersionHistoryService, type SyncVersionHistoryStore } from "./version-history-service";
+import { SyncVersionHistoryService } from "./service";
+import type { SyncVersionHistoryStore } from "./contracts";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
@@ -295,11 +296,22 @@ describe("SyncVersionHistoryService", () => {
     });
   });
 
-  it("previews a deleted file from its newest upsert version", async ({ store }) => {
+  it("follows the history cursor to preview the newest upsert after a page of deletions", async ({ store }) => {
     await store.upsertEntry(deletedEntry);
     const body = "deleted body";
     const version = await createEntryVersion({ entryId: "entry-deleted", path: "Folder/deleted.md", body });
-    const session = testSession({ listEntryVersions: deletedHistory(version) });
+    const cursor = { capturedAt: deletedVersion.capturedAt, versionId: deletedVersion.versionId };
+    let page = 0;
+    const session = testSession({
+      listEntryVersions: async ({ entryId, before }) => {
+        if (page++ === 0) {
+          expect(before).toBeNull();
+          return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
+        }
+        expect(before).toEqual(cursor);
+        return { entryId, versions: [version], hasMore: false, nextBefore: null };
+      },
+    });
     const service = createService(store, {
       blobClient: await encryptedBlobs({ "blob-old": body }),
       withRealtimeSession: async (work) => await work(session),
