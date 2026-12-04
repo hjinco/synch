@@ -1,4 +1,4 @@
-import type { ConflictFileWriter } from "../core/conflict-file";
+import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncVaultWriter } from "./vault-writer";
 
 export interface SyncVaultFile {

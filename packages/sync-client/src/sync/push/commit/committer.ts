@@ -1,6 +1,6 @@
 import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
-import { writeConflictCopy } from "../../core/conflict-file";
+import { writeConflictCopy } from "../../conflict/conflict-file";
 import {
   type CommitAcceptedResult,
   type CommitMutationBatchResult,
@@ -14,7 +14,7 @@ import {
   isLocalAheadStaleRevision,
   isPullResolvableStaleRevision,
 } from "./protocol";
-import { isAutoMergeTextPath } from "../../engine/text-merge-policy";
+import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import type {
   PreparedPushMutation,
   PushConflictEvent,

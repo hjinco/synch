@@ -2,7 +2,7 @@ import { useTestTimers } from "../../../../test-support/clock/timers";
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeSession } from "../../../remote/realtime-client";
-import { RecoveryPendingDependenciesError } from "../../pull-recovery-manifest";
+import { RecoveryPendingDependenciesError } from "../../../pull/manifest/recovery";
 import type { PushPendingMutationsOptions } from "../../../push/pipeline";
 import { createAutoLoop, createPushResult, createRealtimeClient } from "./helpers";
 

@@ -1,5 +1,5 @@
 import { FileTransferLog } from "../../diagnostics/file-transfer";
-import { isAutoMergeTextPath } from "../../engine/text-merge-policy";
+import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import { SyncBlobUploadError } from "../../remote/blob-client";
 import type { PendingMutationRow } from "../../store/store";
 import type { PushMutationDeps } from "../types";

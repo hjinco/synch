@@ -23,7 +23,7 @@ import {
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 import { SyncAutoLoop } from "../engine/auto-sync";
-import { SyncPullService } from "../engine/pull-service";
+import { SyncPullService } from "../pull/pipeline";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
 import { SyncEngine, type SyncEngineDeps } from "./sync-engine";
 

@@ -235,6 +235,6 @@ large-file vault before shipping the fix.
 - `packages/sync-client/src/sync/local/reconcile/reconcile.ts`
 - `packages/sync-client/src/sync/push/pipeline.ts`
 - `packages/sync-client/src/sync/push/preparation/prepare.ts`
-- `packages/sync-client/src/sync/engine/pull-blob-preparer.ts`
-- `packages/sync-client/src/sync/engine/pull-entry-state-applier.ts`
+- `packages/sync-client/src/sync/pull/preparation/blobs.ts`
+- `packages/sync-client/src/sync/pull/window.ts`
 - `packages/sync-client/src/sync/crypto/crypto.ts`

@@ -7,7 +7,7 @@ import { syncedEntry } from "../../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
 import { SyncEventRecorder } from "../local/events/recorder";
 import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
-import { SyncPullService, type SyncPullServiceDeps } from "../engine/pull-service";
+import { SyncPullService, type SyncPullServiceDeps } from "../pull/pipeline";
 import { SyncPushService } from "../push/pipeline";
 import {
   createBlobClient,

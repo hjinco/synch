@@ -1,6 +1,6 @@
 import type { SyncContentRuntime, SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
-import { shouldRequireBaseBlob } from "../../engine/text-merge-policy";
+import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import {
   retrySyncStateWork,
   syncStateCoordinator,

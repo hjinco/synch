@@ -1,6 +1,6 @@
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
-import { shouldRequireBaseBlob } from "../../engine/text-merge-policy";
+import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";

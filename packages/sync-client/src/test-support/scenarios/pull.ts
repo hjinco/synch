@@ -18,8 +18,8 @@ import { hashBytes } from "../../sync/content/content";
 
 import type { SyncStore } from "../../sync/store/store";
 import type { SyncEventGateLike } from "../../sync/vault/event-gate";
-import type { PullOnceResult } from "../../sync/engine/pull-service";
-import { SyncPullService, type SyncPullServiceDeps } from "../../sync/engine/pull-service";
+import type { PullOnceResult } from "../../sync/pull/pipeline";
+import { SyncPullService, type SyncPullServiceDeps } from "../../sync/pull/pipeline";
 
 export type PullConflictSummary = {
   entryId: string;

@@ -1,6 +1,6 @@
-export { getAvailableConflictCopyPath } from "./sync/core/conflict-file";
+export { getAvailableConflictCopyPath } from "./sync/conflict/conflict-file";
 export * from "./sync/content/content";
-export * from "./sync/core/conflict-policy";
+export * from "./sync/conflict/conflict-policy";
 export * from "./sync/content/content-runtime";
 export * from "./sync/crypto/crypto";
 export * from "./sync/content/bytes-in-flight";

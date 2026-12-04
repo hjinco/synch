@@ -1,5 +1,5 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { ConflictFileWriter } from "../core/conflict-file";
+import type { ConflictFileWriter } from "../conflict/conflict-file";
 import { createSyncCryptoContext } from "../crypto/crypto";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";

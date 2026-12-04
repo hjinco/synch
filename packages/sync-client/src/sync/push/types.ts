@@ -1,7 +1,7 @@
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncBlobClient } from "../remote/blob-client";
-import type { ConflictFileWriter } from "../core/conflict-file";
+import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type {
   SyncContentRuntimeDeps,
 } from "../content/content-runtime";

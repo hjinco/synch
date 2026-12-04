@@ -4,7 +4,7 @@ import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { type CommitMutationPayload } from "../../remote/realtime-client";
-import { SyncPullService } from "../../engine/pull-service";
+import { SyncPullService } from "../../pull/pipeline";
 import {
   arrangePendingUpsertWithCachedBase,
   createVaultAdapter,

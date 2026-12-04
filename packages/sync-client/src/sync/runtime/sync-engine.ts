@@ -1,6 +1,6 @@
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import type { SyncConflictPolicy } from "../core/conflict-policy";
+import type { SyncConflictPolicy } from "../conflict/conflict-policy";
 import {
   isOffline as detectOffline,
   type OfflineDetector,
@@ -31,7 +31,7 @@ import {
   SyncLocalReconcileService,
 } from "../local/reconcile/reconcile";
 import type { SyncVaultAdapter, SyncVaultFile } from "../vault/ports";
-import { SyncPullService } from "../engine/pull-service";
+import { SyncPullService } from "../pull/pipeline";
 import { SyncPushService } from "../push/pipeline";
 import { SyncAuthorizedRequestClient } from "../remote/request-client";
 import { SyncBlobClient } from "../remote/blob-client";

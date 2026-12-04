@@ -8,7 +8,7 @@ import {
   type RemoteVaultUnavailableError,
 } from "../../remote-vault/unavailable";
 import type { PushPendingMutationsOptions, PushPendingMutationsResult, StalePushMutation } from "../push/pipeline";
-import { RecoveryPendingDependenciesError } from "./pull-recovery-manifest";
+import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
 import {
   type SyncRealtimeCallbacks,
   type SyncRealtimeClient,
@@ -23,7 +23,7 @@ import { SyncAutoLoopState, type SyncConnectionState } from "./auto-sync-state";
 import { SyncSessionSubscriptions } from "./auto-sync-subscriptions";
 import { AutoSyncTimers } from "./auto-sync-timers";
 import { assertServerCursor, pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
-import type { PullMode } from "./pull-entry-state-internal";
+import type { PullMode } from "../pull/types";
 
 const DEFAULT_PUSH_DEBOUNCE_MS = 100;
 const DEFAULT_RECONNECT_DELAY_MS = 3_000;
