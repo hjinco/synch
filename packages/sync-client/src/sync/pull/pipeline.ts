@@ -87,6 +87,7 @@ export class SyncPullService {
       progress.complete(manifest.filter((item) => item.contextOnly).map(manifestKey));
       await onProgress(progress.snapshot());
     } finally {
+      if (selection.hasStorageExclusions) this.checkedSelection = undefined;
       if (manifest.length > 0) this.deps.onRemoteStatesChange?.();
     }
   }
@@ -210,11 +211,12 @@ export class SyncPullService {
       await pendingPage;
       // Refresh host warnings once per pull, including skipped remote files and
       // partial progress before a later failure. Empty polls need no refresh.
+      if (selection.hasStorageExclusions) this.checkedSelection = undefined;
       if (remoteStatesMayHaveChanged) this.deps.onRemoteStatesChange?.();
     }
 
     checkSelection();
-    if (version !== undefined && !selection.newlyIncluded.size) this.checkedSelection = { store, version };
+    this.rememberSelection(store, version, selection);
 
     cursor = targetCursor ?? cursor;
     if (cursor > await store.getCursor()) {
@@ -257,7 +259,7 @@ export class SyncPullService {
   ) {
     return loadRecoveryManifest(session, store, ids, {
       decode: (entries) => createManifestItems(this.deps, entries), targetCursor, onItems,
-      shouldApplyRemotePath: (path, deleted) => !this.deps.isDeviceFileExcluded?.(path) &&
+      shouldApplyRemotePath: async (path, deleted) => !await this.deps.isDeviceFileExcluded?.(path) &&
         this.deps.shouldApplyRemotePath?.(path, deleted) !== false,
     });
   }
@@ -292,9 +294,15 @@ export class SyncPullService {
     if (!store) return false;
     const version = this.deps.getDeviceFileRulesVersion?.();
     if (this.alreadyChecked(store, version)) return false;
-    const hasFiles = (await this.loadFileSelection(store)).newlyIncluded.size > 0;
-    if (version !== undefined && !hasFiles) this.checkedSelection = { store, version };
-    return hasFiles;
+    const selection = await this.loadFileSelection(store);
+    this.rememberSelection(store, version, selection);
+    return selection.newlyIncluded.size > 0;
+  }
+
+  private rememberSelection(store: SyncPullStore, version: number | undefined, selection: DeviceFileSelection) {
+    // A folder can be renamed without changing the device rules.
+    this.checkedSelection = version !== undefined && !selection.newlyIncluded.size && !selection.hasStorageExclusions
+      ? { store, version } : undefined;
   }
 
   private alreadyChecked(store: SyncPullStore, version: number | undefined): boolean {

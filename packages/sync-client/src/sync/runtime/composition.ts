@@ -109,7 +109,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   });
   const pullDeps: SyncPullServiceDeps = {
     ...pipeline,
-    isDeviceFileExcluded,
+    isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: host.notifyLocalChange,
     getDeviceFileRulesVersion: () => selection.version || undefined,
     assertFileRulesScanned: () => selection.assertScanned(),

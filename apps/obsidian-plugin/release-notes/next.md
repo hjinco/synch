@@ -12,3 +12,4 @@
 - Synchrun checks storage before treating a file missing from Obsidian’s file list as deleted.
 - Renaming a file by changing only its capitalization preserves its sync history, even if you also edit the file.
 - If you restore a file before its deletion uploads, Synchrun checks the file again and syncs the restored copy.
+- Folder exclusions now apply to uploads and downloads when different capitalization refers to the same folder. Sync resumes pending changes when you include the folder again.

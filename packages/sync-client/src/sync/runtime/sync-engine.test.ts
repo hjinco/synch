@@ -19,6 +19,7 @@ import {
   encryptRemoteMetadata,
   encryptTestBlob,
   hashText,
+  remotePage,
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
@@ -391,6 +392,82 @@ describe("SyncEngine", () => {
       expect(read).not.toHaveBeenCalled();
       await engine.reconcileOnce();
       expect(await store.listDirtyEntries()).toEqual([]);
+    } finally {
+      open.mockRestore();
+      await engine.dispose();
+    }
+  });
+
+  it.for(["rule change", "folder rename"])("replays an excluded alias deletion after a %s", async (change, { store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = "private/photo.jpg";
+    const entryId = "photo";
+    vault.seedText(path, "photo");
+    const [listed] = await vault.listFiles();
+    let stored = { ...listed, path: "Private/photo.jpg" };
+    const rules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] };
+    const { engine } = createTestEngine(Object.assign(vault, { lookupFile: async () => stored }), {
+      getSyncFileRules: () => rules,
+    });
+    await store.upsertEntry(syncedEntry({ entryId, path, revision: 1, blobId: "base", hash: await hashText("photo") }));
+    const deletion = { entryId, path, revision: 2, op: "delete" as const };
+    const session = await remotePage(1, [deletion]);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    const read = vi.spyOn(vault, "readBytes");
+    engine.setStore(store);
+    try {
+      engine.invalidateDeviceFileRules();
+      await engine.reconcileOnce();
+      await engine.startAutoSync();
+      expect(await engine.syncNow()).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      expect(await vault.exists(path)).toBe(true);
+      expect(await store.deferredFiles.get(entryId)).toMatchObject({ revision: 2 });
+      expect(await store.getCursor()).toBe(1);
+
+      if (change === "rule change") {
+        rules.excludedFolders = [];
+        engine.invalidateDeviceFileRules();
+      } else {
+        stored = listed;
+      }
+      const delta = await remotePage(1, []);
+      const replay = await remotePage(1, [deletion]);
+      vi.spyOn(session, "listEntryStates").mockImplementationOnce(delta.listEntryStates)
+        .mockImplementationOnce(replay.listEntryStates);
+      expect(await engine.syncNow()).toBe(true);
+      expect(await store.deferredFiles.list()).toEqual([]);
+      expect(await store.getRemoteStateById(entryId)).toMatchObject({ revision: 2, deleted: true });
+    } finally {
+      open.mockRestore();
+      await engine.dispose();
+    }
+  });
+
+  it("protects missing files under an excluded folder alias in both directions", async ({ store }) => {
+    const path = "private/photo.jpg";
+    const vault = Object.assign(new InMemoryVaultAdapter(), {
+      lookupFile: async () => null,
+      resolvePath: async (name: string) => name.replace(/^private\//, "Private/"),
+    });
+    const { engine, setHttpHandler } = createTestEngine(vault, {
+      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
+    });
+    await store.upsertEntry(syncedEntry({ entryId: "photo", path, revision: 1, blobId: "base", hash: "original" }));
+    const session = await remotePage(1, [{
+      entryId: "new", path: "private/new/photo.jpg", blobId: "new-blob", text: "new",
+    }]);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    const download = vi.fn(async () => { throw new Error("Unexpected download"); });
+    setHttpHandler(download);
+    engine.setStore(store);
+    try {
+      expect((await engine.reconcileOnce()).filesQueuedForDelete).toBe(0);
+      await engine.startAutoSync();
+      expect(await engine.syncNow()).toBe(true);
+      expect(download).not.toHaveBeenCalled();
+      expect(await store.deferredFiles.get("new")).toMatchObject({ revision: 1 });
+      expect(await store.getLocalStateById("photo")).toMatchObject({ path, deleted: false });
     } finally {
       open.mockRestore();
       await engine.dispose();

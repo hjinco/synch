@@ -1,6 +1,7 @@
 import { type ConflictFileWriter, getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import type { SyncedEntryMetadata } from "../../content/content";
 import { decryptSyncMetadata } from "../../crypto/crypto";
+import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
 import type { RemoteEntryState } from "../../remote/changes";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { SyncEntryStore, SyncMutationStore, SyncRemoteEntryStore } from "../../store/ports";
@@ -31,7 +32,7 @@ interface PullManifestPlannerDeps {
   vaultAdapter: ConflictFileWriter & SyncVaultPathExclusions & Pick<SyncVaultAccess, "areSameFilePaths">;
   onRollbackDetected?: (event: PullRollbackEvent) => void;
   shouldUseLatestRemoteVersion?: (path: string) => boolean;
-  isDeviceFileExcluded?: (path: string) => boolean;
+  isDeviceFileExcluded?: DeviceFileExclusion;
   shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
   now?: () => number;
 }
@@ -166,7 +167,7 @@ export class PullManifestPlanner {
 
       // A remote rename out of an excluded tree must download into its new
       // location without reading, moving or deleting the excluded source.
-      if (existing?.path && (this.deps.isDeviceFileExcluded?.(existing.path) ||
+      if (existing?.path && (await this.deps.isDeviceFileExcluded?.(existing.path) ||
           await this.deps.vaultAdapter.isExcludedPath?.(existing.path))) {
         existing = null;
       }

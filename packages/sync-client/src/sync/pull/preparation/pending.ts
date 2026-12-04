@@ -86,7 +86,7 @@ export class PullPendingMutationHandler {
   }
 
   private async useRemoteVersionForPath(path: string): Promise<boolean> {
-    return !!(this.deps.isDeviceFileExcluded?.(path) || this.deps.shouldUseLatestRemoteVersion?.(path) ||
+    return !!(await this.deps.isDeviceFileExcluded?.(path) || this.deps.shouldUseLatestRemoteVersion?.(path) ||
       await this.deps.vaultAdapter.isExcludedPath?.(path));
   }
 

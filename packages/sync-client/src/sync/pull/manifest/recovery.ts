@@ -20,7 +20,7 @@ export async function loadRecoveryManifest(
   deps: {
     targetCursor?: number;
     decode: (entries: RemoteEntryState[]) => Promise<PullEntryStateManifestItem[]>;
-    shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
+    shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean | Promise<boolean>;
     onItems: (items: PullEntryStateManifestItem[]) => Promise<void>;
   },
 ): Promise<PullEntryStateManifestItem[]> {
@@ -72,7 +72,7 @@ export async function loadRecoveryManifest(
     }
 
     for (const item of batchItems) {
-      if (item.state.deleted || deps.shouldApplyRemotePath?.(item.metadata.path, false) === false) {
+      if (item.state.deleted || await deps.shouldApplyRemotePath?.(item.metadata.path, false) === false) {
         continue;
       }
       const existing = await store.getEntryById(item.state.entryId);

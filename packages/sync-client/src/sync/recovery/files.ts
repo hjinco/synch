@@ -26,7 +26,7 @@ export class JournalFiles {
   constructor(private readonly deps: RecoveryDeps) {}
 
   async isExcluded(path: string): Promise<boolean> {
-    return !!(this.deps.isDeviceFileExcluded?.(path) ||
+    return !!(await this.deps.isDeviceFileExcluded?.(path) ||
       this.deps.shouldApplyRemotePath?.(path, false) === false ||
       await this.deps.vaultAdapter.isExcludedPath?.(path));
   }

@@ -276,7 +276,7 @@ export class PullEntryStateApplier {
     for (const item of superseded) {
       const existing = await store.getEntryById(item.state.entryId);
       if (existing?.path && !existing.deleted && !claimedPaths.has(existing.path) &&
-          !this.deps.isDeviceFileExcluded?.(existing.path)) {
+          !await this.deps.isDeviceFileExcluded?.(existing.path)) {
         paths.push(existing.path);
       }
     }

@@ -1,12 +1,13 @@
 import type { PullConflictEvent } from "../conflict/events";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import type { DeviceFileExclusion } from "../rules/vault-path-policy";
 import type { SyncStore } from "../store/ports";
 import type { SyncVaultAccess } from "../vault/ports";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;
   getRemoteVaultKey: () => Uint8Array;
-  isDeviceFileExcluded?: (path: string) => boolean;
+  isDeviceFileExcluded?: DeviceFileExclusion;
   shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
   onLocalMutationQueued?: () => void;
   onConflict?: (event: PullConflictEvent) => void;

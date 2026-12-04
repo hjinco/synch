@@ -2,6 +2,7 @@ import type { DeferredSyncFile } from "../../store/records";
 import type { PullEntryStateManifestItem, PullRollbackEvent } from "../types";
 import type { PullEntryStateWindowApplyResult } from "../contracts";
 import { validateManifestItem } from "../planning/planner";
+import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
 import type { SyncStore } from "../../store/ports";
 
 type SelectionStore = Pick<SyncStore, "deferredFiles" | "getRemoteStateById">;
@@ -12,28 +13,36 @@ export class DeviceFileSelection {
   private readonly known = new Map<string, DeferredSyncFile | undefined>();
 
   readonly newlyIncluded = new Set<string>();
+  hasStorageExclusions = false;
+
+  private async isExcluded(path: string): Promise<boolean> {
+    const decision = this.excludes?.(path) ?? false;
+    if (typeof decision === "boolean") return decision;
+    const excluded = await decision;
+    if (excluded) this.hasStorageExclusions = true;
+    return excluded;
+  }
 
   private constructor(
     private readonly store: SelectionStore,
-    private readonly excludes: ((path: string) => boolean) | undefined,
+    private readonly excludes: DeviceFileExclusion | undefined,
     private readonly onRollback: ((event: PullRollbackEvent) => void) | undefined,
     private readonly allMarkersLoaded: boolean,
-    files: DeferredSyncFile[],
-  ) {
-    for (const file of files) {
-      this.known.set(file.entryId, file);
-      if (!this.excludes?.(file.path)) this.newlyIncluded.add(file.entryId);
-    }
-  }
+  ) {}
 
   static async load(
     store: SelectionStore,
-    excludes?: (path: string) => boolean,
+    excludes?: DeviceFileExclusion,
     onRollback?: (event: PullRollbackEvent) => void,
     scanForInclusions = true,
   ): Promise<DeviceFileSelection> {
     const files = scanForInclusions ? await store.deferredFiles?.list() ?? [] : [];
-    return new DeviceFileSelection(store, excludes, onRollback, scanForInclusions, files);
+    const selection = new DeviceFileSelection(store, excludes, onRollback, scanForInclusions);
+    for (const file of files) {
+      selection.known.set(file.entryId, file);
+      if (!await selection.isExcluded(file.path)) selection.newlyIncluded.add(file.entryId);
+    }
+    return selection;
   }
 
   hasDeferred(entryId: string): boolean {
@@ -46,7 +55,7 @@ export class DeviceFileSelection {
       this.known.set(entryId, await this.store.deferredFiles?.get(entryId));
     }
     const deferred = this.known.get(entryId);
-    return !!deferred && deferred.path !== path && !!this.excludes?.(deferred.path);
+    return !!deferred && deferred.path !== path && await this.isExcluded(deferred.path);
   }
 
   async applyWindow(
@@ -70,7 +79,7 @@ export class DeviceFileSelection {
     const finished: string[] = [];
     for (const item of manifest) {
       const { state, metadata } = item;
-      const excluded = this.excludes(metadata.path);
+      const excluded = await this.isExcluded(metadata.path);
       const known = this.known.get(state.entryId);
       const applied = excluded || known ? await this.store.getRemoteStateById(state.entryId) : null;
       const revision = Math.max(known?.revision ?? 0, applied?.revision ?? 0);
