@@ -15,7 +15,13 @@ const OFFLINE_ERROR_MARKERS = [
 ];
 
 export function isBrowserOffline(): boolean {
-  return typeof navigator !== "undefined" && navigator?.onLine === false;
+  // Workers can expose a navigator without the browser's connectivity signal.
+  return (
+    typeof navigator === "object" &&
+    navigator !== null &&
+    "onLine" in navigator &&
+    navigator.onLine === false
+  );
 }
 
 export function isOffline(isOfflineOverride?: OfflineDetector): boolean {
