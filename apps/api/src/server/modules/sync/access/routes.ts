@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 
 import { displayNameFromAuthenticatedUser, type SessionReader } from "../../auth";
-import type { IssueSyncToken } from "./issue-sync-token";
+import type { IssueSyncToken } from "./token";
 import { createEnsureAuthenticatedSession } from "../../../platform/http/authenticated-session";
 
 export function registerSyncAccessRoutes(

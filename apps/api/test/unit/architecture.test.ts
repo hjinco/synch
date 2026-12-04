@@ -53,20 +53,48 @@ it("recognizes policies at the engine root and inside modules", () => {
 	expect(isPolicy("server/engine/policies/access.ts")).toBe(true);
 	expect(isPolicy("server/engine/access-policy.ts")).toBe(true);
 	expect(isPolicy("server/modules/plugin-version/policy.ts")).toBe(true);
+	expect(isPolicy("server/modules/sharing/key-requests/policy.ts")).toBe(true);
 	expect(isPolicy("server/modules/plugin-version/routes.ts")).toBe(false);
 });
 
-it("keeps policies and engine logic independent of frameworks and persistence", () => {
+function isInfrastructure(dependency: string): boolean {
+	const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/storage\/sqlite)(\/|$)/.test(dependency);
+	const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
+	return implementation || framework;
+}
+
+it("keeps module policies independent of infrastructure through local helpers", () => {
+	const violations: string[] = [];
+	for (const root of graph.keys()) {
+		if (!root.startsWith("server/modules/") || !isPolicy(root)) continue;
+		const visited = new Set<string>();
+		function visit(path: string, chain: string[]) {
+			if (visited.has(path)) return;
+			visited.add(path);
+			for (const dependency of graph.get(path) ?? []) {
+				if (isInfrastructure(dependency)) violations.push([...chain, path, dependency].join(" -> "));
+				const next = resolveSource(dependency);
+				if (next) visit(next, [...chain, path]);
+			}
+		}
+		visit(root, []);
+	}
+	expect(violations).toEqual([]);
+});
+
+function resolveSource(dependency: string) {
+	return [dependency, dependency + ".ts", dependency + "/index.ts"].find(key => graph.has(key));
+}
+
+it("keeps engine logic independent of frameworks and persistence", () => {
 	const violations: string[] = [];
 	for (const [path, dependencies] of graph) {
 		const engineLogic = path.startsWith("server/engine/") &&
 			!path.startsWith("server/engine/storage/sqlite/") &&
 			!["server/engine/index.ts", "server/engine/create-vault-engine.ts"].includes(path);
-		if (!engineLogic && !isPolicy(path)) continue;
+		if (!engineLogic && !(path.startsWith("server/engine/") && isPolicy(path))) continue;
 		for (const dependency of dependencies) {
-			const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/storage\/sqlite)(\/|$)/.test(dependency);
-			const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
-			if (implementation || framework) violations.push(path + " -> " + dependency);
+			if (isInfrastructure(dependency)) violations.push(path + " -> " + dependency);
 		}
 	}
 	expect(violations).toEqual([]);
@@ -113,6 +141,9 @@ it("keeps module dependencies acyclic", () => {
 });
 
 function violatesModuleBoundary(path: string, dependency: string): boolean {
+	// Inside a module, import the defining file directly to avoid cycles through its public exports.
+	const ownModule = path.match(/^(server\/modules\/[^/]+)\//)?.[1];
+	if (ownModule && [ownModule, ownModule + "/index", ownModule + "/index.ts"].includes(dependency)) return true;
 	if (path.startsWith("server/engine/") &&
 		/^server\/(modules|composition|(?:platform\/)?http)(\/|$)/.test(dependency)) {
 		return true;
@@ -134,6 +165,8 @@ it("restricts external callers to public entrypoints and prevents engine imports
 	expect(violatesModuleBoundary(app, redirect + "/index")).toBe(false);
 	expect(violatesModuleBoundary(app, redirect + "/routes")).toBe(true);
 	expect(violatesModuleBoundary(redirect + "/index.ts", redirect + "/routes")).toBe(false);
+	expect(violatesModuleBoundary(redirect + "/routes.ts", redirect)).toBe(true);
+	expect(violatesModuleBoundary(redirect + "/routes.ts", redirect + "/index")).toBe(true);
 	expect(violatesModuleBoundary(engine, redirect)).toBe(true);
 	expect(violatesModuleBoundary(engine, "server/platform/http/authenticated-session")).toBe(true);
 	expect(violatesModuleBoundary(engine, "server/platform/logging")).toBe(false);
@@ -177,7 +210,7 @@ it.each([
 		visited.add(file);
 		for (const dependency of graph.get(file) ?? []) {
 			expect(dependency, `${file} -> ${dependency}`).not.toMatch(forbidden);
-			const target = [dependency, dependency + ".ts", dependency + "/index.ts"].find((key) => graph.has(key));
+			const target = resolveSource(dependency);
 			if (target) visit(target);
 		}
 	}

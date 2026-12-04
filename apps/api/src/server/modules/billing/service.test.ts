@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const polarMocks = vi.hoisted(() => ({
-	createPolarCheckout: vi.fn(),
-	createPolarCustomerPortalSession: vi.fn(),
-	updatePolarSubscriptionProduct: vi.fn(),
-}));
-
+import type { BillingProvider } from "./provider";
 import type { BillingAccountStore, BillingSubscriptionStore } from "./storage/contracts";
 import type { BillingApplicationConfig } from "./types";
 import { createBillingOperations } from "./service";
 import type { SubscriptionBillingInterval, SubscriptionPlanId, SubscriptionProductIdsByPlanId } from "../subscription";
+
+const polarMocks = {
+	createPolarCheckout: vi.fn<BillingProvider["createCheckout"]>(),
+	createPolarCustomerPortalSession: vi.fn<BillingProvider["createCustomerPortalSession"]>(),
+	updatePolarSubscriptionProduct: vi.fn<BillingProvider["updateSubscriptionProduct"]>(),
+};
 
 describe("createBillingOperations", () => {
 	beforeEach(() => {
@@ -157,7 +158,7 @@ describe("createBillingOperations", () => {
 				defaultOrganizationId: "org-1",
 				subscriptions: [
 					{
-						productId: "pro-product",
+						productId: "plus-product",
 						polarSubscriptionId: "sub-1",
 						status: "active",
 						periodEnd: new Date(Date.now() + 60_000),
@@ -170,10 +171,10 @@ describe("createBillingOperations", () => {
 				starter: {
 					monthly: "starter-monthly-product",
 				},
-				pro: {
-					monthly: "pro-product",
+				plus: {
+					monthly: "plus-product",
 				},
-			} as never,
+			},
 		);
 
 		await expect(
@@ -684,7 +685,7 @@ function createBillingService(
 			createCheckout: polarMocks.createPolarCheckout,
 			updateSubscriptionProduct: polarMocks.updatePolarSubscriptionProduct,
 			createCustomerPortalSession: polarMocks.createPolarCustomerPortalSession,
-		} as never,
+		},
 		config: {
 			productIdsByPlanId,
 			publicBaseUrl: "https://api.synch.example",
@@ -710,5 +711,5 @@ function fakeBillingRepository(input: {
 		readOrganizationPolarCustomerId: vi.fn(async () => input.polarCustomerId ?? null),
 		readOrganizationSubscriptionStatuses: vi.fn(async () => input.subscriptions),
 		upsertPolarSubscription: vi.fn(async () => {}),
-	} as unknown as BillingAccountStore & BillingSubscriptionStore;
+	};
 }

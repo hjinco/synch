@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { VerifySyncTokenService } from "./sync-token-service";
-import { JoseSyncTokenCodec } from "./jose-sync-token-codec";
+import { VerifySyncTokenService } from "./service";
+import { JoseSyncTokenCodec } from "./codec";
 import { createRequestTokenVerifier, readSyncTokenFromRequest } from "./request-auth";
 
 const SECRET = "unit-test-secret";

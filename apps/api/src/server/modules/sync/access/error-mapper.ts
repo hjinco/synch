@@ -1,4 +1,4 @@
-import { syncAccessPublicError } from "./sync-access-errors";
+import { syncAccessPublicError } from "./errors";
 
 export function mapSyncAccessApplicationError(error: unknown): Response | undefined {
 	const mapped = syncAccessPublicError(error);

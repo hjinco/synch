@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/node/local-disk-object-storage";
-import { BlobTransferService } from "./blob-transfer-service";
+import { BlobTransferService } from "./service";
 import { createBlobOperations } from "../../../engine/blobs/uploads";
 import { createBlobGc } from "../../../engine/blobs/gc";
 import {

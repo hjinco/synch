@@ -8,7 +8,7 @@ import {
 	SUBSCRIPTION_BILLING_INTERVALS,
 	SUBSCRIPTION_PLAN_IDS,
 } from "../subscription";
-import type { BillingService } from ".";
+import type { BillingService } from "./service";
 
 const organizationId = z.string().min(1).optional();
 const billingInterval = z.enum(SUBSCRIPTION_BILLING_INTERVALS);

@@ -1,7 +1,7 @@
 import { vaultParams } from "../../../platform/http/vault-params";
 
 import type { CoordinatorClient } from "../coordinator-client";
-import type { SyncTokenClaims } from "../access";
+import type { SyncTokenClaims } from "../access/token";
 import { Hono } from "hono";
 
 export type CoordinatorRequestTokenVerifier = {

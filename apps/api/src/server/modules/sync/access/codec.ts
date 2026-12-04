@@ -1,12 +1,7 @@
 import { errors as joseErrors, jwtVerify, SignJWT } from "jose";
 
-import { SyncAccessApplicationError } from "./sync-access-errors";
-import type { SyncTokenCodec } from "./sync-token-codec";
-import type { SyncTokenClaims } from "./token";
-import {
-	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-	SYNC_WEBSOCKET_PROTOCOL,
-} from "./token";
+import { SyncAccessApplicationError } from "./errors";
+import { type SyncTokenClaims, type SyncTokenCodec } from "./token";
 import { parseSyncTokenClaimValues } from "./token-policy";
 
 const SYNC_TOKEN_ALGORITHM = "HS256";
@@ -59,10 +54,3 @@ export class JoseSyncTokenCodec implements SyncTokenCodec {
 		}
 	}
 }
-
-export {
-	SYNC_TOKEN_AUDIENCE,
-	SYNC_TOKEN_ISSUER,
-	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-	SYNC_WEBSOCKET_PROTOCOL
-};

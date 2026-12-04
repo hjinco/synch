@@ -1,17 +1,19 @@
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const authMocks = vi.hoisted(() => ({
-	readSession: vi.fn(),
-}));
-
-import type { SessionReader } from "../auth/session";
-import { createRequireTrustedWriteOrigin } from "../../platform/http/trusted-write-origin";
+import type { SessionReader } from "../auth";
+import type { BillingService } from "./service";
 import { apiError, onError } from "../../http/errors";
-import { registerBillingRoutes } from "./routes";
-import type { BillingService } from ".";
-import { BillingApplicationError } from "./errors";
+import { createRequireTrustedWriteOrigin } from "../../platform/http/trusted-write-origin";
 import { mapBillingApplicationError } from "./error-mapper";
+import { BillingApplicationError } from "./errors";
+import { registerBillingRoutes } from "./routes";
+
+const authMocks = { readSession: vi.fn<SessionReader["readSession"]>() };
+const signedIn = {
+	user: { id: "user-1", email: "user@example.com", name: "User" },
+	session: { activeOrganizationId: null },
+};
 
 const trustedOrigin = "https://app.example";
 
@@ -21,7 +23,7 @@ describe("billing routes", () => {
 	});
 
 	it("explains why checkout needs a different billing email", async () => {
-		authMocks.readSession.mockResolvedValueOnce({ user: { id: "user-1", email: "user@example.com" } });
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const app = createTestApp(fakeBillingService({
 			createCheckout: vi.fn(async () => { throw new BillingApplicationError("billing_email_unavailable"); }),
 		}));
@@ -51,12 +53,7 @@ describe("billing routes", () => {
 	});
 
 	it("creates customer portal sessions for authenticated users", async () => {
-		authMocks.readSession.mockResolvedValueOnce({
-			user: {
-				id: "user-1",
-				email: "user@example.com",
-			},
-		});
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService();
 		const app = createTestApp(billingService);
 
@@ -106,12 +103,7 @@ describe("billing routes", () => {
 	});
 
 	it("changes the subscription plan for authenticated users", async () => {
-		authMocks.readSession.mockResolvedValueOnce({
-			user: {
-				id: "user-1",
-				email: "user@example.com",
-			},
-		});
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const status = {
 			planId: "starter" as const,
 			billingInterval: "annual" as const,
@@ -148,12 +140,7 @@ describe("billing routes", () => {
 	});
 
 	it("rejects billing change requests without a billing interval", async () => {
-		authMocks.readSession.mockResolvedValueOnce({
-			user: {
-				id: "user-1",
-				email: "user@example.com",
-			},
-		});
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService();
 		const app = createTestApp(billingService);
 
@@ -176,12 +163,7 @@ describe("billing routes", () => {
 	});
 
 	it("returns not found when a billing customer is missing", async () => {
-		authMocks.readSession.mockResolvedValueOnce({
-			user: {
-				id: "user-1",
-				email: "user@example.com",
-			},
-		});
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService({
 			createCustomerPortalSession: vi.fn(() => {
 				throw apiError(
@@ -208,7 +190,7 @@ describe("billing routes", () => {
 function createTestApp(billingService = fakeBillingService()): Hono {
 	const app = new Hono();
 	registerBillingRoutes(app, {
-		sessionReader: authMocks as unknown as SessionReader,
+		sessionReader: authMocks,
 		requireTrustedWriteOrigin: createRequireTrustedWriteOrigin([trustedOrigin]),
 		billingService,
 	});
@@ -218,12 +200,12 @@ function createTestApp(billingService = fakeBillingService()): Hono {
 
 function fakeBillingService(overrides: Partial<BillingService> = {}): BillingService {
 	return {
-		createCheckout: vi.fn(),
-		readBillingStatus: vi.fn(),
-		changeSubscriptionPlan: vi.fn(),
+		createCheckout: vi.fn<BillingService["createCheckout"]>(),
+		readBillingStatus: vi.fn<BillingService["readBillingStatus"]>(),
+		changeSubscriptionPlan: vi.fn<BillingService["changeSubscriptionPlan"]>(),
 		createCustomerPortalSession: vi.fn(async () => ({
 			url: "https://polar.example/portal",
 		})),
 		...overrides,
-	} as unknown as BillingService;
+	};
 }

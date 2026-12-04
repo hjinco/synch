@@ -1,9 +1,4 @@
-import type { VerifySyncToken } from "./verify-sync-token";
-import {
-	parseBearerToken,
-	SYNC_WEBSOCKET_PROTOCOL,
-	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-} from "./token";
+import { type VerifySyncToken, parseBearerToken, SYNC_WEBSOCKET_PROTOCOL, SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX } from "./token";
 
 export function readSyncTokenFromRequest(request: Request): string | null {
 	const bearerToken = parseBearerToken(request.headers.get("authorization"));

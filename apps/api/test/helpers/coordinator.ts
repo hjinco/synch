@@ -255,7 +255,7 @@ const objectKeyBuilder = {
 	blobObjectKeyPrefix: (vaultId: string) => `${vaultId}/`,
 };
 
-function createBlobObjectRepository(): BlobObjectRepository {
+export function createBlobObjectRepository(): BlobObjectRepository {
 	return {
 		exists: vi.fn(async () => true),
 		delete: vi.fn(async () => {}),

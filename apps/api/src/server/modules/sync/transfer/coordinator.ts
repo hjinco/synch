@@ -1,9 +1,9 @@
 import type { CoordinatorClient } from "../coordinator-client";
-import { BlobTransferApplicationError } from "./blob-transfer-errors";
+import { BlobTransferApplicationError } from "./errors";
 import type {
 	BlobStageInput,
 	CoordinatorBlobStager,
-} from "./coordinator-blob-stager";
+} from "./contracts";
 
 type BlobStageTransport = Pick<CoordinatorClient, "stageBlob" | "abortStagedBlob">;
 

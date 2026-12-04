@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { SyncAccessApplicationError } from "../access";
+import { SyncAccessApplicationError } from "../access/errors";
 import { BLOB_SIZE_HEADER } from "../../../platform/http/blob-size";
 import { createCoordinatorApp, type CoordinatorHttpServices } from "./routes";
 

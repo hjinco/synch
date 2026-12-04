@@ -1,7 +1,7 @@
 import { SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 
-import { JoseSyncTokenCodec } from "./jose-sync-token-codec";
+import { JoseSyncTokenCodec } from "./codec";
 
 const SECRET = "unit-test-secret";
 const ISSUER = "synch-api";

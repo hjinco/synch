@@ -1,22 +1,23 @@
-import { BlobTransferApplicationError } from "./blob-transfer-errors";
-import { isSafeBlobId } from "./id-policy";
-import type { DownloadBlob } from "./download-blob";
-import type { UploadBlob } from "./upload-blob";
-import type { CoordinatorBlobStager } from "./coordinator-blob-stager";
-import type { BlobObjectStorage } from "./blob-object-storage";
-import type { VerifySyncToken } from "../access";
 import type {
 	BlobDownloadInput,
+	BlobObjectKeyBuilder,
+	BlobObjectStorage,
 	BlobUploadInput,
 	BlobUploadResponse,
-} from "./blob-transfer";
-import type { BlobObjectKeyBuilder } from "./blob-object-key-builder";
+	CoordinatorBlobStager,
+	DownloadBlob,
+	UploadBlob,
+} from "./contracts";
+import { BlobTransferApplicationError } from "./errors";
+import { isSafeBlobId } from "./id-policy";
 
 export class BlobTransferService implements UploadBlob, DownloadBlob {
 	constructor(
-		private readonly tokenVerifier: VerifySyncToken,
+		private readonly tokenVerifier: {
+			verifySyncToken(token: BlobUploadInput["token"], vaultId: string): Promise<unknown>;
+		},
 		private readonly coordinatorBlobStager: CoordinatorBlobStager,
-		private readonly blobStorage: BlobObjectStorage,
+		private readonly blobStorage: Pick<BlobObjectStorage, "upload" | "download">,
 		private readonly objectKeyBuilder: BlobObjectKeyBuilder,
 	) {}
 
@@ -35,20 +36,13 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 		const objectKey = this.objectKeyBuilder.blobObjectKey(input.vaultId, input.blobId);
 		let uploaded: { size: number; sizeMismatch: boolean };
 		try {
-			uploaded = await this.blobStorage.upload(
-				objectKey,
-				input.body,
-				input.declaredSizeBytes,
-			);
+			uploaded = await this.blobStorage.upload(objectKey, input.body, input.declaredSizeBytes);
 		} catch (error) {
 			await this.abortUpload(input);
 			throw error;
 		}
 
-		if (
-			uploaded.sizeMismatch ||
-			uploaded.size !== input.declaredSizeBytes
-		) {
+		if (uploaded.sizeMismatch || uploaded.size !== input.declaredSizeBytes) {
 			await this.abortUpload(input);
 			throw new BlobTransferApplicationError("size_mismatch", {
 				declaredSizeBytes: input.declaredSizeBytes,
@@ -68,7 +62,8 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 			// GC retains responsibility for leftover stages if the coordinator is
 			// unavailable. Never replace the original transfer error with cleanup.
 			console.warn("[blob-transfer] staged upload cleanup failed", {
-				vaultId: input.vaultId, blobId: input.blobId,
+				vaultId: input.vaultId,
+				blobId: input.blobId,
 			});
 		}
 	}

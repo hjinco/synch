@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { SessionReader } from "../auth";
 import { createEnsureAuthenticatedSession } from "../../platform/http/authenticated-session";
 import { vaultParams } from "../../platform/http/vault-params";
-import type { VaultKeyWrapperRecord, VaultRecord, VaultService } from ".";
+import type { VaultKeyWrapperRecord, VaultRecord } from "./types";
+import type { VaultService } from "./service";
 import { vaultKeyEnvelopeSchema } from "./keys/envelope";
 
 export function registerVaultRoutes(

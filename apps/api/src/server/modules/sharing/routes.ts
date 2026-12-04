@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { SessionReader } from "../auth";
 import { createEnsureAuthenticatedSession } from "../../platform/http/authenticated-session";
 import { vaultKeyEnvelopeSchema } from "../vault";
-import type { SharingService } from ".";
+import type { SharingService } from "./service";
 import { SharingError } from "./types";
 
 const id = z.uuid();

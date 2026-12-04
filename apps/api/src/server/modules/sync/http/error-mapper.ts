@@ -1,4 +1,4 @@
-import { syncAccessPublicError } from "../access";
+import { syncAccessPublicError } from "../access/errors";
 import { SyncCoordinatorApplicationError } from "../../../engine";
 
 const DOMAIN_STATUS: Record<string, 409 | 413> = {

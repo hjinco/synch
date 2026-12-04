@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BlobTransferApplicationError } from "./blob-transfer-errors";
+import { BlobTransferApplicationError } from "./errors";
 import { mapBlobTransferApplicationError } from "./error-mapper";
 
 describe("mapBlobTransferApplicationError", () => {

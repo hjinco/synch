@@ -33,3 +33,18 @@ export function parseBearerToken(authorization: string | null | undefined): stri
 	const token = authorization.slice("Bearer ".length);
 	return token || null;
 }
+
+export type VerifiedClaims = Omit<SyncTokenClaims, "scope"> & { scope: string };
+
+export interface SyncTokenCodec {
+	signSyncToken(claims: SyncTokenClaims): Promise<string>;
+	verifySyncToken(token: string): Promise<VerifiedClaims>;
+}
+
+export interface IssueSyncToken {
+	issueSyncToken(input: SyncTokenIssueInput): Promise<SyncTokenIssueResponse>;
+}
+
+export interface VerifySyncToken {
+	verifySyncToken(token: string | null | undefined, expectedVaultId?: string): Promise<SyncTokenClaims>;
+}

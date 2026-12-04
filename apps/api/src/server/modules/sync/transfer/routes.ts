@@ -2,9 +2,8 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 
-import { parseBearerToken } from "../access";
-import type { DownloadBlob } from "./download-blob";
-import type { UploadBlob } from "./upload-blob";
+import { parseBearerToken } from "../access/token";
+import type { DownloadBlob, UploadBlob } from "./contracts";
 import { BLOB_SIZE_HEADER, parseBlobSizeHeader } from "../../../platform/http/blob-size";
 import { SAFE_ID_PATTERN } from "./id-policy";
 

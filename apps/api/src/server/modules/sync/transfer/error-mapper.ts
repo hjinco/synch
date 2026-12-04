@@ -1,4 +1,4 @@
-import { BlobTransferApplicationError } from "./blob-transfer-errors";
+import { BlobTransferApplicationError } from "./errors";
 
 type CoordinatorStageRejection = {
 	status: 400 | 401 | 403 | 404 | 409 | 413 | 503;

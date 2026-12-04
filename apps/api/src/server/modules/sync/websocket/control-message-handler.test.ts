@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
 	createCoordinatorService,
+	createBlobObjectRepository,
 	createMockCoordinatorSocketService,
 	createTestCoordinatorState,
 	socketServiceMock,
@@ -796,12 +797,12 @@ describe("coordinator websocket control messages", () => {
 					sub: session.userId,
 					vaultId: session.vaultId,
 					localVaultId: session.localVaultId,
-					aud: "synch-sync",
-					iss: "synch",
+					scope: "vault:sync" as const,
+					displayName: "User",
 					exp: 1,
 					iat: 1,
 				})),
-			} as never,
+			},
 		});
 
 		await service.stageBlob("token", session.vaultId, "blob-1", 100);
@@ -831,12 +832,12 @@ describe("coordinator websocket control messages", () => {
 					sub: session.userId,
 					vaultId: session.vaultId,
 					localVaultId: session.localVaultId,
-					aud: "synch-sync",
-					iss: "synch",
+					scope: "vault:sync" as const,
+					displayName: "User",
 					exp: 1,
 					iat: 1,
 				})),
-			} as never,
+			},
 		});
 
 		await service.stageBlob(
@@ -898,6 +899,7 @@ describe("coordinator websocket control messages", () => {
 		const stateRepository = socketStateRepository();
 		const socketService = socketServiceMock();
 		const blobRepository = {
+			...createBlobObjectRepository(),
 			deleteMany: vi.fn(async () => ({ failedKeys: [] })),
 		};
 		const candidate = {
@@ -920,9 +922,9 @@ describe("coordinator websocket control messages", () => {
 				deleteCollectibleBlobs: vi.fn(() => [candidate]),
 				readGcDeadlines: vi.fn(() => []),
 				recordGcCompleted: vi.fn(),
-			} as never,
+			},
 			socketService,
-			blobRepository: blobRepository as never,
+			blobRepository,
 		});
 
 		await service.runGc("vault-1", { scheduleHealthFlush: false });
@@ -939,6 +941,7 @@ describe("coordinator websocket control messages", () => {
 	it("leaves purged history blobs retryable when immediate R2 deletion fails", async () => {
 		const stateRepository = socketStateRepository();
 		const blobRepository = {
+			...createBlobObjectRepository(),
 			deleteMany: vi.fn(async () => {
 				throw new Error("r2 unavailable");
 			}),
@@ -978,9 +981,9 @@ describe("coordinator websocket control messages", () => {
 				readCollectibleBlob: vi.fn(() => candidate),
 				deleteCollectibleBlobs,
 				readGcDeadlines: vi.fn(() => [1]),
-			} as never,
+			},
 			socketService: socketServiceMock(),
-			blobRepository: blobRepository as never,
+			blobRepository,
 		});
 		const consoleError = vi
 			.spyOn(console, "error")
@@ -1023,12 +1026,13 @@ describe("coordinator websocket control messages", () => {
 			void service.handleSocketClose();
 		});
 		const blobRepository = {
+			...createBlobObjectRepository(),
 			deleteByPrefix: vi.fn(async () => {}),
 		};
 		service = createCoordinatorService({
 			stateRepository,
 			socketService,
-			blobRepository: blobRepository as never,
+			blobRepository,
 		});
 
 		await service.purgeVault("vault-1");
@@ -1048,6 +1052,7 @@ describe("coordinator websocket control messages", () => {
 		});
 		const socketService = socketServiceMock();
 		const blobRepository = {
+			...createBlobObjectRepository(),
 			deleteByPrefix: vi.fn(async () => {}),
 		};
 		const maintenanceScheduler = {
@@ -1057,7 +1062,7 @@ describe("coordinator websocket control messages", () => {
 		const service = createCoordinatorService({
 			stateRepository,
 			socketService,
-			blobRepository: blobRepository as never,
+			blobRepository,
 			maintenanceScheduler,
 		});
 

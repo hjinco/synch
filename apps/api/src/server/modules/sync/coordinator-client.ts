@@ -7,7 +7,7 @@ import type {
 import { BLOB_SIZE_HEADER } from "../../platform/http/blob-size";
 import { SharingError } from "../sharing";
 import type { SubscriptionPlanPolicy } from "../subscription";
-import { SyncAccessApplicationError } from "./access/sync-access-errors";
+import { SyncAccessApplicationError } from "./access/errors";
 import type { SyncTokenClaims } from "./access/token";
 
 export type CoordinatorStub = {

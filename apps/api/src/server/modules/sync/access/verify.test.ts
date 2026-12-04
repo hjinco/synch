@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { VerifySyncTokenService } from "./sync-token-service";
+import { VerifySyncTokenService } from "./service";
 import type { SyncTokenClaims } from "./token";
 
 const claims: SyncTokenClaims = {
@@ -18,18 +18,13 @@ it.each(["signature", "scope", "vault"])(
 		const codec = {
 			verifySyncToken: vi.fn(async () => {
 				if (failure === "signature") throw new Error("bad signature");
-				return failure === "scope"
-					? ({ ...claims, scope: "other" } as unknown as SyncTokenClaims)
-					: claims;
+				return failure === "scope" ? { ...claims, scope: "other" } : claims;
 			}),
 		};
 		const authorize = vi.fn();
 		const service = new VerifySyncTokenService(codec, authorize);
 		await expect(
-			service.verifySyncToken(
-				"token",
-				failure === "vault" ? "foreign" : "vault",
-			),
+			service.verifySyncToken("token", failure === "vault" ? "foreign" : "vault"),
 		).rejects.toBeDefined();
 		expect(authorize).not.toHaveBeenCalled();
 	},
@@ -39,10 +34,7 @@ it("checks the current access version after authentication and propagates revoca
 	const authorize = vi.fn(async () => {
 		throw denial;
 	});
-	const service = new VerifySyncTokenService(
-		{ verifySyncToken: async () => claims },
-		authorize,
-	);
+	const service = new VerifySyncTokenService({ verifySyncToken: async () => claims }, authorize);
 	await expect(service.verifySyncToken("token", "vault")).rejects.toBe(denial);
 	expect(authorize).toHaveBeenCalledWith(claims, "token");
 });

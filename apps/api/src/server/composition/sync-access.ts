@@ -8,7 +8,7 @@ import {
 import type { VaultService } from "../modules/vault";
 
 export function createSyncAccessFeature(config: {
-	vaultService: VaultService;
+	vaultService: Pick<VaultService, "getAccessibleVault">;
 	coordinator: Pick<CoordinatorClient, "readSyncPause" | "resumeSync">;
 	syncTokenSecret: string;
 	syncTokenTtlSeconds?: number;
@@ -19,14 +19,13 @@ export function createSyncAccessFeature(config: {
 	return {
 		tokenVerifier,
 		requestTokenVerifier: createRequestTokenVerifier(tokenVerifier),
-		tokenIssuer: new IssueSyncTokenService(
-			config.vaultService,
-			codec,
-			config.coordinator,
-			config.syncTokenTtlSeconds,
-			config.accessReader,
-			config.coordinator,
-		),
+		tokenIssuer: new IssueSyncTokenService({
+			vault: config.vaultService,
+			signer: codec,
+			pause: config.coordinator,
+			ttlSeconds: config.syncTokenTtlSeconds,
+			readAccess: config.accessReader,
+		}),
 	};
 }
 

@@ -40,23 +40,8 @@ The sync testkit uses `src/self-host.ts` to launch Node across checkout versions
 
 `test/unit/architecture.test.ts` checks module boundaries, policies and target isolation.
 
-### Sharing
-
-`src/server/composition/sharing.ts` selects the store and email
-adapter. `src/server/modules/sharing/service.ts` binds the public methods of these
-focused services:
-
-- `authorization.ts`: organization membership, manager privileges and key-setup access.
-- `organization-service.ts`: organization views, names and member changes.
-- `invitation-service.ts`: recipient checks, seat reservations and delivery cooldowns.
-- `key-request-service.ts`: enrollment/recovery, approval and encrypted wrapper completion.
-- `refresh.ts`: durable refresh retries and expired-request cleanup.
-
-`SharingAccess` separately enforces active enrollment before sync token issuance.
-Key setup may admit a pending member; sync must not. Preserve that distinction.
-The server stores and transfers encrypted envelopes, never plaintext vault keys.
-Membership and wrapper changes retain the store's conditional writes and batches.
-Refresh completion must match the queued revision so it cannot erase newer work.
+See the [module guide](src/server/modules/README.md) for ownership, sharing rules,
+and examples of tests at each boundary.
 
 ### Coordinator maintenance
 
