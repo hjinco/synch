@@ -1,5 +1,4 @@
-import { referencesBaseBlob } from "../upload/stage";
-import { isCurrentMutation } from "../selection/pending";
+import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";

@@ -20,7 +20,7 @@ import { PushMutationPreparer } from "./preparation/prepare";
 import { unblockFileSizeBlockedMutations } from "./selection/blocked";
 import { isCurrentMutation, selectPending } from "./selection/pending";
 import type { LocalFileReader, PushConflictEvent, PushMutationStore } from "./types";
-import { PushBlobRetryCache } from "./upload/retry-cache";
+import { PushBlobRetryCache } from "../content-storage/retry-cache";
 
 // CPU/task fan-out stays separate from the shared working memory budget and
 // adaptive network concurrency. Prepared results retain their byte reservation.

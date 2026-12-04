@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
-import { BytesInFlightBudget } from "../../content/bytes-in-flight";
-import type { PendingMutationRow } from "../../store/records";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { BytesInFlightBudget } from "../content/bytes-in-flight";
+import type { PendingMutationRow } from "../store/records";
 import { PushBlobRetryCache } from "./retry-cache";
 
 const mutation: PendingMutationRow = {

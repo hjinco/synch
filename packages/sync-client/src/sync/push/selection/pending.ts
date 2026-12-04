@@ -1,6 +1,12 @@
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 
+export function referencesBaseBlob(mutation: PendingMutationRow): boolean {
+  return mutation.op === "upsert" && mutation.baseRevision > 0 &&
+    mutation.blobId !== null && mutation.blobId === mutation.baseBlobId &&
+    mutation.hash !== null && mutation.hash === mutation.baseHash;
+}
+
 // Check both the mutation and its base under the entry lock.
 export function isCurrentMutation(current: PendingMutationRow | null, mutation: PendingMutationRow): boolean {
   return current?.mutationId === mutation.mutationId && current.baseRevision === mutation.baseRevision;

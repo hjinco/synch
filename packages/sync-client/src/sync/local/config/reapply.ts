@@ -1,6 +1,6 @@
 import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../state/concurrency/coordinator";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
-import { decryptSyncBlob } from "../../crypto/crypto";
+import { downloadVerifiedContent } from "../../content-storage/read";
 import { isPortableVaultPath } from "../../rules/portable-path";
 import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "../../rules/vault-config-rules";
 import type { SyncEventGate } from "../../vault/event-gate";
@@ -25,7 +25,6 @@ export async function reapplyAllowedRemoteVaultConfig(
   deps: ReapplyRemoteVaultConfigDeps,
   restoreDeletedIds?: readonly string[],
 ): Promise<number> {
-  const contentRuntime = deps.contentRuntime;
   const { store } = deps;
   if (!deps.getRules().enabled) return 0;
   const allowed = (path: string) =>
@@ -54,14 +53,13 @@ export async function reapplyAllowedRemoteVaultConfig(
         if (!remote.deleted) {
           if (!remote.blobId) return 0;
           token ??= await deps.getSyncToken();
-          encryptedBytes = await deps.blobClient.downloadBlob(token.vaultId, remote.blobId);
-          const hashed = await contentRuntime.hashAndReturnBytes(await decryptSyncBlob(
-            deps.getRemoteVaultKey(), encryptedBytes, { blobId: remote.blobId },
-          ));
-          bytes = hashed.bytes;
-          if (hashed.hash !== remote.hash) {
-            throw new Error(`Remote vault config ${remote.entryId}@${remote.revision} hash does not match metadata.`);
-          }
+          const content = await downloadVerifiedContent(deps, {
+            vaultId: token.vaultId, blobId: remote.blobId, expectedHash: remote.hash,
+            hashError: `Remote vault config ${remote.entryId}@${remote.revision} hash does not match metadata.`,
+            retainCiphertext: true,
+          });
+          bytes = content.bytes;
+          encryptedBytes = content.encryptedBytes;
         }
 
         const path = remote.path;

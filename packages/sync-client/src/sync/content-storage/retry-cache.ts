@@ -1,5 +1,6 @@
-import type { ContentReservation, IdleContent, SyncContentRuntime } from "../../content/content-runtime";
-import type { PendingMutationRow } from "../../store/records";
+import type { ContentReservation, IdleContent, SyncContentRuntime } from "../content/content-runtime";
+
+type CacheKey = { blobId: string | null; encryptedMetadata: string };
 
 type CachedBlob = IdleContent & {
   vaultId: string;
@@ -18,7 +19,7 @@ export class PushBlobRetryCache {
     private readonly maxBytes = 8 * 1024 * 1024,
   ) {}
 
-  get(mutation: PendingMutationRow, vaultId: string): Uint8Array | null {
+  get(mutation: CacheKey, vaultId: string): Uint8Array | null {
     const entry = mutation.blobId ? this.entries.get(mutation.blobId) : undefined;
     // Metadata has already been authenticated by the preparer. Matching its
     // ciphertext scopes reuse to the same key, revision, path and hash.
@@ -26,7 +27,7 @@ export class PushBlobRetryCache {
       ? entry.bytes : null;
   }
 
-  put(mutation: PendingMutationRow, vaultId: string, bytes: Uint8Array): void {
+  put(mutation: CacheKey, vaultId: string, bytes: Uint8Array): void {
     const blobId = mutation.blobId;
     if (!blobId) return;
     this.delete(blobId);

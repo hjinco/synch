@@ -1,8 +1,10 @@
+import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { isAutoMergeTextPath } from "../conflict/text-merge-policy";
 import { decodeUtf8 } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
-import { createSyncCryptoContext, decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
+import { readVerifiedCiphertext } from "../content-storage/read";
+import { createSyncCryptoContext, encryptSyncBlob } from "../crypto/crypto";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import { LocalFilesChangedError } from "../errors";
 import type { JournalBlob, RemoteWriteIntent } from "../store/records";
@@ -126,11 +128,10 @@ export class DownloadRecovery {
     }
     const cached = await store.getBlob(blob.blobId);
     if (!cached) throw new Error("Cannot recover download: cached content is missing.");
-    reservation.retain(cached.encryptedBytes.byteLength * 3);
-    const bytes = await decryptSyncBlob(this.deps.getRemoteVaultKey(), cached.encryptedBytes, { blobId: blob.blobId });
-    const checked = await this.deps.contentRuntime.hashAndReturnBytes(bytes);
-    if (checked.hash !== blob.hash) throw new Error("Cannot recover download: content hash mismatch.");
-    return checked.bytes;
+    reservation.retain(downloadSizes(cached.encryptedBytes.byteLength).workingBytes);
+    return readVerifiedCiphertext(this.deps, {
+      blobId: blob.blobId, expectedHash: blob.hash, hashError: "Cannot recover download: content hash mismatch.",
+    }, cached.encryptedBytes);
   }
 
   async recover(

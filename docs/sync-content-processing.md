@@ -83,6 +83,23 @@ For portability, callers of `hashAndReturnBytes` should not depend on the
 source view remaining usable while the operation is pending. They should use
 the returned `HashedBytes.bytes` value.
 
+## File size, storage and working memory
+
+[Content size calculations](../packages/sync-client/src/sync/content-storage/sizes.ts)
+keep three byte counts separate. For a 64-byte file with the current v2 envelope,
+the portable reader uses the following values.
+
+| Quantity | Example | Consumer |
+| --- | ---: | --- |
+| Plaintext file length | 64 B | Local file state and transfer progress |
+| Stored ciphertext length | 97 B | File limit, blocked upload details and server blob accounting |
+| Estimated working memory | 355 B on upload, 291 B on download | Client memory admission |
+
+The native reader has a different memory estimate for the same stored bytes.
+An unknown upload length starts with the minimum envelope reservation. Reading
+the file supplies the actual sizes. A missing download size stays unknown until
+receipt. A known zero-length file still has an authenticated envelope.
+
 ## Byte-based backpressure
 
 `BytesInFlightBudget` in
@@ -112,6 +129,12 @@ Other hosts use whole-file reads.
 
 ### Push
 
+[Upload staging](../packages/sync-client/src/sync/content-storage/stage.ts)
+reserves memory before push starts watching for local state changes. Push
+chooses whether it needs a Markdown merge base and passes that decision to
+staging. A retry verifies the current file even when the server already has
+the ciphertext.
+
 Up to twelve tasks prepare mutations. Each reserves estimated working bytes
 before reading and holds the reservation through commit. Desktop encrypts
 large files into a single v2 request buffer while hashing. The whole-file
@@ -122,8 +145,12 @@ reservations can be released.
 
 ### Pull
 
-Remote pull blobs are downloaded and decrypted locally, then verified through
-the shared runtime:
+Pull, history preview and configuration restore use the same
+[verified download](../packages/sync-client/src/sync/content-storage/read.ts).
+Recovery decrypts journal or cached bytes locally and uses the same hash check.
+The caller decides whether to retain ciphertext after decryption.
+
+The shared runtime verifies the bytes before installation.
 
 ~~~text
 download encrypted blob -> decrypt locally -> runtime.hashAndReturnBytes

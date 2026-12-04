@@ -1,9 +1,7 @@
 import { canSkipHash } from "../../state/entry/local";
-import { isCurrentMutation } from "../selection/pending";
+import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
 import type { SyncedEntryMetadata } from "../../content/content";
-import type { SyncContentRuntime } from "../../content/content-runtime";
-import { encryptedSyncBlobSize } from "../../crypto/crypto";
-import { FileTransferLog } from "../../diagnostics/file-transfer";
+import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import type { SyncTokenResponse } from "../../remote/access/client";
 import { isPortableVaultPath } from "../../rules/portable-path";
 import { SyncStateChangedError } from "../../errors";
@@ -17,15 +15,12 @@ import { metadataContextFromPendingMutation } from "../../crypto/mutation-metada
 import type { PendingMutationRow } from "../../store/records";
 import { toCommitPayload } from "../commit/protocol";
 import type { PreparePushMutationResult, PushMutationDeps, PushMutationStore } from "../types";
-import { exceedsLimit, preparePayload, uploadSource, uploadWorkingBytes } from "./payload";
-import { reusablePayload, stageBlob } from "../upload/stage";
+import type { ChangedContent } from "../../content-storage/payload";
+import { checkStoredLimit, fileSizes } from "../../content-storage/sizes";
+import { reserveContentUpload } from "../../content-storage/stage";
 
 export class PushMutationPreparer {
-  private readonly contentRuntime: SyncContentRuntime;
-
-  constructor(private readonly deps: PushMutationDeps) {
-    this.contentRuntime = deps.contentRuntime;
-  }
+  constructor(private readonly deps: PushMutationDeps) {}
 
   async prepareMutationForCommit(
     store: PushMutationStore,
@@ -96,38 +91,36 @@ export class PushMutationPreparer {
     const blobId = mutation.blobId;
     const path = metadata.path;
     const stat = await this.deps.fileReader.statFile?.(path);
-    const fileSize = stat?.size ?? await this.getFileSize(store, mutation, path);
+    const plaintextBytes = stat?.size ?? await this.getFileSize(store, mutation, path);
     // Use the same evidence as reconciliation before trusting a cached hash.
-    if (stat && exceedsLimit(stat.size, maxFileSizeBytes)) {
+    const oversized = stat && checkStoredLimit(fileSizes(stat.size), maxFileSizeBytes);
+    if (stat && oversized) {
       const local = await store.getLocalStateById(mutation.entryId);
       if (local?.path === path && local.hash === mutation.hash && canSkipHash(local, stat)) {
         await this.blockUpsert(store, mutation, {
-          reason: "file_too_large", size: encryptedSyncBlobSize(stat.size), limit: maxFileSizeBytes,
+          reason: "file_too_large", storedBytes: oversized.storedBytes, maxStoredBytes: maxFileSizeBytes,
         });
         return { kind: "blocked", reason: "file_too_large" };
       }
     }
 
-    const source = uploadSource(this.deps, fileSize);
-    const reservation = await this.contentRuntime.reserve(uploadWorkingBytes(source));
+    const upload = await reserveContentUpload(this.deps, {
+      vaultId: token.vaultId, blobId, encryptedMetadata: mutation.encryptedMetadata,
+      path, plaintextBytes, expectedHash: mutation.hash, maxStoredBytes: maxFileSizeBytes,
+      reuseBase: referencesBaseBlob(mutation), retainCiphertext: isAutoMergeTextPath(path),
+    });
     let retained = false;
     const snapshot = syncStateCoordinator(store).watch();
     try {
-      const transfer = new FileTransferLog(this.deps.diagnostics, "upload", metadata.path, fileSize);
-      const reuse = reusablePayload(this.deps, token.vaultId, mutation, blobId, path);
-      const payload = await preparePayload(this.deps, source, {
-        path, blobId, expectedHash: mutation.hash, limit: maxFileSizeBytes, reuse, transfer, reservation,
-      });
-      if (payload.kind === "changed") {
-        return await this.requeueChangedUpsert(store, mutation, path, payload, maxFileSizeBytes, snapshot);
+      const staged = await upload.stage();
+      if (staged.kind === "changed") {
+        return await this.requeueChangedUpsert(store, mutation, path, staged, maxFileSizeBytes, snapshot);
       }
-      const staged = payload.kind === "tooLarge" ? payload
-        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, path, payload.encryptedBytes);
       if (staged.kind === "tooLarge") {
         await this.blockUpsert(store, mutation, {
           reason: "file_too_large",
-          size: staged.size,
-          limit: maxFileSizeBytes > 0 ? maxFileSizeBytes : null,
+          storedBytes: staged.storedBytes,
+          maxStoredBytes: maxFileSizeBytes > 0 ? maxFileSizeBytes : null,
         });
         return { kind: "blocked", reason: "file_too_large" };
       }
@@ -136,14 +129,11 @@ export class PushMutationPreparer {
       retained = true;
       return {
         kind: "ready",
-        transfer,
-        release: () => reservation.release(),
+        transfer: staged.transfer,
+        release: upload.release,
         commitPayload: toCommitPayload(mutation),
         metadata,
         localHash: mutation.hash,
-        // Only Markdown needs the encrypted payload after upload so it can be
-        // retained as a remote merge base. Binary payloads have no local
-        // consumer after the server has staged them.
         encryptedBytes: staged.encryptedBytes,
       };
     } catch (error) {
@@ -151,7 +141,7 @@ export class PushMutationPreparer {
       throw error;
     } finally {
       snapshot.dispose();
-      if (!retained) reservation.release();
+      if (!retained) upload.release();
     }
   }
 
@@ -170,7 +160,7 @@ export class PushMutationPreparer {
   private async blockUpsert(
     store: PushMutationStore,
     mutation: PendingMutationRow,
-    block: { reason: "incompatible_path" } | { reason: "file_too_large"; size: number; limit: number | null },
+    block: { reason: "incompatible_path" } | { reason: "file_too_large"; storedBytes: number; maxStoredBytes: number | null },
   ): Promise<void> {
     await withSyncState(store, { entryIds: [mutation.entryId] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
@@ -179,8 +169,8 @@ export class PushMutationPreparer {
         ...mutation,
         status: "blocked",
         blockedReason: block.reason,
-        blockedEncryptedSizeBytes: block.reason === "file_too_large" ? block.size : null,
-        blockedMaxFileSizeBytes: block.reason === "file_too_large" ? block.limit : null,
+        blockedEncryptedSizeBytes: block.reason === "file_too_large" ? block.storedBytes : null,
+        blockedMaxFileSizeBytes: block.reason === "file_too_large" ? block.maxStoredBytes : null,
       });
     });
   }
@@ -189,8 +179,8 @@ export class PushMutationPreparer {
     store: PushMutationStore,
     mutation: PendingMutationRow,
     path: string,
-    { hash, size }: { hash: string; size: number },
-    limit: number,
+    { hash, sizes }: ChangedContent,
+    maxStoredBytes: number,
     snapshot: SyncStateSnapshot,
   ): Promise<PreparePushMutationResult> {
     return withSyncState<PreparePushMutationResult>(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
@@ -217,12 +207,12 @@ export class PushMutationPreparer {
 
       // Persist the verified size and replacement together. The old mtime
       // describes different bytes, so the next scan must refresh it.
-      update.local.localSize = size;
-      const blocked = exceedsLimit(size, limit);
+      update.local.localSize = sizes.plaintextBytes;
+      const blocked = checkStoredLimit(sizes, maxStoredBytes);
       if (blocked) {
         update.dirty = {
           ...update.dirty, status: "blocked", blockedReason: "file_too_large",
-          blockedEncryptedSizeBytes: encryptedSyncBlobSize(size), blockedMaxFileSizeBytes: limit,
+          blockedEncryptedSizeBytes: blocked.storedBytes, blockedMaxFileSizeBytes: maxStoredBytes,
         };
       }
       await store.applyReconcileEntryUpdates([update]);

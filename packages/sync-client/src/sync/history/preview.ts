@@ -1,4 +1,4 @@
-import { decryptSyncBlob } from "../crypto/crypto";
+import { downloadVerifiedContent } from "../content-storage/read";
 import type { EntryVersion } from "../remote/realtime/protocol";
 import type { SyncEntryVersionPreview, SyncVersionHistoryServiceDeps } from "./contracts";
 import { decryptVersionMetadata } from "./versions";
@@ -23,19 +23,11 @@ export async function previewEntryVersion(
 
   const metadata = await decryptVersionMetadata(deps, entryId, version);
   const token = await deps.getSyncToken();
-  const encryptedBytes = await deps.blobClient.downloadBlob(
-    token.vaultId,
-    version.blobId,
-  );
-  const plaintext = await decryptSyncBlob(
-    deps.getRemoteVaultKey(),
-    encryptedBytes,
-    { blobId: version.blobId },
-  );
-  const { bytes, hash } = await deps.contentRuntime.hashAndReturnBytes(plaintext);
-  if (metadata.hash !== hash) {
-    throw new Error("Version preview hash does not match metadata.");
-  }
+  const { bytes } = await downloadVerifiedContent(deps, {
+    vaultId: token.vaultId, blobId: version.blobId, expectedHash: metadata.hash,
+    hashError: "Version preview hash does not match metadata.",
+    retainCiphertext: false,
+  });
 
   const details = { path: metadata.path, reason: version.reason, capturedAt: version.capturedAt };
   const mimeType = detectPreviewImageMimeType(bytes);

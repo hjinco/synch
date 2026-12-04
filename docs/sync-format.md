@@ -1,5 +1,9 @@
 # Sync Format
 
+This page describes the deployed format. See the
+[file storage proposal](sync-content-layout.md) for the planned separation
+of file revisions, encrypted blocks and content-defined chunking.
+
 ## Encrypted blob envelopes
 
 Sync blob transport and storage use binary request/response bodies:
@@ -31,6 +35,15 @@ The v2 HKDF info and AES-GCM additional authenticated data use version `v2`.
 Metadata envelopes remain in the v1 JSON format. This is a separate metadata
 envelope version and does not select or represent the file blob sync format.
 The v2 binary envelope applies only to encrypted file blob payloads.
+
+## Compatibility checks
+
+The [format tests](../packages/sync-client/src/sync/crypto/compatibility.test.ts)
+use fixtures from commit `48f0f650`. They read archived v1 metadata and v2
+blobs and compare new output with the recorded bytes. The native multi-read
+case compares a digest of the entire envelope. Only these tests replay the
+recorded nonces with a test key. Production encryption generates fresh nonces.
+Keep these fixtures when introducing another format.
 
 ## Entry-state blob sizes
 

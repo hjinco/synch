@@ -3,7 +3,8 @@ import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { isAutoMergeTextPath } from "../conflict/text-merge-policy";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
-import { createSyncCryptoContext, decryptSyncBlob } from "../crypto/crypto";
+import { readVerifiedCiphertext } from "../content-storage/read";
+import { createSyncCryptoContext } from "../crypto/crypto";
 import { buildLocalMutation } from "../state/mutation/build";
 import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/records";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
@@ -57,10 +58,9 @@ export class JournalFiles {
   }
 
   async readStaged(ciphertext: string | Uint8Array, blobId: string, hash: string): Promise<Uint8Array> {
-    const bytes = await decryptSyncBlob(this.deps.getRemoteVaultKey(), journalBytes(ciphertext), { blobId });
-    const result = await this.deps.contentRuntime.hashAndReturnBytes(bytes);
-    if (result.hash !== hash) throw new Error("Interrupted write has an invalid content hash.");
-    return result.bytes;
+    return readVerifiedCiphertext(this.deps, {
+      blobId, expectedHash: hash, hashError: "Interrupted write has an invalid content hash.",
+    }, journalBytes(ciphertext));
   }
 
   async saveRecoveryCopy(

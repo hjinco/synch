@@ -1,7 +1,9 @@
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../../content/content-runtime";
-import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../../crypto/crypto";
+import { downloadSizes } from "../../content-storage/sizes";
+import { downloadVerifiedContent } from "../../content-storage/read";
+import { createSyncCryptoContext } from "../../crypto/crypto";
 import type { SyncTokenResponse } from "../../remote/access/client";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import type { SyncBlobStore } from "../../store/ports";
@@ -40,8 +42,8 @@ export class PullBlobPreparer {
       }
 
       checkSelection?.();
-      const size = plan.state.blobSize;
-      const fileSize = size == null ? null : Math.max(0, size - encryptedSyncBlobSize(0));
+      const storedBytes = plan.state.blobSize;
+      const fileSize = storedBytes == null ? null : downloadSizes(storedBytes).plaintextBytesHint;
       const transfer = new FileTransferLog(this.deps.diagnostics, "download", path, fileSize);
       const content = await this.downloadAndVerifyEntryBlob(store, token, plan, transfer, reservation, checkSelection);
       blobs.set(plan, { plan, transfer, ...content });
@@ -106,43 +108,30 @@ export class PullBlobPreparer {
     checkSelection?: () => void,
   ): Promise<Pick<PreparedEntryBlob, "bytes" | "journalCiphertext">> {
     const blobId = requireBlobId(plan.state);
-    let journalCiphertext: Uint8Array | undefined;
-    let encryptedForMerge: Uint8Array | undefined;
-    let plaintext: Uint8Array;
-    {
-      const encrypted = await this.deps.blobClient.downloadBlob(token.vaultId, blobId, transfer, checkSelection);
-      checkSelection?.();
-      if (plan.state.blobSize != null && encrypted.byteLength !== plan.state.blobSize) {
-        throw new Error(`Entry state ${plan.state.entryId} blob size does not match metadata.`);
-      }
-      transfer.observeFileSize(Math.max(0, encrypted.byteLength - encryptedSyncBlobSize(0)));
-      reservation.retain(encrypted.byteLength * 3);
-      plaintext = await transfer.run("decrypt", () =>
-        decryptSyncBlob(this.deps.getRemoteVaultKey(), encrypted, { blobId }));
-      if (plan.finalPath && isAutoMergeTextPath(plan.finalPath)) encryptedForMerge = encrypted;
-      else if (!this.deps.vaultAdapter.atomicWrites) journalCiphertext = encrypted;
-    }
-    const hashed = await transfer.run("verify", async () => {
-      const result = await this.deps.contentRuntime.hashAndReturnBytes(plaintext);
-      if (result.hash !== plan.hash) {
-        throw new Error(
-          `Entry state ${plan.state.entryId}@${plan.state.revision} hash does not match metadata.`,
-        );
-      }
-      return result;
+    const forMerge = !!plan.finalPath && isAutoMergeTextPath(plan.finalPath);
+    const { entryId, revision, blobSize } = plan.state;
+    const content = await downloadVerifiedContent(this.deps, {
+      vaultId: token.vaultId, blobId, expectedHash: plan.hash,
+      hashError: `Entry state ${entryId}@${revision} hash does not match metadata.`,
+      sizeHint: blobSize == null ? undefined : {
+        storedBytes: blobSize, error: `Entry state ${entryId} blob size does not match metadata.`,
+      },
+      retainCiphertext: forMerge || !this.deps.vaultAdapter.atomicWrites,
+      transfer, reservation, checkSelection,
     });
-    if (encryptedForMerge) {
+    if (forMerge && content.encryptedBytes) {
       await store.putBlob({
         blobId,
-        hash: hashed.hash,
-        encryptedBytes: encryptedForMerge,
+        hash: content.hash,
+        encryptedBytes: content.encryptedBytes,
         role: "remote",
         refEntryId: plan.state.entryId,
         cachedAt: Date.now(),
       });
     }
 
-    return { bytes: hashed.bytes, journalCiphertext };
+    const journalCiphertext = forMerge ? undefined : content.encryptedBytes ?? undefined;
+    return { bytes: content.bytes, journalCiphertext };
   }
 }
 

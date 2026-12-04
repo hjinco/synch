@@ -5,8 +5,9 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import type { PendingMutationRow } from "../../store/records";
 import { PushMutationPreparer } from "./prepare";
-import { PushBlobRetryCache } from "../upload/retry-cache";
+import { PushBlobRetryCache } from "../../content-storage/retry-cache";
 import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
+import { BytesInFlightBudget } from "../../content/bytes-in-flight";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { createToken, encryptMutationMetadata, TEST_VAULT_KEY } from "../__tests__/helpers";
 
@@ -101,6 +102,28 @@ describe("PushMutationPreparer encrypted payload retention", () => {
 });
 
 describe("PushMutationPreparer retries", () => {
+  it("releases a failed transfer, retries the same revision and holds its budget until commit", async () => {
+    const fixture = await createRetryFixture("image.png");
+    try {
+      fixture.upload.mockRejectedValueOnce(new Error("connection lost"));
+      await expect(fixture.prepare()).rejects.toThrow("connection lost");
+      expect(fixture.budget.bytesInFlight).toBe(0);
+
+      const retry = await fixture.prepare();
+      if (retry.kind !== "ready") throw new Error("expected a committable retry");
+      expect(fixture.upload).toHaveBeenCalledTimes(2);
+      expect(retry.commitPayload).toEqual({
+        mutationId: "mutation", entryId: "entry", baseRevision: 0, op: "upsert",
+        blobId: "blob", encryptedMetadata: fixture.mutation.encryptedMetadata,
+      });
+      expect(fixture.budget.bytesInFlight).toBeGreaterThan(0);
+      retry.release?.();
+      expect(fixture.budget.bytesInFlight).toBe(0);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it("bounds cached ciphertext and isolates vaults and metadata", async () => {
     const fixture = await createRetryFixture("note.md");
     try {
@@ -176,6 +199,27 @@ describe("PushMutationPreparer retries", () => {
     }
   });
 
+  it("records the new file length locally and the stored length on a blocked replacement", async () => {
+    const fixture = await createRetryFixture("note.md");
+    try {
+      const edited = encodeUtf8("수정된 노트");
+      fixture.changeContents(edited);
+      const storedBytes = encryptedSyncBlobSize(edited.byteLength);
+      const limit = storedBytes - 1;
+      expect(await fixture.prepare(limit)).toMatchObject({ kind: "blocked", reason: "file_too_large" });
+      expect(await fixture.store.getLocalStateById(fixture.mutation.entryId)).toMatchObject({
+        localSize: edited.byteLength, hash: await hashBytes(edited),
+      });
+      expect(await fixture.store.getDirtyEntryMutation(fixture.mutation.entryId)).toMatchObject({
+        blockedEncryptedSizeBytes: storedBytes, blockedMaxFileSizeBytes: limit,
+      });
+      expect(fixture.budget.bytesInFlight).toBe(0);
+      expect(fixture.upload).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it("enforces the encrypted size boundary before encryption, including staged retries", async () => {
     const fixture = await createRetryFixture("image.png");
     try {
@@ -203,7 +247,8 @@ describe("PushMutationPreparer retries", () => {
 async function createRetryFixture(path: string, cacheMaxBytes?: number) {
   const store = createTestSyncStore();
   const crypto = createSyncCryptoContext(TEST_VAULT_KEY);
-  const contentRuntime = new SyncContentRuntime();
+  const budget = new BytesInFlightBudget();
+  const contentRuntime = new SyncContentRuntime({ byteBudget: budget });
   const blobRetryCache = new PushBlobRetryCache(contentRuntime, cacheMaxBytes);
   let bytes = encodeUtf8("original");
   const hash = await hashBytes(bytes);
@@ -225,7 +270,7 @@ async function createRetryFixture(path: string, cacheMaxBytes?: number) {
     remotelyStagedBlobIds: new Set(), blobRetryCache,
   });
   return {
-    store, crypto, mutation, encrypt, upload, contentRuntime,
+    store, crypto, mutation, encrypt, upload, contentRuntime, budget,
     changeContents: (updated: Uint8Array) => { bytes = updated; },
     prepare: (maxBytes = 0) => preparer.prepareMutationForCommit(store, createToken(), mutation, maxBytes),
     dispose: async () => {

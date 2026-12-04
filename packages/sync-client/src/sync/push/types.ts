@@ -1,9 +1,7 @@
 import type { LocalFileStat } from "../state/entry/local";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
-import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
-import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import type { StageContentDeps } from "../content-storage/stage";
 import type { SyncedEntryMetadata } from "../content/content";
 import type { SyncCryptoContext } from "../crypto/crypto";
 import type { CommitMutationPayload } from "../remote/realtime/protocol";
@@ -17,20 +15,14 @@ import type {
   SyncReconcileStore,
 } from "../store/ports";
 import type { PendingMutationBlockedReason } from "../store/records";
-import type { PushBlobRetryCache } from "./upload/retry-cache";
 import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 
-export interface PushMutationDeps extends SyncContentRuntimeDeps {
-  diagnostics?: SyncDiagnostics;
-  syncCryptoContext: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata" | "encryptBlob" | "encryptFile">;
+export interface PushMutationDeps extends StageContentDeps {
+  syncCryptoContext: StageContentDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
   isDeviceMutationExcluded?: (path: string) => boolean;
   isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
-  assertUploadAllowed?: (path: string) => void;
   fileReader: LocalFileReader;
   conflictFileWriter?: ConflictFileWriter;
-  blobClient: Pick<SyncBlobClient, "uploadBlob">;
-  remotelyStagedBlobIds: Set<string>;
-  blobRetryCache?: PushBlobRetryCache;
   onConflict?: (event: PushConflictEvent) => void;
   now?: () => number;
 }

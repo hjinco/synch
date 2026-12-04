@@ -1,3 +1,4 @@
+import { downloadSizes } from "../content-storage/sizes";
 import { WriteRecovery } from "../recovery/journal";
 import type { SyncTokenResponse } from "../remote/access/client";
 import {
@@ -107,11 +108,13 @@ export class PullEntryStateApplier {
         ...group.plans.flatMap(pullPlanFilePaths), ...supersededPathsToRemove,
       ]);
       for (const plan of group.plans) {
-        const size = plan.state.blobSize;
-        if (size != null && (!Number.isSafeInteger(size) || size < 0)) {
+        const storedBytes = plan.state.blobSize;
+        if (storedBytes != null && (!Number.isSafeInteger(storedBytes) || storedBytes < 0)) {
           throw new Error(`Entry state ${plan.state.entryId} has an invalid blob size.`);
         }
-        if (!plan.state.deleted && !plan.skipVaultWrite) estimate += (size ?? 0) * 3;
+        if (!plan.state.deleted && !plan.skipVaultWrite && storedBytes != null) {
+          estimate += downloadSizes(storedBytes).workingBytes;
+        }
       }
       for (const path of pathsToSnapshot) {
         if (await this.deps.vaultAdapter.exists(path)) {
