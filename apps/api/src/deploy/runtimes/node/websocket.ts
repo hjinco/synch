@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData } from "ws";
-import { VaultAccessError } from "../../../server/engine/errors";
+import { VaultAccessError } from "../../../server/engine";
 
 import {
 	decodeSocketMessage,

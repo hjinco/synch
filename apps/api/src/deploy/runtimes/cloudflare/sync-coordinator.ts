@@ -1,14 +1,14 @@
-import type {
-	VerifiedVaultAccess,
-	VaultAccessDecision,
-} from "../../../server/engine/access/decisions";
 import { DurableObject } from "cloudflare:workers";
+import type {
+	CoordinatorApi,
+	VaultAccessDecision,
+	VerifiedVaultAccess,
+} from "../../../server/engine";
+import { SyncCoordinatorApplicationError } from "../../../server/engine";
 import { apiError } from "../../../server/http/errors";
-import type { CoordinatorApi } from "../../../server/features/sync-coordinator/application/services/bind-coordinator-api";
-import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
-import { SyncCoordinatorApplicationError } from "../../../server/features/sync-coordinator/application/errors/coordinator-errors";
-import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coordinator";
 import { decodeSocketMessage } from "../../../server/modules/sync";
+import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
+import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coordinator";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 

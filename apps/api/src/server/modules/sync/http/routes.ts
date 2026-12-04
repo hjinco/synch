@@ -1,17 +1,16 @@
-import { vaultParams, blobParams } from "../../../platform/http/vault-params";
-import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
+import { Hono } from "hono";
 import { z } from "zod";
+import { blobParams, vaultParams } from "../../../platform/http/vault-params";
 
+import type { CoordinatorApi, SocketSession } from "../../../engine";
 import { onError } from "../../../http/errors";
-import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 import {
 	BLOB_SIZE_HEADER,
 	parseBlobSizeHeader,
 } from "../../../platform/http/blob-size";
 import { readSyncTokenFromRequest } from "../access/request-auth";
-import type { CoordinatorApi } from "../../../features/sync-coordinator/application/services/bind-coordinator-api";
-import type { SocketSession } from "../../../features/sync-coordinator/application/dto/types";
+import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 export type CoordinatorHttpServices = Pick<CoordinatorApi,
 	| "setSyncPause" | "repairSyncState" | "readSyncPause"

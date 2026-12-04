@@ -1,47 +1,24 @@
 import type { AppDb } from "../db/client";
-import type { VerifiedVaultAccess } from "../engine/access/decisions";
-import { VaultAccessError } from "../engine/errors";
-import { VaultSyncStatusRepository } from "../features/sync-coordinator/adapters/outbound/health-persistence/status-repository";
-import {
-	CoordinatorHealthStore,
-	type CoordinatorSocketCounter,
-} from "../features/sync-coordinator/adapters/outbound/sqlite/health-store";
-import type { CoordinatorStorageHandle } from "../features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
-import { SqliteSyncAccessStore } from "../features/sync-coordinator/adapters/outbound/sqlite/sync-access-store";
-import { SqliteCoordinatorUnitOfWork } from "../features/sync-coordinator/adapters/outbound/sqlite/unit-of-work";
-import type { SocketSession } from "../features/sync-coordinator/application/dto/types";
-import { SyncCoordinatorApplicationError } from "../features/sync-coordinator/application/errors/coordinator-errors";
 import type {
 	BlobObjectRepository,
+	CoordinatorStorageHandle,
 	CoordinatorStorageLifecycle,
 	MaintenanceRunner,
 	MaintenanceScheduler,
 	SocketGateway,
-} from "../features/sync-coordinator/application/ports/outbound";
-import { bindCoordinatorApi } from "../features/sync-coordinator/application/services/bind-coordinator-api";
-import { BlobGcService } from "../features/sync-coordinator/application/services/blob-gc-service";
-import { BlobService } from "../features/sync-coordinator/application/services/blob-service";
-import { EntryService } from "../features/sync-coordinator/application/services/entry-service";
-import { HealthService } from "../features/sync-coordinator/application/services/health-service";
-import { MaintenanceService } from "../features/sync-coordinator/application/services/maintenance-service";
-import { MutationService } from "../features/sync-coordinator/application/services/mutation-service";
-import { SocketConnectionService } from "../features/sync-coordinator/application/services/socket-connection-service";
-import { CoordinatorSyncAccessService } from "../features/sync-coordinator/application/services/sync-access-service";
-import { VaultService } from "../features/sync-coordinator/application/services/vault-service";
-import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "../features/sync-coordinator/domain/blob-gc-policy";
-import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "../features/sync-coordinator/domain/health-policy";
+	SocketSession,
+} from "../engine";
+import { createVaultEngine, SyncCoordinatorApplicationError, type CoordinatorSocketCounter } from "../engine";
 import { DrizzleSharingStore, SharingAccess } from "../modules/sharing";
 import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../modules/subscription";
 import {
 	CoordinatorControlMessageHandler,
 	createCoordinatorApp,
 	DEFAULT_SYNC_TOKEN_TTL_SECONDS,
+	VaultSyncStatusRepository,
 } from "../modules/sync";
 import { DrizzleVaultStore } from "../modules/vault";
-import {
-	blobObjectKey,
-	blobObjectKeyPrefix,
-} from "../platform/blob/object-key";
+import { blobObjectKey, blobObjectKeyPrefix } from "../platform/blob/object-key";
 import { createSyncTokenFeature } from "./features/create-sync-access-feature";
 
 export type CoordinatorApplicationDependencies = {
@@ -73,24 +50,25 @@ export function createCoordinatorApplication(
 	deps: CoordinatorApplicationDependencies,
 	config: CoordinatorApplicationConfig,
 ) {
-	const blobGracePeriodMs =
-		config.blobGracePeriodMs ?? DEFAULT_BLOB_GRACE_PERIOD_MS;
-	const cursorActiveTtlMs =
-		config.cursorActiveTtlMs ?? DEFAULT_CURSOR_ACTIVE_TTL_MS;
-	const unitOfWork = new SqliteCoordinatorUnitOfWork(deps.storageHandle);
-	const { state: cursorStore, connections } = unitOfWork.stores;
-	const healthStore = new CoordinatorHealthStore(
-		deps.storageHandle,
-		deps.socketCounter,
-	);
 	const vaultOrganizationReader = new DrizzleVaultStore(deps.db);
 	const syncStatusRepository = new VaultSyncStatusRepository(deps.db);
 	const sharingStore = new DrizzleSharingStore(deps.db);
 	const sharingAccess = new SharingAccess(sharingStore, config.policyReader);
-	const syncAccess = new CoordinatorSyncAccessService(
-		new SqliteSyncAccessStore(deps.storageHandle),
-		deps.socketGateway,
-		async (vaultId) => {
+	const canApplyPolicy = async (vaultId: string) => !(await sharingAccess.isSuspended(vaultId));
+	const engine = createVaultEngine({
+		storage: deps.storage,
+		storageHandle: deps.storageHandle,
+		blobStorage: deps.blobStorage,
+		socketGateway: deps.socketGateway,
+		socketCounter: deps.socketCounter,
+		maintenanceScheduler: deps.maintenanceScheduler,
+		objectKeyBuilder: { blobObjectKey, blobObjectKeyPrefix },
+		statusWriter: syncStatusRepository,
+		configuredLimits: config.configuredLimits,
+		blobGracePeriodMs: config.blobGracePeriodMs,
+		cursorActiveTtlMs: config.cursorActiveTtlMs,
+		canApplyPolicy,
+		readAccess: async (vaultId) => {
 			const vault = await sharingStore.vault(vaultId);
 			if (!vault) throw new Error("Vault not found while refreshing sync access");
 			return {
@@ -98,73 +76,19 @@ export function createCoordinatorApplication(
 				suspended: await sharingAccess.isSuspended(vaultId),
 			};
 		},
-		Math.max(
+		tokenLifetimeMs: Math.max(
 			DEFAULT_SYNC_TOKEN_TTL_SECONDS,
 			config.syncTokenTtlSeconds ?? DEFAULT_SYNC_TOKEN_TTL_SECONDS,
 		) * 1000,
-		() => {
-			if (cursorStore.readSyncPause()) {
-				throw new VaultAccessError(503, "sync_paused", "vault sync is temporarily paused for repair");
-			}
-		},
-	);
-	const { tokenVerifier: syncTokenService } = createSyncTokenFeature({
-		syncTokenSecret: config.syncTokenSecret,
-		accessVerifier: async (claims) => syncAccess.require({
-			vaultId: claims.vaultId,
-			userId: claims.sub,
-			accessVersion: claims.accessVersion ?? 1,
-		}),
-	});
-	const objectKeyBuilder = { blobObjectKey, blobObjectKeyPrefix };
-	const healthService = new HealthService(
-		healthStore,
-		syncStatusRepository,
-		cursorActiveTtlMs,
-		deps.maintenanceScheduler,
-		deps.socketGateway,
-	);
-	const blobGcService = new BlobGcService(
-		cursorStore,
-		unitOfWork,
-		deps.blobStorage,
-		objectKeyBuilder,
-		deps.maintenanceScheduler,
-		healthService,
-		async (vaultId) => !(await sharingAccess.isSuspended(vaultId)),
-	);
-	const blobService = new BlobService(
-		syncTokenService,
-		unitOfWork,
-		blobGcService,
-		deps.socketGateway,
-		deps.blobStorage,
-		objectKeyBuilder,
-		blobGracePeriodMs,
-		healthService,
-	);
-	const mutationService = new MutationService(
-		unitOfWork,
-		blobGcService,
-		cursorStore,
-		deps.blobStorage,
-		objectKeyBuilder,
-		blobGracePeriodMs,
-		healthService,
-	);
-	const entryService = new EntryService(
-		unitOfWork,
-		mutationService,
-		blobGcService,
-	);
-	const vaultService = new VaultService(
-		deps.storage,
-		cursorStore,
-		healthStore,
-		deps.socketGateway,
-		deps.blobStorage,
-		objectKeyBuilder,
-		{
+		createVerifier: (requireAccess) => createSyncTokenFeature({
+			syncTokenSecret: config.syncTokenSecret,
+			accessVerifier: async (claims) => requireAccess({
+				vaultId: claims.vaultId,
+				userId: claims.sub,
+				accessVersion: claims.accessVersion ?? 1,
+			}),
+		}).tokenVerifier,
+		initialLimits: {
 			readInitialVaultLimits: async (vaultId) => {
 				const organizationId =
 					await vaultOrganizationReader.readVaultOrganizationId(vaultId);
@@ -178,37 +102,9 @@ export function createCoordinatorApplication(
 				return policy.limits;
 			},
 		},
-		healthService,
-		unitOfWork,
-		blobGcService,
-	);
-	const requireSessionAccess = (session: SocketSession) => syncAccess.require({
-		vaultId: session.vaultId,
-		userId: session.userId,
-		accessVersion: session.accessVersion ?? 1,
 	});
-	const socketConnectionService = new SocketConnectionService(
-		syncTokenService,
-		vaultService,
-		healthService,
-		requireSessionAccess,
-	);
-	const maintenanceService = new MaintenanceService(
-		deps.maintenanceScheduler,
-		blobGcService,
-		healthService,
-		vaultService,
-	);
-	const services = bindCoordinatorApi({
-		blobService,
-		blobGcService,
-		entryService,
-		healthService,
-		maintenanceService,
-		mutationService,
-		socketConnectionService,
-		vaultService,
-	});
+	const { cursorStore, healthStore, healthService, connections, requireSessionAccess } = engine.control;
+	const { services } = engine;
 	const socketMessageHandler = new CoordinatorControlMessageHandler(
 		deps.socketGateway,
 		cursorStore,
@@ -220,26 +116,18 @@ export function createCoordinatorApplication(
 	);
 
 	return {
-		prepareStoredVault: async (expectedVaultId?: string) => {
-			// Node derives the expected ID from the filename. An empty file is valid,
-			// but an initialized file must belong to that vault before it can be used.
-			if (expectedVaultId !== undefined && !cursorStore.vaultStateExistsFor(expectedVaultId)) return;
-			if (config.configuredLimits) await vaultService.refreshStoredVaultPolicy(config.configuredLimits);
-		},
-		authorizeSyncAccess: async (input: VerifiedVaultAccess) =>
-			syncAccess.authorizeVerified(input),
+		prepareStoredVault: engine.prepareStoredVault,
+		authorizeSyncAccess: engine.authorizeSyncAccess,
 		app: createCoordinatorApp({
 			services,
 			socketHandshake: deps.socketGateway,
-			authorize: (token, vaultId) =>
-				syncTokenService.verifySyncToken(token, vaultId),
-			refreshSharing: (vaultId) => syncAccess.refresh(vaultId),
-			canApplyPolicy: async (vaultId) =>
-				!(await sharingAccess.isSuspended(vaultId)),
+			authorize: engine.authorize,
+			refreshSharing: engine.refreshSharing,
+			canApplyPolicy,
 		}),
 		services,
 		socketMessageHandler,
-		socketConnectionService,
-		dispose: () => healthService.dispose(),
+		socketConnectionService: engine.socketConnectionService,
+		dispose: engine.dispose,
 	};
 }

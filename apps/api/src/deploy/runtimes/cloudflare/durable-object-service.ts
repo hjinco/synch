@@ -1,11 +1,10 @@
-import { selectSyncWebSocketProtocol } from "../../../server/modules/sync";
 import type {
 	ServerControlMessage,
+	SocketGateway,
 	SocketSession,
-} from "../../../server/features/sync-coordinator/application/dto/types";
-import { SocketBroadcaster } from "../../../server/features/sync-coordinator/adapters/outbound/socket/socket-broadcaster";
-import type { SocketGateway } from "../../../server/features/sync-coordinator/application/ports/outbound";
-import { shouldReplaceSocketSession } from "../../../server/features/sync-coordinator/domain/socket-policy";
+} from "../../../server/engine";
+import { shouldReplaceSocketSession, SocketBroadcaster } from "../../../server/engine";
+import { selectSyncWebSocketProtocol } from "../../../server/modules/sync";
 
 type SocketAttachment = SocketSession & { connectionId: string };
 

@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalDiskBlobObjectStorage } from "../../../../deploy/runtimes/node/local-disk-object-storage";
 import { BlobTransferService } from "./blob-transfer-service";
-import { BlobService } from "../../../features/sync-coordinator/application/services/blob-service";
-import { BlobGcService } from "../../../features/sync-coordinator/application/services/blob-gc-service";
+import { BlobService } from "../../../engine/blob/blob-service";
+import { BlobGcService } from "../../../engine/blob/blob-gc-service";
 import {
 	createSqliteCoordinator,
 	closeAllTestSqliteCoordinators,

@@ -1,20 +1,19 @@
-import { formatLogError } from "../../../server/platform/logging";
-import type { VerifiedVaultAccess } from "../../../server/engine/access/decisions";
 import type Database from "better-sqlite3";
+import type { VerifiedVaultAccess } from "../../../server/engine";
+import { formatLogError } from "../../../server/platform/logging";
 
 import {
 	createCoordinatorApplication,
 	type CoordinatorApplicationConfig,
 } from "../../../server/composition/coordinator";
 import type { AppDb } from "../../../server/db/client";
+import type { ClientControlMessage, SocketSession } from "../../../server/engine";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { NodeMaintenanceScheduler } from "./node-maintenance-scheduler";
 import { NodeSocketGateway } from "./node-service";
 import { SqliteCoordinatorStorageHandle } from "./storage-handle";
 import { SqliteCoordinatorStorage } from "./storage-lifecycle";
 import { VaultLockRegistry } from "./vault-lock";
-import type { ClientControlMessage } from "../../../server/features/sync-coordinator/application/dto/protocol";
-import type { SocketSession } from "../../../server/features/sync-coordinator/application/dto/types";
 
 const ALARM_FAILURE_RETRY_MS = 30 * 1000;
 

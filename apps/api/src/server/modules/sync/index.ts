@@ -17,6 +17,7 @@ export { registerCoordinatorAdminRoutes } from "./http/admin-routes";
 export { registerCoordinatorProxyRoutes } from "./http/proxy-routes";
 export type { CoordinatorRequestTokenVerifier } from "./http/proxy-routes";
 export { createCoordinatorApp } from "./http/routes";
+export { VaultSyncStatusRepository } from "./status-repository";
 export type { DownloadBlob, UploadBlob } from "./transfer";
 export type { BlobObjectStorage } from "./transfer/blob-object-storage";
 export { BlobTransferService } from "./transfer/blob-transfer-service";

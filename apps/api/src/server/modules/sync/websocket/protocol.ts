@@ -1,6 +1,6 @@
 import type { ZodError } from "zod";
-import { clientControlMessageSchema } from "../../../features/sync-coordinator/application/dto/protocol";
-import type { SessionErrorMessage } from "../../../features/sync-coordinator/application/dto/types";
+import type { SessionErrorMessage } from "../../../engine";
+import { clientControlMessageSchema } from "../../../engine";
 
 export function parseClientControlMessage(value: unknown) {
 	return clientControlMessageSchema.safeParse(value);

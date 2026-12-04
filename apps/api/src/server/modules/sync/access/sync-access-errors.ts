@@ -1,4 +1,4 @@
-import { StaleSocketSessionError } from "../../../engine/errors";
+import { StaleSocketSessionError } from "../../../engine";
 export type SyncAccessApplicationErrorCode =
 	| "missing_token"
 	| "invalid_token"

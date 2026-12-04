@@ -4,7 +4,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 
 import { resolveNodeAsset } from "./assets";
 import * as doSchema from "../../../server/db/do";
-import type { CoordinatorStorageLifecycle } from "../../../server/features/sync-coordinator/application/ports/outbound";
+import type { CoordinatorStorageLifecycle } from "../../../server/engine";
 
 const DEFAULT_MIGRATIONS_FOLDER = resolveNodeAsset("drizzle-do");
 

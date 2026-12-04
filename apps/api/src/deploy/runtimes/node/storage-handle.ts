@@ -5,7 +5,7 @@ import type {
 	CoordinatorSqlCursor,
 	CoordinatorSqlValue,
 	CoordinatorStorageHandle,
-} from "../../../server/features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
+} from "../../../server/engine";
 import * as doSchema from "../../../server/db/do";
 
 export class SqliteCoordinatorStorageHandle implements CoordinatorStorageHandle {

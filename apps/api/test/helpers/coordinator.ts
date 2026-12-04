@@ -1,8 +1,8 @@
 import { vi } from "vitest";
 
 import { CoordinatorControlMessageHandler, parseClientControlMessage } from "../../src/server/modules/sync";
-import type { SocketSession } from "../../src/server/features/sync-coordinator/application/dto/types";
-import { SyncCoordinatorApplicationError } from "../../src/server/features/sync-coordinator/application/errors/coordinator-errors";
+import type { SocketSession } from "../../src/server/engine/types";
+import { SyncCoordinatorApplicationError } from "../../src/server/engine/coordinator-errors";
 import type {
 	BlobGcQueries,
 	BlobObjectRepository,
@@ -20,20 +20,20 @@ import type {
 	MaintenanceScheduler,
 	SocketGateway,
 	SyncTokenVerifier,
-} from "../../src/server/features/sync-coordinator/application/ports/outbound";
+} from "../../src/server/engine/storage";
 import {
 	bindCoordinatorApi,
 	type CoordinatorApi,
-} from "../../src/server/features/sync-coordinator/application/services/bind-coordinator-api";
-import { BlobGcService } from "../../src/server/features/sync-coordinator/application/services/blob-gc-service";
-import { stageBlobRecord } from "../../src/server/features/sync-coordinator/application/services/blob-record-operations";
-import { BlobService } from "../../src/server/features/sync-coordinator/application/services/blob-service";
-import { EntryService } from "../../src/server/features/sync-coordinator/application/services/entry-service";
-import { HealthService } from "../../src/server/features/sync-coordinator/application/services/health-service";
-import { MaintenanceService } from "../../src/server/features/sync-coordinator/application/services/maintenance-service";
-import { MutationService } from "../../src/server/features/sync-coordinator/application/services/mutation-service";
-import { SocketConnectionService } from "../../src/server/features/sync-coordinator/application/services/socket-connection-service";
-import { VaultService } from "../../src/server/features/sync-coordinator/application/services/vault-service";
+} from "../../src/server/engine/bind-coordinator-api";
+import { BlobGcService } from "../../src/server/engine/blob/blob-gc-service";
+import { stageBlobRecord } from "../../src/server/engine/blob/blob-record-operations";
+import { BlobService } from "../../src/server/engine/blob/blob-service";
+import { EntryService } from "../../src/server/engine/history/entry-service";
+import { HealthService } from "../../src/server/engine/maintenance/health-service";
+import { MaintenanceService } from "../../src/server/engine/maintenance/maintenance-service";
+import { MutationService } from "../../src/server/engine/mutation/mutation-service";
+import { SocketConnectionService } from "../../src/server/engine/connection/socket-connection-service";
+import { VaultService } from "../../src/server/engine/maintenance/vault-service";
 
 export function testSocketSession(
 	overrides: Partial<SocketSession> = {},

@@ -1,15 +1,15 @@
-import { VaultAccessError } from "../../../engine/errors";
 import type {
-	ClientControlMessage, CommitMutationsResult,
-	RestoreEntryVersionResult, RestoreEntryVersionsResult, ServerControlMessage, SocketSession,
-} from "../../../features/sync-coordinator/application/dto/types";
-import type { CoordinatorApi } from "../../../features/sync-coordinator/application/services/bind-coordinator-api";
-import type {
-	LocalVaultConnectionStore,
-	HealthStateStore,
+	ClientControlMessage,
+	CommitMutationsResult,
+	CoordinatorApi,
+	VaultControl,
+	RestoreEntryVersionResult,
+	RestoreEntryVersionsResult,
+	ServerControlMessage,
 	SocketGateway,
-	VaultStateStore,
-} from "../../../features/sync-coordinator/application/ports/outbound";
+	SocketSession,
+} from "../../../engine";
+import { VaultAccessError } from "../../../engine";
 import type { CoordinatorSocketMessageHandler } from "./socket-message-handler";
 import { SocketPresenceHandler } from "./socket-presence-handler";
 
@@ -34,19 +34,11 @@ export class CoordinatorControlMessageHandler
 			| "broadcastPresenceToWatchers"
 			| "broadcastPresenceAvailability"
 		>,
-		private readonly vaultStateStore: Pick<
-			VaultStateStore,
-			"currentCursor" | "readVaultLimits"
-		>,
-		private readonly healthStore: Pick<HealthStateStore, "readStorageStatus">,
+		private readonly vaultStateStore: VaultControl["cursorStore"],
+		private readonly healthStore: VaultControl["healthStore"],
 		private readonly services: CoordinatorControlMessageServices,
-		private readonly healthSummaryScheduler: {
-			scheduleSummaryFlush(now?: number): Promise<void>;
-		},
-		private readonly connections: Pick<
-			LocalVaultConnectionStore,
-			"recordLocalVaultConnection"
-		>,
+		private readonly healthSummaryScheduler: VaultControl["healthService"],
+		private readonly connections: VaultControl["connections"],
 		private readonly authorize?: (session: SocketSession) => void | Promise<void>,
 	) {
 		this.presence = new SocketPresenceHandler(socketService);

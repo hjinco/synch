@@ -1,10 +1,10 @@
 import type {
 	PresenceSelection,
 	PresenceUpdatedMessage,
+	SocketGateway,
 	SocketSession,
-} from "../../../features/sync-coordinator/application/dto/types";
-import type { SocketGateway } from "../../../features/sync-coordinator/application/ports/outbound";
-import { PresenceStore } from "../../../features/sync-coordinator/adapters/outbound/socket/presence-store";
+} from "../../../engine";
+import { PresenceStore } from "../../../engine";
 
 export class SocketPresenceHandler {
 	private readonly presenceStore = new PresenceStore();

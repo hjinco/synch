@@ -56,28 +56,55 @@ it("recognizes policies at the engine root and inside modules", () => {
 	expect(isPolicy("server/modules/plugin-version/routes.ts")).toBe(false);
 });
 
-it("keeps application and domain code independent of transport, persistence and runtime adapters", () => {
+it("keeps policies and engine logic independent of frameworks and persistence", () => {
 	const violations: string[] = [];
 	for (const [path, dependencies] of graph) {
-		const legacyCore = /^server\/features\/[^/]+\/(application|domain)\//.test(path);
-		if (!legacyCore && !isPolicy(path)) continue;
+		const engineLogic = path.startsWith("server/engine/") &&
+			!path.startsWith("server/engine/storage/sqlite/") &&
+			!["server/engine/index.ts", "server/engine/create-vault-engine.ts"].includes(path);
+		if (!engineLogic && !isPolicy(path)) continue;
 		for (const dependency of dependencies) {
-			const implementation = /(^|\/)(adapters|db|composition|deploy)(\/|$)/.test(dependency);
-			const http = /^server\/(platform\/)?http\//.test(dependency);
-			const authAdapter = /^server\/features\/auth\/(?!policies\/)/.test(dependency);
+			const implementation = /^server\/(db|composition|(?:platform\/)?http|engine\/storage\/sqlite)(\/|$)/.test(dependency);
 			const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
-			if (implementation || http || authAdapter || framework) violations.push(`${path} -> ${dependency}`);
+			if (implementation || framework) violations.push(path + " -> " + dependency);
 		}
 	}
 	expect(violations).toEqual([]);
 });
 
+it("keeps module dependencies acyclic", () => {
+	const edges = new Map<string, Set<string>>();
+	const moduleOf = (path: string) => path.match(/^server\/modules\/([^/]+)/)?.[1];
+	for (const [path, dependencies] of graph) {
+		const source = moduleOf(path);
+		if (!source) continue;
+		const targets = edges.get(source) ?? new Set<string>();
+		for (const dependency of dependencies) {
+			const target = moduleOf(dependency);
+			if (target && source !== target) targets.add(target);
+		}
+		edges.set(source, targets);
+	}
+	const visited = new Set<string>();
+	function visit(name: string, chain: string[]) {
+		if (chain.includes(name)) throw new Error([...chain, name].join(" -> "));
+		if (visited.has(name)) return;
+		for (const target of edges.get(name) ?? []) visit(target, [...chain, name]);
+		visited.add(name);
+	}
+	for (const name of edges.keys()) visit(name, []);
+});
+
 function violatesModuleBoundary(path: string, dependency: string): boolean {
 	if (path.startsWith("server/engine/") &&
-		/^server\/(modules|features|composition|(?:platform\/)?http)(\/|$)/.test(dependency)) {
+		/^server\/(modules|composition|(?:platform\/)?http)(\/|$)/.test(dependency)) {
 		return true;
 	}
 	if (/^server\/modules\/(billing\/managed|auth\/page-data)(?:\.ts)?$/.test(dependency)) return false;
+	if (path.startsWith("server/modules/") && dependency.startsWith("server/composition/")) return true;
+	if (!path.startsWith("server/engine/") && dependency.startsWith("server/engine/")) {
+		return !/^server\/engine\/index(?:\.ts)?$/.test(dependency);
+	}
 	const target = dependency.match(/^(server\/modules\/[^/]+)\/(.+)$/);
 	return !!target && !path.startsWith(target[1] + "/") && !/^index(?:\.ts)?$/.test(target[2]);
 }

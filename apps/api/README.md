@@ -9,8 +9,7 @@ adapters and runtime entrypoints.
 | Location | Responsibility |
 | --- | --- |
 | `src/server/modules/` | Import modules through their public entrypoints. Auth, billing, subscriptions, vaults, sharing, sync transport, plugin versions and redirects live here. |
-| `src/server/engine/` | Vault access decisions and engine errors |
-| `src/server/features/` | Per-vault coordination |
+| `src/server/engine/` | Per-vault coordination, access decisions and SQLite transactions |
 | `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
 | `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |
 | `src/server/db/`, `drizzle/`, `drizzle-do/` | Shared schemas and migrations |
@@ -67,7 +66,7 @@ Node shutdown cancels the timer but leaves persisted jobs recoverable on restart
 The parity tests exercise both adapters against real SQLite. Preserve the early
 return for an already-earlier job: scheduling from the mutation path should not
 rewrite the same job or reset its alarm. See the
-[coordinator guide](src/server/features/sync-coordinator/README.md) for transaction, blob accounting,
+[coordinator guide](src/server/engine/README.md) for transaction, blob accounting,
 purge and repair invariants, and the [billing guide](src/server/modules/billing/README.md) for
 payment-provider boundaries.
 

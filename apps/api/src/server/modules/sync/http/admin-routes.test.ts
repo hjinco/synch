@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 
-import type { SyncRepairResult } from "../../../features/sync-coordinator/application";
+import type { SyncRepairResult } from "../../../engine";
 import { registerCoordinatorAdminRoutes } from "./admin-routes";
 
 function buildApp(adminToken: string | undefined = "admin-token") {

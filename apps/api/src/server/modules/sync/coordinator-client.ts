@@ -1,16 +1,14 @@
-import { SyncAccessApplicationError } from "./access/sync-access-errors";
-import { BLOB_SIZE_HEADER } from "../../platform/http/blob-size";
-import type {
-	VerifiedVaultAccess,
-	VaultAccessDecision,
-} from "../../engine/access/decisions";
-import type { SyncTokenClaims } from "./access/token";
-import { SharingError } from "../sharing";
-import type { SubscriptionPlanPolicy } from "../subscription";
 import type {
 	SyncPauseState,
 	SyncRepairResult,
-} from "../../features/sync-coordinator/application/ports/outbound";
+	VaultAccessDecision,
+	VerifiedVaultAccess,
+} from "../../engine";
+import { BLOB_SIZE_HEADER } from "../../platform/http/blob-size";
+import { SharingError } from "../sharing";
+import type { SubscriptionPlanPolicy } from "../subscription";
+import { SyncAccessApplicationError } from "./access/sync-access-errors";
+import type { SyncTokenClaims } from "./access/token";
 
 export type CoordinatorStub = {
 	authorizeSyncAccess?(

@@ -1,12 +1,12 @@
-import { PersistentMaintenanceScheduler } from "../../../server/features/sync-coordinator/adapters/outbound/scheduler/persistent-maintenance-scheduler";
+import { PersistentMaintenanceScheduler } from "../../../server/engine";
 
 export type {
 	MaintenanceJobHandler,
 	MaintenanceJobHandlers,
 	MaintenanceJobKey,
 	MaintenanceRunner,
-	MaintenanceScheduler,
-} from "../../../server/features/sync-coordinator/application/ports/outbound";
+	MaintenanceScheduler
+} from "../../../server/engine";
 
 /** Cloudflare wakes the shared durable scheduler through its alarm API. */
 export class CoordinatorMaintenanceScheduler extends PersistentMaintenanceScheduler {

@@ -1,5 +1,5 @@
 import { syncAccessPublicError } from "../access";
-import { SyncCoordinatorApplicationError } from "../../../features/sync-coordinator/application/errors/coordinator-errors";
+import { SyncCoordinatorApplicationError } from "../../../engine";
 
 const DOMAIN_STATUS: Record<string, 409 | 413> = {
 	sync_state_uninitialized: 409,

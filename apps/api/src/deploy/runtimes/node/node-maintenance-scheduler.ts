@@ -1,8 +1,8 @@
-import type { CoordinatorStorageHandle } from "../../../server/features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
+import type { CoordinatorStorageHandle } from "../../../server/engine";
 import {
 	PersistentMaintenanceScheduler,
 	type MaintenanceAlarm,
-} from "../../../server/features/sync-coordinator/adapters/outbound/scheduler/persistent-maintenance-scheduler";
+} from "../../../server/engine";
 
 // Node reduces delays above the signed 32-bit limit to 1 ms.
 const MAX_TIMEOUT_MS = 2_147_483_647;

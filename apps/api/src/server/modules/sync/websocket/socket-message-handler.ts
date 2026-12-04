@@ -1,4 +1,4 @@
-import type { ClientControlMessage } from "../../../features/sync-coordinator/application/dto/protocol";
+import type { ClientControlMessage } from "../../../engine";
 
 export interface CoordinatorSocketMessageHandler {
 	handle(connectionId: string, message: ClientControlMessage): Promise<void>;

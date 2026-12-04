@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { CoordinatorSocketService } from "./durable-object-service";
-import type { SocketSession } from "../../../server/features/sync-coordinator/application/dto/types";
+import type { SocketSession } from "../../../server/engine/types";
 
 const OPEN = 1;
 const CLOSED = 3;

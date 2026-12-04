@@ -2,14 +2,14 @@ import type Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { SqliteCoordinatorUnitOfWork } from "../../src/server/features/sync-coordinator/adapters/outbound/sqlite/unit-of-work";
+import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/storage/sqlite/unit-of-work";
 
 import type {
 	SocketSession,
 	VaultStateLimits,
-} from "../../src/server/features/sync-coordinator/application/dto/types";
-import { MutationService } from "../../src/server/features/sync-coordinator/application/services/mutation-service";
-import { CoordinatorHealthStore } from "../../src/server/features/sync-coordinator/adapters/outbound/sqlite/health-store";
+} from "../../src/server/engine/types";
+import { MutationService } from "../../src/server/engine/mutation/mutation-service";
+import { CoordinatorHealthStore } from "../../src/server/engine/storage/sqlite/health-store";
 import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../src/deploy/runtimes/node/storage-handle";
 import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/node/storage-lifecycle";
 
