@@ -1,4 +1,4 @@
-import { syncStateKeys, type SyncStateResources } from "./sync-state-coordinator";
+import { syncStateKeys, type SyncStateResources } from "../state/concurrency/coordinator";
 import type {
   PlannedEntryState,
   PreparedConflictCopy,

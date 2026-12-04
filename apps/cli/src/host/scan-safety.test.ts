@@ -1,3 +1,4 @@
+import { SyncLocalReconcileService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -10,7 +11,6 @@ import {
   SyncContentRuntime,
   hashBytes,
 } from "@synch/sync-client/core";
-import { SyncLocalReconcileService } from "../../../../packages/sync-client/src/sync/engine/local-reconcile-service";
 import type { CliAppContext } from "../app/context";
 import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";

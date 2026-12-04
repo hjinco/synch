@@ -1,6 +1,6 @@
 import { encodeBase64 } from "@synch/vault-crypto";
 import { decodeUtf8 } from "../content/content";
-import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
+import { metadataContextFromPendingMutation } from "../state/mutation/metadata";
 import {
   type SyncContentRuntime,
   type ContentReservation,

@@ -1,3 +1,4 @@
+import { type RemoteEntryState, type SyncRealtimeSession, SyncPullService, SyncLocalReconcileService, SyncPushService, SyncEventRecorder } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,12 +11,6 @@ import {
   encryptSyncMetadata,
   hashBytes,
 } from "@synch/sync-client/core";
-import type { RemoteEntryState } from "../../../../packages/sync-client/src/sync/remote/changes";
-import type { SyncRealtimeSession } from "../../../../packages/sync-client/src/sync/remote/realtime-types";
-import { SyncPullService } from "../../../../packages/sync-client/src/sync/engine/pull-service";
-import { SyncLocalReconcileService } from "../../../../packages/sync-client/src/sync/engine/local-reconcile-service";
-import { SyncPushService } from "../../../../packages/sync-client/src/sync/engine/push-service";
-import { SyncEventRecorder } from "../../../../packages/sync-client/src/sync/engine/event-recorder";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
 

@@ -1,4 +1,4 @@
-import { metadataContextFromPendingMutation } from "../../sync/core/mutation-metadata";
+import { metadataContextFromPendingMutation } from "../../sync/state/mutation/metadata";
 import { decryptSyncMetadata, encryptSyncMetadata } from "../../sync/crypto/crypto";
 import type {
   AcceptedPushMutationRow,

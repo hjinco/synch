@@ -1,0 +1,66 @@
+import type { CommitMutationPayload } from "../../remote/realtime-client";
+import { SyncRealtimeError } from "../../remote/realtime-client";
+export function toCommitPayload(mutation: CommitMutationPayload): CommitMutationPayload {
+  return {
+    mutationId: mutation.mutationId,
+    entryId: mutation.entryId,
+    op: mutation.op,
+    baseRevision: mutation.baseRevision,
+    blobId: mutation.blobId,
+    encryptedMetadata: mutation.encryptedMetadata,
+  };
+}
+
+export interface StaleRevisionLike {
+  code: string;
+  expectedBaseRevision?: number;
+  receivedBaseRevision?: number;
+  details?: {
+    expectedBaseRevision?: number;
+    receivedBaseRevision?: number;
+  };
+}
+
+export function isPullResolvableStaleRevision(error: unknown): boolean {
+  const revisions = staleRevisionNumbers(error);
+  return revisions !== null && revisions.expectedBaseRevision > revisions.receivedBaseRevision;
+}
+
+export function isLocalAheadStaleRevision(error: unknown): error is StaleRevisionLike {
+  const revisions = staleRevisionNumbers(error);
+  return revisions !== null && revisions.expectedBaseRevision < revisions.receivedBaseRevision;
+}
+
+function staleRevisionNumbers(
+  error: unknown,
+): { expectedBaseRevision: number; receivedBaseRevision: number } | null {
+  if (!isStaleRevisionLike(error)) {
+    return null;
+  }
+
+  const expectedBaseRevision =
+    error.expectedBaseRevision ?? error.details?.expectedBaseRevision;
+  const receivedBaseRevision =
+    error.receivedBaseRevision ?? error.details?.receivedBaseRevision;
+  if (
+    typeof expectedBaseRevision !== "number" ||
+    typeof receivedBaseRevision !== "number"
+  ) {
+    return null;
+  }
+
+  return { expectedBaseRevision, receivedBaseRevision };
+}
+
+function isStaleRevisionLike(error: unknown): error is StaleRevisionLike {
+  if (error instanceof SyncRealtimeError) {
+    return error.code === "stale_revision";
+  }
+
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "stale_revision"
+  );
+}

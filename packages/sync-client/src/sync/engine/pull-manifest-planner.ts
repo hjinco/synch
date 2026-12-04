@@ -1,4 +1,4 @@
-import { metadataContextFromPendingMutation } from "../core/mutation-metadata";
+import { metadataContextFromPendingMutation } from "../state/mutation/metadata";
 import type { DeviceFileSelection } from "./device-file-selection";
 import type { SyncedEntryMetadata } from "../content/content";
 import type { SyncVaultAccess, SyncVaultPathExclusions } from "../vault/ports";

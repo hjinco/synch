@@ -9,7 +9,7 @@ import type {
   SyncRealtimeSession,
 } from "../../../remote/realtime-client";
 import { SyncAutoLoop, type SyncAutoLoopDeps } from "../../auto-sync";
-import type { PushPendingMutationsResult } from "../../push-service";
+import type { PushPendingMutationsResult } from "../../../push/pipeline";
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},

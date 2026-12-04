@@ -4,7 +4,7 @@ import { createDeferred } from "../../../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../../remote/realtime-client";
 import { type SyncAutoLoopDeps } from "../../auto-sync";
-import type { PushPendingMutationsResult } from "../../push-service";
+import type { PushPendingMutationsResult } from "../../../push/pipeline";
 import {
   createAutoLoop,
   createPushResult,

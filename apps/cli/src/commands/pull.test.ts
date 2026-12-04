@@ -1,9 +1,8 @@
+import { SyncBlobClient, SyncRealtimeClient } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { SyncBlobClient } from "../../../../packages/sync-client/src/sync/remote/blob-client";
-import { SyncRealtimeClient } from "../../../../packages/sync-client/src/sync/remote/realtime-client";
 import {
   createCommit, createRealtimeSession, createToken, encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
 } from "@synch/sync-client/testing/scenarios";

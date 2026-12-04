@@ -1,8 +1,8 @@
 import type { ContentReservation } from "../content/content-runtime";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";
-import { SyncEventRecorder } from "./event-recorder";
+import { SyncEventRecorder } from "../local/events/recorder";
 import { type PlannedEntryState, uniqueSyncPaths } from "./pull-entry-state-internal";
-import { SyncStateChangedError } from "./sync-state-coordinator";
+import { SyncStateChangedError } from "../state/concurrency/coordinator";
 
 /** Filesystem writers do not acquire sync state keys. Detect changes between
  * preparation and apply, including edits whose watcher event is still queued. */

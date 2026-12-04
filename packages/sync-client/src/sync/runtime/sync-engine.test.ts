@@ -9,7 +9,7 @@ import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
-import { queueLocalFileUpsert } from "../core/mutation-queue";
+import { queueLocalFileUpsert } from "../state/mutation/build";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import {

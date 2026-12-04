@@ -1,5 +1,5 @@
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
-import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../engine/device-file-rules-version";
+import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncConflictPolicy } from "../core/conflict-policy";
 import {
   isOffline as detectOffline,
@@ -13,8 +13,8 @@ import type {
 } from "../diagnostics/types";
 import { SyncAutoLoop, type SyncStopScope, type SyncTerminalStopReason } from "../engine/auto-sync";
 import type { SyncTokenResponse } from "../remote/client";
-import { SyncEventGate } from "../engine/event-gate";
-import { SyncEventRecorder } from "../engine/event-recorder";
+import { SyncEventGate } from "../vault/event-gate";
+import { SyncEventRecorder } from "../local/events/recorder";
 import { SyncContentRuntime } from "../content/content-runtime";
 import type { SyncFileRules } from "../rules/file-rules";
 import type { PresenceSelection } from "../core/presence";
@@ -29,10 +29,10 @@ import {
 import {
   type ReconcileOnceResult,
   SyncLocalReconcileService,
-} from "../engine/local-reconcile-service";
+} from "../local/reconcile/reconcile";
 import type { SyncVaultAdapter, SyncVaultFile } from "../vault/ports";
 import { SyncPullService } from "../engine/pull-service";
-import { SyncPushService } from "../engine/push-service";
+import { SyncPushService } from "../push/pipeline";
 import { SyncAuthorizedRequestClient } from "../remote/request-client";
 import { SyncBlobClient } from "../remote/blob-client";
 import { TransferScheduler } from "../remote/transfer-scheduler";
@@ -64,9 +64,9 @@ import {
 import {
   listBlockedSyncFiles,
   type SyncBlockedSyncFile,
-} from "../engine/file-size-blocked";
+} from "../push/selection/file-size-blocked";
 import { SyncActivityReporter } from "./sync-activity-reporter";
-import { reapplyAllowedRemoteVaultConfig } from "../engine/vault-config-reapply";
+import { reapplyAllowedRemoteVaultConfig } from "../local/config/reapply";
 
 const HIDDEN_FOLDER_RECONCILE_INTERVAL_MS = 60_000;
 
@@ -738,5 +738,5 @@ export class SyncEngine {
   }
 }
 
-export type { SyncBlockedSyncFile } from "../engine/file-size-blocked";
+export type { SyncBlockedSyncFile } from "../push/selection/file-size-blocked";
 export type SyncEngineEntryVersionsPage = SyncEntryVersionsPage;

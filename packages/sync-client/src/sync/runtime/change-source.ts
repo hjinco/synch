@@ -1,4 +1,4 @@
-import type { SyncEventRecorder } from "../engine/event-recorder";
+import type { SyncEventRecorder } from "../local/events/recorder";
 
 type FileOperation = "create" | "modify" | "rename" | "delete";
 

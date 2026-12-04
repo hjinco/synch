@@ -1,4 +1,4 @@
-export type { ReconcileOnceResult } from "./sync/engine/local-reconcile-service";
+export type { ReconcileOnceResult } from "./sync/local/reconcile/reconcile";
 export type { SyncStopScope, SyncTerminalStopReason } from "./sync/engine/auto-sync";
 export * from "./sync/runtime/change-source";
 export * from "./sync/runtime/sync-engine";

@@ -1,4 +1,4 @@
-import { DeviceFileRulesChangedError } from "./device-file-rules-version";
+import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { isSyncPausedError, isSyncPausedClose } from "../remote/sync-pause";
 import type { SyncTokenResponse } from "../remote/client";
 import type { PresenceSelection } from "../core/presence";
@@ -7,7 +7,7 @@ import {
   remoteVaultUnavailableFromWebSocketClose,
   type RemoteVaultUnavailableError,
 } from "../../remote-vault/unavailable";
-import type { PushPendingMutationsOptions, PushPendingMutationsResult, StalePushMutation } from "./push-service";
+import type { PushPendingMutationsOptions, PushPendingMutationsResult, StalePushMutation } from "../push/pipeline";
 import { RecoveryPendingDependenciesError } from "./pull-recovery-manifest";
 import {
   type SyncRealtimeCallbacks,

@@ -39,7 +39,7 @@ streaming problem.
 `SyncLocalReconcileService` hashes changed files with operation-level
 concurrency and the shared SHA-256 worker pool:
 
-- `packages/sync-client/src/sync/engine/local-reconcile-service.ts`
+- `packages/sync-client/src/sync/local/reconcile/reconcile.ts`
 - `apps/obsidian-plugin/src/adapters/vault-adapter.ts`
 
 Each `SyncVaultFile.readBytes()` call returns the complete file as a
@@ -232,9 +232,9 @@ large-file vault before shipping the fix.
 
 - [Sync format](sync-format.md)
 - [Sync cursor checkpointing](sync-cursor-checkpointing.md)
-- `packages/sync-client/src/sync/engine/local-reconcile-service.ts`
-- `packages/sync-client/src/sync/engine/push-service.ts`
-- `packages/sync-client/src/sync/engine/push-mutation-preparer.ts`
+- `packages/sync-client/src/sync/local/reconcile/reconcile.ts`
+- `packages/sync-client/src/sync/push/pipeline.ts`
+- `packages/sync-client/src/sync/push/preparation/prepare.ts`
 - `packages/sync-client/src/sync/engine/pull-blob-preparer.ts`
 - `packages/sync-client/src/sync/engine/pull-entry-state-applier.ts`
 - `packages/sync-client/src/sync/crypto/crypto.ts`

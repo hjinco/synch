@@ -1,11 +1,11 @@
-import { captureDeviceFileRulesVersion } from "./device-file-rules-version";
+import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
 import { DeviceFileSelection } from "./device-file-selection";
 import type { SyncStore } from "../store/store";
 import type { SyncTokenResponse } from "../remote/client";
 import type { SyncRealtimeSession } from "../remote/realtime-client";
 import type { SyncCursorStore, SyncRemoteEntryStore } from "../store/ports";
 import type { SyncOperationProgress } from "../runtime/user-visible-status";
-import { SyncWorkProgress } from "./work-progress";
+import { SyncWorkProgress } from "../diagnostics/work-progress";
 import { loadRecoveryManifest } from "./pull-recovery-manifest";
 import type { PullMode } from "./pull-entry-state-internal";
 import {

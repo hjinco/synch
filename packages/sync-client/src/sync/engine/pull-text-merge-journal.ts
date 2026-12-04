@@ -6,7 +6,7 @@ import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entr
 import { isInterruptedWrite, PullJournalFiles } from "./pull-journal-files";
 import { PullRemoteWriteRecovery } from "./pull-remote-write-journal";
 import { PullLocalFilesChangedError } from "./pull-local-file-snapshots";
-import { withSyncState } from "./sync-state-coordinator";
+import { withSyncState } from "../state/concurrency/coordinator";
 
 function mergeRemoteState({ entryId, path, mutation, remoteUpdatedAt }: TextMergeIntent) {
   return {

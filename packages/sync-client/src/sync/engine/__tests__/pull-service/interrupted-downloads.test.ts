@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../../../test-support/memory/in-memory-sync-store";
-import { SyncEventRecorder } from "../../event-recorder";
+import { SyncEventRecorder } from "../../../local/events/recorder";
 import { SyncPullService } from "../../pull-service";
 import {
   createBlobClient,

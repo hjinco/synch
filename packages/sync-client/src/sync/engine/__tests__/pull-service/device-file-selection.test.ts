@@ -4,9 +4,9 @@ import { createTestSyncStore } from "../../../../test-support/memory/in-memory-s
 import { DEFAULT_SYNC_FILE_RULES } from "../../../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../rules/vault-config-rules";
 import { isExcludedByDeviceFileRules } from "../../../rules/vault-path-policy";
-import { SyncLocalReconcileService } from "../../local-reconcile-service";
+import { SyncLocalReconcileService } from "../../../local/reconcile/reconcile";
 import { SyncPullService } from "../../pull-service";
-import { SyncPushService } from "../../push-service";
+import { SyncPushService } from "../../../push/pipeline";
 import {
   createBlobClient,
   createCommit,

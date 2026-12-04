@@ -3,9 +3,9 @@ import { commitTextMerge, PullWriteRecovery } from "./pull-text-merge-journal";
 import type { TextMergeJournal } from "../store/store";
 import type { DeviceFileSelection } from "./device-file-selection";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncEventRecorderStore } from "./event-recorder";
+import type { SyncEventRecorderStore } from "../local/events/recorder";
 import { PullLocalFileSnapshots, PullLocalFilesChangedError } from "./pull-local-file-snapshots";
-import { retrySyncStateWork, SyncStateChangedError, syncStateCoordinator, withSyncState, type SyncStateSnapshot } from "./sync-state-coordinator";
+import { retrySyncStateWork, SyncStateChangedError, syncStateCoordinator, withSyncState, type SyncStateSnapshot } from "../state/concurrency/coordinator";
 import type { SyncConflictPolicy } from "../core/conflict-policy";
 import { decryptSyncMetadata } from "../crypto/crypto";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -28,7 +28,7 @@ import {
   writeVaultBytes,
 } from "../vault/vault-writer";
 import type { SyncVaultAccess } from "../vault/ports";
-import type { SyncEventGateLike } from "./event-gate";
+import type { SyncEventGateLike } from "../vault/event-gate";
 import { groupPullApplications, pullPlanFilePaths, type PreparedManifestApplication } from "./pull-application-groups";
 import { runPullPreparationPipeline } from "./pull-preparation-pipeline";
 import { capturePullStoreSnapshot } from "./pull-store-snapshot";

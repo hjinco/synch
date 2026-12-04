@@ -17,7 +17,7 @@ import { hashBytes } from "../../sync/content/content";
 
 
 import type { SyncStore } from "../../sync/store/store";
-import type { SyncEventGateLike } from "../../sync/engine/event-gate";
+import type { SyncEventGateLike } from "../../sync/vault/event-gate";
 import type { PullOnceResult } from "../../sync/engine/pull-service";
 import { SyncPullService, type SyncPullServiceDeps } from "../../sync/engine/pull-service";
 

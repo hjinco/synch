@@ -3,7 +3,7 @@ import { createTestSyncStore } from "../../../../test-support/memory/in-memory-s
 import { it } from "../../../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import { isPortableVaultPath } from "../../../rules/portable-path";
-import { listBlockedSyncFiles } from "../../file-size-blocked";
+import { listBlockedSyncFiles } from "../../../push/selection/file-size-blocked";
 import {
   collectConflicts,
   createBlobClient,

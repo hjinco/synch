@@ -5,8 +5,8 @@ import { it } from "../../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../../../test-support/fixtures/sync";
 import { SyncRealtimeError } from "../../../remote/realtime-client";
 import { RecoveryPendingDependenciesError } from "../../pull-recovery-manifest";
-import { SyncPushService } from "../../push-service";
-import { createPushSession } from "../push-service/helpers";
+import { SyncPushService } from "../../../push/pipeline";
+import { createPushSession } from "../../../push/__tests__/helpers";
 import {
   createBlobClient,
   createCommit,

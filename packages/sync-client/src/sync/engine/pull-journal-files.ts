@@ -4,7 +4,7 @@ import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { createSyncCryptoContext, decryptSyncBlob } from "../crypto/crypto";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
-import { buildLocalMutation } from "../core/mutation-queue";
+import { buildLocalMutation } from "../state/mutation/build";
 import { isAutoMergeTextPath } from "./text-merge-policy";
 import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/store";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "./pull-entry-state-applier";
