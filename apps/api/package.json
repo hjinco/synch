@@ -96,6 +96,7 @@
 		"drizzle-kit": "^0.31.10",
 		"esbuild": "^0.28.1",
 		"jsdom": "^30.1.1",
+		"jsonc-parser": "3.3.1",
 		"motion": "^14.14.0",
 		"msw": "^2.15.0",
 		"msw-storybook-addon": "^2.0.7",

@@ -6,7 +6,7 @@
 //
 // The update workflow downloads the upstream tarball and runs THIS script from
 // inside the tarball, so old clones always execute the latest sync logic. Only
-// the thin workflow file itself is frozen (see PRESERVED paths below).
+// the thin workflow file itself is frozen.
 //
 // Sync contract:
 // - Regular files are mirrored from upstream: added, updated, and deleted.
@@ -14,17 +14,10 @@
 //   GITHUB_TOKEN that create or update workflow files (`workflows` permission
 //   cannot be granted to it), so the workflow warns instead when upstream
 //   workflows drift from the clone.
-// - `wrangler.jsonc` is never touched. The Deploy to Cloudflare button writes
-//   user-specific resource state into it (Worker name, D1 database id, R2
-//   bucket name); overwriting it could detach the deployment from its existing
-//   database and bucket. The script tracks the upstream hash in a state file
-//   and warns when upstream changes it, so users can apply changes manually.
-//   Known limitation: the baseline hash is recorded on the first sync, so
-//   upstream changes made between clone creation and the first update are
-//   never flagged.
+// - Merge wrangler.jsonc against the last upstream template before mirroring.
+//   A conflict stops the workflow before any files change.
 // - Local, non-committed artifacts (env files, node_modules, build output) are
 //   left alone so the script is also safe to run in a working copy.
-import { createHash } from "node:crypto";
 import {
 	appendFileSync,
 	chmodSync,
@@ -37,9 +30,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
+import { editConfig, isObject, parseObject } from "./self-host-jsonc.mjs";
+import { mergeWrangler } from "./self-host-wrangler.mjs";
 
 const PRESERVED_DIRS = [".github/workflows"];
-const PRESERVED_FILES = ["wrangler.jsonc"];
+const CONFIG = "wrangler.jsonc";
 const STATE_FILE = ".github/self-host-sync.json";
 
 // Never deleted from the clone even when absent upstream: local artifacts and
@@ -50,7 +46,7 @@ const LOCAL_ONLY_FILES = [".DS_Store"];
 
 function isPreserved(relPath) {
 	return (
-		PRESERVED_FILES.includes(relPath) ||
+		relPath === CONFIG ||
 		PRESERVED_DIRS.some((dir) => relPath === dir || relPath.startsWith(`${dir}/`))
 	);
 }
@@ -90,10 +86,6 @@ function listFiles(rootDir, relDir = "") {
 	return files;
 }
 
-function hashFile(absPath) {
-	return createHash("sha256").update(readFileSync(absPath)).digest("hex");
-}
-
 function filesDiffer(a, b) {
 	if (!existsSync(a) || !existsSync(b)) return true;
 	return !readFileSync(a).equals(readFileSync(b));
@@ -105,20 +97,35 @@ function copyFile(srcAbs, dstAbs) {
 	chmodSync(dstAbs, statSync(srcAbs).mode & 0o777);
 }
 
-function readState(repoDir) {
+// Plan both writes before mirroring. Save only the public upstream template,
+// never the deployment's values. Advance the baseline last so retries are safe.
+function planWranglerUpdate(upstreamDir, repoDir) {
+	const source = path.join(upstreamDir, CONFIG);
+	const target = path.join(repoDir, CONFIG);
 	const statePath = path.join(repoDir, STATE_FILE);
-	if (!existsSync(statePath)) return {};
-	try {
-		return JSON.parse(readFileSync(statePath, "utf8"));
-	} catch {
-		return {};
+	if (!existsSync(source) || !existsSync(target)) {
+		throw new Error(`Missing ${CONFIG}. Restore the deployment configuration before updating.`);
 	}
-}
-
-function writeState(repoDir, state) {
-	const statePath = path.join(repoDir, STATE_FILE);
-	mkdirSync(path.dirname(statePath), { recursive: true });
-	writeFileSync(statePath, `${JSON.stringify(state, null, "\t")}\n`);
+	const state = existsSync(statePath) ? parseObject(readFileSync(statePath, "utf8"), STATE_FILE) : {};
+	if (state.upstreamWrangler !== undefined && !isObject(state.upstreamWrangler)) {
+		throw new Error(`Invalid upstreamWrangler in ${STATE_FILE}.`);
+	}
+	const upstream = parseObject(readFileSync(source, "utf8"), "upstream wrangler.jsonc");
+	const text = readFileSync(target, "utf8");
+	const local = parseObject(text, CONFIG);
+	const merged = mergeWrangler(state.upstreamWrangler, local, upstream, warn);
+	const updated = editConfig(text, local, merged);
+	const writes = [];
+	if (updated !== text) writes.push([CONFIG, updated]);
+	if (!equal(state.upstreamWrangler, upstream)) {
+		if (isObject(state.upstreamHashes)) {
+			delete state.upstreamHashes[CONFIG];
+			if (!Object.keys(state.upstreamHashes).length) delete state.upstreamHashes;
+		}
+		state.upstreamWrangler = upstream;
+		writes.push([STATE_FILE, `${JSON.stringify(state, null, "\t")}\n`]);
+	}
+	return writes;
 }
 
 const warnings = [];
@@ -136,6 +143,21 @@ function main() {
 	}
 	const upstreamDir = path.resolve(upstreamArg);
 	const repoDir = path.resolve(repoArg ?? process.cwd());
+
+	let writes;
+	try {
+		writes = planWranglerUpdate(upstreamDir, repoDir);
+	} catch (error) {
+		const message = `Wrangler update stopped before changing any files. ${error.message} ` +
+			"Compare wrangler.jsonc with https://github.com/hjinco/synch/blob/main/apps/api/wrangler.jsonc " +
+			"and see the conflict instructions in https://github.com/hjinco/synch/blob/main/apps/api/README.md#self-hosted-cloudflare-updates";
+		console.error(message);
+		if (process.env.GITHUB_STEP_SUMMARY) {
+			appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Synch self-host update failed\n\n${message}\n`);
+		}
+		process.exitCode = 1;
+		return;
+	}
 
 	const upstreamFiles = listFiles(upstreamDir);
 	const upstreamSet = new Set(upstreamFiles);
@@ -179,30 +201,11 @@ function main() {
 		}
 	}
 
-	// Warn when upstream changed wrangler.jsonc since the last sync. The
-	// clone's copy holds user-specific resource ids, so it is never
-	// overwritten; changes must be applied manually.
-	const state = readState(repoDir);
-	const previousHashes = { ...state.upstreamHashes };
-	const upstreamHashes = {};
-	for (const relPath of PRESERVED_FILES) {
-		const srcAbs = path.join(upstreamDir, relPath);
-		if (!existsSync(srcAbs)) continue;
-		const hash = hashFile(srcAbs);
-		upstreamHashes[relPath] = hash;
-		const previous = previousHashes[relPath];
-		if (previous !== undefined && previous !== hash) {
-			warn(
-				`\`${relPath}\` changed upstream since the last update. Your copy was kept ` +
-					"because it contains your deployment's resource settings. Review " +
-					`https://github.com/hjinco/synch/blob/main/apps/api/${relPath} and apply ` +
-					"relevant changes manually.",
-			);
-		}
-	}
-	if (JSON.stringify(upstreamHashes) !== JSON.stringify(previousHashes)) {
-		writeState(repoDir, { ...state, upstreamHashes });
-		changes.push(`update: ${STATE_FILE}`);
+	for (const [relPath, contents] of writes) {
+		const destination = path.join(repoDir, relPath);
+		mkdirSync(path.dirname(destination), { recursive: true });
+		writeFileSync(destination, contents);
+		changes.push(`update: ${relPath}`);
 	}
 
 	for (const change of changes) {
