@@ -10,6 +10,52 @@ function createAdapter() {
 }
 
 describe("ObsidianSyncVaultAdapter", () => {
+  it("finds attachments on disk even when the vault index omits them", async () => {
+    const { adapter } = createAdapter();
+    const path = "Attachments/photo.jpg";
+    const bytes = Uint8Array.of(1, 2, 3);
+    await adapter.writeBinary(path, bytes);
+    expect(await adapter.listFiles()).toEqual([]);
+    const file = await adapter.lookupFile(path);
+    expect(file).toMatchObject({ path, size: 3 });
+    expect(await file?.readBytes()).toEqual(bytes);
+    expect(await adapter.lookupFile("missing.jpg")).toBeNull();
+  });
+
+  it("returns the stored spelling of each path segment for an unlisted alias", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    await adapter.mkdir("Private");
+    await adapter.writeText("Private/Photo.jpg", "photo");
+    const stat = await storage.stat("Private/Photo.jpg");
+    vi.spyOn(storage, "stat").mockResolvedValue(stat);
+    vi.spyOn(storage, "exists").mockImplementation(async (path, sensitive) =>
+      !sensitive || path === "Private" || path === "Private/Photo.jpg");
+
+    const file = await adapter.lookupFile("private/photo.jpg");
+    expect(file?.path).toBe("Private/Photo.jpg");
+    expect(await file?.readBytes()).toEqual(new TextEncoder().encode("photo"));
+  });
+
+  it("resolves existing folders before a download creates a new path", async () => {
+    const { plugin, adapter } = createAdapter();
+    await adapter.mkdir("Private");
+    vi.spyOn(plugin.app.vault.adapter, "exists").mockImplementation(async (path, sensitive) =>
+      path === "Private" || (!sensitive && path === "private"));
+    expect(await adapter.resolvePath("private/new/photo.jpg")).toBe("Private/new/photo.jpg");
+    expect(await adapter.resolvePath("other/new/photo.jpg")).toBe("other/new/photo.jpg");
+  });
+
+  it("refuses to infer deletion from conflicting or failed storage checks", async () => {
+    const { plugin, adapter } = createAdapter();
+    await adapter.writeText("note.md", "body");
+    vi.spyOn(plugin.app.vault.adapter, "stat")
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(adapter.lookupFile("note.md")).rejects.toThrow("Cannot confirm");
+    await expect(adapter.lookupFile("note.md")).rejects.toThrow("storage unavailable");
+  });
+
   it("reads the current size and modification time from disk for upload checks", async () => {
     const { plugin, adapter } = createAdapter();
     vi.spyOn(plugin.app.vault.adapter, "stat")

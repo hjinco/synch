@@ -27,6 +27,10 @@ export interface SyncVaultPathAliases {
 
 export interface SyncVaultScanner extends SyncVaultPathExclusions, SyncVaultPathAliases {
   listFiles(): Promise<SyncVaultFile[]>;
+  /** Return the spelling stored on disk. Throw if absence or spelling is uncertain. */
+  lookupFile?(path: string): Promise<SyncVaultFile | null>;
+  /** Resolve existing path segments even when a download destination is new. */
+  resolvePath?(path: string): Promise<string>;
 }
 
 export interface SyncVaultAccess extends SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {

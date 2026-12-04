@@ -72,9 +72,51 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return (await this.statFile(path)).size;
   }
 
+  async lookupFile(path: string): Promise<SyncVaultFile | null> {
+    const stat = await this.statPath(path);
+    if (!stat && await this.exists(path)) {
+      throw new Error(`Cannot confirm vault file deletion: ${path}`);
+    }
+    if (stat?.type !== "file") return null;
+    const storedPath = await this.storedPath(path, false);
+    return { path: storedPath, size: stat.size, mtime: stat.mtime, readBytes: () => this.readBytes(storedPath) };
+  }
+
+  async resolvePath(path: string): Promise<string> {
+    return this.storedPath(path, true);
+  }
+
+  private async storedPath(path: string, allowMissing: boolean): Promise<string> {
+    const adapter = this.plugin.app.vault.adapter;
+    const parts = path.split("/");
+    let parent = "";
+    for (const [index, part] of parts.entries()) {
+      const requested = parent ? `${parent}/${part}` : part;
+      // Obsidian checks only the basename for a case-sensitive existence lookup.
+      if (await adapter.exists(requested, true)) {
+        parent = requested;
+        continue;
+      }
+      if (allowMissing && !await adapter.exists(requested)) {
+        return [parent, ...parts.slice(index)].filter(Boolean).join("/");
+      }
+      const listed = await adapter.list(parent);
+      const siblings = index === parts.length - 1 ? [...listed.files, ...listed.folders] : listed.folders;
+      const key = requested.normalize("NFC").toLowerCase();
+      const matches = siblings.filter(candidate => candidate.normalize("NFC").toLowerCase() === key);
+      if (matches.length !== 1) throw new Error(`Cannot resolve vault file spelling: ${path}`);
+      parent = matches[0];
+    }
+    return parent;
+  }
+
   async statKind(path: string): Promise<"file" | "folder" | null> {
+    return (await this.statPath(path))?.type ?? null;
+  }
+
+  private async statPath(path: string) {
     try {
-      return (await this.plugin.app.vault.adapter.stat(path))?.type ?? null;
+      return await this.plugin.app.vault.adapter.stat(path);
     } catch (error) {
       if (typeof error === "object" && error !== null && "code" in error &&
           (error.code === "ENOENT" || error.code === "ENOTDIR")) return null;
