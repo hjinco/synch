@@ -19,7 +19,7 @@ import {
 } from "../modules/sync";
 import { DrizzleVaultStore } from "../modules/vault";
 import { blobObjectKey, blobObjectKeyPrefix } from "../platform/blob/object-key";
-import { createSyncTokenFeature } from "./features/create-sync-access-feature";
+import { createSyncTokenFeature } from "./sync-access";
 
 export type CoordinatorApplicationDependencies = {
 	db: AppDb;

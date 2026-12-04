@@ -9,7 +9,7 @@ describe("SubscriptionPolicyRefreshConsumer", () => {
 		};
 		const message = {
 			body: {
-				type: "subscription_policy_refresh",
+				type: "subscription_policy_refresh" as const,
 				organizationId: "org-1",
 			},
 			ack: vi.fn(),
@@ -19,7 +19,7 @@ describe("SubscriptionPolicyRefreshConsumer", () => {
 			refreshOrganizationPolicyService,
 		);
 
-		await consumer.handleMessage(message as never);
+		await consumer.handleMessage(message);
 
 		expect(
 			refreshOrganizationPolicyService.refreshOrganizationPolicy,
@@ -36,7 +36,7 @@ describe("SubscriptionPolicyRefreshConsumer", () => {
 		};
 		const message = {
 			body: {
-				type: "subscription_policy_refresh",
+				type: "subscription_policy_refresh" as const,
 				organizationId: "org-1",
 			},
 			ack: vi.fn(),
@@ -46,7 +46,7 @@ describe("SubscriptionPolicyRefreshConsumer", () => {
 			refreshOrganizationPolicyService,
 		);
 
-		await consumer.handleMessage(message as never);
+		await consumer.handleMessage(message);
 
 		expect(message.retry).toHaveBeenCalledOnce();
 		expect(message.ack).not.toHaveBeenCalled();

@@ -1,6 +1,10 @@
 import {
 	MissingOidcVariablesError,
-	parseOidcProviderConfig,recordOidcDiagnostic,requiresSignUpAllowlist,shouldEmitOidcDiagnostic,type OidcProviderConfig
+	parseOidcProviderConfig,
+	recordOidcDiagnostic,
+	requiresSignUpAllowlist,
+	shouldEmitOidcDiagnostic,
+	type OidcProviderConfig,
 } from "../../../server/modules/auth";
 import { resolveOriginBinding, resolveUrlBinding } from "../../config/env";
 import { readOidcBindings, type OidcBindings } from "../../config/oidc";

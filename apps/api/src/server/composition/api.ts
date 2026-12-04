@@ -6,10 +6,10 @@ import type { BlobObjectStorage, CoordinatorClient } from "../modules/sync";
 import { BlobTransferService, CoordinatorBlobStagerAdapter } from "../modules/sync";
 import type { VaultPurgeQueue } from "../modules/vault";
 import { blobObjectKey } from "../platform/blob/object-key";
-import { createAuthFeature } from "./features/create-auth-feature";
-import { createSharingFeature } from "./features/create-sharing-feature";
-import { createSyncAccessFeature } from "./features/create-sync-access-feature";
-import { createVaultService } from "./features/create-vault-feature";
+import { createAuthFeature } from "./auth";
+import { createSharingFeature } from "./sharing";
+import { createSyncAccessFeature } from "./sync-access";
+import { createVaultService } from "./vault";
 
 export type ApiApplicationDependencies = {
 	db: AppDb;

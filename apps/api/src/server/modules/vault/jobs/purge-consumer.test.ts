@@ -22,7 +22,7 @@ describe("VaultPurgeConsumer", () => {
 		};
 		const consumer = new VaultPurgeConsumer({ purgeVault }, retentionEmailQueue);
 
-		await consumer.handleMessage(message as never);
+		await consumer.handleMessage(message);
 
 		expect(purgeVault).toHaveBeenCalledWith("vault-1");
 		expect(retentionEmailQueue.enqueueDeletionNotice).toHaveBeenCalledWith({
@@ -35,7 +35,7 @@ describe("VaultPurgeConsumer", () => {
 
 	it("retries when the purge fails", async () => {
 		const message = {
-			body: { type: "vault_purge", vaultId: "vault-1" },
+			body: { type: "vault_purge" as const, vaultId: "vault-1" },
 			ack: vi.fn(),
 			retry: vi.fn(),
 		};
@@ -45,7 +45,7 @@ describe("VaultPurgeConsumer", () => {
 			}),
 		});
 
-		await consumer.handleMessage(message as never);
+		await consumer.handleMessage(message);
 
 		expect(message.retry).toHaveBeenCalledOnce();
 		expect(message.ack).not.toHaveBeenCalled();
@@ -55,7 +55,8 @@ describe("VaultPurgeConsumer", () => {
 		const purgeVault = vi.fn(async () => {});
 		const message = { body: { type: "unknown" }, ack: vi.fn(), retry: vi.fn() };
 
-		await new VaultPurgeConsumer({ purgeVault }).handleMessage(message as never);
+		// @ts-expect-error Exercise a malformed delivery from the queue.
+		await new VaultPurgeConsumer({ purgeVault }).handleMessage(message);
 
 		expect(purgeVault).not.toHaveBeenCalled();
 		expect(message.ack).toHaveBeenCalledOnce();

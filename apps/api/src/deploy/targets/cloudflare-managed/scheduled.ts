@@ -3,7 +3,7 @@ import { CloudflareVaultPurgeQueue } from "../../runtimes/cloudflare/purge-queue
 import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { ManagedEnv } from "./config";
 import { managedPolicy } from "../../editions/managed";
-import { createVaultRetentionFeature } from "../../../server/composition/features/create-vault-feature";
+import { createVaultRetentionFeature } from "../../../server/composition/vault";
 import { createDb } from "../../runtimes/cloudflare/app-db";
 
 export const VAULT_RETENTION_CRON = "0 */6 * * *";

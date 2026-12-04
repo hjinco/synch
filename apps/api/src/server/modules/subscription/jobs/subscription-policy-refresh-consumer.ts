@@ -1,3 +1,4 @@
+import type { QueueDelivery } from "../../../platform/queue";
 import type { RefreshOrganizationPolicy } from "../refresh-organization-policy";
 import type { SubscriptionPolicyRefreshMessage } from "../subscription-policy-refresh-message";
 
@@ -6,7 +7,7 @@ export class SubscriptionPolicyRefreshConsumer {
 		private readonly refreshOrganizationPolicyService: RefreshOrganizationPolicy,
 	) {}
 
-	async handleMessage(message: Message<SubscriptionPolicyRefreshMessage>): Promise<void> {
+	async handleMessage(message: QueueDelivery<SubscriptionPolicyRefreshMessage>): Promise<void> {
 		const body = message.body;
 		if (
 			body?.type !== "subscription_policy_refresh" ||

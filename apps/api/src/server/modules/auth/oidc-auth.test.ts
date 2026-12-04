@@ -2,7 +2,7 @@ import { createClient, type Client } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createAuthFeature } from "../../composition/features/create-auth-feature";
+import { createAuthFeature } from "../../composition/auth";
 import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
 import { createFakeIdp } from "../../../../test/helpers/fake-idp";
 import { OIDC_RETRY_COOLDOWN_MS } from "./oidc-auth";

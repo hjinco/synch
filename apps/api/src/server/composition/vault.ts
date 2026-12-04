@@ -1,15 +1,16 @@
-import type { AppDb } from "../../db/client";
-import { DrizzleSharingStore, isOrganizationManager } from "../../modules/sharing";
-import type { SubscriptionPolicyReader } from "../../modules/subscription";
-import type { InactiveVaultPurgeQueue, VaultPurgeQueue } from "../../modules/vault";
+import type { AppDb } from "../db/client";
+import { DrizzleSharingStore, isOrganizationManager } from "../modules/sharing";
+import type { SubscriptionPolicyReader } from "../modules/subscription";
+import type { InactiveVaultPurgeQueue, VaultPurgeQueue } from "../modules/vault";
 import {
 	CoordinatorPurgeWriter,
 	createVaultOperations,
 	DrizzleVaultStore,
+	InlineVaultPurgeQueue,
 	RunVaultRetentionService,
 	VaultPurgeService,
 	type CoordinatorPurgeTransport,
-} from "../../modules/vault";
+} from "../modules/vault";
 
 export function createVaultService(config: {
 	db: AppDb;
@@ -45,4 +46,8 @@ export function createVaultRetentionFeature(config: {
 		config.policyReader,
 		config.vaultPurgeQueue,
 	);
+}
+
+export function inlineVaultPurge(db: AppDb, coordinator: CoordinatorPurgeTransport) {
+	return new InlineVaultPurgeQueue(createVaultPurgeService(new DrizzleVaultStore(db), coordinator));
 }

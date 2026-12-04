@@ -10,7 +10,7 @@ import * as s from "../../db/d1";
 import { DrizzleSharingStore } from "./drizzle-sharing-store";
 import { createSharingService, type SharingConfig } from "./service";
 import { EmailInvitationSender } from "./email-invitation-sender";
-import { createSharingFeature } from "../../composition/features/create-sharing-feature";
+import { createSharingFeature } from "../../composition/sharing";
 import { SharingAccess } from "./access";
 import { getSubscriptionPlanPolicy } from "../subscription/policy";
 

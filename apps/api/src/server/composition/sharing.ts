@@ -1,11 +1,15 @@
-import type { AppDb } from "../../db/client";
+import type { AppDb } from "../db/client";
 import {
-	createSharingService,DrizzleSharingStore,EmailInvitationSender,SharingAccess,
+	createSharingService,
+	DrizzleSharingStore,
+	EmailInvitationSender,
+	flushSharingRefreshes,
+	SharingAccess,
 	type SharingConfig,
-	type SharingInvalidator
-} from "../../modules/sharing";
-import type { SubscriptionPolicyReader } from "../../modules/subscription";
-import type { EmailSender } from "../../platform/email";
+	type SharingInvalidator,
+} from "../modules/sharing";
+import type { SubscriptionPolicyReader } from "../modules/subscription";
+import type { EmailSender } from "../platform/email";
 
 export function createSharingFeature(deps: {
 	db: AppDb;
@@ -28,4 +32,10 @@ export function createSharingFeature(deps: {
 				: undefined,
 		}),
 	};
+}
+
+export async function runSharingMaintenance(db: AppDb, invalidator: SharingInvalidator) {
+	const store = new DrizzleSharingStore(db);
+	await flushSharingRefreshes(store, invalidator);
+	await store.pruneExpiredRequests();
 }

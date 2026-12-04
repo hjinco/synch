@@ -1,3 +1,4 @@
+import type { QueueDelivery } from "../../../platform/queue";
 import type { VaultRetentionEmailMessage } from "../queue-messages";
 import type { RetentionEmailSender } from "../retention-email-sender";
 import { FREE_VAULT_INACTIVITY_DELETE_DAYS } from "../policy";
@@ -7,7 +8,7 @@ export class VaultRetentionEmailConsumer {
 		private readonly emailSender: RetentionEmailSender,
 	) {}
 
-	async handleMessage(message: Message<VaultRetentionEmailMessage>): Promise<void> {
+	async handleMessage(message: QueueDelivery<VaultRetentionEmailMessage>): Promise<void> {
 		const body = message.body;
 		if (
 			body?.type !== "vault_retention_email" ||

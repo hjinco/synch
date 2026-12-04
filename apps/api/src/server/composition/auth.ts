@@ -1,5 +1,5 @@
-import type { AppDb } from "../../db/client";
-import type { AuthHttpHandler } from "../../modules/auth";
+import type { AppDb } from "../db/client";
+import type { AuthHttpHandler } from "../modules/auth";
 import {
 	createBetterAuth,
 	createBetterAuthSessionReader,
@@ -9,8 +9,8 @@ import {
 	type AuthFeatureConfig,
 	type AuthPlugin,
 	type SessionReader,
-} from "../../modules/auth";
-import type { AuthProviders } from "../../modules/auth/page-data";
+} from "../modules/auth";
+import type { AuthProviders } from "../modules/auth/page-data";
 
 export type AuthFeature = {
 	providers: AuthProviders;

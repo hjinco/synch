@@ -1,4 +1,4 @@
-import { createVaultPurgeService } from "../../../server/composition/features/create-vault-feature";
+import { createVaultPurgeService } from "../../../server/composition/vault";
 import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
 import {

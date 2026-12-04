@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAuthFeature, type AuthFeature } from "../../composition/features/create-auth-feature";
+import { createAuthFeature, type AuthFeature } from "../../composition/auth";
 import type { AuthFeatureConfig } from "./better-auth";
 import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
 import { parseNodeServerConfig } from "../../../deploy/targets/node-community/config";

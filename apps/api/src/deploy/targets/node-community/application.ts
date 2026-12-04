@@ -1,3 +1,4 @@
+import { inlineVaultPurge } from "../../../server/composition/vault";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { createClient } from "@libsql/client";
 import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
@@ -7,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { isOrganizationVaultsPath, publicUiPaths } from "../../../server/http/public-ui-paths.mjs";
 import { CoordinatorClient } from "../../../server/modules/sync";
-import { communityAuth, communityPolicy, inlineVaultPurge } from "../../editions/community";
+import { communityAuth, communityPolicy } from "../../editions/community";
 
 import { createApiApplication } from "../../../server/composition/api";
 import * as schema from "../../../server/db/d1";

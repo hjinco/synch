@@ -1,5 +1,6 @@
+import { inlineVaultPurge } from "../../../server/composition/vault";
 import { createApiApplication } from "../../../server/composition/api";
-import { communityAuth, communityPolicy, inlineVaultPurge } from "../../editions/community";
+import { communityAuth, communityPolicy } from "../../editions/community";
 import { readVersionHistoryRetentionDays, type CommunityEnv } from "./config";
 import { cloudflareHttp, workerFetch } from "../../runtimes/cloudflare/http";
 import { CloudflareSyncCoordinator } from "../../runtimes/cloudflare/sync-coordinator";

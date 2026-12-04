@@ -1,11 +1,11 @@
-import type { CoordinatorClient, SyncTokenClaims } from "../../modules/sync";
+import type { CoordinatorClient, SyncTokenClaims } from "../modules/sync";
 import {
 	createRequestTokenVerifier,
 	IssueSyncTokenService,
 	JoseSyncTokenCodec,
 	VerifySyncTokenService,
-} from "../../modules/sync";
-import type { VaultService } from "../../modules/vault";
+} from "../modules/sync";
+import type { VaultService } from "../modules/vault";
 
 export function createSyncAccessFeature(config: {
 	vaultService: VaultService;

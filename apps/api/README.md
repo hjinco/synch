@@ -8,8 +8,8 @@ adapters and runtime entrypoints.
 
 | Location | Responsibility |
 | --- | --- |
-| `src/server/modules/` | Import modules through their public entrypoints. Auth, billing, subscriptions, vaults, sharing, sync transport, plugin versions and redirects live here. |
-| `src/server/engine/` | Per-vault coordination, access decisions and SQLite transactions |
+| `src/server/modules/` | Auth, billing, subscriptions, vaults, sharing, sync transport, plugin versions and redirects |
+| `src/server/engine/` | Per-vault state, mutations, history, blob accounting, connections and maintenance |
 | `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
 | `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |
 | `src/server/db/`, `drizzle/`, `drizzle-do/` | Shared schemas and migrations |
@@ -21,25 +21,27 @@ adapters and runtime entrypoints.
 
 ## Dependency boundaries
 
-Feature `domain/` code holds policies and data rules. `application/` code orders
-use cases and depends on persistence/transport contracts. `adapters/` implements
-those contracts and translates HTTP, RPC, WebSocket, database and provider data.
-Use `server/composition/` for common wiring. Each entrypoint in `deploy/targets/`
-combines an edition and a runtime. The default Wrangler target serves Community.
-The managed environment selects its own Worker and queue consumers. Existing
-Community installations can also load the Worker through `src/index.ts`.
-The sync testkit uses `src/self-host.ts` to launch Node across checkout versions. Small features need not duplicate every directory level.
+Group operations by feature. Keep policy functions independent of HTTP, databases
+and provider SDKs. Share queries where operations need the same persistence rules.
+Import other modules through their public entrypoints. The browser reads auth page
+data through `modules/auth/page-data`. Only Managed loads `modules/billing/managed`.
 
-Application and domain code must not import HTTP handlers, database adapters,
-runtime entrypoints, or framework/provider SDKs. Pure shared types, policies,
-validation and logging can be reused. `test/unit/architecture.test.ts` checks
-direct imports, re-exports and dynamic imports for these forbidden dependencies.
-It runs with the normal unit suite. Cross-feature calls should use application
-contracts or shared domain policies rather than reaching into another adapter.
+Each vault has one engine instance. The engine owns its SQLite transactions,
+access decisions and maintenance work. It receives the access snapshot, plan
+limits, token verifier and external storage through `createVaultEngine`.
+The sync module translates HTTP, WebSocket and coordinator requests.
+`server/composition` connects these operations to the engine and the account database.
+
+Each entrypoint in `deploy/targets` combines an edition and a runtime. The default
+Wrangler target serves Community. Managed selects its own Worker and queue consumers.
+Existing Community installations can load the Worker through `src/index.ts`.
+The sync testkit uses `src/self-host.ts` to launch Node across checkout versions.
+
+`test/unit/architecture.test.ts` checks module boundaries, policies and target isolation.
 
 ### Sharing
 
-`src/server/composition/features/create-sharing-feature.ts` selects the store and email
+`src/server/composition/sharing.ts` selects the store and email
 adapter. `src/server/modules/sharing/service.ts` binds the public methods of these
 focused services:
 

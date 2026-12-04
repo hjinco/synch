@@ -4,7 +4,7 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { createAuthFeature } from "../../composition/features/create-auth-feature";
+import { createAuthFeature } from "../../composition/auth";
 import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
 import { registerAuthRoutes } from "./routes";
 

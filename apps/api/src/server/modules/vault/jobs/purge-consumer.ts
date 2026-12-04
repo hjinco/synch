@@ -1,3 +1,4 @@
+import type { QueueDelivery } from "../../../platform/queue";
 import type { VaultPurgeMessage } from "../queue-messages";
 import type { PurgeVault } from "../purge-vault";
 import type { RetentionEmailQueue } from "../retention-email-queue";
@@ -9,7 +10,7 @@ export class VaultPurgeConsumer {
 		private readonly retentionEmailQueue?: RetentionEmailQueue,
 	) {}
 
-	async handleMessage(message: Message<VaultPurgeMessage>): Promise<void> {
+	async handleMessage(message: QueueDelivery<VaultPurgeMessage>): Promise<void> {
 		const body = message.body;
 		if (body?.type !== "vault_purge" || !body.vaultId.trim()) {
 			message.ack();
