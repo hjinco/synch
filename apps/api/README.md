@@ -8,6 +8,7 @@ adapters and runtime entrypoints.
 
 | Location | Responsibility |
 | --- | --- |
+| `src/server/modules/` | Import modules through their public entrypoints. Plugin version checks and redirects live here. |
 | `src/server/features/` | Auth, billing, subscriptions, sharing, vaults, sync access, blob transfer and per-vault coordination |
 | `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
 | `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |

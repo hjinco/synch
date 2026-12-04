@@ -44,16 +44,61 @@ const graph = new Map(sourceFiles(sourceRoot).map((file) => {
 	return [path, dependencies] as const;
 }));
 
+function isPolicy(path: string): boolean {
+	return /^server\/(modules|engine)\//.test(path) &&
+		/\/(?:policies\/|(?:[\w-]+-)?policy\.ts$)/.test(path);
+}
+
+it("recognizes policies at the engine root and inside modules", () => {
+	expect(isPolicy("server/engine/policies/access.ts")).toBe(true);
+	expect(isPolicy("server/engine/access-policy.ts")).toBe(true);
+	expect(isPolicy("server/modules/plugin-version/policy.ts")).toBe(true);
+	expect(isPolicy("server/modules/plugin-version/routes.ts")).toBe(false);
+});
+
 it("keeps application and domain code independent of transport, persistence and runtime adapters", () => {
 	const violations: string[] = [];
 	for (const [path, dependencies] of graph) {
-		if (!/^server\/features\/[^/]+\/(application|domain)\//.test(path)) continue;
+		const legacyCore = /^server\/features\/[^/]+\/(application|domain)\//.test(path);
+		if (!legacyCore && !isPolicy(path)) continue;
 		for (const dependency of dependencies) {
 			const implementation = /(^|\/)(adapters|db|composition|deploy)(\/|$)/.test(dependency);
 			const http = /^server\/(platform\/)?http\//.test(dependency);
 			const authAdapter = /^server\/features\/auth\/(?!policies\/)/.test(dependency);
 			const framework = /^(node:|cloudflare:)|^(hono|drizzle-orm|better-auth|@better-auth|@hono|@cloudflare|@libsql|@polar-sh|better-sqlite3|ws)(\/|$)/.test(dependency);
 			if (implementation || http || authAdapter || framework) violations.push(`${path} -> ${dependency}`);
+		}
+	}
+	expect(violations).toEqual([]);
+});
+
+function violatesModuleBoundary(path: string, dependency: string): boolean {
+	if (path.startsWith("server/engine/") &&
+		/^server\/(modules|features|composition|(?:platform\/)?http)(\/|$)/.test(dependency)) {
+		return true;
+	}
+	const target = dependency.match(/^(server\/modules\/[^/]+)\/(.+)$/);
+	return !!target && !path.startsWith(target[1] + "/") && !/^index(?:\.ts)?$/.test(target[2]);
+}
+
+it("restricts external callers to public entrypoints and prevents engine imports of HTTP code or modules", () => {
+	const app = "server/http/app.ts";
+	const engine = "server/engine/sync.ts";
+	const redirect = "server/modules/redirect";
+	expect(violatesModuleBoundary(app, redirect)).toBe(false);
+	expect(violatesModuleBoundary(app, redirect + "/index")).toBe(false);
+	expect(violatesModuleBoundary(app, redirect + "/routes")).toBe(true);
+	expect(violatesModuleBoundary(redirect + "/index.ts", redirect + "/routes")).toBe(false);
+	expect(violatesModuleBoundary(engine, redirect)).toBe(true);
+	expect(violatesModuleBoundary(engine, "server/platform/http/authenticated-session")).toBe(true);
+	expect(violatesModuleBoundary(engine, "server/platform/logging")).toBe(false);
+});
+
+it("uses public module entrypoints and keeps the engine independent", () => {
+	const violations: string[] = [];
+	for (const [path, dependencies] of graph) {
+		for (const dependency of dependencies) {
+			if (violatesModuleBoundary(path, dependency)) violations.push(`${path} -> ${dependency}`);
 		}
 	}
 	expect(violations).toEqual([]);

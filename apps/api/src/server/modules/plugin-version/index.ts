@@ -1,0 +1,1 @@
+export { registerPluginVersionRoutes } from "./routes";
