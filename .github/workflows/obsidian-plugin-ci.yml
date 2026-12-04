@@ -1,6 +1,7 @@
 name: Obsidian Plugin CI
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "apps/obsidian-plugin/**"
@@ -102,6 +103,31 @@ jobs:
         if: steps.affected.outputs.affected == 'true'
         run: pnpm -C apps/obsidian-plugin build
 
-      - name: Rehearse the release against a temporary local Git remote
+      - name: Check whether the release needs a rehearsal
+        id: rehearsal
         if: steps.affected.outputs.affected == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Manual runs and pushes without a usable base get the full rehearsal.
+          if [[ -z "$BASE" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Compare committed trees, including both sides of renames.
+          changes=$(git diff --name-only --no-renames "$BASE" HEAD -- \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
+            manifest.json versions.json scripts/obsidian-release \
+            '.github/scripts/*obsidian-release*' \
+            .github/workflows/{obsidian-plugin-ci,release-obsidian-plugin}.yml \
+            .github/actions/detect-affected/action.yml \
+            apps/obsidian-plugin/{scripts,manifest.json,versions.json,package.json,esbuild.config.mjs,tsconfig.json} \
+            'packages/*/package.json' 'packages/*/tsconfig.json')
+          if [[ -n "$changes" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rehearse the release against a temporary local Git remote
+        if: steps.rehearsal.outputs.required == 'true'
         run: bash .github/scripts/test-obsidian-release.sh

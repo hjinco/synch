@@ -113,5 +113,12 @@ confirm the production review uses the tagged source.
 - If a tag or digest conflicts, investigate the mismatch before continuing.
   Never move a published tag to recover a run.
 
+### Rehearse a release
+
+Obsidian Plugin CI rehearses releases when release scripts, workflows, version
+metadata, build settings, or dependency manifests and lockfiles change. Routine
+source, test, and documentation edits skip the rehearsal. To include it for a
+selected branch, run **Obsidian Plugin CI** manually in GitHub Actions.
+
 Run `bash .github/scripts/test-obsidian-release.sh` to rehearse against a local
 Git remote. The rehearsal uses the committed source at `HEAD`.
