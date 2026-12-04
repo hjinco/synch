@@ -16,8 +16,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 
 		const result = await mutationService.commitMutations(session, {
-			type: "commit_mutations",
-			requestId: "req-1",
+
 			mutations: [
 				{
 					mutationId: "mutation-1",
@@ -30,7 +29,7 @@ describe("sqlite backend: mutation commits", () => {
 			],
 		});
 
-		expect(result.message.results).toMatchObject([
+		expect(result.results).toMatchObject([
 			{
 				status: "accepted",
 				mutationId: "mutation-1",
@@ -51,8 +50,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 
 		const result = await mutationService.commitMutations(session, {
-			type: "commit_mutations",
-			requestId: "req-dup",
+
 			mutations: [
 				{
 					mutationId: "dup",
@@ -73,7 +71,7 @@ describe("sqlite backend: mutation commits", () => {
 			],
 		});
 
-		expect(result.message.results).toMatchObject([
+		expect(result.results).toMatchObject([
 			{ status: "accepted", mutationId: "dup" },
 			{ status: "rejected", mutationId: "dup", code: "duplicate_mutation_id" },
 		]);
@@ -84,8 +82,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 		const commit = (mutationId: string, baseRevision: number) =>
 			mutationService.commitMutations(session, {
-				type: "commit_mutations",
-				requestId: `req-${mutationId}`,
+
 				mutations: [
 					{
 						mutationId,
@@ -101,7 +98,7 @@ describe("sqlite backend: mutation commits", () => {
 		await commit("mutation-1", 0);
 		const stale = await commit("mutation-2", 0);
 
-		expect(stale.message.results).toMatchObject([
+		expect(stale.results).toMatchObject([
 			{
 				status: "rejected",
 				mutationId: "mutation-2",
@@ -116,8 +113,7 @@ describe("sqlite backend: mutation commits", () => {
 		const { mutationService } = await createSqliteCoordinator();
 		const session = testSession();
 		const message = {
-			type: "commit_mutations" as const,
-			requestId: "req-replay",
+
 			mutations: [
 				{
 					mutationId: "mutation-1",
@@ -133,7 +129,7 @@ describe("sqlite backend: mutation commits", () => {
 		const first = await mutationService.commitMutations(session, message);
 		const replay = await mutationService.commitMutations(session, message);
 
-		expect(replay.message.results).toEqual(first.message.results);
+		expect(replay.results).toEqual(first.results);
 	});
 
 	it("advances only for new writes in a batch with a replay and a rejection", async () => {
@@ -146,27 +142,26 @@ describe("sqlite backend: mutation commits", () => {
 			entryId: "existing", mutationId: "original", baseRevision: 0,
 			op: "upsert" as const, blobId, encryptedMetadata: "v1",
 		};
-		const message = { type: "commit_mutations" as const, requestId: "mixed" };
-		await mutationService.commitMutations(session, { ...message, mutations: [original] });
+		await mutationService.commitMutations(session, { mutations: [original] });
 		const update = { ...original, mutationId: "update", baseRevision: 1, encryptedMetadata: "v2" };
 		const fresh = { ...original, mutationId: "fresh", entryId: "other" };
 		const stale = { ...original, mutationId: "stale" };
 		const mixed = await mutationService.commitMutations(session, {
-			...message, mutations: [fresh, original, stale, update],
+			mutations: [fresh, original, stale, update],
 		});
-		expect(mixed.message.results).toMatchObject([
+		expect(mixed.results).toMatchObject([
 			{ status: "accepted", cursor: 2 },
 			{ status: "accepted", cursor: 1 },
 			{ status: "rejected", code: "stale_revision" },
 			{ status: "accepted", cursor: 3 },
 		]);
-		expect(mixed.message.cursor).toBe(3);
+		expect(mixed.cursor).toBe(3);
 		expect(mixed.broadcastCursor).toBe(3);
 
 		const replay = await mutationService.commitMutations(session, {
-			...message, mutations: [fresh, stale],
+			mutations: [fresh, stale],
 		});
-		expect(replay.message.cursor).toBe(2);
+		expect(replay.cursor).toBe(2);
 		expect(replay.broadcastCursor).toBeNull();
 		expect(cursorStore.currentCursor()).toBe(3);
 		expect(historyStore.listEntryVersions("existing", null, 0, 10)).toMatchObject([
@@ -181,8 +176,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 
 		const result = await mutationService.commitMutations(session, {
-			type: "commit_mutations",
-			requestId: "req-partial",
+
 			mutations: [
 				{
 					mutationId: "mutation-ok",
@@ -203,7 +197,7 @@ describe("sqlite backend: mutation commits", () => {
 			],
 		});
 
-		expect(result.message.results).toMatchObject([
+		expect(result.results).toMatchObject([
 			{ status: "accepted", mutationId: "mutation-ok", entryId: "entry-1" },
 			{
 				status: "rejected",
@@ -230,8 +224,7 @@ describe("sqlite backend: mutation commits", () => {
 		const attempts = await Promise.all(
 			Array.from({ length: 5 }, (_, index) =>
 				mutationService.commitMutations(session, {
-					type: "commit_mutations",
-					requestId: `req-race-${index}`,
+
 					mutations: [
 						{
 							mutationId: `mutation-race-${index}`,
@@ -246,7 +239,7 @@ describe("sqlite backend: mutation commits", () => {
 			),
 		);
 
-		const results = attempts.map((attempt) => attempt.message.results[0]);
+		const results = attempts.map((attempt) => attempt.results[0]);
 		expect(
 			results.filter((result) => result.status === "accepted"),
 		).toHaveLength(1);
@@ -267,8 +260,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 
 		await mutationService.commitMutations(session, {
-			type: "commit_mutations",
-			requestId: "req-1",
+
 			mutations: [
 				{
 					mutationId: "m1",
@@ -283,8 +275,7 @@ describe("sqlite backend: mutation commits", () => {
 		await mutationService.commitMutations(
 			session,
 			{
-				type: "commit_mutations",
-				requestId: "req-2",
+
 				mutations: [
 					{
 						mutationId: "m2",

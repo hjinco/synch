@@ -19,8 +19,7 @@ describe("sqlite backend: health summary", () => {
 		const healthStore = new CoordinatorHealthStore(handle, { count: () => 3 });
 
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-1",
+
 			mutations: [
 				{
 					mutationId: "m1",

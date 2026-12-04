@@ -1,4 +1,4 @@
-import { SyncCoordinatorApplicationError } from "../coordinator-errors";
+import { SyncCoordinatorApplicationError } from "../errors";
 import { decideEntryMutation } from "../history/entry-policy";
 import type {
 	BlobObjectKeyBuilder,
@@ -6,16 +6,8 @@ import type {
 	CoordinatorUnitOfWork,
 	VaultStateStore,
 } from "../storage";
-import type {
-	CommitMutationBatchResult,
-	CommitMutationAcceptedBatchResult,
-	CommitMutationRejectedBatchResult,
-	CommitMutationMessage,
-	CommitMutationResult,
-	CommitMutationsMessage,
-	CommitMutationsResult,
-	SocketSession,
-} from "../types";
+import type { CommitMutationBatchResult, CommitMutationAcceptedBatchResult, CommitMutationRejectedBatchResult, Mutation, CommitResult } from "../history/types";
+import type { SocketSession } from "../connections/session";
 import type { BlobGcService } from "../blob/blob-gc-service";
 import type { HealthService } from "../maintenance/health-service";
 
@@ -55,11 +47,11 @@ export class MutationService {
 
 	async commitMutations(
 		session: SocketSession,
-		message: CommitMutationsMessage,
+		input: { mutations: Mutation[] },
 		options: CommitOptions = {},
-	): Promise<CommitMutationsResult> {
+	): Promise<CommitResult> {
 		const upsertBlobIds = new Set<string>();
-		for (const { op, blobId } of message.mutations) {
+		for (const { op, blobId } of input.mutations) {
 			if (op === "upsert" && blobId) upsertBlobIds.add(blobId);
 		}
 		const unavailableBlobIds = new Set<string>();
@@ -97,7 +89,7 @@ export class MutationService {
 				nextCursor: () => (broadcastCursor ?? readCursor()) + 1,
 			};
 
-			for (const mutation of message.mutations) {
+			for (const mutation of input.mutations) {
 				const outcome = this.applyMutation(stores, mutation, batch);
 				if (outcome.status === "rejected") {
 					results.push(outcome);
@@ -111,14 +103,10 @@ export class MutationService {
 			if (broadcastCursor !== null) stores.state.saveCommit(broadcastCursor, now);
 			const responseCursor = highestResponseCursor ?? readCursor();
 			return {
-				message: {
-					type: "commit_mutations_committed",
-					requestId: message.requestId,
-					cursor: responseCursor,
-					results,
-				},
+				cursor: responseCursor,
+				results,
 				broadcastCursor,
-			} satisfies CommitMutationsResult;
+			} satisfies CommitResult;
 		});
 
 		if (result.broadcastCursor !== null) {
@@ -130,7 +118,7 @@ export class MutationService {
 
 	private applyMutation(
 		stores: MutationUnitOfWork["stores"],
-		mutation: CommitMutationMessage["mutation"],
+		mutation: Mutation,
 		batch: MutationBatch,
 	): MutationOutcome {
 		const { session, now } = batch;
@@ -285,50 +273,6 @@ export class MutationService {
 		};
 	}
 
-	async commitMutation(
-		session: SocketSession,
-		message: CommitMutationMessage,
-		options: CommitOptions = {},
-	): Promise<CommitMutationResult> {
-		const batch = await this.commitMutations(
-			session,
-			{
-				type: "commit_mutations",
-				requestId: message.requestId,
-				mutations: [message.mutation],
-			},
-			options,
-		);
-		const result = batch.message.results[0];
-		if (!result) {
-			throw new Error("commit batch returned no result");
-		}
-
-		if (result.status === "accepted") {
-			return {
-				message: {
-					type: "commit_accepted",
-					requestId: message.requestId,
-					cursor: result.cursor,
-					entryId: result.entryId,
-					revision: result.revision,
-				},
-				broadcastCursor: batch.broadcastCursor,
-			};
-		}
-
-		return {
-			message: {
-				type: "commit_rejected",
-				requestId: message.requestId,
-				code: result.code,
-				message: result.message,
-				expectedBaseRevision: result.expectedBaseRevision,
-				receivedBaseRevision: result.receivedBaseRevision,
-			},
-			broadcastCursor: null,
-		};
-	}
 }
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;

@@ -7,7 +7,8 @@ import {
 	type CoordinatorApplicationConfig,
 } from "../../../server/composition/coordinator";
 import type { AppDb } from "../../../server/db/client";
-import type { ClientControlMessage, SocketSession } from "../../../server/engine";
+import type { ClientControlMessage } from "../../../server/modules/sync";
+import type { SocketSession } from "../../../server/engine";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { NodeMaintenanceScheduler } from "./node-maintenance-scheduler";
 import { NodeSocketGateway } from "./node-service";
@@ -120,14 +121,14 @@ export function createNodeCoordinatorRuntime(
 		socketConnectionService: {
 			// No await/lock queue between this local check and native socket acceptance.
 			assertSessionAccess: (session: SocketSession) =>
-				application.socketConnectionService.assertSessionAccess(session),
+				application.services.assertSessionAccess(session),
 			prepareSocketSession: (token: string | null, id: string) =>
 				vaultLock.run(vaultId, () =>
-					application.socketConnectionService.prepareSocketSession(token, id),
+					application.services.prepareSocketSession(token, id),
 				),
 			completeSocketOpen: () =>
 				vaultLock.run(vaultId, () =>
-					application.socketConnectionService.completeSocketOpen(),
+					application.services.completeSocketOpen(),
 				),
 		},
 		socketGateway: socketService,

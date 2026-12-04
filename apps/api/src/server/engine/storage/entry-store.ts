@@ -1,8 +1,4 @@
-import type {
-	DeletedEntryPageCursor,
-	EntryStatePageCursor,
-	EntryVersionPageCursor,
-} from "../types";
+import type { DeletedEntryPageCursor, EntryStatePageCursor, EntryVersionPageCursor } from "../history/types";
 import type {
 	InsertEntryVersionInput,
 	MutationEntrySnapshot,

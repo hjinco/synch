@@ -18,8 +18,7 @@ async function commit(
 	baseRevision: number,
 ) {
 	return store.commitMutations(testSession(), {
-		type: "commit_mutations",
-		requestId: `req-${mutationId}`,
+
 		mutations: [
 			{
 				mutationId,
@@ -140,8 +139,7 @@ describe("sqlite backend: entry history", () => {
 		const { unitOfWork, mutationService } = await createSqliteCoordinator();
 		await commit(mutationService, "entry-1", "m1", 0);
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-delete",
+
 			mutations: [
 				{
 					mutationId: "m-delete",

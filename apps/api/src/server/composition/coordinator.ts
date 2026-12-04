@@ -1,19 +1,14 @@
 import type { AppDb } from "../db/client";
-import type {
-	BlobObjectRepository,
-	CoordinatorStorageHandle,
-	CoordinatorStorageLifecycle,
-	MaintenanceRunner,
-	MaintenanceScheduler,
-	SocketGateway,
-	SocketSession,
-} from "../engine";
+import type { BlobObjectRepository, CoordinatorStorageHandle, CoordinatorStorageLifecycle, MaintenanceRunner, MaintenanceScheduler } from "../engine";
+import type { SocketGateway } from "../modules/sync";
+import type { SocketSession } from "../engine";
 import { createVaultEngine, SyncCoordinatorApplicationError, type CoordinatorSocketCounter } from "../engine";
 import { DrizzleSharingStore, SharingAccess } from "../modules/sharing";
 import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../modules/subscription";
 import {
 	CoordinatorControlMessageHandler,
 	createCoordinatorApp,
+	createCoordinatorApi,
 	DEFAULT_SYNC_TOKEN_TTL_SECONDS,
 	VaultSyncStatusRepository,
 } from "../modules/sync";
@@ -103,31 +98,21 @@ export function createCoordinatorApplication(
 			},
 		},
 	});
-	const { cursorStore, healthStore, healthService, connections, requireSessionAccess } = engine.control;
-	const { services } = engine;
-	const socketMessageHandler = new CoordinatorControlMessageHandler(
-		deps.socketGateway,
-		cursorStore,
-		healthStore,
-		services,
-		healthService,
-		connections,
-		requireSessionAccess,
-	);
+	const services = createCoordinatorApi(engine);
+	const socketMessageHandler = new CoordinatorControlMessageHandler(deps.socketGateway, services);
 
 	return {
 		prepareStoredVault: engine.prepareStoredVault,
-		authorizeSyncAccess: engine.authorizeSyncAccess,
+		authorizeSyncAccess: engine.access.authorizeSyncAccess,
 		app: createCoordinatorApp({
 			services,
 			socketHandshake: deps.socketGateway,
-			authorize: engine.authorize,
-			refreshSharing: engine.refreshSharing,
+			authorize: engine.access.authorize,
+			refreshSharing: engine.access.refreshSharing,
 			canApplyPolicy,
 		}),
 		services,
 		socketMessageHandler,
-		socketConnectionService: engine.socketConnectionService,
 		dispose: engine.dispose,
 	};
 }

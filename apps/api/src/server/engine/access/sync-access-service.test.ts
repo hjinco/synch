@@ -2,7 +2,7 @@ import { VaultAccessError } from "../errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SyncAccessSnapshot } from "./decisions";
 import { CoordinatorSyncAccessService } from "./sync-access-service";
-import { SocketConnectionService } from "../connection/socket-connection-service";
+import { SocketConnectionService } from "../connections/socket-connection-service";
 import { SqliteSyncAccessStore } from "../storage/sqlite/sync-access-store";
 import {
 	createSqliteCoordinator,

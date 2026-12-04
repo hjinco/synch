@@ -341,7 +341,7 @@ describe("manual sync pause", () => {
 	it("rejects a commit when paused while its asynchronous preflight is running", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const committing = sqlite.mutationService.commitMutations(testSession(), {
-			type: "commit_mutations", requestId: "race", mutations: [{
+			mutations: [{
 				mutationId: "delete-1", entryId: "entry-1", op: "delete", baseRevision: 0,
 				blobId: null, encryptedMetadata: "metadata",
 			}],

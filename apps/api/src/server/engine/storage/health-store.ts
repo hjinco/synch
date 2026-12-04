@@ -1,5 +1,5 @@
 import type { VaultSyncHealthStatus } from "../maintenance/health-policy";
-import type { StorageStatusSnapshot } from "../types";
+import type { StorageStatusSnapshot } from "../vault/state";
 
 export type VaultHealthSnapshot = {
 	vaultId: string;

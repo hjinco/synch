@@ -27,3 +27,8 @@ export { registerBlobTransferRoutes } from "./transfer/routes";
 export { CoordinatorBlobStagerAdapter } from "./transfer/stage-blob";
 export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
 export { decodeSocketMessage, parseClientControlMessage } from "./websocket/protocol";
+export { createCoordinatorApi, type CoordinatorApi } from "./coordinator-api";
+export { SocketBroadcaster } from "./websocket/socket-broadcaster";
+export type { SocketGateway } from "./websocket/socket-gateway";
+export type { ClientControlMessage, CommitMutationMessage, CommitMutationsMessage, CommitMutationPayload } from "./websocket/requests";
+export type { ServerControlMessage, SessionErrorMessage } from "./websocket/responses";

@@ -10,6 +10,12 @@ import {
 
 function createRestoreState(revision = 2) {
 	return createTestCoordinatorState({
+		currentCursor: vi.fn(() => 41),
+		readMutationEntry: vi.fn(() => ({
+			entryId: "entry-1", revision, blobId: "blob-current", encryptedMetadata: "current-metadata",
+			deleted: false, updatedSeq: 41, lastMutationId: null,
+		})),
+		readBlob: vi.fn(() => ({ blob_id: "blob-1", state: "live" as const, size_bytes: 1, delete_after: null, created_at: 1, last_uploaded_at: 1 })),
 		readEntry: vi.fn(() => ({
 			entry_id: "entry-1",
 			revision,
@@ -92,15 +98,6 @@ describe("coordinator entry version history", () => {
 		const session = testSocketSession();
 		const stateRepository = createRestoreState();
 		const service = createCoordinatorService({ stateRepository });
-		const commitMutations = vi.spyOn(service.mutationService, "commitMutations").mockResolvedValue({
-			message: {
-				type: "commit_mutations_committed",
-				requestId: "request-restore",
-				cursor: 42,
-				results: [{ status: "accepted", mutationId: "mutation-1", entryId: "entry-1", cursor: 42, revision: 3 }],
-			},
-			broadcastCursor: 42,
-		});
 
 		await expect(
 			service.restoreEntryVersion(session, {
@@ -126,47 +123,18 @@ describe("coordinator entry version history", () => {
 			broadcastCursor: 42,
 		});
 
-		expect(commitMutations).toHaveBeenCalledWith(
-			session,
-			{
-				type: "commit_mutations",
-				requestId: "request-restore",
-				mutations: [expect.objectContaining({
-					entryId: "entry-1",
-					op: "upsert",
-					baseRevision: 2,
-					blobId: "blob-1",
-					encryptedMetadata: "reencrypted-metadata",
-				})],
-			},
-			{ forcedHistoryBefore: "before_restore" },
-		);
+		expect(stateRepository.upsertEntry).toHaveBeenCalledWith(expect.objectContaining({
+			entryId: "entry-1", revision: 3, blobId: "blob-1", encryptedMetadata: "reencrypted-metadata",
+		}));
+		expect(stateRepository.insertEntryVersion).toHaveBeenCalledWith(expect.objectContaining({
+			reason: "before_restore", sourceRevision: 2, encryptedMetadata: "current-metadata",
+		}));
 	});
 
 	it("restores entry history in batches with per-entry results", async () => {
 		const session = testSocketSession();
 		const stateRepository = createRestoreState();
 		const service = createCoordinatorService({ stateRepository });
-		const commitMutations = vi.spyOn(
-			service.mutationService,
-			"commitMutations",
-		).mockResolvedValue({
-			message: {
-				type: "commit_mutations_committed",
-				requestId: "request-restore-batch",
-				cursor: 42,
-				results: [
-					{
-						status: "accepted",
-						mutationId: "mutation-1",
-						cursor: 42,
-						entryId: "entry-1",
-						revision: 3,
-					},
-				],
-			},
-			broadcastCursor: 42,
-		});
 
 		await expect(
 			service.restoreEntryVersions(session, {
@@ -211,23 +179,12 @@ describe("coordinator entry version history", () => {
 			broadcastCursor: 42,
 		});
 
-		expect(commitMutations).toHaveBeenCalledWith(
-			session,
-			{
-				type: "commit_mutations",
-				requestId: "request-restore-batch",
-				mutations: [
-					expect.objectContaining({
-						entryId: "entry-1",
-						op: "upsert",
-						baseRevision: 2,
-						blobId: "blob-1",
-						encryptedMetadata: "reencrypted-metadata",
-					}),
-				],
-			},
-			{ forcedHistoryBefore: "before_restore" },
-		);
+		expect(stateRepository.upsertEntry).toHaveBeenCalledWith(expect.objectContaining({
+			entryId: "entry-1", revision: 3, blobId: "blob-1", encryptedMetadata: "reencrypted-metadata",
+		}));
+		expect(stateRepository.insertEntryVersion).toHaveBeenCalledWith(expect.objectContaining({
+			reason: "before_restore", sourceRevision: 2, encryptedMetadata: "current-metadata",
+		}));
 	});
 
 	it.each([

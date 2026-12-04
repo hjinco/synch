@@ -1,9 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import type {
-	CoordinatorApi,
-	VaultAccessDecision,
-	VerifiedVaultAccess,
-} from "../../../server/engine";
+import type { CoordinatorApi } from "../../../server/modules/sync";
+import type { VaultAccessDecision, VerifiedVaultAccess } from "../../../server/engine";
 import { SyncCoordinatorApplicationError } from "../../../server/engine";
 import { apiError } from "../../../server/http/errors";
 import { decodeSocketMessage } from "../../../server/modules/sync";

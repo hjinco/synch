@@ -1,39 +1,14 @@
 import { vi } from "vitest";
 
 import { CoordinatorControlMessageHandler, parseClientControlMessage } from "../../src/server/modules/sync";
-import type { SocketSession } from "../../src/server/engine/types";
-import { SyncCoordinatorApplicationError } from "../../src/server/engine/coordinator-errors";
-import type {
-	BlobGcQueries,
-	BlobObjectRepository,
-	BlobStore,
-	CoordinatorStateStore,
-	CoordinatorStorageLifecycle,
-	CoordinatorStores,
-	CoordinatorUnitOfWork,
-	EntryStore,
-	EntryVersionStore,
-	HealthStateStore,
-	InitialVaultLimitReader,
-	LocalVaultConnectionStore,
-	MaintenanceRunner,
-	MaintenanceScheduler,
-	SocketGateway,
-	SyncTokenVerifier,
-} from "../../src/server/engine/storage";
-import {
-	bindCoordinatorApi,
-	type CoordinatorApi,
-} from "../../src/server/engine/bind-coordinator-api";
-import { BlobGcService } from "../../src/server/engine/blob/blob-gc-service";
+import type { SocketSession } from "../../src/server/engine";
+import { SyncCoordinatorApplicationError } from "../../src/server/engine/errors";
+import type { BlobGcQueries, BlobObjectRepository, BlobStore, CoordinatorStateStore, CoordinatorStorageLifecycle, CoordinatorStores, CoordinatorUnitOfWork, EntryStore, EntryVersionStore, HealthStateStore, InitialVaultLimitReader, LocalVaultConnectionStore, MaintenanceRunner, MaintenanceScheduler, SyncTokenVerifier } from "../../src/server/engine/storage";
+import type { SocketGateway } from "../../src/server/modules/sync";
+import { createOperations } from "../../src/server/engine/operations";
 import { stageBlobRecord } from "../../src/server/engine/blob/blob-record-operations";
-import { BlobService } from "../../src/server/engine/blob/blob-service";
-import { EntryService } from "../../src/server/engine/history/entry-service";
-import { HealthService } from "../../src/server/engine/maintenance/health-service";
-import { MaintenanceService } from "../../src/server/engine/maintenance/maintenance-service";
-import { MutationService } from "../../src/server/engine/mutation/mutation-service";
-import { SocketConnectionService } from "../../src/server/engine/connection/socket-connection-service";
-import { VaultService } from "../../src/server/engine/maintenance/vault-service";
+import { createCoordinatorApi } from "../../src/server/modules/sync";
+import { type CoordinatorApi } from "../../src/server/modules/sync";
 
 export function testSocketSession(
 	overrides: Partial<SocketSession> = {},
@@ -189,95 +164,29 @@ export function createCoordinatorService({
 	maintenanceScheduler?: MaintenanceScheduler & MaintenanceRunner;
 	storageStatusBroadcastDelayMs?: number;
 } = {}): TestCoordinatorService {
-	const unitOfWork = createTestUnitOfWork(stateRepository);
-	const healthService = new HealthService(
-		stateRepository,
-		null,
-		30 * 24 * 60 * 60 * 1000,
+	const operations = createOperations({
+		unitOfWork: createTestUnitOfWork(stateRepository),
+		healthStore: stateRepository,
+		storage: stateRepository,
+		statusWriter: null,
+		blobStorage: blobRepository,
+		objectKeyBuilder,
 		maintenanceScheduler,
-		socketService,
+		socketGateway: socketService,
 		storageStatusBroadcastDelayMs,
-	);
-	const blobGcService = new BlobGcService(
-		stateRepository,
-		unitOfWork,
-		blobRepository,
-		objectKeyBuilder,
-		maintenanceScheduler,
-		healthService,
-	);
-	const blobService = new BlobService(
 		syncTokenService,
-		unitOfWork,
-		blobGcService,
-		socketService,
-		blobRepository,
-		objectKeyBuilder,
-		30 * 60 * 1000,
-		healthService,
-	);
-	const mutationService = new MutationService(
-		unitOfWork,
-		blobGcService,
-		stateRepository,
-		blobRepository,
-		objectKeyBuilder,
-		30 * 60 * 1000,
-		healthService,
-	);
-	const entryService = new EntryService(
-		unitOfWork,
-		mutationService,
-		blobGcService,
-	);
-	const vaultService = new VaultService(
-		stateRepository,
-		stateRepository,
-		stateRepository,
-		socketService,
-		blobRepository,
-		objectKeyBuilder,
-		initialVaultLimitReader ?? {
+		requireSessionAccess: () => {},
+		canApplyPolicy: async () => true,
+		initialLimits: initialVaultLimitReader ?? {
 			readInitialVaultLimits: async () => {
 				throw new Error("initial vault limit reader is not configured");
 			},
 		},
-		healthService,
-		unitOfWork,
-		blobGcService,
-	);
-	const socketConnectionService = new SocketConnectionService(
-		syncTokenService,
-		vaultService,
-		healthService,
-	);
-	const maintenanceService = new MaintenanceService(
-		maintenanceScheduler,
-		blobGcService,
-		healthService,
-		vaultService,
-	);
-	const services = bindCoordinatorApi({
-		blobService,
-		blobGcService,
-		entryService,
-		healthService,
-		maintenanceService,
-		mutationService,
-		socketConnectionService,
-		vaultService,
 	});
-	const socketMessageHandler = new CoordinatorControlMessageHandler(
-		socketService,
-		stateRepository,
-		stateRepository,
-		services,
-		healthService,
-		stateRepository,
-	);
+	const services = createCoordinatorApi(operations);
+	const socketMessageHandler = new CoordinatorControlMessageHandler(socketService, services);
 	return Object.assign(services, {
-		mutationService,
-		dispose: () => healthService.dispose(),
+		dispose: operations.dispose,
 		handleSocketMessage: async (
 			_ws: WebSocket,
 			message: string | ArrayBuffer,
@@ -295,7 +204,6 @@ export function createCoordinatorService({
 }
 
 export type TestCoordinatorService = CoordinatorApi & {
-	mutationService: MutationService;
 	dispose(): void;
 	handleSocketMessage(
 		ws: WebSocket,

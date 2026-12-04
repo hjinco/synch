@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { CoordinatorSocketService } from "./durable-object-service";
-import type { SocketSession } from "../../../server/engine/types";
+import type { SocketSession } from "../../../server/engine";
 
 const OPEN = 1;
 const CLOSED = 3;
@@ -69,6 +69,23 @@ describe("CoordinatorSocketService", () => {
 
 		expect(superseded.send).not.toHaveBeenCalled();
 		expect(superseded.close).not.toHaveBeenCalled();
+	});
+
+	it("encodes engine updates and only sends storage updates to subscribers", () => {
+		const watcher = testSocket(testSession({ wantsStorageStatus: true }));
+		const other = testSocket(testSession({ wantsStorageStatus: false }));
+		const service = new CoordinatorSocketService(testDurableObjectState([watcher, other]));
+		const storageStatus = { storageUsedBytes: 10, storageLimitBytes: 100 };
+		const policy = { storageLimitBytes: 100, maxFileSizeBytes: 50 };
+
+		service.broadcastStorageStatus({ storageStatus });
+		service.broadcastPolicyUpdated({ policy, storageStatus });
+
+		const updated = { type: "policy_updated", policy, storageStatus };
+		expect(watcher.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([
+			{ type: "storage_status_updated", storageStatus }, updated,
+		]);
+		expect(other.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([updated]);
 	});
 
 	it("sends presence messages only to watchers on the same entry", () => {

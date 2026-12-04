@@ -1,6 +1,6 @@
 import { StaleSocketSessionError } from "../errors";
 import type { SyncTokenVerifier } from "../storage";
-import type { SocketSession } from "../types";
+import type { SocketSession } from "./session";
 import type { HealthService } from "../maintenance/health-service";
 
 export interface VaultInitializer {

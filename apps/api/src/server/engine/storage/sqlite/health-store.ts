@@ -3,7 +3,7 @@ import { eq, gte, sql } from "drizzle-orm";
 
 import type { VaultHealthSnapshot } from "..";
 import * as doSchema from "../../../db/do";
-import type { StorageStatusSnapshot } from "../../types";
+import type { StorageStatusSnapshot } from "../../vault/state";
 import { collectiblePendingDelete } from "./blob-collectability";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 

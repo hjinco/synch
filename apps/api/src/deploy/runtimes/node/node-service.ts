@@ -1,11 +1,9 @@
 import type { WebSocket as WsWebSocket } from "ws";
 
-import type {
-	ServerControlMessage,
-	SocketGateway,
-	SocketSession,
-} from "../../../server/engine";
-import { shouldReplaceSocketSession, SocketBroadcaster } from "../../../server/engine";
+import type { ServerControlMessage, SocketGateway } from "../../../server/modules/sync";
+import type { SocketSession } from "../../../server/engine";
+import { shouldReplaceSocketSession } from "../../../server/engine";
+import { SocketBroadcaster } from "../../../server/modules/sync";
 
 type SocketRecord = { id: string; session: SocketSession };
 

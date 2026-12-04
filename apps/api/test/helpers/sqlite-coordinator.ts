@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/storage/sqlite/unit-of-work";
 
-import type {
-	SocketSession,
-	VaultStateLimits,
-} from "../../src/server/engine/types";
+import type { SocketSession, VaultStateLimits } from "../../src/server/engine";
 import { MutationService } from "../../src/server/engine/mutation/mutation-service";
 import { CoordinatorHealthStore } from "../../src/server/engine/storage/sqlite/health-store";
 import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../src/deploy/runtimes/node/storage-handle";

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SyncCoordinatorApplicationError } from "../../coordinator-errors";
+import { SyncCoordinatorApplicationError } from "../../errors";
 import type { CoordinatorUnitOfWork } from "..";
 import { GC_BATCH_SIZE } from "../../blob/blob-gc-service";
 import {
@@ -107,8 +107,7 @@ describe("sqlite backend: blob staging", () => {
 			await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-1",
+
 			mutations: [
 				{
 					mutationId: "m1",
@@ -254,8 +253,7 @@ describe("sqlite backend: blob staging", () => {
 			await createSqliteCoordinator();
 		await stage(unitOfWork, "blob-1", 100, 1_000, 2_000);
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-live",
+
 			mutations: [
 				{
 					mutationId: "m-live",
@@ -270,8 +268,7 @@ describe("sqlite backend: blob staging", () => {
 		expect(blobStore.readBlob("blob-1")?.state).toBe("live");
 
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-dereference",
+
 			mutations: [
 				{
 					mutationId: "m-delete",

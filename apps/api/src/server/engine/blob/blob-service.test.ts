@@ -39,7 +39,7 @@ describe("coordinator blob lifecycle", () => {
 			await vi.advanceTimersByTimeAsync(1);
 			expect(socketService.broadcastStorageStatus).toHaveBeenCalledOnce();
 			expect(socketService.broadcastStorageStatus).toHaveBeenCalledWith({
-				type: "storage_status_updated",
+
 				storageStatus: {
 					storageUsedBytes: 200,
 					storageLimitBytes: 1_000,

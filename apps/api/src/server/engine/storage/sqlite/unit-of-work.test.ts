@@ -98,8 +98,7 @@ describe("coordinator unit of work", () => {
    WHEN NEW.entry_id = 'entry-2' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
 		await expect(
 			mutationService.commitMutations(testSession(), {
-				type: "commit_mutations",
-				requestId: "batch",
+
 				mutations: ["entry-1", "entry-2"].map((entryId) => ({
 					entryId,
 					mutationId: entryId,

@@ -3,7 +3,8 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { blobParams, vaultParams } from "../../../platform/http/vault-params";
 
-import type { CoordinatorApi, SocketSession } from "../../../engine";
+import type { CoordinatorApi } from "../coordinator-api";
+import type { SocketSession } from "../../../engine";
 import { onError } from "../../../http/errors";
 import {
 	BLOB_SIZE_HEADER,

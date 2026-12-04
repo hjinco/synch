@@ -1,20 +1,13 @@
-import type {
-	ClientControlMessage,
-	CommitMutationsResult,
-	CoordinatorApi,
-	VaultControl,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsResult,
-	ServerControlMessage,
-	SocketGateway,
-	SocketSession,
-} from "../../../engine";
-import { VaultAccessError } from "../../../engine";
+import type { ClientControlMessage } from "./requests";
+import type { CommitMutationsResult, RestoreEntryVersionResult, RestoreEntryVersionsResult, ServerControlMessage } from "./responses";
+import type { CoordinatorApi } from "../coordinator-api";
+import type { SocketGateway } from "./socket-gateway";
+import { EntrySyncRequestError, VaultAccessError } from "../../../engine";
 import type { CoordinatorSocketMessageHandler } from "./socket-message-handler";
 import { SocketPresenceHandler } from "./socket-presence-handler";
 
 export type CoordinatorControlMessageServices = Pick<CoordinatorApi,
-	| "detachLocalVault" | "commitMutations" | "listEntryStates" | "listEntryVersions"
+	| "hello" | "storageStatus" | "requireAccess" | "detachLocalVault" | "commitMutations" | "listEntryStates" | "listEntryVersions"
 	| "listDeletedEntries" | "restoreEntryVersion" | "restoreEntryVersions" | "purgeDeletedEntries"
 >;
 
@@ -34,12 +27,7 @@ export class CoordinatorControlMessageHandler
 			| "broadcastPresenceToWatchers"
 			| "broadcastPresenceAvailability"
 		>,
-		private readonly vaultStateStore: VaultControl["cursorStore"],
-		private readonly healthStore: VaultControl["healthStore"],
 		private readonly services: CoordinatorControlMessageServices,
-		private readonly healthSummaryScheduler: VaultControl["healthService"],
-		private readonly connections: VaultControl["connections"],
-		private readonly authorize?: (session: SocketSession) => void | Promise<void>,
 	) {
 		this.presence = new SocketPresenceHandler(socketService);
 	}
@@ -64,8 +52,7 @@ export class CoordinatorControlMessageHandler
 		}
 
 		try {
-			const authorization = this.authorize?.(session);
-			if (authorization) await authorization;
+			this.services.requireAccess(session);
 		} catch (error) {
 			const failure = socketAccessFailure(error);
 			this.socketService.sendSocketMessage(connectionId, {
@@ -80,38 +67,14 @@ export class CoordinatorControlMessageHandler
 		switch (parsed.type) {
 			case "hello":
 				try {
-					const currentCursor = this.vaultStateStore.currentCursor();
-					if (parsed.lastKnownCursor > currentCursor) {
-						this.socketService.sendSocketMessage(connectionId, {
-							type: "session_error",
-							code: "cursor_ahead_of_server",
-							message:
-								"Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
-						});
-						return;
-					}
-					this.connections.recordLocalVaultConnection(
-						session.userId,
-						session.localVaultId,
-						Date.now(),
-					);
-					const limits = this.vaultStateStore.readVaultLimits();
-					await this.healthSummaryScheduler.scheduleSummaryFlush();
+					const snapshot = await this.services.hello(session, parsed.lastKnownCursor);
 					this.socketService.sendSocketMessage(connectionId, {
-						type: "hello_ack",
-						requestId: parsed.requestId,
-						cursor: this.vaultStateStore.currentCursor(),
-						presenceSupported: true,
-						policy: {
-							storageLimitBytes: limits.storageLimitBytes,
-							maxFileSizeBytes: limits.maxFileSizeBytes,
-						},
-						storageStatus: this.healthStore.readStorageStatus(),
+						type: "hello_ack", requestId: parsed.requestId, presenceSupported: true, ...snapshot,
 					});
 				} catch (error) {
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "session_error",
-						code: "hello_failed",
+						code: error instanceof EntrySyncRequestError ? error.code : "hello_failed",
 						message: error instanceof Error ? error.message : "hello failed",
 					});
 				}
@@ -221,7 +184,7 @@ export class CoordinatorControlMessageHandler
 				this.socketService.attachSocketSession(connectionId, nextSession);
 				this.socketService.sendSocketMessage(connectionId, {
 					type: "storage_status_updated",
-					storageStatus: this.healthStore.readStorageStatus(),
+					storageStatus: this.services.storageStatus(),
 				});
 				return;
 			}

@@ -1,10 +1,5 @@
-import type {
-	HealthStateStore,
-	MaintenanceScheduler,
-	SocketGateway,
-	VaultSyncStatusSummary,
-	VaultSyncStatusWriter,
-} from "../storage";
+import type { HealthStateStore, MaintenanceScheduler, VaultSyncStatusSummary, VaultSyncStatusWriter } from "../storage";
+import type { VaultConnections } from "../connections/session";
 import {
 	evaluateHealth,
 	nextHealthSummaryFlushAt,
@@ -23,7 +18,7 @@ export class HealthService {
 		private readonly cursorActiveTtlMs: number,
 		private readonly maintenanceScheduler: MaintenanceScheduler,
 		private readonly socketService: Pick<
-			SocketGateway,
+			VaultConnections,
 			"broadcastStorageStatus"
 		> | null = null,
 		private readonly storageStatusBroadcastDelayMs =
@@ -114,7 +109,7 @@ export class HealthService {
 		}
 		try {
 			this.socketService.broadcastStorageStatus({
-				type: "storage_status_updated",
+
 				// Read at flush time so concurrent blob operations are represented by
 				// the latest storage counter, rather than the snapshot that scheduled
 				// this broadcast.

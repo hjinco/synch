@@ -1,5 +1,5 @@
 import type { SyncPauseState } from "../sync-repair";
-import type { VaultStateLimits } from "../types";
+import type { VaultStateLimits } from "../vault/state";
 
 export type { SyncPauseState };
 

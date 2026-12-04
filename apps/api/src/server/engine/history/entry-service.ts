@@ -1,26 +1,10 @@
-import { SyncCoordinatorApplicationError } from "../coordinator-errors";
+import type { SocketSession } from "../connections/session";
+import { checkCursor, EntrySyncRequestError, SyncCoordinatorApplicationError } from "../errors";
 import {
 	decideDeletedEntryPurge,
 	isRestorePayloadCompatible,
 } from "./entry-policy";
-import type {
-	CommitMutationPayload,
-	DeletedEntriesPurgeResult,
-	DeletedEntriesListedMessage,
-	EntryStatesListedMessage,
-	EntryVersionsListedMessage,
-	ListDeletedEntriesMessage,
-	ListEntryStatesMessage,
-	ListEntryVersionsMessage,
-	PurgeDeletedEntriesMessage,
-	PurgeDeletedEntryBatchResult,
-	RestoreEntryVersionBatchResult,
-	RestoreEntryVersionMessage,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsMessage,
-	RestoreEntryVersionsResult,
-	SocketSession,
-} from "../types";
+import type { Mutation, RestoreInput, RestoreResult, ListStates, ListVersions, ListDeleted, EntryStates, EntryVersions, DeletedEntries, PurgeDeletedEntryBatchResult, RestoreEntryVersionBatchResult } from "./types";
 import type { CoordinatorUnitOfWork } from "../storage";
 import type { BlobGcService } from "../blob/blob-gc-service";
 import type { MutationService } from "../mutation/mutation-service";
@@ -29,7 +13,6 @@ const MAX_HISTORY_BATCH = 100;
 const MAX_DELETED_ENTRIES_BATCH = 100;
 const MAX_ENTRY_STATE_BATCH = 500;
 
-type RestoreInput = RestoreEntryVersionsMessage["restores"][number];
 type RejectedRestore = Extract<RestoreEntryVersionBatchResult, { status: "rejected" }>;
 type PurgeOutcome = { result: PurgeDeletedEntryBatchResult; candidateBlobIds: string[] };
 
@@ -38,7 +21,7 @@ type PreparedRestore = RejectedRestore | {
 	entryId: string;
 	versionId: string;
 	sourceRevision: number;
-	mutation: CommitMutationPayload;
+	mutation: Mutation;
 };
 
 export class EntryService {
@@ -51,33 +34,30 @@ export class EntryService {
 	) {}
 
 	listEntryStates(
-		_session: SocketSession,
-		message: ListEntryStatesMessage,
-	): EntryStatesListedMessage {
-		const effectiveLimit = Math.min(message.limit, MAX_ENTRY_STATE_BATCH);
+		input: ListStates,
+	): EntryStates {
+		const effectiveLimit = Math.min(input.limit, MAX_ENTRY_STATE_BATCH);
 		const currentCursor = this.unitOfWork.stores.state.currentCursor();
 		const targetCursor =
-			message.targetCursor === null ? currentCursor : message.targetCursor;
-		validateCursorRange(message, targetCursor, currentCursor);
+			input.targetCursor === null ? currentCursor : input.targetCursor;
+		validateCursorRange(input, targetCursor, currentCursor);
 		const entries = this.unitOfWork.stores.entries.listEntryStates(
-			message.sinceCursor,
+			input.sinceCursor,
 			targetCursor,
-			message.after,
+			input.after,
 			effectiveLimit + 1,
-			message.entryIds,
+			input.entryIds,
 		);
 		const totalEntries = this.unitOfWork.stores.entries.countEntryStates(
-			message.sinceCursor,
+			input.sinceCursor,
 			targetCursor,
-			message.entryIds,
+			input.entryIds,
 		);
 		const hasMore = entries.length > effectiveLimit;
 		const page = hasMore ? entries.slice(0, effectiveLimit) : entries;
 		const last = page.at(-1);
 
 		return {
-			type: "entry_states_listed",
-			requestId: message.requestId,
 			targetCursor,
 			totalEntries,
 			hasMore,
@@ -102,13 +82,12 @@ export class EntryService {
 	}
 
 	async listDeletedEntries(
-		_session: SocketSession,
-		message: ListDeletedEntriesMessage,
-	): Promise<DeletedEntriesListedMessage> {
+		input: ListDeleted,
+	): Promise<DeletedEntries> {
 		const now = Date.now();
-		const effectiveLimit = Math.min(message.limit, MAX_DELETED_ENTRIES_BATCH);
+		const effectiveLimit = Math.min(input.limit, MAX_DELETED_ENTRIES_BATCH);
 		const entries = this.unitOfWork.stores.entries.listDeletedEntries(
-			message.before,
+			input.before,
 			now,
 			effectiveLimit + 1,
 		);
@@ -117,8 +96,6 @@ export class EntryService {
 		const last = page.at(-1);
 
 		return {
-			type: "deleted_entries_listed",
-			requestId: message.requestId,
 			entries: page.map((entry) => ({
 				entryId: entry.entry_id,
 				revision: entry.revision,
@@ -137,14 +114,13 @@ export class EntryService {
 	}
 
 	async listEntryVersions(
-		_session: SocketSession,
-		message: ListEntryVersionsMessage,
-	): Promise<EntryVersionsListedMessage> {
+		input: ListVersions,
+	): Promise<EntryVersions> {
 		const now = Date.now();
-		const effectiveLimit = Math.min(message.limit, MAX_HISTORY_BATCH);
+		const effectiveLimit = Math.min(input.limit, MAX_HISTORY_BATCH);
 		const versions = this.unitOfWork.stores.versions.listEntryVersions(
-			message.entryId,
-			message.before,
+			input.entryId,
+			input.before,
 			now,
 			effectiveLimit + 1,
 		);
@@ -152,7 +128,7 @@ export class EntryService {
 		const page = hasMore ? versions.slice(0, effectiveLimit) : versions;
 		if (
 			page.length === 0 &&
-			!this.unitOfWork.stores.entries.readEntry(message.entryId)
+			!this.unitOfWork.stores.entries.readEntry(input.entryId)
 		) {
 			throw new SyncCoordinatorApplicationError("not_found", {
 				message: "entry history not found",
@@ -161,9 +137,7 @@ export class EntryService {
 		const last = page.at(-1);
 
 		return {
-			type: "entry_versions_listed",
-			requestId: message.requestId,
-			entryId: message.entryId,
+			entryId: input.entryId,
 			versions: page.map((version) => ({
 				versionId: version.version_id,
 				sourceRevision: version.source_revision,
@@ -211,45 +185,21 @@ export class EntryService {
 		};
 	}
 
-	async restoreEntryVersion(
-		session: SocketSession,
-		message: RestoreEntryVersionMessage,
-	): Promise<RestoreEntryVersionResult> {
-		const batch = await this.restoreEntryVersions(session, {
-			type: "restore_entry_versions",
-			requestId: message.requestId,
-			restores: [message],
-		});
-		const [result] = batch.message.results;
-		if (!result) throw new Error("restore batch returned no result");
-		if (result.status === "rejected") {
-			const details = result.code === "stale_revision"
-				? { expectedBaseRevision: result.expectedBaseRevision, receivedBaseRevision: result.receivedBaseRevision }
-				: { message: result.message };
-			throw new SyncCoordinatorApplicationError(result.code, details);
-		}
-		const { status, ...restored } = result;
-		return {
-			message: { type: "entry_version_restored", requestId: message.requestId, ...restored },
-			broadcastCursor: batch.broadcastCursor,
-		};
-	}
-
 	async restoreEntryVersions(
 		session: SocketSession,
-		message: RestoreEntryVersionsMessage,
-	): Promise<RestoreEntryVersionsResult> {
+		input: { restores: RestoreInput[] },
+	): Promise<RestoreResult> {
 		const now = Date.now();
-		const prepared = message.restores.map((restore) => this.prepareRestore(restore, now));
+		const prepared = input.restores.map((restore) => this.prepareRestore(restore, now));
 		const mutations = prepared.flatMap((restore) => restore.status === "ready" ? [restore.mutation] : []);
 		const batch = mutations.length ? await this.mutationService.commitMutations(
 			session,
-			{ type: "commit_mutations", requestId: message.requestId, mutations },
+			{ mutations },
 			{ forcedHistoryBefore: "before_restore" },
 		) : null;
 
 		// The commit returns one result per submitted mutation, in submission order.
-		const commits = batch?.message.results.values();
+		const commits = batch?.results.values();
 		const results = prepared.map((restore): RestoreEntryVersionBatchResult => {
 			if (restore.status === "rejected") return restore;
 			const commit = commits?.next().value;
@@ -271,24 +221,20 @@ export class EntryService {
 			};
 		});
 		return {
-			message: {
-				type: "entry_versions_restored",
-				requestId: message.requestId,
-				cursor: batch?.message.cursor ?? this.unitOfWork.stores.state.currentCursor(),
-				results,
-			},
+			cursor: batch?.cursor ?? this.unitOfWork.stores.state.currentCursor(),
+			results,
 			broadcastCursor: batch?.broadcastCursor ?? null,
 		};
 	}
 
 	async purgeDeletedEntries(
 		session: SocketSession,
-		message: PurgeDeletedEntriesMessage,
-	): Promise<DeletedEntriesPurgeResult> {
+		input: { entries: { entryId: string; revision: number }[] },
+	) {
 		const now = Date.now();
 		const results: PurgeDeletedEntryBatchResult[] = [];
 		const candidateBlobIds = new Set<string>();
-		for (const entry of message.entries) {
+		for (const entry of input.entries) {
 			const outcome = this.unitOfWork.run((stores): PurgeOutcome => {
 				if (stores.state.readSyncPause()) throw new SyncCoordinatorApplicationError("sync_paused");
 				const { entryId, revision } = entry;
@@ -319,7 +265,7 @@ export class EntryService {
 		const blobIds = [...candidateBlobIds];
 		await this.blobGcService.collectPurgedBlobs(session.vaultId, blobIds);
 		return {
-			message: { type: "deleted_entries_purged", requestId: message.requestId, results },
+			results,
 			candidateBlobIds: blobIds,
 		};
 	}
@@ -332,43 +278,27 @@ const purgeRejectionMessages = {
 };
 
 function validateCursorRange(
-	message: ListEntryStatesMessage,
+	input: ListStates,
 	targetCursor: number,
 	currentCursor: number,
 ): void {
-	if (message.sinceCursor > currentCursor) {
-		throw new EntrySyncRequestError(
-			"cursor_ahead_of_server",
-			"Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
-		);
-	}
-
-	if (targetCursor < message.sinceCursor || targetCursor > currentCursor) {
+	checkCursor(input.sinceCursor, currentCursor);
+	if (targetCursor < input.sinceCursor || targetCursor > currentCursor) {
 		throw new EntrySyncRequestError(
 			"invalid_cursor_range",
-			`Entry-state cursor range must satisfy sinceCursor <= targetCursor <= currentCursor (${message.sinceCursor} <= ${targetCursor} <= ${currentCursor}).`,
+			`Entry-state cursor range must satisfy sinceCursor <= targetCursor <= currentCursor (${input.sinceCursor} <= ${targetCursor} <= ${currentCursor}).`,
 		);
 	}
 
 	if (
-		message.after !== null &&
-		(message.after.updatedSeq <= message.sinceCursor ||
-			message.after.updatedSeq > targetCursor)
+		input.after !== null &&
+		(input.after.updatedSeq <= input.sinceCursor ||
+			input.after.updatedSeq > targetCursor)
 	) {
 		throw new EntrySyncRequestError(
 			"invalid_cursor_range",
-			`Entry-state page cursor ${message.after.updatedSeq} must be within (${message.sinceCursor}, ${targetCursor}].`,
+			`Entry-state page cursor ${input.after.updatedSeq} must be within (${input.sinceCursor}, ${targetCursor}].`,
 		);
-	}
-}
-
-class EntrySyncRequestError extends Error {
-	constructor(
-		readonly code: "cursor_ahead_of_server" | "invalid_cursor_range",
-		message: string,
-	) {
-		super(message);
-		this.name = "EntrySyncRequestError";
 	}
 }
 

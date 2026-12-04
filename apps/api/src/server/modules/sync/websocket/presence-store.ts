@@ -1,4 +1,4 @@
-import type { PresenceSelection } from "../protocol";
+import type { PresenceSelection } from "./requests";
 
 export const MIN_PRESENCE_UPDATE_INTERVAL_MS = 200;
 export type PresenceStoreDecision = "ok" | "throttled";

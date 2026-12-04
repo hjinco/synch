@@ -1,0 +1,164 @@
+import { SyncCoordinatorApplicationError, type SocketSession, type VaultOperations } from "../../engine";
+import type {
+	CommitMutationMessage,
+	CommitMutationsMessage,
+	ListDeletedEntriesMessage,
+	ListEntryStatesMessage,
+	ListEntryVersionsMessage,
+	PurgeDeletedEntriesMessage,
+	RestoreEntryVersionMessage,
+	RestoreEntryVersionsMessage,
+} from "./websocket/requests";
+import type {
+	CommitMutationResult,
+	CommitMutationsResult,
+	DeletedEntriesListedMessage,
+	DeletedEntriesPurgeResult,
+	EntryStatesListedMessage,
+	EntryVersionsListedMessage,
+	RestoreEntryVersionResult,
+	RestoreEntryVersionsResult,
+} from "./websocket/responses";
+
+export type CoordinatorApi = ReturnType<typeof createCoordinatorApi>;
+
+/** Preserve the coordinator RPC and WebSocket envelopes at the transport boundary. */
+export function createCoordinatorApi({
+	entries,
+	blobs,
+	vault,
+	connections,
+	maintenance,
+}: VaultOperations) {
+	return {
+		setSyncPause: vault.setSyncPause,
+		readSyncPause: vault.readSyncPause,
+		repairSyncState: vault.repair,
+		applyVaultPolicy: vault.applyPolicy,
+		purgeVault: vault.purge,
+		stageBlob: blobs.stage,
+		abortStagedBlob: blobs.abort,
+		deleteBlob: blobs.delete,
+		runGc: blobs.runGc,
+		requireAccess: connections.requireAccess,
+		hello: connections.hello,
+		storageStatus: vault.storageStatus,
+		detachLocalVault: connections.detach,
+		prepareSocketSession: connections.prepare,
+		completeSocketOpen: connections.opened,
+		assertSessionAccess: connections.assertSessionAccess,
+		handleSocketClose: connections.closed,
+		handleAlarm: maintenance.run,
+		async flushHealthSummary(...args: Parameters<typeof maintenance.flushSummary>) {
+			await maintenance.flushSummary(...args);
+		},
+
+		listEntryStates(_session: SocketSession, input: ListEntryStatesMessage): EntryStatesListedMessage {
+			return { type: "entry_states_listed", requestId: input.requestId, ...entries.listStates(input) };
+		},
+		async listEntryVersions(
+			_session: SocketSession,
+			input: ListEntryVersionsMessage,
+		): Promise<EntryVersionsListedMessage> {
+			return {
+				type: "entry_versions_listed",
+				requestId: input.requestId,
+				...(await entries.listVersions(input)),
+			};
+		},
+		async listDeletedEntries(
+			_session: SocketSession,
+			input: ListDeletedEntriesMessage,
+		): Promise<DeletedEntriesListedMessage> {
+			return {
+				type: "deleted_entries_listed",
+				requestId: input.requestId,
+				...(await entries.listDeleted(input)),
+			};
+		},
+		async commitMutations(
+			session: SocketSession,
+			input: CommitMutationsMessage,
+		): Promise<CommitMutationsResult> {
+			const { cursor, results, broadcastCursor } = await entries.commit(session, input);
+			return {
+				message: { type: "commit_mutations_committed", requestId: input.requestId, cursor, results },
+				broadcastCursor,
+			};
+		},
+		async commitMutation(
+			session: SocketSession,
+			{ requestId, mutation }: CommitMutationMessage,
+		): Promise<CommitMutationResult> {
+			const {
+				results: [result],
+				broadcastCursor,
+			} = await entries.commit(session, { mutations: [mutation] });
+			if (!result) throw new Error("commit batch returned no result");
+			if (result.status === "accepted") {
+				const { cursor, entryId, revision } = result;
+				return {
+					message: { type: "commit_accepted", requestId, cursor, entryId, revision },
+					broadcastCursor,
+				};
+			}
+			const { code, message, expectedBaseRevision, receivedBaseRevision } = result;
+			return {
+				message: {
+					type: "commit_rejected",
+					requestId,
+					code,
+					message,
+					expectedBaseRevision,
+					receivedBaseRevision,
+				},
+				broadcastCursor: null,
+			};
+		},
+		async restoreEntryVersions(
+			session: SocketSession,
+			input: RestoreEntryVersionsMessage,
+		): Promise<RestoreEntryVersionsResult> {
+			const { cursor, results, broadcastCursor } = await entries.restore(session, input);
+			return {
+				message: { type: "entry_versions_restored", requestId: input.requestId, cursor, results },
+				broadcastCursor,
+			};
+		},
+		async restoreEntryVersion(
+			session: SocketSession,
+			input: RestoreEntryVersionMessage,
+		): Promise<RestoreEntryVersionResult> {
+			const {
+				results: [result],
+				broadcastCursor,
+			} = await entries.restore(session, { restores: [input] });
+			if (!result) throw new Error("restore batch returned no result");
+			if (result.status === "rejected") {
+				const details =
+					result.code === "stale_revision"
+						? {
+								expectedBaseRevision: result.expectedBaseRevision,
+								receivedBaseRevision: result.receivedBaseRevision,
+							}
+						: { message: result.message };
+				throw new SyncCoordinatorApplicationError(result.code, details);
+			}
+			const { status, ...restored } = result;
+			return {
+				message: { type: "entry_version_restored", requestId: input.requestId, ...restored },
+				broadcastCursor,
+			};
+		},
+		async purgeDeletedEntries(
+			session: SocketSession,
+			input: PurgeDeletedEntriesMessage,
+		): Promise<DeletedEntriesPurgeResult> {
+			const { results, candidateBlobIds } = await entries.purge(session, input);
+			return {
+				message: { type: "deleted_entries_purged", requestId: input.requestId, results },
+				candidateBlobIds,
+			};
+		},
+	};
+}

@@ -1,10 +1,8 @@
-import type {
-	PresenceSelection,
-	PresenceUpdatedMessage,
-	SocketGateway,
-	SocketSession,
-} from "../../../engine";
-import { PresenceStore } from "../../../engine";
+import type { PresenceSelection } from "./requests";
+import type { PresenceUpdatedMessage } from "./responses";
+import type { SocketGateway } from "./socket-gateway";
+import type { SocketSession } from "../../../engine";
+import { PresenceStore } from "./presence-store";
 
 export class SocketPresenceHandler {
 	private readonly presenceStore = new PresenceStore();

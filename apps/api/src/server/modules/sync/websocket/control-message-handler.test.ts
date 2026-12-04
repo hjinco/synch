@@ -290,7 +290,7 @@ describe("coordinator websocket control messages", () => {
 		expect(socketService.broadcastStorageStatus).not.toHaveBeenCalled();
 	});
 
-	it("includes policy but not storage status in the hello acknowledgement", async () => {
+	it("includes policy and storage status in the hello acknowledgement", async () => {
 		const sender = testWebSocket();
 		const stateRepository = socketStateRepository();
 		const socketService = socketServiceMock();
@@ -807,7 +807,6 @@ describe("coordinator websocket control messages", () => {
 		await service.stageBlob("token", session.vaultId, "blob-1", 100);
 
 		expect(socketService.broadcastStorageStatus).toHaveBeenCalledWith({
-			type: "storage_status_updated",
 			storageStatus: {
 				storageUsedBytes: 24_300_000,
 				storageLimitBytes: 100_000_000,
@@ -852,7 +851,6 @@ describe("coordinator websocket control messages", () => {
 			expect.objectContaining({ sizeBytes: 50_000_000 }),
 		);
 		expect(socketService.broadcastStorageStatus).toHaveBeenCalledWith({
-			type: "storage_status_updated",
 			storageStatus: {
 				storageUsedBytes: 24_300_000,
 				storageLimitBytes: 100_000_000,
@@ -885,7 +883,6 @@ describe("coordinator websocket control messages", () => {
 			limits,
 		);
 		expect(socketService.broadcastPolicyUpdated).toHaveBeenCalledWith({
-			type: "policy_updated",
 			policy: {
 				storageLimitBytes: 50_000_000,
 				maxFileSizeBytes: 3_000_000,
@@ -932,7 +929,6 @@ describe("coordinator websocket control messages", () => {
 
 		expect(blobRepository.deleteMany).toHaveBeenCalledWith(["vault-1/blob-1"]);
 		expect(socketService.broadcastStorageStatus).toHaveBeenCalledWith({
-			type: "storage_status_updated",
 			storageStatus: {
 				storageUsedBytes: 24_300_000,
 				storageLimitBytes: 100_000_000,

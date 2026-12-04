@@ -1,4 +1,4 @@
-export type { SyncTokenVerifier } from "../connection/token-verifier";
+export type { SyncTokenVerifier } from "../connections/token-verifier";
 export type {
 	BlobObjectKeyBuilder,
 	BlobObjectRepository,
@@ -30,7 +30,6 @@ export type {
 	MaintenanceRunner,
 	MaintenanceScheduler,
 } from "../maintenance/scheduler";
-export type { SocketGateway } from "../connection/socket-gateway";
 export type {
 	SyncPauseState,
 	SyncRepairIssue,

@@ -1,17 +1,12 @@
-import { SyncCoordinatorApplicationError } from "../coordinator-errors";
+import { SyncCoordinatorApplicationError } from "../errors";
 import { type BlobStageDecision } from "./blob-policy";
 import { isBlobPinned } from "./blob-gc-policy";
 import {
 	stageBlobRecord,
 	accountForDeletedBlobs,
 } from "./blob-record-operations";
-import type {
-	BlobObjectKeyBuilder,
-	BlobObjectRepository,
-	CoordinatorUnitOfWork,
-	SocketGateway,
-	SyncTokenVerifier,
-} from "../storage";
+import type { BlobObjectKeyBuilder, BlobObjectRepository, CoordinatorUnitOfWork, SyncTokenVerifier } from "../storage";
+import type { VaultConnections } from "../connections/session";
 import type { BlobGcService } from "./blob-gc-service";
 import type { HealthService } from "../maintenance/health-service";
 
@@ -22,7 +17,7 @@ export class BlobService {
 			"blobs" | "blobReferences" | "state"
 		>,
 		private readonly blobGcService: Pick<BlobGcService, "scheduleAt">,
-		private readonly socketService: Pick<SocketGateway, "closeAllSockets">,
+		private readonly socketService: Pick<VaultConnections, "closeAllSockets">,
 		private readonly blobRepository: BlobObjectRepository,
 		private readonly objectKeyBuilder: BlobObjectKeyBuilder,
 		private readonly blobGracePeriodMs: number,

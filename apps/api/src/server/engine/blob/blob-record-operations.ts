@@ -1,4 +1,4 @@
-import { SyncCoordinatorApplicationError } from "../coordinator-errors";
+import { SyncCoordinatorApplicationError } from "../errors";
 import { decideBlobStage } from "./blob-policy";
 import { decidePendingDelete, isBlobPinned } from "./blob-gc-policy";
 import { STAGED_BLOB_STALE_MS } from "../maintenance/health-policy";

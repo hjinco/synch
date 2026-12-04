@@ -4,7 +4,7 @@ import type {
 	VerifiedVaultAccess,
 } from "./decisions";
 import { VaultAccessError } from "../errors";
-import type { SocketGateway } from "../storage";
+import type { VaultConnections } from "../connections/session";
 import type {
 	SyncAccessRevocation,
 	SyncAccessStore,
@@ -21,7 +21,7 @@ export class CoordinatorSyncAccessService {
 
 	constructor(
 		private readonly store: SyncAccessStore,
-		private readonly sockets: SocketGateway,
+		private readonly sockets: VaultConnections,
 		private readonly readSnapshot: (vaultId: string) => Promise<SyncAccessSnapshot>,
 		private readonly tokenLifetimeMs: number,
 		private readonly assertSyncAllowed: () => void = () => {},

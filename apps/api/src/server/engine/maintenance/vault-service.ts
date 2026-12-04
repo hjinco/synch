@@ -1,17 +1,11 @@
-import { SyncCoordinatorApplicationError } from "../coordinator-errors";
+import { publicLimits } from "../vault/state";
+import { SyncCoordinatorApplicationError } from "../errors";
 import { deleteUnreferencedStagedBlob } from "../blob/blob-record-operations";
-import type {
-	BlobObjectRepository,
-	BlobObjectKeyBuilder,
-	CoordinatorStorageLifecycle,
-	HealthStateStore,
-	InitialVaultLimitReader,
-	SocketGateway,
-	CoordinatorUnitOfWork,
-	VaultStateStore,
-} from "../storage";
+import type { BlobObjectRepository, BlobObjectKeyBuilder, CoordinatorStorageLifecycle, HealthStateStore, InitialVaultLimitReader, CoordinatorUnitOfWork, VaultStateStore } from "../storage";
+import type { VaultConnections } from "../connections/session";
 import type { SyncPauseState, SyncRepairResult } from "../sync-repair";
-import type { SocketSession, VaultStateLimits } from "../types";
+import type { SocketSession } from "../connections/session";
+import type { VaultStateLimits } from "../vault/state";
 import { isStaleStagedBlobPauseReason } from "../blob/blob-policy";
 import { STAGED_BLOB_STALE_MS } from "./health-policy";
 import type { BlobGcService } from "../blob/blob-gc-service";
@@ -29,7 +23,7 @@ export class VaultService {
 		private readonly vaultStateStore: VaultStateStore,
 		private readonly healthStore: Pick<HealthStateStore, "readStorageStatus">,
 		private readonly socketGateway: Pick<
-			SocketGateway,
+			VaultConnections,
 			"broadcastPolicyUpdated" | "closeAllSockets"
 		>,
 		private readonly blobRepository: BlobObjectRepository,
@@ -122,11 +116,8 @@ export class VaultService {
 		if (applied) {
 			await this.healthService.scheduleSummaryFlush();
 			this.socketGateway.broadcastPolicyUpdated({
-				type: "policy_updated",
-				policy: {
-					storageLimitBytes: limits.storageLimitBytes,
-					maxFileSizeBytes: limits.maxFileSizeBytes,
-				},
+
+				policy: publicLimits(limits),
 				storageStatus: this.healthStore.readStorageStatus(),
 			});
 		}

@@ -1,11 +1,5 @@
-import type {
-	PolicyUpdatedMessage,
-	PresenceClearedMessage,
-	PresenceUpdatedMessage,
-	ServerControlMessage,
-	SocketSession,
-	StorageStatusUpdatedMessage,
-} from "../types";
+import type { SocketSession } from "../../../engine";
+import type { PolicyUpdatedMessage, PresenceClearedMessage, PresenceUpdatedMessage, ServerControlMessage, StorageStatusUpdatedMessage } from "./responses";
 
 export abstract class SocketBroadcaster<Socket> {
 	protected abstract socketsForBroadcast(): Iterable<Socket>;
@@ -13,12 +7,12 @@ export abstract class SocketBroadcaster<Socket> {
 	protected abstract connectionIdFor(socket: Socket): string | null;
 	protected abstract trySend(socket: Socket, encoded: string): boolean;
 
-	broadcastStorageStatus(message: StorageStatusUpdatedMessage): void {
-		this.sendTo(this.socketsForBroadcast(), message, (socket) => this.sessionForBroadcast(socket)?.wantsStorageStatus === true);
+	broadcastStorageStatus(update: Omit<StorageStatusUpdatedMessage, "type">): void {
+		this.sendTo(this.socketsForBroadcast(), { type: "storage_status_updated", ...update }, (socket) => this.sessionForBroadcast(socket)?.wantsStorageStatus === true);
 	}
 
-	broadcastPolicyUpdated(message: PolicyUpdatedMessage): void {
-		this.sendTo(this.socketsForBroadcast(), message);
+	broadcastPolicyUpdated(update: Omit<PolicyUpdatedMessage, "type">): void {
+		this.sendTo(this.socketsForBroadcast(), { type: "policy_updated", ...update });
 	}
 
 	broadcastExcept(excludedConnectionId: string, message: ServerControlMessage): void {

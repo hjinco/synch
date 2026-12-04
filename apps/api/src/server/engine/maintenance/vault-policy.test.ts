@@ -5,7 +5,7 @@ import {
 	closeAllTestSqliteCoordinators,
 	createSqliteCoordinator,
 } from "../../../../test/helpers/sqlite-coordinator";
-import type { VaultStateLimits } from "../types";
+import type { VaultStateLimits } from "..";
 
 afterEach(() => {
 	closeAllTestSqliteCoordinators();

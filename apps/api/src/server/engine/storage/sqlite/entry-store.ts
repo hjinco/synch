@@ -5,10 +5,7 @@ import type {
 import { eq } from "drizzle-orm";
 
 import * as doSchema from "../../../db/do";
-import type {
-	DeletedEntryPageCursor,
-	EntryStatePageCursor,
-} from "../../types";
+import type { DeletedEntryPageCursor, EntryStatePageCursor } from "../../history/types";
 import type {
 	CurrentEntryRow,
 	DeletedEntryListRow,

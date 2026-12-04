@@ -1,6 +1,6 @@
 import type { ZodError } from "zod";
-import type { SessionErrorMessage } from "../../../engine";
-import { clientControlMessageSchema } from "../../../engine";
+import type { SessionErrorMessage } from "./responses";
+import { clientControlMessageSchema } from "./requests";
 
 export function parseClientControlMessage(value: unknown) {
 	return clientControlMessageSchema.safeParse(value);

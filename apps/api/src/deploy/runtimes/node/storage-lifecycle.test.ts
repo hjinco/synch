@@ -37,8 +37,6 @@ describe("sqlite backend: storage lifecycle", () => {
 		const { sqlite, mutationService, cursorStore, entryStore } =
 			await createSqliteCoordinator();
 		await mutationService.commitMutations(testSession(), {
-			type: "commit_mutations",
-			requestId: "req-1",
 			mutations: [
 				{
 					mutationId: "m1",
