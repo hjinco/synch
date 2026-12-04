@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
 	applySubscriptionPlanLimitOverrides,
 	getSubscriptionPlanPolicy,
-	subscriptionAccessPlanId,
-	subscriptionBillingInterval,
+	subscriptionAccess,
 	subscriptionGrantsAccess,
 } from "./policy";
+
+const now = Date.UTC(2026, 4, 1);
 
 describe("subscription plan policies", () => {
 	it("keeps plan limits when organization overrides are null", () => {
@@ -33,31 +34,21 @@ describe("subscription plan policies", () => {
 	});
 
 	it("keeps period-scoped subscription access until the paid period ends", () => {
-		const future = new Date(Date.now() + 60_000);
-		const past = new Date(Date.now() - 60_000);
+		const future = new Date(now + 60_000);
+		const past = new Date(now - 60_000);
 
-		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: future })).toBe(
-			true,
-		);
-		expect(subscriptionGrantsAccess({ status: "past_due", periodEnd: future })).toBe(
-			true,
-		);
-		expect(subscriptionGrantsAccess({ status: "unpaid", periodEnd: future })).toBe(
-			true,
-		);
-		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: past })).toBe(
-			false,
-		);
-		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: null })).toBe(
-			false,
-		);
+		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: future }, now)).toBe(true);
+		expect(subscriptionGrantsAccess({ status: "past_due", periodEnd: future }, now)).toBe(true);
+		expect(subscriptionGrantsAccess({ status: "unpaid", periodEnd: future }, now)).toBe(true);
+		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: past }, now)).toBe(false);
+		expect(subscriptionGrantsAccess({ status: "canceled", periodEnd: null }, now)).toBe(false);
 	});
 
 	it("maps subscriptions to plan ids and billing intervals through product ids", () => {
 		const subscription = {
 			productId: "starter-annual-product",
 			status: "active",
-			periodEnd: new Date(Date.now() + 60_000),
+			periodEnd: new Date(now + 60_000),
 		};
 		const config = {
 			productIdsByPlanId: {
@@ -68,13 +59,11 @@ describe("subscription plan policies", () => {
 			},
 		};
 
-		expect(subscriptionAccessPlanId(subscription, config)).toBe("starter");
-		expect(subscriptionBillingInterval(subscription, config)).toBe("annual");
-		expect(
-			subscriptionAccessPlanId(
-				{ ...subscription, productId: "other-product" },
-				config,
-			),
-		).toBeNull();
+		expect(subscriptionAccess(subscription, config, now)).toEqual({
+			planId: "starter",
+			billingInterval: "annual",
+		});
+		expect(subscriptionAccess({ ...subscription, productId: "other-product" }, config, now)).toBeNull();
+		expect(subscriptionAccess(subscription, config, subscription.periodEnd.getTime())).toBeNull();
 	});
 });

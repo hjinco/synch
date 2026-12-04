@@ -1,21 +1,16 @@
-import type { SubscriptionAccessReader } from "../subscription";
-import type { BillingApplicationConfig } from "./billing";
-import type { BillingAccountStore } from "./billing-account-store";
-import type { BillingProvider } from "./billing-provider";
-import type { BillingSubscriptionStore } from "./billing-subscription-store";
+import type { BillingApplicationConfig } from "./types";
+import type { BillingAccountStore, BillingSubscriptionStore } from "./storage/contracts";
+import type { BillingProvider } from "./provider";
 import { createCheckout } from "./checkout";
 import { changeSubscriptionPlan } from "./change-plan";
 import { createCustomerPortalSession } from "./customer-portal";
 import { readBillingStatus } from "./status";
 
-export type BillingServiceConfig = BillingApplicationConfig;
-
-export type BillingDependencies = {
+type BillingDependencies = {
 	accountStore: BillingAccountStore;
 	subscriptionStore: BillingSubscriptionStore;
 	provider: BillingProvider;
-	subscriptionAccessReader: SubscriptionAccessReader;
-	config: BillingServiceConfig;
+	config: BillingApplicationConfig;
 };
 
 export function createBillingOperations(deps: BillingDependencies) {

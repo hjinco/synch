@@ -1,11 +1,10 @@
 import { and, desc, eq } from "drizzle-orm";
 
-import type { AppDb } from "../../db/client";
-import { readDefaultOrganizationIdForUser } from "../../db/default-organization";
-import * as schema from "../../db/d1";
-import type { OrganizationSubscriptionStatus, PolarSubscriptionUpsertInput } from "./billing";
-import type { BillingAccountStore } from "./billing-account-store";
-import type { BillingSubscriptionStore } from "./billing-subscription-store";
+import type { AppDb } from "../../../db/client";
+import { readDefaultOrganizationIdForUser } from "../../../db/default-organization";
+import * as schema from "../../../db/d1";
+import type { OrganizationSubscriptionStatus, PolarSubscriptionUpsertInput } from "../types";
+import type { BillingAccountStore, BillingSubscriptionStore } from "./contracts";
 
 export class DrizzleBillingStore implements BillingAccountStore, BillingSubscriptionStore {
 	constructor(private readonly db: AppDb) {}

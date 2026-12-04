@@ -10,7 +10,7 @@ import {
 	type AuthPlugin,
 	type SessionReader,
 } from "../modules/auth";
-import type { AuthProviders } from "../modules/auth/page-data";
+import type { AuthProviders } from "../modules/auth/pages/data";
 
 export type AuthFeature = {
 	providers: AuthProviders;

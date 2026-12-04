@@ -1,7 +1,7 @@
 import {
 	BillingApplicationError,
 	type BillingApplicationErrorCode,
-} from "./billing-errors";
+} from "./errors";
 
 const billingErrors = {
 	organization_required: { status: 400, message: "user has no organization" },

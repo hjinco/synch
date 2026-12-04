@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { SubscriptionPolicyRefreshConsumer } from "./subscription-policy-refresh-consumer";
+import { SubscriptionPolicyRefreshConsumer } from "./consumer";
 
 describe("SubscriptionPolicyRefreshConsumer", () => {
 	it("refreshes organization policy and acknowledges the queue message", async () => {

@@ -1,13 +1,13 @@
 import { createPolar, errors, type models, type Polar } from "@polar-sh/sdk/2026-10";
 
-import type { BillingProvider } from "../billing-provider";
+import type { BillingProvider } from "../provider";
 import type {
 	BillingProviderConfig,
 	CheckoutResult,
 	CustomerPortalResult,
 	PolarSubscriptionUpsertInput,
-} from "../billing";
-import { BillingApplicationError } from "../billing-errors";
+} from "../types";
+import { BillingApplicationError } from "../errors";
 
 type Subscription = models.Subscription;
 

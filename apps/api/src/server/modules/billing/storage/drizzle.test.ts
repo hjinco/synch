@@ -1,23 +1,11 @@
-import { createClient, type Client } from "@libsql/client";
-import { drizzle } from "drizzle-orm/libsql";
-import { migrate } from "drizzle-orm/libsql/migrator";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-
-import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
-import * as schema from "../../db/d1";
-import type { PolarSubscriptionUpsertInput } from "./billing";
-import { DrizzleBillingStore } from "./drizzle-billing-store";
-
-let client: Client;
-afterEach(() => client?.close());
+import { describe, expect, it } from "vitest";
+import { createTestAccountDb } from "../../../../../test/helpers/account-db";
+import * as schema from "../../../db/d1";
+import type { PolarSubscriptionUpsertInput } from "../types";
+import { DrizzleBillingStore } from "./drizzle";
 
 async function setup() {
-	client = createClient({ url: ":memory:" });
-	await migrate(drizzle(client), {
-		migrationsFolder: fileURLToPath(new URL("../../../../drizzle", import.meta.url).href),
-	});
-	const db = createLibsqlDb(client);
+	const db = await createTestAccountDb();
 	await db.insert(schema.organization).values(["org-a", "org-b"].map((id) => ({
 		id, name: id, slug: id, createdAt: new Date(),
 	})));

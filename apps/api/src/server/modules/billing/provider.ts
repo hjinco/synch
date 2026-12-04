@@ -2,7 +2,7 @@ import type {
 	CheckoutResult,
 	CustomerPortalResult,
 	PolarSubscriptionUpsertInput,
-} from "./billing";
+} from "./types";
 import type {
 	PaidSubscriptionPlanId,
 	SubscriptionBillingInterval,

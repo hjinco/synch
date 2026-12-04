@@ -24,7 +24,7 @@ adapters and runtime entrypoints.
 Group operations by feature. Keep policy functions independent of HTTP, databases
 and provider SDKs. Share queries where operations need the same persistence rules.
 Import other modules through their public entrypoints. The browser reads auth page
-data through `modules/auth/page-data`. Only Managed loads `modules/billing/managed`.
+data through `modules/auth/pages/data`. Only Managed loads `modules/billing/managed`.
 
 Each vault has one engine instance. The engine owns its SQLite transactions,
 access decisions and maintenance work. It receives the access snapshot, plan

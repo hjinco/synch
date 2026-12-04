@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { getSubscriptionPlanPolicy } from "./policy";
-import { CoordinatorVaultPolicyWriter } from "./coordinator-vault-policy-writer";
+import { CoordinatorVaultPolicyWriter } from "./coordinator";
 
 describe("CoordinatorVaultPolicyWriter", () => {
 	it("turns non-2xx coordinator responses into adapter failures", async () => {

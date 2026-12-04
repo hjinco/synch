@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { isOidcRequest } from "./oidc-request";
+import { isOidcRequest } from "./request";
 
 it.each([
 	["/callback/oidc", "GET", undefined, true],

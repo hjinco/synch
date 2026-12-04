@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { installFailingFetch } from "./fake-idp-fetch";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 

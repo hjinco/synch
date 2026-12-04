@@ -6,7 +6,7 @@ import {
 	OIDC_DIAGNOSTIC_DEDUP_WINDOW_MS,
 	type OidcDiagnosticDedupState,
 	type TimeWindowGateState,
-} from "./oidc-diagnostics";
+} from "./diagnostics";
 
 const DISCOVERY_FAILURE_KEY = "discovery-fetch-failure:oidc";
 const OTHER_PROVIDER_KEY = "discovery-fetch-failure:other-provider";

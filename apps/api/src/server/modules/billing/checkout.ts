@@ -1,18 +1,27 @@
+import { type StatusDependencies, readOrganizationBillingStatus } from "./status";
+import type { BillingProvider } from "./provider";
+import type { BillingAccountStore } from "./storage/contracts";
 import type { SubscriptionBillingInterval, SubscriptionPlanId } from "../subscription";
 import { isCheckoutPlanId } from "./policy";
-import type { CheckoutResult } from "./billing";
-import { BillingApplicationError } from "./billing-errors";
-import type { BillingDependencies } from "./billing-service";
+import type { CheckoutResult } from "./types";
+import { BillingApplicationError } from "./errors";
 import { requireBillingManager } from "./membership";
-import { readOrganizationBillingStatus } from "./status";
 
-export async function createCheckout(deps: BillingDependencies, input: {
-	userId: string;
-	organizationId?: string;
-	email: string;
-	planId: SubscriptionPlanId;
-	billingInterval?: SubscriptionBillingInterval;
-}): Promise<CheckoutResult> {
+type CheckoutDependencies = StatusDependencies & {
+	accountStore: BillingAccountStore;
+	provider: Pick<BillingProvider, "createCheckout">;
+};
+
+export async function createCheckout(
+	deps: CheckoutDependencies,
+	input: {
+		userId: string;
+		organizationId?: string;
+		email: string;
+		planId: SubscriptionPlanId;
+		billingInterval?: SubscriptionBillingInterval;
+	},
+): Promise<CheckoutResult> {
 	const billingInterval = input.billingInterval ?? "monthly";
 	const organizationId = await requireBillingManager(deps, input.userId, input.organizationId);
 	if (!isCheckoutPlanId(input.planId)) {
@@ -20,16 +29,12 @@ export async function createCheckout(deps: BillingDependencies, input: {
 	}
 
 	const planId = input.planId;
-	const productId =
-		deps.config.productIdsByPlanId?.[planId]?.[billingInterval];
+	const productId = deps.config.productIdsByPlanId?.[planId]?.[billingInterval];
 	if (!productId) {
-		throw new Error(
-			`Polar product ID is not configured for ${planId} ${billingInterval}`,
-		);
+		throw new Error(`Polar product ID is not configured for ${planId} ${billingInterval}`);
 	}
 
-	const billingStatus =
-		await readOrganizationBillingStatus(deps, organizationId);
+	const billingStatus = await readOrganizationBillingStatus(deps, organizationId);
 	if (billingStatus.active) {
 		throw new BillingApplicationError("subscription_already_active");
 	}

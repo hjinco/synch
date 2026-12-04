@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { describe, expect, it, vi } from "vitest";
 import { createPolarWebhookPlugin } from "./polar-webhook-plugin";
-import type { BillingSubscriptionStore } from "../billing-subscription-store";
+import type { BillingSubscriptionStore } from "../storage/contracts";
 
 const secretBytes = Buffer.from("polar-webhook-test-secret");
 const secret = `whsec_${secretBytes.toString("base64")}`;

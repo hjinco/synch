@@ -3,6 +3,7 @@ import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/man
 import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
 import {
 	CoordinatorVaultPolicyWriter,
+	createPolicyRefresh,
 	SubscriptionPolicyRefreshConsumer,
 } from "../../../server/modules/subscription";
 import { CoordinatorClient } from "../../../server/modules/sync";
@@ -30,10 +31,11 @@ export function createQueueConsumer(env: ManagedEnv): QueueConsumer {
 	const db = createDb(env.DB);
 	const coordinatorClient = new CoordinatorClient(env.SYNC_COORDINATOR);
 	const vaults = new DrizzleVaultStore(db);
-	const subscriptions = managedPolicy(db, readPolarProductIdsByPlanId(env), {
-		vaultReader: vaults,
-		vaultPolicyWriter: new CoordinatorVaultPolicyWriter(coordinatorClient),
-	});
+	const subscriptions = createPolicyRefresh(
+		managedPolicy(db, readPolarProductIdsByPlanId(env)),
+		vaults,
+		new CoordinatorVaultPolicyWriter(coordinatorClient),
+	);
 	const notifications = env.RETENTION_NOTIFICATION_QUEUE
 		? new CloudflareVaultRetentionEmailQueue(env.RETENTION_NOTIFICATION_QUEUE)
 		: undefined;

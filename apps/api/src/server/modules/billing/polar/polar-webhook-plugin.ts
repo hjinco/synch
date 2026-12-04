@@ -2,8 +2,8 @@ import { polar, webhooks } from "@polar-sh/better-auth";
 import { createPolarCore, type models } from "@polar-sh/sdk/2026-10";
 import type { BetterAuthPlugin } from "better-auth";
 
-import type { BillingProviderConfig } from "../billing";
-import type { BillingSubscriptionStore } from "../billing-subscription-store";
+import type { BillingProviderConfig } from "../types";
+import type { BillingSubscriptionStore } from "../storage/contracts";
 import {
 	organizationIdFromPolarSubscription,
 	toPolarSubscriptionUpsertInput,

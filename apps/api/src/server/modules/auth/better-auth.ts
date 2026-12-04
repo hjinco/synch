@@ -14,14 +14,13 @@ import { eq } from "drizzle-orm";
 import type { AppDb } from "../../db/client";
 import * as schema from "../../db/d1";
 import { readDefaultOrganizationIdForUser } from "../../db/default-organization";
-import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc-diagnostics";
+import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc/diagnostics";
 import {
-	isAllowlistExemptSource,
-	isEmailAllowed,
+	signInError,
 	parseAllowedEmails,
 	SIGN_UP_EMAIL_NOT_ALLOWED,
 } from "./policies/allowed-emails";
-import type { OidcProviderConfig } from "./policies/oidc";
+import type { OidcProviderConfig } from "./oidc/config";
 import { defaultOrganizationSlug } from "./policies/organization";
 
 import type { EmailSender } from "../../platform/email";
@@ -87,46 +86,15 @@ export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 		},
 		user: {
 			validateUserInfo: async ({ user, source }) => {
-				// validateUserInfo is used here -- rather than the previous
-				// databaseHooks.user.create.before throw -- because it is the only
-				// hook that receives source.method and source.oauth.providerId,
-				// which isAllowlistExemptSource needs to recognize a sign-up the
-				// configured OIDC provider vouches for. The identity provider is the
-				// authority for identities it asserts, so a sign-up federated
-				// through the configured OIDC provider bypasses the email allowlist;
-				// every other creation path (password, and any future auth method
-				// Better Auth adds) stays gated.
-				// Check the current provider assertion on both signup and returning login.
-				if (source.method === "oauth" && user.emailVerified !== true) {
-					return {
-						error: "email_not_verified",
-						errorDescription: "Verify your email with your sign-in provider before signing in.",
-					};
-				}
-				if (source.action !== "create-user" || isAllowlistExemptSource(source)) {
-					return;
-				}
-				if (
-					allowedEmails &&
-					(typeof user.email !== "string" || !isEmailAllowed(user.email, allowedEmails))
-				) {
-					// The rejected email is attacker-supplied input (this hook runs
-					// before any credential is verified), so it must never reach the
-					// log -- only the stable rejection code and the method that was
-					// attempted, which is exactly enough for an operator to see that
-					// the allowlist is doing its job without exposing who tried it.
-					const key = `allowlist-rejection:${SIGN_UP_EMAIL_NOT_ALLOWED.code}:${source.method}`;
+				const rejection = signInError(user, source, allowedEmails);
+				if (rejection?.error === SIGN_UP_EMAIL_NOT_ALLOWED.code) {
+					// Never log the submitted address.
+					const key = `allowlist-rejection:${rejection.error}:${source.method}`;
 					if (shouldEmitOidcDiagnostic(key)) {
-						recordOidcDiagnostic(key, {
-							code: SIGN_UP_EMAIL_NOT_ALLOWED.code,
-							method: source.method,
-						});
+						recordOidcDiagnostic(key, { code: rejection.error, method: source.method });
 					}
-					return {
-						error: SIGN_UP_EMAIL_NOT_ALLOWED.code,
-						errorDescription: SIGN_UP_EMAIL_NOT_ALLOWED.message,
-					};
 				}
+				return rejection;
 			},
 		},
 		session: {

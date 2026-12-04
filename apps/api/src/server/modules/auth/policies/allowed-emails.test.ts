@@ -5,7 +5,7 @@ import {
 	isEmailAllowed,
 	parseAllowedEmails,
 } from "./allowed-emails";
-import { OIDC_PROVIDER_ID } from "./oidc";
+import { OIDC_PROVIDER_ID } from "../oidc/config";
 
 describe("allowed sign-up emails", () => {
 	it("leaves sign-up unrestricted when the setting is absent or blank", () => {

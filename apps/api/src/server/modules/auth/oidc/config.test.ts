@@ -4,7 +4,7 @@ import {
 	MissingOidcVariablesError,
 	type OidcEnvInput,
 	parseOidcProviderConfig,
-} from "./oidc";
+} from "./config";
 
 const fullInput: OidcEnvInput = {
 	discoveryUrl: "https://idp.example.com/oidc",

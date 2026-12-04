@@ -1,5 +1,5 @@
-import type { SubscriptionPlanPolicy } from "./subscription-policy";
-import type { VaultPolicyWriter } from "./vault-policy-writer";
+import type { SubscriptionPlanPolicy } from "./policy";
+import type { VaultPolicyWriter } from "./refresh";
 
 export type VaultPolicyTransport = {
 	applyVaultPolicy(

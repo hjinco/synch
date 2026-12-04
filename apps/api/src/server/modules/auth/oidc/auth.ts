@@ -1,6 +1,6 @@
-import type { BetterAuth } from "./better-auth";
-import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc-diagnostics";
-import type { OidcProviderConfig } from "./policies/oidc";
+import type { BetterAuth } from "../better-auth";
+import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./diagnostics";
+import type { OidcProviderConfig } from "./config";
 
 export const OIDC_INIT_WAIT_MS = 3_000;
 export const OIDC_RETRY_COOLDOWN_MS = 2_000;

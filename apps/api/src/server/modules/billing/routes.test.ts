@@ -10,7 +10,7 @@ import { createRequireTrustedWriteOrigin } from "../../platform/http/trusted-wri
 import { apiError, onError } from "../../http/errors";
 import { registerBillingRoutes } from "./routes";
 import type { BillingService } from ".";
-import { BillingApplicationError } from "./billing-errors";
+import { BillingApplicationError } from "./errors";
 import { mapBillingApplicationError } from "./error-mapper";
 
 const trustedOrigin = "https://app.example";

@@ -1,6 +1,5 @@
-import type { QueueDelivery } from "../../../platform/queue";
-import type { RefreshOrganizationPolicy } from "../refresh-organization-policy";
-import type { SubscriptionPolicyRefreshMessage } from "../subscription-policy-refresh-message";
+import type { QueueDelivery } from "../../platform/queue";
+import type { RefreshOrganizationPolicy, SubscriptionPolicyRefreshMessage } from "./refresh";
 
 export class SubscriptionPolicyRefreshConsumer {
 	constructor(

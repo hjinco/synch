@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	MissingOidcVariablesError,
 	type OidcProviderConfig,
-} from "../../server/modules/auth/policies/oidc";
+} from "../../server/modules/auth/oidc/config";
 import { type CloudflareRuntimeEnv, parseCloudflareHttpConfig } from "../runtimes/cloudflare/config";
 import { parseNodeServerConfig } from "../targets/node-community/config";
 

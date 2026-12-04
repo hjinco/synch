@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { uniqueId } from "../../helpers/api";
 import type { FakeIdp } from "../../helpers/fake-idp";
 import {

@@ -5,7 +5,7 @@ import { registerSharingRoutes } from "../modules/sharing";
 
 import type { AuthHttpHandler, SessionReader } from "../modules/auth";
 import { registerAuthPageRoutes, registerAuthRoutes } from "../modules/auth";
-import type { AuthProviders } from "../modules/auth/page-data";
+import type { AuthProviders } from "../modules/auth/pages/data";
 import { registerPluginVersionRoutes } from "../modules/plugin-version";
 import { registerRedirectRoutes } from "../modules/redirect";
 import type { CoordinatorClient, DownloadBlob, IssueSyncToken, UploadBlob } from "../modules/sync";

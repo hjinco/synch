@@ -6,9 +6,9 @@ export type {
 	CustomerPortalResult,
 	OrganizationSubscriptionStatus,
 	PolarSubscriptionUpsertInput
-} from "./billing";
-export { BillingApplicationError } from "./billing-errors";
-export type { BillingApplicationErrorCode } from "./billing-errors";
-export type { BillingService } from "./billing-service";
+} from "./types";
+export { BillingApplicationError } from "./errors";
+export type { BillingApplicationErrorCode } from "./errors";
+export type { BillingService } from "./service";
 export { mapBillingApplicationError } from "./error-mapper";
 export { registerBillingRoutes } from "./routes";

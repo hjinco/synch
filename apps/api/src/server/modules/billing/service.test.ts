@@ -6,12 +6,10 @@ const polarMocks = vi.hoisted(() => ({
 	updatePolarSubscriptionProduct: vi.fn(),
 }));
 
-import type { BillingAccountStore } from "./billing-account-store";
-import type { BillingSubscriptionStore } from "./billing-subscription-store";
-import type { BillingApplicationConfig } from "./billing";
-import { createBillingOperations } from "./billing-service";
+import type { BillingAccountStore, BillingSubscriptionStore } from "./storage/contracts";
+import type { BillingApplicationConfig } from "./types";
+import { createBillingOperations } from "./service";
 import type { SubscriptionBillingInterval, SubscriptionPlanId, SubscriptionProductIdsByPlanId } from "../subscription";
-import { SubscriptionService } from "../subscription/subscription-service";
 
 describe("createBillingOperations", () => {
 	beforeEach(() => {
@@ -234,6 +232,38 @@ describe("createBillingOperations", () => {
 			code: "plan_not_available",
 		});
 		expect(polarMocks.createPolarCheckout).not.toHaveBeenCalled();
+	});
+
+	it("preserves a null period end when a more recently updated subscription has expired", async () => {
+		const service = createBillingService(fakeBillingRepository({
+			defaultOrganizationId: "org-1",
+			subscriptions: [
+				{
+					productId: "starter-monthly-product",
+					polarSubscriptionId: "expired",
+					status: "canceled",
+					periodEnd: new Date("2026-05-07T00:00:00Z"),
+					cancelAtPeriodEnd: true,
+					updatedAt: new Date(),
+				},
+				{
+					productId: "starter-annual-product",
+					polarSubscriptionId: "current",
+					status: "active",
+					periodEnd: null,
+					cancelAtPeriodEnd: false,
+					updatedAt: new Date("2026-05-06T00:00:00Z"),
+				},
+			],
+		}));
+
+		await expect(service.readBillingStatus("user-1")).resolves.toMatchObject({
+			active: true,
+			billingInterval: "annual",
+			status: "active",
+			cancelAtPeriodEnd: false,
+			periodEnd: null,
+		});
 	});
 
 	it("reports starter billing status for a matching active product subscription", async () => {
@@ -655,7 +685,6 @@ function createBillingService(
 			updateSubscriptionProduct: polarMocks.updatePolarSubscriptionProduct,
 			createCustomerPortalSession: polarMocks.createPolarCustomerPortalSession,
 		} as never,
-		subscriptionAccessReader: new SubscriptionService(),
 		config: {
 			productIdsByPlanId,
 			publicBaseUrl: "https://api.synch.example",

@@ -1,11 +1,11 @@
 export { createBetterAuth } from "./better-auth";
 export type { AuthFeatureConfig, AuthPlugin } from "./better-auth";
-export { OIDC_RETRY_COOLDOWN_MS, createOidcAuth } from "./oidc-auth";
-export { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc-diagnostics";
-export { isOidcRequest } from "./oidc-request";
-export { registerAuthPageRoutes } from "./page-routes";
-export { MissingOidcVariablesError, parseOidcProviderConfig } from "./policies/oidc";
-export type { OidcEnvInput, OidcProviderConfig } from "./policies/oidc";
+export { OIDC_RETRY_COOLDOWN_MS, createOidcAuth } from "./oidc/auth";
+export { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc/diagnostics";
+export { isOidcRequest } from "./oidc/request";
+export { registerAuthPageRoutes } from "./pages/routes";
+export { MissingOidcVariablesError, parseOidcProviderConfig } from "./oidc/config";
+export type { OidcEnvInput, OidcProviderConfig } from "./oidc/config";
 export { requiresSignUpAllowlist } from "./policies/sign-up-allowlist";
 export { registerAuthRoutes } from "./routes";
 export type { AuthHttpHandler } from "./routes";

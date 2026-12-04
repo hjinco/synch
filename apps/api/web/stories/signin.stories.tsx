@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse, delay } from "msw";
 import { userEvent, within } from "storybook/test";
-import type { AuthProviders } from "../../src/server/modules/auth/page-data";
+import type { AuthProviders } from "../../src/server/modules/auth/pages/data";
 import { AuthPage } from "../src/pages/auth";
 import { english, json } from "./mocks";
 

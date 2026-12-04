@@ -1,15 +1,16 @@
+import { createPolicyRefresh } from "./refresh";
 import { describe, expect, it, vi } from "vitest";
 
 import { getSubscriptionPlanPolicy } from "./policy";
-import type { SubscriptionPolicyDataReader } from "./subscription-policy-data-reader";
-import { SubscriptionService } from "./subscription-service";
+import type { SubscriptionPolicyDataReader } from "./storage";
+import { SubscriptionService } from "./service";
 
 describe("SubscriptionService", () => {
 	describe("readOrganizationPolicy", () => {
 		it("uses the hosted free policy when no persistence reader is configured", async () => {
-			await expect(
-				new SubscriptionService().readOrganizationPolicy("org-1"),
-			).resolves.toEqual(getSubscriptionPlanPolicy("free"));
+			await expect(new SubscriptionService().readOrganizationPolicy("org-1")).resolves.toEqual(
+				getSubscriptionPlanPolicy("free"),
+			);
 		});
 
 		it("uses the starter policy for a matching active product subscription", async () => {
@@ -19,7 +20,7 @@ describe("SubscriptionService", () => {
 						{
 							productId: "starter-annual-product",
 							status: "active",
-							periodEnd: new Date(Date.now() + 60_000),
+							periodEnd: null,
 						},
 					],
 				}),
@@ -43,7 +44,7 @@ describe("SubscriptionService", () => {
 						{
 							productId: "other-product",
 							status: "active",
-							periodEnd: new Date(Date.now() + 60_000),
+							periodEnd: null,
 						},
 					],
 				}),
@@ -89,7 +90,7 @@ describe("SubscriptionService", () => {
 						{
 							productId: "starter-annual-product",
 							status: "active",
-							periodEnd: new Date(Date.now() + 60_000),
+							periodEnd: null,
 						},
 					],
 				}),
@@ -99,11 +100,10 @@ describe("SubscriptionService", () => {
 						annual: "starter-annual-product",
 					},
 				},
-				vaultReader,
-				vaultPolicyWriter,
 			});
+			const refresh = createPolicyRefresh(service, vaultReader, vaultPolicyWriter);
 
-			await service.refreshOrganizationPolicy("org-1");
+			await refresh.refreshOrganizationPolicy("org-1");
 
 			expect(vaultReader.listActiveVaultIdsForOrganization).toHaveBeenCalledWith("org-1");
 			expect(vaultPolicyWriter.applyVaultPolicy).toHaveBeenCalledTimes(2);
@@ -119,12 +119,15 @@ describe("SubscriptionService", () => {
 					throw new Error("vault policy refresh failed");
 				}),
 			};
-			const service = new SubscriptionService({
-				vaultReader: { listActiveVaultIdsForOrganization: async () => ["vault-1"] },
+			const refresh = createPolicyRefresh(
+				new SubscriptionService(),
+				{ listActiveVaultIdsForOrganization: async () => ["vault-1", "vault-2"] },
 				vaultPolicyWriter,
-			});
-
-			await expect(service.refreshOrganizationPolicy("org-1")).rejects.toThrow();
+			);
+			await expect(refresh.refreshOrganizationPolicy("org-1")).rejects.toThrow(
+				"failed to refresh policy for 2 vault",
+			);
+			expect(vaultPolicyWriter.applyVaultPolicy).toHaveBeenCalledTimes(2);
 		});
 	});
 });

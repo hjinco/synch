@@ -21,7 +21,7 @@ export function createManagedApp(env: ManagedEnv, request: Request) {
 	const productIdsByPlanId = readPolarProductIdsByPlanId(env);
 	const policyReader = managedPolicy(deps.db, productIdsByPlanId);
 	if (!env.VAULT_PURGE_QUEUE) throw new Error("VAULT_PURGE_QUEUE binding is required");
-	const billing = managedBilling(deps.db, policyReader, {
+	const billing = managedBilling(deps.db, {
 		productIdsByPlanId,
 		accessToken: env.POLAR_ACCESS_TOKEN,
 		webhookSecret: env.POLAR_WEBHOOK_SECRET,

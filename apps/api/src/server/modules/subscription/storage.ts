@@ -2,8 +2,7 @@ import { desc, eq } from "drizzle-orm";
 
 import type { AppDb } from "../../db/client";
 import * as schema from "../../db/d1";
-import type { SubscriptionPolicyData } from "./subscription-policy-data";
-import type { SubscriptionPolicyDataReader } from "./subscription-policy-data-reader";
+import type { SubscriptionPolicyData } from "./policy";
 
 export class DrizzleSubscriptionPolicyDataReader
 	implements SubscriptionPolicyDataReader
@@ -39,4 +38,10 @@ export class DrizzleSubscriptionPolicyDataReader
 				: null,
 		};
 	}
+}
+
+export interface SubscriptionPolicyDataReader {
+	readOrganizationPolicyData(
+		organizationId: string,
+	): Promise<SubscriptionPolicyData>;
 }

@@ -1,16 +1,23 @@
-import type { CustomerPortalResult } from "./billing";
-import { BillingApplicationError } from "./billing-errors";
-import type { BillingDependencies } from "./billing-service";
+import type { BillingProvider } from "./provider";
+import type { BillingApplicationConfig, CustomerPortalResult } from "./types";
+import type { BillingAccountStore } from "./storage/contracts";
+import { BillingApplicationError } from "./errors";
 import { requireBillingManager } from "./membership";
 
-export async function createCustomerPortalSession(deps: BillingDependencies,
+type PortalDependencies = {
+	accountStore: BillingAccountStore;
+	provider: Pick<BillingProvider, "createCustomerPortalSession">;
+	config: Pick<BillingApplicationConfig, "wwwBaseUrl">;
+};
+
+export async function createCustomerPortalSession(
+	deps: PortalDependencies,
 	userId: string,
 	returnPath = "/billing",
 	selectedOrganizationId?: string,
 ): Promise<CustomerPortalResult> {
 	const organizationId = await requireBillingManager(deps, userId, selectedOrganizationId);
-	const polarCustomerId =
-		await deps.accountStore.readOrganizationPolarCustomerId(organizationId);
+	const polarCustomerId = await deps.accountStore.readOrganizationPolarCustomerId(organizationId);
 	if (!polarCustomerId) {
 		throw new BillingApplicationError("billing_customer_not_found");
 	}
