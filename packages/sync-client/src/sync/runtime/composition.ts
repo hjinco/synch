@@ -8,17 +8,17 @@ import type { SyncPullServiceDeps } from "../pull/pipeline";
 import { SyncPullService } from "../pull/pipeline";
 import { SyncPushService } from "../push/pipeline";
 import { WriteRecovery } from "../recovery/journal";
-import { SyncBlobClient } from "../remote/blob-client";
-import { SyncRealtimeClient } from "../remote/realtime-client";
-import { SyncAuthorizedRequestClient } from "../remote/request-client";
-import { TransferScheduler } from "../remote/transfer-scheduler";
+import { SyncAuthorizedRequestClient } from "../remote/access/request-client";
+import { SyncRealtimeClient } from "../remote/realtime/client";
+import { SyncBlobClient } from "../remote/transfer/blob-client";
+import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
 import {
   isExcludedByDeviceFileRules,
   shouldApplyRemoteVaultPath,
   shouldUseLatestRemoteVaultConfig,
 } from "../rules/vault-path-policy";
 import { SyncAutoLoop } from "../scheduler/loop";
-import type { SyncStore } from "../store/store";
+import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
 import type { SyncVaultFile } from "../vault/ports";
 import type { SyncEngineDeps } from "./contracts";

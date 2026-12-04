@@ -1,11 +1,10 @@
-import { metadataContextFromPendingMutation } from "../../sync/state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../sync/crypto/mutation-metadata";
 import { decryptSyncMetadata, encryptSyncMetadata } from "../../sync/crypto/crypto";
 import type {
   AcceptedPushMutationRow,
   BaseSyncEntryRow,
   CachedSyncBlobRow,
   DeferredSyncFile,
-  DeferredSyncFileStore,
   LocalSyncEntryRow,
   MarkEntryDirtyOptions,
   PendingMutationBlockedReason,
@@ -17,10 +16,9 @@ import type {
   SyncProgressCounts,
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
-  SyncStore,
   PullWriteIntent,
-  TextMergeJournal,
-} from "../../sync/store/store";
+} from "../../sync/store/records";
+import type { DeferredSyncFileStore, SyncStore, TextMergeJournal } from "../../sync/store/ports";
 
 interface EntryState {
   entryId: string;

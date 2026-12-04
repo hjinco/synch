@@ -1,5 +1,5 @@
 import { decryptSyncMetadata } from "../crypto/crypto";
-import type { EntryVersion, EntryVersionPageCursor, SyncRealtimeSession } from "../remote/realtime-client";
+import type { EntryVersion, EntryVersionPageCursor, SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncVersionHistoryServiceDeps } from "./contracts";
 
 const VERSION_RESTORE_PAGE_SIZE = 25;

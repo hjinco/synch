@@ -1,16 +1,15 @@
 import {
   createKeyTransferReceiver,
-  keyTransferVerificationCode,
-  encryptVaultKeyForReceiver,
   decryptTransferredVaultKey,
-  wrapRemoteVaultKeyWithPassword,
+  encryptVaultKeyForReceiver,
+  keyTransferVerificationCode,
   unwrapRemoteVaultKeyWithPassword,
-  validateVaultPassword,
-  type RemoteVaultKeyEnvelope,
+  wrapRemoteVaultKeyWithPassword,
   type KeyTransferEnvelope,
-  type KeyTransferContext,
+  type RemoteVaultKeyEnvelope,
 } from "@synch/vault-crypto";
 import { SharingClient, type VaultKeyRequest } from "./client";
+import { transferContext, validatePassword, verifyRecipient } from "./request";
 
 export interface StoredKeyReceiver {
   id: string;
@@ -34,19 +33,11 @@ export class SharingManager {
   private scope(vaultId: string) {
     return JSON.stringify([this.client.apiBaseUrl, this.userId, vaultId]);
   }
-  private context(request: VaultKeyRequest): KeyTransferContext {
-    return {
-      requestId: request.id,
-      vaultId: request.vaultId,
-      userId: request.userId,
-      accessVersion: request.accessVersion,
-    };
-  }
   async localRequest(vaultId: string): Promise<VaultKeyRequest | null> {
     const receiver = await this.secrets.read(this.scope(vaultId));
     if (!receiver || receiver.expiresAt <= Date.now()) return null;
     const request = await this.client.getRequest(vaultId, receiver.id);
-    this.verifyRecipient(request, vaultId, receiver);
+    verifyRecipient(request, vaultId, this.userId, receiver);
     return request;
   }
   async begin(vaultId: string): Promise<VaultKeyRequest> {
@@ -66,7 +57,7 @@ export class SharingManager {
       receiver.id,
       receiver.publicKey,
     );
-    this.verifyRecipient(request, vaultId, receiver);
+    verifyRecipient(request, vaultId, this.userId, receiver);
     if (request.status === "canceled" || request.expiresAt <= Date.now()) {
       await this.secrets.write(scope, null);
       throw new Error(
@@ -82,7 +73,7 @@ export class SharingManager {
   async verificationCode(request: VaultKeyRequest): Promise<string> {
     return keyTransferVerificationCode(
       request.publicKey,
-      this.context(request),
+      transferContext(request),
     );
   }
   async recipientVerificationCode(vaultId: string): Promise<string> {
@@ -114,7 +105,7 @@ export class SharingManager {
     const envelope = await encryptVaultKeyForReceiver(
       remoteVaultKey,
       request.publicKey,
-      this.context(request),
+      transferContext(request),
     );
     await this.client.approve(request, envelope);
   }
@@ -123,13 +114,13 @@ export class SharingManager {
     password: string,
     confirmPassword: string,
   ): Promise<void> {
-    this.validatePassword(password, confirmPassword);
+    validatePassword(password, confirmPassword);
     const scope = this.scope(vaultId);
     const receiver = await this.secrets.read(scope);
     if (!receiver || receiver.expiresAt <= Date.now())
       throw new Error("Start a new request on this device.");
     const request = await this.client.getRequest(vaultId, receiver.id);
-    this.verifyRecipient(request, vaultId, receiver);
+    verifyRecipient(request, vaultId, this.userId, receiver);
     if (
       request.expiresAt <= Date.now() ||
       !["approved", "completed"].includes(request.status)
@@ -150,7 +141,7 @@ export class SharingManager {
       key = await decryptTransferredVaultKey(
         JSON.parse(request.envelopeJson) as KeyTransferEnvelope,
         receiver.privateKey,
-        this.context(request),
+        transferContext(request),
       );
     }
     try {
@@ -174,31 +165,10 @@ export class SharingManager {
     password: string,
     confirmPassword: string,
   ): Promise<void> {
-    this.validatePassword(password, confirmPassword);
+    validatePassword(password, confirmPassword);
     const envelope = await wrapRemoteVaultKeyWithPassword(password, key, {
       binding: { vaultId, userId: this.userId },
     });
     await this.client.changePassword(vaultId, envelope);
-  }
-  private verifyRecipient(
-    request: VaultKeyRequest,
-    vaultId: string,
-    receiver: StoredKeyReceiver,
-  ) {
-    if (
-      request.id !== receiver.id ||
-      request.userId !== this.userId ||
-      request.vaultId !== vaultId ||
-      request.publicKey !== receiver.publicKey
-    )
-      throw new Error(
-        "The key request does not match this device and account.",
-      );
-  }
-  private validatePassword(password: string, confirmPassword: string) {
-    if (password !== confirmPassword)
-      throw new Error("Passwords do not match.");
-    const result = validateVaultPassword(password);
-    if (!result.ok) throw new Error(result.message);
   }
 }

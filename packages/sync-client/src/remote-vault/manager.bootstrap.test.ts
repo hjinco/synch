@@ -1,11 +1,7 @@
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createManager, remoteVaultSummary } from "./manager-test-helpers";
-import type {
-  RemoteVaultBootstrapResponse,
-  RemoteVaultSummaryResponse,
-  StoredRemoteVaultKeySecret,
-} from "./types";
+import { createManager, remoteVaultSummary } from "./__tests__/manager";
+import type { RemoteVaultBootstrapResponse, RemoteVaultSummaryResponse, StoredRemoteVaultKeySecret } from "./types";
 
 function bootstrapClient(createdWrapper: Awaited<ReturnType<typeof createPasswordWrappedRemoteVaultKey>>) {
   return {

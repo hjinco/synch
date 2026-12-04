@@ -1,5 +1,5 @@
 import type { SyncedEntryMetadata } from "../content/content";
-import type { PendingMutationRow } from "../store/store";
+import type { PendingMutationRow } from "../store/records";
 import type { SyncConflictPolicy } from "./conflict-policy";
 
 interface IncomingEntry {

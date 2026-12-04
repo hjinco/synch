@@ -1,11 +1,11 @@
 import type { SyncCryptoContext } from "../../crypto/crypto";
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
   LocalSyncEntryRow,
   RemoteSyncEntryRow,
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
-} from "../../store/store";
+} from "../../store/records";
 import type { SyncVaultFile, SyncVaultScanner } from "../../vault/ports";
 import { restoreScanBaselines } from "./baselines";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-client";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../protocol";
 import {
   createMutation,
   MockWebSocket,

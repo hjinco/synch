@@ -1,5 +1,5 @@
 import { withSyncState } from "../state/concurrency/coordinator";
-import type { PullWriteIntent } from "../store/store";
+import type { PullWriteIntent } from "../store/records";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 import { DownloadRecovery } from "./download";
 import { JournalFiles } from "./files";

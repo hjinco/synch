@@ -3,8 +3,8 @@ import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncRealtimeError } from "../../remote/realtime-client";
-import type { SyncStore } from "../../store/store";
+import { SyncRealtimeError } from "../../remote/realtime/protocol";
+import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession } from "./helpers";
 
 describe("SyncPushService retry uploads", () => {

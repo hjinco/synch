@@ -1,12 +1,12 @@
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
-import { testSession } from "../../../test-support/remote/realtime-session";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../../test-support/fixtures/sync";
+import { testSession } from "../../../test-support/remote/realtime-session";
 import {
   SyncRealtimeError,
   type CommitMutationPayload,
   type CommitMutationsResult,
   type SyncRealtimeSession,
-} from "../../remote/realtime-client";
+} from "../../remote/realtime/protocol";
 import type { PushPendingMutationsResult } from "../pipeline";
 import { SyncPushService, type SyncPushServiceDeps } from "../pipeline";
 
@@ -94,7 +94,7 @@ export function createPushService(
 
 export { createToken, TEST_VAULT_KEY };
 
-export { putTestBaseBlob } from "../../../test-support/fixtures/sync";
+  export { putTestBaseBlob } from "../../../test-support/fixtures/sync";
 
 export function pushResult(changes: Partial<PushPendingMutationsResult> = {}): PushPendingMutationsResult {
   return {

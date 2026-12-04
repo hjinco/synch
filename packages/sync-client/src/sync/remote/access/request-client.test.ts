@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HttpRequestInput, HttpResponseLike } from "../../http/request";
+import type { HttpRequestInput, HttpResponseLike } from "../../../http/request";
 import type { SyncTokenResponse } from "./client";
 import { SyncAuthorizedRequestClient } from "./request-client";
 

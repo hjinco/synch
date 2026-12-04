@@ -1,25 +1,17 @@
-export { createCommit, encryptRemoteMetadata, createRealtimeSession, remotePage, remoteCommit, singlePageSession, servePage, remotePages } from "../remote/entry-pages";
 export { createVaultAdapter } from "../memory/recording-vault";
-import {
-  createBlobClient,
-  encryptTestBlob,
-} from "../remote/blob-client";
+export { createCommit, createRealtimeSession, encryptRemoteMetadata, remoteCommit, remotePage, remotePages, servePage, singlePageSession } from "../remote/entry-pages";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
+import { createBlobClient, encryptTestBlob } from "../remote/blob-client";
 
-import {
-  createToken,
-  queueMutation,
-  syncedEntry,
-  TEST_VAULT_KEY,
-} from "../fixtures/sync";
 import { hashBytes } from "../../sync/content/content";
+import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixtures/sync";
 
 
 
-import type { SyncStore } from "../../sync/store/store";
-import type { SyncEventGateLike } from "../../sync/vault/event-gate";
 import type { PullOnceResult } from "../../sync/pull/pipeline";
 import { SyncPullService, type SyncPullServiceDeps } from "../../sync/pull/pipeline";
+import type { SyncStore } from "../../sync/store/ports";
+import type { SyncEventGateLike } from "../../sync/vault/event-gate";
 
 export type PullConflictSummary = {
   entryId: string;
@@ -153,5 +145,5 @@ export {
   createBlobClient,
   encryptedBlobs,
   encryptTestBlob,
-  hashText,
+  hashText
 } from "../remote/blob-client";

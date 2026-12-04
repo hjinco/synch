@@ -6,7 +6,7 @@ import type { ContentReservation } from "../content/content-runtime";
 import { decryptSyncBlob, encryptSyncBlob } from "../crypto/crypto";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import { LocalFilesChangedError } from "../state/concurrency/local-files-changed";
-import type { JournalBlob, RemoteWriteIntent } from "../store/store";
+import type { JournalBlob, RemoteWriteIntent } from "../store/records";
 import {
   renameVaultPath,
   replaceVaultTextIfUnchanged,

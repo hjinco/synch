@@ -2,19 +2,13 @@ import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../s
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { isPortableVaultPath } from "../../rules/portable-path";
-import {
-  shouldSyncVaultConfigPath,
-  type VaultConfigSyncRules,
-} from "../../rules/vault-config-rules";
+import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "../../rules/vault-config-rules";
 import type { SyncEventGate } from "../../vault/event-gate";
-import type { SyncBlobClient } from "../../remote/blob-client";
-import type { SyncTokenResponse } from "../../remote/client";
-import type { SyncStore } from "../../store/store";
-import type { SyncVaultWriter } from "../../vault/vault-writer";
-import {
-  removeVaultPathIfExists,
-  writeVaultBytes,
-} from "../../vault/vault-writer";
+import type { SyncBlobClient } from "../../remote/transfer/blob-client";
+import type { SyncTokenResponse } from "../../remote/access/client";
+import type { SyncStore } from "../../store/ports";
+import type { SyncVaultWriter } from "../../vault/ports";
+import { removeVaultPathIfExists, writeVaultBytes } from "../../vault/vault-writer";
 
 export interface ReapplyRemoteVaultConfigDeps extends SyncContentRuntimeDeps {
   store: SyncStore;

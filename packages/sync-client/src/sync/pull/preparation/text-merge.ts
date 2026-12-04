@@ -4,7 +4,7 @@ import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import { decodeUtf8 } from "../../content/content";
 import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncBlob, encryptSyncBlob, encryptSyncMetadata } from "../../crypto/crypto";
-import type { SyncEntryStateRow, TextMergeIntent } from "../../store/store";
+import type { SyncEntryStateRow, TextMergeIntent } from "../../store/records";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
 import { requireBlobId, type PlannedEntryState, type PreparedEntryBlob, type PreparedPendingMerge } from "../types";
 

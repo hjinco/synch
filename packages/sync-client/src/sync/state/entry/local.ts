@@ -1,4 +1,4 @@
-import type { LocalSyncEntryRow, RemoteSyncEntryRow } from "../../store/store";
+import type { LocalSyncEntryRow, RemoteSyncEntryRow } from "../../store/records";
 import type { SyncVaultFile } from "../../vault/ports";
 
 export type LocalFileStat = Pick<SyncVaultFile, "mtime" | "size">;

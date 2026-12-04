@@ -1,6 +1,6 @@
 import { decryptSyncMetadata } from "../../crypto/crypto";
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
-import type { PendingMutationRow } from "../../store/store";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
+import type { PendingMutationRow } from "../../store/records";
 import type { SyncVaultPathAliases } from "../../vault/ports";
 
 /** Content edits retain the remote spelling of a path mapped onto a shared

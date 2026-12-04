@@ -1,7 +1,7 @@
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
-import { SyncBlobUploadError } from "../../remote/blob-client";
-import type { PendingMutationRow } from "../../store/store";
+import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
+import type { PendingMutationRow } from "../../store/records";
 import type { PushMutationDeps } from "../types";
 
 export async function stageBlob(

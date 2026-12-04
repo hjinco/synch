@@ -1,7 +1,7 @@
 import { isRemoteVaultUnavailableError, type RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
 import type { PresenceSelection } from "../remote/presence";
-import type { SyncRealtimeSession } from "../remote/realtime-client";
+import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { RealtimeConnection } from "./connection";

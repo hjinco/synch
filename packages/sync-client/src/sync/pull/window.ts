@@ -1,5 +1,5 @@
 import { WriteRecovery } from "../recovery/journal";
-import type { SyncTokenResponse } from "../remote/client";
+import type { SyncTokenResponse } from "../remote/access/client";
 import {
   retrySyncStateWork,
   SyncStateChangedError,

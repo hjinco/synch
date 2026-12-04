@@ -1,8 +1,8 @@
-import type { DeferredSyncFile } from "../../store/store";
+import type { DeferredSyncFile } from "../../store/records";
 import type { PullEntryStateManifestItem, PullRollbackEvent } from "../types";
 import type { PullEntryStateWindowApplyResult } from "../contracts";
 import { validateManifestItem } from "../planning/planner";
-import type { SyncStore } from "../../store/store";
+import type { SyncStore } from "../../store/ports";
 
 type SelectionStore = Pick<SyncStore, "deferredFiles" | "getRemoteStateById">;
 

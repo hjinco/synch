@@ -1,15 +1,3 @@
-import type {
-  SyncBlobStore,
-  SyncConnectionStore,
-  SyncCursorStore,
-  SyncEntryStore,
-  SyncLocalEntryStore,
-  SyncMutationStore,
-  SyncPushAcceptanceStore,
-  SyncReconcileStore,
-  SyncRemoteEntryStore,
-  SyncStoreLifecycle,
-} from "./ports";
 import type { SyncedEntryMetadata } from "../content/content";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
@@ -18,15 +6,6 @@ export interface DeferredSyncFile {
   entryId: string;
   path: string;
   revision: number;
-}
-
-export interface DeferredSyncFileStore {
-  get(entryId: string): Promise<DeferredSyncFile | undefined>;
-  getMany(entryIds: string[]): Promise<(DeferredSyncFile | undefined)[]>;
-  list(): Promise<DeferredSyncFile[]>;
-  /** Atomically record the deferral and release any vacated remote path claim. */
-  put(files: DeferredSyncFile[]): Promise<void>;
-  remove(entryIds: string[]): Promise<void>;
 }
 
 export interface RemoteSyncEntryRow {
@@ -154,13 +133,6 @@ export interface RemoteWriteIntent {
 
 export type PullWriteIntent = TextMergeIntent | RemoteWriteIntent;
 
-export interface TextMergeJournal {
-  get(entryId: string): Promise<PullWriteIntent | undefined>;
-  listEntryIds(): Promise<string[]>;
-  put(intent: PullWriteIntent): Promise<void>;
-  remove(entryId: string): Promise<void>;
-}
-
 export interface MarkEntryDirtyOptions {
   requireBaseBlob?: boolean;
 }
@@ -200,20 +172,4 @@ export interface AcceptedPushMutationRow {
   localHash: string | null;
   acceptedAt: number;
   remoteCacheBlob?: CachedSyncBlobRow | null;
-}
-
-export interface SyncStore
-  extends SyncConnectionStore,
-    SyncRemoteEntryStore,
-    SyncLocalEntryStore,
-    SyncEntryStore,
-    SyncCursorStore,
-    SyncMutationStore,
-    SyncPushAcceptanceStore,
-    SyncReconcileStore,
-    SyncBlobStore,
-    SyncStoreLifecycle {
-  readonly textMerges: TextMergeJournal;
-  /** Present on hosts offering device-specific file selection. */
-  readonly deferredFiles?: DeferredSyncFileStore;
 }

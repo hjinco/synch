@@ -1,5 +1,5 @@
 import { decryptSyncMetadata } from "../crypto/crypto";
-import type { DeletedEntryPageCursor, PurgeDeletedEntryPayload } from "../remote/realtime-client";
+import type { DeletedEntryPageCursor, PurgeDeletedEntryPayload } from "../remote/realtime/protocol";
 import type {
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,

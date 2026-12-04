@@ -2,9 +2,9 @@ import { type ConflictFileWriter, getAvailableConflictCopyPath } from "../../con
 import type { SyncedEntryMetadata } from "../../content/content";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { SyncEntryStore, SyncMutationStore, SyncRemoteEntryStore } from "../../store/ports";
-import type { SyncEntryRow } from "../../store/store";
+import type { SyncEntryRow } from "../../store/records";
 import type { SyncVaultAccess, SyncVaultPathExclusions } from "../../vault/ports";
 
 import {

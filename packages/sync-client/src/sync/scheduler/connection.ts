@@ -8,7 +8,7 @@ import {
   type SyncRealtimeCallbacks,
   type SyncRealtimeSession,
   type SyncStorageStatus,
-} from "../remote/realtime-client";
+} from "../remote/realtime/protocol";
 import { isSyncPausedClose } from "../remote/sync-pause";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";

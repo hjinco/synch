@@ -1,4 +1,5 @@
-import type { PendingMutationRow, SyncStore } from "../../store/store";
+import type { PendingMutationRow } from "../../store/records";
+import type { SyncStore } from "../../store/ports";
 
 export function selectPending(
   store: Pick<SyncStore, "deferredFiles" | "listDirtyEntries" | "getDirtyEntryMutation">,

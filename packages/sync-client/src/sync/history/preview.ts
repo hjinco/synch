@@ -1,5 +1,5 @@
 import { decryptSyncBlob } from "../crypto/crypto";
-import type { EntryVersion } from "../remote/realtime-client";
+import type { EntryVersion } from "../remote/realtime/protocol";
 import type { SyncEntryVersionPreview, SyncVersionHistoryServiceDeps } from "./contracts";
 import { decryptVersionMetadata } from "./versions";
 

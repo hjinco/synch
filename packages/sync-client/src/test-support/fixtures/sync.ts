@@ -1,8 +1,9 @@
 import { hashBytes } from "../../sync/content/content";
 import type { SyncMetadataCryptoContext } from "../../sync/crypto/crypto";
 import { decryptSyncMetadata, encryptSyncMetadata } from "../../sync/crypto/crypto";
-import type { SyncTokenResponse } from "../../sync/remote/client";
-import type { PendingMutationRow, SyncEntryRow, SyncStore } from "../../sync/store/store";
+import type { SyncTokenResponse } from "../../sync/remote/access/client";
+import type { SyncStore } from "../../sync/store/ports";
+import type { PendingMutationRow, SyncEntryRow } from "../../sync/store/records";
 
 export const TEST_VAULT_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 

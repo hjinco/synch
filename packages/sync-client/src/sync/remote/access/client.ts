@@ -1,9 +1,9 @@
-import { requestAuthenticatedJson } from "../../http/authenticated-json";
+import { requestAuthenticatedJson } from "../../../http/authenticated-json";
 import {
   stripTrailingSlash,
   type HttpClient,
-} from "../../http/request";
-import { remoteVaultUnavailableFromApiError } from "../../remote-vault/unavailable";
+} from "../../../http/request";
+import { remoteVaultUnavailableFromApiError } from "../../../remote-vault/unavailable";
 
 export interface SyncTokenResponse {
   token: string;

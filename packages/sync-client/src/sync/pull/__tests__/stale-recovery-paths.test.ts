@@ -3,7 +3,7 @@ import { createTestContentRuntime } from "../../../test-support/fixtures/content
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../../test-support/fixtures/sync";
-import { SyncRealtimeError } from "../../remote/realtime-client";
+import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { RecoveryPendingDependenciesError } from "../manifest/recovery";
 import { SyncPushService } from "../../push/pipeline";
 import { createPushSession } from "../../push/__tests__/helpers";

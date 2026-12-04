@@ -1,10 +1,12 @@
 import type {
   AcceptedPushMutationRow,
   CachedSyncBlobRow,
+  DeferredSyncFile,
   LocalSyncEntryRow,
   MarkEntryDirtyOptions,
   PendingMutationBlockedReason,
   PendingMutationRow,
+  PullWriteIntent,
   RemoteSyncEntryRow,
   SyncConnection,
   SyncEntryRow,
@@ -12,7 +14,7 @@ import type {
   SyncProgressCounts,
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
-} from "./store";
+} from "./records";
 
 export interface SyncConnectionStore {
   readLocalVaultId(): Promise<string>;
@@ -93,4 +95,36 @@ export interface SyncPushAcceptanceStore {
 
 export interface SyncStoreLifecycle {
   close(): Promise<void>;
+}
+
+export interface DeferredSyncFileStore {
+  get(entryId: string): Promise<DeferredSyncFile | undefined>;
+  getMany(entryIds: string[]): Promise<(DeferredSyncFile | undefined)[]>;
+  list(): Promise<DeferredSyncFile[]>;
+  /** Atomically record the deferral and release any vacated remote path claim. */
+  put(files: DeferredSyncFile[]): Promise<void>;
+  remove(entryIds: string[]): Promise<void>;
+}
+
+export interface TextMergeJournal {
+  get(entryId: string): Promise<PullWriteIntent | undefined>;
+  listEntryIds(): Promise<string[]>;
+  put(intent: PullWriteIntent): Promise<void>;
+  remove(entryId: string): Promise<void>;
+}
+
+export interface SyncStore
+  extends SyncConnectionStore,
+    SyncRemoteEntryStore,
+    SyncLocalEntryStore,
+    SyncEntryStore,
+    SyncCursorStore,
+    SyncMutationStore,
+    SyncPushAcceptanceStore,
+    SyncReconcileStore,
+    SyncBlobStore,
+    SyncStoreLifecycle {
+  readonly textMerges: TextMergeJournal;
+  /** Present on hosts offering device-specific file selection. */
+  readonly deferredFiles?: DeferredSyncFileStore;
 }

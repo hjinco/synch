@@ -5,7 +5,7 @@ import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { createSyncCryptoContext, decryptSyncBlob } from "../crypto/crypto";
 import { buildLocalMutation } from "../state/mutation/build";
-import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/store";
+import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/records";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 

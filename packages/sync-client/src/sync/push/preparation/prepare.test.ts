@@ -3,16 +3,12 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
-import type { PendingMutationRow } from "../../store/store";
+import type { PendingMutationRow } from "../../store/records";
 import { PushMutationPreparer } from "./prepare";
 import { PushBlobRetryCache } from "../upload/retry-cache";
 import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncContentRuntime } from "../../content/content-runtime";
-import {
-  createToken,
-  encryptMutationMetadata,
-  TEST_VAULT_KEY,
-} from "../__tests__/helpers";
+import { createToken, encryptMutationMetadata, TEST_VAULT_KEY } from "../__tests__/helpers";
 
 describe("PushMutationPreparer encrypted payload retention", () => {
   it("blocks a Windows-incompatible path before reading or uploading content", async () => {

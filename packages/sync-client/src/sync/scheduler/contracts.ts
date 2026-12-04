@@ -1,13 +1,9 @@
 import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import type { PullMode } from "../pull/types";
 import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../push/pipeline";
-import type { SyncTokenResponse } from "../remote/client";
-import type {
-  PresenceUpdatedPush,
-  SyncRealtimeClient,
-  SyncRealtimeSession,
-  SyncStorageStatus,
-} from "../remote/realtime-client";
+import type { SyncTokenResponse } from "../remote/access/client";
+import type { SyncRealtimeClient } from "../remote/realtime/client";
+import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../remote/realtime/protocol";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
 import type { SyncConnectionState } from "./transitions";
 

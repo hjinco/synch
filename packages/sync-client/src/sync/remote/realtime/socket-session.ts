@@ -1,19 +1,16 @@
-import {
-  isPresenceSelection,
-  type PresenceSelection,
-} from "./presence";
+import { remoteVaultUnavailableFromWebSocketClose } from "../../../remote-vault/unavailable";
+import { isPresenceSelection, type PresenceSelection } from "../presence";
+import { isSyncPausedClose } from "../sync-pause";
 import type {
   CommitMutationPayload,
-  SyncRealtimeSession,
   PurgeDeletedEntryPayload,
   RestoreEntryVersionPayload,
   ServerMessage,
   SyncRealtimeCallbacks,
   SyncRealtimeClientOptions,
-} from "./realtime-types";
-import { isSyncPausedClose } from "./sync-pause";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "./realtime-types";
-import { remoteVaultUnavailableFromWebSocketClose } from "../../remote-vault/unavailable";
+  SyncRealtimeSession,
+} from "./protocol";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "./protocol";
 
 type SocketRequest =
   | { type: "hello"; lastKnownCursor: number }

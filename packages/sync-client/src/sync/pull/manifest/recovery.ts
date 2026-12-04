@@ -1,5 +1,5 @@
 import type { EntryStatePageCursor, RemoteEntryState } from "../../remote/changes";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../../remote/realtime-client";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../../remote/realtime/protocol";
 import type { SyncCursorStore } from "../../store/ports";
 import type { PullEntryStateManifestItem, PullEntryStateStore } from "../contracts";
 

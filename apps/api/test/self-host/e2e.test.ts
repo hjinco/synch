@@ -1,7 +1,6 @@
 import { createPasswordWrappedRemoteVaultKey, unwrapRemoteVaultKeyWithPassword } from "../../../../packages/vault-crypto/src/crypto";
-import { SharingClient } from "../../../../packages/sync-client/src/sharing/client";
-import { SharingManager, type StoredKeyReceiver } from "../../../../packages/sync-client/src/sharing/manager";
-import type { HttpClient } from "../../../../packages/sync-client/src/http/request";
+import { SharingClient, SharingManager, type StoredKeyReceiver } from "../../../../packages/sync-client/src/remote";
+import type { HttpClient } from "../../../../packages/sync-client/src/http";
 import { serve, type ServerType } from "@hono/node-server";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";

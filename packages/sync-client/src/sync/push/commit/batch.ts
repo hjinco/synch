@@ -1,8 +1,9 @@
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
-import type { CommitMutationBatchResult, SyncRealtimeSession } from "../../remote/realtime-client";
+import type { CommitMutationBatchResult, SyncRealtimeSession } from "../../remote/realtime/protocol";
 import { withSyncState } from "../../state/concurrency/coordinator";
-import type { AcceptedPushMutationRow, PendingMutationRow, SyncStore } from "../../store/store";
+import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
+import type { SyncStore } from "../../store/ports";
 import type { PreparedPushMutation } from "../types";
 import { PushMutationCommitter } from "./committer";
 

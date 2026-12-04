@@ -3,7 +3,7 @@ export { type PullConflictEvent } from "../conflict/events";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { HashedBytes, SyncedEntryMetadata } from "../content/content";
 import type { RemoteEntryState } from "../remote/changes";
-import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "../store/store";
+import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "../store/records";
 
 // Group preparation is byte-budgeted; retain a separate work/network cap for
 // small files and legacy servers that do not advertise encrypted blob sizes.

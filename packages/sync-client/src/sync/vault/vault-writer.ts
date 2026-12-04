@@ -1,16 +1,6 @@
 import { decodeUtf8 } from "../content/content";
 import { isNeverSyncReservedPath } from "../rules/reserved-paths";
-import type { SyncVaultAccess } from "./ports";
-
-export interface SyncVaultWriter {
-  exists(path: string): Promise<boolean>;
-  mkdir(path: string): Promise<void>;
-  writeText(path: string, content: string): Promise<void>;
-  writeBinary(path: string, content: Uint8Array): Promise<void>;
-  rename(oldPath: string, newPath: string): Promise<void>;
-  remove(path: string): Promise<void>;
-  isProtectedVaultPath?(path: string): boolean;
-}
+import type { SyncVaultAccess, SyncVaultWriter } from "./ports";
 
 export async function writeVaultBytes(
   writer: Pick<

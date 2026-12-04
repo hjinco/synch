@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { StoredRemoteVaultKeySecret } from "./types";
-import type { RemoteVaultBootstrapResponse } from "./types";
-import { createManager } from "./manager-test-helpers";
+import { createManager } from "./__tests__/manager";
+import type { RemoteVaultBootstrapResponse, StoredRemoteVaultKeySecret } from "./types";
 
 describe("RemoteVaultManager session state", () => {
   it("disconnects the current vault from this device", async () => {

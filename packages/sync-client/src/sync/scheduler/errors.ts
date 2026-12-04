@@ -1,4 +1,4 @@
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../remote/realtime-client";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../remote/realtime/protocol";
 
 export function isRealtimeConnectionError(error: unknown): boolean {
   return error instanceof SyncRealtimeConnectionError;

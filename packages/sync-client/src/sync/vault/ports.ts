@@ -1,5 +1,12 @@
-import type { ConflictFileWriter } from "../conflict/conflict-file";
-import type { SyncVaultWriter } from "./vault-writer";
+export interface SyncVaultWriter {
+  exists(path: string): Promise<boolean>;
+  mkdir(path: string): Promise<void>;
+  writeText(path: string, content: string): Promise<void>;
+  writeBinary(path: string, content: Uint8Array): Promise<void>;
+  rename(oldPath: string, newPath: string): Promise<void>;
+  remove(path: string): Promise<void>;
+  isProtectedVaultPath?(path: string): boolean;
+}
 
 export interface SyncVaultFile {
   path: string;
@@ -22,7 +29,7 @@ export interface SyncVaultScanner extends SyncVaultPathExclusions, SyncVaultPath
   listFiles(): Promise<SyncVaultFile[]>;
 }
 
-export interface SyncVaultAccess extends ConflictFileWriter, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultAccess extends SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */

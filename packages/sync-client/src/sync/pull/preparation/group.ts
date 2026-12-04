@@ -1,6 +1,6 @@
 import type { SyncVaultAccess } from "../../vault/ports";
 import type { ContentReservation } from "../../content/content-runtime";
-import type { SyncTokenResponse } from "../../remote/client";
+import type { SyncTokenResponse } from "../../remote/access/client";
 import type { PullEntryStateStore, PullWindowOptions } from "../contracts";
 import type { PreparedManifestApplication } from "../planning/groups";
 import type { PreparedPendingMerge } from "../types";

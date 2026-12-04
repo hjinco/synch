@@ -1,5 +1,5 @@
 import type { StalePushMutation } from "../push/pipeline";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime-client";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "./contracts";
 
 type RecoveryDeps = Pick<SyncAutoLoopDeps, "getSyncStore" | "isDeferredEntry" | "recoverEntryStates">;

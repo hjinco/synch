@@ -1,15 +1,12 @@
 import { vi } from "vitest";
 
-import type { StoredRemoteVaultKeySecret } from "./types";
-import {
-  RemoteVaultManager,
-  type RemoteVaultNoticeEvent,
-} from "./manager";
+import { RemoteVaultManager, type RemoteVaultNoticeEvent } from "../manager";
 import type {
   CreateRemoteVaultResponse,
   RemoteVaultBootstrapResponse,
   RemoteVaultSummaryResponse,
-} from "./types";
+  StoredRemoteVaultKeySecret,
+} from "../types";
 
 type RemoteVaultClientOverrides = Partial<{
   createRemoteVault: (

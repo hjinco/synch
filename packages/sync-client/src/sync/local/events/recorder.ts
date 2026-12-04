@@ -4,14 +4,14 @@ import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
   SyncEntryStore,
   SyncLocalEntryStore,
   SyncMutationStore,
   SyncRemoteEntryStore,
 } from "../../store/ports";
-import type { LocalSyncEntryRow, RemoteSyncEntryRow } from "../../store/store";
+import type { LocalSyncEntryRow, RemoteSyncEntryRow } from "../../store/records";
 import type { SyncEventGateLike } from "../../vault/event-gate";
 import type { SyncVaultPathAliases } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";

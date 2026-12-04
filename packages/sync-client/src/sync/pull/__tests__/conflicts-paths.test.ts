@@ -3,7 +3,7 @@ import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
 import { decryptSyncBlob } from "../../crypto/crypto";
-import type { SyncStore } from "../../store/store";
+import type { SyncStore } from "../../store/ports";
 import {
   collectConflicts,
   conflictTimestamp,

@@ -1,4 +1,4 @@
-import { metadataContextFromPendingMutation } from "../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { decryptSyncMetadata, encryptSyncMetadata } from "../crypto/crypto";
 import type {
   AcceptedPushMutationRow,
@@ -10,7 +10,7 @@ import type {
   SyncBlobRole,
   SyncEntryRow,
   SyncEntryStateRow,
-} from "./store";
+} from "./records";
 
 export type PendingMutationStatus = "pending" | "blocked";
 export type PendingMutationOp = "upsert" | "delete";

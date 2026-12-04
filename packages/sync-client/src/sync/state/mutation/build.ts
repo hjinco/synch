@@ -1,8 +1,8 @@
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
 import type { SyncMutationStore } from "../../store/ports";
-import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/store";
+import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/records";
 import type { LocalFileStat } from "../entry/local";
-import { metadataContextFromPendingMutation } from "./metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 
 type PendingMutationWriter = Pick<SyncMutationStore, "replaceDirtyEntry">;
 

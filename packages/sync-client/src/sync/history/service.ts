@@ -3,7 +3,7 @@ import type {
   EntryVersion,
   EntryVersionPageCursor,
   PurgeDeletedEntryPayload,
-} from "../remote/realtime-client";
+} from "../remote/realtime/protocol";
 import type {
   RestorableEntry,
   SyncDeletedEntriesPage,

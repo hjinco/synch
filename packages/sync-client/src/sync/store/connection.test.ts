@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { getOrCreateStoredLocalVaultId } from "./connection";
-import type { SyncConnection } from "./store";
+import type { SyncConnection } from "./records";
 import type { SyncConnectionStore } from "./ports";
 
 describe("local vault id storage", () => {

@@ -1,10 +1,7 @@
+import type { SyncVaultWriter } from "../vault/ports";
 import { ensureParentDirectories } from "../vault/vault-writer";
 
-export interface ConflictFileWriter {
-  exists(path: string): Promise<boolean>;
-  mkdir(path: string): Promise<void>;
-  writeBinary(path: string, content: Uint8Array): Promise<void>;
-}
+export type ConflictFileWriter = Pick<SyncVaultWriter, "exists" | "mkdir" | "writeBinary">;
 
 export async function writeConflictCopy(
   writer: ConflictFileWriter,

@@ -3,8 +3,8 @@ import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, queueNewFile, testFile } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncBlobUploadError } from "../../remote/blob-client";
-import type { CommitMutationPayload } from "../../remote/realtime-client";
+import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
+import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
 
 describe("SyncPushService drain: limits", () => {

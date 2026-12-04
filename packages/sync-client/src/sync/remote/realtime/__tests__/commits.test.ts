@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SyncRealtimeError } from "../../realtime-client";
+import { SyncRealtimeError } from "../protocol";
 import { createMutation, openRealtimeSession, replyToRequest, waitForSentMessage } from "./helpers";
 
 describe("SyncRealtimeClient commits", () => {

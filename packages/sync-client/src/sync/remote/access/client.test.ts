@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { HttpRequestInput, HttpResponseLike } from "../../http/request";
+import type { HttpRequestInput, HttpResponseLike } from "../../../http/request";
 import { SyncAccessClient } from "./client";
 
 describe("SyncAccessClient", () => {

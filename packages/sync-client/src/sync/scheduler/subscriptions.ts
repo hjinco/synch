@@ -3,7 +3,7 @@ import {
   SyncRealtimeConnectionError,
   type SyncRealtimeSession,
   type SyncStorageStatus,
-} from "../remote/realtime-client";
+} from "../remote/realtime/protocol";
 
 interface SyncSessionSubscriptionsDeps {
   getSession: () => SyncRealtimeSession | null;

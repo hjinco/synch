@@ -1,11 +1,11 @@
-import { FileTransferLog } from "../diagnostics/file-transfer";
-import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
-import { isSyncPausedError } from "./sync-pause";
+import { FileTransferLog } from "../../diagnostics/file-transfer";
+import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
+import { isSyncPausedError } from "../sync-pause";
 import { describe, expect, it, vi } from "vitest";
 
-import type { HttpRequestInput, HttpResponseLike } from "../../http/request";
+import type { HttpRequestInput, HttpResponseLike } from "../../../http/request";
 import { SyncBlobClient } from "./blob-client";
-import { SyncAuthorizedRequestClient } from "./request-client";
+import { SyncAuthorizedRequestClient } from "../access/request-client";
 
 describe("SyncBlobClient", () => {
   it.each(["upload", "download"] as const)("preserves the server pause code on %s errors", async direction => {

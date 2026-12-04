@@ -8,7 +8,7 @@ import {
 } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
-import type { LocalSyncEntryRow, SyncReconcileEntryUpdate } from "../../store/store";
+import type { LocalSyncEntryRow, SyncReconcileEntryUpdate } from "../../store/records";
 import type { SyncVaultScanner } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 import { applyScan, type SyncLocalReconcileStore } from "./apply";

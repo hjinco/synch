@@ -1,5 +1,5 @@
 import { encryptSyncMetadata } from "../crypto/crypto";
-import type { EntryVersion, RestoreEntryVersionPayload } from "../remote/realtime-client";
+import type { EntryVersion, RestoreEntryVersionPayload } from "../remote/realtime/protocol";
 import type {
   RestorableEntry,
   SyncDeletedEntriesRestoreResult,

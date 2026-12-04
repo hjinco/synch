@@ -5,7 +5,7 @@ import { testSession } from "../../test-support/remote/realtime-session";
 import { it } from "../../test-support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../content/content";
-import type { EntryVersion } from "../remote/realtime-types";
+import type { EntryVersion } from "../remote/realtime/protocol";
 import { SyncVersionHistoryService } from "./service";
 import type { SyncVersionHistoryStore } from "./contracts";
 

@@ -1,4 +1,4 @@
-import type { RemoteSyncEntryRow } from "../store/store";
+import type { RemoteSyncEntryRow } from "../store/records";
 
 const AUTO_MERGE_TEXT_EXTENSIONS = new Set([".md"]);
 

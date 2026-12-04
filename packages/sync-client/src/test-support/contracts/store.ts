@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { RemoteWriteIntent, SyncStore } from "../../sync/store/store";
+import type { RemoteWriteIntent } from "../../sync/store/records";
+import type { SyncStore } from "../../sync/store/ports";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
 
 // Each host supplies a fresh store and owns its teardown.

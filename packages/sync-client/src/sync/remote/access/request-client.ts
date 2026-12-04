@@ -2,7 +2,7 @@ import {
   stripTrailingSlash,
   type HttpClient,
   type HttpResponseLike,
-} from "../../http/request";
+} from "../../../http/request";
 import type { SyncTokenResponse } from "./client";
 
 export interface SyncAuthorizedRequestClientDeps {

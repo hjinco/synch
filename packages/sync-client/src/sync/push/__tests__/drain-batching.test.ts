@@ -4,7 +4,7 @@ import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { type CommitMutationPayload } from "../../remote/realtime-client";
+import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
 
 describe("SyncPushService drain: batching", () => {

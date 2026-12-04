@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  removeVaultPathIfExists,
-  writeVaultBinary,
-  writeVaultBytes,
-  type SyncVaultWriter,
-} from "./vault-writer";
+import { removeVaultPathIfExists, writeVaultBinary, writeVaultBytes } from "./vault-writer";
+import type { SyncVaultWriter } from "./ports";
 
 describe("vault writer", () => {
   it("creates parent directories and writes markdown as text", async () => {

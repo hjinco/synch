@@ -1,13 +1,13 @@
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
-import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
+import { it } from "../../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
-import type { CommitMutationPayload } from "../../remote/realtime-client";
-import { SyncRealtimeError } from "../../remote/realtime-client";
 import { SyncEventRecorder } from "../../local/events/recorder";
+import type { CommitMutationPayload } from "../../remote/realtime/protocol";
+import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 
 describe("SyncPushService requeue and batches", () => {

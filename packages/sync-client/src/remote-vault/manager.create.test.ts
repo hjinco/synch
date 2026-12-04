@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
-import type { StoredRemoteVaultKeySecret } from "./types";
-import type {
-  CreateRemoteVaultResponse,
-  RemoteVaultBootstrapResponse,
-} from "./types";
-import { createManager } from "./manager-test-helpers";
+import { createManager } from "./__tests__/manager";
+import type { CreateRemoteVaultResponse, RemoteVaultBootstrapResponse, StoredRemoteVaultKeySecret } from "./types";
 
 describe("RemoteVaultManager create", () => {
   it("creates a vault and stores a loaded session", async () => {

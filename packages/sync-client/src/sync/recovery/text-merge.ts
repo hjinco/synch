@@ -1,7 +1,7 @@
 import type { HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../state/concurrency/local-files-changed";
-import type { TextMergeIntent } from "../store/store";
+import type { TextMergeIntent } from "../store/records";
 import { replaceVaultTextIfUnchanged } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 import { isInterruptedWrite, JournalFiles } from "./files";

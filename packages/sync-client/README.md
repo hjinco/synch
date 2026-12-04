@@ -30,8 +30,10 @@ from synchronization and is suitable for non-secret, vault-local CLI state;
 credentials should live outside the vault or in an encrypted host-managed
 store.
 
-Host applications import from explicit package entry points; paths under
-`src/sync` are implementation details and are not exported:
+## Public entry points
+
+Host applications import from the package exports below. Only the explicitly
+exported entry-record helpers expose a file under `src/sync`.
 
 | Entry point | Purpose |
 | --- | --- |
@@ -46,11 +48,69 @@ Host applications import from explicit package entry points; paths under
 | `@synch/sync-client/http` | HTTP port and network status helpers |
 | `@synch/sync-client/diagnostics` | Diagnostic events, in-memory collection and formatting |
 | `@synch/sync-client/testing` | In-memory store and vault adapters for host tests |
+| `@synch/sync-client/testing/contracts` | Shared store behavior tests for host adapters |
+| `@synch/sync-client/testing/engine` | Individual sync services and protocol types for integration tests |
+| `@synch/sync-client/testing/scenarios` | Encrypted remote pages, local changes and pull scenarios |
 
 The package root re-exports the application entry points. Adapter persistence
 helpers and test utilities remain separate opt-in imports.
 
 `SyncEngine` creates and disposes its own `SyncContentRuntime`. If the host
 supplies a runtime, the host owns its disposal.
+
+## Following a sync
+
+Start at [SyncEngine](src/sync/runtime/sync-engine.ts). The
+[composition code](src/sync/runtime/composition.ts) connects the services to
+host adapters. Feature modules can run independently of the engine.
+
+| Area under `src/sync` | Responsibility |
+| --- | --- |
+| `runtime` | Wire services, manage lifecycle, forward host events and expose status |
+| `scheduler` | Track the connection and active work independently, choose work and schedule retries |
+| `local` | Scan the vault, reconcile changes and record local events |
+| `state` | Coordinate concurrent work, build mutations and track accepted cursors |
+| `push` | Select pending mutations, prepare batches, stage uploads and persist accepted commits |
+| `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
+| `conflict` | Decide when to preserve a copy, merge text or report a conflict |
+| `recovery` | Resume interrupted writes from durable journal entries |
+| `history` | List, preview and restore versions and deleted entries |
+| `rules`, `content`, `crypto` | Classify paths, bound memory use, hash content and encrypt sync payloads |
+| `remote` | Obtain sync access, manage realtime sessions and transfer blobs |
+| `store`, `vault` | Define persistence records, storage operations and filesystem contracts |
+| `diagnostics` | Collect events and derive progress and user-visible status |
+
+Account and vault setup live alongside `sync`. The `auth`, `remote-vault` and
+`sharing` managers coordinate host persistence and API calls. Session readiness,
+vault input validation and recipient matching can be tested independently.
+`billing` and `http` provide the billing client and shared transport contracts.
+
+A push acknowledgement can arrive before earlier remote changes are applied.
+Keep the [pull checkpoint](../../docs/sync-cursor-checkpointing.md) at the last
+gap-free cursor. When changing file writes, exercise recovery after interruption
+and check that concurrent local edits survive. For large transfers, preserve the
+[shared content runtime](../../docs/sync-content-processing.md) and its
+[memory budget](../../docs/sync-memory-safety.md).
+
+## Testing changes
+
+- Put small decision tests beside the implementation. Use explicit inputs for
+  time, connection state and pending work.
+- Group multi-step cases in the feature's `__tests__` directory. Use
+  [test-support](src/test-support) for shared fixtures, clocks and simulated
+  remote sessions. Keep helpers local when only one feature needs them.
+- Run the same [store contract](src/test-support/contracts/store.ts) against
+  the in-memory, Dexie and SQLite implementations. Cover host-specific file
+  behavior in the host tests.
+- [Architecture tests](src/architecture.test.ts) check import cycles, policy
+  dependencies, runtime wiring and host access to package exports.
+
+From the workspace root, run the client and both host suites with
+
+```sh
+pnpm -C packages/sync-client test --run
+pnpm -C apps/obsidian-plugin test --run
+pnpm -C apps/cli test --run
+```
 
 For performance measurements, see [the sync benchmark guide](../../benchmarks/sync/README.md).

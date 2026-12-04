@@ -1,5 +1,5 @@
 import { syncStateCoordinator, syncStateKeys, type SyncStateSnapshot } from "../../state/concurrency/coordinator";
-import type { SyncReconcileEntryState, SyncReconcileEntryUpdate } from "../../store/store";
+import type { SyncReconcileEntryState, SyncReconcileEntryUpdate } from "../../store/records";
 import type { SyncLocalEntryStore, SyncReconcileStore } from "../../store/ports";
 
 export type SyncLocalReconcileStore = SyncReconcileStore & Pick<SyncLocalEntryStore, "clearLocalState">;

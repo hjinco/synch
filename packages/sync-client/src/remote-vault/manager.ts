@@ -1,31 +1,15 @@
-import {
-  createPasswordWrappedRemoteVaultKey,
-  unwrapRemoteVaultKeyWithPassword,
-  validateVaultPassword,
-  type VaultPasswordValidation,
-} from "@synch/vault-crypto";
-import { RemoteVaultClient } from "./client";
+import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { OrganizationApiUnavailableError } from "../sharing/client";
+import { RemoteVaultClient } from "./client";
+import { type BootstrapRemoteVaultInput, type CreateRemoteVaultInput, validateCreateInput } from "./input";
+import { findPasswordWrapper, unwrapRemoteVaultKey } from "./keys";
 import type {
   RemoteVaultBootstrapResponse,
-  RemoteVaultKeyWrapperRecord,
   RemoteVaultRecord,
   RemoteVaultSession,
   RemoteVaultSessionSummary,
   StoredRemoteVaultKeySecret,
 } from "./types";
-
-export interface CreateRemoteVaultInput {
-  organizationId?: string;
-  name: string;
-  password: string;
-  confirmPassword: string;
-}
-
-export interface BootstrapRemoteVaultInput {
-  vaultId: string;
-  password: string;
-}
 
 // Vault state for UI display. Label formatting lives in the host app layer.
 export type RemoteVaultStatus =
@@ -39,23 +23,6 @@ export type RemoteVaultNoticeEvent =
   | { type: "disconnected"; label: string }
   | { type: "created_connected"; label: string }
   | { type: "connected"; label: string };
-
-export type RemoteVaultInputFailure =
-  | { kind: "name_required" }
-  | { kind: "password_mismatch" }
-  | {
-      kind: "invalid_password";
-      validation: Extract<VaultPasswordValidation, { ok: false }>;
-    };
-
-// Carries input validation failures as codes. The user-facing message is
-// formatted by the host display layer.
-export class RemoteVaultInputError extends Error {
-  constructor(readonly failure: RemoteVaultInputFailure) {
-    super(`Invalid remote vault input: ${failure.kind}`);
-    this.name = "RemoteVaultInputError";
-  }
-}
 
 export interface RemoteVaultManagerDeps {
   getApiBaseUrl: () => string;
@@ -245,7 +212,10 @@ export class RemoteVaultManager {
     beforeActivate?: () => Promise<void>,
   ): Promise<void> {
     const wrapper = findPasswordWrapper(bootstrap.wrappers);
-    const remoteVaultKey = await unwrapRemoteVaultKey(password, wrapper.envelope, { vaultId: bootstrap.vault.id, userId: wrapper.userId ?? "" });
+    const remoteVaultKey = await unwrapRemoteVaultKey(password, wrapper.envelope, {
+      vaultId: bootstrap.vault.id,
+      userId: wrapper.userId ?? "",
+    });
     // Network and password derivation may take time. Let the host revalidate
     // local-vault safety and account identity before storing a key or syncing.
     try {
@@ -256,7 +226,7 @@ export class RemoteVaultManager {
     }
     const summary: RemoteVaultSessionSummary = {
       vaultId: bootstrap.vault.id,
-        organizationId: bootstrap.vault.organizationId,
+      organizationId: bootstrap.vault.organizationId,
       vaultName: bootstrap.vault.name,
       activeKeyVersion: bootstrap.vault.activeKeyVersion,
       bootstrappedAt: new Date().toISOString(),
@@ -289,65 +259,6 @@ export class RemoteVaultManager {
 
     return this.session;
   }
-}
-
-async function unwrapRemoteVaultKey(
-  password: string,
-  envelope: RemoteVaultBootstrapResponse["wrappers"][number]["envelope"],
-  binding: { vaultId: string; userId: string },
-): Promise<Uint8Array> {
-  try {
-    return await unwrapRemoteVaultKeyWithPassword(password, envelope, binding);
-  } catch (error) {
-    if (isCryptoOperationError(error)) {
-      throw new Error("Unable to unlock vault. Check the password and try again.");
-    }
-
-    throw error;
-  }
-}
-
-function isCryptoOperationError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "OperationError";
-}
-
-function validateCreateInput(input: CreateRemoteVaultInput): void {
-  if (!input.name.trim()) {
-    throw new RemoteVaultInputError({ kind: "name_required" });
-  }
-
-  const passwordValidation = validateVaultPassword(input.password);
-  if (!passwordValidation.ok) {
-    throw new RemoteVaultInputError({
-      kind: "invalid_password",
-      validation: passwordValidation,
-    });
-  }
-
-  if (input.password !== input.confirmPassword) {
-    throw new RemoteVaultInputError({ kind: "password_mismatch" });
-  }
-}
-
-function findPasswordWrapper(
-  wrappers: RemoteVaultKeyWrapperRecord[],
-): RemoteVaultKeyWrapperRecord {
-  const wrapper =
-    wrappers.find(
-      (candidate) =>
-        candidate.kind === "password" &&
-        candidate.userId !== null &&
-        candidate.revokedAt === null,
-    ) ??
-    wrappers.find(
-      (candidate) => candidate.kind === "password" && candidate.revokedAt === null,
-    );
-
-  if (!wrapper) {
-    throw new Error("No active password wrapper found for this vault.");
-  }
-
-  return wrapper;
 }
 
 function formatVaultLabel(vault: Pick<RemoteVaultSessionSummary, "vaultId" | "vaultName">): string {

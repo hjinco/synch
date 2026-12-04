@@ -2,7 +2,7 @@ import { hashBytes } from "../../sync/content/content";
 import { testSession } from "../remote/realtime-session";
 import type { SyncMetadataCryptoContext } from "../../sync/crypto/crypto";
 import type { ListEntryStatesResponse } from "../../sync/remote/changes";
-import type { SyncRealtimeSession } from "../../sync/remote/realtime-client";
+import type { SyncRealtimeSession } from "../../sync/remote/realtime/protocol";
 import { encryptTestMetadata } from "../fixtures/sync";
 import { hashText, encryptedBlobs } from "./blob-client";
 

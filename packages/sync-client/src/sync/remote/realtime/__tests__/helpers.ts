@@ -1,11 +1,6 @@
 import { expect } from "vitest";
-import {
-  SyncRealtimeClient,
-  type CommitMutationPayload,
-  type SyncRealtimeCallbacks,
-  type SyncRealtimeClientOptions,
-  type SyncRealtimeSession,
-} from "../../realtime-client";
+import { SyncRealtimeClient } from "../client";
+import { type CommitMutationPayload, type SyncRealtimeCallbacks, type SyncRealtimeClientOptions, type SyncRealtimeSession } from "../protocol";
 
 export function createMutation(): CommitMutationPayload {
   return {

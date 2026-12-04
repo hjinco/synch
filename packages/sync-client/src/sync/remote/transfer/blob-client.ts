@@ -1,8 +1,8 @@
-import { extractErrorMessage, type HttpResponseLike } from "../../http/request";
+import { extractErrorMessage, type HttpResponseLike } from "../../../http/request";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import type { FileTransferLog } from "../diagnostics/file-transfer";
+import type { FileTransferLog } from "../../diagnostics/file-transfer";
 import { TransferScheduler, type TransferDirection, type TransferResult } from "./transfer-scheduler";
-import type { SyncAuthorizedRequestClient } from "./request-client";
+import type { SyncAuthorizedRequestClient } from "../access/request-client";
 
 export class SyncBlobClient {
   constructor(

@@ -1,3 +1,5 @@
+import type { EntryStatePageCursor, ListEntryStatesResponse } from "../changes";
+import type { PresenceSelection } from "../presence";
 import type {
   CommitAcceptedResult,
   CommitMutationPayload,
@@ -7,18 +9,16 @@ import type {
   DeletedEntryPageCursor,
   EntryVersionPageCursor,
   EntryVersionRestoredResponse,
-  EntryVersionsRestoredResponse,
   EntryVersionsResponse,
+  EntryVersionsRestoredResponse,
   HelloAckMessage,
   PurgeDeletedEntryPayload,
   RealtimeSessionState,
   RestoreEntryVersionPayload,
   SyncRealtimeSession,
-} from "./realtime-types";
-import { SyncRealtimeError } from "./realtime-types";
-import type { EntryStatePageCursor, ListEntryStatesResponse } from "./changes";
-import type { SyncRealtimeSocketSession } from "./realtime-socket-session";
-import type { PresenceSelection } from "./presence";
+} from "./protocol";
+import { SyncRealtimeError } from "./protocol";
+import type { SyncRealtimeSocketSession } from "./socket-session";
 
 export class SyncRealtimeApiSession implements SyncRealtimeSession {
   readonly serverCursor: number;

@@ -2,18 +2,13 @@ import { useTestTimers } from "../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { ApiRequestError } from "../../../http/request";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
-import { SyncBlobDownloadError, SyncBlobUploadError } from "../../remote/blob-client";
+import { SyncBlobDownloadError, SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
   type SyncRealtimeCallbacks,
-} from "../../remote/realtime-client";
-import {
-  createAutoLoop,
-  createPushResult,
-  createRealtimeClient,
-  it,
-} from "./helpers";
+} from "../../remote/realtime/protocol";
+import { createAutoLoop, createPushResult, createRealtimeClient, it } from "./helpers";
 
 describe("SyncAutoLoop retry flow", () => {
   it("keeps an active realtime session open when resuming", async ({ sync }) => {

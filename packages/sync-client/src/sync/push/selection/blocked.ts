@@ -1,5 +1,6 @@
 import { withSyncState } from "../../state/concurrency/coordinator";
-import type { PendingMutationRow, SyncStore } from "../../store/store";
+import type { PendingMutationRow } from "../../store/records";
+import type { SyncStore } from "../../store/ports";
 
 export async function unblockFileSizeBlockedMutations(
   store: Pick<SyncStore, "listBlockedDirtyEntriesByReason" | "getDirtyEntryMutation" | "updateDirtyEntry" | "getEntryById" | "getEntryByPath">,

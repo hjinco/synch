@@ -1,8 +1,8 @@
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { isPortableVaultPath } from "../../rules/portable-path";
 import { decryptSyncMetadata } from "../../crypto/crypto";
-import type { SyncStore } from "../../store/store";
-import type { PendingMutationBlockedReason } from "../../store/store";
+import type { SyncStore } from "../../store/ports";
+import type { PendingMutationBlockedReason } from "../../store/records";
 
 export interface SyncBlockedSyncFile {
   path: string;

@@ -3,7 +3,7 @@ import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncEventRecorderStore } from "../local/events/recorder";
 import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
-import type { SyncBlobClient } from "../remote/blob-client";
+import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncEntryStore, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess } from "../vault/ports";

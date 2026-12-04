@@ -1,6 +1,6 @@
 import type { PullConflictEvent } from "../conflict/events";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { SyncStore } from "../store/store";
+import type { SyncStore } from "../store/ports";
 import type { SyncVaultAccess } from "../vault/ports";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {

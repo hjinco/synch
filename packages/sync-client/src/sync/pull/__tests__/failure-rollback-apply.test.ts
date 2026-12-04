@@ -2,8 +2,14 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import type { SyncStore } from "../../store/store";
-import { createPullService, createVaultAdapter, hashText, seedPendingEdit, servePage } from "../../../test-support/scenarios/pull";
+import type { SyncStore } from "../../store/ports";
+import {
+  createPullService,
+  createVaultAdapter,
+  hashText,
+  seedPendingEdit,
+  servePage,
+} from "../../../test-support/scenarios/pull";
 
 const path = "Folder/note.md";
 const localBody = "Title\n\nlocal line\n";

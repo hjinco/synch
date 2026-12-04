@@ -1,11 +1,10 @@
+import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
 import { WriteRecovery } from "../recovery/journal";
-import type { SyncTokenResponse } from "../remote/client";
-import type { SyncRealtimeSession } from "../remote/realtime-client";
+import type { SyncTokenResponse } from "../remote/access/client";
+import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
-import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
-import type { SyncCursorStore, SyncRemoteEntryStore } from "../store/ports";
-import type { SyncStore } from "../store/store";
+import type { SyncCursorStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
 import { getSafeCheckpointCursor } from "./checkpoint/cursor";
 import type {
   PullEntryStateApplierDeps,

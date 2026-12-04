@@ -1,8 +1,7 @@
-import type { PendingMutationRow } from "../../store/store";
-import type { SyncMetadataCryptoContext } from "../../crypto/crypto";
+import type { SyncMetadataCryptoContext } from "./crypto";
 
 export function metadataContextFromPendingMutation(
-  mutation: Pick<PendingMutationRow, "entryId" | "baseRevision" | "op" | "blobId">,
+  mutation: Omit<SyncMetadataCryptoContext, "revision"> & { baseRevision: number },
 ): SyncMetadataCryptoContext {
   return {
     entryId: mutation.entryId,

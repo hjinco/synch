@@ -1,19 +1,13 @@
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
 import {
   type CommitAcceptedResult,
   type CommitMutationBatchResult,
   SyncRealtimeError,
-} from "../../remote/realtime-client";
-import type {
-  AcceptedPushMutationRow,
-  PendingMutationRow,
-} from "../../store/store";
-import {
-  isLocalAheadStaleRevision,
-  isPullResolvableStaleRevision,
-} from "./protocol";
+} from "../../remote/realtime/protocol";
+import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
+import { isLocalAheadStaleRevision, isPullResolvableStaleRevision } from "./protocol";
 import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import type {
   PreparedPushMutation,

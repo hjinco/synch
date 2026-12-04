@@ -1,6 +1,6 @@
 import { useTestTimers } from "../../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../../remote/realtime-client";
+import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../../remote/realtime/protocol";
 import { createRealtimeClient, createToken, it } from "./helpers";
 
 describe("SyncAutoLoop remote cursors", () => {

@@ -1,7 +1,7 @@
 import { hashBytes } from "../../sync/content/content";
 import { encryptSyncBlob } from "../../sync/crypto/crypto";
 import type { FileTransferLog } from "../../sync/diagnostics/file-transfer";
-import type { SyncBlobClient } from "../../sync/remote/blob-client";
+import type { SyncBlobClient } from "../../sync/remote/transfer/blob-client";
 import { TEST_VAULT_KEY } from "../fixtures/sync";
 
 export function createBlobClient(input: {

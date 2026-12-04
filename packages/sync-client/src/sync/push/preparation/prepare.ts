@@ -2,7 +2,7 @@ import type { SyncedEntryMetadata } from "../../content/content";
 import type { SyncContentRuntime } from "../../content/content-runtime";
 import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
-import type { SyncTokenResponse } from "../../remote/client";
+import type { SyncTokenResponse } from "../../remote/access/client";
 import { isPortableVaultPath } from "../../rules/portable-path";
 import {
   SyncStateChangedError,
@@ -11,8 +11,8 @@ import {
   type SyncStateSnapshot,
 } from "../../state/concurrency/coordinator";
 import { buildLocalMutation } from "../../state/mutation/build";
-import { metadataContextFromPendingMutation } from "../../state/mutation/metadata";
-import type { PendingMutationRow } from "../../store/store";
+import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
+import type { PendingMutationRow } from "../../store/records";
 import { toCommitPayload } from "../commit/protocol";
 import type { PreparePushMutationResult, PushMutationDeps, PushMutationStore } from "../types";
 import { stageBlob } from "../upload/stage";

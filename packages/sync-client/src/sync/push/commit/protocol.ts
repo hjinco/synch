@@ -1,5 +1,5 @@
-import type { CommitMutationPayload } from "../../remote/realtime-client";
-import { SyncRealtimeError } from "../../remote/realtime-client";
+import type { CommitMutationPayload } from "../../remote/realtime/protocol";
+import { SyncRealtimeError } from "../../remote/realtime/protocol";
 export function toCommitPayload(mutation: CommitMutationPayload): CommitMutationPayload {
   return {
     mutationId: mutation.mutationId,

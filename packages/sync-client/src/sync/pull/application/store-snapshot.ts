@@ -4,7 +4,7 @@ import type {
   SyncMutationStore,
   SyncRemoteEntryStore,
 } from "../../store/ports";
-import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/store";
+import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/records";
 import type { PullApplicationTargets } from "../planning/groups";
 
 interface PullSnapshotStore

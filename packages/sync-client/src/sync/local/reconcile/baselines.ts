@@ -1,4 +1,4 @@
-import type { SyncReconcileEntryState, SyncReconcileEntryUpdate } from "../../store/store";
+import type { SyncReconcileEntryState, SyncReconcileEntryUpdate } from "../../store/records";
 
 /** Undo excluded mutations in the scan snapshot first. If a pending rename
  * vacated a path that has since been reused, compare the bytes now at that path

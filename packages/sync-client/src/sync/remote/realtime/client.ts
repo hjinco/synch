@@ -1,6 +1,6 @@
-import type { SyncTokenResponse } from "./client";
-import { SyncRealtimeApiSession } from "./realtime-api-session";
-import { SyncRealtimeSocketSession, waitForOpen } from "./realtime-socket-session";
+import type { SyncTokenResponse } from "../access/client";
+import { SyncRealtimeApiSession } from "./api-session";
+import { SyncRealtimeSocketSession, waitForOpen } from "./socket-session";
 import type {
   RealtimeSessionState,
   SyncPolicy,
@@ -9,40 +9,12 @@ import type {
   SyncRealtimeClientOptions,
   SyncRealtimeSession,
   WebSocketFactory,
-} from "./realtime-types";
-import { toWebSocketUrl } from "./realtime-url";
+} from "./protocol";
+import { toWebSocketUrl } from "./url";
 import {
   SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
   SYNC_WEBSOCKET_PROTOCOL,
 } from "./socket-protocol";
-
-export type {
-  CommitAcceptedResult,
-  CommitMutationBatchResult,
-  CommitMutationPayload,
-  CommitMutationsResult,
-  DeletedEntriesResponse,
-  DeletedEntriesPurgedResponse,
-  DeletedEntry,
-  DeletedEntryPageCursor,
-  EntryVersion,
-  EntryVersionPageCursor,
-  EntryVersionRestoredResponse,
-  EntryVersionsRestoredResponse,
-  EntryVersionsResponse,
-  RestoreEntryVersionBatchResult,
-  RestoreEntryVersionPayload,
-  PurgeDeletedEntryBatchResult,
-  PurgeDeletedEntryPayload,
-  PresenceUpdatedPush,
-  SyncPolicy,
-  SyncRealtimeCallbacks,
-  SyncRealtimeClientOptions,
-  SyncRealtimeSession,
-  SyncStorageStatus,
-  WebSocketFactory,
-} from "./realtime-types";
-export { SyncRealtimeConnectionError, SyncRealtimeError } from "./realtime-types";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;

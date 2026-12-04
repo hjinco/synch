@@ -1,12 +1,12 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { SyncBlobClient } from "../remote/blob-client";
-import type { SyncTokenResponse } from "../remote/client";
+import type { SyncBlobClient } from "../remote/transfer/blob-client";
+import type { SyncTokenResponse } from "../remote/access/client";
 import type {
   DeletedEntryPageCursor,
   EntryVersion,
   EntryVersionPageCursor,
   SyncRealtimeSession,
-} from "../remote/realtime-client";
+} from "../remote/realtime/protocol";
 import type { SyncEntryStore, SyncMutationStore } from "../store/ports";
 
 export interface SyncVersionHistoryServiceDeps extends SyncContentRuntimeDeps {

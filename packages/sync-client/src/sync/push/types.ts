@@ -1,13 +1,11 @@
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncBlobClient } from "../remote/blob-client";
+import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
-import type {
-  SyncContentRuntimeDeps,
-} from "../content/content-runtime";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncedEntryMetadata } from "../content/content";
 import type { SyncCryptoContext } from "../crypto/crypto";
-import type { CommitMutationPayload } from "../remote/realtime-client";
+import type { CommitMutationPayload } from "../remote/realtime/protocol";
 import type {
   SyncBlobStore,
   SyncEntryStore,
@@ -16,7 +14,7 @@ import type {
   SyncPushAcceptanceStore,
   SyncRemoteEntryStore,
 } from "../store/ports";
-import type { PendingMutationBlockedReason } from "../store/store";
+import type { PendingMutationBlockedReason } from "../store/records";
 import type { PushBlobRetryCache } from "./upload/retry-cache";
 import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 

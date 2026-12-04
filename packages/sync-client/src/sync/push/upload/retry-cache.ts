@@ -1,5 +1,5 @@
 import type { ContentReservation, IdleContent, SyncContentRuntime } from "../../content/content-runtime";
-import type { PendingMutationRow } from "../../store/store";
+import type { PendingMutationRow } from "../../store/records";
 
 type CachedBlob = IdleContent & {
   vaultId: string;

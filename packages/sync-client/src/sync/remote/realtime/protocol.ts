@@ -1,9 +1,9 @@
-import type { SyncTokenResponse } from "./client";
+import type { SyncTokenResponse } from "../access/client";
 import type {
   EntryStatePageCursor,
   ListEntryStatesResponse,
-} from "./changes";
-import type { PresenceSelection } from "./presence";
+} from "../changes";
+import type { PresenceSelection } from "../presence";
 
 export interface SyncRealtimeCallbacks {
   onCursorAdvanced: (cursor: number) => void;
