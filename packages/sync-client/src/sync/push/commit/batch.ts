@@ -1,10 +1,14 @@
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
-import { withSyncState } from "../../state/concurrency/coordinator";
+import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
+import { syncStateCoordinator, syncStateKeys, withSyncState } from "../../state/concurrency/coordinator";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
+import { createAliasLookup } from "../../vault/path-aliases";
+import type { SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
 import type { PreparedPushMutation } from "../types";
+import { isCurrentMutation } from "../selection/pending";
 import type { RejectedCommit } from "./protocol";
 import type { PushMutationCommitter } from "./committer";
 
@@ -14,16 +18,85 @@ export interface Committable {
   path: string;
 }
 
+type DeleteStore = Pick<SyncStore, "getDirtyEntryMutation" | "getLocalStateByPath" | "listLocalStates">;
+type Deferral = "restored" | "superseded" | "excluded";
+type DeferMutation = (mutation: PendingMutationRow, path: string, reason: Deferral) => void;
+
+async function verifyBatch(
+  store: DeleteStore,
+  batch: Committable[],
+  lookupFile: SyncVaultScanner["lookupFile"],
+  vault: SyncVaultPathAliases,
+  isExcludedAlias: DeviceFileExclusion | undefined,
+  defer: DeferMutation,
+) {
+  // A later storage lookup can yield to a local edit of an earlier entry.
+  const snapshot = syncStateCoordinator(store).watch();
+  const candidates: Committable[] = [];
+  const deferred: Array<{ item: Committable; reason: Deferral }> = [];
+  const aliasFor = createAliasLookup(vault, async () =>
+    (await store.listLocalStates()).flatMap(local => local.path && !local.deleted ? [local.path] : []));
+  const ownerPaths: string[] = [];
+  try {
+    for (const item of batch) {
+      const { mutation, path } = item;
+      if (mutation.op === "delete") {
+        // A rename can legitimately reuse the deleted path. Only a different
+        // tracked entry can own that replacement while this delete is pending.
+        const present = await lookupFile?.(path);
+        let owner = present ? await store.getLocalStateByPath(present.path) : null;
+        if (present && !owner) {
+          const alias = await aliasFor(present.path);
+          if (alias) owner = await store.getLocalStateByPath(alias);
+        }
+        if (!isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+          deferred.push({ item, reason: "superseded" });
+          continue;
+        }
+        if (present && (!owner || owner.entryId === mutation.entryId)) {
+          deferred.push({ item, reason: "restored" });
+          continue;
+        }
+        if (owner?.path) ownerPaths.push(owner.path);
+      }
+      candidates.push(item);
+    }
+    // Folder spelling can change without a rules update, including while
+    // another deletion in this batch is being checked.
+    const ready: Committable[] = [];
+    for (const item of candidates) {
+      if (await isExcludedAlias?.(item.path)) deferred.push({ item, reason: "excluded" });
+      else ready.push(item);
+    }
+    const deletes = ready.filter(item => item.mutation.op === "delete");
+    snapshot.assertCurrent(syncStateKeys({
+      entryIds: deletes.map(item => item.mutation.entryId),
+      paths: [...ownerPaths, ...deletes.map(item => item.path)],
+    }));
+    for (const { item, reason } of deferred) {
+      item.prepared.transfer?.end("commit", false);
+      defer(item.mutation, item.path, reason);
+    }
+    return ready;
+  } finally {
+    snapshot.dispose();
+  }
+}
+
 export async function commitBatch({
   session, store, remoteVaultKey, committable, mutationCommitter, assertUploadAllowed,
-  callbacks, progress,
+  callbacks, progress, lookupFile, vault, isExcludedAlias, deferMutation,
 }: {
   session: Pick<SyncRealtimeSession, "commitMutations">;
-  store: Pick<SyncStore, "getEntryById" | "getEntryByPath" | "applyAcceptedPushBatch">;
+  store: DeleteStore & Pick<SyncStore, "getEntryById" | "getEntryByPath" | "applyAcceptedPushBatch">;
   remoteVaultKey: Uint8Array;
   committable: Committable[];
   mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "forgetRemotelyStagedBlobIfMissing">;
   assertUploadAllowed: (path: string) => void;
+  lookupFile?: SyncVaultScanner["lookupFile"];
+  vault: SyncVaultPathAliases;
+  isExcludedAlias?: DeviceFileExclusion;
+  deferMutation: DeferMutation;
   callbacks: FileSyncCallbacks;
   progress: Pick<SyncWorkProgress, "complete">;
 }) {
@@ -31,6 +104,12 @@ export async function commitBatch({
   let committed;
   try {
     await Promise.all(committable.flatMap(({ prepared }) => prepared.transfer ? [prepared.transfer.start("commit")] : []));
+    // Blob preparation and diagnostic flushes can outlive the original delete.
+    // Check after both, including mutations persisted by an earlier session.
+    if (isExcludedAlias || committable.some(item => item.mutation.op === "delete")) {
+      committable = await verifyBatch(store, committable, lookupFile, vault, isExcludedAlias, deferMutation);
+      if (!committable.length) return { accepted, rejected: [] };
+    }
     for (const { path } of committable) assertUploadAllowed(path);
     committed = await session.commitMutations(
       committable.map(({ prepared }) => prepared.commitPayload),

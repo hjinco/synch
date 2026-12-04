@@ -42,7 +42,7 @@ export class PushMutationPreparer {
 
     onMetadataReady?.(metadata);
 
-    if (this.deps.isDeviceMutationExcluded?.(metadata.path)) {
+    if (this.deps.isDeviceMutationExcluded?.(metadata.path) || await this.deps.isExcludedAlias?.(metadata.path)) {
       // Reconciliation owns the local baseline and can see replacement files.
       return { kind: "deferred" };
     }

@@ -22,6 +22,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
+import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncAutoLoop } from "../scheduler/loop";
 import { SyncPullService } from "../pull/pipeline";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
@@ -362,6 +363,38 @@ describe("SyncEngine", () => {
       hash: remoteHash,
       deleted: false,
     });
+  });
+
+  it.for(["private", "Private"])("checks stored folder spelling (%s) for scans and queued edits", async (folder, { store }) => {
+    const path = "private/photo.jpg";
+    const vault = new InMemoryVaultAdapter();
+    vault.seedText(path, "photo");
+    const [listed] = await vault.listFiles();
+    const lookupFile = vi.fn(async () => ({ ...listed, path: `${folder}/photo.jpg` }));
+    const { engine, changeSource } = createTestEngine(Object.assign(vault, { lookupFile }), {
+      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
+    });
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(singlePageSession(0, []));
+    engine.setStore(store);
+    try {
+      const scan = await engine.reconcileOnce();
+      expect(scan.filesQueuedForUpsert).toBe(folder === "Private" ? 0 : 1);
+      if (folder === "private") return;
+
+      // A delayed vault event can still queue an upload under the indexed name.
+      engine.registerVaultEvents();
+      await changeSource.requireContext().eventRecorder.recordUpsert(path, encodeUtf8("photo"));
+      expect(await store.listDirtyEntries()).toHaveLength(1);
+      const read = vi.spyOn(vault, "readBytes");
+      await engine.startAutoSync();
+      expect(await engine.syncNow()).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      await engine.reconcileOnce();
+      expect(await store.listDirtyEntries()).toEqual([]);
+    } finally {
+      open.mockRestore();
+      await engine.dispose();
+    }
   });
 
   it("updates stale local vault config when reapplying a newer remote revision", async ({ store }) => {

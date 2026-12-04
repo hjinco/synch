@@ -10,14 +10,15 @@ import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { getContiguousAcceptedCursor } from "../state/cursor/accepted";
-import type { SyncCursorStore, SyncMutationStore, SyncStore } from "../store/ports";
+import type { SyncVaultFile } from "../vault/ports";
+import type { SyncCursorStore, SyncLocalEntryStore, SyncMutationStore, SyncStore } from "../store/ports";
 import type { PendingMutationRow } from "../store/records";
 import { commitBatch, type Committable } from "./commit/batch";
 import { PushMutationCommitter } from "./commit/committer";
 import { preparePushBatches } from "./preparation/batches";
 import { PushMutationPreparer } from "./preparation/prepare";
 import { unblockFileSizeBlockedMutations } from "./selection/blocked";
-import { selectPending } from "./selection/pending";
+import { isCurrentMutation, selectPending } from "./selection/pending";
 import type { LocalFileReader, PushConflictEvent, PushMutationStore } from "./types";
 import { PushBlobRetryCache } from "./upload/retry-cache";
 
@@ -31,7 +32,12 @@ export interface SyncPushServiceDeps extends SyncContentRuntimeDeps, FileSyncCal
   getSyncStore: () => SyncPushStore | null;
   getRemoteVaultKey: () => Uint8Array;
   isDeviceFileExcluded?: (path: string) => boolean;
+  isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   getDeviceFileRulesVersion?: () => number;
+  deleteVerification?: {
+    lookupFile: (path: string) => Promise<SyncVaultFile | null>;
+    reconcile(): Promise<unknown>;
+  };
   fileReader: LocalFileReader;
   conflictFileWriter?: ConflictFileWriter;
   blobClient: Pick<SyncBlobClient, "uploadBlob">;
@@ -43,7 +49,7 @@ export interface SyncPushServiceDeps extends SyncContentRuntimeDeps, FileSyncCal
 }
 
 export interface SyncPushStore
-  extends SyncCursorStore, Pick<SyncStore, "deferredFiles">,
+  extends SyncCursorStore, Pick<SyncStore, "deferredFiles">, Pick<SyncLocalEntryStore, "getLocalStateByPath" | "listLocalStates">,
     Pick<
       SyncMutationStore,
       "listBlockedDirtyEntriesByReason" | "listDirtyEntries" | "updateDirtyEntry"
@@ -118,6 +124,7 @@ export class SyncPushService {
       if (requeuedEntries.has(entryId)) requeueLimitReached = true;
       requeuedEntries.add(entryId);
     };
+    const restoredDeletes: PendingMutationRow[] = [];
     let hasMore = false;
     let stopReason: PushPendingMutationsResult["stopReason"];
 
@@ -136,6 +143,7 @@ export class SyncPushService {
         syncCryptoContext,
         assertUploadAllowed,
         isDeviceMutationExcluded: this.deps.isDeviceFileExcluded,
+        isExcludedAlias: this.deps.isExcludedAlias,
         remotelyStagedBlobIds: this.remotelyStagedBlobIds,
         blobRetryCache: this.blobRetryCache,
       };
@@ -217,6 +225,18 @@ export class SyncPushService {
         const { accepted, rejected } = await commitBatch({
           session, store, remoteVaultKey, committable, mutationCommitter, assertUploadAllowed,
           callbacks: this.deps, progress,
+          lookupFile: this.deps.deleteVerification?.lookupFile,
+          vault: this.deps.fileReader,
+          isExcludedAlias: this.deps.isExcludedAlias,
+          deferMutation: (mutation, path, reason) => {
+            if (reason === "restored") restoredDeletes.push(mutation);
+            if (reason !== "excluded") hasMore = true;
+            selection.defer(mutation.entryId);
+            progress.complete([mutation.mutationId]);
+            this.deps.onFileSyncFailed?.({
+              operation: mutation.op, path, reason: reason === "excluded" ? reason : `delete_${reason}`,
+            });
+          },
         });
         for (const { mutation, acceptedCursor } of accepted) {
           cursor = Math.max(cursor, acceptedCursor);
@@ -261,7 +281,18 @@ export class SyncPushService {
         }
       }
 
-      hasMore = await selection.hasMore();
+      // Reconcile only after the batch generator releases its byte reservations.
+      // The normal scan then replaces a restored file's delete with an upsert.
+      if (restoredDeletes.length) {
+        await this.deps.deleteVerification?.reconcile();
+        for (const mutation of restoredDeletes) {
+          if (isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+            // An ambiguous path must use the scheduler's backoff instead of spinning.
+            throw new PushNoProgressError();
+          }
+        }
+      }
+      hasMore ||= await selection.hasMore();
       const checkpointCursor = getContiguousAcceptedCursor(startingCursor, acceptedCursors);
       if (checkpointCursor > startingCursor) {
         await store.setCursor(checkpointCursor);

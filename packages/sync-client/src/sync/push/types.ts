@@ -24,6 +24,7 @@ export interface PushMutationDeps extends SyncContentRuntimeDeps {
   diagnostics?: SyncDiagnostics;
   syncCryptoContext: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata" | "encryptBlob" | "encryptFile">;
   isDeviceMutationExcluded?: (path: string) => boolean;
+  isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   assertUploadAllowed?: (path: string) => void;
   fileReader: LocalFileReader;
   conflictFileWriter?: ConflictFileWriter;

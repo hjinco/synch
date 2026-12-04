@@ -85,6 +85,11 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     getDeviceFileRulesVersion: () => selection.version,
     fileReader: vaultAdapter,
     isDeviceFileExcluded,
+    isExcludedAlias,
+    deleteVerification: lookupFile ? {
+      lookupFile,
+      reconcile: host.reconcile,
+    } : undefined,
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
