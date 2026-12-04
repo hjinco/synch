@@ -82,3 +82,43 @@ The build writes all three distribution files to the root and uses the recorded
 endpoint even when local environment variables differ. You can also run
 `pnpm lint`, `pnpm typecheck` and `pnpm test` here. Obsidian's own review
 still needs a separate preview scan.
+
+## Publish the Obsidian plugin
+
+Run **Release Obsidian plugin** from `main`. Choose the version bump and whether
+this is a prerelease. Keep `OBSIDIAN_PLUGIN_API_BASE_URL` set to the public
+HTTPS origin. Add user-facing changes to the pending plugin notes before
+dispatching. The workflow requires at least one note.
+
+The workflow runs sync E2E, prepares the version and attributed release notes,
+then checks the exported workspace and compares the builds. It pushes three
+refs atomically. The `main` commit contains the updated metadata and a copy of
+the published notes. The `release/obsidian` commit follows the previous snapshot
+and records the original commit in `release-source.json`. The version tag points
+to that snapshot. Keep the release branch under workflow control.
+
+The workflow attests the three verified files and the source record. It uploads
+the files to a draft, downloads them for comparison and publishes only after
+they match. Check the first release in the Obsidian developer dashboard to
+confirm the production review uses the tagged source.
+
+### Recover an interrupted release
+
+- If the push failed because `main` advanced, dispatch again from the new tip.
+  The atomic push leaves all three refs unchanged on rejection.
+- If the refs landed, use **Re-run failed jobs** on the same Actions run.
+  It checks the run ID and original commit, rebuilds with the recorded endpoint
+  and verifies the tagged tree and artifact digest. It resumes a partial draft
+  or checks an already published release without changing its files.
+- If a tag or digest conflicts, investigate the mismatch before continuing.
+  Never move a published tag to recover a run.
+
+### Rehearse a release
+
+Obsidian Plugin CI rehearses releases when release scripts, workflows, version
+metadata, build settings, or dependency manifests and lockfiles change. Routine
+source, test, and documentation edits skip the rehearsal. To include it for a
+selected branch, run **Obsidian Plugin CI** manually in GitHub Actions.
+
+Run `bash .github/scripts/test-obsidian-release.sh` to rehearse against a local
+Git remote. The rehearsal uses the committed source at `HEAD`.

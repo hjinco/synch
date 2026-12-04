@@ -15,8 +15,7 @@ const OFFLINE_ERROR_MARKERS = [
 ];
 
 export function isBrowserOffline(): boolean {
-  const host: object = globalThis;
-  const navigator = "navigator" in host ? host.navigator : undefined;
+  // Workers can expose a navigator without the browser's connectivity signal.
   return (
     typeof navigator === "object" &&
     navigator !== null &&

@@ -6,6 +6,7 @@ const COMMIT_COALESCE_MS = 100;
 
 /** Own entries until the consumer finishes committing and applying the batch. */
 export async function* preparePushBatches<T extends { entryId: string }, U>(
+  timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout },
   load: (limit: number, excluded: ReadonlySet<string>) => Promise<T[]>,
   concurrency: number,
   prepare: (item: T) => Promise<U>,
@@ -46,7 +47,7 @@ export async function* preparePushBatches<T extends { entryId: string }, U>(
           if (stopped) { dispose(value); return; }
           ready.push({ ...work, value });
           if (timer === undefined && !stopped) {
-            timer = setTimeout(() => {
+            timer = timers.setTimeout(() => {
               flushReady = true;
               wake?.();
             }, COMMIT_COALESCE_MS);
@@ -86,7 +87,7 @@ export async function* preparePushBatches<T extends { entryId: string }, U>(
       // batch can otherwise stall every remaining reader until the timer fires.
       if (ready.length > 0 &&
           (flushReady || ready.length >= MAX_COMMIT_MUTATIONS || preparationFinished || hasWaitingReservations())) {
-        clearTimeout(timer);
+        timers.clearTimeout(timer);
         timer = undefined;
         flushReady = false;
         ready.sort((left, right) => left.index - right.index);
@@ -108,7 +109,7 @@ export async function* preparePushBatches<T extends { entryId: string }, U>(
     }
   } finally {
     stopped = true;
-    clearTimeout(timer);
+    timers.clearTimeout(timer);
     // No cancellation is available on the blob client. Join started operations
     // before the caller disposes crypto or allows pull to mutate the store.
     // Return ready reservations before joining jobs that may be waiting for them.

@@ -1,3 +1,4 @@
+import { hostTimers } from "../platform/timers";
 import { isOffline as detectOffline, isOfflineLikeError, type OfflineDetector } from "../http/network-status";
 import {
   AuthClient,
@@ -260,9 +261,8 @@ export class AuthManager {
       return;
     }
 
-    const open = globalThis.open;
-    if (typeof open === "function") {
-      open(url, "_blank", "noopener,noreferrer");
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      window.open(url, "_blank", "noopener,noreferrer");
       return;
     }
 
@@ -275,7 +275,7 @@ export class AuthManager {
     }
 
     return new Promise((resolve) => {
-      setTimeout(resolve, ms);
+      hostTimers().setTimeout(resolve, ms);
     });
   }
 

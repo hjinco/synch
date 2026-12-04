@@ -13,10 +13,10 @@ type Source =
   | { kind: "chunks"; host: NativeFileAccess; sizes: FileSizes }
   | { kind: "whole"; sizes: FileSizes | null };
 
-export function uploadSource(deps: PayloadDeps, plaintextBytes: number | null): Source {
+export async function uploadSource(deps: PayloadDeps, plaintextBytes: number | null): Promise<Source> {
   if (plaintextBytes === null) return { kind: "whole", sizes: null };
   const sizes = fileSizes(plaintextBytes);
-  const host = deps.contentRuntime.nativeReader(plaintextBytes);
+  const host = await deps.contentRuntime.nativeReader(plaintextBytes);
   return host ? { kind: "chunks", host, sizes } : { kind: "whole", sizes };
 }
 

@@ -1,3 +1,4 @@
+import { hostTimers } from "../../../platform/timers";
 import { remoteVaultUnavailableFromWebSocketClose } from "../../../remote-vault/unavailable";
 import { isPresenceSelection, type PresenceSelection } from "../presence";
 import { isSyncPausedClose } from "../sync-pause";
@@ -34,12 +35,12 @@ type SubscriptionMessage =
 type PendingRequest = {
   resolve(message: ServerMessage): void;
   reject(error: Error): void;
-  timeout: ReturnType<typeof globalThis.setTimeout> | null;
+  timeout: ReturnType<typeof setTimeout> | null;
 };
 
 export class SyncRealtimeSocketSession {
   private readonly pendingRequests = new Map<string, PendingRequest>();
-  private heartbeatTimer: ReturnType<typeof globalThis.setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
   private receivedSessionError = false;
   private nextRequestId = 0;
@@ -59,7 +60,7 @@ export class SyncRealtimeSocketSession {
       return;
     }
 
-    this.heartbeatTimer = globalThis.setInterval(() => {
+    this.heartbeatTimer = hostTimers().setInterval(() => {
       void this.sendHeartbeat();
     }, this.options.heartbeatIntervalMs);
   }
@@ -82,7 +83,7 @@ export class SyncRealtimeSocketSession {
 
       const timeout =
         timeoutMs > 0
-          ? globalThis.setTimeout(() => {
+          ? hostTimers().setTimeout(() => {
               if (!this.pendingRequests.has(requestId)) {
                 return;
               }
@@ -136,7 +137,7 @@ export class SyncRealtimeSocketSession {
     "sync websocket closed before the request completed",
   )): void {
     this.closed = true;
-    if (this.heartbeatTimer) globalThis.clearInterval(this.heartbeatTimer);
+    if (this.heartbeatTimer) hostTimers().clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
     this.socket.removeEventListener("message", this.handleMessage as EventListener);
     this.socket.removeEventListener("error", this.handleError);
@@ -287,7 +288,7 @@ export class SyncRealtimeSocketSession {
 
   private clearPendingTimeout(request: PendingRequest): void {
     if (request.timeout) {
-      globalThis.clearTimeout(request.timeout);
+      hostTimers().clearTimeout(request.timeout);
     }
   }
 }

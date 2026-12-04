@@ -20,17 +20,6 @@ export default defineConfig([
       parserOptions: { project: true, tsconfigRootDir: repositoryRoot },
     },
   },
-  {
-    name: "synch/host-independent-runtime",
-    basePath: repositoryRoot,
-    files: sharedSources,
-    rules: {
-      // The shared runtime also runs in the Node CLI. It owns no popout UI and
-      // must use host-neutral globals and timers instead of requiring window.
-      "obsidianmd/no-global-this": "off",
-      "obsidianmd/prefer-window-timers": "off",
-    },
-  },
   globalIgnores([
     "**/*.js", "**/*.mjs", "**/*.mts", "**/*.json", "**/*.test.ts",
     "**/test-stubs/**", "**/test-support/**", "**/__tests__/**", "**/test/**",

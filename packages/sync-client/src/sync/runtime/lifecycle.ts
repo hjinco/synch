@@ -1,3 +1,4 @@
+import { hostTimers } from "../../platform/timers";
 import type { ReconcileOnceResult } from "../local/reconcile/reconcile";
 
 interface PollingDeps {
@@ -18,12 +19,12 @@ export class ReconcilePolling {
 
   start(): void {
     if (!this.deps.active() || this.timer !== null || !this.deps.enabled()) return;
-    this.timer = setInterval(() => { void this.poll(); }, 60_000);
+    this.timer = hostTimers().setInterval(() => { void this.poll(); }, 60_000);
   }
 
   stop(): void {
     if (this.timer === null) return;
-    clearInterval(this.timer);
+    hostTimers().clearInterval(this.timer);
     this.timer = null;
   }
 

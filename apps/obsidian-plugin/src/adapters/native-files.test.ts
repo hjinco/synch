@@ -8,7 +8,7 @@ it("keeps mobile on Obsidian reads", () => {
   expect(desktopFiles(plugin)).toBeUndefined();
 });
 
-it("uses the desktop adapter's path mapping and rejects paths outside the vault", () => {
+it("uses the desktop adapter's path mapping and rejects paths outside the vault", async () => {
   const plugin = createTestPlugin();
   const previous = Platform.isDesktopApp;
   Object.assign(Platform, { isDesktopApp: true });
@@ -19,10 +19,13 @@ it("uses the desktop adapter's path mapping and rejects paths outside the vault"
       getBasePath: () => "/vault",
       getFullPath: (path: string) => `/vault/${path}`,
     });
-    const host = desktopFiles(plugin);
-    expect(host?.resolve("folder/file.bin")).toBe("/vault/folder/file.bin");
-    expect(() => host?.resolve("../outside.bin")).toThrow("Invalid vault file path");
-    expect(typeof host?.crypto.createCipheriv).toBe("function");
+    const load = desktopFiles(plugin);
+    if (typeof load !== "function") throw new Error("Expected desktop file loader");
+    const host = await load();
+    expect(await load()).toBe(host);
+    expect(host.resolve("folder/file.bin")).toBe("/vault/folder/file.bin");
+    expect(() => host.resolve("../outside.bin")).toThrow("Invalid vault file path");
+    expect(typeof host.crypto.createCipheriv).toBe("function");
   } finally {
     Object.assign(Platform, { isDesktopApp: previous });
   }

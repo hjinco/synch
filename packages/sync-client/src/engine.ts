@@ -1,3 +1,4 @@
+export type { NativeFileAccess } from "./sync/content/native-files";
 export type { ReconcileOnceResult } from "./sync/local/reconcile/reconcile";
 export type { SyncStopScope, SyncTerminalStopReason } from "./sync/scheduler/contracts";
 export * from "./sync/runtime/change-source";

@@ -98,7 +98,7 @@ export class SyncEventRecorder {
     // Keep event paths for identity and locking. Only the live file can tell us
     // where to read after another rename while waiting for admission.
     const runtime = this.deps.contentRuntime;
-    const native = currentFile && runtime.nativeReader(localStat?.size ?? 0);
+    const native = currentFile && await runtime.nativeReader(localStat?.size ?? 0);
     const record = () => withSyncState(this.requireStore(), { paths }, async () => {
       if (suppressed()) return false;
       const { hash, stat } = await retrySyncStateWork(async () => {

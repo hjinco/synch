@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { createObsidianElement } from "../../test-support/obsidian-dom";
 import { describe, expect, it } from "vitest";
 import { createState, createStatusPlugin } from "./__tests__/status-helpers";
 
@@ -13,7 +12,7 @@ import type {
 
 function renderIndicator(state: ReturnType<typeof createState>) {
   const plugin = createStatusPlugin();
-  const root = createObsidianElement("div");
+  const root = createEl("div");
   const indicator = new SynchMobileStatusIndicator(plugin, state, root);
   indicator.initialize();
   const item = root.firstElementChild;

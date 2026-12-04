@@ -43,7 +43,7 @@ type StageResult =
 /** Admit before the caller watches local state. Keep the reservation through commit. */
 export async function reserveContentUpload(deps: StageContentDeps, request: UploadRequest) {
   const { vaultId, blobId, path, plaintextBytes, expectedHash, maxStoredBytes, retainCiphertext } = request;
-  const source = uploadSource(deps, plaintextBytes);
+  const source = await uploadSource(deps, plaintextBytes);
   // Unknown lengths reserve the minimum envelope cost until the actual read.
   const workingBytes = uploadWorkingBytes(source.sizes ?? fileSizes(0), source.kind);
   const reservation = await deps.contentRuntime.reserve(workingBytes);

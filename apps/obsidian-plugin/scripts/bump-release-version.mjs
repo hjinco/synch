@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 const bump = process.argv[2];
 const validBumps = new Set(["major", "minor", "patch"]);
 
-if (!validBumps.has(bump)) {
-  throw new Error("Usage: node scripts/bump-release-version.mjs <major|minor|patch>");
+if (!validBumps.has(bump) || process.argv.slice(3).some((arg) => arg !== "--print")) {
+  throw new Error("Usage: node scripts/bump-release-version.mjs <major|minor|patch> [--print]");
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -19,10 +19,11 @@ const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
 const packageJson = JSON.parse(await fs.readFile(packagePath, "utf8"));
 const nextVersion = bumpVersion(manifest.version, bump);
 
-manifest.version = nextVersion;
-packageJson.version = nextVersion;
-
-await Promise.all([writeJson(manifestPath, manifest), writeJson(packagePath, packageJson)]);
+if (!process.argv.includes("--print")) {
+  manifest.version = nextVersion;
+  packageJson.version = nextVersion;
+  await Promise.all([writeJson(manifestPath, manifest), writeJson(packagePath, packageJson)]);
+}
 
 console.log(nextVersion);
 
