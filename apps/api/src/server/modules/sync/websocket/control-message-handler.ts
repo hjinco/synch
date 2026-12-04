@@ -1,5 +1,10 @@
 import type { ClientControlMessage } from "./requests";
-import type { CommitMutationsResult, RestoreEntryVersionResult, RestoreEntryVersionsResult, ServerControlMessage } from "./responses";
+import type {
+	CommitMutationsResult,
+	RestoreEntryVersionResult,
+	RestoreEntryVersionsResult,
+	ServerControlMessage,
+} from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketGateway } from "./socket-gateway";
 import { EntrySyncRequestError, VaultAccessError } from "../../../engine";

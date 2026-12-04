@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type {
-	BlobObjectRepository,
-	SyncTokenVerifier,
-} from "../storage";
+import type { BlobObjectRepository } from "./objects";
+import type { SyncTokenVerifier } from "../connections/token-verifier";
 import {
 	createCoordinatorService,
 	createTestCoordinatorState,

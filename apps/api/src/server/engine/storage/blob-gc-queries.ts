@@ -1,5 +1,5 @@
 import type { BlobReferenceFacts } from "../blobs/gc-policy";
-import type { BlobRow } from "./storage-models";
+import type { BlobRow } from "./models";
 
 export type BlobGcCandidate = BlobRow & { referenceFacts: BlobReferenceFacts };
 /** SQL prefilters collectible candidates before LIMIT; facts remain explicit for domain validation. */

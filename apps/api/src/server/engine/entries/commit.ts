@@ -1,5 +1,5 @@
 import { SyncCoordinatorApplicationError } from "../errors";
-import type { CoordinatorUnitOfWork } from "../storage";
+import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
 import type { SocketSession } from "../connections/session";
 import { applyMutation, type MutationBatch } from "./apply-mutation";
 import type { CommitMutationBatchResult, Mutation, CommitResult } from "./types";

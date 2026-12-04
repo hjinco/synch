@@ -1,13 +1,10 @@
 import { markUnpinnedBlobPendingDelete } from "./references";
 import { deleteCollectibleBlobRecords } from "./accounting";
 import { decideBlobCollection, earliestGcDeadline } from "./gc-policy";
-import type {
-	BlobGcCandidate,
-	CoordinatorUnitOfWork,
-	BlobObjectKeyBuilder,
-	BlobObjectRepository,
-	MaintenanceScheduler,
-} from "../storage";
+import type { BlobGcCandidate } from "../storage/blob-gc-queries";
+import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
+import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./objects";
+import type { MaintenanceScheduler } from "../maintenance/scheduler";
 import type { HealthService } from "../maintenance/health-service";
 
 /** Matches R2/S3 bulk-delete limits so one GC tick is one object-store round trip. */

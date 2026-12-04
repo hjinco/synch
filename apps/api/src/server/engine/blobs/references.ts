@@ -1,4 +1,4 @@
-import type { CoordinatorStores } from "../storage";
+import type { CoordinatorStores } from "../storage/unit-of-work";
 import { decidePendingDelete } from "./gc-policy";
 
 type Stores = Pick<CoordinatorStores, "blobs" | "blobReferences">;

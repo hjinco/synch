@@ -4,7 +4,7 @@ import type {
 	MaintenanceJobKey,
 	MaintenanceRunner,
 	MaintenanceScheduler,
-} from "..";
+} from "../../maintenance/scheduler";
 
 import type { CoordinatorStorageHandle } from "./storage-handle";
 

@@ -1,6 +1,38 @@
-# Coordinator persistence boundaries
+# Vault engine
 
-Application services choose which facts to read, invoke domain policies, and order writes. SQLite adapters implement table operations and read projections. They do not own staging, mutation, purge, or repair workflows.
+Each vault has one engine. Callers import from `index.ts`. The runtime supplies
+SQLite, object storage, scheduling and socket callbacks to `createVaultEngine`.
+The factory connects access checks and SQLite to the operations in `operations.ts`.
+HTTP, WebSocket and Durable Object RPC callers use
+[`modules/sync`](../modules/sync/). Its coordinator API translates request IDs,
+message types and single-item RPC responses. Keep those wire details there.
+
+| Directory | Responsibility |
+| --- | --- |
+| `entries/` | Read pages, commit changes, restore versions and purge deleted history |
+| `blobs/` | Stage uploads, track references, account for deleted rows and collect ciphertext |
+| `vault/` | Initialize or purge local state, apply limits, pause sync and repair stale uploads |
+| `access/` | Refresh sharing decisions and track revocations for this vault |
+| `connections/` | Prepare and accept sessions, record connections and build the initial snapshot |
+| `maintenance/` | Schedule jobs, drain alarms and aggregate vault health |
+| `storage/` | Describe transaction stores and implement them in SQLite |
+
+The account-level [vault module](../modules/vault/) manages account-level vault records,
+enrollment and deletion requests. The engine operates on one vault's local
+state. Node and Cloudflare own socket acceptance and request serialization.
+Both recheck the prepared session synchronously immediately before acceptance.
+
+## Entry changes
+
+`entries/restore.ts` validates each requested version and sends eligible changes
+through the same commit path as ordinary sync. `entries/commit.ts` checks object
+availability before opening a transaction. Inside it, `apply-mutation.ts` checks
+revisions and replay IDs, records history and updates blob references.
+A rejected item can coexist with accepted siblings. A thrown persistence error
+rolls back the entire batch. Replays return the existing cursor. Only new writes
+advance the broadcast cursor and trigger post-commit scheduling.
+
+## Persistence and cleanup
 
 - `EntryStore` owns current entry reads and writes.
 - `EntryVersionStore` owns version reads, conflict-aware insertion, and deletion.
@@ -9,17 +41,20 @@ Application services choose which facts to read, invoke domain policies, and ord
 - `LocalVaultConnectionStore` owns connection records.
 - `BlobReferenceStore`, GC queries, and health queries provide cross-table facts and projections.
 
-`CoordinatorUnitOfWork.run()` supplies stores bound to one synchronous SQLite transaction. Services use this boundary for related writes; SQLite implements commit and rollback for both Node and Durable Objects. SQL and Drizzle handles do not cross the application port. Read projections may use joins, aggregates, and correlated subqueries instead of fetching whole tables into services.
+`CoordinatorUnitOfWork.run()` binds stores to one synchronous SQLite transaction.
+Keep object storage I/O outside it. Both runtimes use the same queries and rollback
+rules. SQL projections can join or aggregate tables before returning results.
 
-Blob staging and abort live in blobs/uploads.ts, reference changes in blobs/references.ts, and deletion accounting in blobs/accounting.ts. Usage is adjusted from the actual deletion result inside the same transaction, so skipped or repeated deletes cannot double-decrement it. Mutation cursor allocation belongs to `entries/commit.ts`; entries, sampled versions, blob states, and the final cursor commit together.
+Replacing the last current reference starts blob retirement. Retained history
+can still prevent collection. GC filters eligible rows before applying its batch
+limit and checks eligibility again when deleting metadata. The SQLite
+collectability tests compare this predicate with the blob policy.
 
-Replacing an entry's current blob starts retirement when no current entry references it. Retained history may still pin that pending-delete blob. GC additionally requires retained history to expire before collecting the ciphertext. These are deliberately different transitions.
-
-GC queries apply their SQL collection predicate before the batch limit to avoid starving collectible rows behind pinned rows. They return reference facts for domain validation. Conditional deletion rechecks the predicate at write time. `blob-collectability.test.ts` checks the SQL projection against the domain over state, reference, retention, and grace-period boundaries.
-
-Object storage calls remain outside database transactions. The unit of work is not an asynchronous request lock; runtime serialization is a separate boundary. GC removes successful objects before their metadata, while stale-staging repair removes metadata before object I/O. Preserve those existing orderings and their failure/retry behavior when changing the services.
-
-Tests use the production application operations rather than implementing domain decisions in storage fakes. Real SQLite tests exercise multi-table rollback and accounting; Cloudflare integration and Node E2E tests exercise the runtime wiring.
+GC deletes objects first and removes metadata only for successful deletions.
+Repair removes unreferenced stale staging rows first so a commit cannot adopt
+ciphertext during deletion. In either case, `blobs/accounting.ts` subtracts only
+bytes from rows actually removed, in the same transaction. An aborted upload
+keeps its reservation until GC because a retry may already have stored the object.
 
 ## Operator sync pause
 

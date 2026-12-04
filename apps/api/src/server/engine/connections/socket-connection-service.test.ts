@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { SyncTokenVerifier } from "../storage";
+import type { SyncTokenVerifier } from "./token-verifier";
 import { SocketConnectionService } from "./socket-connection-service";
 
 describe("SocketConnectionService", () => {

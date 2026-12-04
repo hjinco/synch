@@ -1,5 +1,11 @@
 import type { SocketSession } from "../../../engine";
-import type { PolicyUpdatedMessage, PresenceClearedMessage, PresenceUpdatedMessage, ServerControlMessage, StorageStatusUpdatedMessage } from "./responses";
+import type {
+	PolicyUpdatedMessage,
+	PresenceClearedMessage,
+	PresenceUpdatedMessage,
+	ServerControlMessage,
+	StorageStatusUpdatedMessage,
+} from "./responses";
 
 export abstract class SocketBroadcaster<Socket> {
 	protected abstract socketsForBroadcast(): Iterable<Socket>;

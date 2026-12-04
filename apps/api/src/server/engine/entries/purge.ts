@@ -1,6 +1,6 @@
 import type { SocketSession } from "../connections/session";
 import { SyncCoordinatorApplicationError } from "../errors";
-import type { CoordinatorUnitOfWork } from "../storage";
+import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
 import { decideDeletedEntryPurge } from "./entry-policy";
 import type { PurgeInput, PurgeDeletedEntryBatchResult } from "./types";
 

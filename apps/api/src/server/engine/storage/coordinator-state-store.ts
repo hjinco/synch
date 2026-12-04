@@ -1,5 +1,15 @@
-import type { VaultStateStore } from "./vault-state-store";
-export interface CoordinatorStateStore extends VaultStateStore {
+import type { SyncPauseState, VaultStateLimits } from "../vault/state";
+
+export interface CoordinatorStateStore {
+	currentCursor(): number;
+	ensureVaultState(vaultId: string, initialLimits: VaultStateLimits): void;
+	readVaultId(): string | null;
+	readSyncPause(): SyncPauseState | null;
+	clearSyncPause(): void;
+	vaultStateExistsFor(vaultId: string): boolean;
+	readVaultLimits(): VaultStateLimits;
+	applyVaultPolicy(vaultId: string, limits: VaultStateLimits): boolean;
+	readVersionHistoryRetentionDays(): number;
 	recordGcCompleted(now: number): void;
 	readStorageUsedBytes(): number;
 	adjustStorageUsedBytes(delta: number): void;

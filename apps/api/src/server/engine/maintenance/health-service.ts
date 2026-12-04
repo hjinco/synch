@@ -1,4 +1,9 @@
-import type { HealthStateStore, MaintenanceScheduler, VaultSyncStatusSummary, VaultSyncStatusWriter } from "../storage";
+import type {
+	HealthStateStore,
+	VaultSyncStatusSummary,
+	VaultSyncStatusWriter,
+} from "../storage/health-store";
+import type { MaintenanceScheduler } from "./scheduler";
 import type { VaultConnections } from "../connections/session";
 import {
 	evaluateHealth,

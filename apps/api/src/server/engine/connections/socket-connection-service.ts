@@ -1,5 +1,5 @@
 import { StaleSocketSessionError } from "../errors";
-import type { SyncTokenVerifier } from "../storage";
+import type { SyncTokenVerifier } from "./token-verifier";
 import type { SocketSession } from "./session";
 import type { HealthService } from "../maintenance/health-service";
 

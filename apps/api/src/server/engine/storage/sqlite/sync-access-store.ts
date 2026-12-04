@@ -3,7 +3,7 @@ import { syncAccessRevocations } from "../../../db/do";
 import type {
 	SyncAccessStore,
 	SyncAccessRevocation,
-} from "../sync-access-store";
+} from "../../access/store";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class SqliteSyncAccessStore implements SyncAccessStore {

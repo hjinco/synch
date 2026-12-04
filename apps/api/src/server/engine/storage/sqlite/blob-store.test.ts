@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SyncCoordinatorApplicationError } from "../../errors";
-import type { CoordinatorUnitOfWork } from "..";
+import type { CoordinatorUnitOfWork } from "../unit-of-work";
 import { GC_BATCH_SIZE } from "../../blobs/gc";
-import { deleteCollectibleBlobRecords, deleteUnreferencedStagedBlob as deleteStaged } from "../../blobs/accounting";
+import {
+	deleteCollectibleBlobRecords,
+	deleteUnreferencedStagedBlob as deleteStaged,
+} from "../../blobs/accounting";
 import { markUnpinnedBlobPendingDelete } from "../../blobs/references";
 import { earliestGcDeadline } from "../../blobs/gc-policy";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";

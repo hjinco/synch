@@ -10,7 +10,7 @@ import * as schema from "../d1";
 import { createLibsqlDb } from "../../../deploy/runtimes/node/app-db";
 import { pingDatabase } from "../client";
 import { VaultSyncStatusRepository } from "../../modules/sync/status-repository";
-import type { VaultSyncStatusSummary } from "../../engine/storage";
+import type { VaultSyncStatusSummary } from "../../engine";
 
 /**
  * The app-level DB (users/orgs/vaults/auth) swaps D1 for a local libSQL file

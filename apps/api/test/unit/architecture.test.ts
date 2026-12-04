@@ -72,6 +72,23 @@ it("keeps policies and engine logic independent of frameworks and persistence", 
 	expect(violations).toEqual([]);
 });
 
+it("keeps engine imports directed inward and wire validation outside the engine", () => {
+	const violations: string[] = [];
+	for (const [path, dependencies] of graph) {
+		if (!path.startsWith("server/engine/") || path === "server/engine/index.ts") continue;
+		for (const dependency of dependencies) {
+			const publicOrFactory = /^server\/engine(?:\/(?:index|create-vault-engine)(?:\.ts)?)?$/.test(dependency);
+			const wireSchema = /^zod(?:\/|$)/.test(dependency);
+			const reverseEntryDependency = path.startsWith("server/engine/blobs/") &&
+				dependency.startsWith("server/engine/entries/");
+			if (publicOrFactory || wireSchema || reverseEntryDependency) {
+				violations.push(path + " -> " + dependency);
+			}
+		}
+	}
+	expect(violations).toEqual([]);
+});
+
 it("keeps module dependencies acyclic", () => {
 	const edges = new Map<string, Set<string>>();
 	const moduleOf = (path: string) => path.match(/^server\/modules\/([^/]+)/)?.[1];

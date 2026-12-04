@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-	MAX_REPAIRABLE_STALE_STAGED_BLOBS,
-	VaultService,
-} from "./vault-service";
+import { MAX_REPAIRABLE_STALE_STAGED_BLOBS, repairSyncState } from "../vault/repair";
+import { createPauseControls } from "../vault/pause";
 import { stageBlobForTest } from "../../../../test/helpers/coordinator";
 import {
 	closeAllTestSqliteCoordinators,
@@ -11,7 +9,7 @@ import {
 	testSession,
 } from "../../../../test/helpers/sqlite-coordinator";
 import { STAGED_BLOB_STALE_MS } from "../blobs/policy";
-import type { BlobObjectRepository } from "../storage";
+import type { BlobObjectRepository } from "../blobs/objects";
 
 const objectKeyBuilder = {
 	blobObjectKey: (vaultId: string, blobId: string) => `${vaultId}/${blobId}`,
@@ -22,7 +20,7 @@ afterEach(() => {
 	closeAllTestSqliteCoordinators();
 });
 
-describe("VaultService sync repair", () => {
+describe("vault sync repair", () => {
 	it("removes unreferenced stale staged blobs and clears the pause", async () => {
 		const sqlite = await createSqliteCoordinator();
 		const now = Date.now();
@@ -43,7 +41,7 @@ describe("VaultService sync repair", () => {
 			scheduleNow: vi.fn(async () => {}),
 			readNextGcAt: vi.fn(() => null),
 		};
-		const service = createVaultService(sqlite, blobStorage, blobGcService);
+		const service = createRepairControls(sqlite, blobStorage, blobGcService);
 
 		const result = await service.repairSyncState("vault-1");
 
@@ -94,7 +92,7 @@ describe("VaultService sync repair", () => {
 			"staged blob blob-referenced remained staged for at least one hour",
 		);
 		const blobStorage = createBlobStorage();
-		const service = createVaultService(sqlite, blobStorage);
+		const service = createRepairControls(sqlite, blobStorage);
 
 		const result = await service.repairSyncState("vault-1");
 
@@ -117,7 +115,7 @@ describe("VaultService sync repair", () => {
 		);
 		const blobStorage = createBlobStorage();
 
-		const result = await createVaultService(
+		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
 		).repairSyncState("vault-1");
@@ -153,7 +151,7 @@ describe("VaultService sync repair", () => {
 			}),
 		});
 
-		const result = await createVaultService(
+		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
 		).repairSyncState("vault-1");
@@ -174,7 +172,7 @@ describe("VaultService sync repair", () => {
 		vi.spyOn(sqlite.cursorStore, "vaultStateExistsFor").mockReturnValue(false);
 		const blobStorage = createBlobStorage();
 
-		const result = await createVaultService(
+		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
 		).repairSyncState("vault-1");
@@ -207,7 +205,7 @@ describe("VaultService sync repair", () => {
 		);
 		const blobStorage = createBlobStorage();
 
-		const result = await createVaultService(
+		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
 		).repairSyncState("vault-1");
@@ -250,7 +248,7 @@ describe("VaultService sync repair", () => {
 		);
 		const blobStorage = createBlobStorage();
 
-		const result = await createVaultService(
+		const result = await createRepairControls(
 			sqlite,
 			blobStorage,
 		).repairSyncState("vault-1");
@@ -280,7 +278,7 @@ function createBlobStorage(
 	};
 }
 
-function createVaultService(
+function createRepairControls(
 	sqlite: Awaited<ReturnType<typeof createSqliteCoordinator>>,
 	blobStorage: BlobObjectRepository,
 	blobGcService: {
@@ -291,36 +289,25 @@ function createVaultService(
 		readNextGcAt: vi.fn(() => null),
 	},
 ) {
-	return new VaultService(
-		sqlite.lifecycle,
-		sqlite.cursorStore,
-		sqlite.healthStore,
-		{
-			broadcastPolicyUpdated: vi.fn(),
-			closeAllSockets: vi.fn(),
-		},
-		blobStorage,
-		objectKeyBuilder,
-		{
-			readInitialVaultLimits: async () => {
-				throw new Error("initial vault limit reader is not used by repair");
-			},
-		},
-		{ scheduleSummaryFlush: async () => {} },
-		sqlite.unitOfWork,
-		blobGcService,
-	);
+	return {
+		...createPauseControls(sqlite.cursorStore, {closeAllSockets: vi.fn()}),
+		repairSyncState: (vaultId: string) => repairSyncState({
+			unitOfWork: sqlite.unitOfWork,
+			deleteObject: (id, blobId) => blobStorage.delete(objectKeyBuilder.blobObjectKey(id, blobId)),
+			gc: blobGcService,
+		}, vaultId),
+	};
 }
 
 
 describe("manual sync pause", () => {
 	it("persists a manual pause, preserves it across repair, and resumes idempotently", async () => {
 		const sqlite = await createSqliteCoordinator();
-		const service = createVaultService(sqlite, createBlobStorage());
+		const service = createRepairControls(sqlite, createBlobStorage());
 		const first = service.setSyncPause("vault-1", "excessive requests");
 		expect(first.syncPause).toMatchObject({ reason: "manual: excessive requests" });
 		expect(service.setSyncPause("vault-1", "another reason")).toEqual(first);
-		const fresh = createVaultService(sqlite, createBlobStorage());
+		const fresh = createRepairControls(sqlite, createBlobStorage());
 		expect(fresh.readSyncPause("vault-1")).toEqual(first.syncPause);
 		expect(await fresh.repairSyncState("vault-1")).toMatchObject({ status: "manual_repair_required", issue: "unsupported_pause_reason" });
 		expect(fresh.setSyncPause("vault-1", null)).toEqual({ syncPause: null });
@@ -330,7 +317,7 @@ describe("manual sync pause", () => {
 	it("does not overwrite or clear an existing repair pause", async () => {
 		const sqlite = await createSqliteCoordinator();
 		sqlite.cursorStore.pauseSync(123, "repair required");
-		const service = createVaultService(sqlite, createBlobStorage());
+		const service = createRepairControls(sqlite, createBlobStorage());
 		for (const reason of ["excessive requests", null]) {
 			expect(() => service.setSyncPause("vault-1", reason)).toThrow("sync_repair_required");
 		}

@@ -1,7 +1,7 @@
 import type { SQL } from "drizzle-orm";
 import { eq, gte, sql } from "drizzle-orm";
 
-import type { VaultHealthSnapshot } from "..";
+import type { VaultHealthSnapshot } from "../health-store";
 import * as doSchema from "../../../db/do";
 import type { StorageStatusSnapshot } from "../../vault/state";
 import { collectiblePendingDelete } from "./blob-collectability";

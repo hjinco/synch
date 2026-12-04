@@ -8,7 +8,7 @@ import type { VaultConnections } from "../connections/session";
 import type {
 	SyncAccessRevocation,
 	SyncAccessStore,
-} from "../storage/sync-access-store";
+} from "./store";
 
 const VAULT_SUSPENSION_KEY = "vault";
 const userRevocationKey = (userId: string) => `user:${userId}`;

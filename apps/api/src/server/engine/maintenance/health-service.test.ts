@@ -5,7 +5,7 @@ import {
 	PENDING_DELETE_STALE_MS,
 } from "./health-policy";
 import { HealthService } from "./health-service";
-import type { HealthStateStore, VaultHealthSnapshot } from "../storage";
+import type { HealthStateStore, VaultHealthSnapshot } from "../storage/health-store";
 
 describe("HealthService", () => {
 	it("coalesces delayed health summary flush scheduling", async () => {

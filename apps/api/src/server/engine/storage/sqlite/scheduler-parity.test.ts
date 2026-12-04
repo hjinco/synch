@@ -4,7 +4,9 @@ import {
 	createSqliteCoordinator,
 } from "../../../../../test/helpers/sqlite-coordinator";
 import type { CoordinatorStorageHandle } from "./storage-handle";
-import { CoordinatorMaintenanceScheduler } from "../../../../deploy/runtimes/cloudflare/maintenance-scheduler";
+import {
+	CoordinatorMaintenanceScheduler,
+} from "../../../../deploy/runtimes/cloudflare/maintenance-scheduler";
 import { NodeMaintenanceScheduler } from "../../../../deploy/runtimes/node/node-maintenance-scheduler";
 
 const cleanups: Array<() => void> = [];

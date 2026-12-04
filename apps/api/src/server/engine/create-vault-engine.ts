@@ -2,7 +2,8 @@ import type { SyncAccessSnapshot, VerifiedVaultAccess } from "./access/decisions
 import { CoordinatorSyncAccessService } from "./access/sync-access-service";
 import { createOperations, type OperationConfig } from "./operations";
 import { VaultAccessError } from "./errors";
-import type { SyncTokenVerifier, VaultSyncStatusWriter } from "./storage";
+import type { SyncTokenVerifier } from "./connections/token-verifier";
+import type { VaultSyncStatusWriter } from "./storage/health-store";
 import { CoordinatorHealthStore, type CoordinatorSocketCounter } from "./storage/sqlite/health-store";
 import type { CoordinatorStorageHandle } from "./storage/sqlite/storage-handle";
 import { SqliteSyncAccessStore } from "./storage/sqlite/sync-access-store";

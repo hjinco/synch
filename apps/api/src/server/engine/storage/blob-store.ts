@@ -1,4 +1,4 @@
-import type { BlobRow, BlobState } from "./storage-models";
+import type { BlobRow, BlobState } from "./models";
 import type { BlobReferenceFacts } from "../blobs/gc-policy";
 export interface BlobStore {
 	readBlob(blobId: string): BlobRow | null;

@@ -2,13 +2,10 @@ import { SyncCoordinatorApplicationError } from "../errors";
 import { decideBlobStage, STAGED_BLOB_STALE_MS, type BlobStageDecision } from "./policy";
 import { isBlobPinned } from "./gc-policy";
 import { accountForDeletedBlobs } from "./accounting";
-import type { CoordinatorStores } from "../storage";
-import type {
-	BlobObjectKeyBuilder,
-	BlobObjectRepository,
-	CoordinatorUnitOfWork,
-	SyncTokenVerifier,
-} from "../storage";
+import type { CoordinatorStores } from "../storage/unit-of-work";
+import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./objects";
+import type { CoordinatorUnitOfWork } from "../storage/unit-of-work";
+import type { SyncTokenVerifier } from "../connections/token-verifier";
 import type { VaultConnections } from "../connections/session";
 import type { BlobGc } from "./gc";
 import type { HealthService } from "../maintenance/health-service";

@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HealthService } from "./health-service";
 import { CoordinatorMaintenanceScheduler } from "../../../deploy/runtimes/cloudflare/maintenance-scheduler";
-import { MaintenanceService } from "./maintenance-service";
+import { runMaintenance } from "./jobs";
 import { ACTIVE_WITHOUT_RECENT_COMMIT_MS } from "./health-policy";
-import type { HealthStateStore, VaultHealthSnapshot } from "../storage";
+import type { HealthStateStore, VaultHealthSnapshot } from "../storage/health-store";
 import { createTestDurableObjectState, type TestJob } from "../../../../test/helpers/maintenance-state";
 
-describe("MaintenanceService health flush drain", () => {
+describe("maintenance health flush drain", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 	});
@@ -35,16 +35,10 @@ describe("MaintenanceService health flush drain", () => {
 			30 * 24 * 60 * 60 * 1000,
 			scheduler,
 		);
-		const maintenanceService = new MaintenanceService(
-			scheduler,
-			{ runGc: vi.fn(async () => null) },
-			healthService,
-			{ isPurged: () => false },
-		);
 
 		// Drain uses Date.now() internally; freeze it to the overdue flush instant.
 		vi.spyOn(Date, "now").mockReturnValue(now);
-		await maintenanceService.handleAlarm();
+		await runMaintenance(scheduler, {runGc: vi.fn(async () => null)}, healthService);
 
 		expect(deferSpy).toHaveBeenCalledWith(
 			"health_summary_flush",
@@ -81,15 +75,9 @@ describe("MaintenanceService health flush drain", () => {
 			30 * 24 * 60 * 60 * 1000,
 			scheduler,
 		);
-		const maintenanceService = new MaintenanceService(
-			scheduler,
-			{ runGc: vi.fn(async () => null) },
-			healthService,
-			{ isPurged: () => false },
-		);
 
 		vi.spyOn(Date, "now").mockReturnValue(now);
-		await maintenanceService.handleAlarm();
+		await runMaintenance(scheduler, {runGc: vi.fn(async () => null)}, healthService);
 
 		expect(job.dueAt).toBe(0);
 		expect(ctx.storage.deleteAlarm).toHaveBeenCalled();

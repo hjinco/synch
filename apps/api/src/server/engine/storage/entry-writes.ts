@@ -1,4 +1,4 @@
-import type { EntryVersionReason } from "./storage-models";
+import type { EntryVersionReason } from "./models";
 
 export type MutationEntrySnapshot = {
 	entryId: string;

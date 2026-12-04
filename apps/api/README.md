@@ -29,7 +29,8 @@ data through `modules/auth/page-data`. Only Managed loads `modules/billing/manag
 Each vault has one engine instance. The engine owns its SQLite transactions,
 access decisions and maintenance work. It receives the access snapshot, plan
 limits, token verifier and external storage through `createVaultEngine`.
-The sync module translates HTTP, WebSocket and coordinator requests.
+The engine exposes grouped entry, blob, vault, connection, access and maintenance operations.
+The sync module translates HTTP, WebSocket and coordinator requests and responses.
 `server/composition` connects these operations to the engine and the account database.
 
 Each entrypoint in `deploy/targets` combines an edition and a runtime. The default
@@ -68,7 +69,7 @@ Node shutdown cancels the timer but leaves persisted jobs recoverable on restart
 The parity tests exercise both adapters against real SQLite. Preserve the early
 return for an already-earlier job: scheduling from the mutation path should not
 rewrite the same job or reset its alarm. See the
-[coordinator guide](src/server/engine/README.md) for transaction, blob accounting,
+[vault engine guide](src/server/engine/README.md) for transaction, blob accounting,
 purge and repair invariants, and the [billing guide](src/server/modules/billing/README.md) for
 payment-provider boundaries.
 

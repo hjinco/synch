@@ -4,9 +4,20 @@ import { expect } from "vitest";
 
 import type { SyncCoordinator } from "../../../src/index";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";
-import type { ListDeletedEntriesMessage, ListEntryStatesMessage, ListEntryVersionsMessage, PurgeDeletedEntriesMessage, RestoreEntryVersionMessage } from "../../../src/server/modules/sync/websocket/requests";
+import type {
+	ListDeletedEntriesMessage,
+	ListEntryStatesMessage,
+	ListEntryVersionsMessage,
+	PurgeDeletedEntriesMessage,
+	RestoreEntryVersionMessage,
+} from "../../../src/server/modules/sync/websocket/requests";
 import type { SocketSession } from "../../../src/server/engine";
-import { apiRequest, initializeCoordinatorState, issueSyncToken, signUpAndCreateVault } from "../../helpers/api";
+import {
+	apiRequest,
+	initializeCoordinatorState,
+	issueSyncToken,
+	signUpAndCreateVault,
+} from "../../helpers/api";
 
 export async function createSyncSession(localVaultId: string) {
 	const primary = await signUpAndCreateVault();

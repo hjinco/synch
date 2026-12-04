@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 
 import * as doSchema from "../../../db/do";
-import type { SyncPauseState } from "..";
+import type { SyncPauseState } from "../../vault/state";
 import type { VaultStateLimits } from "../../vault/state";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 

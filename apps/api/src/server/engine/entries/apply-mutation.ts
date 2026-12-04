@@ -1,6 +1,6 @@
 import { prepareBlobReference, replaceBlobReference } from "../blobs/references";
 import type { SocketSession } from "../connections/session";
-import type { CoordinatorStores } from "../storage";
+import type { CoordinatorStores } from "../storage/unit-of-work";
 import { decideEntryMutation } from "./entry-policy";
 import type {
 	CommitMutationAcceptedBatchResult,

@@ -10,7 +10,7 @@ import type {
 	CurrentEntryRow,
 	DeletedEntryListRow,
 	EntryStateRow,
-} from "../storage-models";
+} from "../models";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorEntryStore {

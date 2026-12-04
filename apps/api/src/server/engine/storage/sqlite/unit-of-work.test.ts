@@ -1,8 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type {
-	InsertEntryVersionInput,
-	UpsertEntryInput,
-} from "..";
+import type { InsertEntryVersionInput, UpsertEntryInput } from "../entry-writes";
 import { deleteCollectibleBlobRecords, deleteUnreferencedStagedBlob } from "../../blobs/accounting";
 import { stageBlobForTest } from "../../../../../test/helpers/coordinator";
 import {

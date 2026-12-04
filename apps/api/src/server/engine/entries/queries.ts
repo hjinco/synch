@@ -1,5 +1,5 @@
 import { checkCursor, EntrySyncRequestError, SyncCoordinatorApplicationError } from "../errors";
-import type { CoordinatorStores } from "../storage";
+import type { CoordinatorStores } from "../storage/unit-of-work";
 import type {
 	ListStates,
 	ListVersions,

@@ -1,4 +1,5 @@
 import { STAGED_BLOB_STALE_MS } from "../blobs/policy";
+
 export type VaultSyncHealthStatus = "ok" | "warning" | "critical" | "unknown";
 
 export type VaultHealthFacts = {
@@ -10,7 +11,6 @@ export type VaultHealthFacts = {
 	activeLocalVaultCount: number;
 	lastCommitAt: number | null;
 };
-
 
 export const PENDING_DELETE_STALE_MS = 24 * 60 * 60 * 1000;
 export const ACTIVE_WITHOUT_RECENT_COMMIT_MS = 7 * 24 * 60 * 60 * 1000;

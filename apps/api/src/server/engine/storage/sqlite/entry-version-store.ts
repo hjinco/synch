@@ -7,7 +7,7 @@ import type {
 	EntryVersionListRow,
 	EntryVersionReason,
 	EntryVersionRow,
-} from "../storage-models";
+} from "../models";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 
 export class CoordinatorEntryVersionStore {

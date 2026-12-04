@@ -10,9 +10,9 @@ import type {
 	EntryStateRow,
 	EntryVersionListRow,
 	EntryVersionRow,
-} from "./storage-models";
+} from "./models";
 
-export interface EntryStateStore {
+export interface EntryStore {
 	listEntryStates(
 		sinceCursor: number,
 		targetCursor: number,
@@ -27,10 +27,12 @@ export interface EntryStateStore {
 		limit: number,
 	): DeletedEntryListRow[];
 	readEntry(entryId: string): CurrentEntryRow | null;
+	readMutationEntry(entryId: string): MutationEntrySnapshot | null;
+	upsertEntry(input: UpsertEntryInput): void;
 }
 
 /** History is readable only while its persisted expiresAt is strictly greater than now. */
-export interface EntryHistoryStore {
+export interface EntryVersionStore {
 	listEntryVersions(
 		entryId: string,
 		before: EntryVersionPageCursor | null,
@@ -42,13 +44,6 @@ export interface EntryHistoryStore {
 		versionId: string,
 		now: number,
 	): EntryVersionRow | null;
-}
-
-export interface EntryStore extends EntryStateStore {
-	readMutationEntry(entryId: string): MutationEntrySnapshot | null;
-	upsertEntry(input: UpsertEntryInput): void;
-}
-export interface EntryVersionStore extends EntryHistoryStore {
 	insertEntryVersion(input: InsertEntryVersionInput): boolean;
 	hasRestorableHistory(entryId: string, now: number): boolean;
 	listBlobIds(entryId: string): string[];

@@ -1,5 +1,5 @@
-import type { CoordinatorStores } from "../storage";
-import type { BlobRow } from "../storage/storage-models";
+import type { CoordinatorStores } from "../storage/unit-of-work";
+import type { BlobRow } from "../storage/models";
 import { isBlobPinned } from "./gc-policy";
 
 /** Must run inside the transaction that removed these rows. */

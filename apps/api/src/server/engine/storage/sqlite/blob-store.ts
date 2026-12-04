@@ -4,7 +4,7 @@ import type { BlobStore } from "../blob-store";
 import type {
 	BlobRow,
 	BlobState,
-} from "../storage-models";
+} from "../models";
 import { collectibleBlob } from "./blob-collectability";
 import type { CoordinatorStorageHandle } from "./storage-handle";
 

@@ -1,5 +1,5 @@
 import type { SocketSession } from "../connections/session";
-import type { CoordinatorStores } from "../storage";
+import type { CoordinatorStores } from "../storage/unit-of-work";
 import type { Commit } from "./commit";
 import { isRestorePayloadCompatible } from "./entry-policy";
 import type { Mutation, RestoreInput, RestoreResult, RestoreEntryVersionBatchResult } from "./types";

@@ -1,34 +1,27 @@
 import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "./blobs/gc-policy";
 import { createBlobGc } from "./blobs/gc";
 import { createBlobOperations } from "./blobs/uploads";
-import { SocketConnectionService } from "./connections/socket-connection-service";
-import { hello } from "./connections/hello";
+import { createConnections } from "./connections/operations";
 import { createQueries } from "./entries/queries";
 import { restoreEntries } from "./entries/restore";
 import { purgeEntries } from "./entries/purge";
 import type { Mutation, PurgeInput, RestoreInput } from "./entries/types";
 import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "./maintenance/health-policy";
 import { HealthService } from "./maintenance/health-service";
-import { MaintenanceService } from "./maintenance/maintenance-service";
-import { VaultService } from "./maintenance/vault-service";
+import { runMaintenance } from "./maintenance/jobs";
+import { createLifecycle, type InitialVaultLimitReader } from "./vault/lifecycle";
+import { createLimitControls } from "./vault/limits";
+import { createPauseControls } from "./vault/pause";
+import { repairSyncState } from "./vault/repair";
 import { createCommit } from "./entries/commit";
-import type {
-	BlobObjectKeyBuilder,
-	BlobObjectRepository,
-	CoordinatorStorageLifecycle,
-	InitialVaultLimitReader,
-	MaintenanceRunner,
-	MaintenanceScheduler,
-} from "./storage";
+import type { BlobObjectKeyBuilder, BlobObjectRepository } from "./blobs/objects";
+import type { CoordinatorStorageLifecycle } from "./vault/storage";
+import type { MaintenanceRunner, MaintenanceScheduler } from "./maintenance/scheduler";
 import type { VaultStateLimits } from "./vault/state";
-import type { VaultConnections } from "./connections/session";
-import type {
-	CoordinatorUnitOfWork,
-	HealthStateStore,
-	SyncTokenVerifier,
-	VaultSyncStatusWriter,
-} from "./storage";
-import type { SocketSession } from "./connections/session";
+import type { SocketSession, VaultConnections } from "./connections/session";
+import type { CoordinatorUnitOfWork } from "./storage/unit-of-work";
+import type { HealthStateStore, VaultSyncStatusWriter } from "./storage/health-store";
+import type { SyncTokenVerifier } from "./connections/token-verifier";
 
 export type OperationConfig = {
 	storage: CoordinatorStorageLifecycle;
@@ -56,7 +49,7 @@ export type VaultOperations = ReturnType<typeof createOperations>;
 
 export function createOperations(deps: Dependencies) {
 	const { unitOfWork, healthStore, syncTokenService, requireSessionAccess } = deps;
-	const { state: cursorStore, connections } = unitOfWork.stores;
+	const { state, connections } = unitOfWork.stores;
 	const blobGracePeriodMs = deps.blobGracePeriodMs ?? DEFAULT_BLOB_GRACE_PERIOD_MS;
 	const cursorActiveTtlMs = deps.cursorActiveTtlMs ?? DEFAULT_CURSOR_ACTIVE_TTL_MS;
 	const objectKeyBuilder = deps.objectKeyBuilder;
@@ -68,6 +61,7 @@ export function createOperations(deps: Dependencies) {
 		deps.socketGateway,
 		deps.storageStatusBroadcastDelayMs,
 	);
+	const scheduleSummaryFlush = () => healthService.scheduleSummaryFlush();
 	const gc = createBlobGc({
 		unitOfWork,
 		blobStorage: deps.blobStorage,
@@ -92,39 +86,31 @@ export function createOperations(deps: Dependencies) {
 			deps.blobStorage.exists(objectKeyBuilder.blobObjectKey(vaultId, blobId)),
 		blobGracePeriodMs,
 		scheduleGc: gc.scheduleNext,
-		scheduleSummaryFlush: () => healthService.scheduleSummaryFlush(),
+		scheduleSummaryFlush,
 	});
-	const vaultService = new VaultService(
-		deps.storage,
-		cursorStore,
+	const limits = createLimitControls({
+		state,
 		healthStore,
-		deps.socketGateway,
-		deps.blobStorage,
-		objectKeyBuilder,
-		deps.initialLimits,
-		healthService,
+		sockets: deps.socketGateway,
+		scheduleSummaryFlush,
+	});
+	const lifecycle = createLifecycle({
+		state,
+		initialLimits: deps.initialLimits,
+		configuredLimits: deps.configuredLimits,
+		refreshStoredVaultPolicy: limits.refreshStoredVaultPolicy,
+		sockets: deps.socketGateway,
+		deleteObjects: (id) => deps.blobStorage.deleteByPrefix(objectKeyBuilder.blobObjectKeyPrefix(id)),
+		purgeState: () => deps.storage.purgeVaultState(),
+	});
+	const repairDependencies = {
 		unitOfWork,
 		gc,
-	);
-	const socketConnectionService = new SocketConnectionService(
-		syncTokenService,
-		vaultService,
-		healthService,
-		requireSessionAccess,
-	);
-	const maintenanceService = new MaintenanceService(
-		deps.maintenanceScheduler,
-		gc,
-		healthService,
-		vaultService,
-	);
+		deleteObject: (id: string, blob: string) =>
+			deps.blobStorage.delete(objectKeyBuilder.blobObjectKey(id, blob)),
+	};
 	return {
-		prepareStoredVault: async (expectedVaultId?: string) => {
-			// Node derives the expected ID from the filename. An empty file is valid,
-			// but an initialized file must belong to that vault before it can be used.
-			if (expectedVaultId !== undefined && !cursorStore.vaultStateExistsFor(expectedVaultId)) return;
-			if (deps.configuredLimits) await vaultService.refreshStoredVaultPolicy(deps.configuredLimits);
-		},
+		prepareStoredVault: lifecycle.prepareStoredVault,
 		entries: {
 			...createQueries(unitOfWork.stores),
 			commit: (session: SocketSession, input: { mutations: Mutation[] }) => commit(session, input),
@@ -135,27 +121,25 @@ export function createOperations(deps: Dependencies) {
 		},
 		blobs: { ...blobs, runGc: gc.runGc },
 		vault: {
-			setSyncPause: vaultService.setSyncPause.bind(vaultService),
-			readSyncPause: vaultService.readSyncPause.bind(vaultService),
-			repair: vaultService.repairSyncState.bind(vaultService),
-			applyPolicy: vaultService.applyVaultPolicy.bind(vaultService),
-			purge: vaultService.purgeVault.bind(vaultService),
+			...createPauseControls(state, deps.socketGateway),
+			repair: (id: string) => repairSyncState(repairDependencies, id),
+			applyPolicy: limits.applyVaultPolicy,
+			purge: lifecycle.purge,
 			storageStatus: () => healthStore.readStorageStatus(),
 		},
-		connections: {
+		connections: createConnections({
+			state,
+			connections,
+			healthStore,
+			healthService,
+			verifier: syncTokenService,
+			lifecycle,
 			requireAccess: requireSessionAccess,
-			prepare: socketConnectionService.prepareSocketSession.bind(socketConnectionService),
-			assertSessionAccess: socketConnectionService.assertSessionAccess.bind(socketConnectionService),
-			opened: socketConnectionService.completeSocketOpen.bind(socketConnectionService),
-			hello: (session: SocketSession, cursor: number) =>
-				hello({ state: cursorStore, connections, healthStore, healthService }, session, cursor),
-			detach: vaultService.detachLocalVault.bind(vaultService),
-			closed: async () => {
-				if (!vaultService.isPurged()) await healthService.scheduleSummaryFlush();
-			},
-		},
+		}),
 		maintenance: {
-			run: maintenanceService.handleAlarm.bind(maintenanceService),
+			run: async () => {
+				if (!lifecycle.isPurged()) await runMaintenance(deps.maintenanceScheduler, gc, healthService);
+			},
 			flushSummary: healthService.flushSummary.bind(healthService),
 		},
 		dispose: () => healthService.dispose(),

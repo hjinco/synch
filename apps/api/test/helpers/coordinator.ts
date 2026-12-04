@@ -3,7 +3,20 @@ import { vi } from "vitest";
 import { CoordinatorControlMessageHandler, parseClientControlMessage } from "../../src/server/modules/sync";
 import type { SocketSession } from "../../src/server/engine";
 import { SyncCoordinatorApplicationError } from "../../src/server/engine/errors";
-import type { BlobGcQueries, BlobObjectRepository, BlobStore, CoordinatorStateStore, CoordinatorStorageLifecycle, CoordinatorStores, CoordinatorUnitOfWork, EntryStore, EntryVersionStore, HealthStateStore, InitialVaultLimitReader, LocalVaultConnectionStore, MaintenanceRunner, MaintenanceScheduler, SyncTokenVerifier } from "../../src/server/engine/storage";
+import type { BlobGcQueries } from "../../src/server/engine/storage/blob-gc-queries";
+import type { BlobObjectRepository } from "../../src/server/engine/blobs/objects";
+import type { BlobStore } from "../../src/server/engine/storage/blob-store";
+import type { CoordinatorStateStore } from "../../src/server/engine/storage/coordinator-state-store";
+import type { CoordinatorStorageLifecycle } from "../../src/server/engine/vault/storage";
+import type { CoordinatorStores, CoordinatorUnitOfWork } from "../../src/server/engine/storage/unit-of-work";
+import type { EntryStore, EntryVersionStore } from "../../src/server/engine/storage/entry-store";
+import type { HealthStateStore } from "../../src/server/engine/storage/health-store";
+import type { InitialVaultLimitReader } from "../../src/server/engine/vault/lifecycle";
+import type {
+	LocalVaultConnectionStore,
+} from "../../src/server/engine/storage/local-vault-connection-store";
+import type { MaintenanceRunner, MaintenanceScheduler } from "../../src/server/engine/maintenance/scheduler";
+import type { SyncTokenVerifier } from "../../src/server/engine/connections/token-verifier";
 import type { SocketGateway } from "../../src/server/modules/sync";
 import { createOperations } from "../../src/server/engine/operations";
 import { stageBlobRecord } from "../../src/server/engine/blobs/uploads";

@@ -5,7 +5,7 @@ import {
 } from "../../../../../test/helpers/sqlite-coordinator";
 import { decideBlobCollection } from "../../blobs/gc-policy";
 import { deleteCollectibleBlobRecords } from "../../blobs/accounting";
-import type { BlobState } from "../storage-models";
+import type { BlobState } from "../models";
 
 afterEach(closeAllTestSqliteCoordinators);
 
