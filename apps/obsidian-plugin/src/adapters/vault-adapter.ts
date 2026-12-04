@@ -59,13 +59,17 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
     return new Uint8Array(await this.plugin.app.vault.adapter.readBinary(path));
   }
 
-  async getFileSize(path: string): Promise<number> {
+  async statFile(path: string) {
     const stat = await this.plugin.app.vault.adapter.stat(path);
     if (!stat || stat.type !== "file") {
       throw new Error(`Cannot stat vault file: ${path}`);
     }
 
-    return stat.size;
+    return { size: stat.size, mtime: stat.mtime };
+  }
+
+  async getFileSize(path: string): Promise<number> {
+    return (await this.statFile(path)).size;
   }
 
   async statKind(path: string): Promise<"file" | "folder" | null> {

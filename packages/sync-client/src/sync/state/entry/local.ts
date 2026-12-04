@@ -3,6 +3,19 @@ import type { SyncVaultFile } from "../../vault/ports";
 
 export type LocalFileStat = Pick<SyncVaultFile, "mtime" | "size">;
 
+export function canSkipHash(
+  existing: LocalSyncEntryRow | null,
+  file: LocalFileStat,
+): boolean {
+  return (
+    !!existing &&
+    !existing.deleted &&
+    !!existing.hash &&
+    existing.localMtime === file.mtime &&
+    existing.localSize === file.size
+  );
+}
+
 /** Reuse the same row when neither the content nor its cached stat changed. */
 export function localStateForMatchingHash(
   existing: LocalSyncEntryRow | null, hash: string, stat: LocalFileStat | null,

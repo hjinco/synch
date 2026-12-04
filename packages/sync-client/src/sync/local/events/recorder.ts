@@ -1,7 +1,7 @@
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
-import { hashNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
+import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
 import { retrySyncStateWork, withSyncState } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
@@ -103,11 +103,10 @@ export class SyncEventRecorder {
       if (suppressed()) return false;
       const { hash, stat } = await retrySyncStateWork(async () => {
         const stat = currentFile?.();
-        const hash = native && stat
-          ? await hashNativeFile(native, stat.path, stat.size)
-          : typeof content === "function"
-            ? (await runtime.hashAndReturnBytes(await content())).hash
-            : await runtime.hash(content);
+        if (native && stat) return readNativeFile(native, stat.path);
+        const hash = typeof content === "function"
+          ? (await runtime.hashAndReturnBytes(await content())).hash
+          : await runtime.hash(content);
         return { hash, stat: stat ?? localStat };
       });
       return oldPath === undefined

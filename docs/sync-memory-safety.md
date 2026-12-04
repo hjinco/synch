@@ -42,10 +42,13 @@ original allocation.
 
 ### Push preparation
 
-A live size matching the queued local state can block an oversized upload
-before reading. A stale size falls back to content verification so an unseen
-edit can replace the pending mutation. Both paths count the v2 envelope
-overhead. Raising the server limit can unblock the same mutation.
+An oversized upload can skip reading only when its path and queued hash match
+the local entry and a fresh stat matches both cached size and modification
+time. As with scanning, edits preserving both values can escape this check.
+Missing or changed metadata requires hashing before blocking. A changed file
+gets new encrypted metadata and can be blocked in the same pass. Both paths
+count the v2 envelope overhead. Raising the limit unblocks eligible mutations,
+which still verify content before upload.
 
 Desktop hashes and encrypts large files in a single pass. Every chunk feeds
 one SHA-256 digest and one AES-GCM operation. The nonce, authenticated blob

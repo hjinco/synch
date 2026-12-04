@@ -27,7 +27,7 @@ export function exceedsLimit(size: number, limit: number): boolean {
 }
 
 type Payload =
-  | { kind: "changed"; hash: string }
+  | { kind: "changed"; hash: string; size: number }
   | { kind: "tooLarge"; size: number }
   | { kind: "verified"; encryptedBytes: Uint8Array | null };
 
@@ -46,13 +46,13 @@ export async function preparePayload(
   if (source.kind === "chunks" && reuse === undefined && !exceedsLimit(source.size, limit)) {
     const sealed = await transfer.run("encrypt", () =>
       deps.syncCryptoContext.encryptFile(source.host, path, source.size, { blobId }));
-    if (sealed.hash !== expectedHash) return { kind: "changed", hash: sealed.hash };
+    if (sealed.hash !== expectedHash) return { kind: "changed", hash: sealed.hash, size: source.size };
     return { kind: "verified", encryptedBytes: sealed.encryptedBytes };
   }
 
   if (source.kind === "chunks") {
     const hash = await transfer.run("verify", () => hashNativeFile(source.host, path, source.size), h => h === expectedHash);
-    if (hash !== expectedHash) return { kind: "changed", hash };
+    if (hash !== expectedHash) return { kind: "changed", hash, size: source.size };
     if (exceedsLimit(source.size, limit)) return { kind: "tooLarge", size: encryptedSyncBlobSize(source.size) };
     return { kind: "verified", encryptedBytes: reuse ?? null };
   }
@@ -66,7 +66,7 @@ export async function preparePayload(
   const { hash, bytes } = await transfer.run(
     "verify", () => deps.contentRuntime.hashAndReturnBytes(input), result => result.hash === expectedHash,
   );
-  if (hash !== expectedHash) return { kind: "changed", hash };
+  if (hash !== expectedHash) return { kind: "changed", hash, size: bytes.byteLength };
   if (exceedsLimit(bytes.byteLength, limit)) return { kind: "tooLarge", size: encryptedSyncBlobSize(bytes.byteLength) };
   const encryptedBytes = reuse !== undefined ? reuse
     : await transfer.run("encrypt", () => deps.syncCryptoContext.encryptBlob(bytes, { blobId }));

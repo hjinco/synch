@@ -11,7 +11,7 @@ import { encodeUtf8, hashBytes } from "../../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./helpers";
 
 describe("SyncEventRecorder synced entries", () => {
-  it("keeps the original entry across queued native renames", async ({ store }) => {
+  it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
     const directory = await fs.mkdtemp(join(tmpdir(), "synch-rename-"));
     onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
     const resolve = (name: string) => join(directory, name);
@@ -28,11 +28,16 @@ describe("SyncEventRecorder synced entries", () => {
     const first = recorder.recordRenameFromFile("a.bin", path, read, current(), current);
     await fs.rename(resolve(path), resolve("c.bin"));
     path = "c.bin";
+    if (edited) await fs.appendFile(resolve(path), "external edit");
     const second = recorder.recordRenameFromFile("b.bin", path, read, current(), current);
     held.release();
     await Promise.all([first, second]);
     expect(read).not.toHaveBeenCalled();
-    expect(await store.getLocalStateByPath(path)).toMatchObject({ entryId: "entry-1" });
+    const disk = await fs.stat(resolve(path));
+    expect(await store.getLocalStateByPath(path)).toMatchObject({
+      entryId: "entry-1", hash: await hashBytes(await fs.readFile(resolve(path))),
+      localSize: disk.size, localMtime: Math.floor(disk.mtimeMs),
+    });
     expect(await store.getDirtyEntryMutation("entry-1")).toMatchObject({ baseRevision: 2 });
   });
 

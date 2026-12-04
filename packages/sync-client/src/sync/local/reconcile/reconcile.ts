@@ -6,13 +6,12 @@ import {
   syncStateCoordinator,
   type SyncStateSnapshot,
 } from "../../state/concurrency/coordinator";
-import { localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
+import { canSkipHash, localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
 import type { SyncVaultScanner } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 import { applyScan, type SyncLocalReconcileStore } from "./apply";
 import {
-  canSkipHash,
   filterKnownEntries,
   indexScan,
   type ReconcileHashInput,

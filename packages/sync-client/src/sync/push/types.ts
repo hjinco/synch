@@ -1,3 +1,4 @@
+import type { LocalFileStat } from "../state/entry/local";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
@@ -13,6 +14,7 @@ import type {
   SyncMutationStore,
   SyncPushAcceptanceStore,
   SyncRemoteEntryStore,
+  SyncReconcileStore,
 } from "../store/ports";
 import type { PendingMutationBlockedReason } from "../store/records";
 import type { PushBlobRetryCache } from "./upload/retry-cache";
@@ -34,7 +36,8 @@ export interface PushMutationDeps extends SyncContentRuntimeDeps {
 
 export interface LocalFileReader extends SyncVaultPathExclusions, SyncVaultPathAliases {
   readBytes(path: string): Promise<Uint8Array>;
-  /** Optional stat lookup used to reserve memory before readBytes starts. */
+  statFile?(path: string): Promise<LocalFileStat | null>;
+  /** Optional size-only lookup used to reserve memory before readBytes starts. */
   getFileSize?(path: string): Promise<number>;
 }
 
@@ -62,12 +65,12 @@ export interface PreparedPushMutation {
 export interface PushMutationStore
   extends Pick<SyncEntryStore, "getEntryById" | "getEntryByPath">,
     Pick<SyncRemoteEntryStore, "applyRemoteState" | "getRemoteStateById">,
-    Pick<SyncLocalEntryStore, "applyLocalState" | "getLocalStateById" | "clearLocalState">,
+    Pick<SyncReconcileStore, "applyReconcileEntryUpdates">,
+    Pick<SyncLocalEntryStore, "getLocalStateById" | "clearLocalState">,
     Pick<
       SyncMutationStore,
       | "clearDirtyEntryByMutationId"
       | "getDirtyEntryMutation"
-      | "replaceDirtyEntry"
       | "updateDirtyEntry"
     >,
     Pick<SyncBlobStore, "putBlob">,

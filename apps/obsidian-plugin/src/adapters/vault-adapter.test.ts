@@ -10,6 +10,15 @@ function createAdapter() {
 }
 
 describe("ObsidianSyncVaultAdapter", () => {
+  it("reads the current size and modification time from disk for upload checks", async () => {
+    const { plugin, adapter } = createAdapter();
+    vi.spyOn(plugin.app.vault.adapter, "stat")
+      .mockResolvedValueOnce({ type: "file", size: 7, mtime: 10, ctime: 1 })
+      .mockResolvedValueOnce({ type: "file", size: 7, mtime: 11, ctime: 1 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11 });
+  });
+
   it("compares the current note inside the host update and preserves newer content", async () => {
     const { plugin, adapter } = createAdapter();
     const note = "\uFEFFnewer content";

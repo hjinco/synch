@@ -193,7 +193,7 @@ describe("SyncPushService requeue and batches", () => {
       deleted: false,
       updatedAt: expect.any(Number),
       localMtime: null,
-      localSize: null,
+      localSize: encodeUtf8("current body").byteLength,
     });
   });
 
