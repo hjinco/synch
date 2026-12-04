@@ -32,15 +32,14 @@ check before any build so a stale vendor artifact cannot be silently refreshed.
 The unit and Node E2E test commands build the UI before testing its generated
 assets. CI also checks locale keys and runs React interaction tests.
 
-Cloudflare build/deploy scripts explicitly build the UI before invoking Wrangler.
-This also supports older self-host clones whose `wrangler.jsonc` lacks
-the custom build hook. Current configurations retain the hook for direct Wrangler
-invocations and development; package-script deployments therefore run the build
-again through that hook. `build:node` builds the UI before copying `public/` into
-the Node artifact, including Docker builds; `dev:node` also builds first.
+Wrangler runs `build:public` once before development, dry runs and deployment
+for both Cloudflare targets. Its build hook generates the browser assets and
+the server entry. If you customize the hook, include `pnpm run build:public`.
+Older deployments can get the hook through
+[Update Synch server](../README.md#self-hosted-cloudflare-updates).
 
-For older deployments, run [Update Synch server](../README.md#self-hosted-cloudflare-updates)
-to merge the current build hook while keeping your resource bindings.
+`build:node` builds the UI before copying `public/` into the Node artifact,
+including Docker builds. `dev:node` also builds first.
 
 ### Standalone templates and encryption
 

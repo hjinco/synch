@@ -13,8 +13,16 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
-	// Vite builds the TanStack Start SPA before dev, dry-run builds, and deploys.
-	"build": { "command": "pnpm run build:public", "watch_dir": "./web" },
+	// Both Workers need the browser assets and the generated server entry.
+	"build": {
+		"command": "pnpm run build:public",
+		"watch_dir": [
+			"./web",
+			"./vite.config.mts",
+			"./scripts/build-public.mjs",
+			"./src/server/http/public-ui-paths.mjs"
+		]
+	},
 	"migrations": [
 		{
 			"new_sqlite_classes": [

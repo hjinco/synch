@@ -35,8 +35,9 @@ The sync module translates HTTP, WebSocket and coordinator requests and response
 
 Each entrypoint in `deploy/targets` combines an edition and a runtime. The default
 Wrangler target serves Community. Managed selects its own Worker and queue consumers.
-Existing Community installations can load the Worker through `src/index.ts`.
-The sync testkit uses `src/self-host.ts` to launch Node across checkout versions.
+The updater migrates the old Community entrypoint before removing its wrapper.
+The sync testkit launches the Node Community target directly and resolves the
+older path only when testing a checkout that predates the target split.
 
 `test/unit/architecture.test.ts` checks module boundaries, policies and target isolation.
 
@@ -68,6 +69,11 @@ The updater merges `wrangler.jsonc` with the
 [Synch template](https://github.com/hjinco/synch/blob/main/apps/api/wrangler.jsonc).
 It keeps your Community Worker name, routes, D1 database and R2 bucket. It
 matches storage entries by binding name, so their order does not matter.
+
+If you update manually, replace the old Community `main` path `src/index.ts`
+with `src/deploy/targets/cloudflare-community/worker.ts`. Wrangler now owns
+the web build. If you use a custom build command, make sure it runs
+`pnpm run build:public` before Wrangler bundles the Worker.
 
 On the first merge, check the Actions summary. The updater adds missing settings,
 migrates the old Community entrypoint and keeps unrecognized local overrides.

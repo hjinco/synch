@@ -174,12 +174,14 @@ describe("Wrangler configuration updates", () => {
 	it("upgrades a hash-only deployment to the real template and keeps local settings", () => {
 		const template = read(apiDir, config);
 		write(upstreamDir, config, template);
+		write(repoDir, "src/index.ts", "old forwarding entrypoint");
 		write(repoDir, state, JSON.stringify({ upstreamHashes: { [config]: "old" } }));
 		write(repoDir, config, `{
 			// Keep this custom domain.
 			"routes": [{ "pattern": "notes.example.org", "custom_domain": true }],
 			"name": "my-worker",
 			"main": "src/index.ts",
+			"build": { "command": "pnpm run build:public", "watch_dir": "./web" },
 			"vars": {
 				"SELF_HOSTED": true,
 				// Keep a month of history.
@@ -196,16 +198,41 @@ describe("Wrangler configuration updates", () => {
 		expect(result).toMatchObject({
 			name: "my-worker",
 			main: "src/deploy/targets/cloudflare-community/worker.ts",
-			build: { command: "pnpm run build:public" },
+			build: { command: "pnpm run build:public", watch_dir: expect.arrayContaining(["./web", "./vite.config.mts"]) },
 			routes: [{ pattern: "notes.example.org", custom_domain: true }],
 			vars: { VERSION_HISTORY_RETENTION_DAYS: 30, SYNC_TOKEN_TTL_SECONDS: 120 },
 			d1_databases: [{ binding: "DB", database_id: "private-id", database_name: "mine", migrations_dir: "drizzle" }],
 			r2_buckets: [{ binding: "SYNC_BLOBS", bucket_name: "my-bucket" }],
 		});
 		expect(result).not.toHaveProperty("vars.SELF_HOSTED");
+		expect(existsSync(path.join(repoDir, "src/index.ts"))).toBe(false);
 		expect(JSON.parse(read(repoDir, state))).toEqual({ upstreamWrangler: parse(template) });
 		expect(runSync()).toContain("Already up to date.");
 		expect(read(repoDir, config)).toBe(updated);
+	});
+
+	it("migrates forwarding paths with a saved template and leaves custom entrypoints alone", () => {
+		const template = { main: "community.ts", env: { managed: { main: "managed.ts" } } };
+		write(upstreamDir, config, JSON.stringify(template));
+		write(repoDir, state, JSON.stringify({ upstreamWrangler: template }));
+		write(repoDir, config, JSON.stringify({
+			main: "./src/index.ts",
+			env: {
+				managed: { main: "src/index.ts" },
+				staging: { main: "./src/index.ts" },
+				custom: { main: "custom.ts" },
+			},
+		}));
+		runSync();
+		expect(parse(read(repoDir, config))).toEqual({
+			main: "community.ts",
+			env: {
+				managed: { main: "managed.ts" },
+				staging: { main: "community.ts" },
+				custom: { main: "custom.ts" },
+			},
+		});
+		expect(runSync()).toContain("Already up to date.");
 	});
 
 	it("keeps an OIDC deployment's required secrets on the first merge and on retry", () => {

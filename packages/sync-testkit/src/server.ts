@@ -62,7 +62,10 @@ export async function startServer(runtime: Runtime, checkoutRoot = defaultRoot, 
       SYNC_TOKEN_SECRET: "e2e-sync-secret-only-for-isolated-local-tests", AUTH_ALLOWED_EMAILS: testEmail,
     };
     if (runtime === "node") {
-      child = launch(path.join(apiRoot, "node_modules/.bin/tsx"), [path.join(apiRoot, "src/self-host.ts")], {
+      // Benchmarks can launch checkouts from before the deployment targets split.
+      const main = path.join(apiRoot, "src/deploy/targets/node-community/main.ts");
+      const entry = existsSync(main) ? main : path.join(apiRoot, "src/self-host.ts");
+      child = launch(path.join(apiRoot, "node_modules/.bin/tsx"), [entry], {
         ...vars, PUBLIC_URL: baseUrl, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: directory,
       });
     } else {

@@ -12,7 +12,6 @@ export default defineConfig({
 			const migrations = await readD1Migrations(path.join(__dirname, "drizzle"));
 
 			return {
-				main: "./src/deploy/targets/cloudflare-managed/worker.ts",
 				wrangler: {
 					configPath: "./wrangler.jsonc",
 					environment: "managed",

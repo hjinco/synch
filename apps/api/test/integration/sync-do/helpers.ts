@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 
-import type { SyncCoordinator } from "../../../src/index";
+import type { SyncCoordinator } from "../../../src/deploy/targets/cloudflare-managed/worker";
 import type { CommitMutationPayload } from "../../../src/server/modules/sync";
 import type {
 	ListDeletedEntriesMessage,

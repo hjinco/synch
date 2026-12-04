@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { isObject } from "./self-host-jsonc.mjs";
 
@@ -116,7 +117,7 @@ function mergeResources(key, template, local, upstream, merge) {
 // applied it. Only migrate known historical defaults during this first merge.
 function bootstrap(path, local, upstream, warn) {
 	if (local === undefined) return upstream;
-	if (path === "main" && local === "src/index.ts") return upstream;
+	if (path === "build.watch_dir" && local === "./web") return upstream;
 	if (path === "vars.SELF_HOSTED" && local === true) return upstream;
 	if (path === "env.managed.vars.SELF_HOSTED" && local === false) return upstream;
 	if (upstream === undefined) return local;
@@ -131,6 +132,19 @@ function bootstrap(path, local, upstream, warn) {
 export function mergeWrangler(base, local, upstream, warn) {
 	if (upstream.name && (typeof local.name !== "string" || !local.name.trim())) {
 		throw new Error("Restore the deployed Worker name in wrangler.jsonc.");
+	}
+
+	// The mirror deletes the forwarding entrypoint. Migrate references even
+	// in clones with a saved template or a custom named environment.
+	const deployment = structuredClone(local);
+	function migrateEntrypoint(env, target) {
+		if (target && typeof env.main === "string" && posix.normalize(env.main) === "src/index.ts") {
+			env.main = target;
+		}
+	}
+	migrateEntrypoint(deployment, upstream.main);
+	for (const [name, env] of Object.entries(deployment.env ?? {})) {
+		migrateEntrypoint(env, upstream.env?.[name]?.main ?? upstream.main);
 	}
 
 	function merge(previous, current, next, path) {
@@ -169,7 +183,10 @@ export function mergeWrangler(base, local, upstream, warn) {
 		throw new Error(`Both your deployment and upstream changed ${key} differently.`);
 	}
 
-	const merged = merge(base, local, upstream, []);
+	const merged = merge(base, deployment, upstream, []);
+	if (upstream.build?.command && merged.build?.command !== upstream.build.command) {
+		warn("Your custom build must generate the web assets and server entry. Include `pnpm run build:public` before deployment.");
+	}
 	checkBindings(merged, merged, "");
 	for (const [name, env] of Object.entries(merged.env ?? {})) {
 		checkBindings(merged, env, `env.${name}.`);
