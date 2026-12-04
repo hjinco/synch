@@ -1,12 +1,13 @@
 import type {
+	DeletedEntryPageCursor,
+	EntryStatePageCursor,
+	EntryVersionPageCursor,
+} from "../../dto/types";
+import type {
 	InsertEntryVersionInput,
 	MutationEntrySnapshot,
 	UpsertEntryInput,
 } from "./entry-writes";
-import type {
-	EntryStatePageCursor,
-	EntryVersionPageCursor,
-} from "../../dto/types";
 import type {
 	CurrentEntryRow,
 	DeletedEntryListRow,
@@ -14,7 +15,6 @@ import type {
 	EntryVersionListRow,
 	EntryVersionRow,
 } from "./storage-models";
-import type { DeletedEntryPageCursor } from "../../dto/types";
 
 export interface EntryStateStore {
 	listEntryStates(

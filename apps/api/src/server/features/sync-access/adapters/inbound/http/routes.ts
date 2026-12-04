@@ -2,7 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 
-import { displayNameFromAuthenticatedUser, type SessionReader } from "../../../../auth/session";
+import { displayNameFromAuthenticatedUser, type SessionReader } from "../../../../../modules/auth";
 import type { IssueSyncToken } from "../../../application/ports/inbound/issue-sync-token";
 import { createEnsureAuthenticatedSession } from "../../../../../platform/http/authenticated-session";
 

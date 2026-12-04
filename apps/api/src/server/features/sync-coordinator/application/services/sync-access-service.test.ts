@@ -3,7 +3,7 @@ import {
 	CoordinatorSyncAccessService,
 	type SyncAccessSnapshot,
 } from "./sync-access-service";
-import { SharingError } from "../../../sharing/application/types";
+import { SharingError } from "../../../../modules/sharing/types";
 import { SocketConnectionService } from "./socket-connection-service";
 import { SqliteSyncAccessStore } from "../../adapters/outbound/sqlite/sync-access-store";
 import {

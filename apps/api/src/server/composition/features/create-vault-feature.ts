@@ -1,18 +1,15 @@
-import type { VaultPurgeQueue, InactiveVaultPurgeQueue } from "../../features/vault/application/ports/outbound/vault-purge-queue";
-import { isOrganizationManager } from "../../features/sharing/domain/policy";
-import { DrizzleSharingStore } from "../../features/sharing/adapters/drizzle-sharing-store";
 import type { AppDb } from "../../db/client";
-import type { SubscriptionPolicyReader } from "../../features/subscription/application";
+import { DrizzleSharingStore, isOrganizationManager } from "../../modules/sharing";
+import type { SubscriptionPolicyReader } from "../../modules/subscription";
+import type { InactiveVaultPurgeQueue, VaultPurgeQueue } from "../../modules/vault";
 import {
 	CoordinatorPurgeWriter,
-	type CoordinatorPurgeTransport,
-} from "../../features/vault/adapters/outbound/coordinator-purge-writer";
-import { DrizzleVaultStore } from "../../features/vault/adapters/outbound/drizzle-vault-store";
-import { VaultApplicationService } from "../../features/vault/application/services/vault-service";
-import {
+	createVaultOperations,
+	DrizzleVaultStore,
 	RunVaultRetentionService,
 	VaultPurgeService,
-} from "../../features/vault/application/services/vault-lifecycle-service";
+	type CoordinatorPurgeTransport,
+} from "../../modules/vault";
 
 export function createVaultService(config: {
 	db: AppDb;
@@ -22,15 +19,15 @@ export function createVaultService(config: {
 	const store = new DrizzleVaultStore(config.db);
 	const sharingStore = new DrizzleSharingStore(config.db);
 
-	return new VaultApplicationService(
+	return createVaultOperations({
 		store,
-		config.policyReader,
-		config.vaultPurgeQueue,
-		async (userId, organizationId) => {
+		policyReader: config.policyReader,
+		purgeQueue: config.vaultPurgeQueue,
+		canCreateInOrganization: async (userId, organizationId) => {
 			const member = await sharingStore.membership(organizationId, userId);
 			return isOrganizationManager(member?.role);
 		},
-	);
+	});
 }
 
 export function createVaultPurgeService(store: DrizzleVaultStore, transport: CoordinatorPurgeTransport) {

@@ -1,4 +1,4 @@
-import type { OidcEnvInput } from "../../server/features/auth/policies/oidc";
+import type { OidcEnvInput } from "../../server/modules/auth";
 
 export type OidcBindings = {
 	OIDC_DISCOVERY_URL?: string;

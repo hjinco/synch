@@ -1,6 +1,4 @@
-import type { VaultRetentionEmailMessage } from "../../../server/features/vault/application/dto/queue-messages";
-import type { RetentionEmailQueue } from "../../../server/features/vault/application/ports/outbound/retention-email-queue";
-import type { VaultInactivityNotice } from "../../../server/features/vault/domain/types";
+import type { RetentionEmailQueue, VaultInactivityNotice, VaultRetentionEmailMessage } from "../../../server/modules/vault";
 
 export type { VaultInactivityNotice };
 

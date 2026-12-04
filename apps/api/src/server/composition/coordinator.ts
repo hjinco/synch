@@ -1,48 +1,44 @@
-import type { SocketSession } from "../features/sync-coordinator/application/dto/types";
-import { SharingError } from "../features/sharing/application/types";
-import { DrizzleSharingStore } from "../features/sharing/adapters/drizzle-sharing-store";
-import { SharingAccess } from "../features/sharing/application/access";
-import { CoordinatorSyncAccessService, type VerifiedVaultAccess } from "../features/sync-coordinator/application/services/sync-access-service";
-import { SqliteSyncAccessStore } from "../features/sync-coordinator/adapters/outbound/sqlite/sync-access-store";
-import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "../features/sync-access/domain/token-policy";
-import { SqliteCoordinatorUnitOfWork } from "../features/sync-coordinator/adapters/outbound/sqlite/unit-of-work";
-import { DrizzleVaultStore } from "../features/vault/adapters/outbound/drizzle-vault-store";
-import { createSyncTokenFeature } from "./features/create-sync-access-feature";
-import {
-	blobObjectKey,
-	blobObjectKeyPrefix,
-} from "../platform/blob/object-key";
 import type { AppDb } from "../db/client";
-import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../features/subscription/application";
-import { SyncCoordinatorApplicationError } from "../features/sync-coordinator/application/errors/coordinator-errors";
-import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "../features/sync-coordinator/domain/blob-gc-policy";
-import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "../features/sync-coordinator/domain/health-policy";
-import { MaintenanceService } from "../features/sync-coordinator/application/services/maintenance-service";
-import type {
-	MaintenanceRunner,
-	MaintenanceScheduler,
-} from "../features/sync-coordinator/application/ports/outbound";
-import type {
-	BlobObjectRepository,
-	CoordinatorStorageLifecycle,
-	SocketGateway,
-} from "../features/sync-coordinator/application/ports/outbound";
+import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "../features/sync-access/domain/token-policy";
 import { createCoordinatorApp } from "../features/sync-coordinator/adapters/inbound/http/routes";
-import { bindCoordinatorApi } from "../features/sync-coordinator/application/services/bind-coordinator-api";
-import { BlobService } from "../features/sync-coordinator/application/services/blob-service";
-import { BlobGcService } from "../features/sync-coordinator/application/services/blob-gc-service";
-import { EntryService } from "../features/sync-coordinator/application/services/entry-service";
-import { HealthService } from "../features/sync-coordinator/application/services/health-service";
-import { MutationService } from "../features/sync-coordinator/application/services/mutation-service";
 import { CoordinatorControlMessageHandler } from "../features/sync-coordinator/adapters/inbound/websocket/control-message-handler";
-import { SocketConnectionService } from "../features/sync-coordinator/application/services/socket-connection-service";
+import { VaultSyncStatusRepository } from "../features/sync-coordinator/adapters/outbound/health-persistence/status-repository";
 import {
 	CoordinatorHealthStore,
 	type CoordinatorSocketCounter,
 } from "../features/sync-coordinator/adapters/outbound/sqlite/health-store";
 import type { CoordinatorStorageHandle } from "../features/sync-coordinator/adapters/outbound/sqlite/storage-handle";
+import { SqliteSyncAccessStore } from "../features/sync-coordinator/adapters/outbound/sqlite/sync-access-store";
+import { SqliteCoordinatorUnitOfWork } from "../features/sync-coordinator/adapters/outbound/sqlite/unit-of-work";
+import type { SocketSession } from "../features/sync-coordinator/application/dto/types";
+import { SyncCoordinatorApplicationError } from "../features/sync-coordinator/application/errors/coordinator-errors";
+import type {
+	BlobObjectRepository,
+	CoordinatorStorageLifecycle,
+	MaintenanceRunner,
+	MaintenanceScheduler,
+	SocketGateway,
+} from "../features/sync-coordinator/application/ports/outbound";
+import { bindCoordinatorApi } from "../features/sync-coordinator/application/services/bind-coordinator-api";
+import { BlobGcService } from "../features/sync-coordinator/application/services/blob-gc-service";
+import { BlobService } from "../features/sync-coordinator/application/services/blob-service";
+import { EntryService } from "../features/sync-coordinator/application/services/entry-service";
+import { HealthService } from "../features/sync-coordinator/application/services/health-service";
+import { MaintenanceService } from "../features/sync-coordinator/application/services/maintenance-service";
+import { MutationService } from "../features/sync-coordinator/application/services/mutation-service";
+import { SocketConnectionService } from "../features/sync-coordinator/application/services/socket-connection-service";
+import { CoordinatorSyncAccessService, type VerifiedVaultAccess } from "../features/sync-coordinator/application/services/sync-access-service";
 import { VaultService } from "../features/sync-coordinator/application/services/vault-service";
-import { VaultSyncStatusRepository } from "../features/sync-coordinator/adapters/outbound/health-persistence/status-repository";
+import { DEFAULT_BLOB_GRACE_PERIOD_MS } from "../features/sync-coordinator/domain/blob-gc-policy";
+import { DEFAULT_CURSOR_ACTIVE_TTL_MS } from "../features/sync-coordinator/domain/health-policy";
+import { DrizzleSharingStore, SharingAccess, SharingError } from "../modules/sharing";
+import type { SubscriptionPlanPolicy, SubscriptionPolicyReader } from "../modules/subscription";
+import { DrizzleVaultStore } from "../modules/vault";
+import {
+	blobObjectKey,
+	blobObjectKeyPrefix,
+} from "../platform/blob/object-key";
+import { createSyncTokenFeature } from "./features/create-sync-access-feature";
 
 export type CoordinatorApplicationDependencies = {
 	db: AppDb;

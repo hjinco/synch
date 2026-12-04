@@ -1,4 +1,4 @@
-import type { VaultService } from "../../../vault/application";
+import type { VaultService } from "../../../../modules/vault";
 import { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "../../domain/token-policy";
 import { SyncAccessApplicationError } from "../errors/sync-access-errors";
 import type { IssueSyncToken } from "../ports/inbound/issue-sync-token";

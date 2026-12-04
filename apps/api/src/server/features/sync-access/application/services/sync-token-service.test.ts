@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { VaultService } from "../../../vault/application";
+import type { VaultService } from "../../../../modules/vault";
 import type { SyncTokenClaims } from "../dto/token";
 import { IssueSyncTokenService } from "./sync-token-service";
 

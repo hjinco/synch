@@ -1,9 +1,8 @@
 import { z } from "zod";
 
-import { parseOidcProviderConfig, type OidcProviderConfig } from "../../../server/features/auth/policies/oidc";
-import { requiresSignUpAllowlist } from "../../../server/features/auth/policies/sign-up-allowlist";
-import { communityAuth, communityHistoryRetentionDays } from "../../editions/community";
+import { parseOidcProviderConfig, requiresSignUpAllowlist, type OidcProviderConfig } from "../../../server/modules/auth";
 import { readOidcBindings } from "../../config/oidc";
+import { communityAuth, communityHistoryRetentionDays } from "../../editions/community";
 
 const optionalNonBlankString = z.preprocess(
 	(value) => (typeof value === "string" && value.trim() === "" ? undefined : value),

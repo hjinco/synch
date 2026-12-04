@@ -1,32 +1,24 @@
 import { vi } from "vitest";
 
+import { CoordinatorControlMessageHandler } from "./adapters/inbound/websocket/control-message-handler";
+import { parseClientControlMessage } from "./adapters/inbound/websocket/protocol";
+import type { SocketSession } from "./application/dto/types";
 import { SyncCoordinatorApplicationError } from "./application/errors/coordinator-errors";
-import { stageBlobRecord } from "./application/services/blob-record-operations";
 import type {
+	BlobGcQueries,
+	BlobObjectRepository,
+	BlobStore,
+	CoordinatorStateStore,
+	CoordinatorStorageLifecycle,
 	CoordinatorStores,
 	CoordinatorUnitOfWork,
 	EntryStore,
 	EntryVersionStore,
-	BlobStore,
-	BlobGcQueries,
-	CoordinatorStateStore,
-	LocalVaultConnectionStore,
-} from "./application/ports/outbound";
-import { BlobService } from "./application/services/blob-service";
-import { BlobGcService } from "./application/services/blob-gc-service";
-import { EntryService } from "./application/services/entry-service";
-import { HealthService } from "./application/services/health-service";
-import { MaintenanceService } from "./application/services/maintenance-service";
-import type {
-	MaintenanceRunner,
-	MaintenanceScheduler,
-} from "./application/ports/outbound";
-import { MutationService } from "./application/services/mutation-service";
-import type {
-	BlobObjectRepository,
-	CoordinatorStorageLifecycle,
 	HealthStateStore,
 	InitialVaultLimitReader,
+	LocalVaultConnectionStore,
+	MaintenanceRunner,
+	MaintenanceScheduler,
 	SocketGateway,
 	SyncTokenVerifier,
 } from "./application/ports/outbound";
@@ -34,11 +26,15 @@ import {
 	bindCoordinatorApi,
 	type CoordinatorApi,
 } from "./application/services/bind-coordinator-api";
-import { CoordinatorControlMessageHandler } from "./adapters/inbound/websocket/control-message-handler";
+import { BlobGcService } from "./application/services/blob-gc-service";
+import { stageBlobRecord } from "./application/services/blob-record-operations";
+import { BlobService } from "./application/services/blob-service";
+import { EntryService } from "./application/services/entry-service";
+import { HealthService } from "./application/services/health-service";
+import { MaintenanceService } from "./application/services/maintenance-service";
+import { MutationService } from "./application/services/mutation-service";
 import { SocketConnectionService } from "./application/services/socket-connection-service";
 import { VaultService } from "./application/services/vault-service";
-import type { SocketSession } from "./application/dto/types";
-import { parseClientControlMessage } from "./adapters/inbound/websocket/protocol";
 
 export function testSocketSession(
 	overrides: Partial<SocketSession> = {},

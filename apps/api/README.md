@@ -8,8 +8,8 @@ adapters and runtime entrypoints.
 
 | Location | Responsibility |
 | --- | --- |
-| `src/server/modules/` | Import modules through their public entrypoints. Plugin version checks and redirects live here. |
-| `src/server/features/` | Auth, billing, subscriptions, sharing, vaults, sync access, blob transfer and per-vault coordination |
+| `src/server/modules/` | Import modules through their public entrypoints. Auth, billing, subscriptions, vaults, sharing, plugin versions and redirects live here. |
+| `src/server/features/` | Sync access, blob transfer and per-vault coordination |
 | `src/server/composition/` | Connect the API and coordinator to the supplied policies, storage and transport |
 | `src/server/http/`, `src/server/platform/` | Common HTTP routes, error handling and shared utilities |
 | `src/server/db/`, `drizzle/`, `drizzle-do/` | Shared schemas and migrations |
@@ -40,7 +40,7 @@ contracts or shared domain policies rather than reaching into another adapter.
 ### Sharing
 
 `src/server/composition/features/create-sharing-feature.ts` selects the store and email
-adapter. `src/server/features/sharing/application/service.ts` binds the public methods of these
+adapter. `src/server/modules/sharing/service.ts` binds the public methods of these
 focused services:
 
 - `authorization.ts`: organization membership, manager privileges and key-setup access.
@@ -67,7 +67,7 @@ The parity tests exercise both adapters against real SQLite. Preserve the early
 return for an already-earlier job: scheduling from the mutation path should not
 rewrite the same job or reset its alarm. See the
 [coordinator guide](src/server/features/sync-coordinator/README.md) for transaction, blob accounting,
-purge and repair invariants, and the [billing guide](src/server/features/billing/README.md) for
+purge and repair invariants, and the [billing guide](src/server/modules/billing/README.md) for
 payment-provider boundaries.
 
 ## Validation

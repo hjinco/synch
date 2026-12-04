@@ -1,5 +1,5 @@
 import { redirect, type ParsedLocation } from "@tanstack/react-router";
-import type { AuthRequestContext } from "../../../src/server/features/auth/page-data";
+import type { AuthRequestContext } from "../../../src/server/modules/auth/page-data";
 import { getLocale, pageMessages } from "../lib/i18n";
 
 type AuthMode = "signin" | "signup";

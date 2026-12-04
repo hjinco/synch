@@ -1,6 +1,6 @@
 import type { ManagedEnv } from "./config";
 import { createApiApplication } from "../../../server/composition/api";
-import { readPolarProductIdsByPlanId } from "../../../server/features/billing/adapters/outbound/product-ids";
+import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import { managedAuth, managedBilling, managedPolicy } from "../../editions/managed";
 import { parseBooleanBinding } from "../../runtimes/cloudflare/config";
 import { cloudflareHttp, workerFetch } from "../../runtimes/cloudflare/http";

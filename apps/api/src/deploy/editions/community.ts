@@ -1,10 +1,9 @@
 import { z } from "zod";
-import { getSubscriptionPlanPolicy } from "../../server/features/subscription/domain/policy";
-import type { AppDb } from "../../server/db/client";
-import { DrizzleVaultStore } from "../../server/features/vault/adapters/outbound/drizzle-vault-store";
-import { InlineVaultPurgeQueue } from "../../server/features/vault/adapters/outbound/inline-purge-queue";
-import type { CoordinatorPurgeTransport } from "../../server/features/vault/adapters/outbound/coordinator-purge-writer";
 import { createVaultPurgeService } from "../../server/composition/features/create-vault-feature";
+import type { AppDb } from "../../server/db/client";
+import { getSubscriptionPlanPolicy } from "../../server/modules/subscription";
+import type { CoordinatorPurgeTransport } from "../../server/modules/vault";
+import { DrizzleVaultStore, InlineVaultPurgeQueue } from "../../server/modules/vault";
 
 export const communityHistoryRetentionDays = z.coerce.number().int().min(1).max(36_500)
 	.default(getSubscriptionPlanPolicy("self_hosted").limits.versionHistoryRetentionDays);

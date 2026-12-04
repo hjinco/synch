@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData } from "ws";
 
-import { SharingError } from "../../../server/features/sharing/application/types";
+import { SharingError } from "../../../server/modules/sharing";
 import { SYNC_WEBSOCKET_PROTOCOL } from "../../../server/features/sync-access/application";
 import { readSyncTokenFromRequest } from "../../../server/features/sync-access/adapters/inbound/http/request-auth";
 import { decodeSocketMessage } from "../../../server/features/sync-coordinator/adapters/inbound/websocket/protocol";

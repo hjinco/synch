@@ -1,10 +1,7 @@
-import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "../../../server/features/auth/oidc-diagnostics";
 import {
 	MissingOidcVariablesError,
-	parseOidcProviderConfig,
-	type OidcProviderConfig,
-} from "../../../server/features/auth/policies/oidc";
-import { requiresSignUpAllowlist } from "../../../server/features/auth/policies/sign-up-allowlist";
+	parseOidcProviderConfig,recordOidcDiagnostic,requiresSignUpAllowlist,shouldEmitOidcDiagnostic,type OidcProviderConfig
+} from "../../../server/modules/auth";
 import { resolveOriginBinding, resolveUrlBinding } from "../../config/env";
 import { readOidcBindings, type OidcBindings } from "../../config/oidc";
 

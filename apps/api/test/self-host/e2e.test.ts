@@ -14,8 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import Database from "better-sqlite3";
 
-import { parseOidcProviderConfig, type OidcProviderConfig } from "../../src/server/features/auth/policies/oidc";
-import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/features/auth/oidc-auth";
+import { parseOidcProviderConfig, type OidcProviderConfig } from "../../src/server/modules/auth/policies/oidc";
+import { OIDC_RETRY_COOLDOWN_MS } from "../../src/server/modules/auth/oidc-auth";
 import { createNodeRuntime } from "../../src/deploy/targets/node-community/application";
 import { createNodeWebSocketUpgradeHandler } from "../../src/deploy/runtimes/node/websocket";
 import { LocalDiskBlobObjectStorage } from "../../src/deploy/runtimes/node/local-disk-object-storage";

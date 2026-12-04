@@ -1,4 +1,4 @@
-import { SharingError } from "../../../sharing/application/types";
+import { SharingError } from "../../../../modules/sharing";
 import type { SocketGateway } from "../ports/outbound";
 import type {
 	SyncAccessStore,

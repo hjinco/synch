@@ -9,7 +9,7 @@ import { migrate as migrateLibsql } from "drizzle-orm/libsql/migrator";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-import type { OidcProviderConfig } from "../../../server/features/auth/policies/oidc";
+import type { OidcProviderConfig } from "../../../server/modules/auth";
 import { createApiApplication } from "../../../server/composition/api";
 import { resolveNodeAsset } from "../../runtimes/node/assets";
 import { createLibsqlDb } from "../../runtimes/node/app-db";

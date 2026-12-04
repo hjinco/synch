@@ -3,7 +3,7 @@ import { createMiddleware } from "hono/factory";
 import type {
 	AuthenticatedUser,
 	SessionReader,
-} from "../../features/auth/session";
+} from "../../modules/auth";
 import { apiError } from "../../http/errors";
 
 export type AuthenticatedSessionVariables = {

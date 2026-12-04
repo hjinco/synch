@@ -1,15 +1,10 @@
-import { BillingApplicationService } from "../../server/features/billing/application/services/billing-service";
-import { DrizzleBillingStore } from "../../server/features/billing/adapters/outbound/drizzle-billing-store";
-import { PolarBillingProvider } from "../../server/features/billing/adapters/outbound/polar-provider";
-import { createPolarWebhookPlugin } from "../../server/features/billing/adapters/inbound/better-auth/polar-webhook-plugin";
-import { SubscriptionService, type SubscriptionServiceConfig } from "../../server/features/subscription/application/services/subscription-service";
-import { DrizzleSubscriptionPolicyDataReader } from "../../server/features/subscription/adapters/outbound/drizzle-subscription-policy-data-reader";
 import type { AppDb } from "../../server/db/client";
-import type { BillingApplicationConfig } from "../../server/features/billing/application";
-import { registerBillingRoutes } from "../../server/features/billing/adapters/inbound/http/routes";
-import { mapBillingApplicationError } from "../../server/features/billing/adapters/inbound/http/error-mapper";
 import type { AppDependencies } from "../../server/http/app";
-import type { SubscriptionProductIdsByPlanId, SubscriptionAccessReader } from "../../server/features/subscription/application";
+import type { BillingApplicationConfig } from "../../server/modules/billing";
+import { mapBillingApplicationError, registerBillingRoutes } from "../../server/modules/billing";
+import { createBillingOperations, createPolarWebhookPlugin, DrizzleBillingStore, PolarBillingProvider } from "../../server/modules/billing/managed";
+import type { SubscriptionAccessReader, SubscriptionProductIdsByPlanId } from "../../server/modules/subscription";
+import { DrizzleSubscriptionPolicyDataReader, SubscriptionService, type SubscriptionServiceConfig } from "../../server/modules/subscription";
 
 export const managedAuth = { signUpAccess: "open", emailVerification: "required" } as const;
 
@@ -28,7 +23,13 @@ export function managedPolicy(
 export function managedBilling(db: AppDb, policy: SubscriptionAccessReader, billing: BillingApplicationConfig) {
 	const store = new DrizzleBillingStore(db);
 	const provider = new PolarBillingProvider(billing);
-	const service = new BillingApplicationService(store, store, provider, policy, billing);
+	const service = createBillingOperations({
+		accountStore: store,
+		subscriptionStore: store,
+		provider,
+		subscriptionAccessReader: policy,
+		config: billing,
+	});
 	const authPlugin = createPolarWebhookPlugin(billing, store);
 	const routes: NonNullable<AppDependencies["routes"]> = {
 		register: (app, context) => registerBillingRoutes(app, { ...context, billingService: service }),

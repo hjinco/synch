@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSubscriptionPlanPolicy } from "../../server/features/subscription/domain/policy";
+import { getSubscriptionPlanPolicy } from "../../server/modules/subscription/policy";
 import { communityPolicy } from "./community";
 
 describe("Community vault policy", () => {

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
 import * as schema from "../../src/server/db/d1";
 import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
-import { DrizzleVaultStore } from "../../src/server/features/vault/adapters/outbound/drizzle-vault-store";
+import { DrizzleVaultStore } from "../../src/server/modules/vault/drizzle-vault-store";
 import {
 	DEFAULT_VAULT_WRAPPER,
 	jsonRequest,

@@ -2,23 +2,23 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
-import { getSubscriptionPlanPolicy } from "../../src/server/features/subscription/domain/policy";
-import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/server/features/vault/domain/policy";
-import { VaultPurgeConsumer } from "../../src/server/features/vault/adapters/inbound/queue/purge-consumer";
-import { VaultRetentionEmailConsumer } from "../../src/server/features/vault/adapters/inbound/queue/retention-email-consumer";
+import { getSubscriptionPlanPolicy } from "../../src/server/modules/subscription/policy";
+import { FREE_VAULT_INACTIVITY_DELETE_AFTER_MS } from "../../src/server/modules/vault/policy";
+import { VaultPurgeConsumer } from "../../src/server/modules/vault/jobs/purge-consumer";
+import { VaultRetentionEmailConsumer } from "../../src/server/modules/vault/jobs/retention-email-consumer";
 import {
 	CloudflareVaultPurgeQueue,
 } from "../../src/deploy/runtimes/cloudflare/purge-queue";
-import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../src/server/features/vault/application";
+import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../src/server/modules/vault";
 import {
 	RunVaultRetentionService,
 	VaultPurgeService,
-} from "../../src/server/features/vault/application/services/vault-lifecycle-service";
+} from "../../src/server/modules/vault";
 import {
 	CloudflareVaultRetentionEmailQueue,
 } from "../../src/deploy/runtimes/cloudflare/retention-queue";
-import { DrizzleVaultStore } from "../../src/server/features/vault/adapters/outbound/drizzle-vault-store";
-import { EmailRetentionNotificationSender } from "../../src/server/features/vault/adapters/outbound/email-retention-notification-sender";
+import { DrizzleVaultStore } from "../../src/server/modules/vault/drizzle-vault-store";
+import { EmailRetentionNotificationSender } from "../../src/server/modules/vault/email-retention-notification-sender";
 import { signUpAndCreateVault } from "../helpers/api";
 
 /**

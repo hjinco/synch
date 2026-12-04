@@ -1,7 +1,7 @@
 export type {
 	BlobDownloadInput,
 	BlobUploadInput,
-	BlobUploadResponse,
+	BlobUploadResponse
 } from "./dto/blob-transfer";
 export { BlobTransferApplicationError } from "./errors/blob-transfer-errors";
 export type { BlobTransferApplicationErrorCode } from "./errors/blob-transfer-errors";

@@ -1,6 +1,4 @@
-import type { VaultPurgeMessage } from "../../../server/features/vault/application/dto/queue-messages";
-import type { VaultPurgeQueue, InactiveVaultPurgeQueue } from "../../../server/features/vault/application/ports/outbound/vault-purge-queue";
-import type { VaultInactivityNotice } from "../../../server/features/vault/domain/types";
+import type { InactiveVaultPurgeQueue, VaultInactivityNotice, VaultPurgeMessage, VaultPurgeQueue } from "../../../server/modules/vault";
 
 export type InactiveVaultPurgeInput = {
 	vaultId: string;

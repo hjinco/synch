@@ -5,8 +5,8 @@ import type {
 	VaultAccessDecision,
 } from "../../../application/services/sync-access-service";
 import type { SyncTokenClaims } from "../../../../sync-access/application/dto/token";
-import { SharingError } from "../../../../sharing/application/types";
-import type { SubscriptionPlanPolicy } from "../../../../subscription/application";
+import { SharingError } from "../../../../../modules/sharing";
+import type { SubscriptionPlanPolicy } from "../../../../../modules/subscription";
 import type {
 	SyncPauseState,
 	SyncRepairResult,

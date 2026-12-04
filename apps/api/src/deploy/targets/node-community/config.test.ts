@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
 	MissingOidcVariablesError,
 	parseOidcProviderConfig,
-} from "../../../server/features/auth/policies/oidc";
+} from "../../../server/modules/auth/policies/oidc";
 import { parseNodeServerConfig } from "./config";
 
 const requiredEnv = {

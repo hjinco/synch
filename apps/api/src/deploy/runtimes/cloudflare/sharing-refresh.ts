@@ -1,7 +1,6 @@
-import { DrizzleSharingStore } from "../../../server/features/sharing/adapters/drizzle-sharing-store";
 import { CoordinatorProxyRepository } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
+import { DrizzleSharingStore, flushSharingRefreshes } from "../../../server/modules/sharing";
 import { createDb } from "./app-db";
-import { flushSharingRefreshes } from "../../../server/features/sharing/application/refresh";
 import type { CloudflareRuntimeEnv } from "./config";
 
 export const SHARING_REFRESH_CRON = "*/5 * * * *";

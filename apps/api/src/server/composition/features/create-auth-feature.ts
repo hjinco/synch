@@ -1,14 +1,16 @@
-import type { AuthProviders } from "../../features/auth/page-data";
 import type { AppDb } from "../../db/client";
+import type { AuthHttpHandler } from "../../modules/auth";
 import {
 	createBetterAuth,
+	createBetterAuthSessionReader,
+	createOidcAuth,
+	isOidcRequest,
+	OIDC_RETRY_COOLDOWN_MS,
 	type AuthFeatureConfig,
 	type AuthPlugin,
-} from "../../features/auth/better-auth";
-import { createOidcAuth, OIDC_RETRY_COOLDOWN_MS } from "../../features/auth/oidc-auth";
-import { isOidcRequest } from "../../features/auth/oidc-request";
-import type { AuthHttpHandler } from "../../features/auth/routes";
-import { createBetterAuthSessionReader, type SessionReader } from "../../features/auth/session";
+	type SessionReader,
+} from "../../modules/auth";
+import type { AuthProviders } from "../../modules/auth/page-data";
 
 export type AuthFeature = {
 	providers: AuthProviders;

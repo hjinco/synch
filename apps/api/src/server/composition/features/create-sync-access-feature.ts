@@ -1,5 +1,5 @@
 import type { SyncTokenClaims } from "../../features/sync-access/application/dto/token";
-import type { VaultService } from "../../features/vault/application";
+import type { VaultService } from "../../modules/vault";
 import type { CoordinatorProxyRepository } from "../../features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
 import { createRequestTokenVerifier } from "../../features/sync-access/adapters/inbound/http/request-auth";
 import { JoseSyncTokenCodec } from "../../features/sync-access/adapters/outbound/jose-sync-token-codec";

@@ -1,14 +1,11 @@
 import type { AppDb } from "../../db/client";
-import type { EmailSender } from "../../platform/email";
-import type { SubscriptionPolicyReader } from "../../features/subscription/application";
-import { DrizzleSharingStore } from "../../features/sharing/adapters/drizzle-sharing-store";
-import { EmailInvitationSender } from "../../features/sharing/adapters/email-invitation-sender";
 import {
-	createSharingService,
-	SharingAccess,
+	createSharingService,DrizzleSharingStore,EmailInvitationSender,SharingAccess,
 	type SharingConfig,
-	type SharingInvalidator,
-} from "../../features/sharing/application";
+	type SharingInvalidator
+} from "../../modules/sharing";
+import type { SubscriptionPolicyReader } from "../../modules/subscription";
+import type { EmailSender } from "../../platform/email";
 
 export function createSharingFeature(deps: {
 	db: AppDb;

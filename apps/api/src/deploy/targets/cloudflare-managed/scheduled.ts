@@ -1,6 +1,6 @@
 import { SHARING_REFRESH_CRON, runSharingRefreshSchedule } from "../../runtimes/cloudflare/sharing-refresh";
 import { CloudflareVaultPurgeQueue } from "../../runtimes/cloudflare/purge-queue";
-import { readPolarProductIdsByPlanId } from "../../../server/features/billing/adapters/outbound/product-ids";
+import { readPolarProductIdsByPlanId } from "../../../server/modules/billing/managed";
 import type { ManagedEnv } from "./config";
 import { managedPolicy } from "../../editions/managed";
 import { createVaultRetentionFeature } from "../../../server/composition/features/create-vault-feature";

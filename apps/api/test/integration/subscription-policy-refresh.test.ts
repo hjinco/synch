@@ -6,10 +6,10 @@ import { createQueueConsumer } from "../../src/deploy/targets/cloudflare-managed
 import {
 	getSubscriptionPlanPolicy,
 	type SubscriptionPlanPolicy,
-} from "../../src/server/features/subscription/domain/policy";
+} from "../../src/server/modules/subscription/policy";
 import { signUpAndCreateVault } from "../helpers/api";
 import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
-import { DrizzleBillingStore } from "../../src/server/features/billing/adapters/outbound/drizzle-billing-store";
+import { DrizzleBillingStore } from "../../src/server/modules/billing/drizzle-billing-store";
 
 describe("subscription policy refresh integration", () => {
 	it("rolls back a subscription when its billing customer belongs to another organization", async () => {

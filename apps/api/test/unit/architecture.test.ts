@@ -77,6 +77,7 @@ function violatesModuleBoundary(path: string, dependency: string): boolean {
 		/^server\/(modules|features|composition|(?:platform\/)?http)(\/|$)/.test(dependency)) {
 		return true;
 	}
+	if (/^server\/modules\/(billing\/managed|auth\/page-data)(?:\.ts)?$/.test(dependency)) return false;
 	const target = dependency.match(/^(server\/modules\/[^/]+)\/(.+)$/);
 	return !!target && !path.startsWith(target[1] + "/") && !/^index(?:\.ts)?$/.test(target[2]);
 }

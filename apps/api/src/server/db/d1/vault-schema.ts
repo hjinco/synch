@@ -9,7 +9,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { organization, user } from "./auth-schema";
-import type { VaultKeyEnvelope } from "../../features/vault/domain/types";
+import type { VaultKeyEnvelope } from "../../modules/vault";
 
 const sqliteEpochMsNow = sql`(cast((julianday('now') - 2440587.5)*86400000 as integer))`;
 

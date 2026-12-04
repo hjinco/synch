@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../server/features/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../server/modules/auth/oidc-diagnostics";
 import {
 	MissingOidcVariablesError,
 	parseOidcProviderConfig,
-} from "../../../server/features/auth/policies/oidc";
+} from "../../../server/modules/auth/policies/oidc";
 import {
 	type CloudflareRuntimeEnv,
 	parseBooleanBinding,

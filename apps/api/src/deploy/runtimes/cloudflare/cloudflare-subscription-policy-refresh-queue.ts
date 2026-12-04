@@ -1,5 +1,4 @@
-import type { SubscriptionPolicyRefreshMessage } from "../../../server/features/subscription/application/dto/subscription-policy-refresh-message";
-import type { SubscriptionPolicyRefreshQueue } from "../../../server/features/subscription/application/ports/outbound/subscription-policy-refresh-queue";
+import type { SubscriptionPolicyRefreshMessage, SubscriptionPolicyRefreshQueue } from "../../../server/modules/subscription";
 
 export class CloudflareSubscriptionPolicyRefreshQueue
 	implements SubscriptionPolicyRefreshQueue

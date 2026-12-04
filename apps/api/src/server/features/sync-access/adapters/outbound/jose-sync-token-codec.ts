@@ -1,13 +1,13 @@
 import { errors as joseErrors, jwtVerify, SignJWT } from "jose";
 
-import { parseSyncTokenClaimValues } from "../../domain/token-policy";
-import { SyncAccessApplicationError } from "../../application/errors/sync-access-errors";
 import type { SyncTokenClaims } from "../../application/dto/token";
-import type { SyncTokenCodec } from "../../application/ports/outbound/sync-token-codec";
 import {
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
 	SYNC_WEBSOCKET_PROTOCOL,
 } from "../../application/dto/token";
+import { SyncAccessApplicationError } from "../../application/errors/sync-access-errors";
+import type { SyncTokenCodec } from "../../application/ports/outbound/sync-token-codec";
+import { parseSyncTokenClaimValues } from "../../domain/token-policy";
 
 const SYNC_TOKEN_ALGORITHM = "HS256";
 const SYNC_TOKEN_ISSUER = "synch-api";
@@ -64,5 +64,5 @@ export {
 	SYNC_TOKEN_AUDIENCE,
 	SYNC_TOKEN_ISSUER,
 	SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-	SYNC_WEBSOCKET_PROTOCOL,
+	SYNC_WEBSOCKET_PROTOCOL
 };

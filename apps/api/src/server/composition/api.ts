@@ -1,7 +1,7 @@
-import type { AuthPlugin, AuthFeatureConfig } from "../features/auth/better-auth";
+import type { AuthPlugin, AuthFeatureConfig } from "../modules/auth";
 import { createApp, type AppDependencies } from "../http/app";
-import type { SubscriptionPolicyReader } from "../features/subscription/application";
-import type { VaultPurgeQueue } from "../features/vault/application/ports/outbound/vault-purge-queue";
+import type { SubscriptionPolicyReader } from "../modules/subscription";
+import type { VaultPurgeQueue } from "../modules/vault";
 import { createSharingFeature } from "./features/create-sharing-feature";
 import { createAuthFeature } from "./features/create-auth-feature";
 import { createVaultService } from "./features/create-vault-feature";

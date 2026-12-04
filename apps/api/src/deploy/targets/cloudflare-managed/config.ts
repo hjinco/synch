@@ -1,7 +1,7 @@
 import type { CloudflareRuntimeEnv } from "../../runtimes/cloudflare/config";
-import type { PolarProductIdEnv } from "../../../server/features/billing/adapters/outbound/product-ids";
-import type { SubscriptionPolicyRefreshMessage } from "../../../server/features/subscription/application";
-import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../../server/features/vault/application";
+import type { PolarProductIdEnv } from "../../../server/modules/billing/managed";
+import type { SubscriptionPolicyRefreshMessage } from "../../../server/modules/subscription";
+import type { VaultPurgeMessage, VaultRetentionEmailMessage } from "../../../server/modules/vault";
 
 export type ManagedEnv = CloudflareRuntimeEnv & PolarProductIdEnv & {
 	ADMIN_TOKEN?: string;

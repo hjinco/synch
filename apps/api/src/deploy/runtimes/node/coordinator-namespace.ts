@@ -1,13 +1,13 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-import { openExclusiveSqliteConnection } from "./storage-handle";
 import type { CoordinatorStub } from "../../../server/features/sync-coordinator/adapters/outbound/durable-object-rpc/coordinator-proxy-repository";
+import type { NodeCoordinatorRuntime } from "./coordinator";
 import {
 	createNodeCoordinatorRuntime,
 	type NodeCoordinatorSharedDeps,
 } from "./coordinator";
-import type { NodeCoordinatorRuntime } from "./coordinator";
+import { openExclusiveSqliteConnection } from "./storage-handle";
 
 const VAULT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
