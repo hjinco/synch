@@ -2,12 +2,17 @@ import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
   LocalSyncEntryRow,
+  PendingMutationRow,
   RemoteSyncEntryRow,
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "../../store/records";
 import type { SyncVaultFile, SyncVaultScanner } from "../../vault/ports";
 import { restoreScanBaselines } from "./baselines";
+
+function readMetadata(crypto: Pick<SyncCryptoContext, "decryptMetadata">, pending: PendingMutationRow) {
+  return crypto.decryptMetadata(pending.encryptedMetadata, metadataContextFromPendingMutation(pending));
+}
 
 export async function filterKnownEntries(
   deps: { scanner: Pick<SyncVaultScanner, "isExcludedPath">; isDeviceFileExcluded?: (path: string) => boolean; shouldSyncPath(path: string): boolean },
@@ -22,46 +27,28 @@ export async function filterKnownEntries(
   const retained: SyncReconcileEntryState[] = [];
   const cleanupUpdates: SyncReconcileEntryUpdate[] = [];
   const excludedEntryIds: string[] = [];
+  const clearExcluded = ({ entryId, remote }: SyncReconcileEntryState) => {
+    cleanupUpdates.push({ entryId, clearDirty: true, deleteEntry: !remote || remote.revision === 0 });
+  };
   const safeEntries: SyncReconcileEntryState[] = [];
   const excludedMutations: SyncReconcileEntryState[] = [];
 
-  for (const entry of entries) {
+  scan: for (const entry of entries) {
+    const { local, dirty } = entry;
     if (deps.scanner.isExcludedPath) {
-      const paths = [entry.local?.path, entry.remote?.path];
-      if (entry.dirty) {
-        const pending = entry.dirty;
-        const metadata = await metadataCrypto.decryptMetadata(
-          pending.encryptedMetadata,
-          metadataContextFromPendingMutation(pending),
-        );
-        paths.push(metadata.path);
-      }
-      let excluded = false;
+      const paths = [local?.path, entry.remote?.path];
+      if (dirty) paths.push((await readMetadata(metadataCrypto, dirty)).path);
       for (const path of new Set(paths)) {
-        if (path && await deps.scanner.isExcludedPath(path)) {
-          excluded = true;
-          break;
-        }
-      }
-      if (excluded) {
-        // Retain the remote snapshot, but no longer claim a local copy exists.
-        // This prevents deletions/rename matching and survives process restarts.
+        if (!path || !await deps.scanner.isExcludedPath(path)) continue;
+        // Keep the remote snapshot but exclude the local copy from rename and delete matching.
         excludedEntryIds.push(entry.entryId);
-        cleanupUpdates.push({ entryId: entry.entryId, clearDirty: true,
-          deleteEntry: !entry.remote || entry.remote.revision === 0 });
-        continue;
+        clearExcluded(entry);
+        continue scan;
       }
     }
-    const local = entry.local;
-    if (entry.dirty && deps.isDeviceFileExcluded) {
-      const pending = entry.dirty;
-      const path = local?.path ?? (await metadataCrypto.decryptMetadata(
-        pending.encryptedMetadata,
-        metadataContextFromPendingMutation(pending),
-      )).path;
-      if (deps.isDeviceFileExcluded(path)) {
-        excludedMutations.push(entry);
-      }
+    if (dirty && deps.isDeviceFileExcluded) {
+      const path = local?.path ?? (await readMetadata(metadataCrypto, dirty)).path;
+      if (deps.isDeviceFileExcluded(path)) excludedMutations.push(entry);
     }
     safeEntries.push(entry);
   }
@@ -77,39 +64,45 @@ export async function filterKnownEntries(
       continue;
     }
 
-    cleanupUpdates.push({
-      entryId: entry.entryId,
-      clearDirty: true,
-      deleteEntry: !entry.remote || entry.remote.revision === 0,
-    });
+    clearExcluded(entry);
   }
 
   return { retained, cleanupUpdates, excludedEntryIds, baselines };
 }
 
-export async function indexPendingDeleteEntriesByPath(
+export async function indexScan(
   metadataCrypto: Pick<SyncCryptoContext, "decryptMetadata">,
   entries: SyncReconcileEntryState[],
-): Promise<Map<string, LocalSyncEntryRow>> {
-  const result = new Map<string, LocalSyncEntryRow>();
+  localPaths: ReadonlySet<string>,
+) {
+  const localByPath = new Map<string, SyncReconcileEntryState>();
+  const remoteById = new Map<string, RemoteSyncEntryRow>();
+  const visibleRemoteByPath = new Map<string, RemoteSyncEntryRow>();
+  const pendingDeletes = new Map<string, LocalSyncEntryRow>();
+  const missing: LocalSyncEntryRow[] = [];
+  const renameCandidates = new Map<string, LocalSyncEntryRow[]>();
 
   for (const entry of entries) {
-    const pending = entry.dirty;
-    if (!pending || pending.op !== "delete") {
-      continue;
+    const { entryId, local, remote, dirty } = entry;
+    if (remote) remoteById.set(entryId, remote);
+    if (remote?.path && !remote.deleted && (!local || local.path === remote.path)) {
+      visibleRemoteByPath.set(remote.path, remote);
     }
-
-    const metadata = await metadataCrypto.decryptMetadata(
-      pending.encryptedMetadata,
-      metadataContextFromPendingMutation(pending),
-    );
-    const pendingEntry = entry.local;
-    if (pendingEntry) {
-      result.set(metadata.path, pendingEntry);
+    if (dirty?.op === "delete") {
+      const metadata = await readMetadata(metadataCrypto, dirty);
+      if (local) pendingDeletes.set(metadata.path, local);
     }
+    if (!local?.path || local.deleted) continue;
+    localByPath.set(local.path, entry);
+    if (localPaths.has(local.path)) continue;
+    missing.push(local);
+    if (!local.hash) continue;
+    const bucket = renameCandidates.get(local.hash) ?? [];
+    bucket.push(local);
+    renameCandidates.set(local.hash, bucket);
   }
 
-  return result;
+  return { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates };
 }
 
 export interface ReconcileHashInput {
@@ -130,63 +123,4 @@ export function canSkipHash(
     existing.localMtime === file.mtime &&
     existing.localSize === file.size
   );
-}
-
-export function takeRenameCandidate(
-  candidates: Map<string, LocalSyncEntryRow[]>,
-  hash: string,
-): LocalSyncEntryRow | null {
-  const bucket = candidates.get(hash);
-  if (!bucket || bucket.length === 0) {
-    return null;
-  }
-
-  const match = bucket.shift() ?? null;
-  if (bucket.length === 0) {
-    candidates.delete(hash);
-  }
-
-  return match;
-}
-
-export function indexLocalEntriesByPath(
-  entries: SyncReconcileEntryState[],
-): Map<string, SyncReconcileEntryState> {
-  const result = new Map<string, SyncReconcileEntryState>();
-  for (const entry of entries) {
-    const local = entry.local;
-    if (local?.path && !local.deleted) {
-      result.set(local.path, entry);
-    }
-  }
-  return result;
-}
-
-export function indexRemoteEntriesById(
-  entries: SyncReconcileEntryState[],
-): Map<string, RemoteSyncEntryRow> {
-  const result = new Map<string, RemoteSyncEntryRow>();
-  for (const entry of entries) {
-    if (entry.remote) {
-      result.set(entry.entryId, entry.remote);
-    }
-  }
-  return result;
-}
-
-export function indexVisibleRemoteEntriesByPath(
-  entries: SyncReconcileEntryState[],
-): Map<string, RemoteSyncEntryRow> {
-  const result = new Map<string, RemoteSyncEntryRow>();
-  for (const entry of entries) {
-    const remote = entry.remote;
-    if (!remote?.path || remote.deleted) {
-      continue;
-    }
-    if (entry.local && entry.local.path !== remote.path) {
-      continue;
-    }
-    result.set(remote.path, remote);
-  }
-  return result;
 }

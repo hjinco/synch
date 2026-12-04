@@ -21,35 +21,19 @@ export async function getAvailableConflictCopyPath(
   now = Date.now,
 ): Promise<string> {
   const timestamp = formatConflictTimestamp(now());
-  let attempt = 0;
-  let conflictPath = buildConflictCopyPath(path, timestamp, attempt);
-  while (await writer.exists(conflictPath)) {
-    attempt += 1;
-    conflictPath = buildConflictCopyPath(path, timestamp, attempt);
-  }
-
-  return conflictPath;
-}
-
-function buildConflictCopyPath(
-  path: string,
-  timestamp: string,
-  attempt: number,
-): string {
   const slashIndex = path.lastIndexOf("/");
-  const parent = slashIndex >= 0 ? path.slice(0, slashIndex) : "";
-  const fileName = slashIndex >= 0 ? path.slice(slashIndex + 1) : path;
+  const parent = slashIndex > 0 ? path.slice(0, slashIndex + 1) : "";
+  const fileName = path.slice(slashIndex + 1);
   const dotIndex = fileName.lastIndexOf(".");
   const hasExtension = dotIndex > 0;
   const stem = hasExtension ? fileName.slice(0, dotIndex) : fileName;
   const extension = hasExtension ? fileName.slice(dotIndex) : "";
-  const prefix = parent ? `${parent}/` : "";
-  const baseName = `${prefix}${stem}.sync-conflict-${timestamp}`;
-  if (attempt === 0) {
-    return `${baseName}${extension}`;
+  const baseName = `${parent}${stem}.sync-conflict-${timestamp}`;
+  for (let attempt = 1; ; attempt += 1) {
+    const suffix = attempt === 1 ? "" : `-${attempt}`;
+    const candidate = `${baseName}${suffix}${extension}`;
+    if (!await writer.exists(candidate)) return candidate;
   }
-
-  return `${baseName}-${attempt + 1}${extension}`;
 }
 
 function formatConflictTimestamp(value: number): string {

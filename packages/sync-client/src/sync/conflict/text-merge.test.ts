@@ -33,6 +33,23 @@ describe("mergeText3", () => {
       .toEqual({ status: "clean", text: "FIRST\u2028unchanged\u2029LAST\r\n" });
   });
 
+  it("consumes the base line first when two alignments are equally long", () => {
+    expect(mergeText3("a\nb\n", "b\na\n", "b\n")).toEqual({
+      status: "clean",
+      text: "b\na\n",
+    });
+  });
+
+  it("reports different insertions at the same position as a conflict", () => {
+    expect(mergeText3("end\n", "local\nend\n", "remote\nend\n"))
+      .toEqual({ status: "conflict" });
+  });
+
+  it("applies a shared insertion once alongside independent edits", () => {
+    expect(mergeText3("a\nb\n", "new\na\nB\n", "new\na\nb\n"))
+      .toEqual({ status: "clean", text: "new\na\nB\n" });
+  });
+
   it("reports overlapping edits as conflicts", () => {
     expect(mergeText3("one\n", "local\n", "remote\n")).toEqual({
       status: "conflict",
@@ -67,6 +84,7 @@ describe("isAutoMergeTextPath", () => {
 
   it("rejects unsupported or extensionless paths", () => {
     expect(isAutoMergeTextPath("Folder/image.png")).toBe(false);
+    expect(isAutoMergeTextPath("Folder/.md")).toBe(false);
     expect(isAutoMergeTextPath("Folder/README")).toBe(false);
   });
 });

@@ -30,12 +30,9 @@ export async function reapplyAllowedRemoteVaultConfig(
     return 0;
   }
 
-  const remotes = (await store.listRemoteStates()).filter(
-    (entry) =>
-      entry.path &&
-      isPortableVaultPath(entry.path) &&
-      shouldSyncVaultConfigPath(entry.path, rules, deps.configDir),
-  );
+  const allowed = (path: string) =>
+    isPortableVaultPath(path) && shouldSyncVaultConfigPath(path, rules, deps.configDir);
+  const remotes = (await store.listRemoteStates()).filter((entry) => entry.path && allowed(entry.path));
   if (remotes.length === 0) {
     return 0;
   }
@@ -47,8 +44,7 @@ export async function reapplyAllowedRemoteVaultConfig(
       const snapshot = syncStateCoordinator(store).watch();
       try {
         const remote = await store.getRemoteStateById(candidate.entryId);
-        if (!remote?.path || !isPortableVaultPath(remote.path) ||
-            !shouldSyncVaultConfigPath(remote.path, rules, deps.configDir)) return 0;
+        if (!remote?.path || !allowed(remote.path)) return 0;
         if (await store.getDirtyEntryMutation(remote.entryId)) return 0;
         const local = await store.getLocalStateById(remote.entryId);
         const current = local ? await store.getEntryById(remote.entryId) : null;

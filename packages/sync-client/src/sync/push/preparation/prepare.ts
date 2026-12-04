@@ -1,3 +1,4 @@
+import { isCurrentMutation } from "../selection/pending";
 import type { SyncedEntryMetadata } from "../../content/content";
 import type { SyncContentRuntime } from "../../content/content-runtime";
 import { encryptedSyncBlobSize } from "../../crypto/crypto";
@@ -49,23 +50,20 @@ export class PushMutationPreparer {
         entryIds: [mutation.entryId], paths: [metadata.path],
       }, async () => {
         const current = await store.getDirtyEntryMutation(mutation.entryId);
-        if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) {
-          return "stale";
+        if (!isCurrentMutation(current, mutation)) {
+          return "retry";
         }
         const remote = await store.getRemoteStateById(mutation.entryId);
         for (const path of new Set([metadata.path, remote?.path])) {
           if (path && await this.deps.fileReader.isExcludedPath!(path)) {
             await store.clearDirtyEntryByMutationId(mutation.mutationId);
             await store.clearLocalState(mutation.entryId);
-            return "excluded";
+            return "deferred";
           }
         }
-        return "allowed";
+        return null;
       });
-      if (disposition === "stale") return { kind: "retry" };
-      if (disposition === "excluded") {
-        return { kind: "deferred" };
-      }
+      if (disposition) return { kind: disposition };
     }
 
     if (mutation.op === "delete") {
@@ -79,7 +77,7 @@ export class PushMutationPreparer {
     }
 
     if (!isPortableVaultPath(metadata.path)) {
-      await this.blockIncompatiblePathUpsert(store, mutation);
+      await this.blockUpsert(store, mutation, { reason: "incompatible_path" });
       return { kind: "blocked", reason: "incompatible_path" };
     }
 
@@ -116,19 +114,15 @@ export class PushMutationPreparer {
       }
       const blobId = mutation.blobId;
       const encryptedSizeBytes = encryptedSyncBlobSize(bytes.byteLength);
-      if (maxFileSizeBytes > 0 && encryptedSizeBytes > maxFileSizeBytes) {
-        await this.blockOversizedUpsert(
-          store,
-          mutation,
-          encryptedSizeBytes,
-          maxFileSizeBytes,
-        );
-        return { kind: "blocked", reason: "file_too_large" };
-      }
-
-      const staged = await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, metadata.path, bytes);
+      const staged = maxFileSizeBytes > 0 && encryptedSizeBytes > maxFileSizeBytes
+        ? { kind: "tooLarge" as const, size: encryptedSizeBytes }
+        : await stageBlob(this.deps, transfer, token.vaultId, mutation, blobId, metadata.path, bytes);
       if (staged.kind === "tooLarge") {
-        await this.blockOversizedUpsert(store, mutation, staged.size, maxFileSizeBytes > 0 ? maxFileSizeBytes : null);
+        await this.blockUpsert(store, mutation, {
+          reason: "file_too_large",
+          size: staged.size,
+          limit: maxFileSizeBytes > 0 ? maxFileSizeBytes : null,
+        });
         return { kind: "blocked", reason: "file_too_large" };
       }
       if (staged.kind === "quota") return { kind: "stopAfterBatch", reason: "storage_quota_exceeded" };
@@ -167,38 +161,20 @@ export class PushMutationPreparer {
     return (await store.getEntryById(mutation.entryId))?.localSize ?? null;
   }
 
-  private async blockOversizedUpsert(
+  private async blockUpsert(
     store: PushMutationStore,
     mutation: PendingMutationRow,
-    encryptedSizeBytes: number,
-    maxFileSizeBytes: number | null,
+    block: { reason: "incompatible_path" } | { reason: "file_too_large"; size: number; limit: number | null },
   ): Promise<void> {
     await withSyncState(store, { entryIds: [mutation.entryId] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) return;
+      if (!isCurrentMutation(current, mutation)) return;
       await store.updateDirtyEntry({
         ...mutation,
         status: "blocked",
-        blockedReason: "file_too_large",
-        blockedEncryptedSizeBytes: encryptedSizeBytes,
-        blockedMaxFileSizeBytes: maxFileSizeBytes,
-      });
-    });
-  }
-
-  private async blockIncompatiblePathUpsert(
-    store: PushMutationStore,
-    mutation: PendingMutationRow,
-  ): Promise<void> {
-    await withSyncState(store, { entryIds: [mutation.entryId] }, async () => {
-      const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) return;
-      await store.updateDirtyEntry({
-        ...mutation,
-        status: "blocked",
-        blockedReason: "incompatible_path",
-        blockedEncryptedSizeBytes: null,
-        blockedMaxFileSizeBytes: null,
+        blockedReason: block.reason,
+        blockedEncryptedSizeBytes: block.reason === "file_too_large" ? block.size : null,
+        blockedMaxFileSizeBytes: block.reason === "file_too_large" ? block.limit : null,
       });
     });
   }
@@ -212,7 +188,7 @@ export class PushMutationPreparer {
   ): Promise<void> {
     await withSyncState(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) return;
+      if (!isCurrentMutation(current, mutation)) return;
       const existing = await store.getEntryById(mutation.entryId);
       const remote = await store.getRemoteStateById(mutation.entryId);
       const local = await store.getLocalStateById(mutation.entryId);

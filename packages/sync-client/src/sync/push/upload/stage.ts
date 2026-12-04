@@ -29,14 +29,10 @@ export async function stageBlob(
       beforeRequest();
       await deps.blobClient.uploadBlob(vaultId, blobId, encryptedBytes, transfer, beforeRequest);
     } catch (error) {
-      if (isQuotaExceededUploadError(error)) {
-        return { kind: "quota" };
-      }
-      if (isFileTooLargeUploadError(error)) {
-        return { kind: "tooLarge", size: encryptedBytes.byteLength };
-      }
-
-      throw error;
+      if (!(error instanceof SyncBlobUploadError) || error.status !== 413) throw error;
+      return error.code === "quota_exceeded"
+        ? { kind: "quota" }
+        : { kind: "tooLarge", size: encryptedBytes.byteLength };
     }
     deps.remotelyStagedBlobIds.add(blobId);
   }
@@ -46,20 +42,4 @@ export async function stageBlob(
   }
 
   return { kind: "staged", encryptedBytes: retainEncryptedBytes ? encryptedBytes : null };
-}
-
-function isQuotaExceededUploadError(error: unknown): boolean {
-  return (
-    error instanceof SyncBlobUploadError &&
-    error.status === 413 &&
-    error.code === "quota_exceeded"
-  );
-}
-
-function isFileTooLargeUploadError(error: unknown): boolean {
-  return (
-    error instanceof SyncBlobUploadError &&
-    error.status === 413 &&
-    error.code !== "quota_exceeded"
-  );
 }

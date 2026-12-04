@@ -34,14 +34,11 @@ export function mergeText3(base: string, local: string, remote: string): TextMer
 }
 
 function mergeBody(base: string, local: string, remote: string): TextMergeResult {
-  if (local === remote) {
+  if (local === remote || base === remote) {
     return { status: "clean", text: local };
   }
   if (base === local) {
     return { status: "clean", text: remote };
-  }
-  if (base === remote) {
-    return { status: "clean", text: local };
   }
 
   const baseLines = splitLines(base);
@@ -61,10 +58,6 @@ function mergeBody(base: string, local: string, remote: string): TextMergeResult
 }
 
 function splitLines(text: string): string[] {
-  if (!text) {
-    return [];
-  }
-
   const lines = text.match(/[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g) ?? [];
   if (lines[lines.length - 1] === "") {
     lines.pop();
@@ -79,51 +72,37 @@ function exceedsLcsBudget(left: string[], right: string[]): boolean {
 function diffReplacements(base: string[], variant: string[]): Replacement[] {
   const lcs = createLcsTable(base, variant);
   const replacements: Replacement[] = [];
-  let current: Replacement | null = null;
+  let baseStart = 0;
+  let variantStart = 0;
+
+  // Each gap between matching lines is one replacement.
+  function appendGap(baseEnd: number, variantEnd: number) {
+    if (baseStart !== baseEnd || variantStart !== variantEnd) {
+      replacements.push({
+        start: baseStart,
+        end: baseEnd,
+        lines: variant.slice(variantStart, variantEnd),
+      });
+    }
+  }
+
   let baseIndex = 0;
   let variantIndex = 0;
-
-  const ensureCurrent = () => {
-    current ??= { start: baseIndex, end: baseIndex, lines: [] };
-    return current;
-  };
-  const flush = () => {
-    if (!current) {
-      return;
-    }
-    replacements.push(current);
-    current = null;
-  };
-
   while (baseIndex < base.length && variantIndex < variant.length) {
     if (base[baseIndex] === variant[variantIndex]) {
-      flush();
+      appendGap(baseIndex, variantIndex);
       baseIndex += 1;
       variantIndex += 1;
-      continue;
-    }
-
-    if (lcs[baseIndex + 1][variantIndex] >= lcs[baseIndex][variantIndex + 1]) {
-      const replacement = ensureCurrent();
+      baseStart = baseIndex;
+      variantStart = variantIndex;
+    } else if (lcs[baseIndex + 1][variantIndex] >= lcs[baseIndex][variantIndex + 1]) {
+      // Consume the base line first on ties to preserve repeated-line alignment.
       baseIndex += 1;
-      replacement.end = baseIndex;
     } else {
-      ensureCurrent().lines.push(variant[variantIndex]);
       variantIndex += 1;
     }
   }
-
-  while (baseIndex < base.length) {
-    const replacement = ensureCurrent();
-    baseIndex += 1;
-    replacement.end = baseIndex;
-  }
-  while (variantIndex < variant.length) {
-    ensureCurrent().lines.push(variant[variantIndex]);
-    variantIndex += 1;
-  }
-  flush();
-
+  appendGap(base.length, variant.length);
   return replacements;
 }
 
@@ -160,70 +139,37 @@ function mergeReplacements(
       baseIndex += 1;
     }
   };
-  const applyReplacement = (replacement: Replacement) => {
-    copyUnchanged(replacement.start);
-    output.push(...replacement.lines);
-    baseIndex = replacement.end;
-  };
 
   while (localIndex < localChanges.length || remoteIndex < remoteChanges.length) {
-    const local = localChanges[localIndex] ?? null;
-    const remote = remoteChanges[remoteIndex] ?? null;
+    const local = localChanges[localIndex];
+    const remote = remoteChanges[remoteIndex];
+    let next: Replacement;
 
-    if (local && remote && sameRange(local, remote)) {
-      if (!sameLines(local.lines, remote.lines)) {
-        return null;
-      }
-      applyReplacement(local);
+    // Check identical ranges first, including two insertions at the same point.
+    if (local && remote && local.start === remote.start && local.end === remote.end) {
+      if (!sameLines(local.lines, remote.lines)) return null;
+      next = local;
       localIndex += 1;
       remoteIndex += 1;
-      continue;
-    }
-
-    if (local && remote && conflictsAtSameInsertionPoint(local, remote)) {
+    } else if (!remote || (local && local.end <= remote.start)) {
+      next = local;
+      localIndex += 1;
+    } else if (!local || remote.end <= local.start) {
+      next = remote;
+      remoteIndex += 1;
+    } else {
       return null;
     }
 
-    if (local && remote && rangesOverlap(local, remote)) {
-      return null;
-    }
-
-    if (local && (!remote || local.end <= remote.start)) {
-      applyReplacement(local);
-      localIndex += 1;
-      continue;
-    }
-
-    if (remote && (!local || remote.end <= local.start)) {
-      applyReplacement(remote);
-      remoteIndex += 1;
-      continue;
-    }
-
-    return null;
+    copyUnchanged(next.start);
+    output.push(...next.lines);
+    baseIndex = next.end;
   }
 
   copyUnchanged(base.length);
   return output;
 }
 
-function sameRange(left: Replacement, right: Replacement): boolean {
-  return left.start === right.start && left.end === right.end;
-}
-
 function sameLines(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((line, index) => line === right[index]);
-}
-
-function rangesOverlap(left: Replacement, right: Replacement): boolean {
-  return left.start < right.end && right.start < left.end;
-}
-
-function conflictsAtSameInsertionPoint(left: Replacement, right: Replacement): boolean {
-  return (
-    left.start === left.end &&
-    right.start === right.end &&
-    left.start === right.start &&
-    !sameLines(left.lines, right.lines)
-  );
 }

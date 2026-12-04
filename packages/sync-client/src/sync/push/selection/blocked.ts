@@ -1,3 +1,4 @@
+import { isCurrentMutation } from "./pending";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
@@ -15,7 +16,7 @@ export async function unblockFileSizeBlockedMutations(
 
     await withSyncState(store, { entryIds: [mutation.entryId] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) return;
+      if (!isCurrentMutation(current, mutation)) return;
       await store.updateDirtyEntry({
         ...mutation,
         status: "pending",

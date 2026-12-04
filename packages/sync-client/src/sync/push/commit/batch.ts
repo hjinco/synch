@@ -1,11 +1,12 @@
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
-import type { CommitMutationBatchResult, SyncRealtimeSession } from "../../remote/realtime/protocol";
+import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import type { PreparedPushMutation } from "../types";
-import { PushMutationCommitter } from "./committer";
+import type { RejectedCommit } from "./protocol";
+import type { PushMutationCommitter } from "./committer";
 
 export interface Committable {
   mutation: PendingMutationRow;
@@ -52,7 +53,7 @@ export async function commitBatch({
   const acceptedPushMutations: AcceptedPushMutationRow[] = [];
   const rejectedPushMutations: Array<{
     mutation: PendingMutationRow;
-    result: Extract<CommitMutationBatchResult, { status: "rejected" }>;
+    result: RejectedCommit;
     path: string;
   }> = [];
   for (const { mutation, prepared, path } of committable) {

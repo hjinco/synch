@@ -18,7 +18,7 @@ import { preparePushBatches } from "./preparation/batches";
 import { PushMutationPreparer } from "./preparation/prepare";
 import { unblockFileSizeBlockedMutations } from "./selection/blocked";
 import { selectPending } from "./selection/pending";
-import type { LocalFileReader, PreparePushMutationResult, PushConflictEvent, PushMutationStore } from "./types";
+import type { LocalFileReader, PushConflictEvent, PushMutationStore } from "./types";
 import { PushBlobRetryCache } from "./upload/retry-cache";
 
 // CPU/task fan-out stays separate from the shared source-byte budget and
@@ -101,14 +101,12 @@ export class SyncPushService {
     const token = await this.deps.getSyncToken();
     const startingCursor = await store.getCursor();
     let cursor = startingCursor;
-    let checkpointCursor = startingCursor;
-    let mutationsPushed = 0;
     let mutationsRequeued = 0;
     let filesCreatedOrUpdated = 0;
     let filesDeleted = 0;
     let conflictsCreated = 0;
     let blockedSyncFiles = 0;
-    let shouldPullAfterPush = false;
+    let shouldPullAfterPush: boolean;
     const acceptedCursors: number[] = [];
     const staleMutations: StalePushMutation[] = [];
     // Allow one immediate retry after requeueing; repeated churn must use the
@@ -116,11 +114,11 @@ export class SyncPushService {
     const requeuedEntries = new Set<string>();
     let requeueLimitReached = false;
     const recordRequeue = (entryId: string) => {
+      mutationsRequeued += 1;
       if (requeuedEntries.has(entryId)) requeueLimitReached = true;
       requeuedEntries.add(entryId);
     };
     let hasMore = false;
-    let stopAfterCurrentBatch = false;
     let stopReason: PushPendingMutationsResult["stopReason"];
 
     const selection = selectPending(store, options.priorityEntryIds);
@@ -142,15 +140,43 @@ export class SyncPushService {
         blobRetryCache: this.blobRetryCache,
       };
       const mutationCommitter = new PushMutationCommitter(mutationDeps);
-      for await (const preparedMutations of this.preparePendingMutations(
-        new PushMutationPreparer(mutationDeps),
-        store,
-        token,
-        session,
-        progress,
-        () => shouldYield() || shouldPullAfterPush || requeueLimitReached,
+      const preparer = new PushMutationPreparer(mutationDeps);
+      const batches = preparePushBatches(
         selection.nextBatch,
-      )) {
+        this.deps.prepareConcurrency ?? DEFAULT_PUSH_PREPARE_CONCURRENCY,
+        async (mutation) => {
+          progress.register([mutation.mutationId]);
+          let path = "<unavailable>";
+          try {
+            const prepared = await preparer.prepareMutationForCommit(
+              store,
+              token,
+              mutation,
+              session.maxFileSizeBytes,
+              (metadata) => {
+                path = metadata.path;
+                this.deps.onFileSyncStarted?.({ operation: mutation.op, path });
+              },
+            );
+            return { mutation, path, prepared };
+          } catch (error) {
+            this.deps.onFileSyncFailed?.({
+              operation: mutation.op,
+              path,
+              reason: "prepare_failed",
+            });
+            throw error;
+          }
+        },
+        () => shouldYield() || staleMutations.length > 0 || requeueLimitReached,
+        ({ prepared }) => {
+          if (prepared.kind === "ready") {
+            prepared.encryptedBytes = null;
+            prepared.release?.();
+          }
+        },
+      );
+      for await (const preparedMutations of batches) {
         const committable: Committable[] = [];
 
         selectForCommit: for (const { mutation, prepared, path } of preparedMutations) {
@@ -159,7 +185,6 @@ export class SyncPushService {
               committable.push({ mutation, prepared, path });
               break;
             case "retry":
-              mutationsRequeued += 1;
               recordRequeue(mutation.entryId);
               this.deps.onFileSyncFailed?.({ operation: mutation.op, path, reason: "requeued" });
               break;
@@ -173,7 +198,6 @@ export class SyncPushService {
               break;
             case "stopAfterBatch":
               this.deps.onFileSyncFailed?.({ operation: mutation.op, path, reason: prepared.reason });
-              stopAfterCurrentBatch = true;
               stopReason = prepared.reason;
               break selectForCommit;
             default:
@@ -183,7 +207,7 @@ export class SyncPushService {
 
         if (committable.length === 0) {
           await onProgress(progress.snapshot());
-          if (stopAfterCurrentBatch) {
+          if (stopReason) {
             break;
           }
           continue;
@@ -198,7 +222,6 @@ export class SyncPushService {
           acceptedCursors.push(acceptedCursor);
           if (mutation.op === "upsert") filesCreatedOrUpdated += 1;
           else filesDeleted += 1;
-          mutationsPushed += 1;
           requeuedEntries.delete(mutation.entryId);
         }
 
@@ -219,37 +242,31 @@ export class SyncPushService {
             throw error;
           }
           if (result.status === "stale") {
-            shouldPullAfterPush = true;
             staleMutations.push({ entryId: mutation.entryId, baseRevision: mutation.baseRevision });
             this.deps.onFileSyncFailed?.({
               operation: mutation.op,
               path,
               reason: "stale_revision",
             });
-            mutationsRequeued += 1;
             recordRequeue(mutation.entryId);
-            stopAfterCurrentBatch = true;
           } else {
             conflictsCreated += result.conflictsCreated;
             this.deps.onFileSyncFailed?.({ operation: mutation.op, path, reason: "conflict" });
           }
         }
         await onProgress(progress.snapshot());
-        if (stopAfterCurrentBatch) {
+        if (stopReason || staleMutations.length) {
           break;
         }
       }
 
       hasMore = await selection.hasMore();
-      checkpointCursor = getContiguousAcceptedCursor(
-        checkpointCursor,
-        acceptedCursors,
-      );
+      const checkpointCursor = getContiguousAcceptedCursor(startingCursor, acceptedCursors);
       if (checkpointCursor > startingCursor) {
         await store.setCursor(checkpointCursor);
       }
       shouldPullAfterPush =
-        shouldPullAfterPush ||
+        staleMutations.length > 0 ||
         acceptedCursors.some((acceptedCursor) => acceptedCursor > checkpointCursor);
     } finally {
       syncCryptoContext.dispose();
@@ -269,7 +286,7 @@ export class SyncPushService {
 
     return {
       cursor,
-      mutationsPushed,
+      mutationsPushed: acceptedCursors.length,
       mutationsRequeued,
       filesCreatedOrUpdated,
       filesDeleted,
@@ -285,58 +302,6 @@ export class SyncPushService {
     const store = this.deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
     return unblockFileSizeBlockedMutations(store, maxFileSizeBytes);
-  }
-
-  private preparePendingMutations(
-    preparer: PushMutationPreparer,
-    store: SyncPushStore,
-    token: SyncTokenResponse,
-    session: Pick<SyncRealtimeSession, "commitMutations" | "maxFileSizeBytes">,
-    progress: SyncWorkProgress,
-    shouldYield: () => boolean,
-    nextBatch: ReturnType<typeof selectPending>["nextBatch"],
-  ): AsyncGenerator<
-    Array<{
-      mutation: PendingMutationRow;
-      prepared: PreparePushMutationResult;
-      path: string;
-    }>
-  > {
-    return preparePushBatches(
-      nextBatch,
-      this.deps.prepareConcurrency ?? DEFAULT_PUSH_PREPARE_CONCURRENCY,
-      async (mutation) => {
-        progress.register([mutation.mutationId]);
-        let path = "<unavailable>";
-        try {
-          const prepared = await preparer.prepareMutationForCommit(
-            store,
-            token,
-            mutation,
-            session.maxFileSizeBytes,
-            (metadata) => {
-              path = metadata.path;
-              this.deps.onFileSyncStarted?.({ operation: mutation.op, path });
-            },
-          );
-          return { mutation, path, prepared };
-        } catch (error) {
-          this.deps.onFileSyncFailed?.({
-            operation: mutation.op,
-            path,
-            reason: "prepare_failed",
-          });
-          throw error;
-        }
-      },
-      shouldYield,
-      ({ prepared }) => {
-        if (prepared.kind === "ready") {
-          prepared.encryptedBytes = null;
-          prepared.release?.();
-        }
-      },
-    );
   }
 }
 

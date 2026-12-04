@@ -8,18 +8,13 @@ import {
 } from "../../state/concurrency/coordinator";
 import { localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
-import type { LocalSyncEntryRow, SyncReconcileEntryUpdate } from "../../store/records";
 import type { SyncVaultScanner } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 import { applyScan, type SyncLocalReconcileStore } from "./apply";
 import {
   canSkipHash,
   filterKnownEntries,
-  indexLocalEntriesByPath,
-  indexPendingDeleteEntriesByPath,
-  indexRemoteEntriesById,
-  indexVisibleRemoteEntriesByPath,
-  takeRenameCandidate,
+  indexScan,
   type ReconcileHashInput,
 } from "./scan";
 
@@ -48,7 +43,8 @@ export class SyncLocalReconcileService {
   }
 
   async reconcileOnce(checkSelection?: () => void): Promise<ReconcileOnceResult> {
-    const store = this.requireStore();
+    const store = this.deps.getSyncStore();
+    if (!store) throw new Error("Sync store is not initialized.");
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     const metadataCrypto = createSyncCryptoContext(remoteVaultKey);
     try {
@@ -79,38 +75,17 @@ export class SyncLocalReconcileService {
       localPaths.add(file.path);
     }
     const snapshot = await store.listReconcileEntryStates();
-    const { retained, cleanupUpdates, excludedEntryIds, baselines } = await filterKnownEntries(this.deps, snapshot, metadataCrypto);
-    const localByPath = indexLocalEntriesByPath(retained);
-    const remoteById = indexRemoteEntriesById(retained);
-    const visibleRemoteByPath = indexVisibleRemoteEntriesByPath(retained);
-    const pendingDeleteEntriesByPath = await indexPendingDeleteEntriesByPath(
-      metadataCrypto,
-      retained,
-    );
-    const renameCandidates = new Map<string, LocalSyncEntryRow[]>();
+    const { retained, cleanupUpdates: updates, excludedEntryIds, baselines } = await filterKnownEntries(this.deps, snapshot, metadataCrypto);
+    const { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates } =
+      await indexScan(metadataCrypto, retained, localPaths);
     const reusedEntryIds = new Set<string>();
-    const updates: SyncReconcileEntryUpdate[] = [...cleanupUpdates];
     let filesQueuedForUpsert = 0;
     let filesQueuedForDelete = 0;
-
-    for (const state of retained) {
-      const entry = state.local;
-      if (!entry) {
-        continue;
-      }
-      if (entry.deleted || !entry.path || localPaths.has(entry.path) || !entry.hash) {
-        continue;
-      }
-
-      const bucket = renameCandidates.get(entry.hash) ?? [];
-      bucket.push(entry);
-      renameCandidates.set(entry.hash, bucket);
-    }
 
     const hashInputs: ReconcileHashInput[] = [];
     for (const file of localFiles) {
       const existing = localByPath.get(file.path)?.local ?? null;
-      const pendingDeleteEntry = pendingDeleteEntriesByPath.get(file.path) ?? null;
+      const pendingDeleteEntry = pendingDeletes.get(file.path) ?? null;
       const existingHasPendingDelete =
         !!existing && pendingDeleteEntry?.entryId === existing.entryId;
       const restoredDeletedEntry = existing ? null : pendingDeleteEntry;
@@ -134,10 +109,7 @@ export class SyncLocalReconcileService {
           input.file.size,
           () => input.file.readBytes(),
         );
-        return {
-          ...input,
-          hash,
-        };
+        return { ...input, hash };
       },
     );
 
@@ -156,7 +128,7 @@ export class SyncLocalReconcileService {
 
       const renameMatch =
         !existing && !restoredDeletedEntry
-          ? takeRenameCandidate(renameCandidates, hash)
+          ? renameCandidates.get(hash)?.shift() ?? null
           : null;
       const entry = existing ?? restoredDeletedEntry ?? renameMatch;
       if (renameMatch) {
@@ -182,20 +154,8 @@ export class SyncLocalReconcileService {
       filesQueuedForUpsert += 1;
     }
 
-    for (const state of retained) {
-      const entry = state.local;
-      if (!entry) {
-        continue;
-      }
-      if (
-        entry.deleted ||
-        !entry.path ||
-        localPaths.has(entry.path) ||
-        reusedEntryIds.has(entry.entryId)
-      ) {
-        continue;
-      }
-
+    for (const entry of missing) {
+      if (!entry.path || reusedEntryIds.has(entry.entryId)) continue;
       const remote = remoteById.get(entry.entryId) ?? null;
       const deletion = planServerBackedDelete(remote, entry.path, Date.now);
       if (!deletion) {
@@ -222,15 +182,6 @@ export class SyncLocalReconcileService {
       filesQueuedForUpsert,
       filesQueuedForDelete,
     };
-  }
-
-  private requireStore(): SyncLocalReconcileStore {
-    const store = this.deps.getSyncStore();
-    if (!store) {
-      throw new Error("Sync store is not initialized.");
-    }
-
-    return store;
   }
 }
 

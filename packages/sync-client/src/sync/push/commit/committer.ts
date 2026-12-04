@@ -1,13 +1,13 @@
+import { isCurrentMutation } from "../selection/pending";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
 import {
   type CommitAcceptedResult,
-  type CommitMutationBatchResult,
   SyncRealtimeError,
 } from "../../remote/realtime/protocol";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
-import { isLocalAheadStaleRevision, isPullResolvableStaleRevision } from "./protocol";
+import { staleRevisionDirection, type RejectedCommit } from "./protocol";
 import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import type {
   PreparedPushMutation,
@@ -25,22 +25,13 @@ export class PushMutationCommitter {
   async handleRejectedPreparedMutation(
     store: PushMutationStore,
     mutation: PendingMutationRow,
-    rejected: Extract<CommitMutationBatchResult, { status: "rejected" }>,
+    rejected: RejectedCommit,
   ): Promise<PushMutationRejectionResult> {
-    if (isPullResolvableStaleRevision(rejected)) {
-      return { status: "stale" };
-    }
-    const handledConflict = await this.handleLocalAheadConflict(
-      store,
-      mutation,
-      rejected,
-    );
-    if (handledConflict) {
-      return {
-        status: "conflict",
-        conflictsCreated: handledConflict.conflictPath ? 1 : 0,
-      };
-    }
+    const ahead = staleRevisionDirection(rejected);
+    if (ahead === "remote") return { status: "stale" };
+    // Preserve the async boundary before cache cleanup even for non-conflict rejections.
+    const event = await (ahead === "local" ? this.handleLocalAheadConflict(store, mutation) : null);
+    if (event) return { status: "conflict", conflictsCreated: event.conflictPath ? 1 : 0 };
 
     this.forgetRemotelyStagedBlobIfMissing(rejected, mutation.blobId);
     throw new SyncRealtimeError(rejected.code, rejected.message);
@@ -83,19 +74,14 @@ export class PushMutationCommitter {
   private async handleLocalAheadConflict(
     store: PushMutationStore,
     mutation: PendingMutationRow,
-    error: unknown,
   ): Promise<PushConflictEvent | null> {
-    if (!isLocalAheadStaleRevision(error)) {
-      return null;
-    }
-
     const metadata = await this.deps.syncCryptoContext.decryptMetadata(
       mutation.encryptedMetadata,
       metadataContextFromPendingMutation(mutation),
     );
     return await withSyncState(store, { entryIds: [mutation.entryId], paths: [metadata.path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (current?.mutationId !== mutation.mutationId || current.baseRevision !== mutation.baseRevision) {
+      if (!isCurrentMutation(current, mutation)) {
         return null;
       }
       const conflictPath =
@@ -123,14 +109,10 @@ export class PushMutationCommitter {
     this.deps.blobRetryCache?.delete(blobId);
   }
 
-  forgetRemotelyStagedBlobIfMissing(
-    error: unknown,
-    blobId: string | null,
-  ): void {
-    if (!blobId || !isMissingRemoteBlobError(error)) {
-      return;
+  forgetRemotelyStagedBlobIfMissing({ code }: RejectedCommit, blobId: string | null): void {
+    if (blobId && (code === "blob_not_staged" || code === "blob_not_found")) {
+      this.forgetStagedBlob(blobId);
     }
-    this.forgetStagedBlob(blobId);
   }
 
   private async writeConflictCopy(path: string, bytes: Uint8Array): Promise<string> {
@@ -141,11 +123,4 @@ export class PushMutationCommitter {
 
     return await writeConflictCopy(writer, path, bytes, this.deps.now);
   }
-}
-
-function isMissingRemoteBlobError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("code" in error)) {
-    return false;
-  }
-  return error.code === "blob_not_staged" || error.code === "blob_not_found";
 }

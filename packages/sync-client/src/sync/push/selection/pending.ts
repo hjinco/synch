@@ -1,6 +1,11 @@
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 
+// Check both the mutation and its base under the entry lock.
+export function isCurrentMutation(current: PendingMutationRow | null, mutation: PendingMutationRow): boolean {
+  return current?.mutationId === mutation.mutationId && current.baseRevision === mutation.baseRevision;
+}
+
 export function selectPending(
   store: Pick<SyncStore, "deferredFiles" | "listDirtyEntries" | "getDirtyEntryMutation">,
   priorityEntryIds?: readonly string[],
