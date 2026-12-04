@@ -43,8 +43,8 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   });
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight });
-  const vaultAdapter = deps.vaultAdapter;
-  const vaultConfigSource = deps.vaultConfigSource;
+  const { vaultAdapter, vaultConfigSource } = deps;
+  const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
     isExcludedByDeviceFileRules(path, selection.rules());
   const shared = {
@@ -54,29 +54,36 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   };
   const recorder = new SyncEventRecorder({
     ...shared,
-    areSameFilePaths: vaultAdapter.areSameFilePaths?.bind(vaultAdapter),
+    areSameFilePaths,
     requireLocalStateForDelete: !!vaultAdapter.isExcludedPath,
     eventGate,
   });
 
-  const requestClient = new SyncAuthorizedRequestClient({
+  const access = {
     getApiBaseUrl: () => deps.getApiBaseUrl(),
     getSyncToken: async () => await deps.getSyncToken(),
+  };
+  const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
+  const requestClient = new SyncAuthorizedRequestClient({
+    ...access,
     invalidateSyncToken: () => deps.invalidateSyncToken(),
     httpClient: deps.httpClient,
   });
   const blobs = new SyncBlobClient(requestClient, transfers);
-  const push = new SyncPushService({
+  const pipeline = {
     ...shared,
     isDeviceFileExcluded,
-    getDeviceFileRulesVersion: () => selection.version,
     diagnostics: deps.diagnostics,
-    getSyncToken: async () => await deps.getSyncToken(),
+    getSyncToken: access.getSyncToken,
+    blobClient: blobs,
+    onConflict: (event: Parameters<SyncEngineDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
+  };
+  const push = new SyncPushService({
+    ...pipeline,
+    getDeviceFileRulesVersion: () => selection.version,
     fileReader: vaultAdapter,
     conflictFileWriter: vaultAdapter,
-    blobClient: blobs,
-    onConflict: (event) => deps.notifySyncConflict(event),
-    onBlockedSyncFilesChange: () => deps.onBlockedSyncFilesChange?.(),
+    onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
   const reconcile = new SyncLocalReconcileService({
@@ -84,38 +91,30 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     isDeviceFileExcluded,
     shouldSyncPath: (path) => selection.includes(path),
     scanner: {
-      areSameFilePaths: vaultAdapter.areSameFilePaths?.bind(vaultAdapter),
+      areSameFilePaths,
       isExcludedPath: vaultAdapter.isExcludedPath?.bind(vaultAdapter),
       listFiles: async () => {
         const byPath = new Map<string, SyncVaultFile>();
-        for (const file of await vaultAdapter.listFiles()) {
-          byPath.set(file.path, file);
-        }
-        for (const file of await vaultConfigSource.listFiles()) {
-          byPath.set(file.path, file);
+        for (const source of [vaultAdapter, vaultConfigSource]) {
+          for (const file of await source.listFiles()) byPath.set(file.path, file);
         }
         return [...byPath.values()];
       },
     },
   });
   const pullDeps: SyncPullServiceDeps = {
-    ...shared,
-    onLocalMutationQueued: () => host.notifyLocalChange(),
+    ...pipeline,
+    onLocalMutationQueued: host.notifyLocalChange,
     getDeviceFileRulesVersion: () => selection.version || undefined,
     assertFileRulesScanned: () => selection.assertScanned(),
-    isDeviceFileExcluded,
-    diagnostics: deps.diagnostics,
     getConflictPolicy: deps.getConflictPolicy,
-    onRemoteStatesChange: () => deps.onBlockedSyncFilesChange?.(),
-    getSyncToken: async () => await deps.getSyncToken(),
+    onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
       shouldApplyRemoteVaultPath(path, selection.rules(), { deleted }),
     shouldUseLatestRemoteVersion: (path) =>
       shouldUseLatestRemoteVaultConfig(path, selection.rules()),
     eventGate,
     vaultAdapter,
-    blobClient: blobs,
-    onConflict: (event) => deps.notifySyncConflict(event),
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   };
@@ -129,8 +128,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   const loop = new SyncAutoLoop({
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
     hasNewlyIncludedFiles: () => pull.hasNewlyIncludedFiles(),
-    getApiBaseUrl: () => deps.getApiBaseUrl(),
-    getSyncToken: async () => await deps.getSyncToken(),
+    ...access,
     getSyncStore: host.getStore,
     realtimeClient: new SyncRealtimeClient({
       create: (url, protocols) =>
@@ -147,12 +145,8 @@ export function createRuntime(deps: SyncEngineDeps, host: {
       }),
     unblockFileSizeBlockedMutations: async (session) =>
       await activity.run("local", async () => {
-        const unblocked = await push.unblockFileSizeBlockedMutations(
-          session.maxFileSizeBytes,
-        );
-        if (unblocked > 0) {
-          deps.onBlockedSyncFilesChange?.();
-        }
+        const unblocked = await push.unblockFileSizeBlockedMutations(session.maxFileSizeBytes);
+        if (unblocked > 0) notifyBlocked();
         return unblocked;
       }),
     pullOnce: async (session, mode) =>
@@ -169,9 +163,9 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     ...statusCallbacks(deps, () => polling.stop()),
   });
   const history = new SyncVersionHistoryService({
-    getSyncToken: async () => await deps.getSyncToken(),
+    getSyncToken: access.getSyncToken,
     getStore: host.requireStore,
-    getRemoteVaultKey: () => deps.getRemoteVaultKey(),
+    getRemoteVaultKey: shared.getRemoteVaultKey,
     blobClient: blobs,
     contentRuntime: content,
     withRealtimeSession: (work) => loop.withHistorySession(work),

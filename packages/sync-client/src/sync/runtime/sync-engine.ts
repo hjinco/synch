@@ -116,12 +116,8 @@ export class SyncEngine {
   }
 
   refreshHiddenFolderReconcileTimer(): void {
-    if (this.hasPolledReconcileSources()) {
-      this.runtime.polling.start();
-      return;
-    }
-
-    this.runtime.polling.stop();
+    if (this.hasPolledReconcileSources()) this.runtime.polling.start();
+    else this.runtime.polling.stop();
   }
 
   registerVaultEvents(): void {
@@ -177,23 +173,23 @@ export class SyncEngine {
   }
 
   setStorageStatusWatching(enabled: boolean): void {
-    this.runtime.loop.setStorageStatusWatching(enabled);
+    this.runtime.loop.subscriptions.setStorageStatusWatching(enabled);
   }
 
   setPresenceWatching(enabled: boolean): void {
-    this.runtime.loop.setPresenceWatching(enabled);
+    this.runtime.loop.subscriptions.setPresenceWatching(enabled);
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.runtime.loop.setPresenceWatchEntryIds(entryIds);
+    this.runtime.loop.subscriptions.setPresenceWatchEntryIds(entryIds);
   }
 
   updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.runtime.loop.updatePresence(entryId, selection);
+    this.runtime.loop.subscriptions.updatePresence(entryId, selection);
   }
 
   clearPresence(): void {
-    this.runtime.loop.clearPresence();
+    this.runtime.loop.subscriptions.clearPresence();
   }
 
   async reconcileOnce(): Promise<ReconcileOnceResult> {
@@ -249,11 +245,7 @@ export class SyncEngine {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEngineEntryVersionsPage | null> {
-    return await this.runtime.history.listEntryVersionsForPath(
-      path,
-      before,
-      limit,
-    );
+    return await this.runtime.history.listEntryVersionsForPath(path, before, limit);
   }
 
   async previewEntryVersionForPath(
@@ -263,10 +255,7 @@ export class SyncEngine {
     return await this.runtime.history.previewEntryVersionForPath(path, version);
   }
 
-  async restoreEntryVersionForPath(
-    path: string,
-    version: EntryVersion,
-  ): Promise<void> {
+  async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
     await this.runtime.history.restoreEntryVersionForPath(path, version);
   }
 
@@ -293,10 +282,7 @@ export class SyncEngine {
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.runtime.history.previewDeletedEntry(
-      entryId,
-      fallbackPath,
-    );
+    return await this.runtime.history.previewDeletedEntry(entryId, fallbackPath);
   }
 
   async waitForLocalMutationWork(): Promise<void> {

@@ -1,15 +1,7 @@
-import type { SyncTokenResponse } from "../remote/access/client";
-import type { SyncRealtimeClient } from "../remote/realtime/client";
+import type { SyncAutoLoopDeps } from "./contracts";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
-import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
-
-interface PullOnlySessionDeps {
-  getApiBaseUrl: () => string;
-  getSyncToken: () => Promise<SyncTokenResponse>;
-  getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
-  realtimeClient: Pick<SyncRealtimeClient, "openSession">;
-  pullOnce: (session: SyncRealtimeSession, mode: "read-only") => Promise<unknown>;
-}
+type SessionDeps = Pick<SyncAutoLoopDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">;
+type PullOnlySessionDeps = SessionDeps & Pick<SyncAutoLoopDeps, "getSyncStore" | "pullOnce">;
 
 /** The caller must stop automatic sync and wait for in-flight work first. */
 export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promise<void> {
@@ -35,7 +27,7 @@ export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promis
 
 /** Opens a socket for one operation without subscribing the automatic sync loop. */
 export async function withIsolatedSession<T>(
-  deps: Pick<PullOnlySessionDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">,
+  deps: SessionDeps,
   cursor: number,
   work: (session: SyncRealtimeSession) => Promise<T>,
   { signal, cursorMismatchMessage }: { signal?: AbortSignal; cursorMismatchMessage?: string } = {},

@@ -49,26 +49,26 @@ function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession,
 describe("SyncAutoLoop subscriptions", () => {
   it("sends empty presence once until an update or availability reset", async () => {
     const { autoLoop, sessions, callbacks } = createSubscriptionsTest();
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["entry-1"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
     callbacks[0]!.onPresenceAvailabilityChanged(true);
 
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(1);
 
-    autoLoop.updatePresence("entry-1", { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 } });
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.updatePresence("entry-1", { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 } });
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(2);
 
     callbacks[0]!.onPresenceAvailabilityChanged(false);
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(2);
     callbacks[0]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(3);
   });
 
@@ -79,13 +79,13 @@ describe("SyncAutoLoop subscriptions", () => {
     const { autoLoop, callbacks, onError } = createSubscriptionsTest((session) => {
       session.clearPresence = clearPresence;
     });
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
     callbacks[0]!.onPresenceAvailabilityChanged(true);
 
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(clearPresence).toHaveBeenCalledTimes(2);
     expect(onError).not.toHaveBeenCalled();
   });
@@ -93,13 +93,13 @@ describe("SyncAutoLoop subscriptions", () => {
   it("restores subscriptions on reconnect and waits for fresh presence availability", async () => {
     const context = createSubscriptionsTest();
     const { autoLoop, sessions, callbacks } = context;
-    autoLoop.setStorageStatusWatching(true);
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setStorageStatusWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["entry-1"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
     callbacks[0]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(1);
 
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
@@ -118,11 +118,11 @@ describe("SyncAutoLoop subscriptions", () => {
       storageUsedBytes: 0,
       storageLimitBytes: 100_000_000,
     });
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[1]!.clearPresence).not.toHaveBeenCalled();
     callbacks[1]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.clearPresence();
+    autoLoop.subscriptions.clearPresence();
     expect(sessions[1]!.clearPresence).toHaveBeenCalledTimes(1);
   });
 
@@ -130,8 +130,8 @@ describe("SyncAutoLoop subscriptions", () => {
     const { autoLoop, sessions, callbacks } = createSubscriptionsTest((session, index) => {
       session.presenceSupported = index > 0;
     });
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["entry-1"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
     expect(sessions[0]!.watchPresence).not.toHaveBeenCalled();
 
@@ -143,27 +143,27 @@ describe("SyncAutoLoop subscriptions", () => {
 
   it("clears the presence watch list when disabled and unsubscribes only once", async () => {
     const { autoLoop, sessions, callbacks, onPresenceSessionReset } = createSubscriptionsTest();
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["entry-1"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
     callbacks[0]!.onPresenceAvailabilityChanged(true);
 
-    autoLoop.setPresenceWatching(false);
-    autoLoop.setPresenceWatching(false);
-    autoLoop.clearPresence();
+    autoLoop.subscriptions.setPresenceWatching(false);
+    autoLoop.subscriptions.setPresenceWatching(false);
+    autoLoop.subscriptions.clearPresence();
 
     expect(sessions[0]!.unwatchPresence).toHaveBeenCalledTimes(1);
     expect(sessions[0]!.clearPresence).not.toHaveBeenCalled();
     expect(onPresenceSessionReset).toHaveBeenCalledTimes(1);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
     expect(sessions[0]!.watchPresence).toHaveBeenLastCalledWith([]);
   });
 
   it("normalizes and limits the presence watch list before sending it", async () => {
     const { autoLoop, sessions } = createSubscriptionsTest();
     const entryIds = Array.from({ length: 101 }, (_, index) => `entry-${index}`);
-    autoLoop.setPresenceWatchEntryIds([" ", " entry-0 ", ...entryIds]);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds([" ", " entry-0 ", ...entryIds]);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
 
     expect(sessions[0]!.watchPresence).toHaveBeenCalledExactlyOnceWith(entryIds.slice(0, 100));
@@ -176,11 +176,11 @@ describe("SyncAutoLoop subscriptions", () => {
     const { autoLoop, onError } = createSubscriptionsTest((session) => {
       session.watchPresence = watchPresence;
     });
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
 
-    autoLoop.setPresenceWatching(true);
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
 
     expect(watchPresence).toHaveBeenCalledTimes(2);
     expect(onError).not.toHaveBeenCalled();
@@ -191,7 +191,7 @@ describe("SyncAutoLoop subscriptions", () => {
     const { autoLoop, onError } = createSubscriptionsTest((session) => {
       session.watchPresence = vi.fn(() => { throw error; });
     });
-    autoLoop.setPresenceWatching(true);
+    autoLoop.subscriptions.setPresenceWatching(true);
     await autoLoop.start();
 
     expect(onError).toHaveBeenCalledExactlyOnceWith(error);
@@ -205,14 +205,14 @@ describe("SyncAutoLoop subscriptions", () => {
     callbacks[0]!.onPolicyUpdated(policy, status);
     expect(onStorageStatusChange).not.toHaveBeenCalled();
 
-    autoLoop.setStorageStatusWatching(true);
-    autoLoop.setStorageStatusWatching(true);
+    autoLoop.subscriptions.setStorageStatusWatching(true);
+    autoLoop.subscriptions.setStorageStatusWatching(true);
     callbacks[0]!.onPolicyUpdated(policy, status);
     expect(sessions[0]!.watchStorageStatus).toHaveBeenCalledTimes(1);
     expect(onStorageStatusChange).toHaveBeenLastCalledWith(status);
 
-    autoLoop.setStorageStatusWatching(false);
-    autoLoop.setStorageStatusWatching(false);
+    autoLoop.subscriptions.setStorageStatusWatching(false);
+    autoLoop.subscriptions.setStorageStatusWatching(false);
     callbacks[0]!.onPolicyUpdated(policy, status);
     expect(sessions[0]!.unwatchStorageStatus).toHaveBeenCalledTimes(1);
     expect(onStorageStatusChange).toHaveBeenLastCalledWith(null);

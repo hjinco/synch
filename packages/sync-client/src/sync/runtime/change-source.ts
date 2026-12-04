@@ -2,6 +2,8 @@ import type { SyncEventRecorder } from "../local/events/recorder";
 
 type FileOperation = "create" | "modify" | "rename" | "delete";
 
+type FileEvent = { operation: FileOperation; path: string; oldPath?: string };
+
 export interface SyncChangeSourceContext {
   eventRecorder: Pick<
     SyncEventRecorder,
@@ -14,17 +16,8 @@ export interface SyncChangeSourceContext {
   runLocalMutationWork: <T>(work: () => Promise<T>, operation?: FileOperation) => Promise<T>;
   hasActiveRemoteVaultSession: () => boolean;
   onError: (error: unknown) => void;
-  onFileQueued?: (event: {
-    operation: FileOperation;
-    path: string;
-    oldPath?: string;
-  }) => void;
-  onFileError?: (event: {
-    operation: FileOperation;
-    path: string;
-    oldPath?: string;
-    error: unknown;
-  }) => void;
+  onFileQueued?: (event: FileEvent) => void;
+  onFileError?: (event: FileEvent & { error: unknown }) => void;
 }
 
 export interface SyncChangeSource {

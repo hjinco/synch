@@ -1,17 +1,11 @@
 import type { PresenceSelection } from "../remote/presence";
 import {
+  normalizePresenceEntryIds,
   SyncRealtimeConnectionError,
   type SyncRealtimeSession,
   type SyncStorageStatus,
 } from "../remote/realtime/protocol";
-
-interface SyncSessionSubscriptionsDeps {
-  getSession: () => SyncRealtimeSession | null;
-  onStorageStatusChange?: (status: SyncStorageStatus | null) => void;
-  onPresenceAvailabilityChanged?: (enabled: boolean) => void;
-  onPresenceSessionReset?: () => void;
-  onError: (error: unknown) => void;
-}
+import type { SyncAutoLoopDeps } from "./contracts";
 
 /** Keeps watch preferences across connections; the loop owns the session itself. */
 export class SyncSessionSubscriptions {
@@ -23,7 +17,13 @@ export class SyncSessionSubscriptions {
   private presenceSupported = true;
   private presenceCleared = false;
 
-  constructor(private readonly deps: SyncSessionSubscriptionsDeps) {}
+  constructor(
+    private readonly deps: Pick<SyncAutoLoopDeps,
+      "onStorageStatusChange" | "onPresenceAvailabilityChanged" | "onPresenceSessionReset"
+    >,
+    private readonly getSession: () => SyncRealtimeSession | null,
+    private readonly onError: (error: unknown) => void,
+  ) {}
 
   restore(session: SyncRealtimeSession): void {
     this.presenceSupported = session.presenceSupported !== false;
@@ -32,7 +32,7 @@ export class SyncSessionSubscriptions {
     if (this.storageStatusWatching) {
       this.applyStorageStatusWatch();
     }
-    if (this.presenceWatching && this.presenceSupported) {
+    if (this.presenceWatching) {
       this.applyPresenceWatch();
     }
   }
@@ -150,16 +150,11 @@ export class SyncSessionSubscriptions {
     }
 
     this.withSession((session) => {
+      if (this.presenceWatching === this.presenceWatchSent) return;
       if (this.presenceWatching) {
-        if (this.presenceWatchSent) {
-          return;
-        }
         session.watchPresence(this.presenceWatchEntryIds);
         this.presenceWatchSent = true;
       } else {
-        if (!this.presenceWatchSent) {
-          return;
-        }
         session.unwatchPresence();
         this.presenceWatchSent = false;
       }
@@ -167,7 +162,7 @@ export class SyncSessionSubscriptions {
   }
 
   private withSession(work: (session: SyncRealtimeSession) => void): void {
-    const session = this.deps.getSession();
+    const session = this.getSession();
     if (!session) {
       return;
     }
@@ -177,14 +172,10 @@ export class SyncSessionSubscriptions {
     } catch (error) {
       // Connection failures are handled by the loop's close/reconnect path.
       if (!(error instanceof SyncRealtimeConnectionError)) {
-        this.deps.onError(error);
+        this.onError(error);
       }
     }
   }
-}
-
-function normalizePresenceEntryIds(entryIds: string[]): string[] {
-  return [...new Set(entryIds.map((entryId) => entryId.trim()).filter(Boolean))].slice(0, 100);
 }
 
 function samePresenceEntryIds(left: string[], right: string[]): boolean {

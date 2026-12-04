@@ -10,6 +10,7 @@ import type {
   SyncRealtimeSession,
   WebSocketFactory,
 } from "./protocol";
+import { expectReply } from "./protocol";
 import { toWebSocketUrl } from "./url";
 import {
   SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
@@ -84,9 +85,7 @@ export class SyncRealtimeClient {
         type: "hello",
         lastKnownCursor,
       });
-      if (hello.type !== "hello_ack") {
-        throw new Error("hello did not produce a hello_ack response");
-      }
+      expectReply(hello, "hello_ack", "hello");
       updateStorage(hello.storageStatus, hello.policy);
       transport.startHeartbeat();
       return new SyncRealtimeApiSession(transport, hello, state);

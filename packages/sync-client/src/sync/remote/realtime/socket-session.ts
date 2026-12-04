@@ -10,7 +10,7 @@ import type {
   SyncRealtimeClientOptions,
   SyncRealtimeSession,
 } from "./protocol";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "./protocol";
+import { expectReply, SyncRealtimeConnectionError, SyncRealtimeError } from "./protocol";
 
 type SocketRequest =
   | { type: "hello"; lastKnownCursor: number }
@@ -129,7 +129,8 @@ export class SyncRealtimeSocketSession {
     "sync websocket closed before the request completed",
   )): void {
     this.closed = true;
-    this.stopHeartbeat();
+    if (this.heartbeatTimer) globalThis.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
     this.socket.removeEventListener("message", this.handleMessage as EventListener);
     this.socket.removeEventListener("error", this.handleError);
     this.socket.removeEventListener("close", this.handleClose);
@@ -157,59 +158,38 @@ export class SyncRealtimeSocketSession {
       return;
     }
 
-    if (parsed.type === "cursor_advanced") {
-      this.callbacks.onCursorAdvanced(parsed.cursor);
-      return;
-    }
-
-    if (parsed.type === "storage_status_updated") {
-      this.callbacks.onStorageStatusUpdated(parsed.storageStatus);
-      return;
-    }
-
-    if (parsed.type === "policy_updated") {
-      this.callbacks.onPolicyUpdated(parsed.policy, parsed.storageStatus);
-      return;
-    }
-
-    if (parsed.type === "presence_updated") {
-      if (
-        !parsed.entryId ||
-        !parsed.userId ||
-        typeof parsed.displayName !== "string" ||
-        !isPresenceSelection(parsed.selection)
-      ) {
+    switch (parsed.type) {
+      case "cursor_advanced":
+        this.callbacks.onCursorAdvanced(parsed.cursor);
+        return;
+      case "storage_status_updated":
+        this.callbacks.onStorageStatusUpdated(parsed.storageStatus);
+        return;
+      case "policy_updated":
+        this.callbacks.onPolicyUpdated(parsed.policy, parsed.storageStatus);
+        return;
+      case "presence_updated": {
+        const { presenceId, entryId, userId, displayName, selection } = parsed;
+        if (entryId && userId && typeof displayName === "string" && isPresenceSelection(selection)) {
+          this.callbacks.onPresenceUpdated({ presenceId, entryId, userId, displayName, selection });
+        }
         return;
       }
-      this.callbacks.onPresenceUpdated({
-        presenceId: parsed.presenceId,
-        entryId: parsed.entryId,
-        userId: parsed.userId,
-        displayName: parsed.displayName,
-        selection: parsed.selection,
-      });
-      return;
-    }
-
-    if (parsed.type === "presence_cleared") {
-      this.callbacks.onPresenceCleared(parsed.presenceId);
-      return;
-    }
-
-    if (parsed.type === "presence_availability") {
-      if (typeof parsed.enabled !== "boolean") {
+      case "presence_cleared":
+        this.callbacks.onPresenceCleared(parsed.presenceId);
+        return;
+      case "presence_availability":
+        if (typeof parsed.enabled === "boolean") {
+          this.callbacks.onPresenceAvailabilityChanged(parsed.enabled);
+        }
+        return;
+      case "session_error": {
+        this.receivedSessionError = true;
+        const error = new SyncRealtimeError(parsed.code, parsed.message);
+        this.rejectPending(error);
+        this.callbacks.onError(error);
         return;
       }
-      this.callbacks.onPresenceAvailabilityChanged(parsed.enabled);
-      return;
-    }
-
-    if (parsed.type === "session_error") {
-      this.receivedSessionError = true;
-      const error = new SyncRealtimeError(parsed.code, parsed.message);
-      this.rejectPending(error);
-      this.callbacks.onError(error);
-      return;
     }
 
     const request = this.pendingRequests.get(parsed.requestId);
@@ -269,9 +249,7 @@ export class SyncRealtimeSocketSession {
         this.options.heartbeatTimeoutMs,
         true,
       );
-      if (message.type !== "heartbeat_ack") {
-        throw new Error("heartbeat did not produce a heartbeat_ack response");
-      }
+      expectReply(message, "heartbeat_ack", "heartbeat");
     } catch (error) {
       if (!this.closed) {
         this.failConnection(toConnectionError(error), true);
@@ -308,15 +286,6 @@ export class SyncRealtimeSocketSession {
     if (request.timeout) {
       globalThis.clearTimeout(request.timeout);
     }
-  }
-
-  private stopHeartbeat(): void {
-    if (!this.heartbeatTimer) {
-      return;
-    }
-
-    globalThis.clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = null;
   }
 }
 

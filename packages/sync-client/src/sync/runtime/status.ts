@@ -7,43 +7,26 @@ export function statusCallbacks(deps: SyncEngineDeps, stopPolling: () => void) {
     deps.setSyncStatus(detectOffline(deps.isOffline) ? "offline" : status);
   }
 
+  function schedule(mode: "immediate" | "deferred") {
+    deps.diagnostics.record({ type: "work_scheduled", mode });
+    if (mode === "deferred") deps.setSyncStatus("pending");
+    else setOnlineSyncStatus("syncing");
+  }
+
   return {
     onConnectionStateChange: (state) => {
-      deps.diagnostics.record({
-        type: "connection_state_changed",
-        state,
-      });
-      if (state === "reconnecting") {
-        setOnlineSyncStatus("reconnecting");
-        return;
-      }
-
-      if (state === "connecting") {
-        setOnlineSyncStatus("syncing");
-      }
+      deps.diagnostics.record({ type: "connection_state_changed", state });
+      if (state === "reconnecting") setOnlineSyncStatus("reconnecting");
+      if (state === "connecting") setOnlineSyncStatus("syncing");
     },
     onStorageStatusChange: (status) => deps.setStorageStatus(status),
     onPresenceUpdated: (update) => deps.onPresenceUpdated?.(update),
     onPresenceCleared: (presenceId) => deps.onPresenceCleared?.(presenceId),
     onPresenceAvailabilityChanged: (enabled) => deps.onPresenceAvailabilityChanged?.(enabled),
     onPresenceSessionReset: () => deps.onPresenceSessionReset?.(),
-    onSyncScheduled: () => {
-      deps.diagnostics.record({
-        type: "work_scheduled",
-        mode: "immediate",
-      });
-      setOnlineSyncStatus("syncing");
-    },
-    onSyncDeferred: () => {
-      deps.diagnostics.record({
-        type: "work_scheduled",
-        mode: "deferred",
-      });
-      deps.setSyncStatus("pending");
-    },
-    onIdle: () => {
-      deps.setSyncStatus("up_to_date");
-    },
+    onSyncScheduled: () => schedule("immediate"),
+    onSyncDeferred: () => schedule("deferred"),
+    onIdle: () => deps.setSyncStatus("up_to_date"),
     onError: (error) => {
       void deps.onSyncError(error, "auto_sync");
     },

@@ -16,6 +16,10 @@ export interface SyncRealtimeCallbacks {
   onError: (error: Error) => void;
 }
 
+export function normalizePresenceEntryIds(entryIds: string[]): string[] {
+  return [...new Set(entryIds.map((entryId) => entryId.trim()).filter(Boolean))].slice(0, 100);
+}
+
 export type PresenceUpdatedPush = {
   presenceId: string;
   entryId: string;
@@ -298,3 +302,14 @@ export type RealtimeSessionState = {
 };
 
 export type { EntryStatePageCursor, ListEntryStatesResponse, SyncTokenResponse };
+
+export function expectReply<T extends Extract<ServerMessage, { requestId: string }>["type"]>(
+  message: ServerMessage,
+  expected: T,
+  operation: string,
+): asserts message is Extract<ServerMessage, { type: T }> {
+  if (message.type !== expected) {
+    const article = expected.startsWith("entry_") ? "an" : "a";
+    throw new Error(`${operation} did not produce ${article} ${expected} response`);
+  }
+}

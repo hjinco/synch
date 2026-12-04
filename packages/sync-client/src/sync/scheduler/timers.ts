@@ -2,32 +2,28 @@ export type AutoSyncTimerType = "push" | "reconnect" | "syncRetry";
 type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
 
 export class AutoSyncTimers {
-  private readonly timers: Record<AutoSyncTimerType, TimerHandle | null> = {
-    push: null,
-    reconnect: null,
-    syncRetry: null,
-  };
+  private readonly timers: Partial<Record<AutoSyncTimerType, TimerHandle>> = {};
 
   has(type: AutoSyncTimerType): boolean {
-    return this.timers[type] !== null;
+    return this.timers[type] !== undefined;
   }
 
   set(type: AutoSyncTimerType, callback: () => void, delayMs: number): void {
     this.clear(type);
     this.timers[type] = globalThis.setTimeout(() => {
-      this.timers[type] = null;
+      delete this.timers[type];
       callback();
     }, delayMs);
   }
 
   clear(type: AutoSyncTimerType): void {
     const timer = this.timers[type];
-    if (timer === null) {
+    if (timer === undefined) {
       return;
     }
 
     globalThis.clearTimeout(timer);
-    this.timers[type] = null;
+    delete this.timers[type];
   }
 
   clearAll(): void {

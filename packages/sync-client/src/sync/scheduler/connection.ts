@@ -1,8 +1,4 @@
-import {
-  isRemoteVaultUnavailableError,
-  remoteVaultUnavailableFromWebSocketClose,
-  type RemoteVaultUnavailableError,
-} from "../../remote-vault/unavailable";
+import { remoteVaultUnavailableFromWebSocketClose } from "../../remote-vault/unavailable";
 import {
   SyncRealtimeError,
   type SyncRealtimeCallbacks,
@@ -25,14 +21,11 @@ const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
 interface ConnectionHost {
   pendingHistory(): Promise<void> | null;
   queue(work: SyncWork): void;
-  hasWork(): boolean;
-  reportIdle(): void;
+  onConnected(): void;
   requestPull(): void;
-  shouldDeferSyncWork(): boolean;
-  drain(): Promise<void>;
-  stop(): void;
+  drainUnlessDeferred(): void;
+  handleTerminalError(error: unknown): boolean;
   handleError(error: unknown): void;
-  handleRemoteVaultUnavailable(error: RemoteVaultUnavailableError): void;
 }
 
 export class RealtimeConnection {
@@ -45,7 +38,7 @@ export class RealtimeConnection {
     private readonly deps: Pick<SyncAutoLoopDeps,
       | "getApiBaseUrl" | "getSyncStore" | "getSyncToken" | "realtimeClient"
       | "hasNewlyIncludedFiles" | "unblockFileSizeBlockedMutations"
-      | "reconnectDelayMs" | "reconnectMaxDelayMs" | "onTerminalStop"
+      | "reconnectDelayMs" | "reconnectMaxDelayMs"
       | "onPresenceCleared" | "onPresenceUpdated" | "onStorageStatusChange"
     >,
     private readonly state: SyncAutoLoopState,
@@ -114,49 +107,40 @@ export class RealtimeConnection {
   }
 
   private callbacksForConnection(generation: number, vaultId: string): SyncRealtimeCallbacks {
-    return guardRealtimeCallbacks(() => this.isCurrentConnection(generation), {
+    const guard = <Args extends unknown[]>(callback: (...args: Args) => void) =>
+      (...args: Args) => {
+        if (this.isCurrentConnection(generation)) callback(...args);
+      };
+
+    return {
       // Pulls read from the stored cursor to the server's latest snapshot.
-      onCursorAdvanced: () => this.host.requestPull(),
-      onStorageStatusUpdated: (status) => {
-        this.deps.onStorageStatusChange?.(status);
-      },
-      onPolicyUpdated: (_policy, storageStatus) => {
-        void this.handlePolicyUpdated(storageStatus, generation);
-      },
-      onPresenceUpdated: (update) => {
-        this.deps.onPresenceUpdated?.(update);
-      },
-      onPresenceCleared: (presenceId) => {
-        this.deps.onPresenceCleared?.(presenceId);
-      },
-      onPresenceAvailabilityChanged: (enabled) => {
-        this.subscriptions.setPresenceAvailability(enabled);
-      },
-      onClose: (event) => {
+      onCursorAdvanced: guard(() => this.host.requestPull()),
+      onStorageStatusUpdated: guard(status => this.deps.onStorageStatusChange?.(status)),
+      onPolicyUpdated: guard((_policy, status) => {
+        void this.handlePolicyUpdated(status, generation);
+      }),
+      onPresenceUpdated: guard(update => this.deps.onPresenceUpdated?.(update)),
+      onPresenceCleared: guard(id => this.deps.onPresenceCleared?.(id)),
+      onPresenceAvailabilityChanged: guard(enabled => this.subscriptions.setPresenceAvailability(enabled)),
+      onClose: guard(event => {
         if (isSyncPausedClose(event)) {
           this.host.handleError(new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair"));
           return;
         }
-        const unavailable = remoteVaultUnavailableFromWebSocketClose(
-          event,
-          vaultId,
-        );
-        if (unavailable) {
-          this.host.handleRemoteVaultUnavailable(unavailable);
-          return;
-        }
+        const unavailable = remoteVaultUnavailableFromWebSocketClose(event, vaultId);
+        if (unavailable && this.host.handleTerminalError(unavailable)) return;
 
         this.markRealtimeDisconnected();
-      },
-      onError: (error) => {
+      }),
+      onError: guard(error => {
         if (
           !isRealtimeConnectionError(error) &&
           !isCursorAheadOfServerError(error)
         ) {
           this.host.handleError(error);
         }
-      },
-    });
+      }),
+    };
   }
 
   private async openRealtimeSession(generation: number): Promise<void> {
@@ -198,11 +182,7 @@ export class RealtimeConnection {
         this.host.queue("pull");
       }
       this.state.dispatch("connected");
-      if (this.host.hasWork() && !this.host.shouldDeferSyncWork()) {
-        void this.host.drain();
-      } else if (!this.host.hasWork()) {
-        this.host.reportIdle();
-      }
+      this.host.onConnected();
     } catch (error) {
       if (!this.isCurrentConnection(generation)) return;
       // Invalidate callbacks before closing; close may synchronously emit events.
@@ -211,18 +191,7 @@ export class RealtimeConnection {
         this.subscriptions.disconnect();
         session.close();
       }
-      if (isCursorAheadOfServerError(error)) {
-        this.host.stop();
-        this.host.handleError(error);
-        this.deps.onTerminalStop?.({ type: "sync_history_mismatch", error });
-        return;
-      }
-
-      if (isRemoteVaultUnavailableError(error)) {
-        this.host.handleRemoteVaultUnavailable(error);
-        return;
-      }
-
+      if (this.host.handleTerminalError(error)) return;
       if (!isRealtimeConnectionError(error)) {
         this.host.handleError(error);
       }
@@ -269,9 +238,7 @@ export class RealtimeConnection {
     const run = this.state.generation;
     try {
       if (await this.unblockFileSizeBlockedMutations(session, run)) {
-        if (!this.host.shouldDeferSyncWork()) {
-          void this.host.drain();
-        }
+        this.host.drainUnlessDeferred();
       }
     } catch (error) {
       if (!this.isCurrentConnection(generation)) return;
@@ -294,26 +261,4 @@ export class RealtimeConnection {
     return true;
   }
 
-}
-
-function guardRealtimeCallbacks(
-  isCurrent: () => boolean,
-  callbacks: SyncRealtimeCallbacks,
-): SyncRealtimeCallbacks {
-  function guard<Args extends unknown[]>(callback: (...args: Args) => void) {
-    return (...args: Args) => {
-      if (isCurrent()) callback(...args);
-    };
-  }
-
-  return {
-    onCursorAdvanced: guard(callbacks.onCursorAdvanced.bind(callbacks)),
-    onStorageStatusUpdated: guard(callbacks.onStorageStatusUpdated.bind(callbacks)),
-    onPolicyUpdated: guard(callbacks.onPolicyUpdated.bind(callbacks)),
-    onPresenceUpdated: guard(callbacks.onPresenceUpdated.bind(callbacks)),
-    onPresenceCleared: guard(callbacks.onPresenceCleared.bind(callbacks)),
-    onPresenceAvailabilityChanged: guard(callbacks.onPresenceAvailabilityChanged.bind(callbacks)),
-    onClose: guard(callbacks.onClose.bind(callbacks)),
-    onError: guard(callbacks.onError.bind(callbacks)),
-  };
 }

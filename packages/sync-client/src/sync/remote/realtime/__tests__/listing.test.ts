@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { openRealtimeSession, replyToRequest } from "./helpers";
 
 describe("SyncRealtimeClient listing", () => {
+  it("rejects a reply for a different operation even when the request ID matches", async () => {
+    const { socket, session } = await openRealtimeSession();
+    const pending = session.listEntryVersions({ entryId: "entry-1", before: null, limit: 1 });
+    await replyToRequest(socket, { type: "local_vault_detached" }, { type: "list_entry_versions" });
+    await expect(pending).rejects.toThrow(
+      "list entry versions did not produce an entry_versions_listed response",
+    );
+    session.close();
+  });
+
   it("sends entry IDs when recovering old states", async () => {
     const { socket, session } = await openRealtimeSession();
     const pending = session.listEntryStates({

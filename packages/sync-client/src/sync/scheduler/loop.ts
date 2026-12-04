@@ -1,6 +1,5 @@
-import { isRemoteVaultUnavailableError, type RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
+import { isRemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
-import type { PresenceSelection } from "../remote/presence";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
@@ -29,33 +28,29 @@ export class SyncAutoLoop {
   private syncRetryAttempt = 0;
   private pushPriorityEntryIds: string[] = [];
   private readonly state: SyncAutoLoopState;
-  private readonly subscriptions: SyncSessionSubscriptions;
+  readonly subscriptions: SyncSessionSubscriptions;
   private readonly pendingWork = new Set<SyncWork>();
 
   constructor(private readonly deps: SyncAutoLoopDeps) {
     this.state = new SyncAutoLoopState(deps.onConnectionStateChange);
-    this.subscriptions = new SyncSessionSubscriptions({
-      getSession: () => this.connection.session,
-      onStorageStatusChange: (status) => this.deps.onStorageStatusChange?.(status),
-      onPresenceAvailabilityChanged: (enabled) =>
-        this.deps.onPresenceAvailabilityChanged?.(enabled),
-      onPresenceSessionReset: () => this.deps.onPresenceSessionReset?.(),
-      onError: (error) => this.handleError(error),
-    });
+    this.subscriptions = new SyncSessionSubscriptions(
+      deps,
+      () => this.connection.session,
+      error => this.handleError(error),
+    );
     this.connection = new RealtimeConnection(deps, this.state, this.timers, this.subscriptions, {
       pendingHistory: () => this.historyQueue,
-      queue: (work) => {
-        this.pendingWork.add(work);
-        this.reportQueuedWork();
+      queue: (work) => this.queue(work),
+      onConnected: () => {
+        if (this.pendingWork.size > 0 && !this.shouldDeferSyncWork()) void this.drain();
+        else if (this.pendingWork.size === 0) this.reportIdle();
       },
-      hasWork: () => this.pendingWork.size > 0,
-      reportIdle: () => this.reportIdle(),
       requestPull: () => this.requestPull(),
-      shouldDeferSyncWork: () => this.shouldDeferSyncWork(),
-      drain: () => this.drain(),
-      stop: () => this.stop(),
+      drainUnlessDeferred: () => {
+        if (!this.shouldDeferSyncWork()) void this.drain();
+      },
+      handleTerminalError: (error) => this.handleTerminalError(error),
       handleError: (error) => this.handleError(error),
-      handleRemoteVaultUnavailable: (error) => this.handleRemoteVaultUnavailable(error),
     });
   }
 
@@ -174,33 +169,7 @@ export class SyncAutoLoop {
       return;
     }
 
-    this.pendingWork.add("pull");
-    if (this.shouldDeferSyncWork()) {
-      this.deps.onSyncDeferred?.();
-      return;
-    }
-    this.deps.onSyncScheduled?.();
-    void this.drain();
-  }
-
-  setStorageStatusWatching(enabled: boolean): void {
-    this.subscriptions.setStorageStatusWatching(enabled);
-  }
-
-  setPresenceWatching(enabled: boolean): void {
-    this.subscriptions.setPresenceWatching(enabled);
-  }
-
-  setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.subscriptions.setPresenceWatchEntryIds(entryIds);
-  }
-
-  updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.subscriptions.updatePresence(entryId, selection);
-  }
-
-  clearPresence(): void {
-    this.subscriptions.clearPresence();
+    if (this.queue("pull")) void this.drain();
   }
 
   ensureRealtimeSession(): Promise<void> {
@@ -346,17 +315,7 @@ export class SyncAutoLoop {
           this.pushPriorityEntryIds = error.entryIds;
           remaining.add("push");
         }
-        if (isCursorAheadOfServerError(error)) {
-          this.stop();
-          this.handleError(error);
-          this.deps.onTerminalStop?.({ type: "sync_history_mismatch", error });
-          return;
-        }
-
-        if (isRemoteVaultUnavailableError(error)) {
-          this.handleRemoteVaultUnavailable(error);
-          return;
-        }
+        if (this.handleTerminalError(error)) return;
 
         for (const work of remaining) this.pendingWork.add(work);
         if (!isRealtimeConnectionError(error) && !(error instanceof DeviceFileRulesChangedError)) {
@@ -454,12 +413,15 @@ export class SyncAutoLoop {
     return this.deps.shouldDeferSyncWork?.() ?? false;
   }
 
-  private reportQueuedWork(): void {
+  /** Return whether the queued work can run immediately. */
+  private queue(work: SyncWork): boolean {
+    this.pendingWork.add(work);
     if (this.shouldDeferSyncWork()) {
       this.deps.onSyncDeferred?.();
-    } else {
-      this.deps.onSyncScheduled?.();
+      return false;
     }
+    this.deps.onSyncScheduled?.();
+    return true;
   }
 
   private handleError(error: unknown): void {
@@ -474,9 +436,17 @@ export class SyncAutoLoop {
     this.deps.onError?.(error);
   }
 
-  private handleRemoteVaultUnavailable(error: RemoteVaultUnavailableError): void {
+  private handleTerminalError(error: unknown): boolean {
+    if (isCursorAheadOfServerError(error)) {
+      this.stop();
+      this.handleError(error);
+      this.deps.onTerminalStop?.({ type: "sync_history_mismatch", error });
+      return true;
+    }
+    if (!isRemoteVaultUnavailableError(error)) return false;
     this.stop();
     this.deps.onTerminalStop?.({ type: "remote_vault_unavailable", error });
     void this.deps.onRemoteVaultUnavailable?.(error);
+    return true;
   }
 }
