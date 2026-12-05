@@ -1,47 +1,60 @@
 # @synch/sync-engine
 
-This package makes synchronous decisions for Synch. Import functions from
-`@synch/sync-engine`. The package has no runtime dependencies.
+Create one `SyncEngine` per vault. The engine plans changes synchronously
+from plain data. The [runtime](../sync-client/README.md) reads the vault,
+executes plans, encrypts transfers and persists results.
 
 ```ts
-import { planPullPath, getContiguousAcceptedCursor } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 
-planPullPath({
-  reserved: false,
-  owner: "external",
-  deferExternal: true,
-  preferLatest: false,
-}); // "defer"
+const engine = new SyncEngine();
+engine.dispatch("start");
+const run = engine.generation;
+engine.queue("push");
+engine.beginBatch();
 
-getContiguousAcceptedCursor(10, [11, 13]); // 11
+engine.nextWork(); // { kind: "push", priorityEntryIds: [] }
+
+// After the runtime has applied the accepted mutation to the store,
+// check whether the acknowledgement also advances the pull cursor.
+const checkpoint = engine.checkpoint({ kind: "push", current: 10, accepted: [12] });
+// Cursor 11 still needs to be pulled. The safe cursor is 10.
+engine.applyResult(run, { kind: "push", hasMore: false, shouldPullAfterPush: checkpoint.needsPull });
+engine.nextWork(); // { kind: "pull" }
 ```
 
-## Responsibilities
+## Planning a sync
 
-| Module | Decisions |
+| Engine call | Runtime responsibility |
 | --- | --- |
-| `rules` | Select files and vault settings, classify reserved and incompatible paths |
-| `reconcile` | Reuse hashes, refresh local metadata, restore scan baselines and plan deletes |
-| `pull` | Choose managed path owners and resolve destination collisions |
-| `push` | Check mutation versions and blob reuse, size commit batches and advance gap-free cursors |
-| `conflict` | Compare pending changes, choose conflict copies and merge Markdown |
-| `scheduler` | Select work, transition loop state and calculate retry delays |
+| `updateRules` | Supply current device rules and the host's configuration directory |
+| `filesToHash`, `planReconcile` | Resolve aliases, hash selected files, encrypt and store the resulting mutations |
+| `planPull`, `groupPull` | Read authenticated metadata and path owners, reserve conflict paths, apply dependent changes together |
+| `planPush`, `pushBatchSize`, `planRejection` | Read pending rows, stage blobs, commit batches and persist acknowledgements |
+| `checkpoint` | Supply the durable cursor, then save the proposal after successful application |
+| `nextWork`, `applyResult`, `requeue` | Run work, report completion or retry unfinished work, and arm timers |
 
-[Sync client](../sync-client/README.md) still assembles pull windows, prepares
-uploads and runs scans. It reads the store and vault, decrypts metadata,
-executes writes and recovers interrupted work. For example, when the engine
-returns `"conflict"`, the client checks disk for an available copy path.
+The engine keeps the current session generation, queue, active batch, retry
+count and selection rules in memory. Notifications received during a batch
+wait for the next batch. Stopping a session clears its work. A completion
+from a previous generation cannot consume new work.
 
-## Porting a decision to Rust
+On restart, the runtime recovers interrupted writes from the journal and
+reads the cursor and entries from `SyncStore`. If saving a checkpoint fails,
+the next attempt starts at the last saved cursor. See
+[cursor checkpointing](../../docs/sync-cursor-checkpointing.md).
 
-Keep inputs and outputs representable as plain data. Pass timestamps explicitly.
-Report changes in the result so callers can detect them after serialization.
-Keep keys, file handles, callbacks, timers and storage transactions in the client.
+Host settings and path utilities are available from `@synch/sync-engine/rules`.
 
-[Decision examples](src/decisions.json) provide shared inputs and expected
-outputs for pull paths, batches, cursors and text merges. The [contract tests](src/decisions.test.ts)
-run them against the TypeScript exports. Run the same cases against each Rust
-implementation before switching callers. The examples use synthetic data.
+## Porting to Rust and WebAssembly
+
+Keep file handles, encryption keys, callbacks, timers and storage transactions
+in the runtime. Pass timestamps explicitly. Group indices refer to the input
+array for that call. The runtime retains the corresponding prepared objects.
+
+Run the [shared cases](src/decisions.json) against each implementation. They
+cover renames, dependent pull paths, push selection, batch sizes, cursors and
+text merges. The [session tests](src/engine.test.ts) exercise retries and restarts.
 
 ```sh
 pnpm -C packages/sync-engine test --run

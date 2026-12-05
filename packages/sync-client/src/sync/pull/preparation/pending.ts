@@ -1,4 +1,4 @@
-import { comparePendingChange, needsConflictCopy, pendingPaths } from "@synch/sync-engine";
+import type { SyncEngine } from "@synch/sync-engine";
 import { getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import type { ContentReservation, SyncContentRuntime } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
@@ -15,7 +15,7 @@ export class PullPendingMutationHandler {
   constructor(private readonly deps: Pick<PullEntryStateApplierDeps,
     "contentRuntime" | "getRemoteVaultKey" | "vaultAdapter" | "isDeviceFileExcluded" |
     "shouldUseLatestRemoteVersion" | "getConflictPolicy" | "now" | "onConflict"
-  >) {
+  >, private readonly engine: SyncEngine) {
     this.contentRuntime = deps.contentRuntime;
   }
 
@@ -50,6 +50,7 @@ export class PullPendingMutationHandler {
     const useRemote = await this.useRemoteVersionForPath(metadata.path);
     if (
       useRemote || await isSameEntryPendingMutationAlreadyRemote(
+        this.engine,
         pending,
         metadata,
         plan,
@@ -66,7 +67,7 @@ export class PullPendingMutationHandler {
 
     const entryState = await store.getEntryStateById(pending.entryId);
     const merge = await preparePendingTextMerge(
-      this.deps, store,
+      this.engine, this.deps, store,
       plan,
       entryState,
       remoteBlob,
@@ -100,7 +101,7 @@ export class PullPendingMutationHandler {
     // Only consult the fallback policy after attempting a clean text merge.
     // Path collisions and rollback protection are handled separately.
     if (
-      needsConflictCopy(this.deps.getConflictPolicy?.(), pending.op) &&
+      this.engine.needsConflictCopy(this.deps.getConflictPolicy?.(), pending.op) &&
       (await this.deps.vaultAdapter.exists(path))
     ) {
       conflictBytes = await this.contentRuntime.withReadBytes(
@@ -151,7 +152,7 @@ export class PullPendingMutationHandler {
       return entryMutation;
     }
 
-    const candidatePaths = pendingPaths(plan.state.deleted, plan.finalPath, plan.existing?.path);
+    const candidatePaths = this.engine.pendingPaths(plan.state.deleted, plan.finalPath, plan.existing?.path);
     if (candidatePaths.length === 0) {
       return null;
     }
@@ -169,6 +170,7 @@ export class PullPendingMutationHandler {
 }
 
 async function isSameEntryPendingMutationAlreadyRemote(
+  engine: SyncEngine,
   pending: PendingMutationRow,
   metadata: { path: string; hash: string | null },
   plan: PlannedEntryState,
@@ -176,7 +178,10 @@ async function isSameEntryPendingMutationAlreadyRemote(
   contentRuntime: SyncContentRuntime,
   reservation?: ContentReservation,
 ): Promise<boolean> {
-  const comparison = comparePendingChange(pending, metadata, plan);
+  const comparison = engine.comparePendingChange({ entryId: pending.entryId, op: pending.op }, metadata, {
+    state: { entryId: plan.state.entryId, deleted: plan.state.deleted },
+    metadata: plan.metadata, finalPath: plan.finalPath, hash: plan.hash,
+  });
   if (comparison !== "verify-file") return comparison === "same-delete";
 
   if (!(await vaultAdapter.exists(metadata.path))) {

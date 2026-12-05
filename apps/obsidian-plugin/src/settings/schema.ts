@@ -7,7 +7,7 @@ import {
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   normalizeVaultConfigSyncRules,
   type VaultConfigSyncRules,
-} from "@synch/sync-engine";
+} from "@synch/sync-engine/rules";
 import { getDefaultApiBaseUrl, normalizeApiBaseUrl } from "../config";
 
 export const SYNCH_SETTINGS_KEY = "settings";

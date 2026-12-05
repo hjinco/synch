@@ -1,4 +1,4 @@
-import { isCurrentMutation, referencesBaseBlob, isAutoMergeTextPath } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
@@ -7,7 +7,7 @@ import {
   SyncRealtimeError,
 } from "../../remote/realtime/protocol";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
-import { staleRevisionDirection, type RejectedCommit } from "./protocol";
+import type { RejectedCommit } from "./protocol";
 import type {
   PreparedPushMutation,
   PushConflictEvent,
@@ -16,13 +16,9 @@ import type {
   PushMutationStore,
 } from "../types";
 
-function isMissingBlob({ code }: RejectedCommit): boolean {
-  return code === "blob_not_staged" || code === "blob_not_found";
-}
-
 export class PushMutationCommitter {
   constructor(private readonly deps: Pick<PushMutationDeps,
-    "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
+    "engine" | "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
   >) {}
 
   async handleRejectedPreparedMutation(
@@ -31,13 +27,13 @@ export class PushMutationCommitter {
     rejected: RejectedCommit,
     path: string,
   ): Promise<PushMutationRejectionResult> {
-    const ahead = staleRevisionDirection(rejected);
-    if (ahead === "remote") return { status: "stale" };
-    if (ahead === "local") {
+    const action = this.deps.engine.planRejection(rejected, this.deps.engine.referencesBaseBlob(mutation));
+    if (action === "stale") return { status: "stale" };
+    if (action === "conflict") {
       const event = await this.handleLocalAheadConflict(store, mutation, path);
       if (event) return { status: "conflict", conflictsCreated: event.conflictPath ? 1 : 0 };
     }
-    if (isMissingBlob(rejected) && referencesBaseBlob(mutation)) {
+    if (action === "replace-base") {
       await this.replaceMissingBaseBlob(store, mutation, path);
       return { status: "retry" };
     }
@@ -54,7 +50,7 @@ export class PushMutationCommitter {
     const acceptedAt = Date.now();
     const remoteCacheBlob =
       mutation.op === "upsert" &&
-      isAutoMergeTextPath(metadata.path) &&
+      SyncEngine.isAutoMergeTextPath(metadata.path) &&
       prepared.commitPayload.blobId &&
       prepared.encryptedBytes
         ? {
@@ -81,7 +77,7 @@ export class PushMutationCommitter {
   private async replaceMissingBaseBlob(store: PushMutationStore, mutation: PendingMutationRow, path: string) {
     const { entryId } = mutation;
     await withSyncState(store, { entryIds: [entryId], paths: [path] }, async () => {
-      if (!isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation)) return;
+      if (!SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation)) return;
 
       // The old ID may still be pinned by history. Bind the metadata to a fresh
       // ID and persist it before retrying so a restart cannot repeat the reuse.
@@ -106,7 +102,7 @@ export class PushMutationCommitter {
   ): Promise<PushConflictEvent | null> {
     return await withSyncState(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (!isCurrentMutation(current, mutation)) {
+      if (!SyncEngine.isCurrentMutation(current, mutation)) {
         return null;
       }
       const conflictPath =
@@ -135,7 +131,7 @@ export class PushMutationCommitter {
   }
 
   forgetRemotelyStagedBlobIfMissing(rejected: RejectedCommit, blobId: string | null): void {
-    if (blobId && isMissingBlob(rejected)) {
+    if (blobId && this.deps.engine.isMissingBlob(rejected.code)) {
       this.forgetStagedBlob(blobId);
     }
   }

@@ -1,4 +1,4 @@
-import { isCurrentMutation } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
@@ -48,7 +48,7 @@ async function verifyBatch(
           const alias = await aliasFor(present.path);
           if (alias) owner = await store.getLocalStateByPath(alias);
         }
-        if (!isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+        if (!SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
           deferred.push({ item, reason: "superseded" });
           continue;
         }

@@ -1,9 +1,5 @@
-import {
-  classifySyncPath,
-  isExcludedByDeviceFileRules,
-  shouldApplyRemoteVaultPath,
-  shouldUseLatestRemoteVaultConfig,
-} from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
+import { classifySyncPath } from "@synch/sync-engine/rules";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -22,13 +18,13 @@ import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
 import { SyncAutoLoop } from "../scheduler/loop";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
-import type { SyncEngineDeps } from "./contracts";
+import type { SyncRuntimeDeps } from "./contracts";
 import { FileSelection } from "./file-selection";
 import { ReconcilePolling } from "./lifecycle";
 import { LocalWork } from "./local-work";
 import { statusCallbacks } from "./status";
 
-export function createRuntime(deps: SyncEngineDeps, host: {
+export function createSyncServices(deps: SyncRuntimeDeps, host: {
   getStore: () => SyncStore | null;
   requireStore: () => SyncStore;
   notifyLocalChange: () => void;
@@ -37,7 +33,8 @@ export function createRuntime(deps: SyncEngineDeps, host: {
 }) {
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
-  const selection = new FileSelection(deps);
+  const engine = new SyncEngine();
+  const selection = new FileSelection(deps, engine);
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
     getBaselineProgress: async () => await host.getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
@@ -51,8 +48,9 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   const isExcludedAlias = (path: string) => selection.isExcludedAlias(path, resolvePath);
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
-    isExcludedByDeviceFileRules(path, selection.rules());
+    selection.currentEngine().excludesDeviceFile(path);
   const shared = {
+    engine,
     getSyncStore: host.getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     contentRuntime: content,
@@ -80,7 +78,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     diagnostics: deps.diagnostics,
     getSyncToken: access.getSyncToken,
     blobClient: blobs,
-    onConflict: (event: Parameters<SyncEngineDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
+    onConflict: (event: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
   };
   const push = new SyncPushService({
     ...pipeline,
@@ -103,8 +101,8 @@ export function createRuntime(deps: SyncEngineDeps, host: {
   // on every scan, including startup. Recheck dirty state after pulling changes.
   let canceledDeletes = new Map<string, string>();
   const pendingSettings = () => {
-    const rules = selection.rules();
-    return [...canceledDeletes].filter(([, path]) => shouldUseLatestRemoteVaultConfig(path, rules))
+    const current = selection.currentEngine();
+    return [...canceledDeletes].filter(([, path]) => current.prefersRemote(path))
       .map(([id]) => id);
   };
   const reconcile = new SyncLocalReconcileService({
@@ -130,9 +128,9 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
-      shouldApplyRemoteVaultPath(path, selection.rules(), { deleted }),
+      selection.currentEngine().acceptsRemote(path, deleted),
     shouldUseLatestRemoteVersion: (path) =>
-      shouldUseLatestRemoteVaultConfig(path, selection.rules()),
+      selection.currentEngine().prefersRemote(path),
     eventGate,
     vaultAdapter,
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
@@ -157,6 +155,7 @@ export function createRuntime(deps: SyncEngineDeps, host: {
     contentRuntime: content,
   }, ids));
   const loop = new SyncAutoLoop({
+    engine,
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
     hasNewlyIncludedFiles: async () => pendingSettings().length > 0 || await pull.hasNewlyIncludedFiles(),
     ...access,

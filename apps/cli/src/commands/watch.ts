@@ -1,4 +1,4 @@
-import type { SyncTerminalStopReason } from "@synch/sync-client/engine";
+import type { SyncTerminalStopReason } from "@synch/sync-client/runtime";
 import type { CliAppContext } from "../app/context";
 import { describeError } from "../app/context";
 import { formatSyncProgressSuffix, formatSyncStatusLabel } from "../app/notices";
@@ -35,10 +35,10 @@ export async function runWatch(ctx: CliAppContext): Promise<number> {
         while (reconcileRequested && !stopping) {
           reconcileRequested = false;
           try {
-            await ctx.engine.reconcileOnce();
+            await ctx.runtime.reconcileOnce();
             // Removing a symlink can make remote-only files eligible again without
             // queuing any local mutation. Wake the pull loop for those paths too.
-            if (!stopping) ctx.engine.notifyLocalChange();
+            if (!stopping) ctx.runtime.notifyLocalChange();
           } catch (error) {
             ctx.logger.error(`reconcile failed: ${describeError(error)}`);
           }
@@ -52,11 +52,11 @@ export async function runWatch(ctx: CliAppContext): Promise<number> {
   const watchEnd = waitForWatchEnd(ctx);
   try {
     ctx.logger.log(`Watching ${ctx.vaultPath}`);
-    ctx.engine.registerVaultEvents();
-    await ctx.engine.reconcileOnce();
-    await ctx.engine.waitForLocalMutationWork();
-    await ctx.engine.startAutoSync();
-    await ctx.engine.syncNow();
+    ctx.runtime.registerVaultEvents();
+    await ctx.runtime.reconcileOnce();
+    await ctx.runtime.waitForLocalMutationWork();
+    await ctx.runtime.startAutoSync();
+    await ctx.runtime.syncNow();
     if (!watchEnd.isSettled()) {
       watchEnd.listenForShutdownSignals();
       ctx.logger.log("Watching for changes. Press Ctrl+C to stop.");
@@ -74,7 +74,7 @@ export async function runWatch(ctx: CliAppContext): Promise<number> {
     watchEnd.dispose();
     ctx.onSyncTerminalStop = null;
     ctx.changeSource.stop();
-    ctx.engine.stopAutoSync();
+    ctx.runtime.stopAutoSync();
     await reconcilePromise;
   }
 }
@@ -131,7 +131,7 @@ function reportTerminalStop(ctx: CliAppContext, reason: SyncTerminalStopReason):
       );
       return 1;
     case "sync_history_mismatch":
-      // The engine already reports the detailed history mismatch error.
+      // The runtime already reports the detailed history mismatch error.
       ctx.logger.error("Watch stopped because sync cannot continue with this history.");
       return 1;
     case "sync_paused":

@@ -1,4 +1,4 @@
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

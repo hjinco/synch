@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { type RemoteEntryState, type SyncRealtimeSession, SyncPullService, SyncLocalReconcileService, SyncPushService, SyncEventRecorder } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
 import os from "node:os";

@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy } from "@synch/sync-engine";
+import type { SyncConflictPolicy, SyncEngine } from "@synch/sync-engine";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncEventRecorderStore } from "../local/events/recorder";
@@ -11,6 +11,7 @@ import type { PathSelection, PullManifestStore } from "./planning/planner";
 import type { PullConflictEvent, PullEntryStateManifestItem, PullMode, PullRollbackEvent } from "./types";
 
 export interface PullEntryStateApplierDeps extends RecoveryDeps, FileSyncCallbacks {
+  engine?: SyncEngine;
   diagnostics?: SyncDiagnostics;
   getConflictPolicy?: () => SyncConflictPolicy;
   eventGate?: SyncEventGateLike;

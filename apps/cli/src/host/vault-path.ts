@@ -1,4 +1,4 @@
-import { normalizeVaultPath } from "@synch/sync-engine";
+import { normalizeVaultPath } from "@synch/sync-engine/rules";
 import fs from "node:fs/promises";
 import path from "node:path";
 

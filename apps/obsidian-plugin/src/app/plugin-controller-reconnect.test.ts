@@ -1,5 +1,5 @@
 import { decryptSyncMetadata } from "@synch/sync-client/core";
-import { SyncEngine } from "@synch/sync-client/engine";
+import { SyncRuntime } from "@synch/sync-client/runtime";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
@@ -74,8 +74,8 @@ it.each([
     return true;
   });
   vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockResolvedValue();
-  const startTransport = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
-  const syncTransport = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);
+  const startTransport = vi.spyOn(SyncRuntime.prototype, "startAutoSync").mockResolvedValue(true);
+  const syncTransport = vi.spyOn(SyncRuntime.prototype, "syncNow").mockResolvedValue(true);
   const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
   try {
     await initializePluginController(controller);

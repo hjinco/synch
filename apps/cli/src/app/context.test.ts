@@ -79,18 +79,18 @@ it("finishes queued local writes before closing the store and disposes the conte
   });
   const dbPath = path.join(tempDir, "sync.sqlite");
   const store = SqliteSyncStore.open(dbPath);
-  ctx.engine.setStore(store);
+  ctx.runtime.setStore(store);
   const read = Promise.withResolvers<Uint8Array>();
   const reading = Promise.withResolvers<void>();
   const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
-  const closeStore = vi.spyOn(ctx.engine, "closeStore");
+  const closeStore = vi.spyOn(ctx.runtime, "closeStore");
   vi.spyOn(ctx, "getActiveRemoteVaultKey").mockReturnValue(new Uint8Array(32).fill(7));
   vi.spyOn(ctx.vaultAdapter, "listFiles").mockResolvedValue([{
     path: "note.md", mtime: 1, size: 4,
     readBytes: () => { reading.resolve(); return read.promise; },
   }]);
 
-  const reconcile = ctx.engine.reconcileOnce();
+  const reconcile = ctx.runtime.reconcileOnce();
   await reading.promise;
   const closing = ctx.close();
   try {

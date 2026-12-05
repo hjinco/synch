@@ -1,4 +1,4 @@
-import { isPortableVaultPath } from "@synch/sync-engine";
+import { isPortableVaultPath } from "@synch/sync-engine/rules";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";

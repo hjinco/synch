@@ -1,4 +1,4 @@
-import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-engine";
+import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-engine/rules";
 import { TAbstractFile, TFile } from "obsidian";
 
 

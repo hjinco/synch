@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { resetObsidianMocks } from "../test-stubs/obsidian";
 
-import type { UserVisibleSyncState } from "@synch/sync-client/engine";
+import type { UserVisibleSyncState } from "@synch/sync-client/runtime";
 import { t } from "./index";
 import { formatSyncStatusLabel } from "./sync-status";
 

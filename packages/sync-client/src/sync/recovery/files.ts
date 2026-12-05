@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
@@ -108,7 +108,7 @@ export class JournalFiles {
     try {
       const dirty = await buildLocalMutation({ entryId, path, base, hash, metadataCrypto });
       await store.applyReconcileEntryUpdates([{
-        entryId, dirty, requireBaseBlob: hash !== null && isAutoMergeTextPath(path),
+        entryId, dirty, requireBaseBlob: hash !== null && SyncEngine.isAutoMergeTextPath(path),
         local: {
           entryId, path: hash === null ? null : path, hash, blobId: dirty.blobId,
           deleted: hash === null, updatedAt: dirty.createdAt, localMtime: null, localSize: null,

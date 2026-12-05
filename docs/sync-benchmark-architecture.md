@@ -16,7 +16,7 @@ Date: 2026-09-06
 ## Decision
 
 Own system-level sync benchmarks in `benchmarks/sync`, a private pnpm workspace.
-Use real `SyncEngine` clients and the production API over HTTP and WebSocket.
+Use real `SyncRuntime` clients and the production API over HTTP and WebSocket.
 Use local Cloudflare as the default runtime for the hosted product's local
 regression measurements; support Node separately for self-hosting. Neither is
 a measurement of the deployed Cloudflare service or the Obsidian application.
@@ -33,7 +33,7 @@ Obsidian events, and mobile execution require separate future measurement tracks
 ## Findings before migration
 
 - `packages/sync-client/benchmarks/sync-client.bench.ts` combines fixtures,
-  synthetic server policy, engine setup, lifecycle, instrumentation, and reporting.
+  synthetic server policy, runtime setup, lifecycle, instrumentation, and reporting.
   HTTP calls run directly against the fake server; WebSocket messages use local
   events. Commits update a Map and accept every mutation.
 - The existing disk-backed vault is an overlay over reusable fixture files.
@@ -58,7 +58,7 @@ Obsidian events, and mobile execution require separate future measurement tracks
 flowchart TD
   benchmarks[Root sync benchmarks] --> testkit[Sync testkit]
   e2e[Sync E2E] --> testkit
-  benchmarks --> client[Production SyncEngine]
+  benchmarks --> client[Production SyncRuntime]
   e2e --> client
   testkit --> launch[Launch isolated API process]
   launch --> node[Node API]
@@ -150,10 +150,10 @@ explicit version. An existing fake result is not a baseline for a real-server ru
 | --- | --- | --- | --- |
 | Initial pull, 1 GiB | Server seeded; empty receiving filesystem vault; connected client | Release deferred work and pull | Engine drain; receiver has applied target cursor |
 | Incremental pull, 64 MiB | Both sides previously synchronized; sender publishes specified changes | Receiver catches up | Engine drain; receiver has applied target cursor |
-| Queued push, 1 GiB | Files reconciled into a pending queue; connected client | Release queue and push | Acknowledged work persisted locally; queue empty; engine drain |
+| Queued push, 1 GiB | Files reconciled into a pending queue; connected client | Release queue and push | Acknowledged work persisted locally; queue empty; runtime drain |
 | Mixed push | 240 x 4 KiB notes and an 8 MiB attachment, attachment queued first | Push with direct or specified delayed transport | Same push completion, plus per-file completion observations |
 | Paginated pull | 500 x 4 KiB notes on server; empty receiver | Pull with direct or metadata-delay profile | Same pull completion |
-| Device propagation, subsequent phase | Two connected devices with matching vaults | From an edit submitted through the change source until the peer applies it | Peer completion event plus engine drain |
+| Device propagation, subsequent phase | Two connected devices with matching vaults | From an edit submitted through the change source until the peer applies it | Peer completion event plus runtime drain |
 
 Use real seeding clients and public API operations to populate remote state.
 Incremental receiver state must come from a preceding successful real sync.
@@ -172,7 +172,7 @@ For propagation, local write/event-recording work belongs inside the timed path.
 
 Freeze the expected remote target after seeding and before timing. Gate automatic
 work so the receiver cannot pull or the sender push before the start timestamp.
-Use engine completion/drain signals, not fixed settling sleeps. Treat a false
+Wait for the runtime to report completion and drain pending work. Treat a false
 `syncNow()` result, any sync error, or a completion timeout as a failed sample.
 Queue emptiness alone is insufficient for pull or peer convergence.
 

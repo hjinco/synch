@@ -5,10 +5,10 @@ import {
   type SyncConflictPolicy,
   type VaultConfigSyncRules,
   isReservedSyncPath,
-} from "@synch/sync-engine";
+} from "@synch/sync-engine/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
-import type { UserVisibleSyncProgress } from "@synch/sync-client/engine";
+import type { UserVisibleSyncProgress } from "@synch/sync-client/runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
 import { SynchReadinessCoordinator } from "./readiness-coordinator";

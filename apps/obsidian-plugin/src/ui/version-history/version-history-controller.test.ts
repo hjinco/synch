@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 

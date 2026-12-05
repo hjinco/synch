@@ -1,11 +1,5 @@
-import {
-  canSkipHash,
-  isCurrentMutation,
-  referencesBaseBlob,
-  type SyncedEntryMetadata,
-  isAutoMergeTextPath,
-  isPortableVaultPath,
-} from "@synch/sync-engine";
+import { SyncEngine, type SyncedEntryMetadata } from "@synch/sync-engine";
+import { isPortableVaultPath } from "@synch/sync-engine/rules";
 import type { SyncTokenResponse } from "../../remote/access/client";
 import { SyncStateChangedError } from "../../errors";
 import {
@@ -50,7 +44,7 @@ export class PushMutationPreparer {
         entryIds: [mutation.entryId], paths: [metadata.path],
       }, async () => {
         const current = await store.getDirtyEntryMutation(mutation.entryId);
-        if (!isCurrentMutation(current, mutation)) {
+        if (!SyncEngine.isCurrentMutation(current, mutation)) {
           return "retry";
         }
         const remote = await store.getRemoteStateById(mutation.entryId);
@@ -99,7 +93,7 @@ export class PushMutationPreparer {
     const oversized = stat && checkStoredLimit(fileSizes(stat.size), maxFileSizeBytes);
     if (stat && oversized) {
       const local = await store.getLocalStateById(mutation.entryId);
-      if (local?.path === path && local.hash === mutation.hash && canSkipHash(local, stat)) {
+      if (local?.path === path && local.hash === mutation.hash && this.deps.engine.canSkipHash(local, stat)) {
         await this.blockUpsert(store, mutation, {
           reason: "file_too_large", storedBytes: oversized.storedBytes, maxStoredBytes: maxFileSizeBytes,
         });
@@ -110,7 +104,7 @@ export class PushMutationPreparer {
     const upload = await reserveContentUpload(this.deps, {
       vaultId: token.vaultId, blobId, encryptedMetadata: mutation.encryptedMetadata,
       path, plaintextBytes, expectedHash: mutation.hash, maxStoredBytes: maxFileSizeBytes,
-      reuseBase: referencesBaseBlob(mutation), retainCiphertext: isAutoMergeTextPath(path),
+      reuseBase: this.deps.engine.referencesBaseBlob(mutation), retainCiphertext: SyncEngine.isAutoMergeTextPath(path),
     });
     let retained = false;
     const snapshot = syncStateCoordinator(store).watch();
@@ -167,7 +161,7 @@ export class PushMutationPreparer {
   ): Promise<void> {
     await withSyncState(store, { entryIds: [mutation.entryId] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (!isCurrentMutation(current, mutation)) return;
+      if (!SyncEngine.isCurrentMutation(current, mutation)) return;
       await store.updateDirtyEntry({
         ...mutation,
         status: "blocked",
@@ -188,7 +182,7 @@ export class PushMutationPreparer {
   ): Promise<PreparePushMutationResult> {
     return withSyncState<PreparePushMutationResult>(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (!isCurrentMutation(current, mutation)) return { kind: "retry" };
+      if (!SyncEngine.isCurrentMutation(current, mutation)) return { kind: "retry" };
       const existing = await store.getEntryById(mutation.entryId);
       const remote = await store.getRemoteStateById(mutation.entryId);
       const local = await store.getLocalStateById(mutation.entryId);

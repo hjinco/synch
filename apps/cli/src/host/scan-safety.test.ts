@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
 import { SyncLocalReconcileService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -86,7 +86,7 @@ function command() {
     openVaultSession: async () => {},
     logger: { log, error: vi.fn() },
     syncProgress: { completedEntries: 0, totalEntries: 0 },
-    engine: {
+    runtime: {
       reconcileOnce: () => reconcile.reconcileOnce(),
       waitForLocalMutationWork: async () => {},
       startAutoSync,

@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../../content/content-runtime";
@@ -69,7 +69,7 @@ export class PullBlobPreparer {
     }
 
     const size = await this.deps.vaultAdapter.getFileSize(path);
-    if (!isAutoMergeTextPath(path)) {
+    if (!SyncEngine.isAutoMergeTextPath(path)) {
       const hash = await this.deps.contentRuntime.hashFile(path, size, () => this.deps.vaultAdapter.readBytes(path), reservation);
       if (hash !== expectedHash) throw new PullLocalSnapshotChangedError(path);
       return;
@@ -108,7 +108,7 @@ export class PullBlobPreparer {
     checkSelection?: () => void,
   ): Promise<Pick<PreparedEntryBlob, "bytes" | "journalCiphertext">> {
     const blobId = requireBlobId(plan.state);
-    const forMerge = !!plan.finalPath && isAutoMergeTextPath(plan.finalPath);
+    const forMerge = !!plan.finalPath && SyncEngine.isAutoMergeTextPath(plan.finalPath);
     const { entryId, revision, blobSize } = plan.state;
     const content = await downloadVerifiedContent(this.deps, {
       vaultId: token.vaultId, blobId, expectedHash: plan.hash,

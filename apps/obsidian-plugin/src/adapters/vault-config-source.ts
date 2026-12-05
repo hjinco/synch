@@ -1,4 +1,4 @@
-import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-engine";
+import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-engine/rules";
 import type { Plugin } from "obsidian";
 
 import type { SyncVaultFile } from "@synch/sync-client/vault";

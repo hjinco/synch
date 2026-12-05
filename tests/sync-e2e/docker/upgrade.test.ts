@@ -55,7 +55,7 @@ it("reads and edits an existing encrypted note after upgrading the API image", a
         await first.connect();
         await first.write(path, original);
         await first.sync();
-        expect(await first.engine.hasPendingMutations()).toBe(false);
+        expect(await first.runtime.hasPendingMutations()).toBe(false);
         await first.disconnect();
         return { remote, first };
       });
@@ -70,7 +70,7 @@ it("reads and edits an existing encrypted note after upgrading the API image", a
 
       await second.write(path, edited);
       await second.sync();
-      expect(await second.engine.hasPendingMutations()).toBe(false);
+      expect(await second.runtime.hasPendingMutations()).toBe(false);
       await second.disconnect();
       await first.connect();
       await first.sync();

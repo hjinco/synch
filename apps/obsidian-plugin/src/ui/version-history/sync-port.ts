@@ -9,7 +9,7 @@ import type {
   SyncDeletedEntriesRestoreResult,
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
-} from "@synch/sync-client/engine";
+} from "@synch/sync-client/runtime";
 
 // Minimal port of SyncController required by the version history UI.
 export interface VersionHistorySyncPort {

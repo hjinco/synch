@@ -38,7 +38,7 @@ async function handle(command: Command) {
       const paths = (await device.vault.listFiles()).map(f => f.path).sort();
       const expected = command.fixture.entries.map(e => e.path).sort();
       if (JSON.stringify(paths) !== JSON.stringify(expected)) throw new Error("Vault path/count mismatch");
-      if (await device.store.getCursor() !== command.targetCursor || await device.engine.hasPendingMutations()) throw new Error("Final state mismatch");
+      if (await device.store.getCursor() !== command.targetCursor || await device.runtime.hasPendingMutations()) throw new Error("Final state mismatch");
       break;
     }
     case "close": await device.close(); device = undefined; break;

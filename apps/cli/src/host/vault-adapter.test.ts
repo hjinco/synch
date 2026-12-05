@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES, type SyncFileRules } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES, type SyncFileRules } from "@synch/sync-engine/rules";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";

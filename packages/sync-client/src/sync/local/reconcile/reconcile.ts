@@ -1,9 +1,4 @@
-import {
-  shouldRequireBaseBlob,
-  canSkipHash,
-  localStateForMatchingHash,
-  planServerBackedDelete,
-} from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import type { SyncContentRuntime, SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
 import {
@@ -18,13 +13,13 @@ import { pathForLocalEdit } from "../mutations/path";
 import { applyScan, type SyncLocalReconcileStore } from "./apply";
 import {
   scanKnownEntries,
-  type ReconcileHashInput,
   type ScanPolicy,
 } from "./scan";
 
 const DEFAULT_RECONCILE_HASH_CONCURRENCY = 8;
 
 export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps, ScanPolicy {
+  engine?: SyncEngine;
   getSyncStore: () => SyncLocalReconcileStore | null;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
@@ -39,9 +34,11 @@ export interface ReconcileOnceResult {
 }
 
 export class SyncLocalReconcileService {
+  private readonly engine: SyncEngine;
   private readonly contentRuntime: SyncContentRuntime;
 
   constructor(private readonly deps: SyncLocalReconcileServiceDeps) {
+    this.engine = deps.engine ?? new SyncEngine();
     this.contentRuntime = deps.contentRuntime;
   }
 
@@ -75,88 +72,69 @@ export class SyncLocalReconcileService {
     const snapshot = await store.listReconcileEntryStates();
     const {
       cleanupUpdates: updates, excludedEntryIds, baselines, canceledDeletes,
-      localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates,
-    } = await scanKnownEntries(this.deps, snapshot, files, metadataCrypto);
-    const reusedEntryIds = new Set<string>();
-    let filesQueuedForUpsert = 0;
-    const queuedDeletes: string[] = [];
-
-    const hashInputs: ReconcileHashInput[] = [];
-    for (const file of files.values()) {
-      const tracked = localByPath.get(file.path);
-      const existing = tracked?.local ?? pendingDeletes.get(file.path) ?? null;
-      // A rename or restoration must update metadata even when the bytes match.
-      const needsUpsert = !!existing && (existing.path !== file.path || existing.deleted || tracked?.dirty?.op === "delete");
-      if (!needsUpsert && canSkipHash(existing, { mtime: file.mtime, size: file.size })) continue;
-      hashInputs.push({ file, existing, needsUpsert });
-    }
-
-    const hashedFiles = await mapWithConcurrency(
-      hashInputs,
+      localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing,
+    } = await scanKnownEntries(this.engine, this.deps, snapshot, files, metadataCrypto);
+    const scan = [...files.values()].map(({ path, mtime, size }) => {
+      const tracked = localByPath.get(path);
+      return {
+        path, mtime, size,
+        existing: tracked?.local ?? pendingDeletes.get(path) ?? null,
+        pendingDelete: tracked?.dirty?.op === "delete",
+      };
+    });
+    const hashed = await mapWithConcurrency(
+      this.engine.filesToHash(scan),
       this.deps.hashConcurrency ?? DEFAULT_RECONCILE_HASH_CONCURRENCY,
-      async (input) => {
-        const hash = await this.contentRuntime.hashFile(
-          input.file.path, input.file.size,
-          () => input.file.readBytes(),
-        );
-        return { ...input, hash };
+      async input => {
+        const file = files.get(input.path)!;
+        const hash = await this.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
+        const base = input.existing ? remoteById.get(input.existing.entryId) : visibleRemoteByPath.get(file.path);
+        return { ...input, hash, base: base ?? null };
       },
     );
-
-    for (const { file, existing, needsUpsert, hash } of hashedFiles) {
-      const matched = !needsUpsert && localStateForMatchingHash(existing, hash, { mtime: file.mtime, size: file.size });
-      if (matched) {
-        updates.push({ entryId: matched.local.entryId, local: matched.local });
-        continue;
+    const actions = this.engine.planReconcile({
+      files: hashed,
+      missing: missing.map(local => ({ local, base: remoteById.get(local.entryId) ?? null })),
+      now: Date.now(),
+    });
+    let filesQueuedForUpsert = 0;
+    const queuedDeletes: string[] = [];
+    for (const action of actions) {
+      switch (action.kind) {
+        case "refresh":
+          updates.push({ entryId: action.local.entryId, local: action.local });
+          break;
+        case "forget":
+          updates.push({ entryId: action.entryId, clearDirty: true, deleteEntry: true });
+          break;
+        case "delete": {
+          const { local, mutation } = action.deletion;
+          updates.push({
+            entryId: local.entryId, local,
+            dirty: await buildLocalMutation({ ...mutation, metadataCrypto }),
+          });
+          queuedDeletes.push(mutation.path);
+          break;
+        }
+        case "upsert": {
+          const { path, previous, base, hash, requireBaseBlob } = action;
+          const tracked = localByPath.get(path);
+          const existing = tracked?.local ?? pendingDeletes.get(path);
+          updates.push(await buildLocalFileUpsert({
+            metadataCrypto,
+            path: await pathForLocalEdit({
+              path, localPath: existing?.path, remotePath: base?.path, vault: this.deps.scanner,
+              getPending: () => tracked?.dirty ?? null, getRemoteVaultKey: this.deps.getRemoteVaultKey,
+            }),
+            entryId: previous?.entryId ?? base?.entryId ?? crypto.randomUUID(),
+            base, previousLocal: previous, hash, requireBaseBlob,
+          }, path, files.get(path)!));
+          filesQueuedForUpsert += 1;
+          break;
+        }
+        default:
+          action satisfies never;
       }
-
-      // A known remote path (including a confirmed alias) is stronger
-      // evidence of ownership than another missing file with identical bytes.
-      const owner = visibleRemoteByPath.get(file.path);
-      const renameMatch = existing || owner ? null : renameCandidates.get(hash)?.shift() ?? null;
-      const entry = existing ?? renameMatch;
-      if (renameMatch) {
-        reusedEntryIds.add(renameMatch.entryId);
-      }
-      const remote = entry
-        ? remoteById.get(entry.entryId) ?? null
-        : owner ?? null;
-      const entryId = entry?.entryId ?? remote?.entryId ?? crypto.randomUUID();
-
-      updates.push(await buildLocalFileUpsert({
-        metadataCrypto,
-        path: await pathForLocalEdit({
-          path: file.path, localPath: existing?.path, remotePath: remote?.path, vault: this.deps.scanner,
-          getPending: () => localByPath.get(file.path)?.dirty ?? null, getRemoteVaultKey: this.deps.getRemoteVaultKey,
-        }),
-        entryId,
-        base: remote,
-        previousLocal: entry,
-        hash,
-        requireBaseBlob: shouldRequireBaseBlob(file.path, remote),
-      }, file.path, file));
-      filesQueuedForUpsert += 1;
-    }
-
-    for (const entry of missing) {
-      if (!entry.path || reusedEntryIds.has(entry.entryId)) continue;
-      const remote = remoteById.get(entry.entryId) ?? null;
-      const deletion = planServerBackedDelete(remote, entry.path, Date.now());
-      if (!deletion) {
-        updates.push({
-          entryId: entry.entryId,
-          clearDirty: true,
-          deleteEntry: true,
-        });
-        continue;
-      }
-
-      updates.push({
-        entryId: entry.entryId,
-        dirty: await buildLocalMutation({ ...deletion.mutation, metadataCrypto }),
-        local: deletion.local,
-      });
-      queuedDeletes.push(entry.path);
     }
 
     await applyScan(store, snapshot, updates, baselines, excludedEntryIds, prepared, checkSelection);

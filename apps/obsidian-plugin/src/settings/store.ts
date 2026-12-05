@@ -5,7 +5,7 @@ import {
   type SyncFileRules,
   normalizeVaultConfigSyncRules,
   type VaultConfigSyncRules,
-} from "@synch/sync-engine";
+} from "@synch/sync-engine/rules";
 import type { PluginDataStoreLike } from "../adapters/plugin-data";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import {

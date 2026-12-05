@@ -1,8 +1,8 @@
 import { isOffline as detectOffline } from "../../http/network-status";
 import type { SyncAutoLoopDeps } from "../scheduler/contracts";
-import type { SyncEngineDeps } from "./contracts";
+import type { SyncRuntimeDeps } from "./contracts";
 
-export function statusCallbacks(deps: SyncEngineDeps, stopPolling: () => void) {
+export function statusCallbacks(deps: SyncRuntimeDeps, stopPolling: () => void) {
   function setOnlineSyncStatus(status: "reconnecting" | "syncing") {
     deps.setSyncStatus(detectOffline(deps.isOffline) ? "offline" : status);
   }

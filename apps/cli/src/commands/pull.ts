@@ -6,7 +6,7 @@ export async function runPull(ctx: CliAppContext): Promise<number> {
   await ctx.openVaultSession();
 
   ctx.logger.log(`Pulling remote changes into ${ctx.vaultPath} ...`);
-  await ctx.engine.pullOnlyOnce();
+  await ctx.runtime.pullOnlyOnce();
   ctx.logger.log(
     `Pull complete (${ctx.syncProgress.completedEntries}/${ctx.syncProgress.totalEntries} entries).`,
   );

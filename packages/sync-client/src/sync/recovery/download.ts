@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { decodeUtf8 } from "../content/content";
@@ -83,7 +83,7 @@ export class DownloadRecovery {
     reservation: ContentReservation,
   ): Promise<{ source: JournalBlob | null; text?: Uint8Array }> {
     if (expectedHash === null) return { source: null };
-    if (!isAutoMergeTextPath(path)) {
+    if (!SyncEngine.isAutoMergeTextPath(path)) {
       const vault = this.deps.vaultAdapter;
       if (!await vault.exists(path)) throw new LocalFilesChangedError([path]);
       const size = await vault.getFileSize(path);
@@ -104,7 +104,7 @@ export class DownloadRecovery {
 
     const disk = await this.files.readFile(path, reservation);
     if (disk?.hash !== expectedHash) throw new LocalFilesChangedError([path]);
-    const text = isAutoMergeTextPath(path) ? disk.bytes : undefined;
+    const text = SyncEngine.isAutoMergeTextPath(path) ? disk.bytes : undefined;
     const oldBlobId = plan.existing?.blobId;
     const cached = oldBlobId && plan.existing?.hash === disk.hash ? await store.getBlob(oldBlobId) : null;
     if (cached?.hash === disk.hash) return { source: { blobId: cached.blobId, hash: disk.hash }, text };
@@ -115,7 +115,7 @@ export class DownloadRecovery {
   }
 
   private canReplaceText(path: string, source: Uint8Array, replacement: Uint8Array): boolean {
-    return isAutoMergeTextPath(path) && decodeUtf8(replacement) !== null &&
+    return SyncEngine.isAutoMergeTextPath(path) && decodeUtf8(replacement) !== null &&
       this.deps.vaultAdapter.canCompareTextForWrite?.(source, path) !== false;
   }
 
@@ -198,7 +198,7 @@ export class DownloadRecovery {
     if (renamed) {
       // The rename watcher can run before recovery. Keep this entry's identity
       // but upload the repaired bytes at its new path, based on the incoming revision.
-      if (isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
+      if (SyncEngine.isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
         await store.putBlob({
           blobId: target.blobId, hash: target.hash, encryptedBytes: journalBytes(target.ciphertext),
           role: "remote", refEntryId: entryId, cachedAt: Date.now(),

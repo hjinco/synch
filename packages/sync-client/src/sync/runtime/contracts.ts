@@ -12,8 +12,8 @@ import type { SyncVaultAdapter } from "../vault/ports";
 import type { SyncChangeSource } from "./change-source";
 import type { SyncVaultConfigSource } from "./vault-config-source";
 
-export interface SyncEngineDeps {
-  /** Caller-owned when supplied; otherwise the engine creates and disposes it. */
+export interface SyncRuntimeDeps {
+  /** Caller-owned when supplied; otherwise SyncRuntime creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;
   nativeFiles?: SyncContentRuntimeOptions["nativeFiles"];

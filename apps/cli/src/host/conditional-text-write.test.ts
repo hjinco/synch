@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -149,7 +149,7 @@ it("preserves a deletion after a completed install interrupted during cleanup", 
   await expect(fs.stat(note)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it.each(["EOPNOTSUPP", "EXDEV"])("leaves the source for the engine to preserve on %s", async (code) => {
+it.each(["EOPNOTSUPP", "EXDEV"])("leaves the source for the runtime to preserve on %s", async (code) => {
   const error = Object.assign(new Error("unsupported filesystem"), { code });
   if (code === "EXDEV") vi.spyOn(fs, "rename").mockRejectedValueOnce(error);
   else vi.spyOn(fs, "link").mockRejectedValueOnce(error);

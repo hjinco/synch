@@ -1,4 +1,4 @@
-import { restoreScanBaselines } from "@synch/sync-engine";
+import type { SyncEngine } from "@synch/sync-engine";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -44,6 +44,7 @@ function scanDeviceExclusions(deps: ScanPolicy): DeviceFileExclusion {
 }
 
 export async function scanKnownEntries(
+  engine: SyncEngine,
   deps: ScanPolicy,
   entries: SyncReconcileEntryState[],
   files: Map<string, SyncVaultFile>,
@@ -103,8 +104,11 @@ export async function scanKnownEntries(
   }
 
   const baselines = new Map<string, SyncReconcileEntryUpdate>();
-  for (const update of restoreScanBaselines(excludedMutations, safeEntries)) {
-    baselines.set(update.entryId, update);
+  if (excludedMutations.length) {
+    const baseline = ({ entryId, remote, local }: ScanEntry) => ({ entryId, remote, local });
+    for (const update of engine.restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
+      baselines.set(update.entryId, update);
+    }
   }
   for (const original of safeEntries) {
     const reset = baselines.get(original.entryId);
@@ -139,7 +143,6 @@ async function indexScan(
   const visibleRemoteByPath = new Map<string, RemoteSyncEntryRow>();
   const pendingDeletes = new Map<string, LocalSyncEntryRow>();
   const missing: LocalSyncEntryRow[] = [];
-  const renameCandidates = new Map<string, LocalSyncEntryRow[]>();
 
   const excluded = Symbol("excluded");
   const listedAlias = createAliasLookup(deps.scanner, () => files.keys());
@@ -195,10 +198,6 @@ async function indexScan(
       continue;
     }
     missing.push(local);
-    if (!local.hash) continue;
-    const bucket = renameCandidates.get(local.hash) ?? [];
-    bucket.push(local);
-    renameCandidates.set(local.hash, bucket);
   }
 
   // Build the alias index after recovering unlisted live owners. A pending
@@ -219,11 +218,5 @@ async function indexScan(
     if (path && path !== excluded && !visibleRemoteByPath.has(path)) visibleRemoteByPath.set(path, remote);
   }
 
-  return { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing, renameCandidates };
-}
-
-export interface ReconcileHashInput {
-  file: SyncVaultFile;
-  existing: LocalSyncEntryRow | null;
-  needsUpsert: boolean;
+  return { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing };
 }

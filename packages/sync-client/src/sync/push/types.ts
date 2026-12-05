@@ -1,4 +1,4 @@
-import type { LocalFileStat, SyncedEntryMetadata } from "@synch/sync-engine";
+import type { SyncEngine, LocalFileStat, SyncedEntryMetadata } from "@synch/sync-engine";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { StageContentDeps } from "../content-storage/stage";
@@ -17,6 +17,7 @@ import type { PendingMutationBlockedReason } from "../store/records";
 import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 
 export interface PushMutationDeps extends StageContentDeps {
+  engine: SyncEngine;
   syncCryptoContext: StageContentDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
   isDeviceMutationExcluded?: (path: string) => boolean;
   isExcludedAlias?: (path: string) => boolean | Promise<boolean>;

@@ -7,7 +7,7 @@ import { type PlannedEntryState, uniqueSyncPaths } from "../types";
  * preparation and apply, including edits whose watcher event is still queued. */
 export class PullLocalFileSnapshots {
   constructor(private readonly deps: Pick<PullEntryStateApplierDeps,
-    "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey" | "shouldUseLatestRemoteVersion" | "onLocalMutationQueued">) {}
+    "engine" | "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey" | "shouldUseLatestRemoteVersion" | "onLocalMutationQueued">) {}
 
   async capture(
     paths: ReadonlyArray<string | null | undefined>,
@@ -95,6 +95,7 @@ export class PullLocalFileSnapshots {
     // Do this after releasing the apply keys. Watcher delivery may lag the
     // filesystem; record the edit before retrying the plan against fresh state.
     const recorder = new SyncEventRecorder({
+      engine: this.deps.engine,
       getSyncStore: () => store,
       areSameFilePaths: this.deps.vaultAdapter.areSameFilePaths?.bind(this.deps.vaultAdapter),
       requireLocalStateForDelete: true,

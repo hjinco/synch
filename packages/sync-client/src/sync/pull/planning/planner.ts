@@ -1,4 +1,4 @@
-import { type SyncedEntryMetadata, latestManagedOwners, planPullPath } from "@synch/sync-engine";
+import type { SyncEngine, SyncedEntryMetadata, PullCandidate } from "@synch/sync-engine";
 import { type ConflictFileWriter, getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
@@ -42,7 +42,7 @@ interface PullManifestPlannerDeps {
 }
 
 export class PullManifestPlanner {
-  constructor(private readonly deps: PullManifestPlannerDeps) {}
+  constructor(private readonly deps: PullManifestPlannerDeps, private readonly engine: SyncEngine) {}
 
   async planManifest(
     store: PullManifestStore,
@@ -75,7 +75,7 @@ export class PullManifestPlanner {
         ? [{ path: metadata.path, entryId: state.entryId, updatedSeq: state.updatedSeq }]
         : [],
     );
-    const latestManagedEntryByPath = new Map(latestManagedOwners(managed).map(item => [item.path, item.entryId]));
+    const latestManagedEntryByPath = new Map(this.engine.latestManagedOwners(managed).map(item => [item.path, item.entryId]));
     const existingById = new Map<string, SyncEntryRow | null>();
     const activeManifest: ValidatedManifestItem[] = [];
     const superseded: PullEntryStateManifestItem[] = [];
@@ -112,46 +112,36 @@ export class PullManifestPlanner {
       activeManifest.push(item);
     }
 
-    const deferredEntryIds = new Set<string>();
-    if (options.deferExternalPathOwners) {
-      let changed = true;
-      while (changed) {
-        changed = false;
-        const activeEntryIds = new Set(
-          activeManifest
-            .map((item) => item.state.entryId)
-            .filter((entryId) => !deferredEntryIds.has(entryId)),
-        );
-
-        for (const { state, metadata, kind } of activeManifest) {
-          if (deferredEntryIds.has(state.entryId) || kind === "deleted") {
-            continue;
-          }
-
-          const { decision } = await this.planPath(store, state, metadata, activeEntryIds, false, options);
-          if (decision === "defer") {
-            deferredEntryIds.add(state.entryId);
-            changed = true;
-          }
-        }
+    const targets = new Map<string, { pathOwner: SyncEntryRow | null; adopted: AdoptedLocalEntry | null }>();
+    const entries: PullCandidate[] = [];
+    for (const { state, metadata, kind } of activeManifest) {
+      const { entryId, updatedSeq } = state;
+      const revision = existingById.get(entryId)?.revision ?? 0;
+      if (kind === "deleted" || (revision > 0 && revision > state.revision)) {
+        entries.push({ entryId, updatedSeq, ownerId: null, moved: false, preferLatest: false });
+        continue;
       }
+      const path = metadata.path;
+      const pathOwner = await store.getEntryByPath(path);
+      const adopted = pathOwner
+        ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner)
+        : null;
+      targets.set(entryId, { pathOwner, adopted });
+      const ownerId = pathOwner && pathOwner.entryId !== entryId && !adopted ? pathOwner.entryId : null;
+      entries.push({
+        entryId, updatedSeq, ownerId,
+        moved: !!ownerId && !!await options.selection?.hasMovedFrom(ownerId, path),
+        preferLatest: !!this.deps.shouldUseLatestRemoteVersion?.(path),
+      });
     }
-
-    // Hold the entire suffix so a checkpoint cannot pass a deferred owner.
-    let firstDeferred = Infinity;
-    for (const { state } of activeManifest) {
-      if (deferredEntryIds.has(state.entryId)) firstDeferred = Math.min(firstDeferred, state.updatedSeq);
-    }
-    const isDeferred = ({ state }: PullEntryStateManifestItem) =>
-      deferredEntryIds.size > 0 && state.updatedSeq >= firstDeferred;
-    const deltaEntryIds = new Set(activeManifest.filter((item) => !isDeferred(item)).map((item) => item.state.entryId));
+    const decisions = this.engine.planPull({ entries, finalWindow: !options.deferExternalPathOwners });
     const deferred: PullEntryStateManifestItem[] = [];
     const reservedPaths = new Set<string>();
     const plans: PlannedEntryState[] = [];
 
-    for (const item of activeManifest) {
+    for (const [index, item] of activeManifest.entries()) {
       const { state, metadata, kind } = item;
-      if (isDeferred(item)) {
+      if (decisions[index] === "defer") {
         deferred.push(item);
         continue;
       }
@@ -173,15 +163,15 @@ export class PullManifestPlanner {
 
       if (kind === "live") {
         finalPath = metadata.path;
-        const target = await this.planPath(
-          store, state, metadata, deltaEntryIds, reservedPaths.has(metadata.path), options,
-        );
-        const { decision, pathOwner } = target;
-        adoptedLocalEntry = target.adopted;
-        if (decision === "defer") {
-          deferred.push(item);
-          continue;
-        }
+        const { pathOwner, adopted } = targets.get(state.entryId)!;
+        adoptedLocalEntry = adopted;
+        // A conflict copy allocated earlier in this window can reserve a
+        // destination that was free in the original storage snapshot.
+        const decision = reservedPaths.has(metadata.path)
+          ? this.engine.resolvePullPath({
+            reserved: true, owner: "none", deferExternal: false, preferLatest: entries[index].preferLatest,
+          })
+          : decisions[index];
         if (decision === "supersede") {
           supersededPathOwner = pathOwner && pathOwner.entryId !== state.entryId ? pathOwner : null;
         } else if (decision === "conflict") {
@@ -218,30 +208,6 @@ export class PullManifestPlanner {
     }
 
     return { plans, deferred, superseded, skipped };
-  }
-
-  private async planPath(
-    store: PullManifestStore,
-    state: RemoteEntryState,
-    metadata: SyncedEntryMetadata,
-    activeIds: ReadonlySet<string>,
-    reserved: boolean,
-    options: PlanningOptions,
-  ) {
-    const path = metadata.path;
-    const pathOwner = await store.getEntryByPath(path);
-    const adopted = pathOwner
-      ? await this.findAdoptableLocalPathOwner(store, state, metadata, pathOwner)
-      : null;
-    const external = pathOwner && pathOwner.entryId !== state.entryId && !activeIds.has(pathOwner.entryId) && !adopted;
-    const moved = external && await options.selection?.hasMovedFrom(pathOwner.entryId, path);
-    const decision = planPullPath({
-      reserved,
-      owner: moved ? "moved" : external ? "external" : "none",
-      deferExternal: options.deferExternalPathOwners,
-      preferLatest: !!(reserved || external) && !!this.deps.shouldUseLatestRemoteVersion?.(path),
-    });
-    return { decision, pathOwner, adopted };
   }
 
   // Authentication binds the revision but cannot prevent replay of older ciphertext.

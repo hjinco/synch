@@ -1,4 +1,4 @@
-import { getContiguousAcceptedCursor, isCurrentMutation } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { hostTimers } from "../../platform/timers";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -28,6 +28,7 @@ import { PushBlobRetryCache } from "../content-storage/retry-cache";
 const DEFAULT_PUSH_PREPARE_CONCURRENCY = 12;
 
 export interface SyncPushServiceDeps extends SyncContentRuntimeDeps, FileSyncCallbacks {
+  engine?: SyncEngine;
   diagnostics?: SyncDiagnostics;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPushStore | null;
@@ -78,10 +79,12 @@ export interface PushPendingMutationsResult {
 }
 
 export class SyncPushService {
+  private readonly engine: SyncEngine;
   private readonly remotelyStagedBlobIds = new Set<string>();
   private readonly blobRetryCache: PushBlobRetryCache;
 
   constructor(private readonly deps: SyncPushServiceDeps) {
+    this.engine = deps.engine ?? new SyncEngine();
     this.blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
   }
 
@@ -129,11 +132,12 @@ export class SyncPushService {
     let hasMore = false;
     let stopReason: PushPendingMutationsResult["stopReason"];
 
-    const selection = selectPending(store, options.priorityEntryIds);
+    const selection = selectPending(this.engine, store, options.priorityEntryIds);
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     const syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
     try {
       const mutationDeps = {
+        engine: this.engine,
         fileReader: this.deps.fileReader,
         conflictFileWriter: this.deps.conflictFileWriter,
         blobClient: this.deps.blobClient,
@@ -151,6 +155,7 @@ export class SyncPushService {
       const mutationCommitter = new PushMutationCommitter(mutationDeps);
       const preparer = new PushMutationPreparer(mutationDeps);
       const batches = preparePushBatches(
+        this.engine,
         hostTimers(),
         selection.nextBatch,
         this.deps.prepareConcurrency ?? DEFAULT_PUSH_PREPARE_CONCURRENCY,
@@ -293,20 +298,20 @@ export class SyncPushService {
       if (restoredDeletes.length) {
         await this.deps.deleteVerification?.reconcile();
         for (const mutation of restoredDeletes) {
-          if (isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+          if (SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
             // An ambiguous path must use the scheduler's backoff instead of spinning.
             throw new PushNoProgressError();
           }
         }
       }
       hasMore ||= await selection.hasMore();
-      const checkpointCursor = getContiguousAcceptedCursor(startingCursor, acceptedCursors);
-      if (checkpointCursor > startingCursor) {
-        await store.setCursor(checkpointCursor);
+      const checkpoint = this.engine.checkpoint({
+        kind: "push", current: startingCursor, accepted: acceptedCursors,
+      });
+      if (checkpoint.cursor > startingCursor) {
+        await store.setCursor(checkpoint.cursor);
       }
-      shouldPullAfterPush =
-        staleMutations.length > 0 ||
-        acceptedCursors.some((acceptedCursor) => acceptedCursor > checkpointCursor);
+      shouldPullAfterPush = staleMutations.length > 0 || checkpoint.needsPull;
     } finally {
       syncCryptoContext.dispose();
     }

@@ -4,16 +4,16 @@ import { desktopFiles } from "./native-files";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
-  SyncEngine,
-  type SyncEngineDeps,
-} from "@synch/sync-client/engine";
+  SyncRuntime,
+  type SyncRuntimeDeps,
+} from "@synch/sync-client/runtime";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 import type { VaultEventReadiness } from "./startup-vault-changes";
 import { ObsidianSyncChangeSource } from "./change-source";
 
-export type ObsidianSyncEngineDeps = Omit<
-  SyncEngineDeps,
+export type ObsidianSyncRuntimeDeps = Omit<
+  SyncRuntimeDeps,
   | "nativeFiles"
   | "vaultAdapter"
   | "vaultConfigSource"
@@ -26,9 +26,9 @@ export type ObsidianSyncEngineDeps = Omit<
   vaultEvents: VaultEventReadiness;
 };
 
-export function createObsidianSyncEngine(
-  deps: ObsidianSyncEngineDeps,
-): SyncEngine {
+export function createObsidianSyncRuntime(
+  deps: ObsidianSyncRuntimeDeps,
+): SyncRuntime {
   const vaultAdapter = new ObsidianSyncVaultAdapter(
     deps.plugin,
     () => deps.getSyncFileRules(),
@@ -38,7 +38,7 @@ export function createObsidianSyncEngine(
     () => deps.getVaultConfigSyncRules(),
   );
 
-  return new SyncEngine({
+  return new SyncRuntime({
     ...deps,
     nativeFiles: desktopFiles(deps.plugin),
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),

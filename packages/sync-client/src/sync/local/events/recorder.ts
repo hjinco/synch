@@ -1,9 +1,4 @@
-import {
-  shouldRequireBaseBlob,
-  localStateForMatchingHash,
-  planServerBackedDelete,
-  type LocalFileStat,
-} from "@synch/sync-engine";
+import { SyncEngine, type LocalFileStat } from "@synch/sync-engine";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
@@ -22,6 +17,7 @@ import type { SyncVaultPathAliases } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 
 export interface SyncEventRecorderDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
+  engine?: SyncEngine;
   getSyncStore: () => SyncEventRecorderStore | null;
   getRemoteVaultKey: () => Uint8Array;
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
@@ -50,7 +46,11 @@ export interface SyncEventRecorderStore
 type CurrentFile = () => LocalFileStat & { path: string };
 
 export class SyncEventRecorder {
-  constructor(private readonly deps: SyncEventRecorderDeps) {}
+  private readonly engine: SyncEngine;
+
+  constructor(private readonly deps: SyncEventRecorderDeps) {
+    this.engine = deps.engine ?? new SyncEngine();
+  }
 
   recordUpsert(
     path: string,
@@ -176,7 +176,7 @@ export class SyncEventRecorder {
       ? await store.getRemoteStateById(existing.entryId)
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
-    const matched = localStateForMatchingHash(existing, hash, localStat);
+    const matched = this.engine.localStateForMatchingHash(existing, hash, localStat);
     if (matched && (source !== "rename" || matched.local.path === path)) {
       const pending = await store.getDirtyEntryMutation(matched.local.entryId);
       if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
@@ -195,7 +195,7 @@ export class SyncEventRecorder {
       base: remote,
       previousLocal: existing,
       hash,
-      requireBaseBlob: source !== "pull" && shouldRequireBaseBlob(path, remote),
+      requireBaseBlob: source !== "pull" && this.engine.shouldRequireBaseBlob(path, remote),
     }, path, localStat);
     await store.applyLocalState(queued.local);
     return true;
@@ -225,7 +225,7 @@ export class SyncEventRecorder {
     await store.markEntryClean(existing.entryId);
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    const deletion = planServerBackedDelete(remote, path, Date.now());
+    const deletion = this.engine.planServerBackedDelete(remote, path, Date.now());
     if (!deletion) {
       await store.deleteEntry(existing.entryId);
       return false;

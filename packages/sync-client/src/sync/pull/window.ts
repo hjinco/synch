@@ -1,3 +1,4 @@
+import type { SyncEngine } from "@synch/sync-engine";
 import { downloadSizes } from "../content-storage/sizes";
 import { WriteRecovery } from "../recovery/journal";
 import type { SyncTokenResponse } from "../remote/access/client";
@@ -32,16 +33,18 @@ import {
 } from "./types";
 
 export class PullEntryStateApplier {
+  private readonly engine: SyncEngine;
   private readonly application: ApplyGroup;
   private readonly blobPreparer: PullBlobPreparer;
   private readonly manifestPlanner: PullManifestPlanner;
   private readonly pendingMutations: PullPendingMutationHandler;
   private readonly localFiles: PullLocalFileSnapshots;
 
-  constructor(private readonly deps: PullEntryStateApplierDeps, private readonly writeRecovery: WriteRecovery) {
+  constructor(private readonly deps: PullEntryStateApplierDeps & { engine: SyncEngine }, private readonly writeRecovery: WriteRecovery) {
+    this.engine = deps.engine;
     this.blobPreparer = new PullBlobPreparer(deps);
-    this.manifestPlanner = new PullManifestPlanner(deps);
-    this.pendingMutations = new PullPendingMutationHandler(deps);
+    this.manifestPlanner = new PullManifestPlanner(deps, this.engine);
+    this.pendingMutations = new PullPendingMutationHandler(deps, this.engine);
     this.localFiles = new PullLocalFileSnapshots(deps);
     this.application = new ApplyGroup(deps, writeRecovery, this.localFiles, this.pendingMutations);
   }
@@ -101,7 +104,7 @@ export class PullEntryStateApplier {
       estimate: number;
       pathsToSnapshot: string[];
     }> = [];
-    for (const group of groupPullApplications(plans, supersededWithPaths, skippedWithPaths)) {
+    for (const group of groupPullApplications(this.engine, plans, supersededWithPaths, skippedWithPaths)) {
       let estimate = 0;
       const supersededPathsToRemove = await this.findSupersededPathsToRemove(store, group.superseded, plans);
       const pathsToSnapshot = options.mode === "read-only" ? [] : uniqueSyncPaths([

@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { expect, it, vi } from "vitest";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { preparePushBatches } from "./batches";
@@ -7,6 +8,7 @@ it("commits ready work without waiting for the timer when it owns the next reade
   const runtime = new SyncContentRuntime({ maxBytesInFlight: 1 });
   let loaded = false;
   const batches = preparePushBatches(
+    new SyncEngine(),
     { setTimeout, clearTimeout },
     async () => {
       if (loaded) return [];

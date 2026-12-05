@@ -1,5 +1,5 @@
 import { TFile, WorkspaceLeaf } from "obsidian";
-import { SyncEngine } from "@synch/sync-client/engine";
+import { SyncRuntime } from "@synch/sync-client/runtime";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { SynchVersionHistoryView } from "../ui/version-history/version-history-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,7 +115,7 @@ describe("SynchPluginController readiness reconciliation", () => {
       }
     }
     vi.stubGlobal("WebSocket", HistorySocket);
-    const list = vi.spyOn(SyncEngine.prototype, "listEntryVersionsForPath");
+    const list = vi.spyOn(SyncRuntime.prototype, "listEntryVersionsForPath");
     const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
     try {
       await initializePluginController(controller);

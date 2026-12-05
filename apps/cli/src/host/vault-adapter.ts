@@ -6,7 +6,7 @@ import {
   shouldSyncPath,
   isNeverSyncReservedPath,
   isForbiddenVaultPath,
-} from "@synch/sync-engine";
+} from "@synch/sync-engine/rules";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";

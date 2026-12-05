@@ -57,10 +57,10 @@ it("replaces local edits with the remote version and can pull again from the sav
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[0]);
     fs.writeFileSync(note, "Title\n\nLocal edit\n");
-    ctx.engine.invalidateDeviceFileRules();
+    ctx.runtime.invalidateDeviceFileRules();
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[1]);
-    expect(await ctx.engine.hasPendingMutations()).toBe(false);
+    expect(await ctx.runtime.hasPendingMutations()).toBe(false);
     await expect(runPull(ctx)).resolves.toBe(0);
     expect(open.mock.calls.map(([, , cursor]) => cursor)).toEqual([0, 1, 2]);
     expect(scan).not.toHaveBeenCalled();

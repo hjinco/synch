@@ -1,4 +1,4 @@
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
 import { App, Setting, type SettingControl, type SettingDefinitionItem, type SettingGroup } from "obsidian";
 import { createMockPlugin } from "../../../test-stubs/obsidian";
 import { vi } from "vitest";

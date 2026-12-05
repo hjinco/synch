@@ -1,28 +1,33 @@
-import { decideVaultPathSync, type VaultPathPolicyRules } from "@synch/sync-engine";
+import { SyncEngine } from "@synch/sync-engine";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { foldVaultPath } from "../vault/path-aliases";
-import type { SyncEngineDeps } from "./contracts";
+import type { SyncRuntimeDeps } from "./contracts";
 
 export class FileSelection {
   private current = 0;
   private scanned = 0;
   private folders?: { source: string[]; prefixes: string[] };
 
-  constructor(private readonly deps: Pick<SyncEngineDeps, "getSyncFileRules" | "getVaultConfigSyncRules" | "getConfigDir">) {}
+  constructor(
+    private readonly deps: Pick<SyncRuntimeDeps, "getSyncFileRules" | "getVaultConfigSyncRules" | "getConfigDir">,
+    private readonly engine = new SyncEngine(),
+  ) {}
 
   get version() { return this.current; }
   invalidate() { this.current++; this.folders = undefined; }
 
-  rules(): VaultPathPolicyRules {
-    return {
+  // Hosts can replace their settings while a transfer is in flight.
+  currentEngine(): SyncEngine {
+    this.engine.updateRules({
       fileRules: this.deps.getSyncFileRules(),
       vaultConfigRules: this.deps.getVaultConfigSyncRules(),
       configDir: this.deps.getConfigDir(),
-    };
+    });
+    return this.engine;
   }
 
   includes(path: string) {
-    return decideVaultPathSync(path, this.rules()).kind === "sync";
+    return this.currentEngine().includes(path);
   }
 
   // Only ambiguous folder names need a storage lookup. Case-sensitive

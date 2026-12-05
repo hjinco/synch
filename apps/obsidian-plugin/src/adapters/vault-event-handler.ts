@@ -1,6 +1,6 @@
 import { TFile, type Plugin, type TAbstractFile } from "obsidian";
 
-import type { SyncChangeSourceContext } from "@synch/sync-client/engine";
+import type { SyncChangeSourceContext } from "@synch/sync-client/runtime";
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 import type { StartupVaultChange, VaultEventReadiness } from "./startup-vault-changes";

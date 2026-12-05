@@ -1,9 +1,8 @@
+import { SyncEngine } from "@synch/sync-engine";
 import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
-  decideVaultPathSync,
-  isExcludedByDeviceFileRules,
-} from "@synch/sync-engine";
+} from "@synch/sync-engine/rules";
 import { describe, expect } from "vitest";
 import { it } from "../../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
@@ -19,13 +18,14 @@ describe("SyncLocalReconcileService cleanup", () => {
       fileRules: DEFAULT_SYNC_FILE_RULES,
       vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true },
     };
+    const engine = new SyncEngine({ rules });
     const service = createReconcileService(store, {
       scanner: scanFiles(),
-      shouldSyncPath: path => decideVaultPathSync(path, rules).kind === "sync",
-      isDeviceFileExcluded: path => isExcludedByDeviceFileRules(path, rules),
+      shouldSyncPath: path => engine.includes(path),
+      isDeviceFileExcluded: path => engine.excludesDeviceFile(path),
     });
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
-    rules.vaultConfigRules.enabled = false;
+    engine.updateRules({ ...rules, vaultConfigRules: { ...rules.vaultConfigRules, enabled: false } });
     await service.reconcileOnce();
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getRemoteStateById(entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });

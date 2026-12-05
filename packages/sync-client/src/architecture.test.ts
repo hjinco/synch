@@ -130,7 +130,7 @@ it("keeps host code, tests, public facades and runtime wiring outside feature mo
   const violations: string[] = [];
   for (const [path, deps] of graph) {
     for (const { name } of deps) {
-      const external = !graph.has(name) && name !== "@synch/sync-engine" && !/^@synch\/vault-crypto(\/|$)/.test(name);
+      const external = !graph.has(name) && !["@synch/sync-engine", "@synch/sync-engine/rules"].includes(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
       const facade = path.includes("/") && !name.includes("/");
       const wiring =
         path.includes("/") && !path.startsWith("sync/runtime/") && name.startsWith("sync/runtime/");

@@ -14,7 +14,7 @@ Cloudflare credentials, Obsidian installation, or local `.env` is needed.
 
 ## Scope
 
-The same scenarios use real `SyncEngine`, event recording, encryption, HTTP and
+The same scenarios use real `SyncRuntime`, event recording, encryption, HTTP and
 WebSocket clients against either the production Node entry point (SQLite/libSQL
 and disk blobs) or Wrangler's local Cloudflare runtime (workerd, D1, Durable
 Objects and R2). Cloudflare bindings are derived from the production community
