@@ -1,8 +1,13 @@
-export interface ManagedEntry {
+export interface ManifestEntry {
   path: string;
   entryId: string;
   updatedSeq: number;
+  managedLive: boolean;
+  applied: boolean;
+  contextOnly: boolean;
 }
+
+export type ManifestDecision = "inspect" | "supersede" | "ignore";
 
 export interface PullCandidate {
   entryId: string;

@@ -91,8 +91,17 @@ export function runEngineTests(create: () => SyncEngineContract | Promise<SyncEn
 
   it("groups transitive path dependencies and selects the newest managed owner", () => {
     expect(engine.groupPull([["a"], ["b"], ["a", "c"], ["c"]])).toEqual([[0, 2, 3], [1]]);
-    const winner = { path: "config", entryId: "b", updatedSeq: 2 };
-    expect(engine.latestManagedOwners([winner, { ...winner, entryId: "a", updatedSeq: 1 }])).toEqual([winner]);
+    const winner = {
+      path: "config", entryId: "b", updatedSeq: 2, managedLive: true, applied: false, contextOnly: true,
+    };
+    expect(engine.selectManifest([
+      winner,
+      { ...winner, entryId: "a", updatedSeq: 1 },
+      { ...winner, entryId: "c", updatedSeq: 3, managedLive: false, contextOnly: false },
+      { ...winner, path: "other", contextOnly: false },
+    ])).toEqual(["ignore", "supersede", "supersede", "inspect"]);
+    expect(engine.selectManifest([{ ...winner, applied: true }, { ...winner, entryId: "a", contextOnly: false }]))
+      .toEqual(["ignore", "supersede"]);
   });
 
   it("verifies matching disk content and respects the fallback policy after a failed merge", () => {
@@ -130,17 +139,13 @@ export function runEngineTests(create: () => SyncEngineContract | Promise<SyncEn
   it("keeps new notifications separate and retries only unfinished work", () => {
     engine.dispatch("start");
     const { generation } = engine.status();
-    engine.dispatch({ kind: "queue", work: "pull" });
-    engine.dispatch({ kind: "queue", work: "push" });
-    engine.dispatch("begin-batch");
-    expect(engine.nextWork()).toEqual({ kind: "pull" });
-    engine.applyResult(generation, { kind: "pull" });
+    engine.dispatch({ kind: "queue", work: "both" });
+    expect(engine.beginBatch(generation)).toEqual({ kind: "pull" });
+    expect(engine.advanceBatch(generation, { kind: "pull" })).toEqual({ kind: "push", priorityEntryIds: [] });
     engine.dispatch({ kind: "requeue", priority: ["owner"] });
-    engine.dispatch("begin-batch");
-    expect(engine.nextWork()).toEqual({ kind: "push", priorityEntryIds: ["owner"] });
+    expect(engine.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: ["owner"] });
     engine.dispatch({ kind: "queue", work: "pull" });
-    engine.applyResult(generation, pushed);
-    expect(engine.nextWork()).toBeNull();
+    expect(engine.advanceBatch(generation, pushed)).toBeNull();
     expect(engine.status().pendingPull).toBe(true);
   });
 
@@ -150,19 +155,33 @@ export function runEngineTests(create: () => SyncEngineContract | Promise<SyncEn
     engine.dispatch("stop");
     engine.dispatch("start");
     engine.dispatch({ kind: "queue", work: "push" });
-    engine.dispatch("begin-batch");
-    engine.applyResult(oldRun, { ...pushed, hasMore: true, shouldPullAfterPush: true });
-    expect(engine.nextWork()).toEqual({ kind: "push", priorityEntryIds: [] });
+    const { generation } = engine.status();
+    expect(engine.beginBatch(oldRun)).toBeNull();
+    expect(engine.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: [] });
+    expect(engine.advanceBatch(oldRun, { ...pushed, hasMore: true, shouldPullAfterPush: true })).toBeNull();
+    engine.dispatch({ kind: "requeue", priority: null });
+    expect(engine.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: [] });
     expect(engine.status().pendingPush).toBe(false);
   });
 
   it("keeps a follow-up pull in the current batch while another push waits", () => {
     engine.dispatch("start");
+    const { generation } = engine.status();
     expect(engine.localChange(true)).toBe("queue");
-    engine.dispatch("begin-batch");
-    engine.applyResult(engine.status().generation, { ...pushed, hasMore: true, shouldPullAfterPush: true });
-    expect(engine.nextWork()).toEqual({ kind: "pull" });
+    expect(engine.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: [] });
+    expect(engine.advanceBatch(generation, { ...pushed, hasMore: true, shouldPullAfterPush: true }))
+      .toEqual({ kind: "pull" });
     expect(engine.status().pendingPush).toBe(true);
+  });
+
+  it("reports a terminal quota error before starting more work", () => {
+    engine.dispatch("start");
+    const { generation } = engine.status();
+    expect(engine.beginBatch(generation)).toBeNull();
+    engine.dispatch({ kind: "queue", work: "push" });
+    expect(engine.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: [] });
+    expect(engine.advanceBatch(generation, { ...pushed, stopReason: "storage_quota_exceeded" }))
+      .toEqual({ kind: "stop", reason: "storage_quota_exceeded" });
   });
 
   it("resets sync retries independently of reconnect attempts", () => {

@@ -12,7 +12,7 @@ export class FileSelection {
 
   constructor(
     private readonly deps: Pick<SyncRuntimeDeps, "getSyncFileRules" | "getVaultConfigSyncRules" | "getConfigDir">,
-    private readonly engine: SyncEngineContract,
+    private readonly engine: Pick<SyncEngineContract, "updateRules" | "selectPath">,
   ) {}
 
   get version() { return this.current; }
@@ -41,6 +41,12 @@ export class FileSelection {
 
   includes(path: string) {
     return this.select(path).included;
+  }
+
+  // Recheck config switches during preparation and again immediately before commit.
+  excludesUpload(path: string, supportsDeferredFiles: boolean) {
+    const policy = this.select(path);
+    return policy.managedConfig ? !policy.included : supportsDeferredFiles && policy.excludedByDevice;
   }
 
   // Only ambiguous folder names need a storage lookup. Case-sensitive

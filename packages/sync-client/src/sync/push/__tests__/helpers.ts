@@ -8,7 +8,7 @@ import {
   type CommitMutationsResult,
   type SyncRealtimeSession,
 } from "../../remote/realtime/protocol";
-import type { PushPendingMutationsResult } from "../pipeline";
+import type { PushPendingMutationsResult } from "../types";
 import { SyncPushService, type SyncPushServiceDeps } from "../pipeline";
 
 export function createPushSession(

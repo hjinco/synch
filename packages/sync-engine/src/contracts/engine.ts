@@ -1,6 +1,6 @@
 import type { Checkpoint, CheckpointInput } from "./checkpoint";
 import type { ConflictAction, ConflictInput, TextMergeResult } from "./conflict";
-import type { ManagedEntry, PullAction, PullInput } from "./pull";
+import type { ManifestDecision, ManifestEntry, PullAction, PullInput } from "./pull";
 import type {
   BatchReadiness, PushInput, PushPlan, RejectionInput, RejectionPlan, UploadInput, UploadPlan,
 } from "./push";
@@ -22,7 +22,7 @@ export interface SyncEngineContract {
   filesToHash(files: readonly ScanFile[]): ScanFile[];
   planReconcile(input: ReconcileInput): ReconcileAction[];
 
-  latestManagedOwners(entries: readonly ManagedEntry[]): ManagedEntry[];
+  selectManifest(entries: readonly ManifestEntry[]): ManifestDecision[];
   planPull(input: PullInput): PullAction[];
   groupPull(keys: readonly (readonly string[])[]): number[][];
   planConflict(input: ConflictInput): ConflictAction;
@@ -37,8 +37,9 @@ export interface SyncEngineContract {
   dispatch(event: ScheduleEvent): SyncConnectionState | null;
   status(): ScheduleStatus;
   localChange(deferred: boolean): "ignore" | "queue" | "debounce";
-  nextWork(): WorkAction | null;
-  applyResult(generation: number, result: WorkResult): "storage_quota_exceeded" | null;
+  /** Reserve pending work before opening a session. Null means there is no work for this generation. */
+  beginBatch(generation: number): WorkAction | null;
+  advanceBatch(generation: number, completed: WorkResult): WorkAction | null;
   planRetry(input: RetryInput): { attempt: number; delayMs: number };
   dispose(): void;
 }

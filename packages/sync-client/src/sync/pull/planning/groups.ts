@@ -60,7 +60,7 @@ export class PullApplicationTargets {
  * skipped remote updates must never invalidate another group's preparation.
  */
 export function groupPullApplications(
-  engine: SyncEngineContract,
+  engine: Pick<SyncEngineContract, "groupPull">,
   plans: PlannedEntryState[],
   superseded: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,
   skipped: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,

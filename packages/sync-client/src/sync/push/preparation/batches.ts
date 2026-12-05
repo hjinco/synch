@@ -5,16 +5,18 @@ const MAX_OWNED_ENTRIES = 100;
 const COMMIT_COALESCE_MS = 100;
 
 /** Own entries until the consumer finishes committing and applying the batch. */
-export async function* preparePushBatches<T extends { entryId: string }, U>(
-  engine: SyncEngineContract,
-  timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout },
-  load: (limit: number, excluded: ReadonlySet<string>) => Promise<T[]>,
-  concurrency: number,
-  prepare: (item: T) => Promise<U>,
-  shouldYield: () => boolean,
-  dispose: (value: U) => void,
-  hasWaitingReservations: () => boolean,
-): AsyncGenerator<U[]> {
+export async function* preparePushBatches<T extends { entryId: string }, U>({
+  engine, timers, load, concurrency, prepare, shouldYield, dispose, hasWaitingReservations,
+}: {
+  engine: Pick<SyncEngineContract, "pushBatchSize">;
+  timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
+  load: (limit: number, excluded: ReadonlySet<string>) => Promise<T[]>;
+  concurrency: number;
+  prepare: (item: T) => Promise<U>;
+  shouldYield: () => boolean;
+  dispose: (value: U) => void;
+  hasWaitingReservations: () => boolean;
+}): AsyncGenerator<U[]> {
   const owned = new Set<string>();
   const waiting: Array<{ item: T; index: number }> = [];
   const ready: Array<{ item: T; index: number; value: U }> = [];

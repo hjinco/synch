@@ -3,7 +3,7 @@ import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 
 export function selectPending(
-  engine: SyncEngineContract,
+  engine: Pick<SyncEngineContract, "planPush">,
   store: Pick<SyncStore, "deferredFiles" | "listDirtyEntries" | "getDirtyEntryMutation">,
   priorityEntryIds?: readonly string[],
 ) {
@@ -52,7 +52,7 @@ export function selectPending(
 
   return {
     nextBatch,
-    defer(entryId: string) { deferredIds.add(entryId); },
+    defer: (entryId: string) => { deferredIds.add(entryId); },
     async hasMore() { return (await listReady(1, new Set())).length > 0; },
   };
 }

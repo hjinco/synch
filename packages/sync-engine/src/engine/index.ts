@@ -1,13 +1,13 @@
 import type { SyncEngineContract } from "../contracts/engine";
 import type { VaultPathPolicyRules } from "../contracts/rules";
-import type { RetryInput, ScheduleEvent, WorkResult } from "../contracts/scheduler";
+import type { RetryInput, ScheduleEvent, WorkAction, WorkResult } from "../contracts/scheduler";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { copyPathRules, selectPath } from "../rules/vault-path-policy";
 import { checkpoint } from "./checkpoint";
 import { planConflict } from "./conflict/resolution";
 import { mergeText3 } from "./conflict/text-merge";
-import { latestManagedOwners } from "./pull/ownership";
+import { selectManifest } from "./pull/ownership";
 import { groupPullByResources, planPull } from "./pull/plan";
 import { pushBatchSize } from "./push/batch";
 import { planPush, planRejection, planUpload } from "./push/plan";
@@ -45,7 +45,7 @@ export class SyncEngine implements SyncEngineContract {
   readonly restoreScanBaselines = restoreScanBaselines;
   readonly filesToHash = filesToHash;
   readonly planReconcile = planReconcile;
-  readonly latestManagedOwners = latestManagedOwners;
+  readonly selectManifest = selectManifest;
   readonly planPull = planPull;
   readonly groupPull = groupPullByResources;
   readonly planConflict = planConflict;
@@ -68,12 +68,11 @@ export class SyncEngine implements SyncEngineContract {
 
   dispatch(event: ScheduleEvent) {
     if (typeof event === "object") {
-      if (event.kind === "queue") this.work.queue(event.work);
-      else this.work.retry(event.priority ?? undefined);
-      return null;
-    }
-    if (event === "begin-batch") {
-      this.work.begin();
+      if (event.kind === "requeue") this.work.retry(event.priority ?? undefined);
+      else if (event.work === "both") {
+        this.work.queue("pull");
+        this.work.queue("push");
+      } else this.work.queue(event.work);
       return null;
     }
     if (event === "reset-retry") {
@@ -95,13 +94,21 @@ export class SyncEngine implements SyncEngineContract {
     return action;
   }
 
-  nextWork() {
+  private isCurrent(generation: number) {
+    return this.state.connection !== "stopped" && generation === this.state.generation;
+  }
+
+  beginBatch(generation: number) {
+    if (!this.isCurrent(generation) || !this.work.hasPending()) return null;
+    this.dispatch("drain");
+    this.work.begin();
     return this.work.next();
   }
 
-  applyResult(generation: number, result: WorkResult) {
-    if (this.state.connection === "stopped" || generation !== this.state.generation) return null;
-    return this.work.complete(result) ?? null;
+  advanceBatch(generation: number, completed: WorkResult): WorkAction | null {
+    if (!this.isCurrent(generation)) return null;
+    const reason = this.work.complete(completed);
+    return reason ? { kind: "stop", reason } : this.work.next();
   }
 
   planRetry(input: RetryInput) {

@@ -1,5 +1,4 @@
 import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
-import type { SyncEngineContract } from "@synch/sync-engine";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { decodeUtf8 } from "../../content/content";
 import type { ContentReservation } from "../../content/content-runtime";
@@ -9,8 +8,7 @@ import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contract
 import { requireBlobId, type PlannedEntryState, type PreparedEntryBlob, type PreparedPendingMerge } from "../types";
 
 export async function preparePendingTextMerge(
-  engine: SyncEngineContract,
-  deps: Pick<PullEntryStateApplierDeps, "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
+  deps: Pick<PullEntryStateApplierDeps, "engine" | "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
   store: Pick<PullEntryStateStore, "getBlob">,
   plan: PlannedEntryState,
   entryState: SyncEntryStateRow | null,
@@ -66,7 +64,7 @@ export async function preparePendingTextMerge(
         return null;
       }
 
-      const merged = engine.mergeText(baseText, localText, remoteText);
+      const merged = deps.engine.mergeText(baseText, localText, remoteText);
       if (merged.status !== "clean") {
         return null;
       }

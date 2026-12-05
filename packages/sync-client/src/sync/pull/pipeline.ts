@@ -1,4 +1,3 @@
-import type { SyncEngineContract } from "@synch/sync-engine";
 import type { EntryStatePageCursor } from "../remote/changes";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
@@ -12,7 +11,6 @@ import type {
   PullEntryStateApplyResult,
   PullEntryStateManifestItem,
   PullEntryStateStore,
-  PullEntryStateVaultAdapter,
 } from "./contracts";
 import { createManifestItems } from "./manifest/decode";
 import { loadRecoveryManifest } from "./manifest/recovery";
@@ -41,16 +39,13 @@ export interface PullOnceResult extends PullEntryStateApplyResult {
 }
 
 export class SyncPullService {
-  private readonly engine: SyncEngineContract;
   private checkedSelection?: { store: SyncPullStore; version: number };
   private readonly entryStateApplier: PullEntryStateApplier;
+  private readonly writeRecovery: WriteRecovery;
 
-  constructor(
-    private readonly deps: SyncPullServiceDeps,
-    private readonly writeRecovery = new WriteRecovery(deps),
-  ) {
-    this.engine = deps.engine;
-    this.entryStateApplier = new PullEntryStateApplier(deps, writeRecovery);
+  constructor(private readonly deps: SyncPullServiceDeps) {
+    this.writeRecovery = new WriteRecovery(deps);
+    this.entryStateApplier = new PullEntryStateApplier(deps, this.writeRecovery);
   }
 
   async recoverPendingWrites(): Promise<void> {
@@ -274,7 +269,7 @@ export class SyncPullService {
     deferred: PullEntryStateManifestItem[],
     finalTargetCursor: number | null,
   ): Promise<number> {
-    const { cursor: safeCursor } = this.engine.checkpoint({
+    const { cursor: safeCursor } = this.deps.engine.checkpoint({
       kind: "pull", current: currentCursor,
       window: window.map(item => item.state.updatedSeq),
       deferred: deferred.map(item => item.state.updatedSeq),
@@ -333,7 +328,6 @@ export class SyncPullService {
   }
 }
 
-export type PullVaultAdapter = PullEntryStateVaultAdapter;
 
 function normalizePositiveInteger(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) {

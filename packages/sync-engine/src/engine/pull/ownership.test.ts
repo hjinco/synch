@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
-import { latestManagedOwners } from "./ownership";
+import { selectManifest } from "./ownership";
 
 it("resolves managed path ties deterministically across input orders", () => {
-  const candidate = (entryId: string, updatedSeq: number) => ({ entryId, updatedSeq, path: "config.json" });
+  const candidate = (entryId: string, updatedSeq: number) => ({
+    entryId, updatedSeq, path: "config.json", managedLive: true, applied: false, contextOnly: false,
+  });
   const entries = [candidate("a", 2), candidate("b", 2), candidate("d", 1)];
   for (const order of [entries, [...entries].reverse()]) {
-    expect(latestManagedOwners(order)).toEqual([candidate("b", 2)]);
+    expect(selectManifest(order)).toEqual(order.map(item => item.entryId === "b" ? "inspect" : "supersede"));
   }
 });

@@ -26,7 +26,6 @@ export class SyncRuntime {
       getStore: () => this.syncStore,
       requireStore: () => this.requireStore(),
       notifyLocalChange: () => this.notifyLocalChange(),
-      reconcile: () => this.reconcileOnce(),
       hasPolledSources: () => this.hasPolledReconcileSources(),
     });
   }
@@ -189,14 +188,8 @@ export class SyncRuntime {
     this.services.loop.subscriptions.clearPresence();
   }
 
-  async reconcileOnce(): Promise<ReconcileOnceResult> {
-    this.deps.onReconcileStatusChange?.(true);
-    try {
-      return await this.services.local.run(() =>
-        this.services.selection.scan((assertCurrent) => this.services.reconcile.reconcileOnce(assertCurrent)));
-    } finally {
-      this.deps.onReconcileStatusChange?.(false);
-    }
+  reconcileOnce(): Promise<ReconcileOnceResult> {
+    return this.services.reconcile();
   }
 
   invalidateDeviceFileRules(): void {

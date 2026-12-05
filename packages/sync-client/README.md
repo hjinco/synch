@@ -70,8 +70,23 @@ disposes the content runtime it creates itself.
 
 Start at [SyncRuntime](src/sync/runtime/sync-runtime.ts). The
 [composition code](src/sync/runtime/composition.ts) connects the services to
-host adapters. When constructing standalone services, supply the same engine to
-all services for a vault and dispose it after they finish.
+host adapters. [Runtime operations](src/sync/runtime/operations.ts) sequence
+scans, recovery and transfers for the scheduler and version history. When
+constructing standalone services, supply the same engine to all services for
+a vault and dispose it after they finish.
+
+- [Reconcile](src/sync/local/reconcile/reconcile.ts) collects file and store
+  evidence, calls `planReconcile` and applies the resulting mutations under
+  the original scan snapshot.
+- [Pull](src/sync/pull/planning/planner.ts) uses `selectManifest` to resolve
+  competing entries before looking up path owners. It calls `planPull` with
+  those owners and reserves conflict paths against the live vault.
+- [Push](src/sync/push/pipeline.ts) prepares and commits batches.
+  [PushOutcomes](src/sync/push/outcomes.ts) tracks retries and accepted
+  cursors across batches. The engine computes the safe checkpoint.
+- The [scheduler](src/sync/scheduler/loop.ts) asks `beginBatch` for the first
+  action and passes each result to `advanceBatch`. Socket and timer lifetimes
+  stay in the client.
 
 | Area under `src/sync` | Responsibility |
 | --- | --- |

@@ -1,23 +1,18 @@
-import type { SyncEngineContract } from "@synch/sync-engine";
 import { getAvailableConflictCopyPath } from "../../conflict/conflict-file";
-import type { ContentReservation, SyncContentRuntime } from "../../content/content-runtime";
+import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { PendingMutationRow } from "../../store/records";
 import { writeVaultBinary } from "../../vault/vault-writer";
-import type { PullEntryStateApplierDeps, PullEntryStateStore, PullEntryStateVaultAdapter } from "../contracts";
+import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
 import type { PlannedEntryState, PreparedConflictCopy, PreparedEntryBlob, PreparedPendingConflict } from "../types";
 import { preparePendingTextMerge } from "./text-merge";
 
 export class PullPendingMutationHandler {
-  private readonly contentRuntime: SyncContentRuntime;
-
   constructor(private readonly deps: Pick<PullEntryStateApplierDeps,
-    "contentRuntime" | "getRemoteVaultKey" | "vaultAdapter" | "isDeviceFileExcluded" |
+    "engine" | "contentRuntime" | "getRemoteVaultKey" | "vaultAdapter" | "isDeviceFileExcluded" |
     "shouldUseLatestRemoteVersion" | "getConflictPolicy" | "now" | "onConflict"
-  >, private readonly engine: SyncEngineContract) {
-    this.contentRuntime = deps.contentRuntime;
-  }
+  >) {}
 
   async prepareConflictingPendingMutations(
     store: PullEntryStateStore,
@@ -50,13 +45,7 @@ export class PullPendingMutationHandler {
     const useRemote = await this.useRemoteVersionForPath(metadata.path);
     if (
       useRemote || await isSameEntryPendingMutationAlreadyRemote(
-        this.engine,
-        pending,
-        metadata,
-        plan,
-        this.deps.vaultAdapter,
-        this.contentRuntime,
-        reservation,
+        this.deps, pending, metadata, plan, reservation,
       )
     ) {
       return {
@@ -67,7 +56,7 @@ export class PullPendingMutationHandler {
 
     const entryState = await store.getEntryStateById(pending.entryId);
     const merge = await preparePendingTextMerge(
-      this.engine, this.deps, store,
+      this.deps, store,
       plan,
       entryState,
       remoteBlob,
@@ -101,12 +90,12 @@ export class PullPendingMutationHandler {
     // Only consult the fallback policy after attempting a clean text merge.
     // Path collisions and rollback protection are handled separately.
     if (
-      this.engine.planConflict({
+      this.deps.engine.planConflict({
         kind: "unmerged", op: pending.op, policy: this.deps.getConflictPolicy?.() ?? "conflict-copy",
       }) === "copy" &&
       (await this.deps.vaultAdapter.exists(path))
     ) {
-      conflictBytes = await this.contentRuntime.withReadBytes(
+      conflictBytes = await this.deps.contentRuntime.withReadBytes(
         await this.deps.vaultAdapter.getFileSize(path),
         async () => await this.deps.vaultAdapter.readBytes(path),
         async (bytes) => bytes,
@@ -171,12 +160,10 @@ export class PullPendingMutationHandler {
 }
 
 async function isSameEntryPendingMutationAlreadyRemote(
-  engine: SyncEngineContract,
+  { engine, vaultAdapter, contentRuntime }: Pick<PullEntryStateApplierDeps, "engine" | "vaultAdapter" | "contentRuntime">,
   pending: PendingMutationRow,
   metadata: { path: string; hash: string | null },
   plan: PlannedEntryState,
-  vaultAdapter: PullEntryStateVaultAdapter,
-  contentRuntime: SyncContentRuntime,
   reservation?: ContentReservation,
 ): Promise<boolean> {
   const comparison = engine.planConflict({

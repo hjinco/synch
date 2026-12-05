@@ -18,7 +18,7 @@ export interface Committable {
 }
 
 type DeleteStore = Pick<SyncStore, "getDirtyEntryMutation" | "getLocalStateByPath" | "listLocalStates">;
-type Deferral = "restored" | "superseded" | "excluded";
+export type Deferral = "restored" | "superseded" | "excluded";
 type DeferMutation = (mutation: PendingMutationRow, path: string, reason: Deferral) => void;
 
 async function verifyBatch(

@@ -7,13 +7,15 @@ export type WorkResult =
   | { kind: "pull" }
   | { kind: "push"; hasMore: boolean; shouldPullAfterPush: boolean; stopReason: "storage_quota_exceeded" | null };
 
-export type WorkAction = { kind: "pull" } | { kind: "push"; priorityEntryIds: string[] };
+export type WorkAction =
+  | { kind: "pull" }
+  | { kind: "push"; priorityEntryIds: string[] }
+  | { kind: "stop"; reason: "storage_quota_exceeded" };
 
 export type ScheduleEvent =
   | LoopEvent
-  | "begin-batch"
   | "reset-retry"
-  | { kind: "queue"; work: SyncWork }
+  | { kind: "queue"; work: SyncWork | "both" }
   | { kind: "requeue"; priority: readonly string[] | null };
 
 export interface ScheduleStatus {

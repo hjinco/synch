@@ -1,4 +1,5 @@
-import type { SyncEngineContract } from "@synch/sync-engine";
+import type { ReconcileInput, SyncEngineContract } from "@synch/sync-engine";
+import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -8,18 +9,62 @@ import type {
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "../../store/records";
+import type { SyncReconcileStore } from "../../store/ports";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../../vault/ports";
 import { createAliasLookup } from "../../vault/path-aliases";
+
+const DEFAULT_HASH_CONCURRENCY = 8;
 
 function readMetadata(crypto: Pick<SyncCryptoContext, "decryptMetadata">, pending: PendingMutationRow) {
   return crypto.decryptMetadata(pending.encryptedMetadata, metadataContextFromPendingMutation(pending));
 }
 
-export interface ScanPolicy {
+export interface ScanPolicy extends SyncContentRuntimeDeps {
+  engine: Pick<SyncEngineContract, "filesToHash" | "restoreScanBaselines" | "planReconcile">;
+  hashConcurrency?: number;
   scanner: SyncVaultScanner;
   shouldSyncPath(path: string): boolean;
   isDeviceFileExcluded?: (path: string) => boolean;
   isExcludedAlias?: DeviceFileExclusion;
+}
+
+export type VaultScan = Awaited<ReturnType<typeof collectScan>>;
+
+export async function collectScan(
+  deps: ScanPolicy,
+  store: SyncReconcileStore,
+  metadataCrypto: Pick<SyncCryptoContext, "decryptMetadata">,
+) {
+  const files = new Map<string, SyncVaultFile>();
+  for (const file of await deps.scanner.listFiles()) files.set(file.path, file);
+  const snapshot = await store.listReconcileEntryStates();
+  const index = await scanKnownEntries(deps, snapshot, files, metadataCrypto);
+  const { localByPath, pendingDeletes, remoteById, visibleRemoteByPath, missing } = index;
+  const candidates = [...files.values()].map(({ path, mtime, size }) => {
+    const tracked = localByPath.get(path);
+    return {
+      path, mtime, size,
+      existing: tracked?.local ?? pendingDeletes.get(path) ?? null,
+      pendingDelete: tracked?.dirty?.op === "delete",
+    };
+  });
+  const hashed = await mapWithConcurrency(
+    deps.engine.filesToHash(candidates),
+    deps.hashConcurrency ?? DEFAULT_HASH_CONCURRENCY,
+    async input => {
+      const file = files.get(input.path)!;
+      const hash = await deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
+      const base = input.existing ? remoteById.get(input.existing.entryId) : visibleRemoteByPath.get(file.path);
+      return { ...input, hash, base: base ?? null };
+    },
+  );
+  const input: ReconcileInput = {
+    files: hashed,
+    missing: missing.map(local => ({ local, base: remoteById.get(local.entryId) ?? null })),
+    now: Date.now(),
+  };
+  const { cleanupUpdates, baselines, excludedEntryIds, canceledDeletes } = index;
+  return { input, files, snapshot, localByPath, pendingDeletes, cleanupUpdates, baselines, excludedEntryIds, canceledDeletes };
 }
 
 type ScanEntry = SyncReconcileEntryState & { deletePath?: string };
@@ -43,8 +88,7 @@ function scanDeviceExclusions(deps: ScanPolicy): DeviceFileExclusion {
   };
 }
 
-export async function scanKnownEntries(
-  engine: SyncEngineContract,
+async function scanKnownEntries(
   deps: ScanPolicy,
   entries: SyncReconcileEntryState[],
   files: Map<string, SyncVaultFile>,
@@ -106,7 +150,7 @@ export async function scanKnownEntries(
   const baselines = new Map<string, SyncReconcileEntryUpdate>();
   if (excludedMutations.length) {
     const baseline = ({ entryId, remote, local }: ScanEntry) => ({ entryId, remote, local });
-    for (const update of engine.restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
+    for (const update of deps.engine.restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
       baselines.set(update.entryId, update);
     }
   }
@@ -219,4 +263,42 @@ async function indexScan(
   }
 
   return { localByPath, remoteById, visibleRemoteByPath, pendingDeletes, missing };
+}
+
+async function mapWithConcurrency<T, U>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T) => Promise<U>,
+): Promise<U[]> {
+  if (items.length === 0) {
+    return [];
+  }
+
+  const results = new Array<U>(items.length);
+  let nextIndex = 0;
+  let firstError: unknown = null;
+  const normalizedConcurrency = Number.isFinite(concurrency) ? Math.floor(concurrency) : 1;
+  const workerCount = Math.max(1, Math.min(normalizedConcurrency, items.length));
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length && !firstError) {
+        const index = nextIndex;
+        nextIndex += 1;
+        try {
+          results[index] = await mapper(items[index]);
+        } catch (error) {
+          firstError = firstError ?? error;
+        }
+      }
+    }),
+  );
+
+  if (firstError) {
+    throw firstError instanceof Error
+      ? firstError
+      : new Error(typeof firstError === "string" ? firstError : "Concurrent operation failed");
+  }
+
+  return results;
 }

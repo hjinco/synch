@@ -13,13 +13,13 @@ import type {
   SyncRemoteEntryStore,
   SyncReconcileStore,
 } from "../store/ports";
-import type { PendingMutationBlockedReason } from "../store/records";
+import type { PendingMutationBlockedReason, PendingMutationRow } from "../store/records";
 import type { SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 
 export interface PushMutationDeps extends StageContentDeps {
-  engine: SyncEngineContract;
+  engine: Pick<SyncEngineContract, "planUpload" | "planRejection">;
   syncCryptoContext: StageContentDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
-  isDeviceMutationExcluded?: (path: string) => boolean;
+  isDeviceFileExcluded?: (path: string) => boolean;
   isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   fileReader: LocalFileReader;
   conflictFileWriter?: ConflictFileWriter;
@@ -76,3 +76,23 @@ export type PreparePushMutationResult =
   | { kind: "deferred" }
   | { kind: "blocked"; reason: PendingMutationBlockedReason }
   | { kind: "stopAfterBatch"; reason: "storage_quota_exceeded" };
+
+export type StalePushMutation = Pick<PendingMutationRow, "entryId" | "baseRevision">;
+
+export interface PushPendingMutationsOptions {
+  /** Drain these entries before admitting the rest of the pending queue. */
+  priorityEntryIds?: readonly string[];
+}
+
+export interface PushPendingMutationsResult {
+  cursor: number;
+  mutationsPushed: number;
+  mutationsRequeued: number;
+  filesCreatedOrUpdated: number;
+  filesDeleted: number;
+  conflictsCreated: number;
+  shouldPullAfterPush: boolean;
+  hasMore: boolean;
+  staleMutations?: StalePushMutation[];
+  stopReason?: "storage_quota_exceeded";
+}

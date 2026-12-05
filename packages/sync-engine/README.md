@@ -25,15 +25,13 @@ const engine = new SyncEngine();
 engine.dispatch("start");
 const run = engine.status().generation;
 engine.dispatch({ kind: "queue", work: "push" });
-engine.dispatch("begin-batch");
-engine.nextWork(); // { kind: "push", priorityEntryIds: [] }
+engine.beginBatch(run); // { kind: "push", priorityEntryIds: [] }
 
 // After applying an accepted mutation, cursor 11 is still missing.
 const checkpoint = engine.checkpoint({ kind: "push", current: 10, accepted: [12] });
-engine.applyResult(run, {
+engine.advanceBatch(run, {
   kind: "push", hasMore: false, shouldPullAfterPush: checkpoint.needsPull, stopReason: null,
-});
-engine.nextWork(); // { kind: "pull" }
+}); // { kind: "pull" }
 engine.dispose();
 ```
 
@@ -43,10 +41,10 @@ engine.dispose();
 | --- | --- |
 | `updateRules`, `selectPath` | Supply settings when they change and resolve filesystem aliases |
 | `planLocalChange`, `filesToHash`, `planReconcile` | Read files, hash selected content and persist mutations |
-| `planPull`, `groupPull`, `planConflict`, `mergeText` | Authenticate metadata, reserve paths, supply plaintext for merges and apply writes |
+| `selectManifest`, `planPull`, `groupPull`, `planConflict`, `mergeText` | Authenticate metadata, reserve paths, supply plaintext for merges and apply writes |
 | `planPush`, `planUpload`, `pushBatchSize`, `planRejection` | Stage blobs, commit batches and persist acknowledgements |
 | `checkpoint` | Save the proposed cursor after successful application |
-| `dispatch`, `nextWork`, `applyResult`, `planRetry` | Report events, execute work and arm timers |
+| `dispatch`, `beginBatch`, `advanceBatch`, `planRetry` | Report events, execute work and arm timers |
 
 The engine keeps selection rules, the session generation, queued and active
 work, and retry counts in memory. Notifications during a batch wait for the

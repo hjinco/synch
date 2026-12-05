@@ -1,14 +1,20 @@
-import type { ManagedEntry } from "../../contracts/pull";
+import type { ManifestDecision, ManifestEntry } from "../../contracts/pull";
 
-/** Only live entries compete for a managed path. A tombstone belongs to its original entry. */
-export function latestManagedOwners(entries: readonly ManagedEntry[]): ManagedEntry[] {
-  const latest = new Map<string, ManagedEntry>();
+/** Already applied and recovery-only entries still participate in path ownership. */
+export function selectManifest(entries: readonly ManifestEntry[]): ManifestDecision[] {
+  const latest = new Map<string, ManifestEntry>();
   for (const item of entries) {
+    if (!item.managedLive) continue;
     const current = latest.get(item.path);
     if (!current || item.updatedSeq > current.updatedSeq ||
         (item.updatedSeq === current.updatedSeq && item.entryId > current.entryId)) {
       latest.set(item.path, item);
     }
   }
-  return [...latest.values()];
+  return entries.map(item => {
+    if (item.applied) return "ignore";
+    const owner = latest.get(item.path);
+    if (owner && owner.entryId !== item.entryId) return "supersede";
+    return item.contextOnly ? "ignore" : "inspect";
+  });
 }
