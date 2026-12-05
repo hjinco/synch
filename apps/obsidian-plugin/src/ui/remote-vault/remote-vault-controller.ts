@@ -2,15 +2,11 @@ import type { Plugin } from "obsidian";
 
 import { getSynchLocale, type SynchErrorContextKey } from "../../i18n";
 import { openExternalUrl } from "../../adapters/external-browser";
-import {
-  openConfirmConnectNonEmptyLocalVaultModal,
-  openCreateRemoteVaultModal,
-} from "./remote-vault-modals";
+import { openCreateRemoteVaultModal } from "./remote-vault-modals";
 import { hasExistingVaultFiles } from "../../adapters/local-vault-content";
 import { ConnectVaultFlow, type VaultAccessContext } from "./connect-vault-flow";
 import { openConnectVaultModal } from "./connect-vault-modal";
 import type { RemoteVaultPort } from "./ports";
-import { shouldSyncPath, type SyncFileRules } from "@synch/sync-client/core";
 
 // Minimal port of SyncController required by the remote-vault flow.
 export interface RemoteVaultSyncPort {
@@ -23,7 +19,6 @@ export interface SynchRemoteVaultControllerDeps {
   syncController: RemoteVaultSyncPort;
   clearSyncTokenState: () => void;
   getApiBaseUrl: () => string;
-  getSyncFileRules: () => SyncFileRules;
   getStoredRemoteVaultId: () => string | null;
   createVaultAccessContext: () => Promise<VaultAccessContext>;
   hasConnectedRemoteVault: () => boolean;
@@ -77,8 +72,6 @@ export class SynchRemoteVaultController {
           ...context,
           listLegacyVaults: () => this.deps.remoteVaultManager.listRemoteVaults(),
           hasExistingFiles: () => hasExistingVaultFiles(this.deps.plugin.app),
-          confirmPersonalVault: async () => !this.hasSyncableLocalFiles() ||
-            await openConfirmConnectNonEmptyLocalVaultModal(this.deps.plugin.app),
           bootstrap: (input, beforeActivate) => this.deps.remoteVaultManager.bootstrapRemoteVault(input, async () => {
             if (this.deps.hasConnectedRemoteVault()) {
               throw new Error("Disconnect the current vault before connecting another one.");
@@ -119,13 +112,5 @@ export class SynchRemoteVaultController {
       this.deps.clearSyncTokenState();
       await this.deps.resetSyncConnection();
     }
-  }
-
-  private hasSyncableLocalFiles(): boolean {
-    const fileRules = this.deps.getSyncFileRules();
-    const configDir = this.deps.plugin.app.vault.configDir;
-    return this.deps.plugin.app.vault
-      .getFiles()
-      .some((file) => shouldSyncPath(file.path, fileRules, configDir));
   }
 }

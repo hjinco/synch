@@ -274,7 +274,6 @@ export class SynchPluginController implements SynchSettingsController {
       this.clearSyncTokenState();
     },
     getApiBaseUrl: () => this.getApiBaseUrl(),
-    getSyncFileRules: () => this.getSyncFileRules(),
     getStoredRemoteVaultId: () => this.sessionStore.getStoredRemoteVaultId(),
     createVaultAccessContext: () => this.createVaultAccessContext(),
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),

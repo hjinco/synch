@@ -69,7 +69,10 @@ it.each([
     }
     throw new Error(`Unexpected request: ${path}`);
   });
-  vi.spyOn(connectModal, "openConnectVaultModal").mockImplementation((_app, flow) => flow.connect(nextId, password));
+  vi.spyOn(connectModal, "openConnectVaultModal").mockImplementation(async (_app, flow) => {
+    await flow.connect(nextId, password);
+    return true;
+  });
   vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockResolvedValue();
   const startTransport = vi.spyOn(SyncEngine.prototype, "startAutoSync").mockResolvedValue(true);
   const syncTransport = vi.spyOn(SyncEngine.prototype, "syncNow").mockResolvedValue(true);

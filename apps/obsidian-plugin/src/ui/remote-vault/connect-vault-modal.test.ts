@@ -33,7 +33,7 @@ function setup(status: "active" | "pending_key" = "active") {
     localRequest: vi.fn(async (): Promise<VaultKeyRequest | null> => null),
     verificationCode: vi.fn(async () => "verified-local-code"),
     request: vi.fn(async () => {}),
-    connect: vi.fn(async () => true),
+    connect: vi.fn(async () => {}),
   };
   const open = () => openConnectVaultModal(new App(), flow as unknown as ConnectVaultFlow, null);
   async function selectTeamVault() {
@@ -120,7 +120,7 @@ describe("connect vault onboarding", () => {
 
   it("cannot cancel, change the selected vault, or submit twice while connecting", async () => {
     const { selectTeamVault, flow } = setup();
-    let finish!: (connected: boolean) => void;
+    let finish!: () => void;
     flow.connect.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { result } = await selectTeamVault();
     const submit = button(t("vault.connect")).click();
@@ -130,7 +130,7 @@ describe("connect vault onboarding", () => {
     expect(getOpenModals()).toHaveLength(1);
     await button(t("vault.connect")).click();
     expect(flow.connect).toHaveBeenCalledOnce();
-    finish(true);
+    finish();
     await submit;
     await expect(result).resolves.toBe(true);
   });

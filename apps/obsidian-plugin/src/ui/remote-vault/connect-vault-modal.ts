@@ -236,7 +236,8 @@ export class ConnectVaultModal extends Modal {
     let confirmation = "";
     let submitButton: ButtonComponent;
     const submit = async (): Promise<void> => {
-      this.connected = await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
+      await this.flow.connect(vaultId, password, enrollment ? confirmation : undefined);
+      this.connected = true;
     };
     this.row("synch-connect-field")
       .setName(t(enrollment ? "sharing.setPassword" : "vault.password"))
