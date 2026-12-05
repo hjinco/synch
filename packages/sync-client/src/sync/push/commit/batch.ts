@@ -1,14 +1,13 @@
+import { isCurrentMutation } from "../../store/mutation-version";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
-import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
 import { syncStateCoordinator, syncStateKeys, withSyncState } from "../../state/concurrency/coordinator";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { createAliasLookup } from "../../vault/path-aliases";
-import type { SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
+import type { DeviceFileExclusion, SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
 import type { PreparedPushMutation } from "../types";
-import { isCurrentMutation } from "../selection/pending";
 import type { RejectedCommit } from "./protocol";
 import type { PushMutationCommitter } from "./committer";
 
@@ -19,7 +18,7 @@ export interface Committable {
 }
 
 type DeleteStore = Pick<SyncStore, "getDirtyEntryMutation" | "getLocalStateByPath" | "listLocalStates">;
-type Deferral = "restored" | "superseded" | "excluded";
+export type Deferral = "restored" | "superseded" | "excluded";
 type DeferMutation = (mutation: PendingMutationRow, path: string, reason: Deferral) => void;
 
 async function verifyBatch(
@@ -91,7 +90,7 @@ export async function commitBatch({
   store: DeleteStore & Pick<SyncStore, "getEntryById" | "getEntryByPath" | "applyAcceptedPushBatch">;
   remoteVaultKey: Uint8Array;
   committable: Committable[];
-  mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "forgetRemotelyStagedBlobIfMissing">;
+  mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "planRejectedCommit">;
   assertUploadAllowed: (path: string) => void;
   lookupFile?: SyncVaultScanner["lookupFile"];
   vault: SyncVaultPathAliases;
@@ -187,9 +186,8 @@ export async function commitBatch({
     callbacks.onFileSyncCompleted?.({ operation: mutation.op, path: metadata.path, revision: acceptedRevision });
   }
 
-  for (const { mutation, result } of rejectedPushMutations) {
-    mutationCommitter.forgetRemotelyStagedBlobIfMissing(result, mutation.blobId);
-  }
-
-  return { accepted, rejected: rejectedPushMutations };
+  const rejected = rejectedPushMutations.map(item => ({
+    ...item, action: mutationCommitter.planRejectedCommit(item.mutation, item.result),
+  }));
+  return { accepted, rejected };
 }

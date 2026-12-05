@@ -38,6 +38,23 @@ async function seedUnpushedFile(store: SyncStore, hash: string, size?: number) {
 }
 
 describe("SyncPullService path conflicts", () => {
+  it("checks excluded paths again when a conflict name is reserved in the same window", async ({ store }) => {
+    const excluded = conflictPath.replace(".md", "-2.md");
+    const available = conflictPath.replace(".md", "-3.md");
+    const adapter = { ...createVaultAdapter(), isExcludedPath: async (path: string) => path === excluded };
+    const { session, blobClient } = await servePage(3, [
+      { ...testFile("a", sharedPath), cursor: 1, body: "first" },
+      { ...testFile("b", sharedPath), cursor: 2, body: "second" },
+      { ...testFile("c", sharedPath), cursor: 3, body: "third" },
+    ]);
+    const service = createPullService(store, adapter, { blobClient, now: conflictTimestamp });
+    await service.pullOnce(session);
+    expect(adapter.text(sharedPath)).toBe("first");
+    expect(adapter.text(conflictPath)).toBe("second");
+    expect(adapter.text(excluded)).toBeNull();
+    expect(adapter.text(available)).toBe("third");
+  });
+
   it("keeps only the latest remote version when vault config entries share a path", async ({ store }) => {
     const path = ".obsidian/graph.json";
     const adapter = {

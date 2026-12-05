@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
-import { SyncEngine, type SyncEngineDeps } from "@synch/sync-client/engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
+import * as client from "@synch/sync-client";
+import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-client/runtime";
 import { createTestSyncStore } from "@synch/sync-client/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
@@ -10,12 +10,21 @@ import { FilesystemVault } from "./vault";
 import { SyncMetrics } from "./metrics";
 import { directScenario, type Scenario } from "./profiles";
 
+// The comparison driver runs this same file against historical checkouts.
+function runtimeConstructor(exports: { SyncRuntime?: typeof SyncRuntime; SyncEngine?: typeof SyncRuntime }) {
+  const Runtime = exports.SyncRuntime ?? exports.SyncEngine;
+  if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
+  return Runtime;
+}
+
+const Runtime = runtimeConstructor(client);
+
 export class Device {
   readonly store = createTestSyncStore();
   readonly vault: FilesystemVault;
   private readonly scan = new SyncMetrics();
   readonly metrics = new SyncMetrics();
-  readonly engine: SyncEngine;
+  readonly runtime: SyncRuntime;
   readonly errors: string[] = [];
   private deferred = true;
   private measuring = false;
@@ -67,7 +76,7 @@ export class Device {
   constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
     this.vault = new FilesystemVault(directory);
     const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
-    this.engine = new SyncEngine({
+    this.runtime = new Runtime({
       nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       httpClient: { request: async input => {
@@ -79,8 +88,16 @@ export class Device {
       } }, createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
       getApiBaseUrl: () => baseUrl, getSyncToken: () => remote.token(this.localId), invalidateSyncToken() {},
       getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
-      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true }),
-      getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      // Use the same selection for both checkouts, even when product defaults change.
+      getSyncFileRules: () => ({
+        includeImages: true, includeAudio: true, includeVideos: true, includePdf: true,
+        includeOtherFiles: true, excludedFolders: [], includedHiddenFolders: [],
+      }),
+      getVaultConfigSyncRules: () => ({
+        enabled: false, mainSettings: true, appearance: true, themesAndSnippets: true,
+        hotkeys: true, corePluginList: true, corePluginData: true, communityPluginList: false,
+        communityPluginFiles: false, communityPluginData: false,
+      }),
       shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: {
         record: event => { if (this.measuring && event.type === "file_sync_completed") this.metrics.fileCompleted(event.path); },
@@ -89,19 +106,19 @@ export class Device {
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
-    } satisfies SyncEngineDeps);
-    this.engine.setStore(this.store);
+    } satisfies SyncRuntimeDeps);
+    this.runtime.setStore(this.store);
   }
   async initialize(remote: TestVault) {
     this.localId = await this.store.readLocalVaultId();
     await this.store.writeSyncConnection({ localVaultId: this.localId, remoteVaultId: remote.id, lastPulledCursor: 0 });
   }
   async connect() {
-    if (!(await this.engine.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
+    if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
   }
   async queue(paths: string[]) {
     this.scan.start();
-    try { await this.engine.reconcileOnce(); } finally { this.scan.stop(); }
+    try { await this.runtime.reconcileOnce(); } finally { this.scan.stop(); }
     const entries = new Map((await this.store.listEntries()).map(e => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
     if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
@@ -116,10 +133,10 @@ export class Device {
   async sync() {
     this.deferred = false;
     try {
-      if (!(await this.engine.syncNow())) throw new Error("syncNow did not complete successfully");
-      await this.engine.flushDebouncedPushAndWaitForInFlight();
+      if (!(await this.runtime.syncNow())) throw new Error("syncNow did not complete successfully");
+      await this.runtime.flushDebouncedPushAndWaitForInFlight();
       if (this.errors.length) throw new Error(this.errors.join("; "));
-      if (this.engine.hasInFlightSyncWork() || await this.engine.hasPendingMutations()) throw new Error("Sync did not drain");
+      if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");
     } finally { this.deferred = true; }
   }
@@ -137,7 +154,7 @@ export class Device {
       pageRequests: this.pageRequests, downloadRequests: this.downloadRequests, downloadedBytes: this.downloadedBytes };
   }
   async close() {
-    try { await this.engine.dispose(); } finally { this.transport.close(); await this.store.close(); }
+    try { await this.runtime.dispose(); } finally { this.transport.close(); await this.store.close(); }
   }
 }
 function delay(ms: number): Promise<void> | undefined {

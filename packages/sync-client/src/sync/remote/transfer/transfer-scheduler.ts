@@ -18,7 +18,7 @@ interface Lane {
 
 const OBSERVATION_EXPIRY_MS = 10_000;
 
-/** Engine-scoped admission control. Retries remain owned by the sync engine. */
+/** Admission control shared by transfers in one sync runtime. */
 export class TransferScheduler {
   private readonly lanes: Record<TransferDirection, Lane>;
   private closed = false;

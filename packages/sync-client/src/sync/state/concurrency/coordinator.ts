@@ -19,7 +19,7 @@ export interface SyncStateSnapshot {
 }
 
 /**
- * One coordinator per store, shared by standalone services as well as the engine.
+ * One coordinator per store, shared by standalone services and SyncRuntime.
  * Multi-key acquisition is queued atomically, so rename/path-owner dependencies
  * cannot deadlock. Network and byte-budget admission must happen outside run().
  * Snapshots invalidate only related work and retain no historical key versions.

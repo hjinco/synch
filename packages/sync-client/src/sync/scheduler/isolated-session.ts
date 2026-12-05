@@ -4,7 +4,7 @@ type SessionDeps = Pick<SyncAutoLoopDeps, "getApiBaseUrl" | "getSyncToken" | "re
 type PullOnlySessionDeps = SessionDeps & Pick<SyncAutoLoopDeps, "getSyncStore" | "pullOnce">;
 
 /** The caller must stop automatic sync and wait for in-flight work first. */
-export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promise<void> {
+export async function pullWithReadOnlySession(deps: PullOnlySessionDeps, signal: AbortSignal): Promise<void> {
   const store = deps.getSyncStore();
   if (!store) {
     throw new Error("Sync store is not initialized.");
@@ -21,6 +21,7 @@ export async function pullWithReadOnlySession(deps: PullOnlySessionDeps): Promis
 
   const cursor = await store.getCursor();
   await withIsolatedSession(deps, cursor, session => deps.pullOnce(session, "read-only"), {
+    signal,
     cursorMismatchMessage: "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
   });
 }
@@ -30,11 +31,11 @@ export async function withIsolatedSession<T>(
   deps: SessionDeps,
   cursor: number,
   work: (session: SyncRealtimeSession) => Promise<T>,
-  { signal, cursorMismatchMessage }: { signal?: AbortSignal; cursorMismatchMessage?: string } = {},
+  { signal, cursorMismatchMessage }: { signal: AbortSignal; cursorMismatchMessage?: string },
 ): Promise<T> {
   let sessionError: Error | null = null;
   const throwIfSessionFailed = () => {
-    if (signal?.aborted) throw new Error("Sync session was stopped.");
+    if (signal.aborted) throw new Error("Sync session was stopped.");
     if (sessionError) {
       throw sessionError;
     }
@@ -58,6 +59,7 @@ export async function withIsolatedSession<T>(
         sessionError ??= error;
       },
     },
+    signal,
   );
 
   let closed = false;
@@ -66,7 +68,7 @@ export async function withIsolatedSession<T>(
     closed = true;
     session.close();
   };
-  signal?.addEventListener("abort", close, { once: true });
+  signal.addEventListener("abort", close, { once: true });
   try {
     throwIfSessionFailed();
     assertServerCursor(cursor, session.serverCursor, cursorMismatchMessage);
@@ -74,7 +76,7 @@ export async function withIsolatedSession<T>(
     throwIfSessionFailed();
     return result;
   } finally {
-    signal?.removeEventListener("abort", close);
+    signal.removeEventListener("abort", close);
     close();
   }
 }

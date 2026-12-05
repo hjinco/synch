@@ -1,13 +1,14 @@
+import type { SyncConnectionState, SyncEngineContract } from "@synch/sync-engine";
 import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import type { PullMode } from "../pull/types";
-import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../push/pipeline";
+import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../push/types";
 import type { SyncTokenResponse } from "../remote/access/client";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../remote/realtime/protocol";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
-import type { SyncConnectionState } from "./transitions";
 
 export interface SyncAutoLoopDeps {
+  engine: Pick<SyncEngineContract, "dispatch" | "status" | "localChange" | "beginBatch" | "advanceBatch" | "planRetry">;
   getApiBaseUrl: () => string;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
@@ -56,4 +57,9 @@ export type SyncTerminalStopReason =
 
 export interface SyncRealtimeClientLike {
   openSession: SyncRealtimeClient["openSession"];
+}
+
+export function isCurrent(engine: Pick<SyncEngineContract, "status">, generation: number): boolean {
+  const status = engine.status();
+  return status.active && generation === status.generation;
 }

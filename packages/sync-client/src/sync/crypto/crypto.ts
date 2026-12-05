@@ -1,5 +1,5 @@
+import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
-import type { SyncedEntryMetadata } from "../content/content";
 import { parseSyncedEntryMetadata, serializeSyncedEntryMetadata } from "../content/content";
 import { decodeBase64, encodeBase64, randomBytes, toArrayBuffer } from "@synch/vault-crypto";
 

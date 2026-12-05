@@ -1,8 +1,7 @@
 import type { PullConflictEvent } from "../conflict/events";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { DeviceFileExclusion } from "../rules/vault-path-policy";
 import type { SyncStore } from "../store/ports";
-import type { SyncVaultAccess } from "../vault/ports";
+import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;

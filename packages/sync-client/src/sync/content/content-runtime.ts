@@ -22,7 +22,7 @@ export interface IdleContent {
 }
 
 export interface SyncContentRuntimeDeps {
-  /** Shared runtime borrowed from the engine or a standalone service's caller. */
+  /** Shared runtime borrowed from SyncRuntime or a standalone service's caller. */
   contentRuntime: SyncContentRuntime;
 }
 
@@ -34,7 +34,7 @@ export interface SyncContentRuntimeOptions {
 }
 
 /**
- * Shared hashing and working memory admission for a sync engine.
+ * Shared hashing and working memory admission for a sync runtime.
  * It keeps the CPU worker pool and the byte budget separate internally while
  * allowing a file reservation to outlive preparation until its final consumer.
  */

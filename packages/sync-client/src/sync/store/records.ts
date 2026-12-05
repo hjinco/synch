@@ -1,4 +1,4 @@
-import type { SyncedEntryMetadata } from "../content/content";
+import type { LocalEntry, MutationOp, RemoteEntry, SyncedEntryMetadata } from "@synch/sync-engine";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */
@@ -8,26 +8,8 @@ export interface DeferredSyncFile {
   revision: number;
 }
 
-export interface RemoteSyncEntryRow {
-  entryId: string;
-  path: string | null;
-  revision: number;
-  blobId: string | null;
-  hash: string | null;
-  deleted: boolean;
-  updatedAt: number;
-}
-
-export interface LocalSyncEntryRow {
-  entryId: string;
-  path: string | null;
-  blobId: string | null;
-  hash: string | null;
-  deleted: boolean;
-  updatedAt: number;
-  localMtime: number | null;
-  localSize: number | null;
-}
+export type RemoteSyncEntryRow = RemoteEntry;
+export type LocalSyncEntryRow = LocalEntry;
 
 export interface SyncEntryRow extends RemoteSyncEntryRow {
   localMtime: number | null;
@@ -67,7 +49,7 @@ export type PendingMutationBlockedReason = "file_too_large" | "incompatible_path
 export interface PendingMutationRow {
   mutationId: string;
   entryId: string;
-  op: "upsert" | "delete";
+  op: MutationOp;
   status?: "pending" | "blocked";
   blockedReason?: PendingMutationBlockedReason | null;
   blockedEncryptedSizeBytes?: number | null;

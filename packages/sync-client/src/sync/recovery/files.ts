@@ -1,6 +1,6 @@
+import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
-import { isAutoMergeTextPath } from "../conflict/text-merge-policy";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { readVerifiedCiphertext } from "../content-storage/read";

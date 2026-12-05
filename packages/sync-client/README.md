@@ -1,12 +1,16 @@
 # `@synch/sync-client`
 
-Platform-independent client primitives for Synch. This package owns the
-end-to-end encryption model, sync protocol, reconciliation and push/pull
-services, realtime loop, storage contracts, vault filesystem contracts,
-session managers (auth / remote vault), billing status client, shared
-sync status helpers, and the host-agnostic SyncEngine façade.
+Import `SyncRuntime` from `@synch/sync-client/runtime` to run a sync session.
+Each runtime uses one [SyncEngine](../sync-engine/README.md) per vault.
+The engine plans local changes, pull dependencies and uploads, tracks
+scheduled work and calculates safe checkpoints. The runtime executes those
+plans through the host adapters, manages encryption and recovers interrupted
+writes from the store.
 
-It deliberately does not depend on Obsidian, Dexie, Node.js filesystem APIs,
+Import domain types from `@synch/sync-engine` and host settings helpers from
+`@synch/sync-engine/rules`.
+
+The client does not depend on Obsidian, Dexie, Node.js filesystem APIs,
 or an operating-system credential store. A host application supplies those
 capabilities through the exported ports:
 
@@ -37,8 +41,8 @@ exported entry-record helpers expose a file under `src/sync`.
 
 | Entry point | Purpose |
 | --- | --- |
-| `@synch/sync-client/engine` | SyncEngine, change/config source ports, progress and history result types |
-| `@synch/sync-client/core` | Content runtime, crypto, file/config rules and presence types |
+| `@synch/sync-client/runtime` | SyncRuntime, change/config source ports, progress and history result types |
+| `@synch/sync-client/core` | Content runtime, crypto, conflict copy paths and presence types |
 | `@synch/sync-client/store` | Durable sync store contracts and row types |
 | `@synch/sync-client/store/entry-record` | Shared persistence records and transitions for store adapters |
 | `@synch/sync-client/vault` | Vault filesystem ports and safe write helpers |
@@ -55,27 +59,47 @@ exported entry-record helpers expose a file under `src/sync`.
 The package root re-exports the application entry points. Adapter persistence
 helpers and test utilities remain separate opt-in imports.
 
-`SyncEngine` creates and disposes its own `SyncContentRuntime`. If the host
-supplies a runtime, the host owns its disposal.
+`SyncRuntime` defaults to `SyncEngine`. To select another implementation,
+pass an instance implementing `SyncEngineContract` as `deps.engine`.
+Call `await runtime.dispose()` to stop
+the session, wait for pending work and release the engine, including an injected
+one. The host retains ownership of a supplied `SyncContentRuntime`. The runtime
+disposes the content runtime it creates itself.
 
 ## Following a sync
 
-Start at [SyncEngine](src/sync/runtime/sync-engine.ts). The
+Start at [SyncRuntime](src/sync/runtime/sync-runtime.ts). The
 [composition code](src/sync/runtime/composition.ts) connects the services to
-host adapters. Feature modules can run independently of the engine.
+host adapters. [Runtime operations](src/sync/runtime/operations.ts) sequence
+scans, recovery and transfers for the scheduler and version history. When
+constructing standalone services, supply the same engine to all services for
+a vault and dispose it after they finish.
+
+- [Reconcile](src/sync/local/reconcile/reconcile.ts) collects file and store
+  evidence, calls `planReconcile` and applies the resulting mutations under
+  the original scan snapshot.
+- [Pull](src/sync/pull/planning/planner.ts) uses `selectManifest` to resolve
+  competing entries before looking up path owners. It calls `planPull` with
+  those owners and reserves conflict paths against the live vault.
+- [Push](src/sync/push/pipeline.ts) prepares and commits batches.
+  [PushOutcomes](src/sync/push/outcomes.ts) tracks retries and accepted
+  cursors across batches. The engine computes the safe checkpoint.
+- The [scheduler](src/sync/scheduler/loop.ts) asks `beginBatch` for the first
+  action and passes each result to `advanceBatch`. Socket and timer lifetimes
+  stay in the client.
 
 | Area under `src/sync` | Responsibility |
 | --- | --- |
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
-| `scheduler` | Track the connection and active work independently, choose work and schedule retries |
+| `scheduler` | Run the work selected by the engine, manage connections and arm retry timers |
 | `local` | Scan the vault, reconcile changes and record local events |
-| `state` | Coordinate concurrent work, build mutations and track accepted cursors |
+| `state` | Coordinate concurrent work and build encrypted mutations |
 | `push` | Select pending mutations, prepare batches, stage uploads and persist accepted commits |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
-| `conflict` | Decide when to preserve a copy, merge text or report a conflict |
+| `conflict` | Allocate copy paths, write conflict files and define conflict events |
 | `recovery` | Resume interrupted writes from durable journal entries |
 | `history` | List, preview and restore versions and deleted entries |
-| `rules`, `content`, `crypto` | Classify paths, bound memory use, hash content and encrypt sync payloads |
+| `rules`, `content`, `crypto` | Detect selection changes, bound memory use, hash content and encrypt sync payloads |
 | `remote` | Obtain sync access, manage realtime sessions and transfer blobs |
 | `store`, `vault` | Define persistence records, storage operations and filesystem contracts |
 | `diagnostics` | Collect events and derive progress and user-visible status |
@@ -105,9 +129,10 @@ and check that concurrent local edits survive. For large transfers, preserve the
 - [Architecture tests](src/architecture.test.ts) check import cycles, policy
   dependencies, runtime wiring and host access to package exports.
 
-From the workspace root, run the client and both host suites with
+From the workspace root, run the engine, client and both host suites with
 
 ```sh
+pnpm -C packages/sync-engine test --run
 pnpm -C packages/sync-client test --run
 pnpm -C apps/obsidian-plugin test --run
 pnpm -C apps/cli test --run

@@ -6,13 +6,11 @@ import type { SyncTokenResponse } from "../remote/access/client";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
 import type { SyncCursorStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
-import { getSafeCheckpointCursor } from "./checkpoint/cursor";
 import type {
   PullEntryStateApplierDeps,
   PullEntryStateApplyResult,
   PullEntryStateManifestItem,
   PullEntryStateStore,
-  PullEntryStateVaultAdapter,
 } from "./contracts";
 import { createManifestItems } from "./manifest/decode";
 import { loadRecoveryManifest } from "./manifest/recovery";
@@ -43,12 +41,11 @@ export interface PullOnceResult extends PullEntryStateApplyResult {
 export class SyncPullService {
   private checkedSelection?: { store: SyncPullStore; version: number };
   private readonly entryStateApplier: PullEntryStateApplier;
+  private readonly writeRecovery: WriteRecovery;
 
-  constructor(
-    private readonly deps: SyncPullServiceDeps,
-    private readonly writeRecovery = new WriteRecovery(deps),
-  ) {
-    this.entryStateApplier = new PullEntryStateApplier(deps, writeRecovery);
+  constructor(private readonly deps: SyncPullServiceDeps) {
+    this.writeRecovery = new WriteRecovery(deps);
+    this.entryStateApplier = new PullEntryStateApplier(deps, this.writeRecovery);
   }
 
   async recoverPendingWrites(): Promise<void> {
@@ -218,9 +215,10 @@ export class SyncPullService {
     checkSelection();
     this.rememberSelection(store, version, selection);
 
-    cursor = targetCursor ?? cursor;
-    if (cursor > await store.getCursor()) {
-      await store.setCursor(cursor);
+    // An empty final page can still advance the target. A deferred suffix
+    // must survive even if a future planner returns it on the last page.
+    if (targetCursor !== null && targetCursor > cursor) {
+      cursor = await this.checkpointAppliedWindow(store, await store.getCursor(), [], window, targetCursor);
     }
 
     return { cursor, ...totals };
@@ -271,12 +269,12 @@ export class SyncPullService {
     deferred: PullEntryStateManifestItem[],
     finalTargetCursor: number | null,
   ): Promise<number> {
-    const safeCursor = getSafeCheckpointCursor(
-      currentCursor,
-      window,
-      deferred,
-      finalTargetCursor,
-    );
+    const { cursor: safeCursor } = this.deps.engine.checkpoint({
+      kind: "pull", current: currentCursor,
+      window: window.map(item => item.state.updatedSeq),
+      deferred: deferred.map(item => item.state.updatedSeq),
+      target: finalTargetCursor,
+    });
     if (safeCursor <= currentCursor) {
       return currentCursor;
     }
@@ -330,7 +328,6 @@ export class SyncPullService {
   }
 }
 
-export type PullVaultAdapter = PullEntryStateVaultAdapter;
 
 function normalizePositiveInteger(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) {

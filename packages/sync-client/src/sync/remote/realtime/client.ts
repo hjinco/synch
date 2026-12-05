@@ -40,13 +40,14 @@ export class SyncRealtimeClient {
     token: SyncTokenResponse,
     lastKnownCursor: number,
     callbacks: SyncRealtimeCallbacks,
+    signal?: AbortSignal,
   ): Promise<SyncRealtimeSession> {
     const socket = this.webSocketFactory.create(
       toWebSocketUrl(apiBaseUrl, token.vaultId),
       [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],
     );
 
-    await waitForOpen(socket, token.vaultId);
+    await waitForOpen(socket, token.vaultId, signal);
     const state: RealtimeSessionState = {
       storageStatus: {
         storageUsedBytes: 0,
@@ -80,11 +81,15 @@ export class SyncRealtimeClient {
       },
       this.options,
     );
+    const cancel = () => transport.close();
+    signal?.addEventListener("abort", cancel);
     try {
+      if (signal?.aborted) throw new Error("Sync session was stopped.");
       const hello = await transport.request({
         type: "hello",
         lastKnownCursor,
       });
+      if (signal?.aborted) throw new Error("Sync session was stopped.");
       expectReply(hello, "hello_ack", "hello");
       updateStorage(hello.storageStatus, hello.policy);
       transport.startHeartbeat();
@@ -92,6 +97,8 @@ export class SyncRealtimeClient {
     } catch (error) {
       transport.close();
       throw error;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
     }
   }
 }

@@ -1,3 +1,5 @@
+import { SyncEngine, type SyncEngineContract } from "@synch/sync-engine";
+import { withJsonBoundary } from "@synch/sync-engine/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVault, signUp, type TestVault } from "../harness/account";
 import { Device } from "../harness/device";
@@ -21,7 +23,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     devices = [];
     remote = await createVault(server.baseUrl, cookie);
     a = await device("A", remote.key);
-    b = await device("B", await remote.unlock());
+    // Exercise the same encrypted session across a by-value engine boundary on B.
+    b = await device("B", await remote.unlock(), withJsonBoundary(new SyncEngine()));
   });
   afterEach(async context => {
     if (context.task.result?.state === "fail") {
@@ -30,8 +33,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     }
     await Promise.all(devices.map(device => device.close()));
   });
-  async function device(name: string, key: Uint8Array) {
-    const value = new Device(name, server.baseUrl, remote, key);
+  async function device(name: string, key: Uint8Array, engine?: SyncEngineContract) {
+    const value = new Device(name, server.baseUrl, remote, key, engine);
     devices.push(value);
     await value.initialize(remote);
     return value;
@@ -39,7 +42,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
   async function settle(...clients: Device[]) {
     for (const client of clients) await client.sync();
     for (const client of clients) {
-      await expect.poll(() => client.engine.hasPendingMutations()).toBe(false);
+      await expect.poll(() => client.runtime.hasPendingMutations()).toBe(false);
       expect(client.errors).toEqual([]);
     }
   }
@@ -83,14 +86,14 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
       expect(text).not.toContain(path);
       expect(text).not.toContain(secret.trim());
     }
-    const id = await a.engine.getEntryIdForPath(path);
+    const id = await a.runtime.getEntryIdForPath(path);
     const uploads = a.network.uploads.length;
     await a.rename(path, "renamed.md");
     await a.rename("image.png", "Archive/image.png");
     await settle(a, b);
     expect(a.network.uploads).toHaveLength(uploads);
     expect(await b.vault.readBytes("Archive/image.png")).toEqual(new Uint8Array([0, 255, 23, 0, 14]));
-    expect(await b.engine.getEntryIdForPath("renamed.md")).toBe(id);
+    expect(await b.runtime.getEntryIdForPath("renamed.md")).toBe(id);
     expect(await b.vault.exists(path)).toBe(false);
     await a.write("renamed.md", "updated\n");
     await settle(a, b);
@@ -141,7 +144,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
       return read(path);
     });
     b.updateFileRules({ includePdf: true });
-    await expect(b.engine.reconcileOnce()).rejects.toThrow("disk read failed");
+    await expect(b.runtime.reconcileOnce()).rejects.toThrow("disk read failed");
     const downloads = b.network.downloads.length;
     await a.write("other.md", "new realtime update");
     await settle(a);
@@ -150,7 +153,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     expect(b.network.downloads).toHaveLength(downloads);
     faultyDisk.mockRestore();
     b.errors.length = 0;
-    await b.engine.syncNow();
+    await b.runtime.syncNow();
     await expect.poll(() => b.vault.readText("paper.pdf")).toBe("desktop edit");
     const copies = (await b.vault.listFiles()).filter((file) => file.path.includes(".sync-conflict-"));
     expect(await Promise.all(copies.map((file) => b.vault.readText(file.path)))).toEqual(["phone-only edit"]);
@@ -176,7 +179,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
   it("preserves Markdown bytes and the BOM through download, scan and text merge", async () => {
     const encode = (text: string) => new TextEncoder().encode(text);
     await seed("note.md", encode("\uFEFFone\ntwo\nthree\n"));
-    expect((await b.engine.reconcileOnce()).filesQueuedForUpsert).toBe(0);
+    expect((await b.runtime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
     await a.write("note.md", encode("\uFEFFONE\ntwo\nthree\n"));
     // The local edit reaches disk before the receiving device delivers its event.
     await b.vault.writeBinary("note.md", encode("\uFEFFone\ntwo\nTHREE\n"));
@@ -184,7 +187,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     const expected = encode("\uFEFFONE\ntwo\nTHREE\n");
     expect(await a.vault.readBytes("note.md")).toEqual(expected);
     expect(await b.vault.readBytes("note.md")).toEqual(expected);
-    expect((await b.engine.reconcileOnce()).filesQueuedForUpsert).toBe(0);
+    expect((await b.runtime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
     expect([...a.conflicts, ...b.conflicts]).toEqual([]);
   });
 
@@ -220,7 +223,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     }
 
     b.errors.length = 0;
-    await b.engine.reconcileOnce();
+    await b.runtime.reconcileOnce();
     await b.connect();
     await settle(b, a);
     expect(await b.vault.readText(path)).toBe(complete);
@@ -280,15 +283,15 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
 
     it(`preserves identity and content for rename versus edit (${order})`, async () => {
       await seed();
-      const entryId = await a.engine.getEntryIdForPath("note.md");
+      const entryId = await a.runtime.getEntryIdForPath("note.md");
       await a.rename("note.md", "moved.md");
       await b.write("note.md", "edited during rename\n");
       await syncInOrder(...(reversed ? [b, a] as const : [a, b] as const));
       const first = reversed ? b : a;
       const second = reversed ? a : b;
-      const canonicalPath = await first.engine.getPathForEntryId(entryId!);
+      const canonicalPath = await first.runtime.getPathForEntryId(entryId!);
       expect(canonicalPath).toBe(reversed ? "note.md" : "moved.md");
-      expect(await second.engine.getPathForEntryId(entryId!)).toBe(canonicalPath);
+      expect(await second.runtime.getPathForEntryId(entryId!)).toBe(canonicalPath);
       const contents = await Promise.all((await second.vault.listFiles()).map(file => second.vault.readText(file.path)));
       expect(contents.sort()).toEqual(["edited during rename\n", "one\ntwo\nthree\n"]);
       expect((await first.vault.listFiles()).map(file => file.path)).toEqual([canonicalPath]);
@@ -321,7 +324,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     const gate = b.network.holdNextCommit();
     try {
       await b.connect();
-      const syncing = b.engine.syncNow();
+      const syncing = b.runtime.syncNow();
       await expect.poll(() => gate.hasReached(), { timeout: 10_000 }).toBe(true);
       await a.connect(); await settle(a);
       gate.release();
@@ -344,7 +347,7 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     if (failure === "wrong key") b.key = crypto.getRandomValues(new Uint8Array(32));
     else b.network.tamperBlob = true;
     await b.connect();
-    await b.engine.syncNow();
+    await b.runtime.syncNow();
     await expect.poll(() => b.errors.length).toBeGreaterThan(0);
     expect(await b.snapshot()).toEqual(before);
     expect((await b.store.readSyncConnection())?.lastPulledCursor).toBe(checkpoint?.lastPulledCursor);

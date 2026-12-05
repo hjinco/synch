@@ -9,7 +9,7 @@
     "./billing": "./src/billing.ts",
     "./core": "./src/core.ts",
     "./diagnostics": "./src/diagnostics.ts",
-    "./engine": "./src/engine.ts",
+    "./runtime": "./src/runtime.ts",
     "./http": "./src/http.ts",
     "./remote": "./src/remote.ts",
     "./store": "./src/store.ts",
@@ -25,6 +25,7 @@
     "typecheck": "tsgo --noEmit --skipLibCheck"
   },
   "dependencies": {
+    "@synch/sync-engine": "workspace:*",
     "@synch/vault-crypto": "workspace:*"
   },
   "devDependencies": {

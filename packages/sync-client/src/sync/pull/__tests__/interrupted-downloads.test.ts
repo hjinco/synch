@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -59,6 +60,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
     hash,
   });
   const deps = {
+    engine: new SyncEngine(),
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime, getSyncToken: async () => createToken(), vaultAdapter: adapter,
     blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(incoming)) } }),

@@ -1,4 +1,4 @@
-import { isCurrentMutation } from "./pending";
+import { isCurrentMutation } from "../../store/mutation-version";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";

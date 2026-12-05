@@ -5,13 +5,13 @@ Last reviewed on 2026-12-04.
 This document describes how the sync client reads file content, computes
 SHA-256 hashes, and limits concurrent content work. The design keeps CPU
 concurrency and byte-based backpressure separate, while giving one
-SyncEngine a single content runtime shared by push and pull.
+SyncRuntime a single content runtime shared by push and pull.
 
 ## Architecture
 
 ~~~mermaid
 flowchart TD
-    engine[SyncEngine] --> runtime[SyncContentRuntime]
+    engine[SyncRuntime] --> runtime[SyncContentRuntime]
     runtime --> pool[SHA-256 worker pool]
     runtime --> budget[Bytes-in-flight budget]
     engine --> reconcile[Local reconciliation]
@@ -24,7 +24,7 @@ flowchart TD
     recorder --> runtime
 ~~~
 
-For one SyncEngine, push and pull use the same SyncContentRuntime instance.
+For one SyncRuntime, push and pull use the same SyncContentRuntime instance.
 That means they share both the SHA-256 worker pool and the byte budget; a
 pull-specific or push-specific hash pool is not created.
 
@@ -163,12 +163,12 @@ buffers. The Obsidian recovery journal stores binary ciphertext directly.
 
 ## Lifecycle and dependency ownership
 
-SyncEngine creates one runtime unless a `contentRuntime` is injected. It
+SyncRuntime creates one SyncContentRuntime unless a `contentRuntime` is injected. It
 passes that instance to local reconciliation, push, pull, event recording,
 version history, and vault-config reapplication.
 
-The engine owns and disposes a runtime that it created itself. An injected
-runtime is caller-owned and is not disposed by SyncEngine. This keeps tests
+SyncRuntime disposes the content runtime it creates. The caller disposes
+an injected content runtime. This keeps tests
 and explicitly managed hosts able to supply a deterministic hasher or budget
 without creating hidden pools.
 

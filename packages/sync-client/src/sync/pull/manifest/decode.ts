@@ -1,7 +1,8 @@
+import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
 import type { PullEntryStateApplierDeps } from "../contracts";
-import { DEFAULT_PREPARE_CONCURRENCY, type PullEntryStateManifestItem } from "../types";
+import { DEFAULT_PREPARE_CONCURRENCY, requireBlobId, type PullEntryStateManifestItem } from "../types";
 
 export async function createManifestItems(
   deps: Pick<PullEntryStateApplierDeps, "getRemoteVaultKey" | "prepareConcurrency">,
@@ -36,4 +37,25 @@ export async function createManifestItems(
   await Promise.all(Array.from({ length: Math.min(limit, states.length) }, worker));
   if (failure) throw failure.error;
   return items;
+}
+
+export type ValidatedManifestItem = PullEntryStateManifestItem & (
+  | { kind: "live"; metadata: SyncedEntryMetadata & { hash: string } }
+  | { kind: "deleted"; metadata: SyncedEntryMetadata & { hash: null } }
+);
+
+export function validateManifestItem(item: PullEntryStateManifestItem): ValidatedManifestItem {
+  const { state, metadata } = item;
+  if (!state.deleted) {
+    requireBlobId(state);
+    if (!metadata.hash) {
+      throw new Error(`Entry state ${state.entryId}@${state.revision} is missing a hash.`);
+    }
+    return { ...item, kind: "live", metadata: { ...metadata, hash: metadata.hash } };
+  }
+
+  if (metadata.hash !== null) {
+    throw new Error(`Deleted entry state ${state.entryId}@${state.revision} has a hash.`);
+  }
+  return { ...item, kind: "deleted", metadata: { ...metadata, hash: null } };
 }

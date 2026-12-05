@@ -1,21 +1,21 @@
+import type { SyncEngineContract, SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine";
 import type { OfflineDetector } from "../../http/network-status";
 import type { HttpClient } from "../../http/request";
 import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
-import type { SyncConflictPolicy } from "../conflict/conflict-policy";
 import type { SyncContentRuntime, SyncContentRuntimeOptions } from "../content/content-runtime";
 import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
 import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
 import type { SyncTokenResponse } from "../remote/access/client";
 import type { PresenceUpdatedPush, SyncStorageStatus, WebSocketFactory } from "../remote/realtime/protocol";
-import type { SyncFileRules } from "../rules/file-rules";
-import type { VaultConfigSyncRules } from "../rules/vault-config-rules";
 import type { SyncTerminalStopReason } from "../scheduler/contracts";
 import type { SyncVaultAdapter } from "../vault/ports";
 import type { SyncChangeSource } from "./change-source";
 import type { SyncVaultConfigSource } from "./vault-config-source";
 
-export interface SyncEngineDeps {
-  /** Caller-owned when supplied; otherwise the engine creates and disposes it. */
+export interface SyncRuntimeDeps {
+  /** One per runtime. The runtime disposes the supplied engine when its work finishes. */
+  engine?: SyncEngineContract;
+  /** Caller-owned when supplied; otherwise SyncRuntime creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;
   nativeFiles?: SyncContentRuntimeOptions["nativeFiles"];

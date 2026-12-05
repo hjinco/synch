@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy } from "../conflict/conflict-policy";
+import type { SyncConflictPolicy, SyncEngineContract } from "@synch/sync-engine";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncEventRecorderStore } from "../local/events/recorder";
@@ -6,11 +6,10 @@ import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncEntryStore, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
-import type { SyncVaultAccess } from "../vault/ports";
-import type { PathSelection, PullManifestStore } from "./planning/planner";
 import type { PullConflictEvent, PullEntryStateManifestItem, PullMode, PullRollbackEvent } from "./types";
 
 export interface PullEntryStateApplierDeps extends RecoveryDeps, FileSyncCallbacks {
+  engine: Pick<SyncEngineContract, "selectManifest" | "planPull" | "groupPull" | "planConflict" | "mergeText" | "planLocalChange" | "checkpoint">;
   diagnostics?: SyncDiagnostics;
   getConflictPolicy?: () => SyncConflictPolicy;
   eventGate?: SyncEventGateLike;
@@ -30,14 +29,12 @@ export interface PullEntryStateApplyResult {
 
 export type { PullConflictEvent, PullEntryStateManifestItem, PullRollbackEvent };
 
-export type PullEntryStateVaultAdapter = SyncVaultAccess;
-
 export interface PullEntryStateStore
-  extends RecoveryStore, PullManifestStore, SyncEventRecorderStore,
+  extends RecoveryStore, SyncEventRecorderStore,
     Pick<SyncEntryStore, "deleteEntry">,
     Pick<SyncRemoteEntryStore, "clearRemoteState" | "getRemoteStateById">,
     Pick<SyncLocalEntryStore, "clearLocalState" | "getLocalStateById">,
-    Pick<SyncMutationStore, "listDirtyEntries" | "markEntryDirty"> {}
+    Pick<SyncMutationStore, "listDirtyEntries" | "markEntryDirty" | "getDirtyEntryMutation"> {}
 
 export type PullEntryStateWindowApplyResult = PullEntryStateApplyResult & {
   completedStates: Array<{ entryId: string; revision: number }>;
@@ -47,6 +44,6 @@ export type PullEntryStateWindowApplyResult = PullEntryStateApplyResult & {
 export interface PullWindowOptions {
   finalWindow: boolean;
   mode?: PullMode;
-  selection?: PathSelection;
+  selection?: { hasMovedFrom(entryId: string, path: string): Promise<boolean> };
   checkSelection?: () => void;
 }

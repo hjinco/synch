@@ -1,4 +1,3 @@
-import { getDefaultApiBaseUrl, normalizeApiBaseUrl } from "../config";
 import {
   normalizeSyncConflictPolicy,
   type SyncConflictPolicy,
@@ -8,7 +7,8 @@ import {
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   normalizeVaultConfigSyncRules,
   type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
+} from "@synch/sync-engine/rules";
+import { getDefaultApiBaseUrl, normalizeApiBaseUrl } from "../config";
 
 export const SYNCH_SETTINGS_KEY = "settings";
 export const REALTIME_SYNC_INTERVAL_MS = 0;

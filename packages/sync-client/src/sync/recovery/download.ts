@@ -1,6 +1,6 @@
+import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
-import { isAutoMergeTextPath } from "../conflict/text-merge-policy";
 import { decodeUtf8 } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { readVerifiedCiphertext } from "../content-storage/read";

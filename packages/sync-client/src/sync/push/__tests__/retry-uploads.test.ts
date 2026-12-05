@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";
@@ -198,6 +199,7 @@ async function arrangeMovedNote(store: SyncStore) {
   const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploads);
   await service.pushPendingMutations(createPushSession(accept));
   const recorder = new SyncEventRecorder({
+    engine: new SyncEngine(),
     contentRuntime: createTestContentRuntime(),
     getSyncStore: () => store,
     getRemoteVaultKey: () => TEST_VAULT_KEY,

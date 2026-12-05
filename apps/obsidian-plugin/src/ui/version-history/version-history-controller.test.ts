@@ -1,7 +1,7 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
 import { t } from "../../i18n";
 import { getCreatedElementTexts, resetObsidianMocks } from "../../test-stubs/obsidian";
 import type { VersionHistorySyncPort } from "./sync-port";

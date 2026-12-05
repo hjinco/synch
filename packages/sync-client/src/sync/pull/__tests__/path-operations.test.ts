@@ -1,8 +1,8 @@
+import { isPortableVaultPath } from "@synch/sync-engine/rules";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { it } from "../../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import { isPortableVaultPath } from "../../rules/portable-path";
 import { listBlockedSyncFiles } from "../../push/selection/file-size-blocked";
 import {
   collectConflicts,

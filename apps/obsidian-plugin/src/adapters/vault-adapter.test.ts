@@ -1,6 +1,6 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-client/core";
 import { createTestPlugin } from "../test-support/test-plugin";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 

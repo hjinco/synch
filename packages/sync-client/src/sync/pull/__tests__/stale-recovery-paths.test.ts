@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect, vi } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
@@ -129,6 +130,7 @@ describe("stale recovery path owners", () => {
       const committed: string[] = [];
       let published = owner;
       const push = new SyncPushService({
+        engine: new SyncEngine(),
         contentRuntime: createTestContentRuntime(), getSyncStore: () => test.store,
         getSyncToken: async () => createToken(), getRemoteVaultKey: () => TEST_VAULT_KEY,
         fileReader: { readBytes: async (path) => test.adapter.bytes(path)! },

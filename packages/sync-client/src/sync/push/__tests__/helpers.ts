@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../../test-support/fixtures/sync";
 import { testSession } from "../../../test-support/remote/realtime-session";
@@ -7,7 +8,7 @@ import {
   type CommitMutationsResult,
   type SyncRealtimeSession,
 } from "../../remote/realtime/protocol";
-import type { PushPendingMutationsResult } from "../pipeline";
+import type { PushPendingMutationsResult } from "../types";
 import { SyncPushService, type SyncPushServiceDeps } from "../pipeline";
 
 export function createPushSession(
@@ -81,6 +82,7 @@ export function createPushService(
   options: Partial<SyncPushServiceDeps> = {},
 ) {
   return new SyncPushService({
+    engine: new SyncEngine(),
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
     getRemoteVaultKey: () => TEST_VAULT_KEY,

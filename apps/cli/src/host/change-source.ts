@@ -1,13 +1,13 @@
+import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-engine/rules";
 import path from "node:path";
 
 import { watch, type FSWatcher } from "chokidar";
 
-import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-client/core";
 
 import type {
   SyncChangeSource,
   SyncChangeSourceContext,
-} from "@synch/sync-client/engine";
+} from "@synch/sync-client/runtime";
 import { VAULT_TMP_FILE_MARKER, type NodeSyncVaultAdapter } from "./vault-adapter";
 
 const DEFAULT_EVENT_DEBOUNCE_MS = 200;

@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { createDeferred } from "../../../test-support/clock/deferred";
@@ -47,6 +48,7 @@ describe("continuous push", () => {
     let maxOwned = 0;
     const completed: string[] = [];
     const service = new SyncPushService({
+      engine: new SyncEngine(),
       ...deps,
       blobClient: {
         async uploadBlob(_vault, id) {
@@ -80,6 +82,7 @@ describe("continuous push", () => {
       let completed = 0;
       let pulled = false;
       const service = new SyncPushService({
+        engine: new SyncEngine(),
         ...deps,
         blobClient: {
           async uploadBlob() {
@@ -90,6 +93,7 @@ describe("continuous push", () => {
         onFileSyncCompleted() { completed++; },
       });
       const loop = new SyncAutoLoop({
+        engine: new SyncEngine(),
         ...deps,
         getApiBaseUrl: () => "http://127.0.0.1:8787",
         realtimeClient: createRealtimeClient(undefined, (next) => {
@@ -131,7 +135,7 @@ describe("continuous push", () => {
   it("yields without starting files when pull is already pending", async () => {
     const { store, session, deps } = await fixture(1);
     const uploadBlob = vi.fn(async () => {});
-    const service = new SyncPushService({ ...deps, blobClient: { uploadBlob } });
+    const service = new SyncPushService({ engine: new SyncEngine(), ...deps, blobClient: { uploadBlob } });
     expect(await service.pushPendingMutations(session, ignoreProgress, () => true))
       .toMatchObject({ mutationsPushed: 0, hasMore: true });
     expect(uploadBlob).not.toHaveBeenCalled();
@@ -150,7 +154,7 @@ describe("continuous push", () => {
       return list(...args);
     });
     const uploadBlob = vi.fn(async () => {});
-    const service = new SyncPushService({ ...deps, blobClient: { uploadBlob } });
+    const service = new SyncPushService({ engine: new SyncEngine(), ...deps, blobClient: { uploadBlob } });
     const push = service.pushPendingMutations(session, ignoreProgress, () => yielding);
     try {
       await vi.waitFor(() => expect(reading).toBe(true));
@@ -165,6 +169,7 @@ describe("continuous push", () => {
     const { store, session, deps } = await fixture(1);
     let reads = 0;
     const service = new SyncPushService({
+      engine: new SyncEngine(),
       ...deps,
       fileReader: {
         async readBytes() {

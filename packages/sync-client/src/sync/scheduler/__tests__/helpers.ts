@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { vi } from "vitest";
 import type { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { testSession } from "../../../test-support/remote/realtime-session";
@@ -10,7 +11,7 @@ import type {
 } from "../../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "../loop";
-import type { PushPendingMutationsResult } from "../../push/pipeline";
+import type { PushPendingMutationsResult } from "../../push/types";
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},
@@ -68,6 +69,7 @@ export function createAutoLoop(
   options: Partial<SyncAutoLoopDeps> = {},
 ) {
   return new SyncAutoLoop({
+    engine: new SyncEngine(),
     getSyncStore: () => store,
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),

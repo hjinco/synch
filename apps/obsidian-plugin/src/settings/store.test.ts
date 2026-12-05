@@ -1,7 +1,7 @@
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
 import { describe, expect, it, vi } from "vitest";
 
 import type { PluginDataStoreLike } from "../adapters/plugin-data";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 
 import type { SynchPluginSettings } from "./schema";
 import { SYNCH_SETTINGS_KEY } from "./schema";

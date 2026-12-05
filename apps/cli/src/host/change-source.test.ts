@@ -1,13 +1,10 @@
+import { DEFAULT_SYNC_FILE_RULES, type SyncFileRules } from "@synch/sync-engine/rules";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  DEFAULT_SYNC_FILE_RULES,
-  type SyncFileRules,
-} from "@synch/sync-client/core";
-import type { SyncChangeSourceContext } from "@synch/sync-client/engine";
+import type { SyncChangeSourceContext } from "@synch/sync-client/runtime";
 import { NodeFsChangeSource } from "./change-source";
 import { NodeSyncVaultAdapter, VAULT_TMP_FILE_MARKER } from "./vault-adapter";
 

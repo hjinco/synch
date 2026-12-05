@@ -1,9 +1,14 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  type SyncFileRules,
+} from "@synch/sync-engine/rules";
 import { TFile } from "obsidian";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
+import { hashBytes } from "@synch/sync-client/core";
 import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
@@ -13,10 +18,10 @@ import { createTestPlugin } from "../test-support/test-plugin";
 import { t } from "../i18n";
 import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
-import { SyncEngine } from "@synch/sync-client/engine";
+import { SyncRuntime } from "@synch/sync-client/runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 
-const engine = SyncEngine.prototype;
+const engine = SyncRuntime.prototype;
 const unchangedScan = { filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };
 
 describe("SyncController", () => {

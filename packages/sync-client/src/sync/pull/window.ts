@@ -84,7 +84,7 @@ export class PullEntryStateApplier {
     totals: PullEntryStateApplyResult,
   ): Promise<PullEntryStateManifestItem[]> {
     const { plans, deferred, superseded, skipped } = await this.manifestPlanner.planManifest(
-      store, manifest, { deferExternalPathOwners: !options.finalWindow, appliedEntryIds: completed, selection: options.selection },
+      store, manifest, { finalWindow: options.finalWindow, appliedEntryIds: completed, selection: options.selection },
     );
     // A replica may have been edited since a partial pull committed this entry
     // but before it checkpointed the window. Reinstall even a replayed version.
@@ -101,7 +101,7 @@ export class PullEntryStateApplier {
       estimate: number;
       pathsToSnapshot: string[];
     }> = [];
-    for (const group of groupPullApplications(plans, supersededWithPaths, skippedWithPaths)) {
+    for (const group of groupPullApplications(this.deps.engine, plans, supersededWithPaths, skippedWithPaths)) {
       let estimate = 0;
       const supersededPathsToRemove = await this.findSupersededPathsToRemove(store, group.superseded, plans);
       const pathsToSnapshot = options.mode === "read-only" ? [] : uniqueSyncPaths([

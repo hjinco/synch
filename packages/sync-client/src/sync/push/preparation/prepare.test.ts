@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -61,6 +62,7 @@ describe("PushMutationPreparer encrypted payload retention", () => {
       const syncCryptoContext = createSyncCryptoContext(TEST_VAULT_KEY);
       onTestFinished(() => syncCryptoContext.dispose());
       const preparer = new PushMutationPreparer({
+        engine: new SyncEngine(),
         contentRuntime: createTestContentRuntime(),
         syncCryptoContext,
         fileReader: {
@@ -263,6 +265,7 @@ async function createRetryFixture(path: string, cacheMaxBytes?: number) {
   const encrypt = vi.spyOn(crypto, "encryptBlob");
   const upload = vi.fn(async () => {});
   const preparer = new PushMutationPreparer({
+    engine: new SyncEngine(),
     syncCryptoContext: crypto,
     contentRuntime,
     fileReader: { readBytes: async () => bytes },

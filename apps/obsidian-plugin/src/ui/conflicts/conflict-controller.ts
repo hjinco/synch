@@ -1,5 +1,5 @@
+import { getConflictOriginalPath, isImagePath } from "@synch/sync-engine/rules";
 import { TFile, TFolder, type Plugin, type WorkspaceLeaf } from "obsidian";
-import { getConflictOriginalPath, isImagePath } from "@synch/sync-client/core";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
 import {

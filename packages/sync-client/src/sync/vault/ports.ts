@@ -1,3 +1,9 @@
+import type { LocalFileStat } from "@synch/sync-engine";
+
+/** Rule-only decisions are stable until the rules change. An asynchronous
+ * decision can depend on the current spelling of a folder on disk. */
+export type DeviceFileExclusion = (path: string) => boolean | Promise<boolean>;
+
 export interface SyncVaultWriter {
   exists(path: string): Promise<boolean>;
   mkdir(path: string): Promise<void>;
@@ -8,10 +14,8 @@ export interface SyncVaultWriter {
   isProtectedVaultPath?(path: string): boolean;
 }
 
-export interface SyncVaultFile {
+export interface SyncVaultFile extends LocalFileStat {
   path: string;
-  mtime: number;
-  size: number;
   readBytes(): Promise<Uint8Array>;
 }
 

@@ -1,7 +1,8 @@
+import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import type { PullConflictEvent } from "../conflict/events";
 export { type PullConflictEvent } from "../conflict/events";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
-import type { HashedBytes, SyncedEntryMetadata } from "../content/content";
+import type { HashedBytes } from "../content/content";
 import type { RemoteEntryState } from "../remote/changes";
 import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "../store/records";
 

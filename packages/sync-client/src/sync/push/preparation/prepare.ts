@@ -1,9 +1,7 @@
-import { canSkipHash } from "../../state/entry/local";
-import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
-import type { SyncedEntryMetadata } from "../../content/content";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
+import { isAutoMergeTextPath, isPortableVaultPath } from "@synch/sync-engine/rules";
+import { isCurrentMutation } from "../../store/mutation-version";
+import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import type { SyncTokenResponse } from "../../remote/access/client";
-import { isPortableVaultPath } from "../../rules/portable-path";
 import { SyncStateChangedError } from "../../errors";
 import {
   syncStateCoordinator,
@@ -13,7 +11,7 @@ import {
 import { buildLocalFileUpsert } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { PendingMutationRow } from "../../store/records";
-import { toCommitPayload } from "../commit/protocol";
+import { mutationContent, toCommitPayload } from "../commit/protocol";
 import type { PreparePushMutationResult, PushMutationDeps, PushMutationStore } from "../types";
 import type { ChangedContent } from "../../content-storage/payload";
 import { checkStoredLimit, fileSizes } from "../../content-storage/sizes";
@@ -37,7 +35,7 @@ export class PushMutationPreparer {
 
     onMetadataReady?.(metadata);
 
-    if (this.deps.isDeviceMutationExcluded?.(metadata.path) || await this.deps.isExcludedAlias?.(metadata.path)) {
+    if (this.deps.isDeviceFileExcluded?.(metadata.path) || await this.deps.isExcludedAlias?.(metadata.path)) {
       // Reconciliation owns the local baseline and can see replacement files.
       return { kind: "deferred" };
     }
@@ -94,20 +92,21 @@ export class PushMutationPreparer {
     const plaintextBytes = stat?.size ?? await this.getFileSize(store, mutation, path);
     // Use the same evidence as reconciliation before trusting a cached hash.
     const oversized = stat && checkStoredLimit(fileSizes(stat.size), maxFileSizeBytes);
-    if (stat && oversized) {
-      const local = await store.getLocalStateById(mutation.entryId);
-      if (local?.path === path && local.hash === mutation.hash && canSkipHash(local, stat)) {
-        await this.blockUpsert(store, mutation, {
-          reason: "file_too_large", storedBytes: oversized.storedBytes, maxStoredBytes: maxFileSizeBytes,
-        });
-        return { kind: "blocked", reason: "file_too_large" };
-      }
+    const plan = this.deps.engine.planUpload({
+      mutation: mutationContent(mutation), path, stat: stat ?? null, oversized: !!oversized,
+      local: oversized ? await store.getLocalStateById(mutation.entryId) : null,
+    });
+    if (oversized && plan.blockOversized) {
+      await this.blockUpsert(store, mutation, {
+        reason: "file_too_large", storedBytes: oversized.storedBytes, maxStoredBytes: maxFileSizeBytes,
+      });
+      return { kind: "blocked", reason: "file_too_large" };
     }
 
     const upload = await reserveContentUpload(this.deps, {
       vaultId: token.vaultId, blobId, encryptedMetadata: mutation.encryptedMetadata,
       path, plaintextBytes, expectedHash: mutation.hash, maxStoredBytes: maxFileSizeBytes,
-      reuseBase: referencesBaseBlob(mutation), retainCiphertext: isAutoMergeTextPath(path),
+      reuseBase: plan.reuseBase, retainCiphertext: isAutoMergeTextPath(path),
     });
     let retained = false;
     const snapshot = syncStateCoordinator(store).watch();

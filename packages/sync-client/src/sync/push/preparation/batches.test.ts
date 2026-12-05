@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { expect, it, vi } from "vitest";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { preparePushBatches } from "./batches";
@@ -6,19 +7,20 @@ it("commits ready work without waiting for the timer when it owns the next reade
   vi.useFakeTimers();
   const runtime = new SyncContentRuntime({ maxBytesInFlight: 1 });
   let loaded = false;
-  const batches = preparePushBatches(
-    { setTimeout, clearTimeout },
-    async () => {
+  const batches = preparePushBatches({
+    engine: new SyncEngine(),
+    timers: { setTimeout, clearTimeout },
+    load: async () => {
       if (loaded) return [];
       loaded = true;
       return [{ entryId: "first" }, { entryId: "second" }];
     },
-    2,
-    async item => ({ ...item, reservation: await runtime.reserve(1) }),
-    () => false,
-    item => item.reservation.release(),
-    () => runtime.hasWaitingReservations,
-  );
+    concurrency: 2,
+    prepare: async item => ({ ...item, reservation: await runtime.reserve(1) }),
+    shouldYield: () => false,
+    dispose: item => item.reservation.release(),
+    hasWaitingReservations: () => runtime.hasWaitingReservations,
+  });
   const received: string[] = [];
   const drain = (async () => {
     for await (const batch of batches) received.push(...batch.map(item => item.entryId));

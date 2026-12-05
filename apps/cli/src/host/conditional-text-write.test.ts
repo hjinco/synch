@@ -1,10 +1,12 @@
+import { SyncEngine } from "@synch/sync-engine";
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES, SyncContentRuntime } from "@synch/sync-client/core";
+import { SyncContentRuntime } from "@synch/sync-client/core";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
 import {
@@ -148,7 +150,7 @@ it("preserves a deletion after a completed install interrupted during cleanup", 
   await expect(fs.stat(note)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it.each(["EOPNOTSUPP", "EXDEV"])("leaves the source for the engine to preserve on %s", async (code) => {
+it.each(["EOPNOTSUPP", "EXDEV"])("leaves the source for the runtime to preserve on %s", async (code) => {
   const error = Object.assign(new Error("unsupported filesystem"), { code });
   if (code === "EXDEV") vi.spyOn(fs, "rename").mockRejectedValueOnce(error);
   else vi.spyOn(fs, "link").mockRejectedValueOnce(error);
@@ -168,6 +170,7 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
   const blobs: Record<string, Uint8Array> = {};
   function createService() {
     return new SyncPullService({
+      engine: new SyncEngine(),
       contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
       getSyncToken: async () => createToken(), vaultAdapter: adapter, blobClient: createBlobClient({ blobs }),
     });

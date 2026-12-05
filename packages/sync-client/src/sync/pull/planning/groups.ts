@@ -1,3 +1,4 @@
+import type { SyncEngineContract } from "@synch/sync-engine";
 import { syncStateKeys, type SyncStateResources } from "../../state/concurrency/coordinator";
 import type {
   PlannedEntryState,
@@ -59,6 +60,7 @@ export class PullApplicationTargets {
  * skipped remote updates must never invalidate another group's preparation.
  */
 export function groupPullApplications(
+  engine: Pick<SyncEngineContract, "groupPull">,
   plans: PlannedEntryState[],
   superseded: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,
   skipped: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,
@@ -80,32 +82,19 @@ export function groupPullApplications(
       resources: { entryIds: [item.state.entryId], paths: [item.metadata.path, existingPath] },
     })),
   ];
-  const parent = nodes.map((_, index) => index);
-  const root = (index: number): number => {
-    if (parent[index] !== index) parent[index] = root(parent[index]);
-    return parent[index];
-  };
-  const owners = new Map<string, number>();
-  nodes.forEach((node, index) => {
-    for (const key of syncStateKeys(node.resources)) {
-      const owner = owners.get(key);
-      if (owner !== undefined) parent[root(index)] = root(owner);
-      else owners.set(key, index);
+  const groups = engine.groupPull(nodes.map(node => syncStateKeys(node.resources)));
+  return groups.map(indices => {
+    const group: PullApplicationGroup = {
+      plans: [], superseded: [], skipped: [], targets: new PullApplicationTargets(),
+    };
+    for (const index of indices) {
+      const node = nodes[index];
+      if (node.kind === "plan") group.plans.push(node.item);
+      else group[node.kind].push(node.item);
+      group.targets.includeManifestItem(node.kind, node.resources);
     }
+    return group;
   });
-  const groups = new Map<number, PullApplicationGroup>();
-  nodes.forEach((node, index) => {
-    const id = root(index);
-    let group = groups.get(id);
-    if (!group) {
-      group = { plans: [], superseded: [], skipped: [], targets: new PullApplicationTargets() };
-      groups.set(id, group);
-    }
-    if (node.kind === "plan") group.plans.push(node.item);
-    else group[node.kind].push(node.item);
-    group.targets.includeManifestItem(node.kind, node.resources);
-  });
-  return [...groups.values()];
 }
 
 /** State dependencies include historical paths for ownership coordination.

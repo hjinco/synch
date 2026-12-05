@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
@@ -31,7 +32,7 @@ async function fixture(remote = "Remote title\n\noriginal line\n", path = "note.
   const store = createTestSyncStore();
   const adapter = createVaultAdapter({ [path]: base });
   const contentRuntime = createTestContentRuntime();
-  const deps = { contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY };
+  const deps = { engine: new SyncEngine(), contentRuntime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY };
   await store.upsertEntry(
     syncedEntry({ entryId: "note", path, revision: 2, blobId: "base", hash: await hashText(base) }),
   );

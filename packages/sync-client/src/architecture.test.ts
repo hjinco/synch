@@ -130,7 +130,7 @@ it("keeps host code, tests, public facades and runtime wiring outside feature mo
   const violations: string[] = [];
   for (const [path, deps] of graph) {
     for (const { name } of deps) {
-      const external = !graph.has(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
+      const external = !graph.has(name) && !["@synch/sync-engine", "@synch/sync-engine/rules"].includes(name) && !/^@synch\/vault-crypto(\/|$)/.test(name);
       const facade = path.includes("/") && !name.includes("/");
       const wiring =
         path.includes("/") && !path.startsWith("sync/runtime/") && name.startsWith("sync/runtime/");
@@ -141,24 +141,46 @@ it("keeps host code, tests, public facades and runtime wiring outside feature mo
   expect(violations).toEqual([]);
 });
 
-it("keeps policy decisions independent of runtime implementations", () => {
+it("selects the engine implementation only when composing the runtime", () => {
+  for (const [path, deps] of graph) {
+    if (path === "sync/runtime/composition.ts") continue;
+    expect(deps.filter(dep => dep.name === "@synch/sync-engine" && !dep.typeOnly), path).toEqual([]);
+  }
+});
+
+it("keeps the engine self-contained, including type imports", () => {
+  const engine = resolve(src, "../../sync-engine/src");
+  const files = globSync("**/*.ts", { cwd: engine }).filter(path => !testOnly(path) && !path.startsWith("testing/"));
+  expect(files).toContain("index.ts");
+  const sources = new Set(files.map(path => resolve(engine, path)));
+  const edges = new Map<string, Set<string>>();
+  for (const file of sources) {
+    const imports = new Set<string>();
+    for (const { name } of dependencies(file, readFileSync(file, "utf8"))) {
+      const dependency = target(file, name);
+      if (!dependency || !sources.has(dependency)) throw new Error(file + " -> " + name);
+      if (file.startsWith(resolve(engine, "contracts") + sep) &&
+          !dependency.startsWith(resolve(engine, "contracts") + sep)) {
+        throw new Error("Engine contracts must be independent of implementations: " + name);
+      }
+      imports.add(dependency);
+    }
+    edges.set(file, imports);
+  }
+  checkCycles(edges);
+});
+
+it("keeps client policies independent of runtime implementations", () => {
   // Every value dependency must itself be a policy. Types may describe inputs from any module.
   const policies = new Set([
     ...Array.from(graph.keys()).filter((path) => path.startsWith("sync/rules/")),
     "auth/session.ts",
-    "sync/conflict/conflict-policy.ts",
-    "sync/conflict/text-merge-policy.ts",
-    "sync/pull/planning/ownership.ts",
     "sync/push/preparation/batches.ts",
-    "sync/scheduler/retry.ts",
-    "sync/scheduler/scheduling.ts",
-    "sync/scheduler/transitions.ts",
-    "sync/state/cursor/accepted.ts",
   ]);
   for (const path of policies) {
     expect(graph.has(path), path).toBe(true);
     expect(
-      graph.get(path)?.filter((dep) => !dep.typeOnly && !policies.has(dep.name)),
+      graph.get(path)?.filter((dep) => !dep.typeOnly && dep.name !== "@synch/sync-engine" && !policies.has(dep.name)),
       path,
     ).toEqual([]);
   }

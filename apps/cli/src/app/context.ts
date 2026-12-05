@@ -1,3 +1,9 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  type SyncFileRules,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  type VaultConfigSyncRules,
+} from "@synch/sync-engine/rules";
 import { totalmem } from "node:os";
 import { resolveSyncMemoryBudget } from "@synch/sync-client/core";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
@@ -9,21 +15,15 @@ import {
   SyncTokenManager,
 } from "@synch/sync-client/remote";
 
-import {
-  DEFAULT_SYNC_FILE_RULES,
-  type SyncFileRules,
-  DEFAULT_VAULT_CONFIG_SYNC_RULES,
-  type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
 
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 
 import {
-  SyncEngine,
+  SyncRuntime,
   type SyncTerminalStopReason,
   type UserVisibleSyncProgress,
   type UserVisibleSyncState,
-} from "@synch/sync-client/engine";
+} from "@synch/sync-client/runtime";
 
 import { CLI_CLIENT_ID, CLI_VERSION, DEFAULT_CONFIG_DIR_NAME, resolveApiBaseUrl } from "../config";
 import { NodeFsChangeSource } from "../host/change-source";
@@ -65,7 +65,7 @@ export class CliAppContext {
   readonly diagnostics = new InMemorySyncDiagnostics(`cli/${CLI_VERSION}`);
   readonly vaultAdapter: NodeSyncVaultAdapter;
   readonly changeSource: NodeFsChangeSource;
-  readonly engine: SyncEngine;
+  readonly runtime: SyncRuntime;
 
   syncStatus: UserVisibleSyncState = "not_ready";
   syncProgress: UserVisibleSyncProgress = { completedEntries: 0, totalEntries: 0 };
@@ -142,7 +142,7 @@ export class CliAppContext {
       getApiBaseUrl: () => this.apiBaseUrl,
       getAuthSessionToken: () => this.authManager.getAuthSessionToken(),
       getRemoteVaultId: () => this.remoteVaultManager.getRemoteVaultId(),
-      getLocalVaultId: async () => await this.engine.readLocalVaultId(),
+      getLocalVaultId: async () => await this.runtime.readLocalVaultId(),
       syncAccessClient: new SyncAccessClient(defaultHttpClient),
     });
 
@@ -166,7 +166,7 @@ export class CliAppContext {
       },
     });
 
-    this.engine = new SyncEngine({
+    this.runtime = new SyncRuntime({
       maxBytesInFlight: resolveSyncMemoryBudget({ totalMemoryBytes: totalmem(), isMobile: false }),
       vaultAdapter: this.vaultAdapter,
       vaultConfigSource,
@@ -307,19 +307,19 @@ export class CliAppContext {
     if (!this.store) {
       await this.vaultAdapter.recoverInterruptedWrites();
       this.store = SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
-      this.engine.setStore(this.store);
+      this.runtime.setStore(this.store);
     }
-    await this.engine.getOrCreateLocalVaultId(remoteVaultId);
+    await this.runtime.getOrCreateLocalVaultId(remoteVaultId);
   }
 
   async close(): Promise<void> {
     this.changeSource.stop();
-    this.engine.stopAutoSync();
+    this.runtime.stopAutoSync();
     // Finish writes while the store is open and the vault lock is still held.
-    await this.engine.flushDebouncedPushAndWaitForInFlight();
-    await this.engine.dispose();
-    if (this.engine.hasStore()) {
-      await this.engine.closeStore();
+    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.dispose();
+    if (this.runtime.hasStore()) {
+      await this.runtime.closeStore();
     } else {
       await this.store?.close();
     }

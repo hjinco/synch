@@ -1,4 +1,6 @@
-import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
+import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { isCurrentMutation } from "../../store/mutation-version";
+import type { RejectionPlan } from "@synch/sync-engine";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
@@ -7,8 +9,7 @@ import {
   SyncRealtimeError,
 } from "../../remote/realtime/protocol";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
-import { staleRevisionDirection, type RejectedCommit } from "./protocol";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
+import { mutationContent, type RejectedCommit } from "./protocol";
 import type {
   PreparedPushMutation,
   PushConflictEvent,
@@ -17,13 +18,15 @@ import type {
   PushMutationStore,
 } from "../types";
 
-function isMissingBlob({ code }: RejectedCommit): boolean {
-  return code === "blob_not_staged" || code === "blob_not_found";
+// WebSocket replies can contain invalid revision values. A comparison can
+// clear a pending mutation, so only pass verified revisions to the engine.
+function readRevision(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 export class PushMutationCommitter {
   constructor(private readonly deps: Pick<PushMutationDeps,
-    "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
+    "engine" | "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
   >) {}
 
   async handleRejectedPreparedMutation(
@@ -31,14 +34,14 @@ export class PushMutationCommitter {
     mutation: PendingMutationRow,
     rejected: RejectedCommit,
     path: string,
+    action: RejectionPlan["action"],
   ): Promise<PushMutationRejectionResult> {
-    const ahead = staleRevisionDirection(rejected);
-    if (ahead === "remote") return { status: "stale" };
-    if (ahead === "local") {
+    if (action === "stale") return { status: "stale" };
+    if (action === "conflict") {
       const event = await this.handleLocalAheadConflict(store, mutation, path);
       if (event) return { status: "conflict", conflictsCreated: event.conflictPath ? 1 : 0 };
     }
-    if (isMissingBlob(rejected) && referencesBaseBlob(mutation)) {
+    if (action === "replace-base") {
       await this.replaceMissingBaseBlob(store, mutation, path);
       return { status: "retry" };
     }
@@ -135,10 +138,17 @@ export class PushMutationCommitter {
     this.deps.blobRetryCache?.delete(blobId);
   }
 
-  forgetRemotelyStagedBlobIfMissing(rejected: RejectedCommit, blobId: string | null): void {
-    if (blobId && isMissingBlob(rejected)) {
-      this.forgetStagedBlob(blobId);
-    }
+  planRejectedCommit(
+    mutation: PendingMutationRow,
+    rejected: RejectedCommit & { details?: Pick<RejectedCommit, "expectedBaseRevision" | "receivedBaseRevision"> },
+  ): RejectionPlan["action"] {
+    const plan = this.deps.engine.planRejection({
+      mutation: mutationContent(mutation), code: rejected.code,
+      expected: readRevision(rejected.expectedBaseRevision ?? rejected.details?.expectedBaseRevision),
+      received: readRevision(rejected.receivedBaseRevision ?? rejected.details?.receivedBaseRevision),
+    });
+    if (plan.forgetBlob && mutation.blobId) this.forgetStagedBlob(mutation.blobId);
+    return plan.action;
   }
 
   private async writeConflictCopy(path: string, bytes: Uint8Array): Promise<string> {

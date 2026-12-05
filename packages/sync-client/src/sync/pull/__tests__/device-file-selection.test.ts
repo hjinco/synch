@@ -1,9 +1,11 @@
+import { SyncEngine } from "@synch/sync-engine";
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+} from "@synch/sync-engine/rules";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
-import { isExcludedByDeviceFileRules } from "../../rules/vault-path-policy";
 import { SyncLocalReconcileService } from "../../local/reconcile/reconcile";
 import { SyncPullService } from "../pipeline";
 import { SyncPushService } from "../../push/pipeline";
@@ -26,10 +28,16 @@ function setup() {
   const client = createBlobClient({ blobs });
   const download = vi.spyOn(client, "downloadBlob");
   const fileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Archive"], includePdf: false };
-  const excludes = (path: string) => isExcludedByDeviceFileRules(path, {
+  const rules = {
     configDir: ".obsidian", vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES, fileRules,
-  });
+  };
+  const engine = new SyncEngine();
+  const excludes = (path: string) => {
+    engine.updateRules(rules);
+    return engine.selectPath(path, false).excludedByDevice;
+  };
   const common = {
+    engine,
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     isDeviceFileExcluded: excludes, contentRuntime: createTestContentRuntime(),
   };

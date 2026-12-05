@@ -1,9 +1,5 @@
-import type { UserVisibleSyncProgress } from "@synch/sync-client/engine";
-import type {
-  SyncConflictPolicy,
-  SyncFileRules,
-  VaultConfigSyncRules,
-} from "@synch/sync-client/core";
+import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine/rules";
+import type { UserVisibleSyncProgress } from "@synch/sync-client/runtime";
 import type { AuthReadiness } from "@synch/sync-client/auth";
 import type {
   SynchDeletedFileCursor,

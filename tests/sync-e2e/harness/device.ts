@@ -1,5 +1,5 @@
-import { SyncEngine, type SyncChangeSourceContext, type SyncEngineDeps } from "@synch/sync-client/engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
+import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-client/runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import type { TestVault } from "./account";
@@ -12,15 +12,16 @@ export class Device {
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
-  readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
-  readonly engine: SyncEngine;
+  readonly conflicts: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0][] = [];
+  readonly runtime: SyncRuntime;
   key: Uint8Array;
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, engine?: SyncRuntimeDeps["engine"]) {
     this.key = key;
-    this.engine = new SyncEngine({
+    this.runtime = new SyncRuntime({
+      engine,
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       httpClient: this.network.httpClient, createWebSocket: this.network.createWebSocket,
@@ -33,8 +34,8 @@ export class Device {
       notifyRollbackDetected: event => { this.errors.push(event); },
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     });
-    this.engine.setStore(this.store);
-    this.engine.registerVaultEvents();
+    this.runtime.setStore(this.store);
+    this.runtime.registerVaultEvents();
   }
 
   async initialize(remote: TestVault) {
@@ -43,16 +44,16 @@ export class Device {
   }
   updateFileRules(changes: Partial<typeof this.fileRules>) {
     this.fileRules = { ...this.fileRules, ...changes };
-    this.engine.invalidateDeviceFileRules();
+    this.runtime.invalidateDeviceFileRules();
   }
-  async connect() { await this.engine.startAutoSync(); }
+  async connect() { await this.runtime.startAutoSync(); }
   async disconnect() {
-    await this.engine.flushDebouncedPushAndWaitForInFlight();
-    this.engine.stopAutoSync();
+    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    this.runtime.stopAutoSync();
   }
   async sync() {
-    await this.engine.syncNow();
-    await this.engine.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.syncNow();
+    await this.runtime.flushDebouncedPushAndWaitForInFlight();
     if (this.errors.length) throw new AggregateError(this.errors, `${this.name}: sync failed`);
   }
   async write(path: string, content: string | Uint8Array) {
@@ -81,6 +82,6 @@ export class Device {
       pending: await this.store.listDirtyEntries(100), errors: this.errors.map(String), diagnostics: this.diagnostics.getSnapshot() };
   }
   async close() {
-    try { await this.engine.dispose(); } finally { this.network.close(); await this.store.close(); }
+    try { await this.runtime.dispose(); } finally { this.network.close(); await this.store.close(); }
   }
 }

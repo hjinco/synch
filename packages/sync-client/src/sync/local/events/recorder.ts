@@ -1,9 +1,8 @@
+import type { SyncEngineContract, LocalFileStat } from "@synch/sync-engine";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
-import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
 import { retrySyncStateWork, withSyncState } from "../../state/concurrency/coordinator";
-import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -18,6 +17,7 @@ import type { SyncVaultPathAliases } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 
 export interface SyncEventRecorderDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
+  engine: Pick<SyncEngineContract, "planLocalChange">;
   getSyncStore: () => SyncEventRecorderStore | null;
   getRemoteVaultKey: () => Uint8Array;
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
@@ -172,14 +172,17 @@ export class SyncEventRecorder {
       ? await store.getRemoteStateById(existing.entryId)
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
-    const matched = localStateForMatchingHash(existing, hash, localStat);
-    if (matched && (source !== "rename" || matched.path === path)) {
-      const pending = await store.getDirtyEntryMutation(matched.entryId);
-      if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
-        if (matched !== existing) await store.applyLocalState(matched);
-        return false;
-      }
+    const pending = existing?.hash === hash ? await store.getDirtyEntryMutation(existing.entryId) : null;
+    const action = this.deps.engine.planLocalChange({
+      kind: "upsert", source, path, hash, stat: localStat, existing, base: remote,
+      pending: pending ? { op: pending.op, hash: pending.hash } : null,
+    });
+    if (action.kind === "ignore") return false;
+    if (action.kind === "refresh") {
+      await store.applyLocalState(action.local);
+      return false;
     }
+    if (action.kind !== "upsert") throw new Error("Invalid local upsert plan.");
 
     const queued = await queueLocalFileUpsert(store, {
       remoteVaultKey: this.deps.getRemoteVaultKey(),
@@ -191,7 +194,7 @@ export class SyncEventRecorder {
       base: remote,
       previousLocal: existing,
       hash,
-      requireBaseBlob: source !== "pull" && shouldRequireBaseBlob(path, remote),
+      requireBaseBlob: action.requireBaseBlob,
     }, path, localStat);
     await store.applyLocalState(queued.local);
     return true;
@@ -218,15 +221,17 @@ export class SyncEventRecorder {
       return false;
     }
 
-    await store.markEntryClean(existing.entryId);
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    const deletion = planServerBackedDelete(remote, path, Date.now);
-    if (!deletion) {
+    const action = this.deps.engine.planLocalChange({ kind: "delete", base: remote, path, now: Date.now() });
+    if (action.kind !== "forget" && action.kind !== "delete") throw new Error("Invalid local delete plan.");
+    await store.markEntryClean(existing.entryId);
+    if (action.kind === "forget") {
       await store.deleteEntry(existing.entryId);
       return false;
     }
 
+    const { deletion } = action;
     await store.applyLocalState(deletion.local);
     await queueLocalDeleteMutation(store, {
       ...deletion.mutation,

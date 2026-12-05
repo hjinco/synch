@@ -1,5 +1,5 @@
 import { FileSystemAdapter, Platform, type Plugin } from "obsidian";
-import type { NativeFileAccess } from "@synch/sync-client/engine";
+import type { NativeFileAccess } from "@synch/sync-client/runtime";
 
 export function desktopFiles(plugin: Plugin): (() => Promise<NativeFileAccess>) | undefined {
   if (Platform.isDesktop && Platform.isDesktopApp) {

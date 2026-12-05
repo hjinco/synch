@@ -177,7 +177,7 @@ export class ConditionalTextWriter {
     const target = parentPath && parentStat && parentStat.isDirectory()
       ? path.join(parentPath, path.basename(relativePath)) : null;
     // If another save won the destination, only discard the source we already
-    // staged in the engine journal. Preserve any other displaced editor save.
+    // staged in the runtime journal. Preserve any other displaced editor save.
     if (target && !installed && await linkIfAbsent(source, target)) return;
     const stat = await fs.lstat(source);
     if (target && stat.isFile() && digest(await fs.readFile(source)) === expectedHash) return;
