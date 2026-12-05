@@ -1,6 +1,6 @@
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 
 import { normalizeSynchPluginSettings } from "./schema";
 

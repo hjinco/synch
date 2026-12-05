@@ -1,7 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
 import { SyncEngine, type SyncEngineDeps } from "@synch/sync-client/engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 import { createTestSyncStore } from "@synch/sync-client/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
@@ -79,8 +78,16 @@ export class Device {
       } }, createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
       getApiBaseUrl: () => baseUrl, getSyncToken: () => remote.token(this.localId), invalidateSyncToken() {},
       getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
-      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true }),
-      getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
+      // Use the same selection for both checkouts, even when product defaults change.
+      getSyncFileRules: () => ({
+        includeImages: true, includeAudio: true, includeVideos: true, includePdf: true,
+        includeOtherFiles: true, excludedFolders: [], includedHiddenFolders: [],
+      }),
+      getVaultConfigSyncRules: () => ({
+        enabled: false, mainSettings: true, appearance: true, themesAndSnippets: true,
+        hotkeys: true, corePluginList: true, corePluginData: true, communityPluginList: false,
+        communityPluginFiles: false, communityPluginData: false,
+      }),
       shouldDeferSyncWork: () => this.deferred, hasActiveRemoteVaultSession: () => true, isOffline: () => false,
       diagnostics: {
         record: event => { if (this.measuring && event.type === "file_sync_completed") this.metrics.fileCompleted(event.path); },

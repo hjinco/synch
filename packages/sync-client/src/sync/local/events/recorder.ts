@@ -1,9 +1,13 @@
+import {
+  shouldRequireBaseBlob,
+  localStateForMatchingHash,
+  planServerBackedDelete,
+  type LocalFileStat,
+} from "@synch/sync-engine";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
-import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
 import { retrySyncStateWork, withSyncState } from "../../state/concurrency/coordinator";
-import { localStateForMatchingHash, planServerBackedDelete, type LocalFileStat } from "../../state/entry/local";
 import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -173,10 +177,10 @@ export class SyncEventRecorder {
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
     const matched = localStateForMatchingHash(existing, hash, localStat);
-    if (matched && (source !== "rename" || matched.path === path)) {
-      const pending = await store.getDirtyEntryMutation(matched.entryId);
+    if (matched && (source !== "rename" || matched.local.path === path)) {
+      const pending = await store.getDirtyEntryMutation(matched.local.entryId);
       if (!pending || (pending.op === "upsert" && pending.hash === hash)) {
-        if (matched !== existing) await store.applyLocalState(matched);
+        if (matched.statChanged) await store.applyLocalState(matched.local);
         return false;
       }
     }
@@ -221,7 +225,7 @@ export class SyncEventRecorder {
     await store.markEntryClean(existing.entryId);
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    const deletion = planServerBackedDelete(remote, path, Date.now);
+    const deletion = planServerBackedDelete(remote, path, Date.now());
     if (!deletion) {
       await store.deleteEntry(existing.entryId);
       return false;

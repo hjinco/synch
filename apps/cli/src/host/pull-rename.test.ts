@@ -1,9 +1,10 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine";
 import { SyncEventRecorder, SyncLocalReconcileService, SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_SYNC_FILE_RULES, decryptSyncMetadata, SyncContentRuntime } from "@synch/sync-client/core";
+import { decryptSyncMetadata, SyncContentRuntime } from "@synch/sync-client/core";
 import {
   createBlobClient, createCommit, createRealtimeSession, createToken,
   encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,

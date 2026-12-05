@@ -1,5 +1,5 @@
+import { isNeverSyncReservedPath } from "@synch/sync-engine";
 import { decodeUtf8 } from "../content/content";
-import { isNeverSyncReservedPath } from "../rules/reserved-paths";
 import type { SyncVaultAccess, SyncVaultWriter } from "./ports";
 
 type VaultDestination = Pick<SyncVaultWriter, "exists" | "mkdir" | "isProtectedVaultPath">;

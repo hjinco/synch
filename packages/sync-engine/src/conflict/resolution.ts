@@ -1,5 +1,4 @@
-import type { SyncedEntryMetadata } from "../content/content";
-import type { PendingMutationRow } from "../store/records";
+import type { MutationOp, SyncedEntryMetadata } from "../entries";
 import type { SyncConflictPolicy } from "./conflict-policy";
 
 interface IncomingEntry {
@@ -11,7 +10,7 @@ interface IncomingEntry {
 
 /** Matching metadata alone cannot prove that an editor has finished writing the file. */
 export function comparePendingChange(
-  pending: Pick<PendingMutationRow, "entryId" | "op">,
+  pending: { entryId: string; op: MutationOp },
   metadata: SyncedEntryMetadata,
   incoming: IncomingEntry,
 ): "same-delete" | "verify-file" | "conflict" {
@@ -23,12 +22,12 @@ export function comparePendingChange(
     metadata.hash !== null && metadata.hash === incoming.hash ? "verify-file" : "conflict";
 }
 
-export function needsConflictCopy(policy: SyncConflictPolicy | undefined, op: PendingMutationRow["op"]) {
+export function needsConflictCopy(policy: SyncConflictPolicy | undefined, op: MutationOp) {
   return policy !== "prefer-remote" && op === "upsert";
 }
 
 /** A tombstone's historical path may now belong to a different entry. */
 export function pendingPaths(deleted: boolean, destination?: string | null, existing?: string | null) {
   const paths = deleted ? [existing] : [destination, existing];
-  return new Set(paths.filter((path): path is string => !!path));
+  return [...new Set(paths.filter((path): path is string => !!path))];
 }

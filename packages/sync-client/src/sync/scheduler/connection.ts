@@ -1,3 +1,4 @@
+import { retryDelay, type SyncWork } from "@synch/sync-engine";
 import { remoteVaultUnavailableFromWebSocketClose } from "../../remote-vault/unavailable";
 import {
   SyncRealtimeError,
@@ -9,8 +10,6 @@ import { isSyncPausedClose } from "../remote/sync-pause";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import { assertServerCursor } from "./isolated-session";
-import { retryDelay } from "./retry";
-import type { SyncWork } from "./scheduling";
 import { SyncAutoLoopState } from "./state";
 import { SyncSessionSubscriptions } from "./subscriptions";
 import { AutoSyncTimers } from "./timers";

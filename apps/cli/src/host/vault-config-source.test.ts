@@ -1,9 +1,9 @@
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 import { NodeVaultConfigSource } from "./vault-config-source";
 
 let temporary: string;

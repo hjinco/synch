@@ -1,15 +1,25 @@
-import type { SyncReconcileEntryState, SyncReconcileEntryUpdate } from "../../store/records";
+import type { LocalEntry, RemoteEntry } from "../entries";
+
+interface ScanEntry {
+  entryId: string;
+  remote: RemoteEntry | null;
+  local: LocalEntry | null;
+}
+
+type BaselineUpdate =
+  | { entryId: string; deleteEntry: true }
+  | { entryId: string; clearDirty: true; local: LocalEntry };
 
 /** Undo excluded mutations in the scan snapshot first. If a pending rename
  * vacated a path that has since been reused, compare the bytes now at that path
  * to its original remote entry. No vault files are moved or removed here. */
 export function restoreScanBaselines(
-  excluded: SyncReconcileEntryState[],
-  entries: SyncReconcileEntryState[],
-): Map<string, SyncReconcileEntryUpdate> {
-  const updates = new Map<string, SyncReconcileEntryUpdate>();
-  if (!excluded.length) return updates;
-  const owners = new Map<string, SyncReconcileEntryState>();
+  excluded: readonly ScanEntry[],
+  entries: readonly ScanEntry[],
+): BaselineUpdate[] {
+  if (!excluded.length) return [];
+  const updates = new Map<string, BaselineUpdate>();
+  const owners = new Map<string, ScanEntry>();
   for (const entry of entries) {
     if (entry.local?.path && !entry.local.deleted) owners.set(entry.local.path, entry);
   }
@@ -26,7 +36,7 @@ export function restoreScanBaselines(
       local: { ...remote, localMtime: null, localSize: null },
     });
     const owner = !remote.deleted && remote.path ? owners.get(remote.path) : undefined;
-    if (owner && owner !== entry) queue.push(owner);
+    if (owner && owner.entryId !== entry.entryId) queue.push(owner);
   }
-  return updates;
+  return [...updates.values()];
 }

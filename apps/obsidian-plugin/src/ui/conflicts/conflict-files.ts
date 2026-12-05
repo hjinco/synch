@@ -1,4 +1,4 @@
-import { getConflictOriginalPath } from "@synch/sync-client/core";
+import { getConflictOriginalPath } from "@synch/sync-engine";
 
 import type { SynchConflictFile } from "../contracts";
 

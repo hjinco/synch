@@ -1,3 +1,9 @@
+import {
+  classifySyncPath,
+  isExcludedByDeviceFileRules,
+  shouldApplyRemoteVaultPath,
+  shouldUseLatestRemoteVaultConfig,
+} from "@synch/sync-engine";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -13,12 +19,6 @@ import { SyncAuthorizedRequestClient } from "../remote/access/request-client";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
-import { classifySyncPath } from "../rules/reserved-paths";
-import {
-  isExcludedByDeviceFileRules,
-  shouldApplyRemoteVaultPath,
-  shouldUseLatestRemoteVaultConfig,
-} from "../rules/vault-path-policy";
 import { SyncAutoLoop } from "../scheduler/loop";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";

@@ -1,3 +1,11 @@
+import {
+  normalizeSyncConflictPolicy,
+  type SyncConflictPolicy,
+  normalizeSyncFileRules,
+  type SyncFileRules,
+  normalizeVaultConfigSyncRules,
+  type VaultConfigSyncRules,
+} from "@synch/sync-engine";
 import type { PluginDataStoreLike } from "../adapters/plugin-data";
 import { getDefaultApiBaseUrl, parseApiBaseUrlInput } from "../config";
 import {
@@ -7,14 +15,6 @@ import {
   type SynchPluginSettings,
   SYNCH_SETTINGS_KEY,
 } from "./schema";
-import {
-  normalizeSyncConflictPolicy,
-  type SyncConflictPolicy,
-  normalizeSyncFileRules,
-  type SyncFileRules,
-  normalizeVaultConfigSyncRules,
-  type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
 
 export class SynchSettingsStore {
   private settings: SynchPluginSettings = DEFAULT_SYNCH_PLUGIN_SETTINGS;

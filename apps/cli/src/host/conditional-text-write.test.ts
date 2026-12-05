@@ -1,10 +1,11 @@
+import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine";
 import { SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { DEFAULT_SYNC_FILE_RULES, SyncContentRuntime } from "@synch/sync-client/core";
+import { SyncContentRuntime } from "@synch/sync-client/core";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
 import {

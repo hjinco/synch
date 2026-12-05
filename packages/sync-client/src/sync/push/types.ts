@@ -1,8 +1,7 @@
-import type { LocalFileStat } from "../state/entry/local";
+import type { LocalFileStat, SyncedEntryMetadata } from "@synch/sync-engine";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { StageContentDeps } from "../content-storage/stage";
-import type { SyncedEntryMetadata } from "../content/content";
 import type { SyncCryptoContext } from "../crypto/crypto";
 import type { CommitMutationPayload } from "../remote/realtime/protocol";
 import type {

@@ -1,3 +1,11 @@
+import {
+  normalizeSyncFileRules,
+  normalizeVaultPath,
+  type SyncFileRules,
+  type SyncConflictPolicy,
+  type VaultConfigSyncRules,
+  isReservedSyncPath,
+} from "@synch/sync-engine";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import type { UserVisibleSyncProgress } from "@synch/sync-client/engine";
@@ -62,15 +70,7 @@ import type {
   SynchSyncState,
   SynchVersionPreview,
 } from "../ui/contracts";
-import {
-  normalizeSyncFileRules,
-  normalizeVaultPath,
-  type SyncFileRules,
-  type SyncConflictPolicy,
-  type VaultConfigSyncRules,
-  isReservedSyncPath,
-  type PresenceSelection,
-} from "@synch/sync-client/core";
+import type { PresenceSelection } from "@synch/sync-client/core";
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
 import type { SyncFailurePhase } from "@synch/sync-client/diagnostics";

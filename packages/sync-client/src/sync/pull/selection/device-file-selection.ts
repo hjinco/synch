@@ -2,7 +2,7 @@ import type { DeferredSyncFile } from "../../store/records";
 import type { PullEntryStateManifestItem, PullRollbackEvent } from "../types";
 import type { PullEntryStateWindowApplyResult } from "../contracts";
 import { validateManifestItem } from "../planning/planner";
-import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
+import type { DeviceFileExclusion } from "../../vault/ports";
 import type { SyncStore } from "../../store/ports";
 
 type SelectionStore = Pick<SyncStore, "deferredFiles" | "getRemoteStateById">;

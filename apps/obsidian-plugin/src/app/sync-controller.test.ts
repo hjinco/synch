@@ -1,9 +1,14 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  type SyncFileRules,
+} from "@synch/sync-engine";
 import { TFile } from "obsidian";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES, hashBytes, type SyncFileRules } from "@synch/sync-client/core";
+import { hashBytes } from "@synch/sync-client/core";
 import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";

@@ -177,6 +177,9 @@ importers:
       '@synch/sync-client':
         specifier: workspace:*
         version: link:../../packages/sync-client
+      '@synch/sync-engine':
+        specifier: workspace:*
+        version: link:../../packages/sync-engine
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
@@ -199,6 +202,9 @@ importers:
       '@synch/sync-client':
         specifier: workspace:*
         version: link:../../packages/sync-client
+      '@synch/sync-engine':
+        specifier: workspace:*
+        version: link:../../packages/sync-engine
       '@synch/vault-crypto':
         specifier: workspace:*
         version: link:../../packages/vault-crypto
@@ -278,6 +284,9 @@ importers:
 
   packages/sync-client:
     dependencies:
+      '@synch/sync-engine':
+        specifier: workspace:*
+        version: link:../sync-engine
       '@synch/vault-crypto':
         specifier: workspace:*
         version: link:../vault-crypto
@@ -288,6 +297,12 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+      vitest:
+        specifier: ^4.1.4
+        version: 4.1.4(@opentelemetry/api@1.9.1)(@types/node@25.6.0)(jsdom@30.1.1(@noble/hashes@2.2.0))(msw@2.15.0(@types/node@25.6.0)(typescript@5.9.3))(vite@8.3.8(@types/node@25.6.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.1))
+
+  packages/sync-engine:
+    devDependencies:
       vitest:
         specifier: ^4.1.4
         version: 4.1.4(@opentelemetry/api@1.9.1)(@types/node@25.6.0)(jsdom@30.1.1(@noble/hashes@2.2.0))(msw@2.15.0(@types/node@25.6.0)(typescript@5.9.3))(vite@8.3.8(@types/node@25.6.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.1))
@@ -334,6 +349,9 @@ importers:
       '@synch/sync-client':
         specifier: workspace:*
         version: link:../../packages/sync-client
+      '@synch/sync-engine':
+        specifier: workspace:*
+        version: link:../../packages/sync-engine
       '@synch/sync-testkit':
         specifier: workspace:*
         version: link:../../packages/sync-testkit

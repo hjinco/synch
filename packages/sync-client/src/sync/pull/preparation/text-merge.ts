@@ -1,6 +1,5 @@
+import { mergeText3, isAutoMergeTextPath } from "@synch/sync-engine";
 import { encodeBase64 } from "@synch/vault-crypto";
-import { mergeText3 } from "../../conflict/text-merge";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import { decodeUtf8 } from "../../content/content";
 import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncBlob, encryptSyncBlob, encryptSyncMetadata } from "../../crypto/crypto";

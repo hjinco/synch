@@ -1,10 +1,6 @@
+import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import { digestToHex } from "./digest";
 import { toArrayBuffer } from "@synch/vault-crypto";
-
-export interface SyncedEntryMetadata {
-  path: string;
-  hash: string | null;
-}
 
 export interface HashedBytes {
   hash: string;

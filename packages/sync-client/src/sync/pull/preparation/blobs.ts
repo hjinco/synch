@@ -1,3 +1,4 @@
+import { isAutoMergeTextPath } from "@synch/sync-engine";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../../content/content-runtime";
@@ -8,7 +9,6 @@ import type { SyncTokenResponse } from "../../remote/access/client";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import type { SyncBlobStore } from "../../store/ports";
 import type { SyncVaultAccess } from "../../vault/ports";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import { type PlannedEntryState, type PreparedEntryBlob, requireBlobId } from "../types";
 
 interface PullBlobPreparerDeps extends SyncContentRuntimeDeps {

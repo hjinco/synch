@@ -1,4 +1,4 @@
-import type { SyncFileRules } from "@synch/sync-client/core";
+import type { SyncFileRules } from "@synch/sync-engine";
 import { App, Setting } from "obsidian";
 import { t } from "../../../i18n";
 import type { SynchSettingsController } from "../controller";

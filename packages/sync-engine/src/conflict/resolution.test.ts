@@ -12,7 +12,7 @@ it("requires disk verification for matching content at the same destination", ()
 });
 
 it("does not consume another entry's edit at a deleted path", () => {
-  expect([...pendingPaths(true, "old.md", "now.md")]).toEqual(["now.md"]);
+  expect(pendingPaths(true, "old.md", "now.md")).toEqual(["now.md"]);
   const deleted = { ...incoming, state: { entryId: "a", deleted: true }, finalPath: null };
   expect(comparePendingChange({ ...pending, op: "delete" }, metadata, deleted)).toBe("same-delete");
   expect(comparePendingChange(pending, metadata, deleted)).toBe("conflict");

@@ -1,5 +1,5 @@
+import { comparePendingChange, needsConflictCopy, pendingPaths } from "@synch/sync-engine";
 import { getAvailableConflictCopyPath } from "../../conflict/conflict-file";
-import { comparePendingChange, needsConflictCopy, pendingPaths } from "../../conflict/resolution";
 import type { ContentReservation, SyncContentRuntime } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
@@ -152,14 +152,14 @@ export class PullPendingMutationHandler {
     }
 
     const candidatePaths = pendingPaths(plan.state.deleted, plan.finalPath, plan.existing?.path);
-    if (candidatePaths.size === 0) {
+    if (candidatePaths.length === 0) {
       return null;
     }
 
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     for (const pending of await store.listDirtyEntries()) {
       const metadata = await pendingMetadata(remoteVaultKey, pending);
-      if (candidatePaths.has(metadata.path)) {
+      if (candidatePaths.includes(metadata.path)) {
         return pending;
       }
     }

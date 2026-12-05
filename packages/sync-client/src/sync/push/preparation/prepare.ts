@@ -1,9 +1,12 @@
-import { canSkipHash } from "../../state/entry/local";
-import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
-import type { SyncedEntryMetadata } from "../../content/content";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
+import {
+  canSkipHash,
+  isCurrentMutation,
+  referencesBaseBlob,
+  type SyncedEntryMetadata,
+  isAutoMergeTextPath,
+  isPortableVaultPath,
+} from "@synch/sync-engine";
 import type { SyncTokenResponse } from "../../remote/access/client";
-import { isPortableVaultPath } from "../../rules/portable-path";
 import { SyncStateChangedError } from "../../errors";
 import {
   syncStateCoordinator,

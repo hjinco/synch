@@ -1,4 +1,4 @@
-import { isCurrentMutation, referencesBaseBlob } from "../selection/pending";
+import { isCurrentMutation, referencesBaseBlob, isAutoMergeTextPath } from "@synch/sync-engine";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
@@ -8,7 +8,6 @@ import {
 } from "../../remote/realtime/protocol";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import { staleRevisionDirection, type RejectedCommit } from "./protocol";
-import { isAutoMergeTextPath } from "../../conflict/text-merge-policy";
 import type {
   PreparedPushMutation,
   PushConflictEvent,

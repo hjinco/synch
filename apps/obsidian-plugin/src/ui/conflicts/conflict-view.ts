@@ -1,4 +1,4 @@
-import { getConflictOriginalPath } from "@synch/sync-client/core";
+import { getConflictOriginalPath } from "@synch/sync-engine";
 import { ItemView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
 
 import { t } from "../../i18n";

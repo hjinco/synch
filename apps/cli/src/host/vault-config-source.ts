@@ -1,9 +1,6 @@
+import { type VaultConfigSyncRules, shouldSyncVaultConfigPath } from "@synch/sync-engine";
 import fs from "node:fs/promises";
 
-import {
-  type VaultConfigSyncRules,
-  shouldSyncVaultConfigPath,
-} from "@synch/sync-client/core";
 import type { SyncVaultConfigSource } from "@synch/sync-client/engine";
 import type { SyncVaultFile } from "@synch/sync-client/vault";
 import { VaultPathResolver } from "./vault-path";

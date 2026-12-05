@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@synch/sync-client": "workspace:*",
+    "@synch/sync-engine": "workspace:*",
     "chokidar": "^5.0.0"
   },
   "devDependencies": {

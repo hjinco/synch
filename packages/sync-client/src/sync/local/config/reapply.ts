@@ -1,8 +1,7 @@
+import { isPortableVaultPath, shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-engine";
 import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../state/concurrency/coordinator";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { downloadVerifiedContent } from "../../content-storage/read";
-import { isPortableVaultPath } from "../../rules/portable-path";
-import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "../../rules/vault-config-rules";
 import type { SyncEventGate } from "../../vault/event-gate";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import type { SyncTokenResponse } from "../../remote/access/client";

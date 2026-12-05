@@ -6,7 +6,12 @@ services, realtime loop, storage contracts, vault filesystem contracts,
 session managers (auth / remote vault), billing status client, shared
 sync status helpers, and the host-agnostic SyncEngine façade.
 
-It deliberately does not depend on Obsidian, Dexie, Node.js filesystem APIs,
+The [sync engine](../sync-engine/README.md) supplies synchronous decisions.
+Import file and vault configuration rules, conflict policy and
+`SyncedEntryMetadata` from `@synch/sync-engine`. Use `SyncEngine` from
+`@synch/sync-client/engine` to run a sync session.
+
+The client does not depend on Obsidian, Dexie, Node.js filesystem APIs,
 or an operating-system credential store. A host application supplies those
 capabilities through the exported ports:
 
@@ -38,7 +43,7 @@ exported entry-record helpers expose a file under `src/sync`.
 | Entry point | Purpose |
 | --- | --- |
 | `@synch/sync-client/engine` | SyncEngine, change/config source ports, progress and history result types |
-| `@synch/sync-client/core` | Content runtime, crypto, file/config rules and presence types |
+| `@synch/sync-client/core` | Content runtime, crypto, conflict copy paths and presence types |
 | `@synch/sync-client/store` | Durable sync store contracts and row types |
 | `@synch/sync-client/store/entry-record` | Shared persistence records and transitions for store adapters |
 | `@synch/sync-client/vault` | Vault filesystem ports and safe write helpers |
@@ -69,13 +74,13 @@ host adapters. Feature modules can run independently of the engine.
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
 | `scheduler` | Track the connection and active work independently, choose work and schedule retries |
 | `local` | Scan the vault, reconcile changes and record local events |
-| `state` | Coordinate concurrent work, build mutations and track accepted cursors |
+| `state` | Coordinate concurrent work and build encrypted mutations |
 | `push` | Select pending mutations, prepare batches, stage uploads and persist accepted commits |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
-| `conflict` | Decide when to preserve a copy, merge text or report a conflict |
+| `conflict` | Allocate copy paths, write conflict files and define conflict events |
 | `recovery` | Resume interrupted writes from durable journal entries |
 | `history` | List, preview and restore versions and deleted entries |
-| `rules`, `content`, `crypto` | Classify paths, bound memory use, hash content and encrypt sync payloads |
+| `rules`, `content`, `crypto` | Detect selection changes, bound memory use, hash content and encrypt sync payloads |
 | `remote` | Obtain sync access, manage realtime sessions and transfer blobs |
 | `store`, `vault` | Define persistence records, storage operations and filesystem contracts |
 | `diagnostics` | Collect events and derive progress and user-visible status |
@@ -105,9 +110,10 @@ and check that concurrent local edits survive. For large transfers, preserve the
 - [Architecture tests](src/architecture.test.ts) check import cycles, policy
   dependencies, runtime wiring and host access to package exports.
 
-From the workspace root, run the client and both host suites with
+From the workspace root, run the engine, client and both host suites with
 
 ```sh
+pnpm -C packages/sync-engine test --run
 pnpm -C packages/sync-client test --run
 pnpm -C apps/obsidian-plugin test --run
 pnpm -C apps/cli test --run

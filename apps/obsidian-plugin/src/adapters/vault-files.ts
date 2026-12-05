@@ -1,6 +1,6 @@
+import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-engine";
 import { TAbstractFile, TFile } from "obsidian";
 
-import { type SyncFileRules, normalizeVaultPath, shouldSyncPath } from "@synch/sync-client/core";
 
 export function asSyncableFile(
   file: TAbstractFile,

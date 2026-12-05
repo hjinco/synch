@@ -1,5 +1,5 @@
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine";
 import { SyncEngine, type SyncChangeSourceContext, type SyncEngineDeps } from "@synch/sync-client/engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-client/core";
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-client/testing";
 import type { TestVault } from "./account";

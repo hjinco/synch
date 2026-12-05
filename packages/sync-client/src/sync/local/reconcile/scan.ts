@@ -1,3 +1,4 @@
+import { restoreScanBaselines } from "@synch/sync-engine";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -7,10 +8,8 @@ import type {
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "../../store/records";
-import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
-import type { SyncVaultFile, SyncVaultScanner } from "../../vault/ports";
+import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../../vault/ports";
 import { createAliasLookup } from "../../vault/path-aliases";
-import { restoreScanBaselines } from "./baselines";
 
 function readMetadata(crypto: Pick<SyncCryptoContext, "decryptMetadata">, pending: PendingMutationRow) {
   return crypto.decryptMetadata(pending.encryptedMetadata, metadataContextFromPendingMutation(pending));
@@ -103,7 +102,10 @@ export async function scanKnownEntries(
     safeEntries.push(deletePath ? { ...entry, deletePath } : entry);
   }
 
-  const baselines = restoreScanBaselines(excludedMutations, safeEntries);
+  const baselines = new Map<string, SyncReconcileEntryUpdate>();
+  for (const update of restoreScanBaselines(excludedMutations, safeEntries)) {
+    baselines.set(update.entryId, update);
+  }
   for (const original of safeEntries) {
     const reset = baselines.get(original.entryId);
     if (reset?.deleteEntry) continue;

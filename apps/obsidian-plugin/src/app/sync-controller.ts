@@ -1,3 +1,4 @@
+import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine";
 import { Notice, type Plugin } from "obsidian";
 
 import {
@@ -23,12 +24,7 @@ import type {
   SyncFailurePhase,
 } from "@synch/sync-client/diagnostics";
 
-import type {
-  SyncConflictPolicy,
-  SyncFileRules,
-  PresenceSelection,
-  VaultConfigSyncRules,
-} from "@synch/sync-client/core";
+import type { PresenceSelection } from "@synch/sync-client/core";
 
 import {
   clearDexieSyncStore,

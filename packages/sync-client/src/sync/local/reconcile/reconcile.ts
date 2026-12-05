@@ -1,12 +1,16 @@
+import {
+  shouldRequireBaseBlob,
+  canSkipHash,
+  localStateForMatchingHash,
+  planServerBackedDelete,
+} from "@synch/sync-engine";
 import type { SyncContentRuntime, SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
-import { shouldRequireBaseBlob } from "../../conflict/text-merge-policy";
 import {
   retrySyncStateWork,
   syncStateCoordinator,
   type SyncStateSnapshot,
 } from "../../state/concurrency/coordinator";
-import { canSkipHash, localStateForMatchingHash, planServerBackedDelete } from "../../state/entry/local";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { SyncVaultFile } from "../../vault/ports";
@@ -83,7 +87,7 @@ export class SyncLocalReconcileService {
       const existing = tracked?.local ?? pendingDeletes.get(file.path) ?? null;
       // A rename or restoration must update metadata even when the bytes match.
       const needsUpsert = !!existing && (existing.path !== file.path || existing.deleted || tracked?.dirty?.op === "delete");
-      if (!needsUpsert && canSkipHash(existing, file)) continue;
+      if (!needsUpsert && canSkipHash(existing, { mtime: file.mtime, size: file.size })) continue;
       hashInputs.push({ file, existing, needsUpsert });
     }
 
@@ -100,9 +104,9 @@ export class SyncLocalReconcileService {
     );
 
     for (const { file, existing, needsUpsert, hash } of hashedFiles) {
-      const matched = !needsUpsert && localStateForMatchingHash(existing, hash, file);
+      const matched = !needsUpsert && localStateForMatchingHash(existing, hash, { mtime: file.mtime, size: file.size });
       if (matched) {
-        updates.push({ entryId: matched.entryId, local: matched });
+        updates.push({ entryId: matched.local.entryId, local: matched.local });
         continue;
       }
 
@@ -137,7 +141,7 @@ export class SyncLocalReconcileService {
     for (const entry of missing) {
       if (!entry.path || reusedEntryIds.has(entry.entryId)) continue;
       const remote = remoteById.get(entry.entryId) ?? null;
-      const deletion = planServerBackedDelete(remote, entry.path, Date.now);
+      const deletion = planServerBackedDelete(remote, entry.path, Date.now());
       if (!deletion) {
         updates.push({
           entryId: entry.entryId,

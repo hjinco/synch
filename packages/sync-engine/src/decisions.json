@@ -1,0 +1,27 @@
+{
+  "pullPaths": [
+    { "input": { "reserved": false, "owner": "none", "deferExternal": true, "preferLatest": false }, "expected": "apply" },
+    { "input": { "reserved": false, "owner": "external", "deferExternal": true, "preferLatest": false }, "expected": "defer" },
+    { "input": { "reserved": false, "owner": "external", "deferExternal": false, "preferLatest": false }, "expected": "conflict" },
+    { "input": { "reserved": true, "owner": "moved", "deferExternal": true, "preferLatest": false }, "expected": "conflict" },
+    { "input": { "reserved": false, "owner": "moved", "deferExternal": true, "preferLatest": false }, "expected": "supersede" },
+    { "input": { "reserved": true, "owner": "external", "deferExternal": true, "preferLatest": true }, "expected": "supersede" }
+  ],
+  "pushBatches": [
+    { "input": { "ready": 4, "timerExpired": false, "preparationFinished": false, "waitingForMemory": false }, "expected": 0 },
+    { "input": { "ready": 4, "timerExpired": true, "preparationFinished": false, "waitingForMemory": false }, "expected": 4 },
+    { "input": { "ready": 1, "timerExpired": false, "preparationFinished": false, "waitingForMemory": true }, "expected": 1 },
+    { "input": { "ready": 4, "timerExpired": false, "preparationFinished": true, "waitingForMemory": false }, "expected": 4 },
+    { "input": { "ready": 101, "timerExpired": false, "preparationFinished": false, "waitingForMemory": false }, "expected": 100 }
+  ],
+  "cursors": [
+    { "current": 10, "accepted": [], "expected": 10 },
+    { "current": 10, "accepted": [12], "expected": 10 },
+    { "current": 10, "accepted": [13, 11, 11, 9], "expected": 11 },
+    { "current": 10, "accepted": [13, 11, 12], "expected": 13 }
+  ],
+  "merges": [
+    { "base": "a\nb\nc\n", "local": "A\nb\nc\n", "remote": "a\nb\nC\n", "expected": { "status": "clean", "text": "A\nb\nC\n" } },
+    { "base": "a\n", "local": "b\n", "remote": "c\n", "expected": { "status": "conflict" } }
+  ]
+}

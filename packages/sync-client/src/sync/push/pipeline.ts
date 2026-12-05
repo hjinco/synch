@@ -1,3 +1,4 @@
+import { getContiguousAcceptedCursor, isCurrentMutation } from "@synch/sync-engine";
 import { hostTimers } from "../../platform/timers";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -10,7 +11,6 @@ import type { SyncTokenResponse } from "../remote/access/client";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { getContiguousAcceptedCursor } from "../state/cursor/accepted";
 import type { SyncVaultFile } from "../vault/ports";
 import type { SyncCursorStore, SyncLocalEntryStore, SyncMutationStore, SyncStore } from "../store/ports";
 import type { PendingMutationRow } from "../store/records";
@@ -19,7 +19,7 @@ import { PushMutationCommitter } from "./commit/committer";
 import { preparePushBatches } from "./preparation/batches";
 import { PushMutationPreparer } from "./preparation/prepare";
 import { unblockFileSizeBlockedMutations } from "./selection/blocked";
-import { isCurrentMutation, selectPending } from "./selection/pending";
+import { selectPending } from "./selection/pending";
 import type { LocalFileReader, PushConflictEvent, PushMutationStore } from "./types";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 

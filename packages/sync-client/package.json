@@ -25,6 +25,7 @@
     "typecheck": "tsgo --noEmit --skipLibCheck"
   },
   "dependencies": {
+    "@synch/sync-engine": "workspace:*",
     "@synch/vault-crypto": "workspace:*"
   },
   "devDependencies": {

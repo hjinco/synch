@@ -3,10 +3,10 @@ import { retryDelay } from "./retry";
 import { afterPush, nextWork, scheduleLocalChange } from "./scheduling";
 
 it("pulls first unless recovery needs a path owner to commit", () => {
-  expect(nextWork(new Set(["push", "pull"]), false)).toBe("pull");
-  expect(nextWork(new Set(["push", "pull"]), true)).toBe("push");
-  expect(nextWork(new Set(["pull"]), true)).toBe("pull");
-  expect(nextWork(new Set(), false)).toBeNull();
+  expect(nextWork({ push: true, pull: true }, false)).toBe("pull");
+  expect(nextWork({ push: true, pull: true }, true)).toBe("push");
+  expect(nextWork({ push: false, pull: true }, true)).toBe("pull");
+  expect(nextWork({ push: false, pull: false }, false)).toBeNull();
 });
 
 it("keeps the displaced pull and stops on quota even with more work", () => {

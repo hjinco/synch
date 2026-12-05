@@ -1,10 +1,10 @@
 export type SyncWork = "pull" | "push";
 
 /** A stale entry may need its local path owner to commit before pull can proceed. */
-export function nextWork(remaining: ReadonlySet<SyncWork>, hasPriorityPush: boolean): SyncWork | null {
-  if (remaining.has("push") && hasPriorityPush) return "push";
-  if (remaining.has("pull")) return "pull";
-  return remaining.has("push") ? "push" : null;
+export function nextWork(remaining: { push: boolean; pull: boolean }, hasPriorityPush: boolean): SyncWork | null {
+  if (remaining.push && hasPriorityPush) return "push";
+  if (remaining.pull) return "pull";
+  return remaining.push ? "push" : null;
 }
 
 export function scheduleLocalChange(active: boolean, deferred: boolean) {

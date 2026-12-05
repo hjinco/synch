@@ -1,14 +1,13 @@
+import { isCurrentMutation } from "@synch/sync-engine";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
-import type { DeviceFileExclusion } from "../../rules/vault-path-policy";
 import { syncStateCoordinator, syncStateKeys, withSyncState } from "../../state/concurrency/coordinator";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { createAliasLookup } from "../../vault/path-aliases";
-import type { SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
+import type { DeviceFileExclusion, SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
 import type { PreparedPushMutation } from "../types";
-import { isCurrentMutation } from "../selection/pending";
 import type { RejectedCommit } from "./protocol";
 import type { PushMutationCommitter } from "./committer";
 

@@ -1,9 +1,11 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  isExcludedByDeviceFileRules,
+} from "@synch/sync-engine";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
-import { isExcludedByDeviceFileRules } from "../../rules/vault-path-policy";
 import { SyncLocalReconcileService } from "../../local/reconcile/reconcile";
 import { SyncPullService } from "../pipeline";
 import { SyncPushService } from "../../push/pipeline";

@@ -1,8 +1,8 @@
+import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-engine";
 import path from "node:path";
 
 import { watch, type FSWatcher } from "chokidar";
 
-import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-client/core";
 
 import type {
   SyncChangeSource,

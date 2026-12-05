@@ -1,10 +1,13 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  decideVaultPathSync,
+  isExcludedByDeviceFileRules,
+} from "@synch/sync-engine";
 import { describe, expect } from "vitest";
 import { it } from "../../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../../test-support/fixtures/sync";
 import { createReconcileService, scanFiles } from "./helpers";
-import { DEFAULT_SYNC_FILE_RULES } from "../../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../rules/vault-config-rules";
-import { decideVaultPathSync, isExcludedByDeviceFileRules } from "../../../rules/vault-path-policy";
 
 describe("SyncLocalReconcileService cleanup", () => {
   it("cancels a pending config delete when config sync is disabled and keeps the remote baseline", async ({ store }) => {

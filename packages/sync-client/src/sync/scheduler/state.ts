@@ -1,4 +1,4 @@
-import { transition, type LoopEvent, type LoopState, type SyncConnectionState } from "./transitions";
+import { transition, type LoopEvent, type LoopState, type SyncConnectionState } from "@synch/sync-engine";
 
 export class SyncAutoLoopState {
   private current: LoopState = { connection: "stopped", execution: "idle", generation: 0 };

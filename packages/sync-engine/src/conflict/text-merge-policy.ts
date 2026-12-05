@@ -1,4 +1,4 @@
-import type { RemoteSyncEntryRow } from "../store/records";
+import type { RemoteEntry } from "../entries";
 
 export function isAutoMergeTextPath(path: string): boolean {
   const fileName = path.slice(path.lastIndexOf("/") + 1);
@@ -8,7 +8,7 @@ export function isAutoMergeTextPath(path: string): boolean {
 
 export function shouldRequireBaseBlob(
   path: string,
-  remote: RemoteSyncEntryRow | null,
+  remote: RemoteEntry | null,
 ): boolean {
   return !!remote && !remote.deleted && !!remote.blobId && isAutoMergeTextPath(path);
 }

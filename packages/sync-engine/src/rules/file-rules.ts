@@ -150,8 +150,6 @@ function normalizeFolders(value: unknown, hidden: boolean, configDir: string): s
   return pruneSubpaths(sorted);
 }
 
-export { normalizeVaultPath } from "./reserved-paths";
-
 export function pathHasHiddenSegment(path: string): boolean {
   return path.split("/").some((segment) => segment.startsWith("."));
 }

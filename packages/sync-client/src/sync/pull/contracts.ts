@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy } from "../conflict/conflict-policy";
+import type { SyncConflictPolicy } from "@synch/sync-engine";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncEventRecorderStore } from "../local/events/recorder";

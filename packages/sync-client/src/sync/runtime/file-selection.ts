@@ -1,5 +1,5 @@
+import { decideVaultPathSync, type VaultPathPolicyRules } from "@synch/sync-engine";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { decideVaultPathSync, type VaultPathPolicyRules } from "../rules/vault-path-policy";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { SyncEngineDeps } from "./contracts";
 

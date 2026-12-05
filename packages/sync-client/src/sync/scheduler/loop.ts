@@ -1,3 +1,4 @@
+import { retryDelay, afterPush, nextWork, scheduleLocalChange, type SyncWork } from "@synch/sync-engine";
 import { isRemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
@@ -7,8 +8,6 @@ import { RealtimeConnection } from "./connection";
 import type { SyncAutoLoopDeps, SyncStopScope } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import { pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
-import { retryDelay } from "./retry";
-import { afterPush, nextWork, scheduleLocalChange, type SyncWork } from "./scheduling";
 import { recoverStaleMutations } from "./stale";
 import { SyncAutoLoopState } from "./state";
 import { SyncSessionSubscriptions } from "./subscriptions";
@@ -332,7 +331,8 @@ export class SyncAutoLoop {
     session: SyncRealtimeSession,
     remaining: Set<SyncWork>,
   ): Promise<void> {
-    if (nextWork(remaining, this.pushPriorityEntryIds.length > 0) === "pull") {
+    const pending = { push: remaining.has("push"), pull: remaining.has("pull") };
+    if (nextWork(pending, this.pushPriorityEntryIds.length > 0) === "pull") {
       await this.deps.pullOnce(session);
       if (!this.state.isCurrent(run)) return;
       remaining.delete("pull");

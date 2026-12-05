@@ -1,7 +1,7 @@
+import { normalizeVaultPath } from "@synch/sync-engine";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { normalizeVaultPath } from "@synch/sync-client/core";
 import { isMissingPathError } from "./filesystem-errors";
 
 export class UnsafeVaultPathError extends Error {}

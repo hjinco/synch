@@ -1,3 +1,9 @@
+import {
+  DEFAULT_SYNC_FILE_RULES,
+  type SyncFileRules,
+  DEFAULT_VAULT_CONFIG_SYNC_RULES,
+  type VaultConfigSyncRules,
+} from "@synch/sync-engine";
 import { totalmem } from "node:os";
 import { resolveSyncMemoryBudget } from "@synch/sync-client/core";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
@@ -9,12 +15,6 @@ import {
   SyncTokenManager,
 } from "@synch/sync-client/remote";
 
-import {
-  DEFAULT_SYNC_FILE_RULES,
-  type SyncFileRules,
-  DEFAULT_VAULT_CONFIG_SYNC_RULES,
-  type VaultConfigSyncRules,
-} from "@synch/sync-client/core";
 
 import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
 

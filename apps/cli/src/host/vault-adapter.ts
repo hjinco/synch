@@ -1,7 +1,3 @@
-import { randomBytes } from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
-
 import {
   type SyncFileRules,
   isPathUnderFolders,
@@ -10,7 +6,11 @@ import {
   shouldSyncPath,
   isNeverSyncReservedPath,
   isForbiddenVaultPath,
-} from "@synch/sync-client/core";
+} from "@synch/sync-engine";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+
 
 import type {
   SyncVaultAdapter,
