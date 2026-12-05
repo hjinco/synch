@@ -1,4 +1,4 @@
-import type { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import { syncStateKeys, type SyncStateResources } from "../../state/concurrency/coordinator";
 import type {
   PlannedEntryState,
@@ -60,7 +60,7 @@ export class PullApplicationTargets {
  * skipped remote updates must never invalidate another group's preparation.
  */
 export function groupPullApplications(
-  engine: SyncEngine,
+  engine: SyncEngineContract,
   plans: PlannedEntryState[],
   superseded: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,
   skipped: Array<{ item: PullEntryStateManifestItem; existingPath: string | null }>,

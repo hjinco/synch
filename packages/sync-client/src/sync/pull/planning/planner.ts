@@ -1,4 +1,4 @@
-import type { SyncEngine, SyncedEntryMetadata, PullCandidate } from "@synch/sync-engine";
+import type { SyncEngineContract, SyncedEntryMetadata, PullCandidate } from "@synch/sync-engine";
 import { type ConflictFileWriter, getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
@@ -42,7 +42,7 @@ interface PullManifestPlannerDeps {
 }
 
 export class PullManifestPlanner {
-  constructor(private readonly deps: PullManifestPlannerDeps, private readonly engine: SyncEngine) {}
+  constructor(private readonly deps: PullManifestPlannerDeps, private readonly engine: SyncEngineContract) {}
 
   async planManifest(
     store: PullManifestStore,
@@ -141,7 +141,7 @@ export class PullManifestPlanner {
 
     for (const [index, item] of activeManifest.entries()) {
       const { state, metadata, kind } = item;
-      if (decisions[index] === "defer") {
+      if (decisions[index].decision === "defer") {
         deferred.push(item);
         continue;
       }
@@ -167,11 +167,8 @@ export class PullManifestPlanner {
         adoptedLocalEntry = adopted;
         // A conflict copy allocated earlier in this window can reserve a
         // destination that was free in the original storage snapshot.
-        const decision = reservedPaths.has(metadata.path)
-          ? this.engine.resolvePullPath({
-            reserved: true, owner: "none", deferExternal: false, preferLatest: entries[index].preferLatest,
-          })
-          : decisions[index];
+        const action = decisions[index];
+        const decision = reservedPaths.has(metadata.path) ? action.ifReserved : action.decision;
         if (decision === "supersede") {
           supersededPathOwner = pathOwner && pathOwner.entryId !== state.entryId ? pathOwner : null;
         } else if (decision === "conflict") {

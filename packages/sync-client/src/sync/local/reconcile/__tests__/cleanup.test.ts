@@ -20,9 +20,10 @@ describe("SyncLocalReconcileService cleanup", () => {
     };
     const engine = new SyncEngine({ rules });
     const service = createReconcileService(store, {
+      engine,
       scanner: scanFiles(),
-      shouldSyncPath: path => engine.includes(path),
-      isDeviceFileExcluded: path => engine.excludesDeviceFile(path),
+      shouldSyncPath: path => engine.selectPath(path, false).included,
+      isDeviceFileExcluded: path => engine.selectPath(path, false).excludedByDevice,
     });
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
     engine.updateRules({ ...rules, vaultConfigRules: { ...rules.vaultConfigRules, enabled: false } });

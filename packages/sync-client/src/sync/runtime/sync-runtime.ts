@@ -19,7 +19,7 @@ export type { SyncRuntimeDeps } from "./contracts";
 export class SyncRuntime {
   private syncStore: SyncStore | null = null;
   private readonly services: ReturnType<typeof createSyncServices>;
-  private disposed = false;
+  private disposal?: Promise<void>;
 
   constructor(private readonly deps: SyncRuntimeDeps) {
     this.services = createSyncServices(deps, {
@@ -50,14 +50,8 @@ export class SyncRuntime {
     await store?.close();
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-
-    this.disposed = true;
-    this.stopAutoSync();
-    await this.services.dispose();
+  dispose(): Promise<void> {
+    return this.disposal ??= this.services.dispose();
   }
 
   async readLocalVaultId(): Promise<string> {
@@ -89,7 +83,7 @@ export class SyncRuntime {
 
   async startAutoSync(): Promise<boolean> {
     const started = await this.services.loop.start();
-    this.services.polling.start();
+    if (!this.disposal) this.services.polling.start();
     return started;
   }
 
@@ -104,7 +98,7 @@ export class SyncRuntime {
 
   async resumeAutoSyncConnection(): Promise<void> {
     await this.services.loop.resumeConnection();
-    this.services.polling.start();
+    if (!this.disposal) this.services.polling.start();
   }
 
   hasPolledReconcileSources(): boolean {
@@ -125,9 +119,11 @@ export class SyncRuntime {
       notifyLocalChange: () => this.notifyLocalChange(),
       // Record the destination while the old path still identifies the entry.
       // Recovery can then rebase the rename onto the installed remote revision.
-      runLocalMutationWork: (work, operation) =>
-        this.services.local.run(work, operation === "rename" ? "after" : "before"),
-      hasActiveRemoteVaultSession: () => this.deps.hasActiveRemoteVaultSession(),
+      runLocalMutationWork: (work, operation) => {
+        if (this.disposal) return Promise.reject(new Error("Sync runtime is disposed."));
+        return this.services.local.run(work, operation === "rename" ? "after" : "before");
+      },
+      hasActiveRemoteVaultSession: () => !this.disposal && this.deps.hasActiveRemoteVaultSession(),
       onError: (error) => {
         void this.deps.onSyncError(error, "sync_event_handling");
       },
@@ -150,6 +146,7 @@ export class SyncRuntime {
   }
 
   notifyLocalChange(): void {
+    if (this.disposal) return;
     this.deps.onLocalChangeQueued?.();
     this.services.loop.notifyLocalChange();
   }

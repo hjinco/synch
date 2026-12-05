@@ -1,4 +1,4 @@
-import { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import type { SyncContentRuntime, SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
 import {
@@ -19,7 +19,7 @@ import {
 const DEFAULT_RECONCILE_HASH_CONCURRENCY = 8;
 
 export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps, ScanPolicy {
-  engine?: SyncEngine;
+  engine: SyncEngineContract;
   getSyncStore: () => SyncLocalReconcileStore | null;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
@@ -34,11 +34,11 @@ export interface ReconcileOnceResult {
 }
 
 export class SyncLocalReconcileService {
-  private readonly engine: SyncEngine;
+  private readonly engine: SyncEngineContract;
   private readonly contentRuntime: SyncContentRuntime;
 
   constructor(private readonly deps: SyncLocalReconcileServiceDeps) {
-    this.engine = deps.engine ?? new SyncEngine();
+    this.engine = deps.engine;
     this.contentRuntime = deps.contentRuntime;
   }
 

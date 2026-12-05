@@ -1,9 +1,9 @@
-import type { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 
 export function selectPending(
-  engine: SyncEngine,
+  engine: SyncEngineContract,
   store: Pick<SyncStore, "deferredFiles" | "listDirtyEntries" | "getDirtyEntryMutation">,
   priorityEntryIds?: readonly string[],
 ) {

@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { SyncEventRecorder, SyncLocalReconcileService, SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
@@ -54,10 +55,12 @@ async function prepareRename(destination: string, remote: string, source = "note
   });
   const deps = { getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime };
   const service = new SyncPullService({
+    engine: new SyncEngine(),
     ...deps, vaultAdapter: adapter, getSyncToken: async () => createToken(),
     blobClient: createBlobClient({ blobs: { new: await encryptTestBlob("new", new TextEncoder().encode(remote)) } }),
   });
   const reconcile = new SyncLocalReconcileService({
+    engine: new SyncEngine(),
     ...deps, shouldSyncPath: () => true, scanner: adapter,
   });
   return {
@@ -70,6 +73,7 @@ async function prepareRename(destination: string, remote: string, source = "note
       return list.mock.calls[0]?.[0].sinceCursor;
     },
     recordEdit: async (name: string) => new SyncEventRecorder({
+      engine: new SyncEngine(),
       ...deps, areSameFilePaths: adapter.areSameFilePaths.bind(adapter),
     }).recordUpsert(name, await adapter.readBytes(name)),
   };

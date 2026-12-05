@@ -1,17 +1,6 @@
+import type { VaultConfigSyncRules } from "../contracts/rules";
+export type { VaultConfigSyncRules } from "../contracts/rules";
 import { normalizeVaultPath } from "./reserved-paths";
-
-export interface VaultConfigSyncRules {
-  enabled: boolean;
-  mainSettings: boolean;
-  appearance: boolean;
-  themesAndSnippets: boolean;
-  hotkeys: boolean;
-  corePluginList: boolean;
-  corePluginData: boolean;
-  communityPluginList: boolean;
-  communityPluginFiles: boolean;
-  communityPluginData: boolean;
-}
 
 export const DEFAULT_VAULT_CONFIG_SYNC_RULES: VaultConfigSyncRules = {
   enabled: false,

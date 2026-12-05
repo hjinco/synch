@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SYNC_FILE_RULES } from "./file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "./vault-config-rules";
-import {
-  decideVaultPathSync,
-  isForbiddenVaultPath,
-  shouldApplyRemoteVaultPath,
-  shouldUseLatestRemoteVaultConfig,
-} from "./vault-path-policy";
+import { isForbiddenVaultPath, selectPath } from "./vault-path-policy";
 
 const DEFAULT_CONFIG_DIR = ".obsidian";
 
@@ -16,19 +11,19 @@ const defaultRules = {
   configDir: DEFAULT_CONFIG_DIR,
 };
 
-describe("decideVaultPathSync", () => {
+describe("selectPath", () => {
   it("syncs normal vault files selected by file rules", () => {
-    expect(decideVaultPathSync("Notes/daily.md", defaultRules).kind).toBe("sync");
+    expect(selectPath("Notes/daily.md", defaultRules).included).toBe(true);
   });
 
   it("syncs selected vault config files without treating disabled hidden paths as forbidden", () => {
     const vaultConfigRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
 
-    expect(decideVaultPathSync(".obsidian/app.json", { ...defaultRules, vaultConfigRules }).kind).toBe(
-      "sync",
+    expect(selectPath(".obsidian/app.json", { ...defaultRules, vaultConfigRules }).included).toBe(
+      true,
     );
-    expect(decideVaultPathSync(".assets/file.md", { ...defaultRules, vaultConfigRules }).kind).toBe(
-      "ignore-local",
+    expect(selectPath(".assets/file.md", { ...defaultRules, vaultConfigRules }).included).toBe(
+      false,
     );
   });
 
@@ -37,16 +32,16 @@ describe("decideVaultPathSync", () => {
     const configDir = ".obsidian-mobile";
 
     expect(
-      decideVaultPathSync(".obsidian-mobile/app.json", {
+      selectPath(".obsidian-mobile/app.json", {
         ...defaultRules,
         fileRules: { ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".obsidian-mobile"] },
         vaultConfigRules,
         configDir,
-      }).kind,
-    ).toBe("ignore-local");
+      }).included,
+    ).toBe(false);
     expect(
-      decideVaultPathSync(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }).kind,
-    ).toBe("ignore-local");
+      selectPath(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }).included,
+    ).toBe(false);
   });
 
   it("marks never-sync and device-local config paths as forbidden", () => {
@@ -64,10 +59,10 @@ describe("decideVaultPathSync", () => {
       expect(isForbiddenVaultPath(path, configDir)).toBe(false);
     }
     expect(
-      decideVaultPathSync(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }).kind,
-    ).toBe("ignore-local");
+      selectPath(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }).included,
+    ).toBe(false);
     expect(
-      decideVaultPathSync(".obsidian/app.json", {
+      selectPath(".obsidian/app.json", {
         ...defaultRules,
         fileRules: {
           ...DEFAULT_SYNC_FILE_RULES,
@@ -76,40 +71,40 @@ describe("decideVaultPathSync", () => {
         },
         vaultConfigRules,
         configDir,
-      }).kind,
-    ).toBe("sync");
+      }).included,
+    ).toBe(true);
     expect(
-      decideVaultPathSync(".obsidian/app.json", {
+      selectPath(".obsidian/app.json", {
         ...defaultRules,
         fileRules: {
           ...DEFAULT_SYNC_FILE_RULES,
           includeOtherFiles: true,
           includedHiddenFolders: [".obsidian"],
         },
-      }).kind,
-    ).toBe("ignore-local");
+      }).included,
+    ).toBe(false);
   });
 });
 
-describe("shouldApplyRemoteVaultPath", () => {
+describe("selectPath().acceptRemote", () => {
   it("does not apply a path that is incompatible with another platform", () => {
-    expect(shouldApplyRemoteVaultPath("Notes/a:b.md", { ...defaultRules, configDir: ".obsidian" })).toBe(
+    expect(selectPath("Notes/a:b.md", { ...defaultRules, configDir: ".obsidian" }).acceptRemote).toBe(
       false,
     );
   });
 
   it("applies a tombstone for a previously synced incompatible path", () => {
-    expect(shouldApplyRemoteVaultPath("Notes/a:b.md", defaultRules, { deleted: true })).toBe(true);
+    expect(selectPath("Notes/a:b.md", defaultRules, true).acceptRemote).toBe(true);
   });
 
   it("keeps normal remote files eligible while honoring vault config rules", () => {
-    expect(shouldApplyRemoteVaultPath("Notes/daily.md", defaultRules)).toBe(true);
-    expect(shouldApplyRemoteVaultPath(".obsidian/app.json", defaultRules)).toBe(false);
+    expect(selectPath("Notes/daily.md", defaultRules).acceptRemote).toBe(true);
+    expect(selectPath(".obsidian/app.json", defaultRules).acceptRemote).toBe(false);
     expect(
-      shouldApplyRemoteVaultPath(".obsidian/app.json", {
+      selectPath(".obsidian/app.json", {
         ...defaultRules,
         vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true },
-      }),
+      }).acceptRemote,
     ).toBe(true);
   });
 
@@ -118,46 +113,46 @@ describe("shouldApplyRemoteVaultPath", () => {
     const configDir = ".obsidian-mobile";
 
     expect(
-      shouldApplyRemoteVaultPath(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }),
+      selectPath(".obsidian/app.json", { ...defaultRules, vaultConfigRules, configDir }).acceptRemote,
     ).toBe(false);
     expect(
-      shouldApplyRemoteVaultPath(".obsidian-mobile/app.json", {
+      selectPath(".obsidian-mobile/app.json", {
         ...defaultRules,
         vaultConfigRules,
         configDir,
-      }),
+      }).acceptRemote,
     ).toBe(true);
   });
 
   it("applies explicitly included hidden folders from remote", () => {
     expect(
-      shouldApplyRemoteVaultPath(".assets/image.png", {
+      selectPath(".assets/image.png", {
         ...defaultRules,
         fileRules: { ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [".assets"] },
-      }),
+      }).acceptRemote,
     ).toBe(true);
-    expect(shouldApplyRemoteVaultPath(".assets/image.png", defaultRules)).toBe(false);
+    expect(selectPath(".assets/image.png", defaultRules).acceptRemote).toBe(false);
   });
 });
 
-describe("shouldUseLatestRemoteVaultConfig", () => {
+describe("selectPath().preferRemote", () => {
   const vaultConfigRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
 
   it("uses latest-remote conflict handling only for enabled vault config paths", () => {
     expect(
-      shouldUseLatestRemoteVaultConfig(".obsidian/graph.json", {
+      selectPath(".obsidian/graph.json", {
+        ...defaultRules,
         vaultConfigRules,
-        configDir: DEFAULT_CONFIG_DIR,
-      }),
+      }).preferRemote,
     ).toBe(true);
     expect(
-      shouldUseLatestRemoteVaultConfig("Notes/daily.md", { vaultConfigRules, configDir: DEFAULT_CONFIG_DIR }),
+      selectPath("Notes/daily.md", { ...defaultRules, vaultConfigRules }).preferRemote,
     ).toBe(false);
     expect(
-      shouldUseLatestRemoteVaultConfig(".obsidian/workspace.json", {
+      selectPath(".obsidian/workspace.json", {
+        ...defaultRules,
         vaultConfigRules,
-        configDir: DEFAULT_CONFIG_DIR,
-      }),
+      }).preferRemote,
     ).toBe(false);
   });
 });

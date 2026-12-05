@@ -1,5 +1,4 @@
 import { SyncEngine } from "@synch/sync-engine";
-import { classifySyncPath } from "@synch/sync-engine/rules";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -33,7 +32,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
 }) {
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
-  const engine = new SyncEngine();
+  const engine = deps.engine ?? new SyncEngine();
   const selection = new FileSelection(deps, engine);
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
@@ -48,7 +47,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   const isExcludedAlias = (path: string) => selection.isExcludedAlias(path, resolvePath);
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
-    selection.currentEngine().excludesDeviceFile(path);
+    selection.select(path).excludedByDevice;
   const shared = {
     engine,
     getSyncStore: host.getStore,
@@ -86,8 +85,10 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     fileReader: vaultAdapter,
     // Config switches can change while a batch is being verified. The push
     // guard runs both during preparation and immediately before commit.
-    isDeviceFileExcluded: path => classifySyncPath(path, deps.getConfigDir()) === "reserved-config-managed"
-      ? !selection.includes(path) : isDeviceFileExcluded(path),
+    isDeviceFileExcluded: path => {
+      const policy = selection.select(path);
+      return policy.managedConfig ? !policy.included : !!host.getStore()?.deferredFiles && policy.excludedByDevice;
+    },
     isExcludedAlias,
     deleteVerification: lookupFile ? {
       lookupFile,
@@ -101,8 +102,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   // on every scan, including startup. Recheck dirty state after pulling changes.
   let canceledDeletes = new Map<string, string>();
   const pendingSettings = () => {
-    const current = selection.currentEngine();
-    return [...canceledDeletes].filter(([, path]) => current.prefersRemote(path))
+    return [...canceledDeletes].filter(([, path]) => selection.select(path).preferRemote)
       .map(([id]) => id);
   };
   const reconcile = new SyncLocalReconcileService({
@@ -128,9 +128,9 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
-      selection.currentEngine().acceptsRemote(path, deleted),
+      selection.select(path, deleted).acceptRemote,
     shouldUseLatestRemoteVersion: (path) =>
-      selection.currentEngine().prefersRemote(path),
+      selection.select(path).preferRemote,
     eventGate,
     vaultAdapter,
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
@@ -208,6 +208,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     withRealtimeSession: (work) => loop.withHistorySession(work),
     runLocalMutationWork: async (work) => {
       await selection.ensureScanned(host.reconcile);
+      loop.assertOpen();
       return await local.run(work);
     },
     pullOnce: async (session) => {
@@ -238,8 +239,15 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
       }
     },
     async dispose() {
-      await transfers.dispose();
-      if (ownsContent) await content.dispose();
+      try {
+        polling.stop();
+        await loop.shutdown();
+        await local.wait();
+        await transfers.dispose();
+        if (ownsContent) await content.dispose();
+      } finally {
+        engine.dispose();
+      }
     },
   };
 }

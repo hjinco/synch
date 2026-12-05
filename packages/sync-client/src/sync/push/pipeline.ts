@@ -1,4 +1,5 @@
-import { SyncEngine } from "@synch/sync-engine";
+import { isCurrentMutation } from "../store/mutation-version";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import { hostTimers } from "../../platform/timers";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -28,7 +29,7 @@ import { PushBlobRetryCache } from "../content-storage/retry-cache";
 const DEFAULT_PUSH_PREPARE_CONCURRENCY = 12;
 
 export interface SyncPushServiceDeps extends SyncContentRuntimeDeps, FileSyncCallbacks {
-  engine?: SyncEngine;
+  engine: SyncEngineContract;
   diagnostics?: SyncDiagnostics;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPushStore | null;
@@ -79,12 +80,12 @@ export interface PushPendingMutationsResult {
 }
 
 export class SyncPushService {
-  private readonly engine: SyncEngine;
+  private readonly engine: SyncEngineContract;
   private readonly remotelyStagedBlobIds = new Set<string>();
   private readonly blobRetryCache: PushBlobRetryCache;
 
   constructor(private readonly deps: SyncPushServiceDeps) {
-    this.engine = deps.engine ?? new SyncEngine();
+    this.engine = deps.engine;
     this.blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
   }
 
@@ -253,7 +254,7 @@ export class SyncPushService {
           requeuedEntries.delete(mutation.entryId);
         }
 
-        for (const { mutation, result: batchResult, path } of rejected) {
+        for (const { mutation, result: batchResult, path, action } of rejected) {
           let result;
           try {
             result = await mutationCommitter.handleRejectedPreparedMutation(
@@ -261,6 +262,7 @@ export class SyncPushService {
               mutation,
               batchResult,
               path,
+              action,
             );
           } catch (error) {
             this.deps.onFileSyncFailed?.({
@@ -298,7 +300,7 @@ export class SyncPushService {
       if (restoredDeletes.length) {
         await this.deps.deleteVerification?.reconcile();
         for (const mutation of restoredDeletes) {
-          if (SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+          if (isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
             // An ambiguous path must use the scheduler's backoff instead of spinning.
             throw new PushNoProgressError();
           }

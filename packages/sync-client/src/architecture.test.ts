@@ -141,9 +141,16 @@ it("keeps host code, tests, public facades and runtime wiring outside feature mo
   expect(violations).toEqual([]);
 });
 
+it("selects the engine implementation only when composing the runtime", () => {
+  for (const [path, deps] of graph) {
+    if (path === "sync/runtime/composition.ts") continue;
+    expect(deps.filter(dep => dep.name === "@synch/sync-engine" && !dep.typeOnly), path).toEqual([]);
+  }
+});
+
 it("keeps the engine self-contained, including type imports", () => {
   const engine = resolve(src, "../../sync-engine/src");
-  const files = globSync("**/*.ts", { cwd: engine }).filter(path => !testOnly(path));
+  const files = globSync("**/*.ts", { cwd: engine }).filter(path => !testOnly(path) && !path.startsWith("testing/"));
   expect(files).toContain("index.ts");
   const sources = new Set(files.map(path => resolve(engine, path)));
   const edges = new Map<string, Set<string>>();
@@ -152,6 +159,10 @@ it("keeps the engine self-contained, including type imports", () => {
     for (const { name } of dependencies(file, readFileSync(file, "utf8"))) {
       const dependency = target(file, name);
       if (!dependency || !sources.has(dependency)) throw new Error(file + " -> " + name);
+      if (file.startsWith(resolve(engine, "contracts") + sep) &&
+          !dependency.startsWith(resolve(engine, "contracts") + sep)) {
+        throw new Error("Engine contracts must be independent of implementations: " + name);
+      }
       imports.add(dependency);
     }
     edges.set(file, imports);

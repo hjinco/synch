@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine";
+import type { SyncEngineContract, SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine";
 import type { OfflineDetector } from "../../http/network-status";
 import type { HttpClient } from "../../http/request";
 import type { RemoteVaultUnavailableError } from "../../remote-vault/unavailable";
@@ -13,6 +13,8 @@ import type { SyncChangeSource } from "./change-source";
 import type { SyncVaultConfigSource } from "./vault-config-source";
 
 export interface SyncRuntimeDeps {
+  /** One per runtime. The runtime disposes the supplied engine when its work finishes. */
+  engine?: SyncEngineContract;
   /** Caller-owned when supplied; otherwise SyncRuntime creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;

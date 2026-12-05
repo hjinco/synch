@@ -1,4 +1,6 @@
-import { SyncEngine } from "@synch/sync-engine";
+import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { isCurrentMutation } from "../../store/mutation-version";
+import type { RejectionPlan } from "@synch/sync-engine";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
@@ -7,7 +9,7 @@ import {
   SyncRealtimeError,
 } from "../../remote/realtime/protocol";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
-import type { RejectedCommit } from "./protocol";
+import { mutationContent, type RejectedCommit } from "./protocol";
 import type {
   PreparedPushMutation,
   PushConflictEvent,
@@ -15,6 +17,12 @@ import type {
   PushMutationDeps,
   PushMutationStore,
 } from "../types";
+
+// WebSocket replies can contain invalid revision values. A comparison can
+// clear a pending mutation, so only pass verified revisions to the engine.
+function readRevision(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 
 export class PushMutationCommitter {
   constructor(private readonly deps: Pick<PushMutationDeps,
@@ -26,8 +34,8 @@ export class PushMutationCommitter {
     mutation: PendingMutationRow,
     rejected: RejectedCommit,
     path: string,
+    action: RejectionPlan["action"],
   ): Promise<PushMutationRejectionResult> {
-    const action = this.deps.engine.planRejection(rejected, this.deps.engine.referencesBaseBlob(mutation));
     if (action === "stale") return { status: "stale" };
     if (action === "conflict") {
       const event = await this.handleLocalAheadConflict(store, mutation, path);
@@ -50,7 +58,7 @@ export class PushMutationCommitter {
     const acceptedAt = Date.now();
     const remoteCacheBlob =
       mutation.op === "upsert" &&
-      SyncEngine.isAutoMergeTextPath(metadata.path) &&
+      isAutoMergeTextPath(metadata.path) &&
       prepared.commitPayload.blobId &&
       prepared.encryptedBytes
         ? {
@@ -77,7 +85,7 @@ export class PushMutationCommitter {
   private async replaceMissingBaseBlob(store: PushMutationStore, mutation: PendingMutationRow, path: string) {
     const { entryId } = mutation;
     await withSyncState(store, { entryIds: [entryId], paths: [path] }, async () => {
-      if (!SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation)) return;
+      if (!isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation)) return;
 
       // The old ID may still be pinned by history. Bind the metadata to a fresh
       // ID and persist it before retrying so a restart cannot repeat the reuse.
@@ -102,7 +110,7 @@ export class PushMutationCommitter {
   ): Promise<PushConflictEvent | null> {
     return await withSyncState(store, { entryIds: [mutation.entryId], paths: [path] }, async () => {
       const current = await store.getDirtyEntryMutation(mutation.entryId);
-      if (!SyncEngine.isCurrentMutation(current, mutation)) {
+      if (!isCurrentMutation(current, mutation)) {
         return null;
       }
       const conflictPath =
@@ -130,10 +138,17 @@ export class PushMutationCommitter {
     this.deps.blobRetryCache?.delete(blobId);
   }
 
-  forgetRemotelyStagedBlobIfMissing(rejected: RejectedCommit, blobId: string | null): void {
-    if (blobId && this.deps.engine.isMissingBlob(rejected.code)) {
-      this.forgetStagedBlob(blobId);
-    }
+  planRejectedCommit(
+    mutation: PendingMutationRow,
+    rejected: RejectedCommit & { details?: Pick<RejectedCommit, "expectedBaseRevision" | "receivedBaseRevision"> },
+  ): RejectionPlan["action"] {
+    const plan = this.deps.engine.planRejection({
+      mutation: mutationContent(mutation), code: rejected.code,
+      expected: readRevision(rejected.expectedBaseRevision ?? rejected.details?.expectedBaseRevision),
+      received: readRevision(rejected.receivedBaseRevision ?? rejected.details?.receivedBaseRevision),
+    });
+    if (plan.forgetBlob && mutation.blobId) this.forgetStagedBlob(mutation.blobId);
+    return plan.action;
   }
 
   private async writeConflictCopy(path: string, bytes: Uint8Array): Promise<string> {

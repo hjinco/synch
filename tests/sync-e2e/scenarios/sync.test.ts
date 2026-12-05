@@ -1,3 +1,5 @@
+import { SyncEngine, type SyncEngineContract } from "@synch/sync-engine";
+import { withJsonBoundary } from "@synch/sync-engine/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVault, signUp, type TestVault } from "../harness/account";
 import { Device } from "../harness/device";
@@ -21,7 +23,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     devices = [];
     remote = await createVault(server.baseUrl, cookie);
     a = await device("A", remote.key);
-    b = await device("B", await remote.unlock());
+    // Exercise the same encrypted session across a by-value engine boundary on B.
+    b = await device("B", await remote.unlock(), withJsonBoundary(new SyncEngine()));
   });
   afterEach(async context => {
     if (context.task.result?.state === "fail") {
@@ -30,8 +33,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     }
     await Promise.all(devices.map(device => device.close()));
   });
-  async function device(name: string, key: Uint8Array) {
-    const value = new Device(name, server.baseUrl, remote, key);
+  async function device(name: string, key: Uint8Array, engine?: SyncEngineContract) {
+    const value = new Device(name, server.baseUrl, remote, key, engine);
     devices.push(value);
     await value.initialize(remote);
     return value;

@@ -1,4 +1,4 @@
-import { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import type { EntryStatePageCursor } from "../remote/changes";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
@@ -41,7 +41,7 @@ export interface PullOnceResult extends PullEntryStateApplyResult {
 }
 
 export class SyncPullService {
-  private readonly engine: SyncEngine;
+  private readonly engine: SyncEngineContract;
   private checkedSelection?: { store: SyncPullStore; version: number };
   private readonly entryStateApplier: PullEntryStateApplier;
 
@@ -49,8 +49,8 @@ export class SyncPullService {
     private readonly deps: SyncPullServiceDeps,
     private readonly writeRecovery = new WriteRecovery(deps),
   ) {
-    this.engine = deps.engine ?? new SyncEngine();
-    this.entryStateApplier = new PullEntryStateApplier({ ...deps, engine: this.engine }, writeRecovery);
+    this.engine = deps.engine;
+    this.entryStateApplier = new PullEntryStateApplier(deps, writeRecovery);
   }
 
   async recoverPendingWrites(): Promise<void> {

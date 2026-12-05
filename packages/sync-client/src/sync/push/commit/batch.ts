@@ -1,4 +1,4 @@
-import { SyncEngine } from "@synch/sync-engine";
+import { isCurrentMutation } from "../../store/mutation-version";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
@@ -48,7 +48,7 @@ async function verifyBatch(
           const alias = await aliasFor(present.path);
           if (alias) owner = await store.getLocalStateByPath(alias);
         }
-        if (!SyncEngine.isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
+        if (!isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) {
           deferred.push({ item, reason: "superseded" });
           continue;
         }
@@ -90,7 +90,7 @@ export async function commitBatch({
   store: DeleteStore & Pick<SyncStore, "getEntryById" | "getEntryByPath" | "applyAcceptedPushBatch">;
   remoteVaultKey: Uint8Array;
   committable: Committable[];
-  mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "forgetRemotelyStagedBlobIfMissing">;
+  mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "planRejectedCommit">;
   assertUploadAllowed: (path: string) => void;
   lookupFile?: SyncVaultScanner["lookupFile"];
   vault: SyncVaultPathAliases;
@@ -186,9 +186,8 @@ export async function commitBatch({
     callbacks.onFileSyncCompleted?.({ operation: mutation.op, path: metadata.path, revision: acceptedRevision });
   }
 
-  for (const { mutation, result } of rejectedPushMutations) {
-    mutationCommitter.forgetRemotelyStagedBlobIfMissing(result, mutation.blobId);
-  }
-
-  return { accepted, rejected: rejectedPushMutations };
+  const rejected = rejectedPushMutations.map(item => ({
+    ...item, action: mutationCommitter.planRejectedCommit(item.mutation, item.result),
+  }));
+  return { accepted, rejected };
 }

@@ -1,9 +1,11 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { it } from "../../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
+import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
 import { SyncPullService } from "../../pull/pipeline";
 import {
   arrangePendingUpsertWithCachedBase,
@@ -26,6 +28,30 @@ import {
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
 describe("SyncPushService stale revisions", () => {
+  it("keeps a pending delete when the server sends string revisions", async ({ store }) => {
+    await queueMutation(store, {
+      mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
+      baseRevision: 9, blobId: null, hash: null,
+    });
+    const { socket, session } = await openRealtimeSession();
+    try {
+      const push = createPushService(store).pushPendingMutations(session);
+      await expect.poll(() => socket.sent.length).toBe(2);
+      await replyToRequest(socket, {
+        type: "commit_mutations_committed", cursor: 0,
+        results: [{
+          status: "rejected", mutationId: "delete-note", entryId: "note",
+          code: "stale_revision", message: "Invalid revisions",
+          expectedBaseRevision: "10", receivedBaseRevision: "9",
+        }],
+      });
+      await expect(push).rejects.toMatchObject({ code: "stale_revision" });
+      expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
+    } finally {
+      session.close();
+    }
+  });
+
   it("creates a conflict copy when stale rejection shows the server is behind", async ({ store }) => {
     const upsertHash = await hashBytes(encodeUtf8("local body"));
     const upsertBlobId = "blob-note-next";
@@ -294,6 +320,7 @@ describe("SyncPushService stale revisions", () => {
       },
     ]);
     const pullService = new SyncPullService({
+      engine: new SyncEngine(),
       contentRuntime: createTestContentRuntime(),
       getSyncToken: async () => createToken(),
       getSyncStore: () => store,

@@ -18,9 +18,10 @@ export class Device {
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, engine?: SyncRuntimeDeps["engine"]) {
     this.key = key;
     this.runtime = new SyncRuntime({
+      engine,
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       httpClient: this.network.httpClient, createWebSocket: this.network.createWebSocket,

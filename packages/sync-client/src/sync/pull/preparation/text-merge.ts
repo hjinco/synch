@@ -1,4 +1,5 @@
-import { SyncEngine } from "@synch/sync-engine";
+import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { decodeUtf8 } from "../../content/content";
 import type { ContentReservation } from "../../content/content-runtime";
@@ -8,7 +9,7 @@ import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contract
 import { requireBlobId, type PlannedEntryState, type PreparedEntryBlob, type PreparedPendingMerge } from "../types";
 
 export async function preparePendingTextMerge(
-  engine: SyncEngine,
+  engine: SyncEngineContract,
   deps: Pick<PullEntryStateApplierDeps, "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
   store: Pick<PullEntryStateStore, "getBlob">,
   plan: PlannedEntryState,
@@ -26,7 +27,7 @@ export async function preparePendingTextMerge(
     !plan.finalPath ||
     !local?.path ||
     local.path !== plan.finalPath ||
-    !SyncEngine.isAutoMergeTextPath(plan.finalPath) ||
+    !isAutoMergeTextPath(plan.finalPath) ||
     !base?.blobId ||
     !base.hash ||
     !remoteBlob ||

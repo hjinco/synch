@@ -130,7 +130,7 @@ export class SyncRealtimeSocketSession {
     }
 
     this.finish();
-    this.closeSocket();
+    closeSocket(this.socket);
   }
 
   private finish(error: Error = new SyncRealtimeConnectionError(
@@ -143,14 +143,6 @@ export class SyncRealtimeSocketSession {
     this.socket.removeEventListener("error", this.handleError);
     this.socket.removeEventListener("close", this.handleClose);
     this.rejectPending(error);
-  }
-
-  private closeSocket(): void {
-    try {
-      this.socket.close();
-    } catch {
-      // The session is already being torn down.
-    }
   }
 
   private readonly handleMessage = (event: MessageEvent<string>): void => {
@@ -274,7 +266,7 @@ export class SyncRealtimeSocketSession {
       code: 0,
       reason: error.message,
     });
-    this.closeSocket();
+    closeSocket(this.socket);
   }
 
   private rejectPending(error: Error): void {
@@ -293,11 +285,27 @@ export class SyncRealtimeSocketSession {
   }
 }
 
+function closeSocket(socket: WebSocket): void {
+  try {
+    socket.close();
+  } catch {
+    // The socket is already being torn down.
+  }
+}
+
 export async function waitForOpen(
   socket: WebSocket,
   remoteVaultId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      // Node's ws emits an error when closed during connection. Keep its
+      // error and close listeners until either event cleans them up.
+      socket.removeEventListener("open", onOpen);
+      reject(new SyncRealtimeConnectionError("sync websocket connection canceled"));
+      closeSocket(socket);
+    };
     const onOpen = () => {
       cleanup();
       resolve();
@@ -316,6 +324,7 @@ export async function waitForOpen(
     };
 
     const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
       socket.removeEventListener("open", onOpen);
       socket.removeEventListener("error", onError);
       socket.removeEventListener("close", onClose);
@@ -324,6 +333,8 @@ export async function waitForOpen(
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

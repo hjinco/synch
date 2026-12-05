@@ -1,4 +1,4 @@
-import type { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
@@ -44,7 +44,7 @@ function scanDeviceExclusions(deps: ScanPolicy): DeviceFileExclusion {
 }
 
 export async function scanKnownEntries(
-  engine: SyncEngine,
+  engine: SyncEngineContract,
   deps: ScanPolicy,
   entries: SyncReconcileEntryState[],
   files: Map<string, SyncVaultFile>,

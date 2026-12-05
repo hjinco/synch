@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { SyncPullService } from "@synch/sync-client/testing/engine";
 import fs from "node:fs/promises";
@@ -169,6 +170,7 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
   const blobs: Record<string, Uint8Array> = {};
   function createService() {
     return new SyncPullService({
+      engine: new SyncEngine(),
       contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
       getSyncToken: async () => createToken(), vaultAdapter: adapter, blobClient: createBlobClient({ blobs }),
     });

@@ -1,8 +1,8 @@
 # `@synch/sync-client`
 
 Import `SyncRuntime` from `@synch/sync-client/runtime` to run a sync session.
-Each runtime creates a shared [SyncEngine](../sync-engine/README.md) for the
-vault. The engine plans local changes, pull dependencies and uploads, tracks
+Each runtime uses one [SyncEngine](../sync-engine/README.md) per vault.
+The engine plans local changes, pull dependencies and uploads, tracks
 scheduled work and calculates safe checkpoints. The runtime executes those
 plans through the host adapters, manages encryption and recovers interrupted
 writes from the store.
@@ -59,14 +59,19 @@ exported entry-record helpers expose a file under `src/sync`.
 The package root re-exports the application entry points. Adapter persistence
 helpers and test utilities remain separate opt-in imports.
 
-`SyncRuntime` creates and disposes its own `SyncContentRuntime`. If the host
-supplies a runtime, the host owns its disposal.
+`SyncRuntime` defaults to `SyncEngine`. To select another implementation,
+pass an instance implementing `SyncEngineContract` as `deps.engine`.
+Call `await runtime.dispose()` to stop
+the session, wait for pending work and release the engine, including an injected
+one. The host retains ownership of a supplied `SyncContentRuntime`. The runtime
+disposes the content runtime it creates itself.
 
 ## Following a sync
 
 Start at [SyncRuntime](src/sync/runtime/sync-runtime.ts). The
 [composition code](src/sync/runtime/composition.ts) connects the services to
-host adapters. Standalone services can also create their own engine.
+host adapters. When constructing standalone services, supply the same engine to
+all services for a vault and dispose it after they finish.
 
 | Area under `src/sync` | Responsibility |
 | --- | --- |

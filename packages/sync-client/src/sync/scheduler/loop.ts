@@ -1,4 +1,4 @@
-import { SyncEngine, type SyncWork } from "@synch/sync-engine";
+import type { SyncEngineContract, SyncWork } from "@synch/sync-engine";
 import { isRemoteVaultUnavailableError } from "../../remote-vault/unavailable";
 import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
 import type { StalePushMutation } from "../push/pipeline";
@@ -6,7 +6,7 @@ import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { RealtimeConnection } from "./connection";
-import type { SyncAutoLoopDeps, SyncStopScope } from "./contracts";
+import { isCurrent, type SyncAutoLoopDeps, type SyncStopScope } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import { pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
 import { recoverStaleMutations } from "./stale";
@@ -19,16 +19,18 @@ const DEFAULT_SYNC_RETRY_MAX_DELAY_MS = 30_000;
 
 export class SyncAutoLoop {
   private readonly connection: RealtimeConnection;
+  private readonly sessionTasks = new Set<Promise<unknown>>();
+  private readonly lifetime = new AbortController();
   private historyLifetime = new AbortController();
   private historyQueue: Promise<void> | null = null;
   private drainPromise: Promise<void> | null = null;
   private pullOnlyPromise: Promise<void> | null = null;
   private readonly timers = new AutoSyncTimers();
-  private readonly engine: SyncEngine;
+  private readonly engine: SyncEngineContract;
   readonly subscriptions: SyncSessionSubscriptions;
 
   constructor(private readonly deps: SyncAutoLoopDeps) {
-    this.engine = deps.engine ?? new SyncEngine();
+    this.engine = deps.engine;
     this.subscriptions = new SyncSessionSubscriptions(
       deps,
       () => this.connection.session,
@@ -36,10 +38,11 @@ export class SyncAutoLoop {
     );
     this.connection = new RealtimeConnection(deps, this.engine, this.timers, this.subscriptions, {
       pendingHistory: () => this.historyQueue,
+      track: task => this.trackSessionTask(task),
       queue: (work) => this.queue(work),
       onConnected: () => {
-        if (this.engine.hasPending() && !this.shouldDeferSyncWork()) void this.drain();
-        else if (!this.engine.hasPending()) this.reportIdle();
+        if (this.hasPending() && !this.shouldDeferSyncWork()) void this.drain();
+        else if (!this.hasPending()) this.reportIdle();
       },
       requestPull: () => this.requestPull(),
       drainUnlessDeferred: () => {
@@ -51,6 +54,7 @@ export class SyncAutoLoop {
   }
 
   async start(): Promise<boolean> {
+    this.assertOpen();
     if (this.isActive()) {
       return false;
     }
@@ -76,7 +80,7 @@ export class SyncAutoLoop {
     }
 
     this.timers.clear("push");
-    this.engine.queue("push");
+    this.engine.dispatch({ kind: "queue", work: "push" });
     this.deps.onSyncScheduled?.();
   }
 
@@ -86,6 +90,32 @@ export class SyncAutoLoop {
     while (this.drainPromise) {
       await this.drainPromise;
     }
+  }
+
+  assertOpen(): void {
+    if (this.lifetime.signal.aborted) throw new Error("Sync runtime is disposed.");
+  }
+
+  async shutdown(): Promise<void> {
+    this.lifetime.abort();
+    this.stop();
+    await Promise.allSettled([
+      this.pullOnlyPromise, this.drainPromise, this.historyQueue, this.connection.connecting, ...this.sessionTasks,
+    ]);
+  }
+
+  private async trackSessionTask<T>(task: Promise<T>): Promise<T> {
+    this.sessionTasks.add(task);
+    try {
+      return await task;
+    } finally {
+      this.sessionTasks.delete(task);
+    }
+  }
+
+  private hasPending(): boolean {
+    const { pendingPull, pendingPush } = this.engine.status();
+    return pendingPull || pendingPush;
   }
 
   hasInFlightWork(): boolean {
@@ -103,7 +133,7 @@ export class SyncAutoLoop {
 
     this.deps.onSyncScheduled?.();
     this.timers.set("push", () => {
-      this.engine.queue("push");
+      this.engine.dispatch({ kind: "queue", work: "push" });
       void this.drain();
     }, this.deps.pushDebounceMs ?? DEFAULT_PUSH_DEBOUNCE_MS);
   }
@@ -113,15 +143,15 @@ export class SyncAutoLoop {
       return false;
     }
 
-    const run = this.engine.generation;
+    const run = this.engine.status().generation;
     this.timers.clear("push");
     this.deps.onSyncScheduled?.();
-    this.engine.queue("pull");
-    this.engine.queue("push");
+    this.engine.dispatch({ kind: "queue", work: "pull" });
+    this.engine.dispatch({ kind: "queue", work: "push" });
     await this.drain(true);
     return (
-      this.engine.isCurrent(run) &&
-      !this.engine.hasPending() &&
+      isCurrent(this.engine, run) &&
+      !this.hasPending() &&
       !this.timers.has("syncRetry") &&
       !this.timers.has("reconnect")
     );
@@ -135,6 +165,7 @@ export class SyncAutoLoop {
    * push. It is intended for read-only replicas such as backup hosts.
    */
   async pullOnlyOnce(): Promise<void> {
+    this.assertOpen();
     this.assertNoPullOnlySession();
     if (this.isActive() || this.connection.connecting || this.drainPromise || this.historyQueue) {
       throw new Error(
@@ -142,7 +173,7 @@ export class SyncAutoLoop {
       );
     }
 
-    const running = pullWithReadOnlySession(this.deps);
+    const running = pullWithReadOnlySession(this.deps, this.lifetime.signal);
     this.pullOnlyPromise = running;
     try {
       await running;
@@ -176,6 +207,8 @@ export class SyncAutoLoop {
   }
 
   async withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
+    // A history lookup can finish reading the store after shutdown.
+    this.assertOpen();
     if (this.isActive()) return this.withRealtimeSession(work);
     this.assertNoPullOnlySession();
     const store = this.deps.getSyncStore();
@@ -200,18 +233,21 @@ export class SyncAutoLoop {
     }
   }
 
-  async withRealtimeSession<T>(
-    work: (session: SyncRealtimeSession) => Promise<T>,
-  ): Promise<T> {
+  withRealtimeSession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
+    return this.trackSessionTask(this.runWithRealtimeSession(work));
+  }
+
+  private async runWithRealtimeSession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
+    this.assertOpen();
     this.assertNoPullOnlySession();
     if (!this.isActive()) {
       this.engine.dispatch("start");
     }
 
-    const run = this.engine.generation;
+    const run = this.engine.status().generation;
     await this.ensureRealtimeSession();
     const session = this.connection.session;
-    if (!this.engine.isCurrent(run) || !session) {
+    if (!isCurrent(this.engine, run) || !session) {
       throw new Error("Sync realtime session is not connected.");
     }
 
@@ -227,7 +263,7 @@ export class SyncAutoLoop {
   }
 
   private async drain(force = false): Promise<void> {
-    const run = this.engine.generation;
+    const run = this.engine.status().generation;
     if (
       !this.isActive() ||
       (!force && (this.shouldDeferSyncWork() || this.timers.has("syncRetry")))
@@ -236,10 +272,10 @@ export class SyncAutoLoop {
     }
     if (this.drainPromise) {
       await this.drainPromise;
-      if (this.engine.isCurrent(run)) await this.drain(force);
+      if (isCurrent(this.engine, run)) await this.drain(force);
       return;
     }
-    if (!this.engine.hasPending()) {
+    if (!this.hasPending()) {
       return;
     }
 
@@ -259,17 +295,17 @@ export class SyncAutoLoop {
 
   private async drainUntilIdle(run: number): Promise<void> {
     await this.runDrainLoop(run);
-    while (this.engine.isCurrent(run) && this.shouldContinueDrain()) {
+    while (isCurrent(this.engine, run) && this.shouldContinueDrain()) {
       await this.runDrainLoop(run);
     }
 
-    if (!this.engine.isCurrent(run)) return;
+    if (!isCurrent(this.engine, run)) return;
     this.engine.dispatch(this.timers.has("syncRetry") ? "retry" : "idle");
     this.reportIdle();
   }
 
   private reportIdle(): void {
-    if (this.engine.isLiveAndIdle() && !this.engine.hasPending() && !this.timers.has("push")) {
+    if (this.engine.status().liveAndIdle && !this.hasPending() && !this.timers.has("push")) {
       this.deps.onIdle?.();
     }
   }
@@ -277,7 +313,7 @@ export class SyncAutoLoop {
   private shouldContinueDrain(): boolean {
     return (
       this.isActive() &&
-      this.engine.hasPending() &&
+      this.hasPending() &&
       !this.timers.has("reconnect") &&
       !this.timers.has("syncRetry") &&
       !this.shouldDeferSyncWork()
@@ -286,24 +322,26 @@ export class SyncAutoLoop {
 
   private async runDrainLoop(run: number): Promise<void> {
     this.engine.dispatch("drain");
-    while (this.engine.isCurrent(run) && this.engine.hasPending()) {
-      this.engine.beginBatch();
+    while (isCurrent(this.engine, run) && this.hasPending()) {
+      this.engine.dispatch("begin-batch");
       try {
         await this.ensureRealtimeSession();
-        if (!this.engine.isCurrent(run)) return;
+        if (!isCurrent(this.engine, run)) return;
         const session = this.connection.session;
         if (!session) {
-          this.engine.requeue();
+          this.engine.dispatch({ kind: "requeue", priority: null });
           if (!this.timers.has("reconnect")) this.scheduleSyncRetry();
           return;
         }
         await this.runBatch(run, session);
-        if (!this.engine.isCurrent(run)) return;
+        if (!isCurrent(this.engine, run)) return;
         this.resetSyncRetry();
       } catch (error) {
-        if (!this.engine.isCurrent(run)) return;
+        if (!isCurrent(this.engine, run)) return;
         if (this.handleTerminalError(error)) return;
-        this.engine.requeue(error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined);
+        this.engine.dispatch({
+          kind: "requeue", priority: error instanceof RecoveryPendingDependenciesError ? error.entryIds : null,
+        });
         if (!isRealtimeConnectionError(error) && !(error instanceof DeviceFileRulesChangedError)) {
           this.handleError(error);
         }
@@ -315,7 +353,7 @@ export class SyncAutoLoop {
 
   private async runBatch(run: number, session: SyncRealtimeSession): Promise<void> {
     let stale: StalePushMutation[] = [];
-    while (this.engine.isCurrent(run)) {
+    while (isCurrent(this.engine, run)) {
       const action = this.engine.nextWork();
       if (!action) break;
       if (action.kind === "pull") {
@@ -326,17 +364,20 @@ export class SyncAutoLoop {
 
       const result = await this.deps.pushPendingMutations(
         session,
-        () => !this.engine.isCurrent(run) || this.engine.hasPending("pull"),
+        () => {
+          const status = this.engine.status();
+          return !status.active || status.generation !== run || status.pendingPull;
+        },
         { priorityEntryIds: action.priorityEntryIds },
       );
-      if (!this.engine.isCurrent(run)) return;
-      const { hasMore, shouldPullAfterPush, stopReason } = result;
+      if (!isCurrent(this.engine, run)) return;
+      const { hasMore, shouldPullAfterPush, stopReason = null } = result;
       const stop = this.engine.applyResult(run, { kind: "push", hasMore, shouldPullAfterPush, stopReason });
       if (stop) {
         try {
           await this.deps.onStorageQuotaExceeded?.();
         } finally {
-          if (this.engine.isCurrent(run)) {
+          if (isCurrent(this.engine, run)) {
             this.stop();
             this.deps.onTerminalStop?.({ type: stop });
           }
@@ -345,8 +386,8 @@ export class SyncAutoLoop {
       }
       stale = result.staleMutations ?? [];
     }
-    if (this.engine.isCurrent(run) && stale.length) {
-      await recoverStaleMutations(this.deps, () => this.engine.isCurrent(run), session, stale);
+    if (isCurrent(this.engine, run) && stale.length) {
+      await recoverStaleMutations(this.deps, () => isCurrent(this.engine, run), session, stale);
     }
   }
 
@@ -362,10 +403,10 @@ export class SyncAutoLoop {
 
     const baseDelay = this.deps.syncRetryBaseDelayMs ?? DEFAULT_SYNC_RETRY_BASE_DELAY_MS;
     const maxDelay = this.deps.syncRetryMaxDelayMs ?? DEFAULT_SYNC_RETRY_MAX_DELAY_MS;
-    const retry = this.engine.nextRetry(baseDelay, maxDelay);
+    const retry = this.engine.planRetry({ kind: "sync", baseMs: baseDelay, maxMs: maxDelay });
     this.deps.onRetryScheduled?.(retry);
     this.timers.set("syncRetry", () => {
-      if (!this.isActive() || !this.engine.hasPending()) {
+      if (!this.isActive() || !this.hasPending()) {
         return;
       }
 
@@ -375,12 +416,12 @@ export class SyncAutoLoop {
   }
 
   private resetSyncRetry(): void {
-    this.engine.resetRetry();
+    this.engine.dispatch("reset-retry");
     this.timers.clear("syncRetry");
   }
 
   isActive(): boolean {
-    return this.engine.isActive();
+    return this.engine.status().active;
   }
 
   private shouldDeferSyncWork(): boolean {
@@ -389,7 +430,7 @@ export class SyncAutoLoop {
 
   /** Return whether the queued work can run immediately. */
   private queue(work: SyncWork): boolean {
-    this.engine.queue(work);
+    this.engine.dispatch({ kind: "queue", work });
     if (this.shouldDeferSyncWork()) {
       this.deps.onSyncDeferred?.();
       return false;

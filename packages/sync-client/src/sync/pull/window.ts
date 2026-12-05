@@ -1,4 +1,4 @@
-import type { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 import { downloadSizes } from "../content-storage/sizes";
 import { WriteRecovery } from "../recovery/journal";
 import type { SyncTokenResponse } from "../remote/access/client";
@@ -33,14 +33,14 @@ import {
 } from "./types";
 
 export class PullEntryStateApplier {
-  private readonly engine: SyncEngine;
+  private readonly engine: SyncEngineContract;
   private readonly application: ApplyGroup;
   private readonly blobPreparer: PullBlobPreparer;
   private readonly manifestPlanner: PullManifestPlanner;
   private readonly pendingMutations: PullPendingMutationHandler;
   private readonly localFiles: PullLocalFileSnapshots;
 
-  constructor(private readonly deps: PullEntryStateApplierDeps & { engine: SyncEngine }, private readonly writeRecovery: WriteRecovery) {
+  constructor(private readonly deps: PullEntryStateApplierDeps, private readonly writeRecovery: WriteRecovery) {
     this.engine = deps.engine;
     this.blobPreparer = new PullBlobPreparer(deps);
     this.manifestPlanner = new PullManifestPlanner(deps, this.engine);

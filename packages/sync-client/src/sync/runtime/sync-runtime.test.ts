@@ -1,3 +1,5 @@
+import { withJsonBoundary } from "@synch/sync-engine/testing";
+import { SyncEngine } from "@synch/sync-engine";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
 import { describe, expect, vi } from "vitest";
 import type { HttpRequestInput, HttpResponseLike } from "../../http/request";
@@ -23,6 +25,7 @@ import {
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
+import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { SyncAutoLoop } from "../scheduler/loop";
 import { SyncPullService } from "../pull/pipeline";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
@@ -31,6 +34,102 @@ import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
 const CONFIG_DIR = ".obsidian";
 
 describe("SyncRuntime", () => {
+  it("rejects a history lookup that finishes reading the store after disposal", async ({ store }) => {
+    const resume = createDeferred();
+    vi.spyOn(store, "getEntryByPath").mockImplementationOnce(async () => {
+      await resume.promise;
+      return syncedEntry({ entryId: "note", path: "note.md", blobId: "blob", hash: "hash" });
+    });
+    const engine = new SyncEngine();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { engine });
+    syncRuntime.setStore(store);
+    const lookup = syncRuntime.listEntryVersionsForPath("note.md", null, 1);
+    await syncRuntime.dispose();
+    const status = vi.spyOn(engine, "status");
+    resume.resolve();
+    await expect(lookup).rejects.toThrow("disposed");
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it.each(["opening", "hello", "history", "pull-only"])(
+    "cancels a pending %s handshake on disposal",
+    async (phase) => {
+      const store = createTestSyncStore();
+      const socket = new MockWebSocket();
+      const created = createDeferred();
+      const close = vi.spyOn(socket, "close").mockImplementation(() => {});
+      const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+        createWebSocket: () => { created.resolve(); return socket.asWebSocket(); },
+      });
+      syncRuntime.setStore(store);
+      const request = phase === "history" ? syncRuntime.listDeletedEntries(null, 1)
+        : phase === "pull-only" ? syncRuntime.pullOnlyOnce() : syncRuntime.startAutoSync();
+      const settled = Promise.allSettled([request]);
+      await created.promise;
+      if (phase === "hello") {
+        socket.emit("open");
+        await waitForSentMessage(socket, 0);
+      }
+      const closing = syncRuntime.dispose();
+      try {
+        expect(close).toHaveBeenCalledOnce();
+        await closing;
+        const [result] = await settled;
+        expect(result.status).toBe(phase === "history" || phase === "pull-only" ? "rejected" : "fulfilled");
+      } finally {
+        socket.emit("close");
+        await closing;
+        await store.close();
+      }
+    },
+  );
+
+  it("uses the supplied engine and waits for a pending scan before disposing it once", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    vault.seedText("a.md", "hello");
+    const started = createDeferred();
+    const resume = createDeferred();
+    const list = vault.listFiles.bind(vault);
+    vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return list();
+    });
+    const engine = withJsonBoundary(new SyncEngine());
+    const plan = vi.spyOn(engine, "planReconcile").mockReturnValue([]);
+    const dispose = vi.spyOn(engine, "dispose");
+    const { syncRuntime } = createTestRuntime(vault, { engine });
+    syncRuntime.setStore(store);
+    const scan = syncRuntime.reconcileOnce();
+    await started.promise;
+    const closing = syncRuntime.dispose();
+    expect(syncRuntime.dispose()).toBe(closing);
+    expect(dispose).not.toHaveBeenCalled();
+    resume.resolve();
+    expect((await scan).filesQueuedForUpsert).toBe(0);
+    await closing;
+    expect(plan).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(plan.mock.invocationCallOrder[0]).toBeLessThan(dispose.mock.invocationCallOrder[0]);
+  });
+
+  it("prevents late watcher events from using a released engine", async () => {
+    const engine = new SyncEngine();
+    const status = vi.spyOn(engine, "status");
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { engine });
+    syncRuntime.registerVaultEvents();
+    const events = changeSource.requireContext();
+    await syncRuntime.dispose();
+    status.mockClear();
+
+    expect(events.hasActiveRemoteVaultSession()).toBe(false);
+    const work = vi.fn(async () => true);
+    await expect(events.runLocalMutationWork(work)).rejects.toThrow("disposed");
+    expect(work).not.toHaveBeenCalled();
+    events.notifyLocalChange();
+    expect(status).not.toHaveBeenCalled();
+  });
+
   it("disposes its owned content runtime once", async () => {
     const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
@@ -292,6 +391,7 @@ describe("SyncRuntime", () => {
           ...incoming, path, hash: await hashText(remote),
         }) });
         const pull = new SyncPullService({
+          engine: new SyncEngine(),
           contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
           getSyncToken: async () => createToken(), vaultAdapter: vault,
           blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encodeUtf8(remote)) } }),
@@ -740,6 +840,7 @@ function createTestRuntime(
     setSyncStatus: vi.fn(),
     setStorageStatus: vi.fn(),
     ...overrides,
+    engine: overrides.engine ?? withJsonBoundary(new SyncEngine()),
   });
 
   return {

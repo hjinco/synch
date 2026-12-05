@@ -65,6 +65,7 @@ describe("SyncAutoLoop pull-only", () => {
       expect.objectContaining({ vaultId: "vault-1" }),
       4,
       expect.any(Object),
+      expect.any(AbortSignal),
     );
     expect(sync.pullOnce).toHaveBeenCalledTimes(1);
     expect(sync.pushPendingMutations).not.toHaveBeenCalled();

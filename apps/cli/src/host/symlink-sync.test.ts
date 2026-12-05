@@ -1,3 +1,4 @@
+import { SyncEngine } from "@synch/sync-engine";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-engine/rules";
 import { type RemoteEntryState, type SyncRealtimeSession, SyncPullService, SyncLocalReconcileService, SyncPushService, SyncEventRecorder } from "@synch/sync-client/testing/engine";
 import fs from "node:fs";
@@ -121,6 +122,7 @@ function pull() {
     return blob;
   });
   const service = new SyncPullService({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getSyncToken: async () => token,
@@ -138,6 +140,7 @@ function pull() {
 
 function reconcile() {
   return new SyncLocalReconcileService({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
@@ -318,6 +321,7 @@ it.each(["upsert", "delete"] as const)(
     const uploadBlob = vi.fn();
     const onFileSyncFailed = vi.fn();
     const service = new SyncPushService({
+      engine: new SyncEngine(),
       contentRuntime: runtime,
       getSyncStore: () => store,
       getSyncToken: async () => token,
@@ -347,6 +351,7 @@ it("does not propagate watcher deletes for remote-only excluded entries", async 
   await remote("linked/note.md", "excluded", 1);
   await pull().run();
   const recorder = new SyncEventRecorder({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
@@ -360,6 +365,7 @@ it("clears an already queued delete when its path becomes excluded", async () =>
   const row = await remote("linked/note.md", "excluded", 1);
   await store.upsertEntry(row);
   const recorder = new SyncEventRecorder({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
@@ -376,6 +382,7 @@ it("clears an already queued delete when its path becomes excluded", async () =>
 
 it("continues uploading normal files when another queued upload becomes excluded", async () => {
   const recorder = new SyncEventRecorder({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
@@ -399,6 +406,7 @@ it("continues uploading normal files when another queued upload becomes excluded
     ),
   }));
   const service = new SyncPushService({
+    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getSyncToken: async () => token,

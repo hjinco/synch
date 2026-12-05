@@ -1,3 +1,5 @@
+import type { SyncFileRules } from "../contracts/rules";
+export type { SyncFileRules } from "../contracts/rules";
 import { isReservedSyncPath, normalizeVaultPath } from "./reserved-paths";
 
 const IMAGE_EXTENSIONS = new Set([
@@ -25,16 +27,6 @@ const SYNC_CONFLICT_FILE_PATTERN =
  */
 const SYNC_CONFLICT_FILE_PARTS =
   /^(?<stem>.*?)\.sync-conflict-\d{8}-\d{6}(?:-\d+)?(?<extension>\.[^/.]+)?$/;
-
-export interface SyncFileRules {
-  includeImages: boolean;
-  includeAudio: boolean;
-  includeVideos: boolean;
-  includePdf: boolean;
-  includeOtherFiles: boolean;
-  excludedFolders: string[];
-  includedHiddenFolders: string[];
-}
 
 export const DEFAULT_SYNC_FILE_RULES: SyncFileRules = {
   includeImages: true,

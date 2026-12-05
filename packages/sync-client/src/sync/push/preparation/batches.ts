@@ -1,4 +1,4 @@
-import type { SyncEngine } from "@synch/sync-engine";
+import type { SyncEngineContract } from "@synch/sync-engine";
 
 // Backpressure: includes waiting, preparing, ready, and commit/apply in progress.
 const MAX_OWNED_ENTRIES = 100;
@@ -6,7 +6,7 @@ const COMMIT_COALESCE_MS = 100;
 
 /** Own entries until the consumer finishes committing and applying the batch. */
 export async function* preparePushBatches<T extends { entryId: string }, U>(
-  engine: SyncEngine,
+  engine: SyncEngineContract,
   timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout },
   load: (limit: number, excluded: ReadonlySet<string>) => Promise<T[]>,
   concurrency: number,

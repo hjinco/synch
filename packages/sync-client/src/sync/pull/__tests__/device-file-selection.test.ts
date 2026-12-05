@@ -28,10 +28,14 @@ function setup() {
   const client = createBlobClient({ blobs });
   const download = vi.spyOn(client, "downloadBlob");
   const fileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Archive"], includePdf: false };
-  const engine = new SyncEngine({ rules: {
+  const rules = {
     configDir: ".obsidian", vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES, fileRules,
-  } });
-  const excludes = (path: string) => engine.excludesDeviceFile(path);
+  };
+  const engine = new SyncEngine();
+  const excludes = (path: string) => {
+    engine.updateRules(rules);
+    return engine.selectPath(path, false).excludedByDevice;
+  };
   const common = {
     engine,
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
