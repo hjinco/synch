@@ -101,7 +101,7 @@ export class PullEntryStateApplier {
       estimate: number;
       pathsToSnapshot: string[];
     }> = [];
-    for (const group of groupPullApplications(this.deps.engine, plans, supersededWithPaths, skippedWithPaths)) {
+    for (const group of groupPullApplications(plans, supersededWithPaths, skippedWithPaths)) {
       let estimate = 0;
       const supersededPathsToRemove = await this.findSupersededPathsToRemove(store, group.superseded, plans);
       const pathsToSnapshot = options.mode === "read-only" ? [] : uniqueSyncPaths([

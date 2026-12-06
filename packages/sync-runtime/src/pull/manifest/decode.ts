@@ -1,4 +1,4 @@
-import type { SyncedEntryMetadata } from "@synch/sync-engine";
+import type { SyncedEntryMetadata } from "../../entries";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
 import type { PullEntryStateApplierDeps } from "../contracts";

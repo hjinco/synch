@@ -1,4 +1,4 @@
-import type { LocalFileStat } from "@synch/sync-engine";
+import type { LocalFileStat } from "../../entries";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
 import type { SyncMutationStore } from "../../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/records";

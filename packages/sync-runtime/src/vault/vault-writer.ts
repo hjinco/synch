@@ -1,4 +1,4 @@
-import { isNeverSyncReservedPath } from "@synch/sync-engine/rules";
+import { isNeverSyncReservedPath } from "../rules/reserved-paths";
 import { decodeUtf8 } from "../content/content";
 import type { SyncVaultAccess, SyncVaultWriter } from "./ports";
 

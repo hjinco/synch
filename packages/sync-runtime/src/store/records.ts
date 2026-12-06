@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry, SyncedEntryMetadata } from "@synch/sync-engine";
+import type { LocalEntry, MutationOp, RemoteEntry, SyncedEntryMetadata } from "../entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */

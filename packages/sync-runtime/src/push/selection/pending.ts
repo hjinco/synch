@@ -1,9 +1,8 @@
-import type { SyncEngineContract } from "@synch/sync-engine";
+import { planPush } from "../planning/plan";
 import type { PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 
 export function selectPending(
-  engine: Pick<SyncEngineContract, "planPush">,
   store: Pick<SyncStore, "deferredFiles" | "listDirtyEntries" | "getDirtyEntryMutation">,
   priorityEntryIds?: readonly string[],
 ) {
@@ -12,7 +11,7 @@ export function selectPending(
   const deferredIds = new Set<string>();
   function plan(rows: PendingMutationRow[], limit: number, excluded: ReadonlySet<string>, priority: boolean) {
     const byId = new Map(rows.map(row => [row.entryId, row]));
-    const result = engine.planPush({
+    const result = planPush({
       candidates: rows.map(row => ({ entryId: row.entryId, blocked: row.status === "blocked" })),
       deferred: rows.filter(row => deferredIds.has(row.entryId)).map(row => row.entryId),
       inFlight: [...excluded], limit, priority,

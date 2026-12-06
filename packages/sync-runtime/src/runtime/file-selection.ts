@@ -1,5 +1,5 @@
-import { copyPathRules } from "@synch/sync-engine/rules";
-import type { SyncEngineContract, VaultPathPolicyRules } from "@synch/sync-engine";
+import { copyPathRules, selectPath } from "../rules/vault-path-policy";
+import type { VaultPathPolicyRules } from "../rules/types";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { SyncRuntimeDeps } from "./contracts";
@@ -12,31 +12,28 @@ export class FileSelection {
 
   constructor(
     private readonly deps: Pick<SyncRuntimeDeps, "getSyncFileRules" | "getVaultConfigSyncRules" | "getConfigDir">,
-    private readonly engine: Pick<SyncEngineContract, "updateRules" | "selectPath">,
   ) {}
 
   get version() { return this.current; }
   invalidate() { this.current++; this.rules = undefined; }
 
-  // Hosts can edit settings in place during a transfer. Keep a value snapshot
-  // so a backend that copies its inputs sees changes without resending every rule.
+  // Hosts can edit settings in place. Compare against a snapshot before reusing folded paths.
   private refreshRules() {
     const fileRules = this.deps.getSyncFileRules();
     const vaultConfigRules = this.deps.getVaultConfigSyncRules();
     const configDir = this.deps.getConfigDir();
     const previous = this.rules;
     if (previous && previous.configDir === configDir && sameSettings(previous.fileRules, fileRules) &&
-        sameSettings(previous.vaultConfigRules, vaultConfigRules)) return;
+        sameSettings(previous.vaultConfigRules, vaultConfigRules)) return previous;
 
     const rules = copyPathRules({ configDir, fileRules, vaultConfigRules });
-    this.engine.updateRules(rules);
     this.rules = rules;
     this.excludedPrefixes = rules.fileRules.excludedFolders.map(folder => foldVaultPath(folder) + "/");
+    return rules;
   }
 
   select(path: string, deleted = false) {
-    this.refreshRules();
-    return this.engine.selectPath(path, deleted);
+    return selectPath(path, this.refreshRules(), deleted);
   }
 
   includes(path: string) {

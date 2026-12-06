@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -30,8 +29,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
 }) {
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
-  const engine = deps.engine ?? new SyncEngine();
-  const selection = new FileSelection(deps, engine);
+  const selection = new FileSelection(deps);
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
     getBaselineProgress: async () => await host.getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
@@ -47,7 +45,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
     selection.select(path).excludedByDevice;
   const shared = {
-    engine,
     getSyncStore: host.getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     contentRuntime: content,
@@ -136,7 +133,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   });
 
   const loop = new SyncAutoLoop({
-    engine,
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
     ...operations.scheduler,
     ...access,
@@ -174,15 +170,11 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     reconcile,
     reapplyConfig: () => config.reapply(() => loop.requestPull()),
     async dispose() {
-      try {
-        polling.stop();
-        await loop.shutdown();
-        await local.wait();
-        await transfers.dispose();
-        if (ownsContent) await content.dispose();
-      } finally {
-        engine.dispose();
-      }
+      polling.stop();
+      await loop.shutdown();
+      await local.wait();
+      await transfers.dispose();
+      if (ownsContent) await content.dispose();
     },
   };
 }

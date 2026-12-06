@@ -1,4 +1,7 @@
-import type { SyncedEntryMetadata, PullCandidate } from "@synch/sync-engine";
+import { planPull } from "./plan";
+import { selectManifest } from "./ownership";
+import type { SyncedEntryMetadata } from "../../entries";
+import type { PullCandidate } from "./types";
 import { getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import type { RemoteEntryState } from "../../remote/changes";
@@ -31,7 +34,7 @@ interface Candidate {
 
 export class PullManifestPlanner {
   constructor(private readonly deps: Pick<PullEntryStateApplierDeps,
-    "engine" | "getRemoteVaultKey" | "vaultAdapter" | "onRollbackDetected" |
+    "getRemoteVaultKey" | "vaultAdapter" | "onRollbackDetected" |
     "shouldUseLatestRemoteVersion" | "isDeviceFileExcluded" | "shouldApplyRemotePath" | "now"
   >) {}
 
@@ -45,7 +48,7 @@ export class PullManifestPlanner {
     for (const { item, existing } of active) {
       candidates.push(await this.readTarget(store, item, existing, options.selection));
     }
-    const actions = this.deps.engine.planPull({
+    const actions = planPull({
       entries: candidates.map(candidate => candidate.input),
       finalWindow: options.finalWindow,
     });
@@ -107,7 +110,7 @@ export class PullManifestPlanner {
       if (!this.isRollback(item, existing) && !applied.has(item.state.entryId)) skipped.push(item);
     }
 
-    const decisions = this.deps.engine.selectManifest(accepted.map(({ state, metadata, kind, contextOnly }) => ({
+    const decisions = selectManifest(accepted.map(({ state, metadata, kind, contextOnly }) => ({
       entryId: state.entryId, updatedSeq: state.updatedSeq, path: metadata.path,
       managedLive: kind === "live" && !!this.deps.shouldUseLatestRemoteVersion?.(metadata.path),
       applied: applied.has(state.entryId), contextOnly: !!contextOnly,

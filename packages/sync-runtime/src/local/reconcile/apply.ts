@@ -1,4 +1,4 @@
-import type { ReconcileAction } from "@synch/sync-engine";
+import type { ReconcileAction } from "./types";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
 import { pathForLocalEdit } from "../mutations/path";

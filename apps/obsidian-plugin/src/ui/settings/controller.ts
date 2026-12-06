@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine/rules";
+import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import type { AuthReadiness } from "@synch/sync-client/auth";
 import type {

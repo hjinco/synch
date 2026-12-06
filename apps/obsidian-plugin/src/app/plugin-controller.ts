@@ -5,7 +5,7 @@ import {
   type SyncConflictPolicy,
   type VaultConfigSyncRules,
   isReservedSyncPath,
-} from "@synch/sync-engine/rules";
+} from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
 import type { UserVisibleSyncProgress } from "@synch/sync-runtime";

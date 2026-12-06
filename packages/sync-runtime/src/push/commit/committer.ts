@@ -1,6 +1,7 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { planRejection } from "../planning/plan";
+import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
+import type { RejectionPlan } from "../planning/types";
 import { isCurrentMutation } from "../../store/mutation-version";
-import type { RejectionPlan } from "@synch/sync-engine";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import { withSyncState } from "../../state/concurrency/coordinator";
 import { writeConflictCopy } from "../../conflict/conflict-file";
@@ -19,14 +20,14 @@ import type {
 } from "../types";
 
 // WebSocket replies can contain invalid revision values. A comparison can
-// clear a pending mutation, so only pass verified revisions to the engine.
+// clear a pending mutation, so only pass verified revisions to planRejection.
 function readRevision(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 export class PushMutationCommitter {
   constructor(private readonly deps: Pick<PushMutationDeps,
-    "engine" | "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
+    "syncCryptoContext" | "fileReader" | "conflictFileWriter" | "onConflict" | "now" | "remotelyStagedBlobIds" | "blobRetryCache"
   >) {}
 
   async handleRejectedPreparedMutation(
@@ -142,7 +143,7 @@ export class PushMutationCommitter {
     mutation: PendingMutationRow,
     rejected: RejectedCommit & { details?: Pick<RejectedCommit, "expectedBaseRevision" | "receivedBaseRevision"> },
   ): RejectionPlan["action"] {
-    const plan = this.deps.engine.planRejection({
+    const plan = planRejection({
       mutation: mutationContent(mutation), code: rejected.code,
       expected: readRevision(rejected.expectedBaseRevision ?? rejected.details?.expectedBaseRevision),
       received: readRevision(rejected.receivedBaseRevision ?? rejected.details?.receivedBaseRevision),

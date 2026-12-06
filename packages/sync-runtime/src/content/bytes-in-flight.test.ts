@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect } from "vitest";
 import { it } from "../test-support/memory/store-test";
 import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
@@ -110,7 +109,6 @@ describe("BytesInFlightBudget", () => {
     let readStartedWithReservation = false;
 
     const service = new SyncLocalReconcileService({
-      engine: new SyncEngine(),
       getSyncStore: () => store,
       getRemoteVaultKey: () => new Uint8Array(32),
       shouldSyncPath: () => true,

@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 export { createVaultAdapter } from "../memory/recording-vault";
 export { createCommit, createRealtimeSession, encryptRemoteMetadata, remoteCommit, remotePage, remotePages, servePage, singlePageSession } from "../remote/entry-pages";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
@@ -96,7 +95,6 @@ export function createPullService(
   options: Partial<Omit<SyncPullServiceDeps, "vaultAdapter">> = {},
 ) {
   return new SyncPullService({
-    engine: new SyncEngine(),
     vaultAdapter,
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),

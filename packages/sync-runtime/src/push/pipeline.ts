@@ -1,5 +1,5 @@
+import { checkpoint } from "../state/checkpoint";
 import { isCurrentMutation } from "../store/mutation-version";
-import type { SyncEngineContract } from "@synch/sync-engine";
 import { hostTimers } from "@synch/sync-transport/platform";
 import { createSyncCryptoContext } from "../crypto/crypto";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
@@ -28,7 +28,6 @@ export interface SyncPushServiceDeps extends FileSyncCallbacks, Pick<PushMutatio
   "contentRuntime" | "diagnostics" | "fileReader" | "conflictFileWriter" | "blobClient" |
   "isDeviceFileExcluded" | "isExcludedAlias" | "onConflict" | "now"
 > {
-  engine: PushMutationDeps["engine"] & Pick<SyncEngineContract, "planPush" | "pushBatchSize" | "checkpoint">;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPushStore | null;
   getRemoteVaultKey: () => Uint8Array;
@@ -80,16 +79,16 @@ export class SyncPushService {
     await onProgress(progress.snapshot());
     const token = await this.deps.getSyncToken();
     const startingCursor = await store.getCursor();
-    const selection = selectPending(this.deps.engine, store, options.priorityEntryIds);
+    const selection = selectPending(store, options.priorityEntryIds);
     const outcomes = new PushOutcomes(startingCursor, progress, this.deps, selection.defer);
     let result: PushPendingMutationsResult;
     const remoteVaultKey = this.deps.getRemoteVaultKey();
     const syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
     try {
-      const { engine, fileReader, conflictFileWriter, blobClient, diagnostics, contentRuntime,
+      const { fileReader, conflictFileWriter, blobClient, diagnostics, contentRuntime,
         onConflict, now, isDeviceFileExcluded, isExcludedAlias } = this.deps;
       const mutationDeps: PushMutationDeps = {
-        engine, fileReader, conflictFileWriter, blobClient, diagnostics, contentRuntime,
+        fileReader, conflictFileWriter, blobClient, diagnostics, contentRuntime,
         onConflict, now, isDeviceFileExcluded, isExcludedAlias,
         syncCryptoContext,
         assertUploadAllowed,
@@ -99,7 +98,6 @@ export class SyncPushService {
       const mutationCommitter = new PushMutationCommitter(mutationDeps);
       const preparer = new PushMutationPreparer(mutationDeps);
       const batches = preparePushBatches({
-        engine,
         timers: hostTimers(),
         load: selection.nextBatch,
         concurrency: this.deps.prepareConcurrency ?? DEFAULT_PUSH_PREPARE_CONCURRENCY,
@@ -179,13 +177,13 @@ export class SyncPushService {
         }
       }
       const hasMore = outcomes.hasDeferredWork || await selection.hasMore();
-      const checkpoint = engine.checkpoint({
+      const { cursor, needsPull } = checkpoint({
         kind: "push", current: startingCursor, accepted: outcomes.acceptedCursors,
       });
-      if (checkpoint.cursor > startingCursor) {
-        await store.setCursor(checkpoint.cursor);
+      if (cursor > startingCursor) {
+        await store.setCursor(cursor);
       }
-      result = outcomes.result(hasMore, checkpoint.needsPull);
+      result = outcomes.result(hasMore, needsPull);
     } finally {
       syncCryptoContext.dispose();
     }

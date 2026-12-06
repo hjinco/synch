@@ -1,4 +1,4 @@
-import { getConflictOriginalPath, isImagePath } from "@synch/sync-engine/rules";
+import { getConflictOriginalPath, isImagePath } from "@synch/sync-runtime/rules";
 import { TFile, TFolder, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
@@ -54,10 +54,8 @@ export interface SynchConflictControllerDeps {
 /**
  * Lists conflict copies and applies a resolution to the vault.
  *
- * There is deliberately no sync-engine involvement here. A conflict copy is an
- * ordinary vault file, and resolving one is an ordinary vault write: the plugin
- * already watches the vault, so the write is queued and synced like any other
- * edit. Deleting the copy is likewise a normal file deletion.
+ * Conflict copies are ordinary vault files. The vault watcher queues edits
+ * and deletions made here through the same path as user changes.
  */
 export class SynchConflictController implements ConflictViewController {
   /** Copies the user has hidden for this session, keyed by path. */

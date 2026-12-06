@@ -1,4 +1,6 @@
-import type { SyncWork } from "@synch/sync-engine";
+import type { SyncWork } from "./types";
+import { retryDelay } from "./retry";
+import type { Schedule } from "./schedule";
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import {
   SyncRealtimeError,
@@ -7,7 +9,7 @@ import {
   type SyncStorageStatus,
 } from "../remote/realtime/protocol";
 import { isSyncPausedClose } from "../remote/sync-pause";
-import { isCurrent, type SyncAutoLoopDeps } from "./contracts";
+import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import { assertServerCursor } from "./isolated-session";
 import { SyncSessionSubscriptions } from "./subscriptions";
@@ -35,18 +37,19 @@ export class RealtimeConnection {
 
   constructor(
     private readonly deps: Pick<SyncAutoLoopDeps,
-      | "engine" | "getApiBaseUrl" | "getSyncStore" | "getSyncToken" | "realtimeClient"
+      | "getApiBaseUrl" | "getSyncStore" | "getSyncToken" | "realtimeClient"
       | "hasNewlyIncludedFiles" | "unblockFileSizeBlockedMutations"
       | "reconnectDelayMs" | "reconnectMaxDelayMs"
       | "onConnectionStateChange" | "onPresenceCleared" | "onPresenceUpdated" | "onStorageStatusChange"
     >,
+    private readonly schedule: Schedule,
     private readonly timers: AutoSyncTimers,
     private readonly subscriptions: SyncSessionSubscriptions,
     private readonly host: ConnectionHost,
   ) {}
 
   private dispatch(event: "connect" | "connected" | "reconnect") {
-    const notify = this.deps.engine.dispatch(event);
+    const notify = this.schedule.dispatch(event);
     if (notify) this.deps.onConnectionStateChange?.(notify);
   }
 
@@ -62,10 +65,10 @@ export class RealtimeConnection {
   }
 
   async ensureRealtimeSession(): Promise<void> {
-    const run = this.deps.engine.status().generation;
+    const run = this.schedule.status().generation;
     const history = this.host.pendingHistory();
     if (history) await history;
-    while (isCurrent(this.deps.engine, run)) {
+    while (this.schedule.isCurrent(run)) {
       // The socket is assigned before initialization finishes. Every caller
       // must join that initialization before treating the session as ready.
       if (!this.connectAttempt && this.realtimeSession) return;
@@ -88,7 +91,7 @@ export class RealtimeConnection {
   }
 
   reconnectNow(): void {
-    if (!this.deps.engine.status().active) {
+    if (!this.schedule.status().active) {
       return;
     }
 
@@ -98,7 +101,7 @@ export class RealtimeConnection {
   }
 
   async resumeConnection(): Promise<void> {
-    if (!this.deps.engine.status().active) {
+    if (!this.schedule.status().active) {
       return;
     }
 
@@ -107,7 +110,7 @@ export class RealtimeConnection {
   }
 
   private isCurrentConnection(signal: AbortSignal): boolean {
-    return !signal.aborted && this.deps.engine.status().active;
+    return !signal.aborted && this.schedule.status().active;
   }
 
   private callbacksForConnection(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
@@ -148,7 +151,7 @@ export class RealtimeConnection {
   }
 
   private async openRealtimeSession(signal: AbortSignal): Promise<void> {
-    const run = this.deps.engine.status().generation;
+    const run = this.schedule.status().generation;
     let session: SyncRealtimeSession | null = null;
     try {
       this.dispatch("connect");
@@ -205,24 +208,21 @@ export class RealtimeConnection {
   }
 
   private scheduleReconnect(): void {
-    if (!this.deps.engine.status().active || this.timers.has("reconnect")) {
+    if (!this.schedule.status().active || this.timers.has("reconnect")) {
       return;
     }
 
     this.dispatch("reconnect");
     const baseDelay = this.deps.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
     const maxDelay = this.deps.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    const retry = this.deps.engine.planRetry({
-      kind: "reconnect", attempts: this.reconnectAttempt, baseMs: baseDelay, maxMs: maxDelay,
-    });
-    this.reconnectAttempt = retry.attempt;
+    const delay = retryDelay(this.reconnectAttempt++, baseDelay, maxDelay);
     this.timers.set("reconnect", () => {
       void this.ensureRealtimeSession();
-    }, retry.delayMs);
+    }, delay);
   }
 
   private markRealtimeDisconnected(scheduleReconnect = true): void {
-    if (!this.deps.engine.status().active) {
+    if (!this.schedule.status().active) {
       return;
     }
 
@@ -242,7 +242,7 @@ export class RealtimeConnection {
       return;
     }
 
-    const run = this.deps.engine.status().generation;
+    const run = this.schedule.status().generation;
     try {
       if (await this.unblockFileSizeBlockedMutations(session, run)) {
         this.host.drainUnlessDeferred();
@@ -260,7 +260,7 @@ export class RealtimeConnection {
     run: number,
   ): Promise<boolean> {
     const unblocked = (await this.deps.unblockFileSizeBlockedMutations?.(session)) ?? 0;
-    if (!isCurrent(this.deps.engine, run) || unblocked === 0) return false;
+    if (!this.schedule.isCurrent(run) || unblocked === 0) return false;
 
     // These changes are already durable. A reconnect within this run must keep
     // their upload notification even when the originating session was replaced.

@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
@@ -23,7 +22,6 @@ describe("SyncPushService requeue and batches", () => {
     await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
 
     const recorder = new SyncEventRecorder({
-      engine: new SyncEngine(),
       contentRuntime: createTestContentRuntime(),
       getSyncStore: () => store,
       getRemoteVaultKey: () => TEST_VAULT_KEY,
@@ -84,7 +82,6 @@ describe("SyncPushService requeue and batches", () => {
     await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
 
     const recorder = new SyncEventRecorder({
-      engine: new SyncEngine(),
       contentRuntime: createTestContentRuntime(),
       getSyncStore: () => store,
       getRemoteVaultKey: () => TEST_VAULT_KEY,

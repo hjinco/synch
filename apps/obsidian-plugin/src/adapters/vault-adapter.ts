@@ -1,4 +1,4 @@
-import { type SyncFileRules, isForbiddenVaultPath } from "@synch/sync-engine/rules";
+import { type SyncFileRules, isForbiddenVaultPath } from "@synch/sync-runtime/rules";
 import type { Plugin, TAbstractFile, TFile } from "obsidian";
 
 import { toArrayBuffer } from "@synch/vault-crypto";

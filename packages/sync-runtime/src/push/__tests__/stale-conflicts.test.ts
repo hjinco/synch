@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { it } from "../../test-support/memory/store-test";
@@ -320,7 +319,6 @@ describe("SyncPushService stale revisions", () => {
       },
     ]);
     const pullService = new SyncPullService({
-      engine: new SyncEngine(),
       contentRuntime: createTestContentRuntime(),
       getSyncToken: async () => createToken(),
       getSyncStore: () => store,

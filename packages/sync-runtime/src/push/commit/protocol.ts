@@ -1,4 +1,4 @@
-import type { MutationContent } from "@synch/sync-engine";
+import type { MutationContent } from "../planning/types";
 import type { PendingMutationRow } from "../../store/records";
 import type { CommitMutationPayload, CommitMutationBatchResult } from "../../remote/realtime/protocol";
 

@@ -1,5 +1,4 @@
-import { SyncEngine } from "@synch/sync-engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { SyncLocalReconcileService } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -37,7 +36,6 @@ beforeEach(async () => {
     getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
   });
   reconcile = new SyncLocalReconcileService({
-    engine: new SyncEngine(),
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => new Uint8Array(32).fill(7),

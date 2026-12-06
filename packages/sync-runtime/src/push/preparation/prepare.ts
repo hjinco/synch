@@ -1,6 +1,8 @@
-import { isAutoMergeTextPath, isPortableVaultPath } from "@synch/sync-engine/rules";
+import { planUpload } from "../planning/plan";
+import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
+import { isPortableVaultPath } from "../../rules/portable-path";
+import type { SyncedEntryMetadata } from "../../entries";
 import { isCurrentMutation } from "../../store/mutation-version";
-import type { SyncedEntryMetadata } from "@synch/sync-engine";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { SyncStateChangedError } from "../../errors";
 import {
@@ -92,7 +94,7 @@ export class PushMutationPreparer {
     const plaintextBytes = stat?.size ?? await this.getFileSize(store, mutation, path);
     // Use the same evidence as reconciliation before trusting a cached hash.
     const oversized = stat && checkStoredLimit(fileSizes(stat.size), maxFileSizeBytes);
-    const plan = this.deps.engine.planUpload({
+    const plan = planUpload({
       mutation: mutationContent(mutation), path, stat: stat ?? null, oversized: !!oversized,
       local: oversized ? await store.getLocalStateById(mutation.entryId) : null,
     });

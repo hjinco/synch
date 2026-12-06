@@ -2,7 +2,7 @@ import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   type SyncFileRules,
-} from "@synch/sync-engine/rules";
+} from "@synch/sync-runtime/rules";
 import { TFile } from "obsidian";
 import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";

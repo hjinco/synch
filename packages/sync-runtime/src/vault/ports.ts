@@ -1,4 +1,4 @@
-import type { LocalFileStat } from "@synch/sync-engine";
+import type { LocalFileStat } from "../entries";
 
 /** Rule-only decisions are stable until the rules change. An asynchronous
  * decision can depend on the current spelling of a folder on disk. */

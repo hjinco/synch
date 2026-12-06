@@ -1,6 +1,5 @@
-import { withJsonBoundary } from "@synch/sync-engine/testing";
-import { SyncEngine } from "@synch/sync-engine";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { describe, expect, vi } from "vitest";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
@@ -41,15 +40,12 @@ describe("SyncRuntime", () => {
       await resume.promise;
       return syncedEntry({ entryId: "note", path: "note.md", blobId: "blob", hash: "hash" });
     });
-    const engine = new SyncEngine();
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { engine });
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.setStore(store);
     const lookup = syncRuntime.listEntryVersionsForPath("note.md", null, 1);
     await syncRuntime.dispose();
-    const status = vi.spyOn(engine, "status");
     resume.resolve();
     await expect(lookup).rejects.toThrow("disposed");
-    expect(status).not.toHaveBeenCalled();
   });
 
   it.each(["opening", "hello", "history", "pull-only"])(
@@ -85,7 +81,7 @@ describe("SyncRuntime", () => {
     },
   );
 
-  it("uses the supplied engine and waits for a pending scan before disposing it once", async ({ store }) => {
+  it("waits for a pending scan before releasing content", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("a.md", "hello");
     const started = createDeferred();
@@ -96,39 +92,66 @@ describe("SyncRuntime", () => {
       await resume.promise;
       return list();
     });
-    const engine = withJsonBoundary(new SyncEngine());
-    const plan = vi.spyOn(engine, "planReconcile").mockReturnValue([]);
-    const dispose = vi.spyOn(engine, "dispose");
-    const { syncRuntime } = createTestRuntime(vault, { engine });
+    const { syncRuntime } = createTestRuntime(vault);
     syncRuntime.setStore(store);
     const scan = syncRuntime.reconcileOnce();
     await started.promise;
     const closing = syncRuntime.dispose();
     expect(syncRuntime.dispose()).toBe(closing);
-    expect(dispose).not.toHaveBeenCalled();
+    const finished = vi.fn();
+    void closing.then(finished);
+    await nextTask();
+    expect(finished).not.toHaveBeenCalled();
     resume.resolve();
-    expect((await scan).filesQueuedForUpsert).toBe(0);
+    expect((await scan).filesQueuedForUpsert).toBe(1);
     await closing;
-    expect(plan).toHaveBeenCalledOnce();
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(plan.mock.invocationCallOrder[0]).toBeLessThan(dispose.mock.invocationCallOrder[0]);
+    expect(finished).toHaveBeenCalledOnce();
   });
 
-  it("prevents late watcher events from using a released engine", async () => {
-    const engine = new SyncEngine();
-    const status = vi.spyOn(engine, "status");
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { engine });
+  it("serializes watcher reads, skips stale events and schedules only recorded changes", async ({ store }) => {
+    const notify = vi.fn();
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
+    syncRuntime.setStore(store);
+    syncRuntime.registerVaultEvents();
+    const events = changeSource.requireContext();
+    const started = createDeferred();
+    const bytes = createDeferred<Uint8Array>();
+    const edit = events.handleLocalChange({
+      operation: "modify", path: "note.md",
+      file: { readBytes: () => { started.resolve(); return bytes.promise; } },
+    });
+    await started.promise;
+    const connection = new AbortController();
+    const staleRead = vi.fn();
+    const stale = events.handleLocalChange({
+      operation: "modify", path: "stale.md", file: { readBytes: staleRead },
+    }, () => !connection.signal.aborted);
+    const inspect = vi.fn(async () => "missing" as const);
+    const remove = events.handleLocalChange({ operation: "watch", path: "note.md", inspect });
+    connection.abort();
+    expect(inspect).not.toHaveBeenCalled();
+    bytes.resolve(encodeUtf8("edit"));
+    expect(await edit).toBe("queued");
+    expect(await stale).toBe("ignored");
+    expect(staleRead).not.toHaveBeenCalled();
+    // The file disappeared before its first upload. No remote delete is needed.
+    expect(await remove).toBe("untracked-delete");
+    expect(notify).toHaveBeenCalledOnce();
+    expect(await store.listDirtyEntries()).toHaveLength(0);
+    await syncRuntime.dispose();
+  });
+
+  it("rejects late watcher events after disposal", async () => {
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.registerVaultEvents();
     const events = changeSource.requireContext();
     await syncRuntime.dispose();
-    status.mockClear();
 
     expect(events.hasActiveRemoteVaultSession()).toBe(false);
-    const work = vi.fn(async () => true);
-    await expect(events.runLocalMutationWork(work)).rejects.toThrow("disposed");
-    expect(work).not.toHaveBeenCalled();
-    events.notifyLocalChange();
-    expect(status).not.toHaveBeenCalled();
+    const readBytes = vi.fn();
+    await expect(events.handleLocalChange({ operation: "modify", path: "late.md", file: { readBytes } }))
+      .rejects.toThrow("disposed");
+    expect(readBytes).not.toHaveBeenCalled();
   });
 
   it("disposes its owned content runtime once", async () => {
@@ -286,12 +309,7 @@ describe("SyncRuntime", () => {
     const waitDrain = vi.spyOn(SyncAutoLoop.prototype, "waitForInFlightDrain").mockResolvedValue();
 
     try {
-      void context.runLocalMutationWork(async () => {
-        const changed = await context.eventRecorder.recordUpsert("note.md", await vault.readBytes("note.md"));
-        if (changed) {
-          context.notifyLocalChange();
-        }
-      });
+      void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
       await nextTask();
       expect(syncRuntime.hasInFlightSyncWork()).toBe(true);
 
@@ -335,12 +353,7 @@ describe("SyncRuntime", () => {
 
     const reconcilePromise = syncRuntime.reconcileOnce();
     await nextTask();
-    void context.runLocalMutationWork(async () => {
-      const changed = await context.eventRecorder.recordUpsert("note.md", await vault.readBytes("note.md"));
-      if (changed) {
-        context.notifyLocalChange();
-      }
-    });
+    void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
     await nextTask();
 
     expect(readCalls).toBe(1);
@@ -392,7 +405,6 @@ describe("SyncRuntime", () => {
           ...incoming, path, hash: await hashText(remote),
         }) });
         const pull = new SyncPullService({
-          engine: new SyncEngine(),
           contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
           getSyncToken: async () => createToken(), vaultAdapter: vault,
           blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encodeUtf8(remote)) } }),
@@ -408,9 +420,10 @@ describe("SyncRuntime", () => {
         const events = changeSource.requireContext();
         if (order === "recovery first") await pull.recoverPendingWrites();
         const reconcileUpdates = vi.spyOn(store, "applyReconcileEntryUpdates");
-        await events.runLocalMutationWork(() => events.eventRecorder.recordRenameFromFile!(
-          path, "renamed.md", () => vault.readBytes("renamed.md"),
-        ), "rename");
+        await events.handleLocalChange({
+          operation: "rename", oldPath: path, path: "renamed.md", fromIncluded: true,
+          file: { readBytes: () => vault.readBytes("renamed.md") },
+        });
         const queuedDelete = reconcileUpdates.mock.calls.some(([updates]) =>
           updates.some((update) => update.dirty?.op === "delete"));
         expect(queuedDelete).toBe(false);
@@ -527,7 +540,7 @@ describe("SyncRuntime", () => {
 
       // A delayed vault event can still queue an upload under the indexed name.
       syncRuntime.registerVaultEvents();
-      await changeSource.requireContext().eventRecorder.recordUpsert(path, encodeUtf8("photo"));
+      await changeSource.requireContext().handleLocalChange({ operation: "modify", path, file: { readBytes: async () => encodeUtf8("photo") } });
       expect(await store.listDirtyEntries()).toHaveLength(1);
       const read = vi.spyOn(vault, "readBytes");
       await syncRuntime.startAutoSync();
@@ -843,7 +856,6 @@ function createTestRuntime(
     setSyncStatus: vi.fn(),
     setStorageStatus: vi.fn(),
     ...overrides,
-    engine: overrides.engine ?? withJsonBoundary(new SyncEngine()),
   });
 
   return {

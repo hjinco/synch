@@ -1,4 +1,4 @@
-import type { SyncEngineContract } from "@synch/sync-engine";
+import { pushBatchSize } from "../planning/batch";
 
 // Backpressure: includes waiting, preparing, ready, and commit/apply in progress.
 const MAX_OWNED_ENTRIES = 100;
@@ -6,9 +6,8 @@ const COMMIT_COALESCE_MS = 100;
 
 /** Own entries until the consumer finishes committing and applying the batch. */
 export async function* preparePushBatches<T extends { entryId: string }, U>({
-  engine, timers, load, concurrency, prepare, shouldYield, dispose, hasWaitingReservations,
+  timers, load, concurrency, prepare, shouldYield, dispose, hasWaitingReservations,
 }: {
-  engine: Pick<SyncEngineContract, "pushBatchSize">;
   timers: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
   load: (limit: number, excluded: ReadonlySet<string>) => Promise<T[]>;
   concurrency: number;
@@ -86,7 +85,7 @@ export async function* preparePushBatches<T extends { entryId: string }, U>({
       }
       throwIfFailed();
       const preparationFinished = jobs.size === 0 && (yielding || waiting.length === 0);
-      const batchSize = engine.pushBatchSize({
+      const batchSize = pushBatchSize({
         ready: ready.length,
         timerExpired: flushReady,
         preparationFinished,

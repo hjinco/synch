@@ -1,3 +1,4 @@
+import { applyAcceptedPushBatch } from "@synch/sync-runtime/testing/engine";
 import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import fs from "node:fs";
 import os from "node:os";
@@ -393,7 +394,7 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
       await target.markEntryDirty(acceptedMutation);
       // Local file changed again while the push was in flight.
       await target.replaceDirtyEntry(replacedMutation);
-      await target.applyAcceptedPushBatch(accepted, { remoteVaultKey });
+      await applyAcceptedPushBatch(target, accepted, remoteVaultKey);
     }
 
     const sqliteState = await store.getEntryStateById("e1");

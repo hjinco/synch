@@ -1,4 +1,4 @@
-import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-engine/rules";
+import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import { Notice, type Plugin } from "obsidian";
 
 import {

@@ -1,7 +1,5 @@
-import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../../crypto/crypto";
+import { matchesEntrySnapshot, normalizePendingMutation } from "../../store/entry-record";
 import type {
-  AcceptedPushMutationRow,
   BaseSyncEntryRow,
   CachedSyncBlobRow,
   DeferredSyncFile,
@@ -18,15 +16,9 @@ import type {
   SyncReconcileEntryUpdate,
   PullWriteIntent,
 } from "../../store/records";
-import type { DeferredSyncFileStore, SyncStore, TextMergeJournal } from "../../store/ports";
+import type { PushEntryWrite, DeferredSyncFileStore, SyncStore, TextMergeJournal } from "../../store/ports";
 
-interface EntryState {
-  entryId: string;
-  remote: RemoteSyncEntryRow | null;
-  base: BaseSyncEntryRow;
-  local: LocalSyncEntryRow | null;
-  dirty: PendingMutationRow | null;
-}
+type EntryState = SyncEntryStateRow;
 
 type TestSyncEntryInput = Omit<SyncEntryRow, "localMtime" | "localSize"> &
   Partial<Pick<SyncEntryRow, "localMtime" | "localSize">>;
@@ -167,8 +159,7 @@ export class InMemorySyncStore implements SyncStore {
   }
 
   async getEntryStateById(entryId: string): Promise<SyncEntryStateRow | null> {
-    const state = this.entries.get(entryId);
-    return state ? cloneEntryState(state) : null;
+    return this.snapshot(entryId);
   }
 
   async listEntries(): Promise<SyncEntryRow[]> {
@@ -367,70 +358,22 @@ export class InMemorySyncStore implements SyncStore {
     this.blobs.set(blob.blobId, cloneBlob(blob));
   }
 
-  async applyAcceptedPushBatch(
-    accepted: AcceptedPushMutationRow[],
-    options: { remoteVaultKey: Uint8Array },
-  ): Promise<void> {
-    for (const item of accepted) {
-      const state = this.getOrCreateEntry(item.mutation.entryId);
-      const currentPending = cloneMutation(state.dirty);
-      const remote: RemoteSyncEntryRow = {
-        entryId: state.entryId,
-        path: item.metadata.path,
-        revision: item.acceptedRevision,
-        blobId: item.mutation.op === "delete" ? null : item.remoteBlobId,
-        hash: item.mutation.op === "delete" ? null : item.localHash,
-        deleted: item.mutation.op === "delete",
-        updatedAt: item.acceptedAt,
-      };
-      state.remote = remote;
+  async readPushEntries(ids: string[]) {
+    return ids.map(id => this.snapshot(id));
+  }
 
-      if (
-        item.mutation.op === "upsert" &&
-        (!state.local ||
-          (state.local.hash === item.mutation.hash &&
-            state.local.path === item.metadata.path))
-      ) {
-        state.local = {
-          entryId: state.entryId,
-          path: item.metadata.path,
-          blobId: item.remoteBlobId,
-          hash: item.localHash,
-          deleted: false,
-          updatedAt: item.acceptedAt,
-          localMtime: state.local?.localMtime ?? null,
-          localSize: state.local?.localSize ?? null,
-        };
-      }
+  private snapshot(id: string) {
+    const state = this.entries.get(id);
+    return state ? cloneEntryState(state) : null;
+  }
 
-      if (!currentPending || currentPending.mutationId === item.mutation.mutationId) {
-        state.dirty = null;
-        state.base = remoteToBase(remote);
-      } else {
-        const metadata = await decryptSyncMetadata(
-          options.remoteVaultKey,
-          currentPending.encryptedMetadata,
-          metadataContextFromPendingMutation(currentPending),
-        );
-        const rebased = {
-          ...currentPending,
-          baseRevision: item.acceptedRevision,
-          baseBlobId: item.remoteBlobId,
-          baseHash: item.localHash,
-        };
-        state.dirty = {
-          ...rebased,
-          encryptedMetadata: await encryptSyncMetadata(
-            options.remoteVaultKey,
-            metadata,
-            metadataContextFromPendingMutation(rebased),
-          ),
-        };
-        state.base = remoteToBase(remote);
-      }
-
-      if (item.remoteCacheBlob) await this.putBlob(item.remoteCacheBlob);
+  async commitPushEntries(writes: readonly PushEntryWrite[]): Promise<boolean> {
+    if (writes.some(({ next, expected }) => !matchesEntrySnapshot(this.snapshot(next.entryId), expected))) return false;
+    for (const { next, blob } of writes) {
+      this.entries.set(next.entryId, cloneEntryState(next));
+      if (blob) this.blobs.set(blob.blobId, cloneBlob(blob));
     }
+    return true;
   }
 
   async close(): Promise<void> {}
@@ -521,24 +464,6 @@ function remoteToBase(remote: RemoteSyncEntryRow): BaseSyncEntryRow {
     blobId: remote.blobId,
     hash: remote.hash,
     deleted: remote.deleted,
-  };
-}
-
-function normalizePendingMutation(
-  mutation: PendingMutationRow,
-): Required<PendingMutationRow> {
-  const status = mutation.status ?? "pending";
-  return {
-    ...mutation,
-    status,
-    blockedReason:
-      status === "blocked" ? (mutation.blockedReason ?? "file_too_large") : null,
-    blockedEncryptedSizeBytes:
-      status === "blocked" ? (mutation.blockedEncryptedSizeBytes ?? null) : null,
-    blockedMaxFileSizeBytes:
-      status === "blocked" ? (mutation.blockedMaxFileSizeBytes ?? null) : null,
-    baseBlobId: mutation.baseBlobId ?? null,
-    baseHash: mutation.baseHash ?? null,
   };
 }
 

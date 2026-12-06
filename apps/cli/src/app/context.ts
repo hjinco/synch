@@ -3,7 +3,7 @@ import {
   type SyncFileRules,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   type VaultConfigSyncRules,
-} from "@synch/sync-engine/rules";
+} from "@synch/sync-runtime/rules";
 import { totalmem } from "node:os";
 import { resolveSyncMemoryBudget } from "@synch/sync-runtime/core";
 import { createSyncAccess } from "@synch/sync-client/access";

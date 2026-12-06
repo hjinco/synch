@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { decodeUtf8 } from "../content/content";

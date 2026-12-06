@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./rules": "./src/rules.ts",
     "./core": "./src/core.ts",
     "./diagnostics": "./src/diagnostics.ts",
     "./store": "./src/store.ts",
@@ -20,7 +21,6 @@
     "typecheck": "tsgo --noEmit --skipLibCheck"
   },
   "dependencies": {
-    "@synch/sync-engine": "workspace:*",
     "@synch/sync-transport": "workspace:*",
     "@synch/vault-crypto": "workspace:*"
   },

@@ -1,4 +1,6 @@
-import type { ReconcileInput, SyncEngineContract } from "@synch/sync-engine";
+import { filesToHash } from "./plan";
+import { restoreScanBaselines } from "./baselines";
+import type { ReconcileInput } from "./types";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
@@ -20,7 +22,6 @@ function readMetadata(crypto: Pick<SyncCryptoContext, "decryptMetadata">, pendin
 }
 
 export interface ScanPolicy extends SyncContentRuntimeDeps {
-  engine: Pick<SyncEngineContract, "filesToHash" | "restoreScanBaselines" | "planReconcile">;
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
   shouldSyncPath(path: string): boolean;
@@ -49,7 +50,7 @@ export async function collectScan(
     };
   });
   const hashed = await mapWithConcurrency(
-    deps.engine.filesToHash(candidates),
+    filesToHash(candidates),
     deps.hashConcurrency ?? DEFAULT_HASH_CONCURRENCY,
     async input => {
       const file = files.get(input.path)!;
@@ -150,7 +151,7 @@ async function scanKnownEntries(
   const baselines = new Map<string, SyncReconcileEntryUpdate>();
   if (excludedMutations.length) {
     const baseline = ({ entryId, remote, local }: ScanEntry) => ({ entryId, remote, local });
-    for (const update of deps.engine.restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
+    for (const update of restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
       baselines.set(update.entryId, update);
     }
   }

@@ -1,3 +1,4 @@
+import { checkpoint } from "../state/checkpoint";
 import type { EntryStatePageCursor } from "../remote/changes";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
@@ -269,7 +270,7 @@ export class SyncPullService {
     deferred: PullEntryStateManifestItem[],
     finalTargetCursor: number | null,
   ): Promise<number> {
-    const { cursor: safeCursor } = this.deps.engine.checkpoint({
+    const { cursor: safeCursor } = checkpoint({
       kind: "pull", current: currentCursor,
       window: window.map(item => item.state.updatedSeq),
       deferred: deferred.map(item => item.state.updatedSeq),

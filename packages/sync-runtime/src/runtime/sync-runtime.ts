@@ -1,3 +1,4 @@
+import { recordChange } from "./change-source";
 import type {
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,
@@ -114,32 +115,24 @@ export class SyncRuntime {
 
   registerVaultEvents(): void {
     this.deps.changeSource.start({
-      eventRecorder: this.services.recorder,
-      notifyLocalChange: () => this.notifyLocalChange(),
-      // Record the destination while the old path still identifies the entry.
-      // Recovery can then rebase the rename onto the installed remote revision.
-      runLocalMutationWork: (work, operation) => {
+      handleLocalChange: (event, isCurrent) => {
         if (this.disposal) return Promise.reject(new Error("Sync runtime is disposed."));
-        return this.services.local.run(work, operation === "rename" ? "after" : "before");
+        // A rename must claim the original entry before recovery rebases its revision.
+        return this.services.local.run(async () => {
+          if (isCurrent && !isCurrent()) return "ignored";
+          const change = await recordChange(this.services.recorder, event);
+          if (typeof change === "string") return change;
+          this.deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
+          this.notifyLocalChange();
+          return "queued";
+        }, event.operation === "rename" ? "after" : "before");
       },
       hasActiveRemoteVaultSession: () => !this.disposal && this.deps.hasActiveRemoteVaultSession(),
-      onError: (error) => {
+      onError: (error, event) => {
+        if (event) this.deps.diagnostics.record({
+          type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
+        });
         void this.deps.onSyncError(error, "sync_event_handling");
-      },
-      onFileQueued: (event) => {
-        this.deps.diagnostics.record({
-          type: "local_file_queued",
-          source: "event",
-          ...event,
-        });
-      },
-      onFileError: ({ error: _error, ...event }) => {
-        this.deps.diagnostics.record({
-          type: "file_sync_failed",
-          direction: "local",
-          ...event,
-          reason: "queue_failed",
-        });
       },
     });
   }

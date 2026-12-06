@@ -1,3 +1,4 @@
+import { applyAcceptedPushBatch } from "../../push/commit/acceptance";
 import { describe, expect, it } from "vitest";
 import type { RemoteWriteIntent } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
@@ -30,18 +31,54 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await store.getDirtyEntryMutation(file.entryId)).toBeNull();
     });
 
-    it("rebases a newer edit with readable metadata when an earlier push succeeds", async () => {
+    it("rejects the entire batch if a local edit changes after the snapshot", async () => {
+      const store = await open();
+      await store.applyLocalState(local);
+      const [expected] = await store.readPushEntries([file.entryId]);
+      if (!expected) throw new Error("Expected local entry");
+      const newer = { ...local, localMtime: local.localMtime + 1 };
+      await store.applyLocalState(newer);
+      const progress = await store.countSyncProgress();
+      const other = { entryId: "other", path: "other.md" };
+      const committed = await store.commitPushEntries([
+        {
+          expected: null,
+          next: {
+            entryId: other.entryId, local: null, dirty: null,
+            remote: { ...remote, ...other }, base: { ...expected.base, entryId: other.entryId },
+          },
+          blob: { blobId: "cached", hash: null, encryptedBytes: new Uint8Array([1]), cachedAt: 1 },
+        },
+        { expected, next: { ...expected, remote }, blob: null },
+      ]);
+      expect(committed).toBe(false);
+      expect(await store.getEntryStateById(other.entryId)).toBeNull();
+      expect(await store.getBlob("cached")).toBeNull();
+      expect(await store.getEntryStateById(file.entryId)).toEqual({ ...expected, local: newer });
+      expect(await store.countSyncProgress()).toEqual(progress);
+    });
+
+    it("retries and rebases an edit made between preparing and committing an acknowledgement", async () => {
       const store = await open();
       await queueMutation(store, { ...file, mutationId: "sent" });
       const sent = await store.getDirtyEntryMutation(file.entryId);
       if (!sent) throw new Error("Expected queued mutation");
       const edit = { ...file, hash: "b", blobId: "second" };
-      await store.applyLocalState({ ...local, ...edit });
-      await queueMutation(store, { ...edit, mutationId: "editing" });
-      await store.applyAcceptedPushBatch([{
+      let attempts = 0;
+      await applyAcceptedPushBatch({
+        readPushEntries: ids => store.readPushEntries(ids),
+        async commitPushEntries(writes) {
+          if (++attempts === 1) {
+            await store.applyLocalState({ ...local, ...edit });
+            await queueMutation(store, { ...edit, mutationId: "editing" });
+          }
+          return store.commitPushEntries(writes);
+        },
+      }, [{
         mutation: sent, acceptedRevision: 1, acceptedAt: 1, remoteBlobId: file.blobId,
         localHash: file.hash, metadata: { path: file.path, hash: file.hash },
-      }], { remoteVaultKey: TEST_VAULT_KEY });
+      }], TEST_VAULT_KEY);
+      expect(attempts).toBe(2);
       const pending = await store.getDirtyEntryMutation(file.entryId);
       expect(pending).toMatchObject({ baseRevision: 1, mutationId: "editing", hash: edit.hash });
       expect(await decryptPendingMetadata(pending)).toEqual({ path: edit.path, hash: edit.hash });

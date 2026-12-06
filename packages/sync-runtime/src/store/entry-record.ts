@@ -1,7 +1,4 @@
-import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../crypto/crypto";
 import type {
-  AcceptedPushMutationRow,
   CachedSyncBlobRow,
   LocalSyncEntryRow,
   PendingMutationBlockedReason,
@@ -264,6 +261,22 @@ export function toDirtyEntryRecord(
 ): EntryRecord {
   const updated: EntryRecord = {
     ...entry,
+    ...pendingFields(mutation),
+    baseRevision: mutation.baseRevision,
+    baseBlobId: mutation.baseBlobId,
+    baseHash: mutation.baseHash,
+  };
+
+  if (entry.remoteKnown) {
+    updated.basePath = entry.remotePath;
+    updated.baseDeleted = entry.remoteDeleted;
+  }
+
+  return updated;
+}
+
+function pendingFields(mutation: Required<PendingMutationRow>) {
+  return {
     dirty: true,
     pendingMutationId: mutation.mutationId,
     pendingOp: mutation.op,
@@ -278,17 +291,7 @@ export function toDirtyEntryRecord(
     pendingHash: mutation.hash,
     pendingEncryptedMetadata: mutation.encryptedMetadata,
     pendingCreatedAt: mutation.createdAt,
-    baseRevision: mutation.baseRevision,
-    baseBlobId: mutation.baseBlobId,
-    baseHash: mutation.baseHash,
   };
-
-  if (entry.remoteKnown) {
-    updated.basePath = entry.remotePath;
-    updated.baseDeleted = entry.remoteDeleted;
-  }
-
-  return updated;
 }
 
 export function clearPendingMutation(entry: EntryRecord): EntryRecord {
@@ -334,114 +337,33 @@ export function isPresent<T>(value: T | null | undefined): value is T {
   return value !== null && value !== undefined;
 }
 
-export interface AcceptedPushApplyPlan {
-  rebase: {
-    pendingMutationId: string;
-    encryptedMetadata: string;
-  } | null;
+// Compare the same persisted fields used to prepare the write. A local edit
+// can change even when its mutation ID or the remote revision stays the same.
+export function matchesEntrySnapshot(current: SyncEntryStateRow | null, expected: SyncEntryStateRow | null): boolean {
+  if (!current || !expected) return current === expected;
+  return current.entryId === expected.entryId && sameFields(current.remote, expected.remote)
+    && sameFields(current.base, expected.base) && sameFields(current.local, expected.local)
+    && sameFields(current.dirty, expected.dirty);
 }
 
-/**
- * Prepares the (async) crypto work needed to apply an accepted push to an
- * entry: when a newer mutation is still pending, its metadata is re-encrypted
- * against the accepted revision. Runs outside the adapter's storage
- * transaction; `applyAcceptedPushToEntry` verifies the plan still matches and
- * returns "retry" when the entry changed in between.
- */
-export async function planAcceptedPushApply(
-  row: EntryRecord,
-  accepted: AcceptedPushMutationRow,
-  remoteVaultKey: Uint8Array,
-): Promise<AcceptedPushApplyPlan> {
-  if (row.remoteKnown && row.remoteRevision > accepted.acceptedRevision) return { rebase: null };
-  const currentPending = toPendingMutationRow(row);
-  if (!currentPending || currentPending.mutationId === accepted.mutation.mutationId) {
-    return { rebase: null };
-  }
+function sameFields<T extends object>(a: T | null, b: T | null): boolean {
+  if (!a || !b) return a === b;
+  for (const key in a) if (a[key] !== b[key]) return false;
+  for (const key in b) if (a[key] !== b[key]) return false;
+  return true;
+}
 
-  const pendingMetadata = await decryptSyncMetadata(
-    remoteVaultKey,
-    currentPending.encryptedMetadata,
-    metadataContextFromPendingMutation(currentPending),
-  );
-
-  return {
-    rebase: {
-      pendingMutationId: currentPending.mutationId,
-      encryptedMetadata: await encryptSyncMetadata(
-        remoteVaultKey,
-        pendingMetadata,
-        metadataContextFromPendingMutation({
-          ...currentPending,
-          baseRevision: accepted.acceptedRevision,
-        }),
-      ),
-    },
+export function toEntryRecord({ entryId, remote, base, local, dirty }: SyncEntryStateRow): EntryRecord {
+  const entry: EntryRecord = {
+    ...NO_PENDING_MUTATION, entryId,
+    basePath: base.path, baseRevision: base.revision, baseBlobId: base.blobId,
+    baseHash: base.hash, baseDeleted: base.deleted,
+    remoteKnown: !!remote, remotePath: remote?.path ?? null, remoteRevision: remote?.revision ?? 0,
+    remoteBlobId: remote?.blobId ?? null, remoteHash: remote?.hash ?? null,
+    remoteDeleted: remote?.deleted ?? true, remoteUpdatedAt: remote?.updatedAt ?? 0,
+    localKnown: !!local, localPath: local?.path ?? null, localBlobId: local?.blobId ?? null,
+    localHash: local?.hash ?? null, localDeleted: local?.deleted ?? true, localUpdatedAt: local?.updatedAt ?? 0,
+    localMtime: local?.localMtime ?? null, localSize: local?.localSize ?? null,
   };
-}
-
-export function applyAcceptedPushToEntry(
-  row: EntryRecord,
-  accepted: AcceptedPushMutationRow,
-  plan: AcceptedPushApplyPlan,
-): EntryRecord | "retry" {
-  // A pull can finish while the acknowledgement is in flight. Never roll the
-  // known remote state (or a newer local edit's merge base) back to that ack.
-  if (row.remoteKnown && row.remoteRevision > accepted.acceptedRevision) return row;
-  const { mutation, metadata } = accepted;
-  let updated: EntryRecord = {
-    ...row,
-    remoteKnown: true,
-    remotePath: metadata.path,
-    remoteRevision: accepted.acceptedRevision,
-    remoteBlobId: mutation.op === "delete" ? null : accepted.remoteBlobId,
-    remoteHash: mutation.op === "delete" ? null : accepted.localHash,
-    remoteDeleted: mutation.op === "delete",
-    remoteUpdatedAt: accepted.acceptedAt,
-  };
-
-  if (mutation.op === "upsert" && shouldApplyAcceptedPushToLocal(updated, accepted)) {
-    updated = {
-      ...updated,
-      localKnown: true,
-      localPath: metadata.path,
-      localBlobId: accepted.remoteBlobId,
-      localHash: accepted.localHash,
-      localDeleted: false,
-      localUpdatedAt: accepted.acceptedAt,
-    };
-  }
-
-  const currentPending = toPendingMutationRow(updated);
-  if (!currentPending || currentPending.mutationId === mutation.mutationId) {
-    if (currentPending) updated = clearPendingMutation(updated);
-    copyRemoteToBase(updated);
-    return updated;
-  }
-
-  if (plan.rebase?.pendingMutationId !== currentPending.mutationId) {
-    return "retry";
-  }
-
-  return toDirtyEntryRecord(
-    updated,
-    normalizePendingMutation({
-      ...currentPending,
-      baseRevision: accepted.acceptedRevision,
-      baseBlobId: accepted.remoteBlobId,
-      baseHash: accepted.localHash,
-      encryptedMetadata: plan.rebase.encryptedMetadata,
-    }),
-  );
-}
-
-function shouldApplyAcceptedPushToLocal(
-  row: EntryRecord,
-  accepted: AcceptedPushMutationRow,
-): boolean {
-  return (
-    !row.localKnown ||
-    (row.localHash === accepted.mutation.hash &&
-      row.localPath === accepted.metadata.path)
-  );
+  return dirty ? { ...entry, ...pendingFields(normalizePendingMutation(dirty)) } : entry;
 }

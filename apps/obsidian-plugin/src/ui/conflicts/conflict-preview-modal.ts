@@ -1,4 +1,4 @@
-import { isImagePath } from "@synch/sync-engine/rules";
+import { isImagePath } from "@synch/sync-runtime/rules";
 import { Modal, Setting, type App } from "obsidian";
 import { toArrayBuffer } from "@synch/vault-crypto";
 

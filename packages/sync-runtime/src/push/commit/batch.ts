@@ -1,3 +1,4 @@
+import { applyAcceptedPushBatch } from "./acceptance";
 import { isCurrentMutation } from "../../store/mutation-version";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
@@ -87,7 +88,7 @@ export async function commitBatch({
   callbacks, progress, lookupFile, vault, isExcludedAlias, deferMutation,
 }: {
   session: Pick<SyncRealtimeSession, "commitMutations">;
-  store: DeleteStore & Pick<SyncStore, "getEntryById" | "getEntryByPath" | "applyAcceptedPushBatch">;
+  store: DeleteStore & Pick<SyncStore, "getEntryById" | "getEntryByPath" | "readPushEntries" | "commitPushEntries">;
   remoteVaultKey: Uint8Array;
   committable: Committable[];
   mutationCommitter: Pick<PushMutationCommitter, "buildAcceptedPushMutation" | "forgetStagedBlob" | "planRejectedCommit">;
@@ -167,9 +168,7 @@ export async function commitBatch({
       await withSyncState(store, {
         entryIds: acceptedPushMutations.map((item) => item.mutation.entryId),
         paths: acceptedPushMutations.map((item) => item.metadata.path),
-      }, async () => await store.applyAcceptedPushBatch(acceptedPushMutations, {
-        remoteVaultKey,
-      }));
+      }, () => applyAcceptedPushBatch(store, acceptedPushMutations, remoteVaultKey));
     }
   } catch (error) {
     for (const { mutation, metadata } of acceptedPushMutations) {

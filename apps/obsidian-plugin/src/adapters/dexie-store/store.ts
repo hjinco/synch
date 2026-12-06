@@ -1,5 +1,5 @@
 import type {
-  AcceptedPushMutationRow,
+  PushEntryWrite,
   CachedSyncBlobRow,
   DeferredSyncFileStore,
   LocalSyncEntryRow,
@@ -17,7 +17,7 @@ import type {
   TextMergeJournal,
 } from "@synch/sync-runtime/store";
 import {
-  applyAcceptedPushToEntry,
+  matchesEntrySnapshot,
   clearPendingMutation,
   copyRemoteToBase,
   createEmptyEntryRecord,
@@ -25,7 +25,7 @@ import {
   isPresent,
   normalizeEntryRecord,
   normalizePendingMutation,
-  planAcceptedPushApply,
+  toEntryRecord,
   sortEntryRows,
   toBlobRecord,
   toCachedBlobRow,
@@ -45,7 +45,6 @@ import {
 import { toSyncConnection } from "./mappers";
 import type { BlobRecord, EntryRecord, MetadataRecord } from "./records";
 
-const ACCEPTED_PUSH_BATCH_MAX_RETRIES = 3;
 // Rebuild snapshots written before metadata updates became atomic, once on upgrade.
 const PROGRESS_SNAPSHOT_VERSION = 1;
 
@@ -518,78 +517,28 @@ export class DexieSyncStore implements SyncStore {
     await this.db.blobs.put(toBlobRecord(blob));
   }
 
-  async applyAcceptedPushBatch(
-    accepted: AcceptedPushMutationRow[],
-    options: { remoteVaultKey: Uint8Array },
-  ): Promise<void> {
-    if (accepted.length === 0) {
-      return;
-    }
+  async readPushEntries(ids: string[]) {
+    const rows = await this.db.entries.bulkGet(ids);
+    return rows.map(row => row ? toEntryStateRow(row) : null);
+  }
 
-    for (let attempt = 0; attempt < ACCEPTED_PUSH_BATCH_MAX_RETRIES; attempt += 1) {
-      const initialRows = await this.db.entries.bulkGet(
-        accepted.map((item) => item.mutation.entryId),
-      );
-      const plans = await Promise.all(
-        accepted.map((item, index) =>
-          planAcceptedPushApply(
-            initialRows[index] ?? createEmptyEntryRecord(item.mutation.entryId),
-            item,
-            options.remoteVaultKey,
-          ),
-        ),
-      );
-
-      try {
-        await this.db.transaction(
-          "rw",
-          this.db.entries,
-          this.db.blobs,
-          this.db.metadata,
-          async () => {
-            const existingRows = await this.db.entries.bulkGet(
-              accepted.map((item) => item.mutation.entryId),
-            );
-            const rowsToPut: EntryRecord[] = [];
-            const blobsToPut: BlobRecord[] = [];
-
-            for (let index = 0; index < accepted.length; index += 1) {
-              const item = accepted[index];
-              const row =
-                existingRows[index] ?? createEmptyEntryRecord(item.mutation.entryId);
-              const applied = applyAcceptedPushToEntry(row, item, plans[index]);
-              if (applied === "retry") {
-                throw new AcceptedPushBatchRetryError();
-              }
-              rowsToPut.push(applied);
-
-              if (item.remoteCacheBlob) {
-                blobsToPut.push(toBlobRecord(item.remoteCacheBlob));
-              }
-            }
-
-            const progressDelta = sumProgressDeltas(
-              rowsToPut.map((row, index) =>
-                getProgressDelta(existingRows[index] ?? null, row),
-              ),
-            );
-            await this.db.entries.bulkPut(rowsToPut.map(normalizeEntryRecord));
-            if (blobsToPut.length > 0) {
-              await this.db.blobs.bulkPut(blobsToPut);
-            }
-            await this.applyProgressDelta(progressDelta);
-          },
-        );
-        return;
-      } catch (error) {
-        if (error instanceof AcceptedPushBatchRetryError) {
-          continue;
-        }
-        throw error;
+  async commitPushEntries(writes: readonly PushEntryWrite[]): Promise<boolean> {
+    return this.db.transaction("rw", this.db.entries, this.db.blobs, this.db.metadata, async () => {
+      const existing = await this.db.entries.bulkGet(writes.map(({ next }) => next.entryId));
+      const rows: EntryRecord[] = [];
+      const blobs: BlobRecord[] = [];
+      for (const [index, { expected, next, blob }] of writes.entries()) {
+        const row = existing[index];
+        if (!matchesEntrySnapshot(row ? toEntryStateRow(row) : null, expected)) return false;
+        rows.push(normalizeEntryRecord(toEntryRecord(next)));
+        if (blob) blobs.push(toBlobRecord(blob));
       }
-    }
-
-    throw new Error("Accepted push batch changed while applying; retry limit exceeded.");
+      const delta = sumProgressDeltas(rows.map((row, index) => getProgressDelta(existing[index] ?? null, row)));
+      await this.db.entries.bulkPut(rows);
+      if (blobs.length) await this.db.blobs.bulkPut(blobs);
+      await this.applyProgressDelta(delta);
+      return true;
+    });
   }
 
   async close(): Promise<void> {
@@ -700,13 +649,6 @@ export class DexieSyncStore implements SyncStore {
         progressTotalEntries: progress.totalEntries,
       });
     });
-  }
-}
-
-class AcceptedPushBatchRetryError extends Error {
-  constructor() {
-    super("Accepted push batch changed while applying.");
-    this.name = "AcceptedPushBatchRetryError";
   }
 }
 

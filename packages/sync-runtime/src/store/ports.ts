@@ -1,5 +1,4 @@
 import type {
-  AcceptedPushMutationRow,
   CachedSyncBlobRow,
   DeferredSyncFile,
   LocalSyncEntryRow,
@@ -86,11 +85,17 @@ export interface SyncBlobStore {
   putBlob(blob: CachedSyncBlobRow): Promise<void>;
 }
 
+export interface PushEntryWrite {
+  expected: SyncEntryStateRow | null;
+  next: SyncEntryStateRow;
+  blob: CachedSyncBlobRow | null;
+}
+
 export interface SyncPushAcceptanceStore {
-  applyAcceptedPushBatch(
-    accepted: AcceptedPushMutationRow[],
-    options: { remoteVaultKey: Uint8Array },
-  ): Promise<void>;
+  /** Return one snapshot per requested ID, in order. */
+  readPushEntries(ids: string[]): Promise<(SyncEntryStateRow | null)[]>;
+  /** Atomically check all snapshots and write entries and blobs. Return false without writing on mismatch. */
+  commitPushEntries(writes: readonly PushEntryWrite[]): Promise<boolean>;
 }
 
 export interface SyncStoreLifecycle {

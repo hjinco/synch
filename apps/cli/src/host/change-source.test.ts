@@ -1,10 +1,10 @@
-import { DEFAULT_SYNC_FILE_RULES, type SyncFileRules } from "@synch/sync-engine/rules";
+import { DEFAULT_SYNC_FILE_RULES, type SyncFileRules } from "@synch/sync-runtime/rules";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SyncChangeSourceContext } from "@synch/sync-runtime";
+import type { ChangedFile, SyncChangeSourceContext } from "@synch/sync-runtime";
 import { NodeFsChangeSource } from "./change-source";
 import { NodeSyncVaultAdapter, VAULT_TMP_FILE_MARKER } from "./vault-adapter";
 
@@ -14,21 +14,24 @@ let source: NodeFsChangeSource;
 const rules: SyncFileRules = { ...DEFAULT_SYNC_FILE_RULES, includedHiddenFolders: [] };
 
 function createContext() {
-  const recordUpsert = vi.fn<SyncChangeSourceContext["eventRecorder"]["recordUpsert"]>(async () => true);
-  const recordDelete = vi.fn<SyncChangeSourceContext["eventRecorder"]["recordDelete"]>(async () => true);
-  const recordRename = vi.fn<SyncChangeSourceContext["eventRecorder"]["recordRename"]>(async () => true);
-  const notifyLocalChange = vi.fn();
+  const recordUpsert = vi.fn<(path: string, file: ChangedFile) => void>();
+  const recordDelete = vi.fn<(path: string) => void>();
   const errors: unknown[] = [];
   const context: SyncChangeSourceContext = {
-    eventRecorder: { recordUpsert, recordDelete, recordRename },
-    notifyLocalChange,
-    runLocalMutationWork: async (work) => await work(),
+    async handleLocalChange(event) {
+      if (event.operation !== "watch") throw new Error("Expected a watcher event");
+      const file = await event.inspect();
+      if (!file) return "ignored";
+      if (file === "missing") recordDelete(event.path);
+      else recordUpsert(event.path, file);
+      return "queued";
+    },
     hasActiveRemoteVaultSession: () => true,
     onError: (error) => {
       errors.push(error);
     },
   };
-  return { context, recordUpsert, recordDelete, notifyLocalChange, errors };
+  return { context, recordUpsert, recordDelete, errors };
 }
 
 async function startWatching(context: SyncChangeSourceContext): Promise<void> {
@@ -108,24 +111,20 @@ describe("NodeFsChangeSource", { timeout: 15_000 }, () => {
   });
 
   it("lets the recorder read file contents under its state coordination", async () => {
-    const { context, recordUpsert, notifyLocalChange } = createContext();
-    const recordUpsertFromFile = vi.fn<NonNullable<SyncChangeSourceContext["eventRecorder"]["recordUpsertFromFile"]>>(async () => true);
-    context.eventRecorder.recordUpsertFromFile = recordUpsertFromFile;
+    const { context, recordUpsert } = createContext();
     await startWatching(context);
 
     fs.writeFileSync(path.join(vaultPath, "note.md"), "hello");
 
     await vi.waitFor(() => {
-      expect(recordUpsertFromFile).toHaveBeenCalled();
+      expect(recordUpsert).toHaveBeenCalled();
     }, { timeout: 10_000 });
-    const [recordedPath, readBytes, stat] = recordUpsertFromFile.mock.calls[0]!;
+    const [recordedPath, { readBytes, stat }] = recordUpsert.mock.calls[0]!;
     expect(recordedPath).toBe("note.md");
     expect(stat?.size).toBe(5);
-    expect(recordUpsert).not.toHaveBeenCalled();
     // A queued recorder reads the current file, not bytes captured by the watcher.
     fs.writeFileSync(path.join(vaultPath, "note.md"), "newer");
     expect(new TextDecoder().decode(await readBytes())).toBe("newer");
-    expect(notifyLocalChange).toHaveBeenCalled();
   });
 
   it("records upserts for files inside newly created folders", async () => {
@@ -138,7 +137,6 @@ describe("NodeFsChangeSource", { timeout: 15_000 }, () => {
     await vi.waitFor(() => {
       expect(recordUpsert).toHaveBeenCalledWith(
         "notes/deep/a.md",
-        expect.anything(),
         expect.anything(),
       );
     }, { timeout: 10_000 });
@@ -168,7 +166,6 @@ describe("NodeFsChangeSource", { timeout: 15_000 }, () => {
     await vi.waitFor(() => {
       expect(recordUpsert).toHaveBeenCalledWith(
         "real.md",
-        expect.anything(),
         expect.anything(),
       );
     }, { timeout: 10_000 });

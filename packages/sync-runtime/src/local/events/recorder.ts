@@ -1,4 +1,5 @@
-import type { SyncEngineContract, LocalFileStat } from "@synch/sync-engine";
+import { planLocalChange } from "../reconcile/local";
+import type { LocalFileStat } from "../../entries";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
@@ -17,7 +18,6 @@ import type { SyncVaultPathAliases } from "../../vault/ports";
 import { pathForLocalEdit } from "../mutations/path";
 
 export interface SyncEventRecorderDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
-  engine: Pick<SyncEngineContract, "planLocalChange">;
   getSyncStore: () => SyncEventRecorderStore | null;
   getRemoteVaultKey: () => Uint8Array;
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
@@ -173,7 +173,7 @@ export class SyncEventRecorder {
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
     const pending = existing?.hash === hash ? await store.getDirtyEntryMutation(existing.entryId) : null;
-    const action = this.deps.engine.planLocalChange({
+    const action = planLocalChange({
       kind: "upsert", source, path, hash, stat: localStat, existing, base: remote,
       pending: pending ? { op: pending.op, hash: pending.hash } : null,
     });
@@ -223,7 +223,7 @@ export class SyncEventRecorder {
 
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    const action = this.deps.engine.planLocalChange({ kind: "delete", base: remote, path, now: Date.now() });
+    const action = planLocalChange({ kind: "delete", base: remote, path, now: Date.now() });
     if (action.kind !== "forget" && action.kind !== "delete") throw new Error("Invalid local delete plan.");
     await store.markEntryClean(existing.entryId);
     if (action.kind === "forget") {

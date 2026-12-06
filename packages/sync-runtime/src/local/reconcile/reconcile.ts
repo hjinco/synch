@@ -1,3 +1,4 @@
+import { planReconcile } from "./plan";
 import { createSyncCryptoContext } from "../../crypto/crypto";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import { retrySyncStateWork, syncStateCoordinator } from "../../state/concurrency/coordinator";
@@ -29,7 +30,7 @@ export class SyncLocalReconcileService {
         const snapshot = syncStateCoordinator(store).watch();
         try {
           const scan = await collectScan(this.deps, store, crypto);
-          const actions = this.deps.engine.planReconcile(scan.input);
+          const actions = planReconcile(scan.input);
           const { filesQueuedForUpsert, queuedDeletes } = await applyScan(
             this.deps, store, crypto, scan, actions, snapshot, checkSelection,
           );

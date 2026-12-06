@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";

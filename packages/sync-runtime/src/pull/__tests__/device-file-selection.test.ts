@@ -1,8 +1,6 @@
-import { SyncEngine } from "@synch/sync-engine";
-import {
-  DEFAULT_SYNC_FILE_RULES,
-  DEFAULT_VAULT_CONFIG_SYNC_RULES,
-} from "@synch/sync-engine/rules";
+import { selectPath } from "../../rules/vault-path-policy";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -31,13 +29,10 @@ function setup() {
   const rules = {
     configDir: ".obsidian", vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES, fileRules,
   };
-  const engine = new SyncEngine();
   const excludes = (path: string) => {
-    engine.updateRules(rules);
-    return engine.selectPath(path, false).excludedByDevice;
+    return selectPath(path, rules).excludedByDevice;
   };
   const common = {
-    engine,
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     isDeviceFileExcluded: excludes, contentRuntime: createTestContentRuntime(),
   };

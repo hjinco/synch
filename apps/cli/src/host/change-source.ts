@@ -1,10 +1,11 @@
-import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-engine/rules";
+import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-runtime/rules";
 import path from "node:path";
 
 import { watch, type FSWatcher } from "chokidar";
 
 
 import type {
+  ChangedFile,
   SyncChangeSource,
   SyncChangeSourceContext,
 } from "@synch/sync-runtime";
@@ -140,74 +141,32 @@ export class NodeFsChangeSource implements SyncChangeSource {
       return;
     }
 
-    void context.runLocalMutationWork(async () => {
+    void context.handleLocalChange({
+      operation: "watch", path: relativePath, inspect: () => this.inspectPath(relativePath),
+    }).then(result => {
+      // An excluded link can disappear without a tracked local delete.
+      if (result === "untracked-delete") this.scheduleReconcile();
+    }).catch(error => {
       try {
-        await this.processPath(context, relativePath);
-      } catch (error) {
-        try {
-          context.onFileError?.({
-            operation: "modify",
-            path: relativePath,
-            error,
-          });
-          context.onError(error);
-        } catch {
-          // Keep later watch events flowing even if the error reporter fails.
-        }
+        context.onError(error, { operation: "modify", path: relativePath });
+      } catch {
+        // Keep later watch events flowing even if the error reporter fails.
       }
     });
   }
 
-  private async processPath(
-    context: SyncChangeSourceContext,
-    relativePath: string,
-  ): Promise<void> {
-    if (await this.deps.vaultAdapter.isExcludedPath(relativePath)) {
+  private async inspectPath(relativePath: string): Promise<ChangedFile | "missing" | null> {
+    const { vaultAdapter } = this.deps;
+    if (await vaultAdapter.isExcludedPath(relativePath)) {
       this.scheduleReconcile();
-      return;
+      return null;
     }
-    const syncable =
-      this.deps.vaultAdapter.isSyncablePath(relativePath) ||
-      (this.deps.isSyncableConfigPath?.(relativePath) ?? false);
-    const stat = await this.deps.vaultAdapter.statFile(relativePath);
-
-    if (stat) {
-      if (!syncable) {
-        return;
-      }
-
-      const changed = context.eventRecorder.recordUpsertFromFile
-        ? await context.eventRecorder.recordUpsertFromFile(
-            relativePath, async () => await this.deps.vaultAdapter.readBytes(relativePath), stat,
-          )
-        : await context.eventRecorder.recordUpsert(
-            relativePath, await this.deps.vaultAdapter.readBytes(relativePath), stat,
-          );
-      if (changed) {
-        context.onFileQueued?.({ operation: "modify", path: relativePath });
-        context.notifyLocalChange();
-      }
-      return;
-    }
-
-    if (await this.deps.vaultAdapter.exists(relativePath)) {
-      // The path is a directory now; chokidar attributes contained files
-      // individually, so nothing to record for the directory itself.
-      return;
-    }
-
-    if (!syncable) {
-      return;
-    }
-
-    const changed = await context.eventRecorder.recordDelete(relativePath);
-    if (changed) {
-      context.onFileQueued?.({ operation: "delete", path: relativePath });
-      context.notifyLocalChange();
-    } else {
-      // An excluded file link can disappear without a tracked local delete.
-      this.scheduleReconcile();
-    }
+    const syncable = vaultAdapter.isSyncablePath(relativePath) || this.deps.isSyncableConfigPath?.(relativePath);
+    const stat = await vaultAdapter.statFile(relativePath);
+    if (!syncable) return null;
+    if (stat) return { stat, readBytes: () => vaultAdapter.readBytes(relativePath) };
+    // Directories have their own child events.
+    return await vaultAdapter.exists(relativePath) ? null : "missing";
   }
 
   private scheduleReconcile(): void {

@@ -1,10 +1,18 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
 import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
 import type { TestVault } from "./account";
 import { DeviceNetwork } from "./network";
+
+export type DeviceRuntime = Pick<SyncRuntime,
+  | "setStore" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
+  | "flushDebouncedPushAndWaitForInFlight" | "stopAutoSync" | "syncNow" | "dispose"
+  | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
+>;
+export type RuntimeFactory = (deps: SyncRuntimeDeps) => DeviceRuntime;
+export const createTypeScriptRuntime: RuntimeFactory = deps => new SyncRuntime(deps);
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
@@ -14,15 +22,14 @@ export class Device {
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
   readonly conflicts: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0][] = [];
-  readonly runtime: SyncRuntime;
+  readonly runtime: DeviceRuntime;
   key: Uint8Array;
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, engine?: SyncRuntimeDeps["engine"]) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createTypeScriptRuntime) {
     this.key = key;
-    this.runtime = new SyncRuntime({
-      engine,
+    this.runtime = createRuntime({
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
       createWebSocket: this.network.createWebSocket,
@@ -65,19 +72,17 @@ export class Device {
   async write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
     await this.vault.writeBinary(path, bytes);
-    await this.events.runLocalMutationWork(() => this.events.eventRecorder.recordUpsert(path, bytes));
-    this.events.notifyLocalChange();
+    await this.events.handleLocalChange({ operation: "modify", path, file: { readBytes: () => this.vault.readBytes(path) } });
   }
   async rename(from: string, to: string) {
-    const bytes = await this.vault.readBytes(from);
     await this.vault.rename(from, to);
-    await this.events.runLocalMutationWork(() => this.events.eventRecorder.recordRename(from, to, bytes), "rename");
-    this.events.notifyLocalChange();
+    await this.events.handleLocalChange({
+      operation: "rename", oldPath: from, path: to, fromIncluded: true, file: { readBytes: () => this.vault.readBytes(to) },
+    });
   }
   async remove(path: string) {
     await this.vault.remove(path);
-    await this.events.runLocalMutationWork(() => this.events.eventRecorder.recordDelete(path));
-    this.events.notifyLocalChange();
+    await this.events.handleLocalChange({ operation: "delete", path });
   }
   async snapshot() {
     const files = await this.vault.listFiles();

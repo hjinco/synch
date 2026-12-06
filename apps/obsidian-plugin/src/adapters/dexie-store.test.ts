@@ -1,3 +1,4 @@
+import { applyAcceptedPushBatch } from "@synch/sync-runtime/testing/engine";
 import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
@@ -575,11 +576,11 @@ describe("DexieSyncStore", () => {
       updatedAt: 20, localMtime: null, localSize: null,
     });
     const before = await store.getEntryStateById("note");
-    await store.applyAcceptedPushBatch([{
+    await applyAcceptedPushBatch(store, [{
       mutation: { ...pending, mutationId: "earlier-edit", baseRevision: 2, blobId: "accepted", hash: "accepted-hash" },
       metadata: { path, hash: "accepted-hash" }, acceptedRevision: 3,
       remoteBlobId: "accepted", localHash: "accepted-hash", acceptedAt: 15,
-    }], { remoteVaultKey: key });
+    }], key);
     const after = await store.getEntryStateById("note");
     expect(after?.local).toEqual(before?.local);
     expect(after?.dirty).toMatchObject({ mutationId: "newer-edit", baseRevision: remoteRevision, hash: "new-hash" });

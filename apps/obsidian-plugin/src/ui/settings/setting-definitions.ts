@@ -1,4 +1,4 @@
-import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-engine/rules";
+import { normalizeSyncConflictPolicy, type SyncFileRules, type VaultConfigSyncRules } from "@synch/sync-runtime/rules";
 import type {
   App,
   SettingDefinition,

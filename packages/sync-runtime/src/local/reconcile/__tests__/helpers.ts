@@ -1,4 +1,3 @@
-import { SyncEngine } from "@synch/sync-engine";
 import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
 import { TEST_VAULT_KEY } from "../../../test-support/fixtures/sync";
 import { SyncLocalReconcileService, type SyncLocalReconcileServiceDeps } from "../reconcile";
@@ -19,7 +18,6 @@ export function createReconcileService(
   options: Partial<SyncLocalReconcileServiceDeps> & Pick<SyncLocalReconcileServiceDeps, "scanner">,
 ) {
   return new SyncLocalReconcileService({
-    engine: options.engine ?? new SyncEngine(),
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
     getRemoteVaultKey: () => TEST_VAULT_KEY,

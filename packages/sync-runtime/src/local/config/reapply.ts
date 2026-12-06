@@ -1,4 +1,6 @@
-import { isPortableVaultPath, shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-engine/rules";
+import { isPortableVaultPath } from "../../rules/portable-path";
+import { shouldSyncVaultConfigPath } from "../../rules/vault-config-rules";
+import type { VaultConfigSyncRules } from "../../rules/types";
 import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../state/concurrency/coordinator";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { downloadVerifiedContent } from "../../content-storage/read";

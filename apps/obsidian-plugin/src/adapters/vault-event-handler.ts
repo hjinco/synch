@@ -1,11 +1,9 @@
 import { TFile, type Plugin, type TAbstractFile } from "obsidian";
 
-import type { SyncChangeSourceContext } from "@synch/sync-runtime";
+import type { ChangedFile, LocalFileEvent, SyncChangeSourceContext } from "@synch/sync-runtime";
 import type { ObsidianSyncVaultAdapter } from "./vault-adapter";
 
 import type { StartupVaultChange, VaultEventReadiness } from "./startup-vault-changes";
-
-type VaultFileEvent = Parameters<NonNullable<SyncChangeSourceContext["onFileQueued"]>>[0];
 
 export interface SyncVaultEventHandlerDeps extends SyncChangeSourceContext {
   plugin: Plugin;
@@ -51,50 +49,27 @@ export class SyncVaultEventHandler {
   }
 
   private async applyPathChange(change: StartupVaultChange, file: TFile | null, signal: AbortSignal): Promise<void> {
-    const { vaultAdapter, eventRecorder } = this.deps;
-    const oldPath = change.operation === "rename" ? change.oldPath : change.path;
-    const fromSyncable = vaultAdapter.isSyncablePath(oldPath);
-    const canRead = change.operation === "rename" && file && vaultAdapter.isSyncablePath(change.path)
-      && vaultAdapter.isSyncablePath(file.path);
-    if ((!fromSyncable && !canRead) || !this.deps.hasActiveRemoteVaultSession()) return;
+    if (!this.deps.hasActiveRemoteVaultSession()) return;
+    const { vaultAdapter } = this.deps;
+    const current = () => !signal.aborted;
+    if (change.operation === "delete") {
+      if (vaultAdapter.isSyncablePath(change.path)) await this.deps.handleLocalChange(change, current);
+      return;
+    }
 
-    await this.deps.runLocalMutationWork(async () => {
-      if (signal.aborted) return;
-      if (canRead && fromSyncable) {
-        const changed = eventRecorder.recordRenameFromFile
-          ? await eventRecorder.recordRenameFromFile(
-              oldPath, change.path, () => vaultAdapter.readFile(file), file.stat,
-              () => ({ path: file.path, ...file.stat }),
-            )
-          : await eventRecorder.recordRename(oldPath, change.path, await vaultAdapter.readFile(file), file.stat);
-        this.notifyLocalChangeIfNeeded(changed, change);
-      } else if (fromSyncable) {
-        this.notifyLocalChangeIfNeeded(await eventRecorder.recordDelete(oldPath), { ...change, path: oldPath });
-      } else if (canRead) {
-        await this.recordUpsert("rename", change.path, file, oldPath);
-      }
-    }, change.operation);
+    const fromIncluded = vaultAdapter.isSyncablePath(change.oldPath);
+    const destination = file && vaultAdapter.isSyncablePath(change.path) && vaultAdapter.isSyncablePath(file.path)
+      ? this.changedFile(file) : null;
+    if (!fromIncluded && !destination) return;
+    await this.deps.handleLocalChange({ ...change, fromIncluded, file: destination }, current);
   }
 
-  private async recordUpsert(
-    operation: "create" | "modify" | "rename",
-    path: string,
-    file: TFile,
-    oldPath?: string,
-  ): Promise<void> {
-    const changed = this.deps.eventRecorder.recordUpsertFromFile
-      ? await this.deps.eventRecorder.recordUpsertFromFile(
-          path,
-          async () => await this.deps.vaultAdapter.readFile(file),
-          file.stat,
-          () => ({ path: file.path, ...file.stat }),
-        )
-      : await this.deps.eventRecorder.recordUpsert(
-          path,
-          await this.deps.vaultAdapter.readFile(file),
-          file.stat,
-        );
-    this.notifyLocalChangeIfNeeded(changed, { operation, path, oldPath });
+  private changedFile(file: TFile): ChangedFile {
+    return {
+      readBytes: () => this.deps.vaultAdapter.readFile(file),
+      get stat() { return file.stat; },
+      currentFile: () => ({ path: file.path, ...file.stat }),
+    };
   }
 
   private async fileChanged(operation: "create" | "modify", file: TAbstractFile): Promise<void> {
@@ -106,30 +81,18 @@ export class SyncVaultEventHandler {
 
     // Obsidian can rename the same TFile while the mutation is queued.
     const path = syncableFile.path;
-    await this.deps.runLocalMutationWork(async () => {
-      if (this.deps.readiness.activeConnection === connection) {
-        await this.recordUpsert(operation, path, syncableFile);
-      }
-    }, operation).catch(error => this.reportError({ operation, path }, error, connection));
+    await this.deps.handleLocalChange(
+      { operation, path, file: this.changedFile(syncableFile) },
+      () => this.deps.readiness.activeConnection === connection,
+    ).catch(error => this.reportError({ operation, path }, error, connection));
   }
 
-  private reportError(event: VaultFileEvent, error: unknown, connection: AbortSignal): void {
+  private reportError(event: LocalFileEvent, error: unknown, connection: AbortSignal): void {
     if (this.deps.readiness.activeConnection !== connection) return;
     try {
-      this.deps.onFileError?.({ ...event, error });
-      this.deps.onError(error);
+      this.deps.onError(error, event);
     } catch {
       // Keep later vault events flowing even if the error reporter fails.
-    }
-  }
-
-  private notifyLocalChangeIfNeeded(
-    changed: boolean,
-    event: VaultFileEvent,
-  ): void {
-    if (changed) {
-      this.deps.onFileQueued?.(event);
-      this.deps.notifyLocalChange();
     }
   }
 }

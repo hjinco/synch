@@ -126,6 +126,14 @@ function packageGraph(root: string) {
 const runtimeGraph = packageGraph(src);
 const clientGraph = packageGraph(client);
 const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
+const decisions = new Set([
+  "entries.ts", "rules.ts", "state/checkpoint.ts",
+  "conflict/resolution.ts", "conflict/text-merge.ts", "conflict/types.ts",
+  "local/reconcile/baselines.ts", "local/reconcile/local.ts", "local/reconcile/plan.ts", "local/reconcile/types.ts",
+  "pull/planning/ownership.ts", "pull/planning/plan.ts", "pull/planning/types.ts",
+  ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/") || path.startsWith("push/planning/")),
+]);
+
 const packages = [
   {
     name: "sync-transport",
@@ -146,14 +154,15 @@ const packages = [
     root: src,
     graph: runtimeGraph,
     policies: [
-      ...Array.from(runtimeGraph.keys()).filter((path) => path.startsWith("rules/")),
       "push/preparation/batches.ts",
+      ...decisions,
+      "scheduler/queue.ts",
+      "scheduler/retry.ts",
+      "scheduler/schedule.ts",
+      "scheduler/scheduling.ts",
+      "scheduler/transitions.ts",
     ],
-    allowed: new Set([
-      "@synch/sync-engine",
-      "@synch/sync-engine/rules",
-      ...transportImports,
-    ]),
+    allowed: new Set(transportImports),
   },
 ];
 
@@ -200,33 +209,19 @@ it.each(packages)("enforces package and feature boundaries in $name", ({ root, g
   expect(violations).toEqual([]);
 });
 
-it("selects the engine implementation only when composing the runtime", () => {
+it("keeps scheduler state and execution inside the scheduler", () => {
   for (const [path, deps] of runtimeGraph) {
-    if (path === "runtime/composition.ts") continue;
-    expect(deps.filter(dep => dep.name === "@synch/sync-engine" && !dep.typeOnly), path).toEqual([]);
+    if (path.startsWith("scheduler/")) continue;
+    expect(deps.filter(dep => dep.name.startsWith("scheduler/") &&
+      !["scheduler/loop.ts", "scheduler/contracts.ts"].includes(dep.name)), path).toEqual([]);
   }
 });
 
-it("keeps the engine self-contained, including type imports", () => {
-  const engine = resolve(src, "../../sync-engine/src");
-  const files = globSync("**/*.ts", { cwd: engine }).filter(path => !testOnly(path) && !path.startsWith("testing/"));
-  expect(files).toContain("index.ts");
-  const sources = new Set(files.map(path => resolve(engine, path)));
-  const edges = new Map<string, Set<string>>();
-  for (const file of sources) {
-    const imports = new Set<string>();
-    for (const { name } of dependencies(file, readFileSync(file, "utf8"))) {
-      const dependency = target(file, name);
-      if (!dependency || !sources.has(dependency)) throw new Error(file + " -> " + name);
-      if (file.startsWith(resolve(engine, "contracts") + sep) &&
-          !dependency.startsWith(resolve(engine, "contracts") + sep)) {
-        throw new Error("Engine contracts must be independent of implementations: " + name);
-      }
-      imports.add(dependency);
-    }
-    edges.set(file, imports);
+it("keeps sync decisions independent of I/O, including type imports", () => {
+  for (const path of decisions) {
+    expect(runtimeGraph.has(path), path).toBe(true);
+    expect(runtimeGraph.get(path)?.filter(dep => !decisions.has(dep.name)), path).toEqual([]);
   }
-  checkCycles(edges);
 });
 
 it.each(packages)("keeps $name policies independent of runtime implementations", ({ graph, policies }) => {
@@ -234,7 +229,7 @@ it.each(packages)("keeps $name policies independent of runtime implementations",
   for (const path of policies) {
     expect(graph.has(path), path).toBe(true);
     expect(
-      graph.get(path)?.filter((dep) => !dep.typeOnly && dep.name !== "@synch/sync-engine" && !policies.includes(dep.name)),
+      graph.get(path)?.filter((dep) => !dep.typeOnly && !policies.includes(dep.name)),
       path,
     ).toEqual([]);
   }

@@ -8,7 +8,6 @@ const sharedSources = [
   "packages/sync-client/src/**/*.ts",
   "packages/sync-runtime/src/**/*.ts",
   "packages/sync-transport/src/**/*.ts",
-  "packages/sync-engine/src/**/*.ts",
   "packages/vault-crypto/src/**/*.ts",
 ];
 

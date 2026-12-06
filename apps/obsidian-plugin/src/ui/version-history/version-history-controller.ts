@@ -1,4 +1,4 @@
-import { shouldSyncPath, type SyncFileRules } from "@synch/sync-engine/rules";
+import { shouldSyncPath, type SyncFileRules } from "@synch/sync-runtime/rules";
 import { t } from "../../i18n";
 import { TFile, type Plugin, type WorkspaceLeaf } from "obsidian";
 

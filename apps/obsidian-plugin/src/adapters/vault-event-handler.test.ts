@@ -10,67 +10,39 @@ type VaultEventCallback = (...args: unknown[]) => void;
 type VaultEventName = "create" | "modify" | "rename" | "delete";
 
 describe("SyncVaultEventHandler", () => {
-  it("records vault events in the order Obsidian emits them", async () => {
-    const read = Promise.withResolvers<Uint8Array>();
-    const recorded: string[] = [];
-    const callbacks: Partial<Record<"modify" | "delete", VaultEventCallback>> = {};
+  it("forwards events in order and keeps the original path while a file moves", async () => {
+    const callbacks: Partial<Record<VaultEventName, VaultEventCallback>> = {};
     const plugin = createPlugin(callbacks);
-    const notifyLocalChange = vi.fn();
-    const onError = vi.fn();
-    const onFileQueued = vi.fn();
-    const runLocalMutationWork = createSerialQueue();
     const readiness = new VaultEventReadiness(plugin);
-    await readiness.activate(new AbortController().signal);
-    const handler = new SyncVaultEventHandler({
-      readiness,
-      plugin,
+    const signal = new AbortController();
+    await readiness.activate(signal.signal);
+    const readFile = vi.fn(async () => new Uint8Array());
+    const handleLocalChange = vi.fn<SyncChangeSourceContext["handleLocalChange"]>(async () => "queued");
+    new SyncVaultEventHandler({
+      readiness, plugin, handleLocalChange,
       vaultAdapter: {
         asSyncableFile: (file: TAbstractFile) => file as TFile,
-        isSyncablePath: () => true,
-        readFile: async () => await read.promise,
+        isSyncablePath: () => true, readFile,
       } as unknown as ObsidianSyncVaultAdapter,
-      eventRecorder: {
-        async recordUpsert(path, bytes) {
-          recorded.push(`upsert:${path}:${new TextDecoder().decode(bytes)}`);
-          return true;
-        },
-        async recordDelete(path) {
-          recorded.push(`delete:${path}`);
-          return true;
-        },
-        async recordRename() {
-          throw new Error("rename should not be recorded in this test");
-        },
-      } satisfies SyncChangeSourceContext["eventRecorder"],
-      notifyLocalChange,
-      runLocalMutationWork,
       hasActiveRemoteVaultSession: () => true,
-      onError,
-      onFileQueued,
-    });
+      onError: vi.fn(),
+    }).register();
 
-    handler.register();
-    callbacks.modify?.(createFile("note.md"));
-    callbacks.delete?.(createFile("note.md"));
-    await nextTask();
-
-    expect(recorded).toEqual([]);
-
-    read.resolve(new TextEncoder().encode("modified"));
-    await vi.waitFor(() => {
-      expect(recorded).toEqual(["upsert:note.md:modified", "delete:note.md"]);
-    });
-    expect(notifyLocalChange).toHaveBeenCalledTimes(2);
-    expect(onFileQueued).toHaveBeenNthCalledWith(1, {
-      operation: "modify",
-      path: "note.md",
-      oldPath: undefined,
-    });
-    expect(onFileQueued).toHaveBeenNthCalledWith(2, {
-      operation: "delete",
-      path: "note.md",
-    });
-    expect(onError).not.toHaveBeenCalled();
+    const file = createFile("note.md");
+    callbacks.modify?.(file);
+    file.path = "moved.md";
+    callbacks.delete?.(file);
+    const [[edit, current], [removed]] = handleLocalChange.mock.calls;
+    expect(edit).toMatchObject({ operation: "modify", path: "note.md" });
+    expect(removed).toEqual({ operation: "delete", path: "moved.md" });
+    expect(readFile).not.toHaveBeenCalled();
+    if (edit.operation !== "modify") throw new Error("Expected a modification");
+    expect(edit.file.currentFile?.().path).toBe("moved.md");
+    await edit.file.readBytes();
+    expect(readFile).toHaveBeenCalledWith(file);
+    expect(current?.()).toBe(true);
+    signal.abort();
+    expect(current?.()).toBe(false);
   });
 
   it("keeps a replacement file at the renamed path out of the original entry's history", async () => {
@@ -81,23 +53,21 @@ describe("SyncVaultEventHandler", () => {
     const replacement = createFile("moved.md");
     plugin.app.vault.getAbstractFileByPath = () => replacement;
     const readFile = vi.fn();
-    const recordDelete = vi.fn(async () => true);
-    const recordRename = vi.fn();
+    const handleLocalChange = vi.fn();
     new SyncVaultEventHandler({
       plugin,
       readiness,
       vaultAdapter: { isSyncablePath: () => true, readFile } as unknown as ObsidianSyncVaultAdapter,
-      runLocalMutationWork: createSerialQueue(),
-      eventRecorder: { recordDelete, recordRename, recordUpsert: vi.fn() },
+      handleLocalChange,
       hasActiveRemoteVaultSession: () => true,
-      notifyLocalChange: vi.fn(),
       onError: vi.fn(),
     }).register();
 
     callbacks.rename?.(original, "original.md");
     await readiness.activate(new AbortController().signal);
-    expect(recordDelete).toHaveBeenCalledWith("original.md");
-    expect(recordRename).not.toHaveBeenCalled();
+    expect(handleLocalChange.mock.calls[0][0]).toEqual({
+      operation: "rename", oldPath: "original.md", path: "moved.md", fromIncluded: true, file: null,
+    });
     expect(readFile).not.toHaveBeenCalled();
   });
 
@@ -121,11 +91,7 @@ describe("SyncVaultEventHandler", () => {
   it("ignores files filtered out by the vault adapter before scheduling work", async () => {
     const callbacks: Partial<Record<VaultEventName, VaultEventCallback>> = {};
     const plugin = createPlugin(callbacks);
-    const notifyLocalChange = vi.fn();
-    const scheduleLocalMutation = vi.fn();
-    const recordUpsert = vi.fn();
-    const recordRename = vi.fn();
-    const recordDelete = vi.fn();
+    const handleLocalChange = vi.fn();
     const readiness = new VaultEventReadiness(plugin);
     await readiness.activate(new AbortController().signal);
     const handler = new SyncVaultEventHandler({
@@ -136,16 +102,7 @@ describe("SyncVaultEventHandler", () => {
         isSyncablePath: () => false,
         readFile: async () => new Uint8Array(),
       } as unknown as ObsidianSyncVaultAdapter,
-      eventRecorder: {
-        recordUpsert,
-        recordRename,
-        recordDelete,
-      } satisfies SyncChangeSourceContext["eventRecorder"],
-      notifyLocalChange,
-      runLocalMutationWork: async (work) => {
-        scheduleLocalMutation();
-        return await work();
-      },
+      handleLocalChange,
       hasActiveRemoteVaultSession: () => true,
       onError: vi.fn(),
     });
@@ -157,11 +114,7 @@ describe("SyncVaultEventHandler", () => {
     callbacks.delete?.(createFile("large.md", 101));
     await nextTask();
 
-    expect(scheduleLocalMutation).not.toHaveBeenCalled();
-    expect(recordUpsert).not.toHaveBeenCalled();
-    expect(recordRename).not.toHaveBeenCalled();
-    expect(recordDelete).not.toHaveBeenCalled();
-    expect(notifyLocalChange).not.toHaveBeenCalled();
+    expect(handleLocalChange).not.toHaveBeenCalled();
   });
 });
 
@@ -192,18 +145,6 @@ function createPlugin(
 
 function createFile(path: string, size = 0): TFile {
   return Object.assign(new TFile(), { path, stat: { size, mtime: 1, ctime: 1 } });
-}
-
-function createSerialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
-  let queue: Promise<void> = Promise.resolve();
-  return <T>(work: () => Promise<T>): Promise<T> => {
-    const run = queue.then(work, work);
-    queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  };
 }
 
 async function nextTask(): Promise<void> {

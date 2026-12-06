@@ -7,3 +7,4 @@ export { SyncBlobClient } from "../remote/transfer/blob-client";
 export { SyncRealtimeClient } from "../remote/realtime/client";
 export { type SyncRealtimeSession } from "../remote/realtime/protocol";
 export type { RemoteEntryState } from "../remote/changes";
+export { applyAcceptedPushBatch } from "../push/commit/acceptance";

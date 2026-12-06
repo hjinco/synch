@@ -5,14 +5,14 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   type BlobRecord,
   type EntryRecord,
-  applyAcceptedPushToEntry,
+  matchesEntrySnapshot,
   clearPendingMutation,
   copyRemoteToBase,
   createEmptyEntryRecord,
   isPresent,
   normalizeEntryRecord,
   normalizePendingMutation,
-  planAcceptedPushApply,
+  toEntryRecord,
   sortEntryRows,
   toBlobRecord,
   toCachedBlobRow,
@@ -25,7 +25,7 @@ import {
 } from "@synch/sync-runtime/store/entry-record";
 
 import type {
-  AcceptedPushMutationRow,
+  PushEntryWrite,
   CachedSyncBlobRow,
   LocalSyncEntryRow,
   MarkEntryDirtyOptions,
@@ -45,7 +45,6 @@ import type {
 } from "@synch/sync-runtime/store";
 import { SQLITE_STORE_SCHEMA } from "./schema";
 
-const ACCEPTED_PUSH_BATCH_MAX_RETRIES = 3;
 
 const ENTRY_COLUMNS = [
   "entry_id",
@@ -558,66 +557,25 @@ export class SqliteSyncStore implements SyncStore {
     this.putBlobRecord(toBlobRecord(blob));
   }
 
-  async applyAcceptedPushBatch(
-    accepted: AcceptedPushMutationRow[],
-    options: { remoteVaultKey: Uint8Array },
-  ): Promise<void> {
-    if (accepted.length === 0) {
-      return;
-    }
+  async readPushEntries(ids: string[]) {
+    return ids.map(id => {
+      const row = this.getEntryRecord(id);
+      return row ? toEntryStateRow(row) : null;
+    });
+  }
 
-    for (let attempt = 0; attempt < ACCEPTED_PUSH_BATCH_MAX_RETRIES; attempt += 1) {
-      // The plan phase re-encrypts pending metadata and must await crypto
-      // work, so it runs outside the synchronous SQLite transaction and is
-      // verified (and retried) inside it.
-      const plans = await Promise.all(
-        accepted.map((item) =>
-          planAcceptedPushApply(
-            this.getEntryRecord(item.mutation.entryId) ??
-              createEmptyEntryRecord(item.mutation.entryId),
-            item,
-            options.remoteVaultKey,
-          ),
-        ),
-      );
-
-      const applied = this.inTransaction(() => {
-        const rowsToPut: EntryRecord[] = [];
-        const blobsToPut: BlobRecord[] = [];
-
-        for (let index = 0; index < accepted.length; index += 1) {
-          const item = accepted[index];
-          const row =
-            this.getEntryRecord(item.mutation.entryId) ??
-            createEmptyEntryRecord(item.mutation.entryId);
-          const nextRow = applyAcceptedPushToEntry(row, item, plans[index]);
-          if (nextRow === "retry") {
-            return false;
-          }
-          rowsToPut.push(nextRow);
-
-          if (item.remoteCacheBlob) {
-            blobsToPut.push(toBlobRecord(item.remoteCacheBlob));
-          }
-        }
-
-        for (const row of rowsToPut) {
-          this.putEntry(row);
-        }
-        for (const blob of blobsToPut) {
-          this.putBlobRecord(blob);
-        }
-        return true;
-      });
-
-      if (applied) {
-        return;
+  async commitPushEntries(writes: readonly PushEntryWrite[]): Promise<boolean> {
+    return this.inTransaction(() => {
+      for (const { expected, next } of writes) {
+        const row = this.getEntryRecord(next.entryId);
+        if (!matchesEntrySnapshot(row ? toEntryStateRow(row) : null, expected)) return false;
       }
-    }
-
-    throw new Error(
-      "Accepted push batch changed while applying; retry limit exceeded.",
-    );
+      for (const { next, blob } of writes) {
+        this.putEntry(toEntryRecord(next));
+        if (blob) this.putBlobRecord(toBlobRecord(blob));
+      }
+      return true;
+    });
   }
 
   async close(): Promise<void> {

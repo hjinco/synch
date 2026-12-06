@@ -25,7 +25,7 @@ Transport parts, file blocks and disk read buffers have independent sizes.
 A multipart upload can carry either object type. Splitting a v2 upload alone
 does not give a reader independently authenticated byte ranges.
 
-## What the sync engine sees
+## What the sync runtime sees
 
 The following sketches describe the target contract. Introduce each variant
 only when its reader, persistence and tests exist.
@@ -50,7 +50,8 @@ rename or restore. The whole-file SHA-256 remains the identity used for local
 change detection, merge and final verification. Keep it inside encrypted
 metadata on the wire. It is independent of layout.
 
-The sync engine still owns revision checks, conflict decisions and publication.
+The [sync runtime](../packages/sync-runtime/README.md) checks revisions,
+resolves conflicts and publishes changes.
 A content service owns the conversion between file bytes and a reference.
 For example, the successful paths would look like this in pseudocode.
 

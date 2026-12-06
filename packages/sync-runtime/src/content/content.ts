@@ -1,4 +1,4 @@
-import type { SyncedEntryMetadata } from "@synch/sync-engine";
+import type { SyncedEntryMetadata } from "../entries";
 import { digestToHex } from "./digest";
 import { toArrayBuffer } from "@synch/vault-crypto";
 

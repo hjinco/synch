@@ -1,15 +1,18 @@
-import { SyncEngine, type SyncEngineContract } from "@synch/sync-engine";
-import { withJsonBoundary } from "@synch/sync-engine/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVault, signUp, type TestVault } from "../harness/account";
-import { Device } from "../harness/device";
+import { Device, createTypeScriptRuntime, type RuntimeFactory } from "../harness/device";
 import { startServer, type Runtime, type TestServer } from "../harness/server";
 
 const selected = process.env.SYNC_E2E_RUNTIME;
 if (selected && selected !== "node" && selected !== "cloudflare") throw new Error(`Invalid SYNC_E2E_RUNTIME: ${selected}`);
 const runtimes: Runtime[] = selected ? [selected as Runtime] : ["node", "cloudflare"];
 
-for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
+// Add mixed and Rust-only pairs here as new session implementations become available.
+const clients = [
+  { name: "TypeScript + TypeScript", first: createTypeScriptRuntime, second: createTypeScriptRuntime },
+];
+
+for (const runtime of runtimes) describe.each(clients)(`encrypted sync (${runtime}, $name)`, ({ first, second }) => {
   let server: TestServer;
   let cookie: string;
   let remote: TestVault;
@@ -22,9 +25,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
   beforeEach(async () => {
     devices = [];
     remote = await createVault(server.baseUrl, cookie);
-    a = await device("A", remote.key);
-    // Exercise the same encrypted session across a by-value engine boundary on B.
-    b = await device("B", await remote.unlock(), withJsonBoundary(new SyncEngine()));
+    a = await device("A", remote.key, first);
+    b = await device("B", await remote.unlock(), second);
   });
   afterEach(async context => {
     if (context.task.result?.state === "fail") {
@@ -33,8 +35,8 @@ for (const runtime of runtimes) describe(`encrypted sync (${runtime})`, () => {
     }
     await Promise.all(devices.map(device => device.close()));
   });
-  async function device(name: string, key: Uint8Array, engine?: SyncEngineContract) {
-    const value = new Device(name, server.baseUrl, remote, key, engine);
+  async function device(name: string, key: Uint8Array, createRuntime: RuntimeFactory) {
+    const value = new Device(name, server.baseUrl, remote, key, createRuntime);
     devices.push(value);
     await value.initialize(remote);
     return value;

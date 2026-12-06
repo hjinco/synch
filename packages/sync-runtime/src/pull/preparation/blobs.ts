@@ -1,4 +1,4 @@
-import { isAutoMergeTextPath } from "@synch/sync-engine/rules";
+import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../../content/content-runtime";

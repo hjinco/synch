@@ -1,4 +1,4 @@
-import type { SyncedEntryMetadata } from "@synch/sync-engine";
+import type { SyncedEntryMetadata } from "../entries";
 import type { PullConflictEvent } from "../conflict/events";
 export { type PullConflictEvent } from "../conflict/events";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
