@@ -116,22 +116,11 @@ export class PullBlobPreparer {
       sizeHint: blobSize == null ? undefined : {
         storedBytes: blobSize, error: `Entry state ${entryId} blob size does not match metadata.`,
       },
-      retainCiphertext: forMerge || !this.deps.vaultAdapter.atomicWrites,
+      ciphertext: forMerge ? { mergeBaseFor: entryId } : this.deps.vaultAdapter.atomicWrites ? "discard" : "journal",
       transfer, reservation, checkSelection,
     });
-    if (forMerge && content.encryptedBytes) {
-      await store.putBlob({
-        blobId,
-        hash: content.hash,
-        encryptedBytes: content.encryptedBytes,
-        role: "remote",
-        refEntryId: plan.state.entryId,
-        cachedAt: Date.now(),
-      });
-    }
-
-    const journalCiphertext = forMerge ? undefined : content.encryptedBytes ?? undefined;
-    return { bytes: content.bytes, journalCiphertext };
+    if (content.mergeBase) await store.putBlob({ ...content.mergeBase, cachedAt: Date.now() });
+    return { bytes: content.bytes, journalCiphertext: content.journalCiphertext };
   }
 }
 

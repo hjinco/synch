@@ -92,9 +92,12 @@ describe("PushMutationPreparer encrypted payload retention", () => {
         throw new Error("expected a prepared mutation");
       }
       expect(uploadedBytes).toBeInstanceOf(Uint8Array);
-      expect(prepared.encryptedBytes).toBe(
-        shouldRetainEncryptedBytes ? uploadedBytes : null,
-      );
+      const upload = prepared.upload;
+      if (!upload) throw new Error("expected a staged upload");
+      const base = upload.mergeBase(mutation.entryId, 123);
+      expect(base?.encryptedBytes ?? null).toBe(shouldRetainEncryptedBytes ? uploadedBytes : null);
+      upload.release();
+      expect(upload.mergeBase(mutation.entryId, 124)).toBeNull();
 
       await store.close();
     },
@@ -117,7 +120,7 @@ describe("PushMutationPreparer retries", () => {
         blobId: "blob", encryptedMetadata: fixture.mutation.encryptedMetadata,
       });
       expect(fixture.budget.bytesInFlight).toBeGreaterThan(0);
-      retry.release?.();
+      retry.upload?.release();
       expect(fixture.budget.bytesInFlight).toBe(0);
     } finally {
       await fixture.dispose();
@@ -161,14 +164,18 @@ describe("PushMutationPreparer retries", () => {
         if (first.kind !== "ready" || retry.kind !== "ready") {
           throw new Error("expected prepared mutations");
         }
+        const base = retry.upload?.mergeBase("entry", 1);
         if (path.endsWith(".md")) {
-          expect(retry.encryptedBytes).toEqual(first.encryptedBytes);
-          expect(await fixture.crypto.decryptBlob(retry.encryptedBytes!, {
+          if (!base) throw new Error("expected a merge base");
+          expect(base).toEqual(first.upload?.mergeBase("entry", 1));
+          expect(await fixture.crypto.decryptBlob(base.encryptedBytes, {
             blobId: fixture.mutation.blobId!,
           })).toEqual(encodeUtf8("original"));
         } else {
-          expect(retry.encryptedBytes).toBeNull();
+          expect(base).toBeNull();
         }
+        first.upload?.release();
+        retry.upload?.release();
         fixture.changeContents(encodeUtf8("edited while commit was pending"));
         expect(await fixture.prepare()).toEqual({ kind: "retry" });
         expect(fixture.upload).toHaveBeenCalledTimes(1);
@@ -184,16 +191,20 @@ describe("PushMutationPreparer retries", () => {
   it("regenerates a Markdown merge base when the retry cache cannot retain it", async () => {
     const fixture = await createRetryFixture("note.md", 0);
     try {
-      await fixture.prepare();
+      const first = await fixture.prepare();
+      if (first.kind === "ready") first.upload?.release();
       const retry = await fixture.prepare();
       expect(fixture.upload).toHaveBeenCalledTimes(1);
       expect(fixture.encrypt).toHaveBeenCalledTimes(2);
-      if (retry.kind !== "ready" || !retry.encryptedBytes) {
+      if (retry.kind !== "ready") throw new Error("expected a prepared mutation");
+      const base = retry.upload?.mergeBase("entry", 1);
+      if (!base) {
         throw new Error("expected a merge base");
       }
-      expect(await fixture.crypto.decryptBlob(retry.encryptedBytes, {
+      expect(await fixture.crypto.decryptBlob(base.encryptedBytes, {
         blobId: fixture.mutation.blobId!,
       })).toEqual(encodeUtf8("original"));
+      retry.upload?.release();
     } finally {
       await fixture.dispose();
     }

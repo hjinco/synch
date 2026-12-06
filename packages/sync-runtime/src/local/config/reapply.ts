@@ -49,31 +49,30 @@ export async function reapplyAllowedRemoteVaultConfig(
             current.revision === remote.revision && current.blobId === remote.blobId &&
             current.hash === remote.hash) return 0;
 
-        let encryptedBytes: Uint8Array | null = null;
-        let bytes: Uint8Array | null = null;
-        if (!remote.deleted) {
+        let content: "delete" | Awaited<ReturnType<typeof downloadVerifiedContent>>;
+        if (remote.deleted) {
+          content = "delete";
+        } else {
           if (!remote.blobId) return 0;
           token ??= await deps.getSyncToken();
-          const content = await downloadVerifiedContent(deps, {
+          content = await downloadVerifiedContent(deps, {
             vaultId: token.vaultId, blobId: remote.blobId, expectedHash: remote.hash,
             hashError: `Remote vault config ${remote.entryId}@${remote.revision} hash does not match metadata.`,
-            retainCiphertext: true,
+            ciphertext: { mergeBaseFor: remote.entryId },
           });
-          bytes = content.bytes;
-          encryptedBytes = content.encryptedBytes;
         }
 
         const path = remote.path;
         return await withSyncState(store, { entryIds: [remote.entryId], paths: [path] }, async () =>
           await deps.eventGate.suppressPaths([path], async () => {
             if (!allowed(path)) return 0;
-            if (remote.deleted) {
+            if (content === "delete") {
               await removeVaultPathIfExists(deps.vaultWriter, path);
             } else if (local?.deleted) {
               // A setting may have been recreated while sync was off or during download.
-              if (!await writeVaultBinaryIfAbsent(deps.vaultWriter, path, bytes!, crypto.randomUUID())) return 0;
+              if (!await writeVaultBinaryIfAbsent(deps.vaultWriter, path, content.bytes, crypto.randomUUID())) return 0;
             } else {
-              await writeVaultBytes(deps.vaultWriter, path, bytes!);
+              await writeVaultBytes(deps.vaultWriter, path, content.bytes);
             }
             await store.upsertEntry({
               entryId: remote.entryId, path, revision: remote.revision,
@@ -81,11 +80,8 @@ export async function reapplyAllowedRemoteVaultConfig(
               deleted: remote.deleted, updatedAt: remote.updatedAt,
               localMtime: null, localSize: null,
             });
-            if (encryptedBytes && remote.blobId) {
-              await store.putBlob({
-                blobId: remote.blobId, hash: remote.hash, encryptedBytes,
-                role: "remote", refEntryId: remote.entryId, cachedAt: Date.now(),
-              });
+            if (content !== "delete" && content.mergeBase) {
+              await store.putBlob({ ...content.mergeBase, cachedAt: Date.now() });
             }
             return 1;
           }), snapshot,

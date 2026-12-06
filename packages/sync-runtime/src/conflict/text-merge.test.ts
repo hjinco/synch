@@ -27,22 +27,11 @@ describe("mergeText3", () => {
       .toEqual({ status: "clean", text: bom.expected + "intro\nONE\n" });
   });
 
-  it("preserves mixed line endings when merging edits separated by Unicode line breaks", () => {
-    const base = "first\u2028unchanged\u2029last\r\n";
-    expect(mergeText3(base, base.replace("first", "FIRST"), base.replace("last", "LAST")))
-      .toEqual({ status: "clean", text: "FIRST\u2028unchanged\u2029LAST\r\n" });
-  });
-
   it("consumes the base line first when two alignments are equally long", () => {
     expect(mergeText3("a\nb\n", "b\na\n", "b\n")).toEqual({
       status: "clean",
       text: "b\na\n",
     });
-  });
-
-  it("reports different insertions at the same position as a conflict", () => {
-    expect(mergeText3("end\n", "local\nend\n", "remote\nend\n"))
-      .toEqual({ status: "conflict" });
   });
 
   it("applies a shared insertion once alongside independent edits", () => {

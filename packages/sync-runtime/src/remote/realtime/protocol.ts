@@ -12,7 +12,7 @@ export interface SyncRealtimeCallbacks {
   onPresenceUpdated: (update: PresenceUpdatedPush) => void;
   onPresenceCleared: (presenceId: string) => void;
   onPresenceAvailabilityChanged: (enabled: boolean) => void;
-  onClose: (event: { code: number; reason: string }) => void;
+  onClose: (event: SyncSocketEvents["close"]) => void;
   onError: (error: Error) => void;
 }
 
@@ -240,8 +240,23 @@ export class SyncRealtimeConnectionError extends Error {
   }
 }
 
+export interface SyncSocketEvents {
+  open: unknown;
+  message: { data: unknown };
+  error: unknown;
+  close: { code: number; reason: string };
+}
+
+/** A host socket carries one connection. The scheduler owns reconnects. */
+export interface SyncSocket {
+  addEventListener<K extends keyof SyncSocketEvents>(type: K, listener: (event: SyncSocketEvents[K]) => void): void;
+  removeEventListener<K extends keyof SyncSocketEvents>(type: K, listener: (event: SyncSocketEvents[K]) => void): void;
+  send(text: string): void;
+  close(): void;
+}
+
 export interface WebSocketFactory {
-  create(url: string, protocols: string[]): WebSocket;
+  create(url: string, protocols: string[]): SyncSocket;
 }
 
 export interface SyncRealtimeClientOptions {

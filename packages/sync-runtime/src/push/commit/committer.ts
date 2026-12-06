@@ -1,5 +1,4 @@
 import { planRejection } from "../planning/plan";
-import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
 import type { RejectionPlan } from "../planning/types";
 import { isCurrentMutation } from "../../store/mutation-version";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
@@ -57,21 +56,6 @@ export class PushMutationCommitter {
     const metadata = prepared.metadata;
 
     const acceptedAt = Date.now();
-    const remoteCacheBlob =
-      mutation.op === "upsert" &&
-      isAutoMergeTextPath(metadata.path) &&
-      prepared.commitPayload.blobId &&
-      prepared.encryptedBytes
-        ? {
-            blobId: prepared.commitPayload.blobId,
-            hash: prepared.localHash,
-            encryptedBytes: prepared.encryptedBytes,
-            role: "remote" as const,
-            refEntryId: mutation.entryId,
-            cachedAt: acceptedAt,
-          }
-        : null;
-
     return {
       mutation,
       metadata,
@@ -79,7 +63,7 @@ export class PushMutationCommitter {
       remoteBlobId: mutation.op === "delete" ? null : prepared.commitPayload.blobId,
       localHash: mutation.op === "delete" ? null : prepared.localHash,
       acceptedAt,
-      remoteCacheBlob,
+      remoteCacheBlob: prepared.upload?.mergeBase(mutation.entryId, acceptedAt) ?? null,
     };
   }
 

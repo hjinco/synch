@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import frames from "../../../../fixtures/realtime.json";
+import { SyncRealtimeClient } from "../client";
 import { SyncRealtimeError } from "../protocol";
-import { createMutation, openRealtimeSession, replyToRequest, waitForSentMessage } from "./helpers";
+import { createMutation, MockWebSocket, realtimeCallbacks, openRealtimeSession, replyToRequest, waitForSentMessage } from "./helpers";
 
 describe("SyncRealtimeClient commits", () => {
   it("routes commit rejections to the pending commit without reporting a background error", async () => {
@@ -40,27 +42,39 @@ describe("SyncRealtimeClient commits", () => {
 
   it("keeps cursor advancement as a background event while a commit is pending", async () => {
     const cursors: number[] = [];
-    const { socket, session } = await openRealtimeSession({
-      callbacks: {
-        onCursorAdvanced(cursor) {
-          cursors.push(cursor);
-        },
+    const socket = new MockWebSocket();
+    const client = new SyncRealtimeClient({
+      create(url, protocols) {
+        expect({ url, protocols }).toEqual({ url: frames.url, protocols: frames.protocols });
+        return socket;
       },
-    });
+    }, { heartbeatIntervalMs: 0 });
+    const opening = client.openSession(
+      frames.apiBaseUrl,
+      { vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" },
+      frames.hello.lastKnownCursor,
+      realtimeCallbacks({ onCursorAdvanced: cursor => cursors.push(cursor) }),
+    );
+    socket.emit("open", undefined);
+    await waitForSentMessage(socket, 0);
+    const hello = socket.sentMessageAt(0);
+    expect(hello).toEqual({ ...frames.hello, requestId: expect.any(String) });
+    expect(frames.helloAck.requestId).toBe(frames.hello.requestId);
+    socket.emitMessage({ ...frames.helloAck, requestId: hello.requestId });
+    const session = await opening;
+    expect(session.serverCursor).toBe(frames.helloAck.cursor);
 
     const commitPromise = session.commitMutation(createMutation());
     await waitForSentMessage(socket, 1);
-    socket.emitMessage({ type: "cursor_advanced", cursor: 7 });
     const commit = socket.sentMessageAt(1);
-    socket.emitMessage({
-      type: "commit_mutations_committed",
-      requestId: commit.requestId,
-      cursor: 8,
-      results: [{ status: "accepted", mutationId: "mutation-1", cursor: 8, entryId: "entry-1", revision: 1 }],
-    });
+    expect(commit).toEqual({ ...frames.commit, requestId: expect.any(String) });
+    expect(frames.commitReply.requestId).toBe(frames.commit.requestId);
+    socket.emitMessage(frames.push);
+    socket.emitMessage({ ...frames.commitReply, requestId: commit.requestId });
 
     await expect(commitPromise).resolves.toEqual({ cursor: 8, entryId: "entry-1", revision: 1 });
-    expect(cursors).toEqual([7]);
+    expect(cursors).toEqual([frames.push.cursor]);
+    session.close();
   });
 
   it("requests storage status watching and handles background storage updates", async () => {

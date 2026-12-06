@@ -85,6 +85,9 @@
     { "current": 10, "accepted": [13, 11, 12], "expected": { "cursor": 13, "needsPull": false } }
   ],
   "merges": [
+    { "base": "one\n", "local": "\ufeffintro\none\n", "remote": "ONE\n", "expected": { "status": "clean", "text": "\ufeffintro\nONE\n" } },
+    { "base": "first\u2028unchanged\u2029last\r\n", "local": "FIRST\u2028unchanged\u2029last\r\n", "remote": "first\u2028unchanged\u2029LAST\r\n", "expected": { "status": "clean", "text": "FIRST\u2028unchanged\u2029LAST\r\n" } },
+    { "base": "end\n", "local": "local\nend\n", "remote": "remote\nend\n", "expected": { "status": "conflict" } },
     { "base": "a\nb\nc\n", "local": "A\nb\nc\n", "remote": "a\nb\nC\n", "expected": { "status": "clean", "text": "A\nb\nC\n" } },
     { "base": "a\n", "local": "b\n", "remote": "c\n", "expected": { "status": "conflict" } }
   ]

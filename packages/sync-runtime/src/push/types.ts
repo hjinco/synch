@@ -1,7 +1,6 @@
 import type { LocalFileStat, SyncedEntryMetadata } from "../entries";
-import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
-import type { StageContentDeps } from "../content-storage/stage";
+import type { StageContentDeps, StagedUpload } from "../content-storage/stage";
 import type { SyncCryptoContext } from "../crypto/crypto";
 import type { CommitMutationPayload } from "../remote/realtime/protocol";
 import type {
@@ -47,12 +46,10 @@ export type PushMutationRejectionResult =
 
 export interface PreparedPushMutation {
   kind: "ready";
-  transfer?: FileTransferLog;
+  upload: StagedUpload | null;
   commitPayload: CommitMutationPayload;
   metadata: SyncedEntryMetadata;
   localHash: string | null;
-  encryptedBytes: Uint8Array | null;
-  release?: () => void;
 }
 
 export interface PushMutationStore

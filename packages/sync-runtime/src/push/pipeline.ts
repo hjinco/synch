@@ -127,10 +127,7 @@ export class SyncPushService {
         },
         shouldYield: () => shouldYield() || outcomes.stopped || outcomes.repeatedRetry,
         dispose: ({ prepared }) => {
-          if (prepared.kind === "ready") {
-            prepared.encryptedBytes = null;
-            prepared.release?.();
-          }
+          if (prepared.kind === "ready") prepared.upload?.release();
         },
         hasWaitingReservations: () => this.deps.contentRuntime.hasWaitingReservations,
       });

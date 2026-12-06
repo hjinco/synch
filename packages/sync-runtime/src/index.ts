@@ -23,5 +23,7 @@ export type {
   EntryVersionPageCursor,
   PresenceUpdatedPush,
   SyncStorageStatus,
+  SyncSocket,
+  SyncSocketEvents,
   WebSocketFactory,
 } from "./remote/realtime/protocol";

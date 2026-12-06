@@ -69,7 +69,16 @@ storage. Calls such as `beginBatch`, `planPull` and `checkpoint` can stay
 inside Rust. The current TypeScript interfaces describe behavior without
 fixing the binding API or module layout.
 
-Check the port against the [encrypted sync format](../../docs/sync-format.md),
+A host socket implements [SyncSocket](src/remote/realtime/protocol.ts).
+It carries one connection. The runtime handles request IDs, heartbeat,
+reconnection, and subscription recovery.
+
+[Upload staging](src/content-storage/stage.ts) holds the memory reservation
+through commit. The batch releases it together with any retained merge base.
+[Downloads](src/content-storage/read.ts) verify content before returning a
+merge base or recovery journal ciphertext. The caller chooses when to persist it.
+
+Check the port against the [shared test vectors](fixtures/README.md),
 the [planning tests](src/__tests__/planning.test.ts) and the
 [runtime and host tests](#testing-changes). In particular, verify that a
 restart preserves pending edits, recovers interrupted writes and resumes
@@ -152,7 +161,7 @@ and check that concurrent local edits survive. For large transfers, preserve the
 
 ## Testing changes
 
-- Reuse the [JSON planning examples](src/__tests__/decisions.json) when checking
+- Reuse the [JSON planning examples](fixtures/decisions.json) when checking
   another implementation against TypeScript.
 - Put small decision tests beside the implementation. Use explicit inputs for
   time, connection state and pending work.

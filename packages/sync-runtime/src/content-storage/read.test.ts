@@ -25,17 +25,33 @@ async function fixture() {
   };
   const request = {
     vaultId: "vault", blobId: "blob", expectedHash: await hashBytes(bytes),
-    hashError: "wrong content", retainCiphertext: false,
+    hashError: "wrong content", ciphertext: "discard" as const,
   };
   return { bytes, ciphertext, deps, request };
 }
 
 describe("verified content reads", () => {
-  it.each([true, false])("returns worker-owned bytes and retains ciphertext only on request (%s)", async retainCiphertext => {
+  it.each(["journal", "discard"] as const)("returns worker-owned bytes with ciphertext policy %s", async target => {
     const { bytes, ciphertext, deps, request } = await fixture();
-    const result = await downloadVerifiedContent(deps, { ...request, retainCiphertext });
+    const result = await downloadVerifiedContent(deps, { ...request, ciphertext: target });
     expect(result.bytes).toEqual(bytes);
-    expect(result.encryptedBytes).toBe(retainCiphertext ? ciphertext : null);
+    expect(result.mergeBase).toBeUndefined();
+    expect(result.journalCiphertext).toBe(target === "journal" ? ciphertext : undefined);
+  });
+
+  it("returns only verified merge bases and leaves the journal empty", async () => {
+    const { ciphertext, deps, request } = await fixture();
+    const target = { mergeBaseFor: "entry" };
+    await expect(downloadVerifiedContent(deps, {
+      ...request, ciphertext: target, expectedHash: "wrong",
+    })).rejects.toThrow(request.hashError);
+
+    const result = await downloadVerifiedContent(deps, { ...request, ciphertext: target });
+    expect(result.journalCiphertext).toBeUndefined();
+    expect(result.mergeBase).toMatchObject({
+      blobId: request.blobId, hash: request.expectedHash, role: "remote", refEntryId: "entry",
+    });
+    expect(result.mergeBase?.encryptedBytes).toBe(ciphertext);
   });
 
   it("verifies a journal without fetching its local ID", async () => {

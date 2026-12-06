@@ -26,7 +26,7 @@ export async function previewEntryVersion(
   const { bytes } = await downloadVerifiedContent(deps, {
     vaultId: token.vaultId, blobId: version.blobId, expectedHash: metadata.hash,
     hashError: "Version preview hash does not match metadata.",
-    retainCiphertext: false,
+    ciphertext: "discard",
   });
 
   const details = { path: metadata.path, reason: version.reason, capturedAt: version.capturedAt };

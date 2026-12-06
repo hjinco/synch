@@ -35,7 +35,7 @@ export async function readVerifiedCiphertext(
 
 interface DownloadRequest extends ExpectedContent {
   vaultId: string;
-  retainCiphertext: boolean;
+  ciphertext: "discard" | "journal" | { mergeBaseFor: string };
   sizeHint?: { storedBytes: number; error: string };
   transfer?: FileTransferLog;
   reservation?: ContentReservation;
@@ -47,7 +47,7 @@ export async function downloadVerifiedContent(
   request: DownloadRequest,
 ) {
   const { vaultId, blobId, sizeHint, transfer, checkSelection } = request;
-  let encryptedBytes: Uint8Array | null = null;
+  let encryptedBytes: Uint8Array | undefined;
   let plaintext: Uint8Array;
   // Drop the download buffer before hashing unless a merge base or journal needs it.
   {
@@ -59,9 +59,14 @@ export async function downloadVerifiedContent(
     request.reservation?.retain(sizes.workingBytes);
     const open = () => decrypt(deps, blobId, encrypted);
     plaintext = await (transfer ? transfer.run("decrypt", open) : open());
-    if (request.retainCiphertext) encryptedBytes = encrypted;
+    if (request.ciphertext !== "discard") encryptedBytes = encrypted;
   }
   const check = () => verify(deps, request, plaintext);
   const result = await (transfer ? transfer.run("verify", check) : check());
-  return { ...result, encryptedBytes };
+  const target = request.ciphertext;
+  // Config restoration can still skip the write. Let the caller decide when to persist the base.
+  const mergeBase = typeof target === "object" && encryptedBytes
+    ? { blobId, hash: result.hash, encryptedBytes, role: "remote" as const, refEntryId: target.mergeBaseFor }
+    : undefined;
+  return { bytes: result.bytes, mergeBase, journalCiphertext: target === "journal" ? encryptedBytes : undefined };
 }

@@ -1,6 +1,13 @@
 import { expect } from "vitest";
 import { SyncRealtimeClient } from "../client";
-import { type CommitMutationPayload, type SyncRealtimeCallbacks, type SyncRealtimeClientOptions, type SyncRealtimeSession } from "../protocol";
+import type {
+  CommitMutationPayload,
+  SyncRealtimeCallbacks,
+  SyncRealtimeClientOptions,
+  SyncRealtimeSession,
+  SyncSocket,
+  SyncSocketEvents,
+} from "../protocol";
 
 export function createMutation(): CommitMutationPayload {
   return {
@@ -10,6 +17,20 @@ export function createMutation(): CommitMutationPayload {
     baseRevision: 0,
     blobId: "blob-1",
     encryptedMetadata: "metadata",
+  };
+}
+
+export function realtimeCallbacks(overrides: Partial<SyncRealtimeCallbacks> = {}): SyncRealtimeCallbacks {
+  return {
+    onCursorAdvanced() {},
+    onStorageStatusUpdated() {},
+    onPolicyUpdated() {},
+    onPresenceUpdated() {},
+    onPresenceCleared() {},
+    onPresenceAvailabilityChanged() {},
+    onClose() {},
+    onError(error) { throw error; },
+    ...overrides,
   };
 }
 
@@ -25,7 +46,7 @@ export async function openRealtimeSession(
 ): Promise<{ socket: MockWebSocket; session: SyncRealtimeSession }> {
   const socket = input.socket ?? new MockWebSocket();
   const client = new SyncRealtimeClient(
-    { create: () => socket.asWebSocket() },
+    { create: () => socket },
     { heartbeatIntervalMs: 0, ...input.clientOptions },
   );
 
@@ -33,23 +54,10 @@ export async function openRealtimeSession(
     "http://127.0.0.1:8787",
     { token: "token-1", expiresAt: 100, vaultId: "vault-1", localVaultId: "local-vault-1" },
     0,
-    {
-      onCursorAdvanced: input.callbacks?.onCursorAdvanced ?? (() => {}),
-      onStorageStatusUpdated: input.callbacks?.onStorageStatusUpdated ?? (() => {}),
-      onPolicyUpdated: input.callbacks?.onPolicyUpdated ?? (() => {}),
-      onPresenceUpdated: input.callbacks?.onPresenceUpdated ?? (() => {}),
-      onPresenceCleared: input.callbacks?.onPresenceCleared ?? (() => {}),
-      onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged ?? (() => {}),
-      onClose: input.callbacks?.onClose ?? (() => {}),
-      onError:
-        input.callbacks?.onError ??
-        ((error) => {
-          throw error;
-        }),
-    },
+    realtimeCallbacks(input.callbacks),
   );
 
-  socket.emit("open");
+  socket.emit("open", undefined);
   await waitForSentMessage(socket, 0);
   const hello = socket.sentMessageAt(0);
   socket.emitMessage({
@@ -84,25 +92,21 @@ export async function waitForSentMessage(socket: MockWebSocket, index: number): 
   throw new Error(`expected sent websocket message at index ${index}`);
 }
 
-type MockEvent = { data?: string; code?: number; reason?: string };
+type Listener<K extends keyof SyncSocketEvents> = (event: SyncSocketEvents[K]) => void;
 
-export class MockWebSocket {
+export class MockWebSocket implements SyncSocket {
   readonly sent: string[] = [];
   failNextSend = false;
-  private readonly listeners = new Map<string, Set<(event: MockEvent) => void>>();
+  private readonly listeners: { [K in keyof SyncSocketEvents]: Set<Listener<K>> } = {
+    open: new Set(), message: new Set(), error: new Set(), close: new Set(),
+  };
 
-  asWebSocket(): WebSocket {
-    return this as unknown as WebSocket;
+  addEventListener<K extends keyof SyncSocketEvents>(type: K, listener: Listener<K>): void {
+    this.listeners[type].add(listener);
   }
 
-  addEventListener(type: string, listener: EventListener): void {
-    const listeners = this.listeners.get(type) ?? new Set();
-    listeners.add(listener as (event: MockEvent) => void);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type: string, listener: EventListener): void {
-    this.listeners.get(type)?.delete(listener as (event: MockEvent) => void);
+  removeEventListener<K extends keyof SyncSocketEvents>(type: K, listener: Listener<K>): void {
+    this.listeners[type].delete(listener);
   }
 
   send(data: string): void {
@@ -115,11 +119,11 @@ export class MockWebSocket {
   }
 
   close(): void {
-    this.emit("close");
+    this.emit("close", { code: 1000, reason: "" });
   }
 
-  emit(type: string, event: MockEvent = {}): void {
-    for (const listener of this.listeners.get(type) ?? []) {
+  emit<K extends keyof SyncSocketEvents>(type: K, event: SyncSocketEvents[K]): void {
+    for (const listener of this.listeners[type]) {
       listener(event);
     }
   }

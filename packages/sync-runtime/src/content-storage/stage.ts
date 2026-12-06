@@ -1,3 +1,4 @@
+import type { CachedSyncBlobRow } from "../store/records";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncBlobUploadError, type SyncBlobClient } from "../remote/transfer/blob-client";
@@ -34,11 +35,19 @@ function planEncryption(
   return ciphertext ? { kind: "reuse", ciphertext } : { kind: "encrypt" };
 }
 
+/** The batch owns this reservation until the store finishes accepting the commit. */
+export interface StagedUpload {
+  kind: "staged";
+  transfer: FileTransferLog;
+  mergeBase(entryId: string, cachedAt: number): CachedSyncBlobRow | null;
+  release(): void;
+}
+
 type StageResult =
   | ChangedContent
   | FileTooLarge
   | { kind: "quota" }
-  | { kind: "staged"; transfer: FileTransferLog; encryptedBytes: Uint8Array | null };
+  | StagedUpload;
 
 /** Admit before the caller watches local state. Keep the reservation through commit. */
 export async function reserveContentUpload(deps: StageContentDeps, request: UploadRequest) {
@@ -47,6 +56,17 @@ export async function reserveContentUpload(deps: StageContentDeps, request: Uplo
   // Unknown lengths reserve the minimum envelope cost until the actual read.
   const workingBytes = uploadWorkingBytes(source.sizes ?? fileSizes(0), source.kind);
   const reservation = await deps.contentRuntime.reserve(workingBytes);
+  let retained: Uint8Array | null = null;
+
+  function mergeBase(refEntryId: string, cachedAt: number): CachedSyncBlobRow | null {
+    return retained && { blobId, hash: expectedHash, encryptedBytes: retained, role: "remote", refEntryId, cachedAt };
+  }
+
+  function release() {
+    retained = null;
+    reservation.release();
+  }
+
   const alreadyUploaded = () => request.reuseBase || deps.remotelyStagedBlobIds.has(blobId);
 
   async function stage(): Promise<StageResult> {
@@ -73,9 +93,12 @@ export async function reserveContentUpload(deps: StageContentDeps, request: Uplo
       }
       deps.remotelyStagedBlobIds.add(blobId);
     }
-    if (retainCiphertext && encryptedBytes) deps.blobRetryCache?.put(request, vaultId, encryptedBytes);
-    return { kind: "staged", transfer, encryptedBytes: retainCiphertext ? encryptedBytes : null };
+    if (retainCiphertext && encryptedBytes) {
+      retained = encryptedBytes;
+      deps.blobRetryCache?.put(request, vaultId, encryptedBytes);
+    }
+    return { kind: "staged", transfer, mergeBase, release };
   }
 
-  return { stage, release: () => reservation.release() };
+  return { stage, release };
 }

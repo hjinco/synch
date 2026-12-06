@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import frames from "../../../../fixtures/realtime.json";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../protocol";
 import {
   createMutation,
@@ -15,6 +16,19 @@ describe("SyncRealtimeClient connection health", () => {
     socket.emit("close", { code, reason: "sync paused for vault repair" });
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "sync_paused" }));
     session.close();
+  });
+
+  it("ignores non-text frames and detaches listeners on close", async () => {
+    const onError = vi.fn();
+    const onCursorAdvanced = vi.fn();
+    const { socket, session } = await openRealtimeSession({ callbacks: { onError, onCursorAdvanced } });
+    socket.emit("message", { data: new Uint8Array([1]) });
+    expect(onError).toHaveBeenCalledOnce();
+    socket.emitMessage(frames.push);
+    expect(onCursorAdvanced).toHaveBeenCalledWith(frames.push.cursor);
+    session.close();
+    socket.emitMessage(frames.push);
+    expect(onCursorAdvanced).toHaveBeenCalledOnce();
   });
 
   it("exposes the server storage and file size policy from hello acknowledgement", async () => {
@@ -186,8 +200,8 @@ describe("SyncRealtimeClient connection health", () => {
 
     for (const index of [1, 2]) {
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(socket.sent[index]).toBe('{"type":"heartbeat","requestId":"heartbeat"}');
-      socket.emitMessage({ type: "heartbeat_ack", requestId: "heartbeat" });
+      expect(socket.sent[index]).toBe(frames.heartbeat);
+      socket.emit("message", { data: frames.heartbeatAck });
     }
     await vi.advanceTimersByTimeAsync(250);
 

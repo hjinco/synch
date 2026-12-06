@@ -1,0 +1,95 @@
+{
+  "vaultKeyBase64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+  "hkdf": [
+    {
+      "info": "sync-metadata:v1",
+      "keyBase64": "X7Alwx/8xyL9TUTVUG++Dhv085/OLnjF1HuC9dPTCO0="
+    },
+    {
+      "info": "sync-blob:v2",
+      "keyBase64": "hVs7qg856Ux0vXDrpveNCqxDnxonqYqbRxH/dHEXl8E="
+    }
+  ],
+  "metadata": [
+    {
+      "context": {
+        "entryId": "entry-1",
+        "revision": 1,
+        "op": "upsert",
+        "blobId": "blob-1"
+      },
+      "metadata": {
+        "path": "Folder/note.md",
+        "hash": "hash-1"
+      },
+      "envelope": {
+        "version": 1,
+        "nonce": "zd6J+Xm/zEnHvYSy",
+        "ciphertext": "lqom2CW+gVKfFt0Vbg8dra4j0Hyvg15QNTygxpambWmINUwlIRFglK04nfxAu8e8iyjIrof9YyXi"
+      }
+    },
+    {
+      "context": {
+        "entryId": "entry-2",
+        "revision": 7,
+        "op": "delete",
+        "blobId": null
+      },
+      "metadata": {
+        "path": "폴더/삭제.md",
+        "hash": null
+      },
+      "envelope": {
+        "version": 1,
+        "nonce": "xHllk2+V74HjeWpj",
+        "ciphertext": "OJVA2YM2CzOwRn+jyTl3GP/c+AS0YCH8Zo4OGYZdnDj/u6Ph7k+xWVPVJxkUybIGdYt5T9nBCg=="
+      }
+    }
+  ],
+  "blobs": [
+    {
+      "blobId": "blob-1",
+      "plaintextBase64": "AQID",
+      "envelopeBase64": "U1lOQgK0ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9Pdb"
+    },
+    {
+      "blobId": "empty",
+      "plaintextBase64": "",
+      "envelopeBase64": "U1lOQgIWRt/oOrqgRrYr0Lrh40CUSGe9FWCmUm3N0RXj"
+    }
+  ],
+  "largeBlob": {
+    "blobId": "large",
+    "length": 4194321,
+    "fillByte": 97,
+    "nonceBase64": "qauUrv9EcgOibF1E",
+    "envelopeSha256": "57e50660bdd265ecb666cbc2a1d8da584b28602915c3fbbe06d7994b7774e12d"
+  },
+  "invalidBlobs": [
+    {
+      "name": "short header",
+      "blobId": "blob-1",
+      "envelopeBase64": "U1lOQgK0ZnZnV0Hq7BrPaw=="
+    },
+    {
+      "name": "truncated tag",
+      "blobId": "blob-1",
+      "envelopeBase64": "U1lOQgK0ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9Pc="
+    },
+    {
+      "name": "extra byte",
+      "blobId": "blob-1",
+      "envelopeBase64": "U1lOQgK0ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9PdbAA=="
+    },
+    {
+      "name": "changed nonce",
+      "blobId": "blob-1",
+      "envelopeBase64": "U1lOQgK1ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9Pdb"
+    },
+    {
+      "name": "wrong blob binding",
+      "blobId": "blob-2",
+      "envelopeBase64": "U1lOQgK0ZnZnV0Hq7BrPa/6OAbrWeimsSvQbwA3LuGLX9Pdb"
+    }
+  ]
+}

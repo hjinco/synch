@@ -197,5 +197,4 @@ pnpm -C apps/obsidian-plugin test -- --run
 ## Related documentation
 
 - [Sync memory safety and large-file handling](sync-memory-safety.md)
-- [Sync format](sync-format.md)
 - [Sync cursor checkpointing](sync-cursor-checkpointing.md)

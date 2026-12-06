@@ -1,6 +1,6 @@
 # File storage for block reuse and content-defined chunking
 
-**Proposed design, 2026-12-04.** The shipping [sync format](sync-format.md)
+**Proposed design, 2026-12-04.** The current sync format
 still stores each file in one v2 blob. This proposal changes no wire bytes,
 database rows, vault settings, or client requirements today.
 

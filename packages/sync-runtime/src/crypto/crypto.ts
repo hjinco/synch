@@ -1,3 +1,4 @@
+import { deriveNativeUsageKey, deriveUsageKey } from "./usage-key";
 import type { SyncedEntryMetadata } from "../entries";
 import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
 import { parseSyncedEntryMetadata, serializeSyncedEntryMetadata } from "../content/content";
@@ -8,7 +9,6 @@ const SYNC_BLOB_ENVELOPE_VERSION = 2;
 const METADATA_USAGE = `sync-metadata:v${SYNC_METADATA_ENVELOPE_VERSION}`;
 const BLOB_USAGE = `sync-blob:v${SYNC_BLOB_ENVELOPE_VERSION}`;
 const AES_GCM_NONCE_BYTES = 12;
-const KEY_USAGE_SALT = new Uint8Array();
 const SYNC_BLOB_MAGIC = new Uint8Array([0x53, 0x59, 0x4e, 0x42]);
 const SYNC_BLOB_VERSION_OFFSET = SYNC_BLOB_MAGIC.byteLength;
 const SYNC_BLOB_NONCE_OFFSET = SYNC_BLOB_VERSION_OFFSET + 1;
@@ -18,10 +18,6 @@ const AES_GCM_TAG_BYTES = 16;
 /** Exact size of the current binary envelope, including its authentication tag. */
 export function encryptedSyncBlobSize(plaintextBytes: number): number {
   return SYNC_BLOB_CIPHERTEXT_OFFSET + plaintextBytes + AES_GCM_TAG_BYTES;
-}
-
-function keyInfo(usage: string) {
-  return new TextEncoder().encode(usage);
 }
 
 function createBlobEnvelope(size: number, nonce = randomBytes(AES_GCM_NONCE_BYTES)) {
@@ -163,7 +159,7 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
   async encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext) {
     if (this.disposed) throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
     const { envelope, nonce, ciphertext } = createBlobEnvelope(size);
-    const key = new Uint8Array(host.crypto.hkdfSync("sha256", this.remoteVaultKey, KEY_USAGE_SALT, keyInfo(BLOB_USAGE), 32));
+    const key = deriveNativeUsageKey(host.crypto, this.remoteVaultKey, BLOB_USAGE);
     const cipher = (() => {
       try {
         return host.crypto.createCipheriv("aes-256-gcm", key, nonce);
@@ -333,27 +329,6 @@ async function decryptAesGcm(
     ciphertext as unknown as BufferSource,
   );
   return new Uint8Array(plaintext);
-}
-
-async function deriveUsageKey(
-  importedKey: CryptoKey,
-  usage: string,
-): Promise<CryptoKey> {
-  return await crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: toArrayBuffer(KEY_USAGE_SALT),
-      info: keyInfo(usage),
-    },
-    importedKey,
-    {
-      name: "AES-GCM",
-      length: 256,
-    },
-    false,
-    ["encrypt", "decrypt"],
-  );
 }
 
 function encodeMetadataAad(context: SyncMetadataCryptoContext): Uint8Array {

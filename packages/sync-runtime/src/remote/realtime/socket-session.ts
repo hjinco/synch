@@ -10,6 +10,8 @@ import type {
   SyncRealtimeCallbacks,
   SyncRealtimeClientOptions,
   SyncRealtimeSession,
+  SyncSocket,
+  SyncSocketEvents,
 } from "./protocol";
 import { expectReply, SyncRealtimeConnectionError, SyncRealtimeError } from "./protocol";
 
@@ -46,11 +48,11 @@ export class SyncRealtimeSocketSession {
   private nextRequestId = 0;
 
   constructor(
-    private readonly socket: WebSocket,
+    private readonly socket: SyncSocket,
     private readonly callbacks: SyncRealtimeCallbacks,
     private readonly options: SyncRealtimeClientOptions,
   ) {
-    socket.addEventListener("message", this.handleMessage as EventListener);
+    socket.addEventListener("message", this.handleMessage);
     socket.addEventListener("error", this.handleError);
     socket.addEventListener("close", this.handleClose);
   }
@@ -139,17 +141,21 @@ export class SyncRealtimeSocketSession {
     this.closed = true;
     if (this.heartbeatTimer) hostTimers().clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
-    this.socket.removeEventListener("message", this.handleMessage as EventListener);
+    this.socket.removeEventListener("message", this.handleMessage);
     this.socket.removeEventListener("error", this.handleError);
     this.socket.removeEventListener("close", this.handleClose);
     this.rejectPending(error);
   }
 
-  private readonly handleMessage = (event: MessageEvent<string>): void => {
+  private readonly handleMessage = (event: SyncSocketEvents["message"]): void => {
     if (this.closed) {
       return;
     }
 
+    if (typeof event.data !== "string") {
+      this.callbacks.onError(new Error("sync websocket returned invalid JSON"));
+      return;
+    }
     let parsed: ServerMessage;
     try {
       parsed = JSON.parse(event.data) as ServerMessage;
@@ -224,7 +230,7 @@ export class SyncRealtimeSocketSession {
     );
   };
 
-  private readonly handleClose = (event: CloseEvent): void => {
+  private readonly handleClose = (event: SyncSocketEvents["close"]): void => {
     if (this.closed) {
       return;
     }
@@ -285,7 +291,7 @@ export class SyncRealtimeSocketSession {
   }
 }
 
-function closeSocket(socket: WebSocket): void {
+function closeSocket(socket: SyncSocket): void {
   try {
     socket.close();
   } catch {
@@ -294,7 +300,7 @@ function closeSocket(socket: WebSocket): void {
 }
 
 export async function waitForOpen(
-  socket: WebSocket,
+  socket: SyncSocket,
   remoteVaultId: string,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -314,7 +320,7 @@ export async function waitForOpen(
       cleanup();
       reject(new SyncRealtimeConnectionError("sync websocket connection failed"));
     };
-    const onClose = (event: CloseEvent) => {
+    const onClose = (event: SyncSocketEvents["close"]) => {
       cleanup();
       reject(
         remoteVaultUnavailableFromWebSocketClose(event, remoteVaultId) ??
@@ -352,10 +358,7 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function syncRealtimeErrorFromCloseEvent(event: {
-  code: number;
-  reason: string;
-}): SyncRealtimeError | null {
+function syncRealtimeErrorFromCloseEvent(event: SyncSocketEvents["close"]): SyncRealtimeError | null {
   if (event.code === 1013 && event.reason === "shared sync paused") return new SyncRealtimeError("sharing_suspended", "Shared vault sync is paused until the organization renews Plus");
   if (isSyncPausedClose(event)) {
     return new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair");

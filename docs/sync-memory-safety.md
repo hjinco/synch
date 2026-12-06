@@ -211,5 +211,4 @@ at 33 MiB and consistent exits at 40 MiB. Repeat each size on both affected
 devices if available. After an interrupted download, restart Obsidian and
 verify that sync completes and the file hash matches.
 
-See also [content processing](sync-content-processing.md) and the
-[sync format](sync-format.md).
+See also [content processing](sync-content-processing.md).

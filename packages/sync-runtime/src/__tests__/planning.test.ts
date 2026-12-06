@@ -11,7 +11,7 @@ import { selectManifest } from "../pull/planning/ownership";
 import type { VaultPathPolicyRules } from "../rules/types";
 import { copyPathRules, selectPath } from "../rules/vault-path-policy";
 import { expect, it } from "vitest";
-import cases from "./decisions.json";
+import cases from "../../fixtures/decisions.json";
 
 const entry = { entryId: "a", path: "a.md", blobId: "b", hash: "h", deleted: false, updatedAt: 10 };
 const local = { ...entry, localMtime: 10, localSize: 5 };

@@ -56,7 +56,7 @@ describe("SyncRuntime", () => {
       const created = createDeferred();
       const close = vi.spyOn(socket, "close").mockImplementation(() => {});
       const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
-        createWebSocket: () => { created.resolve(); return socket.asWebSocket(); },
+        createWebSocket: () => { created.resolve(); return socket; },
       });
       syncRuntime.setStore(store);
       const request = phase === "history" ? syncRuntime.listDeletedEntries(null, 1)
@@ -64,7 +64,7 @@ describe("SyncRuntime", () => {
       const settled = Promise.allSettled([request]);
       await created.promise;
       if (phase === "hello") {
-        socket.emit("open");
+        socket.emit("open", undefined);
         await waitForSentMessage(socket, 0);
       }
       const closing = syncRuntime.dispose();
@@ -74,7 +74,7 @@ describe("SyncRuntime", () => {
         const [result] = await settled;
         expect(result.status).toBe(phase === "history" || phase === "pull-only" ? "rejected" : "fulfilled");
       } finally {
-        socket.emit("close");
+        socket.emit("close", { code: 1000, reason: "" });
         await closing;
         await store.close();
       }

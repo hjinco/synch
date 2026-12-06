@@ -74,7 +74,7 @@ async function verifyBatch(
       paths: [...ownerPaths, ...deletes.map(item => item.path)],
     }));
     for (const { item, reason } of deferred) {
-      item.prepared.transfer?.end("commit", false);
+      item.prepared.upload?.transfer.end("commit", false);
       defer(item.mutation, item.path, reason);
     }
     return ready;
@@ -103,7 +103,9 @@ export async function commitBatch({
   const accepted: Array<{ mutation: PendingMutationRow; acceptedCursor: number }> = [];
   let committed;
   try {
-    await Promise.all(committable.flatMap(({ prepared }) => prepared.transfer ? [prepared.transfer.start("commit")] : []));
+    await Promise.all(committable.flatMap(({ prepared: { upload } }) =>
+      upload ? [upload.transfer.start("commit")] : [],
+    ));
     // Blob preparation and diagnostic flushes can outlive the original delete.
     // Check after both, including mutations persisted by an earlier session.
     if (isExcludedAlias || committable.some(item => item.mutation.op === "delete")) {
@@ -116,7 +118,7 @@ export async function commitBatch({
     );
   } catch (error) {
     for (const { mutation, path, prepared } of committable) {
-      prepared.transfer?.end("commit", false);
+      prepared.upload?.transfer.end("commit", false);
       callbacks.onFileSyncFailed?.({
         operation: mutation.op,
         path,
@@ -137,7 +139,7 @@ export async function commitBatch({
   }> = [];
   for (const { mutation, prepared, path } of committable) {
     const batchResult = resultsByMutationId.get(mutation.mutationId);
-    prepared.transfer?.end("commit", batchResult?.status === "accepted");
+    prepared.upload?.transfer.end("commit", batchResult?.status === "accepted");
     if (!batchResult) {
       throw new Error(`Commit batch did not include ${mutation.mutationId}.`);
     }

@@ -69,7 +69,7 @@ export class PushMutationPreparer {
         commitPayload: toCommitPayload(mutation),
         metadata,
         localHash: null,
-        encryptedBytes: null,
+        upload: null,
       };
     }
 
@@ -130,12 +130,10 @@ export class PushMutationPreparer {
       retained = true;
       return {
         kind: "ready",
-        transfer: staged.transfer,
-        release: upload.release,
+        upload: staged,
         commitPayload: toCommitPayload(mutation),
         metadata,
         localHash: mutation.hash,
-        encryptedBytes: staged.encryptedBytes,
       };
     } catch (error) {
       if (error instanceof SyncStateChangedError) return { kind: "retry" };
