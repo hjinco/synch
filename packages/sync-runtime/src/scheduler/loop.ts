@@ -103,6 +103,7 @@ export class SyncAutoLoop {
     await Promise.allSettled([
       this.pullOnlyPromise, this.drainPromise, this.historyQueue, this.connection.connecting, ...this.sessionTasks,
     ]);
+    this.schedule.dispose();
   }
 
   private async trackSessionTask<T>(task: Promise<T>): Promise<T> {
@@ -364,10 +365,7 @@ export class SyncAutoLoop {
 
       const result = await this.deps.pushPendingMutations(
         session,
-        () => {
-          const status = schedule.status();
-          return !status.active || status.generation !== run || status.pendingPull;
-        },
+        () => schedule.shouldYieldPush(run),
         { priorityEntryIds: action.priorityEntryIds },
       );
       stale = result.staleMutations ?? [];
@@ -410,7 +408,7 @@ export class SyncAutoLoop {
   }
 
   isActive(): boolean {
-    return this.schedule.status().active;
+    return this.schedule.active();
   }
 
   private shouldDeferSyncWork(): boolean {

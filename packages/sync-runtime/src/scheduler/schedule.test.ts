@@ -26,6 +26,7 @@ it("ignores completions from a stopped session", () => {
   schedule.queue("push");
   const { generation } = schedule.status();
   expect(schedule.beginBatch(oldRun)).toBeNull();
+  expect(schedule.beginBatch(generation + 2 ** 32)).toBeNull();
   expect(schedule.beginBatch(generation)).toEqual({ kind: "push", priorityEntryIds: [] });
   expect(schedule.advanceBatch(oldRun, { ...pushed, hasMore: true, shouldPullAfterPush: true })).toBeNull();
   schedule.requeue();
@@ -61,4 +62,26 @@ it("resets the sync retry delay", () => {
   expect(schedule.nextRetry(100, 500)).toEqual({ attempt: 2, delayMs: 200 });
   schedule.resetRetry();
   expect(schedule.nextRetry(100, 500).attempt).toBe(1);
+});
+
+it("isolates vaults and ignores late callbacks after freeing a schedule", () => {
+  const first = new Schedule();
+  const second = new Schedule();
+  first.dispatch("start");
+  second.dispatch("start");
+  const { generation } = first.status();
+  first.queue("pull");
+  expect(first.shouldYieldPush(generation)).toBe(true);
+  expect(second.shouldYieldPush(generation)).toBe(false);
+  first.dispose();
+  first.dispose();
+  expect(first.isCurrent(generation)).toBe(false);
+  expect(first.shouldYieldPush(generation)).toBe(true);
+  expect(first.advanceBatch(generation, pushed)).toBeNull();
+  expect(first.dispatch("connected")).toBeNull();
+  expect(first.localChange(true)).toBe("ignore");
+  expect(first.status().active).toBe(false);
+  expect(() => first.dispatch("start")).toThrow("disposed");
+  expect(second.isCurrent(generation)).toBe(true);
+  second.dispose();
 });

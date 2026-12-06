@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -104,12 +104,14 @@ function dependencies(file: string, source: string) {
 
 function target(file: string, name: string) {
   if (!name.startsWith(".")) return entries.get(name);
-  return resolve(dirname(file), name.replace(/\.[jt]s$/, "") + ".ts");
+  const path = resolve(dirname(file), name);
+  if (name.endsWith(".js") && existsSync(path)) return path;
+  return path.replace(/\.[jt]s$/, "") + ".ts";
 }
 
 function packageGraph(root: string) {
   const graph = new Map<string, Dependency[]>();
-  for (const file of globSync("**/*.ts", { cwd: root })) {
+  for (const file of globSync("**/*.{ts,js}", { cwd: root })) {
     const path = file.split(sep).join("/");
     if (testOnly(path)) continue;
     const absolute = resolve(root, file);
@@ -127,7 +129,8 @@ const runtimeGraph = packageGraph(src);
 const clientGraph = packageGraph(client);
 const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
 const decisions = new Set([
-  "entries.ts", "rules.ts", "state/checkpoint.ts",
+  "wasm/runtime.ts", "wasm/values.ts", "wasm/bindings.js",
+  "entries.ts", "rules.ts",
   "conflict/resolution.ts", "conflict/text-merge.ts", "conflict/types.ts",
   "local/reconcile/baselines.ts", "local/reconcile/local.ts", "local/reconcile/plan.ts", "local/reconcile/types.ts",
   "pull/planning/ownership.ts", "pull/planning/plan.ts", "pull/planning/types.ts",
@@ -156,11 +159,7 @@ const packages = [
     policies: [
       "push/preparation/batches.ts",
       ...decisions,
-      "scheduler/queue.ts",
-      "scheduler/retry.ts",
       "scheduler/schedule.ts",
-      "scheduler/scheduling.ts",
-      "scheduler/transitions.ts",
     ],
     allowed: new Set(transportImports),
   },

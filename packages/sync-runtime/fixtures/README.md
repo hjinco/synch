@@ -44,5 +44,6 @@ matches the complete request text for its automatic response.
 
 [decisions.json](decisions.json) pairs inputs with expected decisions.
 Preserve Unicode, byte order marks, and line endings in merge cases.
-The [planning tests](../src/__tests__/planning.test.ts) show which function
-consumes each group.
+The [planning tests](../src/__tests__/planning.test.ts) exercise the bundled
+Wasm bindings. Run `cargo test --workspace --locked` to check the same vectors
+in the [native Rust tests](../../../crates/sync-runtime/tests/decisions.rs).

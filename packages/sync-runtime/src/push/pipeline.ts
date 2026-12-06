@@ -1,4 +1,5 @@
-import { checkpoint } from "../state/checkpoint";
+import { wasmRuntime } from "../wasm/runtime";
+import { unsigned } from "../wasm/values";
 import { isCurrentMutation } from "../store/mutation-version";
 import { hostTimers } from "@synch/sync-transport/platform";
 import { createSyncCryptoContext } from "../crypto/crypto";
@@ -80,11 +81,14 @@ export class SyncPushService {
     const token = await this.deps.getSyncToken();
     const startingCursor = await store.getCursor();
     const selection = selectPending(store, options.priorityEntryIds);
-    const outcomes = new PushOutcomes(startingCursor, progress, this.deps, selection.defer);
-    let result: PushPendingMutationsResult;
     const remoteVaultKey = this.deps.getRemoteVaultKey();
-    const syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
+    const { PushRun } = wasmRuntime();
+    const run = new PushRun(BigInt(unsigned(startingCursor)));
+    const outcomes = new PushOutcomes(run, progress, this.deps, selection.defer);
+    let summary: ReturnType<PushOutcomes["finish"]>;
+    let syncCryptoContext: ReturnType<typeof createSyncCryptoContext> | undefined;
     try {
+      syncCryptoContext = createSyncCryptoContext(remoteVaultKey);
       const { fileReader, conflictFileWriter, blobClient, diagnostics, contentRuntime,
         onConflict, now, isDeviceFileExcluded, isExcludedAlias } = this.deps;
       const mutationDeps: PushMutationDeps = {
@@ -125,7 +129,7 @@ export class SyncPushService {
             throw error;
           }
         },
-        shouldYield: () => shouldYield() || outcomes.stopped || outcomes.repeatedRetry,
+        shouldYield: () => shouldYield() || outcomes.yieldPreparation,
         dispose: ({ prepared }) => {
           if (prepared.kind === "ready") prepared.upload?.release();
         },
@@ -147,7 +151,7 @@ export class SyncPushService {
           isExcludedAlias,
           deferMutation: (mutation, path, reason) => outcomes.deferred(mutation, path, reason),
         });
-        for (const { mutation, acceptedCursor } of accepted) outcomes.accepted(mutation, acceptedCursor);
+        outcomes.accepted(accepted);
         for (const { mutation, result: rejection, path, action } of rejected) {
           let outcome;
           try {
@@ -173,19 +177,15 @@ export class SyncPushService {
           }
         }
       }
-      const hasMore = outcomes.hasDeferredWork || await selection.hasMore();
-      const { cursor, needsPull } = checkpoint({
-        kind: "push", current: startingCursor, accepted: outcomes.acceptedCursors,
-      });
-      if (cursor > startingCursor) {
-        await store.setCursor(cursor);
-      }
-      result = outcomes.result(hasMore, needsPull);
+      summary = outcomes.finish(outcomes.hasDeferredWork || await selection.hasMore());
+      if (summary.checkpoint > startingCursor) await store.setCursor(summary.checkpoint);
     } finally {
-      syncCryptoContext.dispose();
+      run.free();
+      syncCryptoContext?.dispose();
     }
 
-    if (outcomes.repeatedRetry && !shouldYield() && !result.shouldPullAfterPush) {
+    const { result } = summary;
+    if (summary.repeatedRetry && !shouldYield() && !result.shouldPullAfterPush) {
       throw new PushNoProgressError();
     }
 
@@ -193,7 +193,7 @@ export class SyncPushService {
     await onProgress(progress.snapshot());
 
     // TODO: Refresh decorations when an existing blocked file becomes syncable.
-    if (outcomes.hasBlocked) this.deps.onBlockedSyncFilesChange?.();
+    if (summary.blocked) this.deps.onBlockedSyncFilesChange?.();
     return result;
   }
 

@@ -1,4 +1,4 @@
-import { checkpoint } from "../state/checkpoint";
+import { wasmRuntime } from "../wasm/runtime";
 import { filesToHash, planReconcile } from "../local/reconcile/plan";
 import { groupPullByResources, planPull } from "../pull/planning/plan";
 import { mergeText3 } from "../conflict/text-merge";
@@ -35,7 +35,16 @@ it.each(cases.pushBatches)("sizes a push batch $input", ({ input, expected }) =>
 });
 
 it.each(cases.cursors)("checkpoints contiguous acknowledgements $accepted", ({ current, accepted, expected }) => {
-  expect(checkpoint({ kind: "push", current, accepted })).toEqual(expected);
+  const { PushRun } = wasmRuntime();
+  const run = new PushRun(BigInt(current));
+  try {
+    run.accepted(JSON.stringify(accepted.map(cursor => ({ entryId: String(cursor), cursor, deleted: false }))));
+    expect(JSON.parse(run.finish())).toMatchObject({
+      checkpoint: expected.cursor, shouldPullAfterPush: expected.needsPull,
+    });
+  } finally {
+    run.free();
+  }
 });
 
 it.each(cases.merges)("merges $local and $remote", ({ base, local, remote, expected }) => {
@@ -128,10 +137,30 @@ it("replaces a missing base and distinguishes stale revisions", () => {
     .toEqual({ action: "stale", forgetBlob: false });
 });
 
-it("stops before the earliest deferred sequence and never rewinds a saved cursor", () => {
-  const input = { kind: "pull" as const, current: 4, window: [5, 8, 9], deferred: [9, 8], target: 12 };
-  expect(checkpoint(input)).toEqual({ cursor: 7, needsPull: true });
-  expect(checkpoint({ ...input, current: 10 }).cursor).toBe(10);
-  expect(checkpoint({ ...input, deferred: [], target: null }).cursor).toBe(9);
-  expect(checkpoint({ ...input, deferred: [] }).cursor).toBe(12);
+it("keeps deferred sequences and concurrent cursor advances above 32 bits", () => {
+  const end = Number.MAX_SAFE_INTEGER;
+  const { PullRun, PushRun } = wasmRuntime();
+  const pull = new PullRun(BigInt(end - 3), 1, false);
+  const push = new PushRun(BigInt(end - 3));
+  try {
+    expect(pull.page(BigInt(end), false, 1)).toBe("apply");
+    expect(pull.applied(JSON.stringify({
+      window: [end], deferred: [end],
+      totals: { entriesApplied: 0, filesWritten: 0, filesDeleted: 0, conflictsCreated: 0 },
+    }))).toBe(BigInt(end - 1));
+    expect(pull.needsFinalCursor()).toBe(true);
+    expect(JSON.parse(pull.finish(BigInt(end))).cursor).toBe(end);
+    push.accepted(JSON.stringify([end, end - 2].map(cursor => ({ entryId: String(cursor), cursor, deleted: false }))));
+    expect(JSON.parse(push.finish())).toMatchObject({
+      cursor: end, checkpoint: end - 2, shouldPullAfterPush: true,
+    });
+  } finally {
+    pull.free();
+    push.free();
+  }
+});
+
+it("keeps resource groups in first-seen order after joining earlier groups", () => {
+  expect(groupPullByResources([["a"], [], ["b"], ["b", "a"], ["c"], ["c"]]))
+    .toEqual([[0, 2, 3], [1], [4, 5]]);
 });

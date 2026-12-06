@@ -150,8 +150,7 @@ async function scanKnownEntries(
 
   const baselines = new Map<string, SyncReconcileEntryUpdate>();
   if (excludedMutations.length) {
-    const baseline = ({ entryId, remote, local }: ScanEntry) => ({ entryId, remote, local });
-    for (const update of restoreScanBaselines(excludedMutations.map(baseline), safeEntries.map(baseline))) {
+    for (const update of restoreScanBaselines(excludedMutations, safeEntries)) {
       baselines.set(update.entryId, update);
     }
   }

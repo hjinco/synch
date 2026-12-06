@@ -1,5 +1,4 @@
 import type { SyncWork } from "./types";
-import { retryDelay } from "./retry";
 import type { Schedule } from "./schedule";
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import {
@@ -33,7 +32,6 @@ export class RealtimeConnection {
   private realtimeSession: SyncRealtimeSession | null = null;
   private connectAttempt: { signal: AbortSignal; promise: Promise<void> } | null = null;
   private lifetime = new AbortController();
-  private reconnectAttempt = 0;
 
   constructor(
     private readonly deps: Pick<SyncAutoLoopDeps,
@@ -91,7 +89,7 @@ export class RealtimeConnection {
   }
 
   reconnectNow(): void {
-    if (!this.schedule.status().active) {
+    if (!this.schedule.active()) {
       return;
     }
 
@@ -101,7 +99,7 @@ export class RealtimeConnection {
   }
 
   async resumeConnection(): Promise<void> {
-    if (!this.schedule.status().active) {
+    if (!this.schedule.active()) {
       return;
     }
 
@@ -110,7 +108,7 @@ export class RealtimeConnection {
   }
 
   private isCurrentConnection(signal: AbortSignal): boolean {
-    return !signal.aborted && this.schedule.status().active;
+    return !signal.aborted && this.schedule.active();
   }
 
   private callbacksForConnection(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
@@ -178,7 +176,7 @@ export class RealtimeConnection {
 
       this.realtimeSession = session;
       assertServerCursor(cursor, session.serverCursor);
-      this.reconnectAttempt = 0;
+      this.schedule.resetReconnect();
       this.timers.clear("reconnect");
       this.subscriptions.restore(session);
       if (!this.isCurrentConnection(signal)) return;
@@ -208,21 +206,21 @@ export class RealtimeConnection {
   }
 
   private scheduleReconnect(): void {
-    if (!this.schedule.status().active || this.timers.has("reconnect")) {
+    if (!this.schedule.active() || this.timers.has("reconnect")) {
       return;
     }
 
     this.dispatch("reconnect");
     const baseDelay = this.deps.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
     const maxDelay = this.deps.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    const delay = retryDelay(this.reconnectAttempt++, baseDelay, maxDelay);
+    const delay = this.schedule.nextReconnect(baseDelay, maxDelay);
     this.timers.set("reconnect", () => {
       void this.ensureRealtimeSession();
     }, delay);
   }
 
   private markRealtimeDisconnected(scheduleReconnect = true): void {
-    if (!this.schedule.status().active) {
+    if (!this.schedule.active()) {
       return;
     }
 

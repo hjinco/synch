@@ -2,8 +2,35 @@ import { describe, expect, it } from "vitest";
 
 import { mergeText3 } from "./text-merge";
 import { isAutoMergeTextPath } from "../rules/text-merge-policy";
+import { initSync, wasmBase64 } from "../wasm/bindings.js";
 
 describe("mergeText3", () => {
+  it("rejects line-dense edits without retaining large line buffers in Wasm", () => {
+    const { memory } = initSync({ module: Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0)) });
+    const before = memory.buffer.byteLength;
+    const base = "a\n".repeat(500_000);
+    expect(mergeText3(base, base + "local", base + "remote")).toEqual({ status: "conflict" });
+    // Allow space for the three UTF-8 inputs and allocator overhead.
+    expect(memory.buffer.byteLength - before).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it("counts CRLF once and accepts exactly the cell budget", () => {
+    const base = "first\r\n" + "a\r\n".repeat(998);
+    const local = base + "b\r\n".repeat(1_000);
+    const remote = base.replace("first", "edited");
+    expect(mergeText3(base, local, remote)).toEqual({ status: "clean", text: local.replace("first", "edited") });
+    expect(mergeText3(base, remote, local + "last")).toEqual({ status: "conflict" });
+  });
+
+  it("distinguishes a clean empty merge from a conflict across Wasm", () => {
+    expect(mergeText3("note", "", "note")).toEqual({ status: "clean", text: "" });
+  });
+
+  it("rejects a table whose cell count would wrap a wasm32 index", () => {
+    const base = "a\n".repeat(65_535);
+    expect(mergeText3(base, "b\n".repeat(65_535), "c")).toEqual({ status: "conflict" });
+  });
+
   it("merges independent line edits", () => {
     expect(
       mergeText3(

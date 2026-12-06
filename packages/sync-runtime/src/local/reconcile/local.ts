@@ -1,24 +1,14 @@
 import type { LocalAction, LocalChange } from "./types";
 import { shouldRequireBaseBlob } from "../../rules/text-merge-policy";
 import type { LocalEntry, LocalFileStat, RemoteEntry } from "../../entries";
+import { runPlan } from "../../wasm/runtime";
+import { flag, record } from "../../wasm/values";
 
-export function localStateForMatchingHash(
-  existing: LocalEntry | null, hash: string, stat: LocalFileStat | null,
-): { local: LocalEntry; statChanged: boolean } | null {
-  if (!existing || existing.deleted || existing.hash !== hash) return null;
-  if (!stat || (existing.localMtime === stat.mtime && existing.localSize === stat.size)) {
-    return { local: existing, statChanged: false };
-  }
-  return {
-    local: { ...existing, localMtime: stat.mtime, localSize: stat.size },
-    statChanged: true,
-  };
+export function withStat(local: LocalEntry, stat: LocalFileStat): LocalEntry {
+  return { ...local, localMtime: stat.mtime, localSize: stat.size };
 }
 
-/** A local-only file can be discarded without queuing a remote deletion. */
-export function planServerBackedDelete(base: RemoteEntry | null, path: string, now: number) {
-  if (!base || base.revision === 0) return null;
-
+export function buildDeletion(base: RemoteEntry, path: string, now: number) {
   const local: LocalEntry = {
     entryId: base.entryId,
     path: null,
@@ -34,14 +24,27 @@ export function planServerBackedDelete(base: RemoteEntry | null, path: string, n
 
 export function planLocalChange(change: LocalChange): LocalAction {
   if (change.kind === "delete") {
-    const deletion = planServerBackedDelete(change.base, change.path, change.now);
-    return deletion ? { kind: "delete", deletion } : { kind: "forget" };
+    const { base, path, now } = change;
+    const action = record(runPlan("planLocalChange", { kind: "delete", baseRevision: base?.revision ?? null }));
+    if (action.kind === "forget") return { kind: "forget" };
+    if (action.kind !== "delete" || !base) throw new Error("Invalid local deletion");
+    return { kind: "delete", deletion: buildDeletion(base, path, now) };
   }
+
   const { existing, hash, stat, pending, source, path, base } = change;
-  const matched = localStateForMatchingHash(existing, hash, stat);
-  if (matched && (source !== "rename" || matched.local.path === path) &&
-      (!pending || (pending.op === "upsert" && pending.hash === hash))) {
-    return matched.statChanged ? { kind: "refresh", local: matched.local } : { kind: "ignore" };
+  const action = record(runPlan("planLocalChange", {
+    kind: "upsert", source, hash, pending,
+    existingHash: existing && !existing.deleted ? existing.hash : null,
+    samePath: existing?.path === path,
+    statChanged: !!existing && !!stat && (existing.localMtime !== stat.mtime || existing.localSize !== stat.size),
+    needsMergeBase: shouldRequireBaseBlob(path, base),
+  }));
+  switch (action.kind) {
+    case "ignore": return { kind: "ignore" };
+    case "refresh":
+      if (!existing || !stat) throw new Error("Invalid local refresh");
+      return { kind: "refresh", local: withStat(existing, stat) };
+    case "upsert": return { kind: "upsert", requireBaseBlob: flag(action.requireBaseBlob) };
+    default: throw new Error("Unknown local change action");
   }
-  return { kind: "upsert", requireBaseBlob: source !== "pull" && shouldRequireBaseBlob(path, base) };
 }

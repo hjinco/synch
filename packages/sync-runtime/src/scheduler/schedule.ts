@@ -1,76 +1,94 @@
 import type { LoopEvent, ScheduleStatus, SyncWork, WorkAction, WorkResult } from "./types";
-import { WorkQueue } from "./queue";
-import { retryDelay } from "./retry";
-import { scheduleLocalChange } from "./scheduling";
-import { transition, type LoopState } from "./transitions";
+import type { Schedule as WasmSchedule } from "../wasm/bindings.js";
+import { wasmRuntime } from "../wasm/runtime";
+import { choice, flag, list, record, unsigned } from "../wasm/values";
+
+function workAction(json: string): WorkAction | null {
+  const value: unknown = JSON.parse(json);
+  if (value === null) return null;
+  const action = record(value);
+  switch (action.kind) {
+    case "pull": return { kind: "pull" };
+    case "push": return {
+      kind: "push",
+      priorityEntryIds: list(action.priorityEntryIds).map(id => {
+        if (typeof id !== "string") throw new Error("Invalid priority entry ID");
+        return id;
+      }),
+    };
+    case "stop": return { kind: "stop", reason: choice(action.reason, "storage_quota_exceeded") };
+    default: throw new Error("Unknown scheduled work");
+  }
+}
 
 export class Schedule {
-  private state: LoopState = { connection: "stopped", execution: "idle", generation: 0 };
-  private work = new WorkQueue();
-  private retries = 0;
+  // Undefined before first use, null after shutdown. Late callbacks must never reopen the handle.
+  private handle: WasmSchedule | null | undefined;
+
+  private open(): WasmSchedule {
+    if (this.handle === null) throw new Error("Sync runtime is disposed.");
+    if (!this.handle) {
+      const { Schedule: NativeSchedule } = wasmRuntime();
+      this.handle = new NativeSchedule();
+    }
+    return this.handle;
+  }
+
+  dispose() {
+    this.handle?.free();
+    this.handle = null;
+  }
+
+  active() { return this.handle?.active() ?? false; }
 
   status(): ScheduleStatus {
+    if (!this.handle) {
+      return { generation: 0, active: false, liveAndIdle: false, pendingPull: false, pendingPush: false };
+    }
+    const status = record(JSON.parse(this.handle.status()));
     return {
-      generation: this.state.generation,
-      active: this.state.connection !== "stopped",
-      liveAndIdle: this.state.connection === "live" && this.state.execution === "idle",
-      pendingPull: this.work.hasPending("pull"),
-      pendingPush: this.work.hasPending("push"),
+      generation: unsigned(status.generation),
+      active: flag(status.active),
+      liveAndIdle: flag(status.liveAndIdle),
+      pendingPull: flag(status.pendingPull),
+      pendingPush: flag(status.pendingPush),
     };
   }
 
-  queue(work: SyncWork | "both") {
-    if (work === "both") {
-      this.work.queue("pull");
-      this.work.queue("push");
-    } else {
-      this.work.queue(work);
-    }
-  }
+  queue(work: SyncWork | "both") { this.open().queue(work); }
 
   requeue(priority?: readonly string[]) {
-    this.work.retry(priority);
+    this.open().requeue(priority && [...priority]);
   }
 
   dispatch(event: LoopEvent) {
-    const { state, notify } = transition(this.state, event);
-    this.state = state;
-    if (event === "stop") {
-      this.work = new WorkQueue();
-      this.retries = 0;
-    }
-    return notify ?? null;
+    const handle = event === "start" ? this.open() : this.handle;
+    const notification = handle?.dispatch(event);
+    return notification === undefined ? null : choice(notification, "connecting", "live", "reconnecting");
   }
 
   localChange(deferred: boolean) {
-    const action = scheduleLocalChange(this.state.connection !== "stopped", deferred);
-    if (action === "queue") this.work.queue("push");
-    return action;
+    return choice(this.handle?.localChange(deferred) ?? "ignore", "ignore", "queue", "debounce");
   }
 
-  isCurrent(generation: number) {
-    return this.state.connection !== "stopped" && generation === this.state.generation;
-  }
+  isCurrent(generation: number) { return this.handle?.isCurrent(BigInt(generation)) ?? false; }
+  shouldYieldPush(generation: number) { return this.handle?.shouldYieldPush(BigInt(generation)) ?? true; }
 
   beginBatch(generation: number) {
-    if (!this.isCurrent(generation) || !this.work.hasPending()) return null;
-    this.dispatch("drain");
-    this.work.begin();
-    return this.work.next();
+    return this.handle ? workAction(this.handle.beginBatch(BigInt(generation))) : null;
   }
 
-  advanceBatch(generation: number, completed: WorkResult): WorkAction | null {
-    if (!this.isCurrent(generation)) return null;
-    const reason = this.work.complete(completed);
-    return reason ? { kind: "stop", reason } : this.work.next();
+  advanceBatch(generation: number, completed: WorkResult) {
+    return this.handle ? workAction(this.handle.advanceBatch(BigInt(generation), JSON.stringify(completed))) : null;
   }
 
   nextRetry(baseMs: number, maxMs: number) {
-    const delayMs = retryDelay(this.retries, baseMs, maxMs);
-    return { attempt: ++this.retries, delayMs };
+    const retry = record(JSON.parse(this.open().nextRetry(baseMs, maxMs)));
+    if (typeof retry.delayMs !== "number") throw new Error("Invalid sync retry delay");
+    return { attempt: unsigned(retry.attempt), delayMs: retry.delayMs };
   }
 
-  resetRetry() {
-    this.retries = 0;
-  }
+  resetRetry() { this.handle?.resetRetry(); }
+  nextReconnect(baseMs: number, maxMs: number) { return this.open().nextReconnect(baseMs, maxMs); }
+  resetReconnect() { this.handle?.resetReconnect(); }
 }

@@ -1,3 +1,5 @@
+import type { RecoveryRun } from "../wasm/bindings.js";
+import { choice } from "../wasm/values";
 import type { HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../errors";
@@ -26,51 +28,36 @@ export async function commitTextMerge(store: RecoveryStore, intent: TextMergeInt
 export class TextMergeRecovery {
   constructor(private readonly deps: RecoveryDeps, private readonly files: JournalFiles) {}
 
-  /** False leaves the journal parked until the destination can be inspected. */
   async recover(
     store: RecoveryStore, intent: TextMergeIntent, reservation: ContentReservation,
-  ): Promise<boolean> {
-    const { entryId, path, mutation } = intent;
-    const state = await store.getEntryStateById(entryId);
-    const pending = state?.dirty;
-    if (!pending || pending.baseRevision > mutation.baseRevision ||
-        (state.remote?.revision ?? 0) > mutation.baseRevision) return true;
-    const installed = intent.installed ||
-      (state.remote?.revision === mutation.baseRevision && state.remote.blobId === mutation.baseBlobId);
-    // A watcher can replace the old mutation with an edit or rename. Keep its
-    // current destination separate from the incoming revision's original path.
-    const localPath = pending.op === "upsert" ? state.local?.path ?? path : path;
-    if (localPath !== path && await this.files.isExcluded(localPath)) return false;
+    run: RecoveryRun, localPath: string,
+  ): Promise<void> {
+    const { entryId, mutation, staged } = intent;
     const owner = await store.getLocalStateByPath(localPath);
     const disk = owner && owner.entryId !== entryId ? null : await this.files.readFile(localPath, reservation);
-    const diskHash = disk?.hash ?? null;
-    // If cleanup alone failed, keep the already queued follow-up's identity.
-    if (installed && pending.baseRevision === mutation.baseRevision && pending.baseBlobId === mutation.baseBlobId &&
-        pending.hash === diskHash && state.local?.hash === diskHash &&
-        state.local.deleted === !disk && state.local.path === (disk ? localPath : null) &&
-        state.remote?.revision === mutation.baseRevision) return true;
-    if (intent.keepSource && intent.staged) {
-      const bytes = await this.files.readStaged(intent.staged.mergedCiphertext, mutation.blobId, mutation.hash);
+    const action = choice(JSON.parse(run.merge(disk?.hash)),
+      "done", "preserve", "commit", "check-partial", "save-merged", "rebase");
+    if (action === "done") return;
+    if (action === "preserve") {
+      if (!staged) throw new Error("Missing staged merge");
+      const bytes = await this.files.readStaged(staged.mergedCiphertext, mutation.blobId, mutation.hash);
       await this.preserveMergeBesideSource(store, intent, { bytes, hash: mutation.hash }, reservation, localPath);
-    } else if (localPath === path && disk?.hash === mutation.hash) {
+    } else if (action === "commit") {
       await commitTextMerge(store, intent);
-    } else if (localPath === path && !installed && pending.mutationId === intent.sourceMutationId &&
-        disk?.hash === intent.sourceHash) {
-      // The original file and upload are intact. The incoming revision will replay.
-      return true;
     } else {
-      const possiblyPartial = localPath === path && diskHash !== intent.sourceHash ? disk : null;
-      const repaired = !installed && intent.staged && diskHash !== mutation.hash &&
-        await this.recoverInterruptedWrite(intent, intent.staged, possiblyPartial, reservation);
+      let repaired = false;
+      if (action === "check-partial" || action === "save-merged") {
+        if (!staged) throw new Error("Missing staged merge");
+        repaired = await this.recoverInterruptedWrite(intent, staged, action === "check-partial" ? disk : null, reservation);
+      }
       if (repaired) {
         await store.textMerges.put({ ...intent, installed: true });
         await commitTextMerge(store, intent);
       } else {
-        await this.files.rebaseDisk(store, mergeRemoteState(intent), localPath, diskHash);
+        await this.files.rebaseDisk(store, mergeRemoteState(intent), localPath, disk?.hash ?? null);
       }
     }
     this.deps.onLocalMutationQueued?.();
-    return true;
   }
 
   private async recoverInterruptedWrite(

@@ -1,3 +1,5 @@
+import type { RecoveryRun } from "../wasm/bindings.js";
+import { choice, flag, record } from "../wasm/values";
 import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
@@ -136,39 +138,33 @@ export class DownloadRecovery {
 
   async recover(
     store: RecoveryStore, intent: RemoteWriteIntent, reservation: ContentReservation,
-  ): Promise<boolean> {
+    run: RecoveryRun, path: string, dirtyMutationId: string | undefined,
+  ): Promise<void> {
     const { entryId, target, source } = intent;
-    const installedPath = intent.localPath ?? intent.path;
-    const state = await store.getEntryStateById(entryId);
-    if ((state?.remote?.revision ?? 0) > intent.revision) return true;
-    if (state?.remote?.revision === intent.revision && state.local?.hash === target.hash &&
-        state.local.path === installedPath && !state.dirty) return true;
-    const newerMutation = state?.dirty?.mutationId !== intent.pendingMutationId ? state?.dirty : null;
-    const path = newerMutation?.op === "upsert" ? state?.local?.path ?? installedPath : installedPath;
-    const renamed = path !== installedPath;
-    if (path !== intent.path && await this.files.isExcluded(path)) return false;
     const disk = await this.files.readFile(path, reservation);
-    // A process can stop after moving ambiguous bytes aside and before installing
-    // the complete file. Only this recorded move authorizes filling an empty path.
-    const moved = intent.displaced && await this.deps.vaultAdapter.exists(intent.displaced.path);
-    const sourceIntact = !!disk && disk.hash === source?.hash;
-    if (!moved && (!disk || (sourceIntact && !renamed))) return true;
-    const renamedSource = renamed && sourceIntact;
-
-    const owner = await store.getLocalStateByPath(path);
-    const restorePrevious = intent.displaced?.restorePrevious ?? (!!owner && owner.entryId !== entryId);
+    const moved = !!intent.displaced && await this.deps.vaultAdapter.exists(intent.displaced.path);
+    let plan = record(JSON.parse(run.download(disk?.hash, moved)));
+    if (plan.kind === "done") return;
+    if (plan.kind === "readOwner") {
+      const owner = await store.getLocalStateByPath(path);
+      plan = record(JSON.parse(run.download(disk?.hash, moved, !!owner && owner.entryId !== entryId)));
+    }
+    if (plan.kind !== "install") throw new Error("Invalid download recovery plan");
+    const restorePrevious = flag(plan.restorePrevious);
+    const write = choice(plan.write, "none", "verify-partial", "replace", "replace-renamed-source");
+    const after = choice(plan.after, "done", "rebase", "commit");
     const desired = restorePrevious ? source : target;
-    if (disk?.hash !== desired?.hash) {
+    if (write !== "none") {
       const received = await this.readJournalBlob(store, target, reservation);
       const previous = source ? await this.readJournalBlob(store, source, reservation) : new Uint8Array();
-      if (disk && !renamedSource && disk.hash !== target.hash && !isInterruptedWrite(disk.bytes, previous, received)) {
+      if (write === "verify-partial" && (!disk || !isInterruptedWrite(disk.bytes, previous, received))) {
         // An independent save remains in place for normal reconciliation.
-        return true;
+        return;
       }
       const replacement = restorePrevious ? previous : received;
       const vault = this.deps.vaultAdapter;
       if (disk && desired && this.canReplaceText(path, disk.bytes, replacement)) {
-        if (!renamedSource) await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
+        if (write !== "replace-renamed-source") await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
         if (!await replaceVaultTextIfUnchanged(vault, path, disk.bytes, replacement)) {
           throw new LocalFilesChangedError([path]);
         }
@@ -188,14 +184,12 @@ export class DownloadRecovery {
         await vault.discardStagedWrite?.(intent.journalId);
       }
     }
-    // A rename cycle can roll an earlier owner back into the store. The
-    // group's replay, which releases all path claims, commits that case.
-    if (restorePrevious) return true;
+    if (after === "done") return;
     const base = {
       entryId, path: intent.path, revision: intent.revision, blobId: target.blobId,
       hash: target.hash, deleted: false, updatedAt: intent.remoteUpdatedAt,
     };
-    if (renamed) {
+    if (after === "rebase") {
       // The rename watcher can run before recovery. Keep this entry's identity
       // but upload the repaired bytes at its new path, based on the incoming revision.
       if (isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
@@ -206,11 +200,9 @@ export class DownloadRecovery {
       }
       await this.files.rebaseDisk(store, base, path, target.hash);
       this.deps.onLocalMutationQueued?.();
-      return true;
+      return;
     }
-    if (newerMutation && newerMutation.hash !== disk?.hash) return true;
-    await store.upsertEntry({ ...base, localMtime: null, localSize: null }, installedPath);
-    if (state?.dirty) await store.clearDirtyEntryByMutationId(state.dirty.mutationId);
-    return true;
+    await store.upsertEntry({ ...base, localMtime: null, localSize: null }, path);
+    if (dirtyMutationId !== undefined) await store.clearDirtyEntryByMutationId(dirtyMutationId);
   }
 }

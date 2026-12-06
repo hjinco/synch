@@ -1,0 +1,31 @@
+name: Sync runtime Wasm
+
+on:
+  pull_request:
+    paths: &inputs
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/build-sync-wasm.mjs"
+      - "packages/sync-runtime/src/wasm/**"
+      - "packages/sync-runtime/fixtures/decisions.json"
+      - ".github/workflows/sync-wasm.yml"
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo test --workspace --locked
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Verify the bundled module matches the Rust sources
+        run: |
+          node scripts/build-sync-wasm.mjs
+          git diff --exit-code -- packages/sync-runtime/src/wasm

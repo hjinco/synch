@@ -1,70 +1,61 @@
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncWorkProgress } from "../diagnostics/work-progress";
 import type { PendingMutationRow } from "../store/records";
+import type { PushRun } from "../wasm/bindings.js";
+import { choice, flag, list, record, unsigned } from "../wasm/values";
 import type { Committable, Deferral } from "./commit/batch";
-import type {
-  PreparePushMutationResult, PushMutationRejectionResult, PushPendingMutationsResult, StalePushMutation,
-} from "./types";
+import type { PreparePushMutationResult, PushMutationRejectionResult, PushPendingMutationsResult } from "./types";
 
-/** Track one push across batches. Only an acknowledgement clears an entry's retry history. */
+function batchFlow(value: unknown) {
+  return choice(value, "continue", "drain", "stop");
+}
+
+/** Keep upload handles and callbacks in the host. Rust tracks the drain across batches. */
 export class PushOutcomes {
-  readonly acceptedCursors: number[] = [];
   readonly restoredDeletes: PendingMutationRow[] = [];
-  private readonly requeued = new Set<string>();
-  private readonly stale: StalePushMutation[] = [];
-  private mutationsRequeued = 0;
-  private filesDeleted = 0;
-  private conflictsCreated = 0;
-  private stopReason?: "storage_quota_exceeded";
-  private cursor: number;
   hasDeferredWork = false;
-  hasBlocked = false;
-  repeatedRetry = false;
+  // Preparation workers poll this between jobs.
+  private flow: ReturnType<typeof batchFlow> = "continue";
+
+  get stopped() { return this.flow === "stop"; }
+  get yieldPreparation() { return this.flow !== "continue"; }
 
   constructor(
-    cursor: number,
+    private readonly run: PushRun,
     private readonly progress: SyncWorkProgress,
     private readonly callbacks: FileSyncCallbacks,
     private readonly defer: (entryId: string) => void,
-  ) {
-    this.cursor = cursor;
-  }
-
-  get stopped() { return !!this.stopReason || this.stale.length > 0; }
+  ) {}
 
   private failed(mutation: PendingMutationRow, path: string, reason: string) {
     this.callbacks.onFileSyncFailed?.({ operation: mutation.op, path, reason });
   }
 
-  private retry(mutation: PendingMutationRow, path: string, reason = "requeued") {
-    this.mutationsRequeued++;
-    if (this.requeued.has(mutation.entryId)) this.repeatedRetry = true;
-    this.requeued.add(mutation.entryId);
-    this.failed(mutation, path, reason);
-  }
-
   selectForCommit(batch: { mutation: PendingMutationRow; path: string; prepared: PreparePushMutationResult }[]) {
+    const metadata = batch.map(({ mutation, prepared }) =>
+      prepared.kind === "retry" ? { kind: prepared.kind, entryId: mutation.entryId } : { kind: prepared.kind },
+    );
+    const selection = record(JSON.parse(this.run.prepared(JSON.stringify(metadata))));
+    const count = unsigned(selection.count);
+    if (count > batch.length) throw new Error("Invalid push batch size");
+    this.flow = batchFlow(selection.flow);
     const ready: Committable[] = [];
-    for (const { mutation, path, prepared } of batch) {
+    for (const { mutation, path, prepared } of batch.slice(0, count)) {
       switch (prepared.kind) {
         case "ready":
           ready.push({ mutation, path, prepared });
           break;
         case "retry":
-          this.retry(mutation, path);
+          this.failed(mutation, path, "requeued");
           break;
         case "deferred":
           this.defer(mutation.entryId);
           this.progress.complete([mutation.mutationId]);
           break;
         case "blocked":
-          this.failed(mutation, path, prepared.reason);
-          this.hasBlocked = true;
-          break;
         case "stopAfterBatch":
           this.failed(mutation, path, prepared.reason);
-          this.stopReason = prepared.reason;
-          return ready;
+          break;
         default:
           prepared satisfies never;
       }
@@ -80,44 +71,44 @@ export class PushOutcomes {
     this.failed(mutation, path, reason === "excluded" ? reason : `delete_${reason}`);
   }
 
-  accepted(mutation: PendingMutationRow, cursor: number) {
-    this.cursor = Math.max(this.cursor, cursor);
-    this.acceptedCursors.push(cursor);
-    if (mutation.op === "delete") this.filesDeleted++;
-    this.requeued.delete(mutation.entryId);
+  accepted(batch: { mutation: PendingMutationRow; acceptedCursor: number }[]) {
+    if (!batch.length) return;
+    this.run.accepted(JSON.stringify(batch.map(({ mutation, acceptedCursor }) => ({
+      entryId: mutation.entryId, cursor: acceptedCursor, deleted: mutation.op === "delete",
+    }))));
   }
 
   rejected(mutation: PendingMutationRow, path: string, result: PushMutationRejectionResult) {
-    switch (result.status) {
-      case "retry":
-        this.progress.complete([mutation.mutationId]);
-        this.retry(mutation, path);
-        break;
-      case "stale":
-        this.stale.push({ entryId: mutation.entryId, baseRevision: mutation.baseRevision });
-        this.retry(mutation, path, "stale_revision");
-        break;
-      case "conflict":
-        this.conflictsCreated += result.conflictsCreated;
-        this.failed(mutation, path, "conflict");
-        break;
-      default:
-        result satisfies never;
-    }
+    // Workers can finish while the next rejection awaits I/O. Stop admission immediately.
+    const metadata = { ...result, entryId: mutation.entryId, baseRevision: mutation.baseRevision };
+    this.flow = batchFlow(JSON.parse(this.run.rejected(JSON.stringify(metadata))));
+    if (result.status === "retry") this.progress.complete([mutation.mutationId]);
+    const reason = { retry: "requeued", stale: "stale_revision", conflict: "conflict" }[result.status];
+    this.failed(mutation, path, reason);
   }
 
-  result(hasMore: boolean, needsPull: boolean): PushPendingMutationsResult {
-    return {
-      cursor: this.cursor,
-      mutationsPushed: this.acceptedCursors.length,
-      mutationsRequeued: this.mutationsRequeued,
-      filesCreatedOrUpdated: this.acceptedCursors.length - this.filesDeleted,
-      filesDeleted: this.filesDeleted,
-      conflictsCreated: this.conflictsCreated,
-      shouldPullAfterPush: this.stale.length > 0 || needsPull,
+  finish(hasMore: boolean) {
+    const summary = record(JSON.parse(this.run.finish()));
+    const staleMutations = list(summary.staleMutations).map(value => {
+      const item = record(value);
+      if (typeof item.entryId !== "string") throw new Error("Invalid stale entry ID");
+      return { entryId: item.entryId, baseRevision: unsigned(item.baseRevision) };
+    });
+    const result: PushPendingMutationsResult = {
+      cursor: unsigned(summary.cursor),
+      mutationsPushed: unsigned(summary.mutationsPushed),
+      mutationsRequeued: unsigned(summary.mutationsRequeued),
+      filesCreatedOrUpdated: unsigned(summary.filesCreatedOrUpdated),
+      filesDeleted: unsigned(summary.filesDeleted),
+      conflictsCreated: unsigned(summary.conflictsCreated),
+      shouldPullAfterPush: flag(summary.shouldPullAfterPush),
       hasMore,
-      ...(this.stale.length ? { staleMutations: this.stale } : {}),
-      ...(this.stopReason ? { stopReason: this.stopReason } : {}),
+      ...(staleMutations.length ? { staleMutations } : {}),
+      ...(flag(summary.quotaExceeded) ? { stopReason: "storage_quota_exceeded" } : {}),
+    };
+    return {
+      result, checkpoint: unsigned(summary.checkpoint),
+      blocked: flag(summary.blocked), repeatedRetry: flag(summary.repeatedRetry),
     };
   }
 }

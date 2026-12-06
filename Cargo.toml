@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/sync-runtime", "crates/sync-runtime-wasm"]
+resolver = "3"
+
+[profile.release]
+lto = true
+opt-level = "s"

@@ -1,4 +1,6 @@
 import type { ContentReservation } from "../content/content-runtime";
+import type { PullWriteIntent, SyncEntryStateRow } from "../store/records";
+import { wasmRuntime } from "../wasm/runtime";
 import { SyncStateChangedError } from "../errors";
 import { syncStateCoordinator, withSyncState } from "../state/concurrency/coordinator";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
@@ -63,10 +65,7 @@ export class WriteRecovery {
         const paths = intent.kind === "download" && intent.localPath ? [path, intent.localPath] : [path];
         await withSyncState(store, { entryIds: [entryId], paths }, async () => {
           entered = true;
-          const finished = intent.kind === "download"
-            ? await this.downloads.recover(store, intent, reservation)
-            : await this.merges.recover(store, intent, reservation);
-          if (!finished) return this.invalidate(store);
+          if (!await this.replay(store, intent, reservation)) return this.invalidate(store);
           if (intent.kind === "download") {
             await this.deps.vaultAdapter.discardStagedWrite?.(intent.journalId);
           }
@@ -81,4 +80,48 @@ export class WriteRecovery {
       }
     }
   }
+
+  private async replay(store: RecoveryStore, intent: PullWriteIntent, reservation: ContentReservation) {
+    const state = await store.getEntryStateById(intent.entryId);
+    const { RecoveryRun } = wasmRuntime();
+    const run = new RecoveryRun(JSON.stringify(recoverySnapshot(intent, state)));
+    try {
+      const path = run.path();
+      if (path === undefined) return true;
+      // A watcher may have renamed the file since the journal was recorded.
+      if (path !== intent.path && await this.files.isExcluded(path)) return false;
+      if (intent.kind === "download") {
+        await this.downloads.recover(store, intent, reservation, run, path, state?.dirty?.mutationId);
+      } else {
+        await this.merges.recover(store, intent, reservation, run, path);
+      }
+      return true;
+    } finally {
+      run.free();
+    }
+  }
+}
+
+// Explicitly project metadata. A journal can hold several complete encrypted files.
+function recoverySnapshot(intent: PullWriteIntent, state: SyncEntryStateRow | null) {
+  const dirty = state?.dirty;
+  return {
+    remoteRevision: state?.remote?.revision,
+    remoteBlobId: state?.remote?.blobId,
+    local: state?.local && { path: state.local.path, hash: state.local.hash, deleted: state.local.deleted },
+    pending: dirty && {
+      mutationId: dirty.mutationId, op: dirty.op, baseRevision: dirty.baseRevision,
+      baseBlobId: dirty.baseBlobId, hash: dirty.hash,
+    },
+    intent: intent.kind === "download" ? {
+      kind: "download", installedPath: intent.localPath ?? intent.path, revision: intent.revision,
+      pendingMutationId: intent.pendingMutationId, sourceHash: intent.source?.hash,
+      targetHash: intent.target.hash, restorePrevious: intent.displaced?.restorePrevious,
+    } : {
+      kind: "merge", path: intent.path, revision: intent.mutation.baseRevision,
+      baseBlobId: intent.mutation.baseBlobId, sourceMutationId: intent.sourceMutationId,
+      sourceHash: intent.sourceHash, mergedHash: intent.mutation.hash,
+      installed: !!intent.installed, keepSource: !!intent.keepSource, staged: !!intent.staged,
+    },
+  };
 }

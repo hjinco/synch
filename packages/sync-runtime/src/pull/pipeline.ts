@@ -1,4 +1,5 @@
-import { checkpoint } from "../state/checkpoint";
+import { wasmRuntime } from "../wasm/runtime";
+import { choice, index, record, unsigned } from "../wasm/values";
 import type { EntryStatePageCursor } from "../remote/changes";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import { SyncWorkProgress } from "../diagnostics/work-progress";
@@ -103,29 +104,19 @@ export class SyncPullService {
     const { version, assertCurrent: checkSelection } = this.captureFileRules(mode);
     if (mode !== "read-only") await this.writeRecovery.recover(store);
     const token = await this.deps.getSyncToken();
-    let cursor = await store.getCursor();
+    const cursor = await store.getCursor();
     // Excluded paths keep remote metadata without claiming it was applied.
     // When a path becomes available, replay a fresh authenticated snapshot;
     // never reset the persisted checkpoint or apply stale cached remote data.
     const selection = await this.loadFileSelection(store, !this.alreadyChecked(store, version));
     const recovering = selection.newlyIncluded.size > 0;
     const requestCursor = await this.needsExcludedPathReplay(store) ? 0 : cursor;
-    let hasMore = true;
-    let targetCursor: number | null = null;
     const progress = new SyncWorkProgress("pull");
-    const received = new Set<string>();
     await onProgress(progress.snapshot());
     let window: PullEntryStateManifestItem[] = [];
-    const applyWindowSize = normalizePositiveInteger(
-      this.deps.applyWindowSize,
-      DEFAULT_PULL_APPLY_WINDOW,
-    );
-    const totals = {
-      entriesApplied: 0,
-      filesWritten: 0,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-    };
+    const size = normalizePositiveInteger(this.deps.applyWindowSize, DEFAULT_PULL_APPLY_WINDOW);
+    const { PullRun } = wasmRuntime();
+    const run = new PullRun(BigInt(unsigned(cursor)), Math.min(size, 0xffffffff), recovering);
 
     const preparePage = async (
       target: number | null,
@@ -137,12 +128,8 @@ export class SyncPullService {
         after,
         limit: DEFAULT_PULL_BATCH,
       });
-      const entries = page.entries.filter((entry) => {
-        const key = stateKey(entry);
-        if (received.has(key)) return false;
-        received.add(key);
-        return true;
-      });
+      const fresh = run.receive(page.entries.map(stateKey));
+      const entries = Array.from(fresh, i => page.entries[index(i, page.entries.length)]);
       const items = await createManifestItems(this.deps, entries);
       return { page, items };
     };
@@ -156,73 +143,69 @@ export class SyncPullService {
     );
     let pendingPage = startPage(null, null);
     let remoteStatesMayHaveChanged = false;
-
     try {
-      while (hasMore) {
-        const result = await pendingPage;
-        if (!result.ok) throw result.error;
-        const { page, items } = result.value;
-        checkSelection();
-        if (recovering && targetCursor !== null && targetCursor !== page.targetCursor) {
-          throw new Error("Entry-state pagination changed its target cursor.");
-        }
-        targetCursor = page.targetCursor;
-        hasMore = page.hasMore;
-        // Only metadata is prefetched. Planning, vault writes and checkpoints stay
-        // ordered, and at most one page is prepared ahead of the current window.
-        if (hasMore) pendingPage = startPage(targetCursor, page.nextAfter);
-        progress.register(items.map(manifestKey));
-        window.push(...items);
-        if (recovering && !hasMore) {
-          window = await this.includeDeferredFiles(session, store, window, selection.newlyIncluded, targetCursor, progress);
-        }
-        if (!hasMore) progress.seal();
-        await onProgress(progress.snapshot());
-
-        if (window.length && ((!recovering && window.length >= applyWindowSize) || !hasMore)) {
+      try {
+        for (;;) {
+          const result = await pendingPage;
+          if (!result.ok) throw result.error;
+          const { page, items } = result.value;
           checkSelection();
-          const appliedWindow = window;
-          remoteStatesMayHaveChanged = true;
-          const applied = await selection.applyWindow(window, (items) =>
-            this.entryStateApplier.applyManifestWindow(store, token, items, {
-              finalWindow: !hasMore, selection, checkSelection, mode,
-            }));
-          totals.entriesApplied += applied.entriesApplied;
-          totals.filesWritten += applied.filesWritten;
-          totals.filesDeleted += applied.filesDeleted;
-          totals.conflictsCreated += applied.conflictsCreated;
-          window = applied.deferred;
-          cursor = await this.checkpointAppliedWindow(
-            store,
-            cursor,
-            appliedWindow,
-            applied.deferred,
-            hasMore ? null : targetCursor,
-          );
-          progress.complete(applied.completedStates.map(stateKey));
-          progress.complete(appliedWindow.filter((item) => item.contextOnly).map(manifestKey));
+          window.push(...items);
+          const action = choice(run.page(BigInt(unsigned(page.targetCursor)), page.hasMore, window.length),
+            "buffer", "apply", "include-deferred", "finish");
+          // Only metadata may run ahead of the current window and its durable checkpoint.
+          if (page.hasMore) pendingPage = startPage(page.targetCursor, page.nextAfter);
+          progress.register(items.map(manifestKey));
+          if (action === "include-deferred") {
+            window = await this.includeDeferredFiles(session, store, window, selection.newlyIncluded, page.targetCursor, progress);
+          }
+          if (!page.hasMore) progress.seal();
           await onProgress(progress.snapshot());
+
+          if (action === "apply" || action === "include-deferred") {
+            checkSelection();
+            remoteStatesMayHaveChanged = true;
+            const applied = await selection.applyWindow(window, (items) =>
+              this.entryStateApplier.applyManifestWindow(store, token, items, {
+                finalWindow: !page.hasMore, selection, checkSelection, mode,
+              }));
+            const { deferred, completedStates, ...totals } = applied;
+            const write = run.applied(JSON.stringify({
+              window: window.map(item => item.state.updatedSeq),
+              deferred: deferred.map(item => item.state.updatedSeq),
+              totals,
+            }));
+            if (write !== undefined) await store.setCursor(unsigned(Number(write)));
+            progress.complete(completedStates.map(stateKey));
+            progress.complete(window.filter(item => item.contextOnly).map(manifestKey));
+            window = deferred;
+            await onProgress(progress.snapshot());
+          }
+          if (!page.hasMore) break;
         }
+      } finally {
+        // A prefetched page still uses the run and crypto, even if application failed.
+        await pendingPage;
+        if (selection.hasStorageExclusions) this.checkedSelection = undefined;
+        if (remoteStatesMayHaveChanged) this.deps.onRemoteStatesChange?.();
       }
+
+      checkSelection();
+      this.rememberSelection(store, version, selection);
+      const durable = run.needsFinalCursor() ? unsigned(await store.getCursor()) : undefined;
+      const summary = record(JSON.parse(run.finish(durable === undefined ? undefined : BigInt(durable))));
+      const result = {
+        cursor: unsigned(summary.cursor),
+        entriesApplied: unsigned(summary.entriesApplied),
+        filesWritten: unsigned(summary.filesWritten),
+        filesDeleted: unsigned(summary.filesDeleted),
+        conflictsCreated: unsigned(summary.conflictsCreated),
+      };
+      if (durable !== undefined && result.cursor > durable) await store.setCursor(result.cursor);
+      return result;
     } finally {
-      // Do not let background work outlive pullOnce (or its crypto/session).
-      await pendingPage;
-      // Refresh host warnings once per pull, including skipped remote files and
-      // partial progress before a later failure. Empty polls need no refresh.
-      if (selection.hasStorageExclusions) this.checkedSelection = undefined;
-      if (remoteStatesMayHaveChanged) this.deps.onRemoteStatesChange?.();
+      run.free();
     }
-
-    checkSelection();
-    this.rememberSelection(store, version, selection);
-
-    // An empty final page can still advance the target. A deferred suffix
-    // must survive even if a future planner returns it on the last page.
-    if (targetCursor !== null && targetCursor > cursor) {
-      cursor = await this.checkpointAppliedWindow(store, await store.getCursor(), [], window, targetCursor);
-    }
-
-    return { cursor, ...totals };
   }
 
   /** An old tombstone or move can release a path claimed in the new delta. */
@@ -261,27 +244,6 @@ export class SyncPullService {
       shouldApplyRemotePath: async (path, deleted) => !await this.deps.isDeviceFileExcluded?.(path) &&
         this.deps.shouldApplyRemotePath?.(path, deleted) !== false,
     });
-  }
-
-  private async checkpointAppliedWindow(
-    store: SyncPullStore,
-    currentCursor: number,
-    window: PullEntryStateManifestItem[],
-    deferred: PullEntryStateManifestItem[],
-    finalTargetCursor: number | null,
-  ): Promise<number> {
-    const { cursor: safeCursor } = checkpoint({
-      kind: "pull", current: currentCursor,
-      window: window.map(item => item.state.updatedSeq),
-      deferred: deferred.map(item => item.state.updatedSeq),
-      target: finalTargetCursor,
-    });
-    if (safeCursor <= currentCursor) {
-      return currentCursor;
-    }
-
-    await store.setCursor(safeCursor);
-    return safeCursor;
   }
 
   private loadFileSelection(store: SyncPullStore, scanForInclusions = true): Promise<DeviceFileSelection> {

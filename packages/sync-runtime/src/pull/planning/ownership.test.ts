@@ -10,3 +10,11 @@ it("resolves managed path ties deterministically across input orders", () => {
     expect(selectManifest(order)).toEqual(order.map(item => item.entryId === "b" ? "inspect" : "supersede"));
   }
 });
+
+it("uses UTF-16 order for tied owners even when UTF-8 sorts them differently", () => {
+  const entry = { path: "config.json", updatedSeq: 1, managedLive: true, applied: false, contextOnly: false };
+  expect(selectManifest([
+    { ...entry, entryId: "😀" },
+    { ...entry, entryId: "\uE000" },
+  ])).toEqual(["supersede", "inspect"]);
+});

@@ -1,0 +1,304 @@
+use crate::Operation;
+use serde::{Deserialize, Serialize};
+
+/// Only metadata crosses the boundary. The host verifies journal ciphertext
+/// and compares file bytes under the original memory reservation and locks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub remote_revision: Option<u64>,
+    pub remote_blob_id: Option<String>,
+    pub local: Option<Local>,
+    pub pending: Option<Pending>,
+    pub intent: Intent,
+}
+
+#[derive(Deserialize)]
+pub struct Local {
+    pub path: Option<String>,
+    pub hash: Option<String>,
+    pub deleted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub mutation_id: String,
+    pub op: Operation,
+    pub base_revision: u64,
+    pub base_blob_id: Option<String>,
+    pub hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Intent {
+    Download {
+        installed_path: String,
+        revision: u64,
+        pending_mutation_id: Option<String>,
+        source_hash: Option<String>,
+        target_hash: String,
+        restore_previous: Option<bool>,
+    },
+    Merge {
+        path: String,
+        revision: u64,
+        base_blob_id: String,
+        source_mutation_id: String,
+        source_hash: String,
+        merged_hash: String,
+        installed: bool,
+        keep_source: bool,
+        staged: bool,
+    },
+}
+
+pub enum Recovery {
+    Done,
+    Download(Download),
+    Merge(Merge),
+}
+
+impl Snapshot {
+    pub fn start(self) -> Recovery {
+        let local_path = self.local.as_ref().and_then(|local| local.path.as_ref());
+        match self.intent {
+            Intent::Download {
+                installed_path,
+                revision,
+                pending_mutation_id,
+                source_hash,
+                target_hash,
+                restore_previous,
+            } => {
+                if self.remote_revision.is_some_and(|r| r > revision)
+                    || (self.remote_revision == Some(revision)
+                        && self.pending.is_none()
+                        && local_path == Some(&installed_path)
+                        && self.local.as_ref().and_then(|local| local.hash.as_ref())
+                            == Some(&target_hash))
+                {
+                    return Recovery::Done;
+                }
+                let newer = self
+                    .pending
+                    .filter(|p| Some(&p.mutation_id) != pending_mutation_id.as_ref());
+                let path = match newer.as_ref() {
+                    Some(p) if p.op == Operation::Upsert => local_path.unwrap_or(&installed_path),
+                    _ => &installed_path,
+                };
+                Recovery::Download(Download {
+                    path: path.clone(),
+                    renamed: path != &installed_path,
+                    source_hash,
+                    target_hash,
+                    restore_previous,
+                    newer,
+                })
+            }
+            Intent::Merge {
+                path,
+                revision,
+                base_blob_id,
+                source_mutation_id,
+                source_hash,
+                merged_hash,
+                installed,
+                keep_source,
+                staged,
+            } => {
+                let Some(pending) = self.pending else {
+                    return Recovery::Done;
+                };
+                if pending.base_revision > revision
+                    || self.remote_revision.is_some_and(|r| r > revision)
+                {
+                    return Recovery::Done;
+                }
+                let local_path = if pending.op == Operation::Upsert {
+                    local_path.unwrap_or(&path)
+                } else {
+                    &path
+                };
+                let same_revision = self.remote_revision == Some(revision);
+                let installed = installed
+                    || (same_revision && self.remote_blob_id.as_ref() == Some(&base_blob_id));
+                Recovery::Merge(Merge {
+                    path: local_path.clone(),
+                    renamed: local_path != &path,
+                    installed,
+                    keep_source,
+                    staged,
+                    same_base: same_revision
+                        && pending.base_revision == revision
+                        && pending.base_blob_id == Some(base_blob_id),
+                    original_pending: pending.mutation_id == source_mutation_id,
+                    pending_hash: pending.hash,
+                    local: self.local,
+                    source_hash,
+                    merged_hash,
+                })
+            }
+        }
+    }
+}
+
+pub struct Download {
+    pub path: String,
+    renamed: bool,
+    source_hash: Option<String>,
+    target_hash: String,
+    restore_previous: Option<bool>,
+    newer: Option<Pending>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Write {
+    None,
+    VerifyPartial,
+    Replace,
+    ReplaceRenamedSource,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AfterWrite {
+    Done,
+    Rebase,
+    Commit,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DownloadAction {
+    Done,
+    ReadOwner,
+    Install {
+        restore_previous: bool,
+        write: Write,
+        after: AfterWrite,
+    },
+}
+
+impl Download {
+    pub fn plan(
+        &self,
+        disk: Option<&str>,
+        displaced: bool,
+        other_owner: Option<bool>,
+    ) -> DownloadAction {
+        let intact = disk.is_some() && disk == self.source_hash.as_deref();
+        // Only a recorded move authorizes filling an empty path.
+        if !displaced && (disk.is_none() || (intact && !self.renamed)) {
+            return DownloadAction::Done;
+        }
+        let Some(restore_previous) = self.restore_previous.or(other_owner) else {
+            return DownloadAction::ReadOwner;
+        };
+        let desired = if restore_previous {
+            self.source_hash.as_deref()
+        } else {
+            Some(self.target_hash.as_str())
+        };
+        let write = if disk == desired {
+            Write::None
+        } else if self.renamed && intact {
+            Write::ReplaceRenamedSource
+        } else if disk.is_some() && disk != Some(self.target_hash.as_str()) {
+            Write::VerifyPartial
+        } else {
+            Write::Replace
+        };
+        // A rename cycle is committed by group replay, which releases all path claims.
+        // A newer watcher mutation must not be cleared by this older journal.
+        let after = if restore_previous {
+            AfterWrite::Done
+        } else if self.renamed {
+            AfterWrite::Rebase
+        } else if self
+            .newer
+            .as_ref()
+            .is_some_and(|p| disk.is_none() || p.hash.as_deref() != disk)
+        {
+            AfterWrite::Done
+        } else {
+            AfterWrite::Commit
+        };
+        DownloadAction::Install {
+            restore_previous,
+            write,
+            after,
+        }
+    }
+}
+
+pub struct Merge {
+    pub path: String,
+    renamed: bool,
+    installed: bool,
+    keep_source: bool,
+    staged: bool,
+    same_base: bool,
+    original_pending: bool,
+    pending_hash: Option<String>,
+    local: Option<Local>,
+    source_hash: String,
+    merged_hash: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeAction {
+    Done,
+    Preserve,
+    Commit,
+    Rebase,
+    CheckPartial,
+    SaveMerged,
+}
+
+impl Merge {
+    pub fn plan(&self, disk: Option<&str>) -> MergeAction {
+        // If only cleanup failed, preserve the already queued follow-up mutation.
+        if self.installed
+            && self.same_base
+            && self.pending_hash.as_deref() == disk
+            && self.local.as_ref().is_some_and(|local| {
+                local.hash.as_deref() == disk
+                    && local.deleted == disk.is_none()
+                    && local.path.as_deref() == disk.map(|_| self.path.as_str())
+            })
+        {
+            return MergeAction::Done;
+        }
+        if self.keep_source && self.staged {
+            return MergeAction::Preserve;
+        }
+        let merged = disk == Some(self.merged_hash.as_str());
+        let original = disk == Some(self.source_hash.as_str());
+        if !self.renamed && merged {
+            return MergeAction::Commit;
+        }
+        if !self.renamed && !self.installed && self.original_pending && original {
+            return MergeAction::Done;
+        }
+        if self.installed || !self.staged || merged {
+            return MergeAction::Rebase;
+        }
+        if !self.renamed && !original && disk.is_some() {
+            MergeAction::CheckPartial
+        } else {
+            MergeAction::SaveMerged
+        }
+    }
+}

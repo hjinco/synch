@@ -1,31 +1,30 @@
 import { canSkipHash } from "../../entries";
-import { referencesBaseBlob } from "./mutation";
+import { runPlan } from "../../wasm/runtime";
+import { choice, flag, list, record } from "../../wasm/values";
 import type { PushInput, RejectionInput, RejectionPlan, UploadInput } from "./types";
 
-// While a priority owner is in flight, wait for it before admitting normal work.
 export function planPush(input: PushInput) {
-  const deferred = new Set(input.deferred);
-  const inFlight = new Set(input.inFlight);
-  const ready = input.candidates.filter(item => !item.blocked && !deferred.has(item.entryId));
+  const plan = record(runPlan("planPush", input));
   return {
-    loadRegular: input.priority && !ready.length,
-    entryIds: ready.filter(item => !inFlight.has(item.entryId)).slice(0, input.limit).map(item => item.entryId),
+    loadRegular: flag(plan.loadRegular),
+    entryIds: list(plan.entryIds).map(id => {
+      if (typeof id !== "string") throw new Error("Invalid push entry ID");
+      return id;
+    }),
   };
 }
 
 export function planUpload({ mutation, path, local, stat, oversized }: UploadInput) {
-  return {
-    reuseBase: referencesBaseBlob(mutation),
-    blockOversized: oversized && !!stat && local?.path === path && local.hash === mutation.hash && canSkipHash(local, stat),
-  };
+  // Use the same stat evidence as local reconciliation before trusting a cached hash.
+  const cachedHash = stat && local?.path === path && canSkipHash(local, stat) ? local.hash : null;
+  const plan = record(runPlan("planUpload", { mutation, oversized, cachedHash }));
+  return { reuseBase: flag(plan.reuseBase), blockOversized: flag(plan.blockOversized) };
 }
 
 export function planRejection(input: RejectionInput): RejectionPlan {
-  const { code, expected, received, mutation } = input;
-  if (code === "stale_revision" && expected !== null && received !== null) {
-    if (expected > received) return { action: "stale", forgetBlob: false };
-    if (expected < received) return { action: "conflict", forgetBlob: false };
-  }
-  const forgetBlob = code === "blob_not_staged" || code === "blob_not_found";
-  return { action: forgetBlob && referencesBaseBlob(mutation) ? "replace-base" : "fail", forgetBlob };
+  const plan = record(runPlan("planRejection", input));
+  return {
+    action: choice(plan.action, "stale", "conflict", "replace-base", "fail"),
+    forgetBlob: flag(plan.forgetBlob),
+  };
 }

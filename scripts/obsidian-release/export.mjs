@@ -122,6 +122,11 @@ function exportWorkspace(original, source) {
   // Keep the original resolutions, including peer dependency versions.
   for (const path of [
     ...directories,
+    "crates",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "scripts/build-sync-wasm.mjs",
     "pnpm-workspace.yaml",
     "pnpm-lock.yaml",
     "tsconfig.base.json",
@@ -148,13 +153,14 @@ function exportWorkspace(original, source) {
   const workspace = readJson(join(original, "package.json"));
   workspace.scripts = {
     build: "node scripts/obsidian-release/build.mjs",
+    "build:wasm": workspace.scripts["build:wasm"],
     lint: "pnpm -C apps/obsidian-plugin lint",
     test: "pnpm -r --if-present run test --run",
     typecheck: "pnpm -r --if-present run typecheck",
   };
   writeJson(join(source, "package.json"), workspace);
   writeJson(join(source, "release-source.json"), { commit, apiBaseUrl });
-  writeFileSync(join(source, ".gitignore"), "node_modules/\ndist/\n.env\n/main.js\n/styles.css\n");
+  writeFileSync(join(source, ".gitignore"), "target/\nnode_modules/\ndist/\n.env\n/main.js\n/styles.css\n");
 }
 
 function buildBoth(original, verification) {

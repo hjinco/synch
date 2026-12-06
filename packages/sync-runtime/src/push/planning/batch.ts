@@ -1,13 +1,8 @@
 import type { BatchReadiness } from "./types";
-
-// The server limits the number of mutations in a commit.
-const MAX_COMMIT_MUTATIONS = 100;
+import { wasmRuntime } from "../../wasm/runtime";
 
 export function pushBatchSize(input: BatchReadiness): number {
-  // Committing releases reservations that can block all remaining readers.
-  if (input.timerExpired || input.preparationFinished || input.waitingForMemory ||
-      input.ready >= MAX_COMMIT_MUTATIONS) {
-    return Math.min(input.ready, MAX_COMMIT_MUTATIONS);
-  }
-  return 0;
+  return wasmRuntime().pushBatchSize(
+    input.ready, input.timerExpired, input.preparationFinished, input.waitingForMemory,
+  );
 }

@@ -6,8 +6,8 @@ Feature modules keep planning functions alongside the code that reads
 the vault, encrypts transfers and persists changes. The planners take
 snapshots as inputs and return decisions. They have no I/O dependencies.
 
-The [planned Rust/WASM port](#planned-rustwasm-port) covers planning and
-session execution together.
+The [Rust and Wasm migration](#rust-and-wasm-migration) keeps the TypeScript
+host API stable as planning and session execution move to Rust.
 
 ## Host integration
 
@@ -56,18 +56,72 @@ from synchronization and is suitable for non-secret, vault-local CLI state.
 Credentials should live outside the vault or in an encrypted host-managed
 store.
 
-## Planned Rust/WASM port
+## Rust and Wasm migration
 
-The plan is to port the TypeScript runtime to Rust. For example, the Rust
-runtime could compute a safe cursor and save it through a host store
-adapter after applying changes.
+[The Rust runtime](../../crates/sync-runtime) owns the schedule for each
+vault session and makes sync decisions from snapshots.
+[The Wasm bindings](../../crates/sync-runtime-wasm) expose these operations
+to TypeScript. The host runs asynchronous work, manages timers and sockets,
+and checks that snapshots still apply before committing changes.
 
-The natural WebAssembly boundary is between the host and the combined sync
-code. Obsidian and the CLI need to start sessions, report local changes,
-observe progress and provide platform access such as vault I/O and credential
-storage. Calls such as `beginBatch`, `planPull` and `checkpoint` can stay
-inside Rust. The current TypeScript interfaces describe behavior without
-fixing the binding API or module layout.
+- Each auto-sync loop lazily creates one [Rust schedule](../../crates/sync-runtime/src/scheduler.rs).
+  It tracks connection state, session generation, pending and active work,
+  priority entries and separate retry counters for sync and reconnection.
+  Stopping clears queued work. Restarting advances the generation so stale
+  completions cannot consume new work. Disposal waits for session tasks and
+  frees the Wasm handle.
+- [Local change planning](../../crates/sync-runtime/src/local.rs) decides
+  whether to ignore an edit, refresh file stats, queue a mutation or forget
+  a local entry. It also follows displaced path owners when restoring scan
+  baselines after file selection changes.
+- Text merging receives three decoded strings. An absent result means a
+  conflict. An empty string is a successful merge.
+- Reconciliation sends one scan of hashes, entry IDs and ownership flags.
+  Rust returns ordered actions indexed into the original snapshot. TypeScript
+  builds the store records, applies the shared merge-base policy and checks
+  the snapshot before writing. Vault keys and file bytes stay out of the scan.
+- Pull planning selects manifest owners, defers dependent paths and groups
+  writes that share resources. The host checks live paths and reserves
+  conflict copies. Rust decides when a pending edit needs verification,
+  merging or a conflict copy.
+- Push planning selects pending entries, sizes commit batches, checks blob
+  reuse and handles rejection decisions. The host supplies cached hashes
+  only when the local file still matches its recorded stat.
+- Each [pull](../../crates/sync-runtime/src/pull_run.rs) tracks seen revisions,
+  buffered pages and the first deferred sequence. The host can prefetch one
+  page while applying a window. It saves the proposed cursor only after
+  the window succeeds and joins the prefetch before freeing the handle.
+- Each [push](../../crates/sync-runtime/src/push_run.rs) tracks retries and
+  acknowledgements across batches. Rust tells the host when to stop taking
+  new work, finish outstanding uploads or stop after the current batch.
+  Only contiguous acknowledgements advance the stored cursor.
+- [Journal recovery](../../crates/sync-runtime/src/recovery.rs) uses one
+  handle per replay attempt. Rust checks revisions, pending edits, renames
+  and disk hashes. TypeScript holds the locks, authenticates staged content,
+  checks partial writes byte for byte and performs conditional vault writes.
+  The recovery handle receives only metadata.
+
+The CLI and Obsidian bundle the [generated bindings](src/wasm/bindings.js),
+including the module bytes. The first call initializes Wasm locally.
+Normal TypeScript builds and tests use these checked-in files without Rust.
+
+To change the Rust implementation, install rustup. The workspace pins the
+compiler and Wasm target. From the repository root, run:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo test --workspace --locked
+pnpm build:wasm
+pnpm -C packages/sync-runtime test --run
+```
+
+Commit both generated binding files with the Rust changes. CI rebuilds them
+and checks for differences. The runtime tests exercise the bundled module.
+
+Structured calls currently exchange JSON. The host validates returned
+decisions and resolves indices against the original snapshot. Frequent
+scheduler checks such as whether an upload should yield call the Wasm
+handle directly. The queue stays in Rust across asynchronous operations.
 
 A host socket implements [SyncSocket](src/remote/realtime/protocol.ts).
 It carries one connection. The runtime handles request IDs, heartbeat,
@@ -123,10 +177,10 @@ scans, recovery and transfers for the scheduler and version history.
   to [`planPull`](src/pull/planning/plan.ts) and reserves conflict paths
   against the live vault.
 - [Push](src/push/pipeline.ts) prepares and commits batches.
-  [PushOutcomes](src/push/outcomes.ts) tracks retries and accepted
-  cursors across batches. [Push planning](src/push/planning/plan.ts) selects
+  [PushOutcomes](src/push/outcomes.ts) reports batch results to Rust
+  and delivers progress and file callbacks. [Push planning](src/push/planning/plan.ts) selects
   pending uploads and handles rejection decisions.
-- The [scheduler](src/scheduler/loop.ts) owns a [schedule](src/scheduler/schedule.ts)
+- The [scheduler](src/scheduler/loop.ts) owns a [schedule handle](src/scheduler/schedule.ts)
   per runtime. It reserves work with `beginBatch` and passes each result to
   `advanceBatch`. New notifications wait in the pending queue. A generation
   check prevents late completions from consuming work after a restart.
@@ -136,7 +190,7 @@ scans, recovery and transfers for the scheduler and version history.
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
 | `scheduler` | Queue and run pull and push work, manage connections and arm retry timers |
 | `local` | Scan the vault, reconcile changes and record local events |
-| `state` | Coordinate concurrent work, build encrypted mutations and calculate safe checkpoints |
+| `state` | Coordinate concurrent work and build encrypted mutations |
 | `push` | Select pending mutations, prepare batches, stage uploads and persist accepted commits |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
 | `conflict` | Resolve conflicts, merge text, allocate copy paths and write conflict files |
@@ -150,7 +204,7 @@ scans, recovery and transfers for the scheduler and version history.
 
 A push acknowledgement can arrive before earlier remote changes are applied.
 For example, if the saved cursor is 10 and a push acknowledges only 12,
-[`checkpoint`](src/state/checkpoint.ts) returns `{ cursor: 10, needsPull: true }`.
+the [Rust checkpoint](../../crates/sync-runtime/src/checkpoint.rs) stays at 10.
 The scheduler requests a pull so change 11 is still visible. See
 [cursor checkpointing](../../docs/sync-cursor-checkpointing.md).
 
