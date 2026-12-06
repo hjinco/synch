@@ -13,6 +13,8 @@
   },
   "devDependencies": {
     "@synch/sync-client": "workspace:*",
+    "@synch/sync-runtime": "workspace:*",
+    "@synch/sync-transport": "workspace:*",
     "@synch/vault-crypto": "workspace:*",
     "@types/node": "^25.6.0",
     "@types/ws": "^8.18.1",

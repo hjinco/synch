@@ -5,7 +5,8 @@ import {
   type VaultConfigSyncRules,
 } from "@synch/sync-engine/rules";
 import { totalmem } from "node:os";
-import { resolveSyncMemoryBudget } from "@synch/sync-client/core";
+import { resolveSyncMemoryBudget } from "@synch/sync-runtime/core";
+import { createSyncAccess } from "@synch/sync-client/access";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
 
 import {
@@ -16,14 +17,14 @@ import {
 } from "@synch/sync-client/remote";
 
 
-import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
+import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 import {
   SyncRuntime,
   type SyncTerminalStopReason,
   type UserVisibleSyncProgress,
   type UserVisibleSyncState,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 
 import { CLI_CLIENT_ID, CLI_VERSION, DEFAULT_CONFIG_DIR_NAME, resolveApiBaseUrl } from "../config";
 import { NodeFsChangeSource } from "../host/change-source";
@@ -170,16 +171,15 @@ export class CliAppContext {
       maxBytesInFlight: resolveSyncMemoryBudget({ totalMemoryBytes: totalmem(), isMobile: false }),
       vaultAdapter: this.vaultAdapter,
       vaultConfigSource,
-      httpClient: defaultHttpClient,
       changeSource: this.changeSource,
       getConfigDir,
       createWebSocket: (url, protocols) => new WebSocket(url, protocols),
-      getApiBaseUrl: () => this.apiBaseUrl,
-      getSyncToken: async () =>
-        await this.syncTokenManager.getTokenForActiveRemoteVault(),
-      invalidateSyncToken: () => {
-        this.syncTokenManager.clear();
-      },
+      ...createSyncAccess({
+        httpClient: defaultHttpClient,
+        getApiBaseUrl: () => this.apiBaseUrl,
+        getSyncToken: () => this.syncTokenManager.getTokenForActiveRemoteVault(),
+        invalidateSyncToken: () => this.syncTokenManager.clear(),
+      }),
       getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
       getSyncFileRules: () => this.getSyncFileRules(),
       getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),

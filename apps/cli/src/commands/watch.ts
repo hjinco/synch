@@ -1,4 +1,4 @@
-import type { SyncTerminalStopReason } from "@synch/sync-client/runtime";
+import type { SyncTerminalStopReason } from "@synch/sync-runtime";
 import type { CliAppContext } from "../app/context";
 import { describeError } from "../app/context";
 import { formatSyncProgressSuffix, formatSyncStatusLabel } from "../app/notices";

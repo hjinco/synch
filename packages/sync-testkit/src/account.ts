@@ -1,5 +1,5 @@
 import { createPasswordWrappedRemoteVaultKey, unwrapRemoteVaultKeyWithPassword, type RemoteVaultKeyEnvelope } from "@synch/vault-crypto";
-import type { SyncTokenResponse } from "@synch/sync-client/remote";
+import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { testEmail } from "./server";
 
 export async function signUp(baseUrl: string) {

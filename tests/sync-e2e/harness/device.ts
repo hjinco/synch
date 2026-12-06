@@ -1,7 +1,8 @@
+import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
-import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-client/runtime";
-import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
-import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-client/testing";
+import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
+import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
+import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
 import type { TestVault } from "./account";
 import { DeviceNetwork } from "./network";
 
@@ -24,8 +25,13 @@ export class Device {
       engine,
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
       changeSource: { start: context => { this.events = context; } },
-      httpClient: this.network.httpClient, createWebSocket: this.network.createWebSocket,
-      getApiBaseUrl: () => baseUrl, getSyncToken: () => remote.token(this.localVaultId), invalidateSyncToken() {},
+      createWebSocket: this.network.createWebSocket,
+      ...createSyncAccess({
+        httpClient: this.network.httpClient,
+        getApiBaseUrl: () => baseUrl,
+        getSyncToken: () => remote.token(this.localVaultId),
+        invalidateSyncToken() {},
+      }),
       getRemoteVaultKey: () => this.key, getConfigDir: () => ".obsidian",
       getSyncFileRules: () => this.fileRules, getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
       shouldDeferSyncWork: () => false, hasActiveRemoteVaultSession: () => true, isOffline: () => false,

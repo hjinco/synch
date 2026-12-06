@@ -1,6 +1,6 @@
+/// <reference lib="es2024.promise" />
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HttpClient } from "../http/request";
-import { createDeferred } from "../test-support/clock/deferred";
+import type { HttpClient } from "@synch/sync-transport/http";
 import { AuthClient, type DeviceAuthorizationStart } from "./client";
 import { AuthManager, type AuthNoticeEvent } from "./manager";
 import type { AuthSessionTokenStore } from "./session-token-store";
@@ -134,7 +134,7 @@ describe("AuthManager", () => {
 
   it("reopens the active device authorization instead of starting another one", async () => {
     const authorization = createAuthorization();
-    const delay = createDeferred<void>();
+    const delay = Promise.withResolvers<void>();
     const startDeviceAuthorization = vi.fn(async () => authorization);
     const pollDeviceAuthorization = expiredPoll();
     const notify = vi.fn();
@@ -177,7 +177,7 @@ describe("AuthManager", () => {
 
   it("cancels device login while waiting without polling", async () => {
     const authorization = createAuthorization();
-    const delay = createDeferred<void>();
+    const delay = Promise.withResolvers<void>();
     const pollDeviceAuthorization = expiredPoll();
     const notify = vi.fn();
     const manager = createManager({
@@ -205,7 +205,7 @@ describe("AuthManager", () => {
 
   it("does not open a late authorization response after cancellation", async () => {
     const authorization = createAuthorization();
-    const start = createDeferred<DeviceAuthorizationStart>();
+    const start = Promise.withResolvers<DeviceAuthorizationStart>();
     const openExternalUrl = vi.fn();
     const manager = createManager({
       sessionTokenStore,
@@ -231,8 +231,8 @@ describe("AuthManager", () => {
       userCode: "SECOND-CODE",
       verificationUriComplete: "https://example.com/device?user_code=SECOND-CODE",
     };
-    const firstStart = createDeferred<DeviceAuthorizationStart>();
-    const secondDelay = createDeferred<void>();
+    const firstStart = Promise.withResolvers<DeviceAuthorizationStart>();
+    const secondDelay = Promise.withResolvers<void>();
     const startDeviceAuthorization = vi
       .fn<() => Promise<DeviceAuthorizationStart>>()
       .mockImplementationOnce(async () => await firstStart.promise)
@@ -271,7 +271,7 @@ describe("AuthManager", () => {
 
   it("ignores a late poll response after cancellation", async () => {
     const authorization = createAuthorization();
-    const poll = createDeferred<{
+    const poll = Promise.withResolvers<{
       status: "approved";
       accessToken: string;
       expiresIn: number;
@@ -313,7 +313,7 @@ describe("AuthManager", () => {
     },
   ]) {
     it(title, async () => {
-      const delay = createDeferred<void>();
+      const delay = Promise.withResolvers<void>();
       const openExternalUrl = vi.fn();
       const manager = createManager({
         ...options,
@@ -334,8 +334,8 @@ describe("AuthManager", () => {
   }
 
   it("clears the active authorization after device login finishes", async () => {
-    const firstDelay = createDeferred<void>();
-    const secondDelay = createDeferred<void>();
+    const firstDelay = Promise.withResolvers<void>();
+    const secondDelay = Promise.withResolvers<void>();
     const startDeviceAuthorization = vi.fn(async () => createAuthorization());
     const pollDeviceAuthorization = expiredPoll();
     const openExternalUrl = vi.fn();
@@ -368,8 +368,8 @@ describe("AuthManager", () => {
 
   it("does not restart authorization while the first request is still starting", async () => {
     const authorization = createAuthorization();
-    const start = createDeferred<DeviceAuthorizationStart>();
-    const delay = createDeferred<void>();
+    const start = Promise.withResolvers<DeviceAuthorizationStart>();
+    const delay = Promise.withResolvers<void>();
     const startDeviceAuthorization = vi.fn(async () => await start.promise);
     const notify = vi.fn();
     const openExternalUrl = vi.fn();

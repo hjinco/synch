@@ -15,7 +15,7 @@ import type {
   SyncReconcileEntryUpdate,
   SyncStore,
   TextMergeJournal,
-} from "@synch/sync-client/store";
+} from "@synch/sync-runtime/store";
 import {
   applyAcceptedPushToEntry,
   clearPendingMutation,
@@ -35,7 +35,7 @@ import {
   toLocalEntryRow,
   toPendingMutationRow,
   toRemoteEntryRow,
-} from "@synch/sync-client/store/entry-record";
+} from "@synch/sync-runtime/store/entry-record";
 import {
   METADATA_ID,
   MIN_PENDING_CREATED_AT,

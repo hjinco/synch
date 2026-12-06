@@ -1,5 +1,5 @@
 import { Platform } from "obsidian";
-import { resolveSyncMemoryBudget } from "@synch/sync-client/core";
+import { resolveSyncMemoryBudget } from "@synch/sync-runtime/core";
 
 export function getSyncMemoryBudget(): number {
   let totalMemoryBytes: number | undefined;

@@ -1,4 +1,4 @@
-import type { UserVisibleSyncProgress } from "@synch/sync-client/runtime";
+import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { t } from "../../i18n";
 import { formatSyncStatusLabel } from "../../i18n/sync-status";
 import type {

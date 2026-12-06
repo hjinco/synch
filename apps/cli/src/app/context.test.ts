@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { CliCredentialsStore } from "../host/secrets";
 import { SqliteSyncStore } from "../host/sqlite-store";
-import { SyncContentRuntime } from "@synch/sync-client/core";
+import { SyncContentRuntime } from "@synch/sync-runtime/core";
 import { CliAppContext } from "./context";
 
 let tempDir: string;

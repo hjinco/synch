@@ -41,5 +41,8 @@ pnpm -C apps/obsidian-plugin lint
 pnpm -C apps/obsidian-plugin build
 
 pnpm -C packages/sync-client test --run
+pnpm -C packages/sync-runtime test --run
+pnpm -C packages/sync-transport test --run
+pnpm -C packages/sync-testkit test
 pnpm -C packages/vault-crypto test --run
 ```

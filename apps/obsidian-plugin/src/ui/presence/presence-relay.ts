@@ -1,4 +1,4 @@
-import type { PresenceUpdatedPush } from "@synch/sync-client/remote";
+import type { PresenceUpdatedPush } from "@synch/sync-runtime";
 
 export type { PresenceUpdatedPush };
 

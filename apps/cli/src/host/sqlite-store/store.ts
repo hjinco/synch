@@ -22,7 +22,7 @@ import {
   toLocalEntryRow,
   toPendingMutationRow,
   toRemoteEntryRow,
-} from "@synch/sync-client/store/entry-record";
+} from "@synch/sync-runtime/store/entry-record";
 
 import type {
   AcceptedPushMutationRow,
@@ -42,7 +42,7 @@ import type {
   JournalBlob,
   PullWriteIntent,
   TextMergeJournal,
-} from "@synch/sync-client/store";
+} from "@synch/sync-runtime/store";
 import { SQLITE_STORE_SCHEMA } from "./schema";
 
 const ACCEPTED_PUSH_BATCH_MAX_RETRIES = 3;

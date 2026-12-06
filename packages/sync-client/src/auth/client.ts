@@ -4,7 +4,7 @@ import {
   stripTrailingSlash,
   type HttpClient,
   type HttpRequestInput,
-} from "../http/request";
+} from "@synch/sync-transport/http";
 
 export interface DeviceAuthorizationStart {
   deviceCode: string;

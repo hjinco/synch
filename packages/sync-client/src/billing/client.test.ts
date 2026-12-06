@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { HttpClient, HttpRequestInput } from "../http/request";
+import type { HttpClient, HttpRequestInput } from "@synch/sync-transport/http";
 import { BillingClient, parseBillingStatus } from "./client";
 
 function createHttpClient(

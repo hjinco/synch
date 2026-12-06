@@ -1,8 +1,8 @@
 import { type VaultConfigSyncRules, shouldSyncVaultConfigPath } from "@synch/sync-engine/rules";
 import fs from "node:fs/promises";
 
-import type { SyncVaultConfigSource } from "@synch/sync-client/runtime";
-import type { SyncVaultFile } from "@synch/sync-client/vault";
+import type { SyncVaultConfigSource } from "@synch/sync-runtime";
+import type { SyncVaultFile } from "@synch/sync-runtime/vault";
 import { VaultPathResolver } from "./vault-path";
 import { isMissingPathError } from "./filesystem-errors";
 

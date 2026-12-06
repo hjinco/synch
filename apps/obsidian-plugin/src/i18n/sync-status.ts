@@ -1,7 +1,7 @@
 import type {
   UserVisibleSyncProgress,
   UserVisibleSyncState,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 
 import { t } from "./index";
 

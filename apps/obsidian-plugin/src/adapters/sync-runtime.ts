@@ -1,3 +1,4 @@
+import { createSyncAccess } from "@synch/sync-client/access";
 import type { Plugin } from "obsidian";
 
 import { desktopFiles } from "./native-files";
@@ -6,7 +7,7 @@ import { defaultHttpClient } from "./http";
 import {
   SyncRuntime,
   type SyncRuntimeDeps,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
 import { ObsidianVaultConfigSource } from "./vault-config-source";
 import type { VaultEventReadiness } from "./startup-vault-changes";
@@ -17,11 +18,12 @@ export type ObsidianSyncRuntimeDeps = Omit<
   | "nativeFiles"
   | "vaultAdapter"
   | "vaultConfigSource"
-  | "httpClient"
+  | "authorizedRequests"
   | "changeSource"
   | "getConfigDir"
   | "createWebSocket"
 > & {
+  invalidateSyncToken: () => void;
   plugin: Plugin;
   vaultEvents: VaultEventReadiness;
 };
@@ -29,28 +31,34 @@ export type ObsidianSyncRuntimeDeps = Omit<
 export function createObsidianSyncRuntime(
   deps: ObsidianSyncRuntimeDeps,
 ): SyncRuntime {
+  const { plugin, vaultEvents, invalidateSyncToken, getApiBaseUrl, getSyncToken, ...runtime } = deps;
   const vaultAdapter = new ObsidianSyncVaultAdapter(
-    deps.plugin,
+    plugin,
     () => deps.getSyncFileRules(),
   );
   const vaultConfigSource = new ObsidianVaultConfigSource(
-    deps.plugin,
+    plugin,
     () => deps.getVaultConfigSyncRules(),
   );
 
   return new SyncRuntime({
-    ...deps,
-    nativeFiles: desktopFiles(deps.plugin),
+    ...runtime,
+    nativeFiles: desktopFiles(plugin),
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,
-    httpClient: defaultHttpClient,
-    getConfigDir: () => deps.plugin.app.vault.configDir,
+    ...createSyncAccess({
+      httpClient: defaultHttpClient,
+      getApiBaseUrl,
+      getSyncToken,
+      invalidateSyncToken,
+    }),
+    getConfigDir: () => plugin.app.vault.configDir,
     createWebSocket: (url, protocols) => new WebSocket(url, protocols),
     changeSource: new ObsidianSyncChangeSource({
-      plugin: deps.plugin,
+      plugin,
       vaultAdapter,
-      readiness: deps.vaultEvents,
+      readiness: vaultEvents,
     }),
   });
 }

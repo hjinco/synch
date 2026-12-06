@@ -78,11 +78,11 @@ install.publishIfUnchanged()
 
 | Owner | Responsibility |
 | --- | --- |
-| [Mutation builder](../packages/sync-client/src/sync/state/mutation/build.ts) | Keep allocating or reusing the root before encrypting revision metadata. Persist the reference and sealed metadata together. Later, select a layout here for changed bytes and persist its write plan in the same operation. |
-| [Upload staging](../packages/sync-client/src/sync/content-storage/stage.ts) and [payload preparation](../packages/sync-client/src/sync/content-storage/payload.ts) | Reserve memory, verify the queued hash, handle retry reuse and stage the v2 object. Push owns mutation ordering and decides when to retain a Markdown base. |
-| [Verified reads](../packages/sync-client/src/sync/content-storage/read.ts) | Pull, history preview and config restore share downloads. Recovery verifies local journal ciphertext offline. Callers decide when to cache or install verified bytes. |
-| [Client state](../packages/sync-client/src/sync/store/records.ts) and [restore](../packages/sync-client/src/sync/history/restore.ts) | Translate existing live, base, dirty and historical blob references at persistence and protocol boundaries. Keep null and deletion semantics. Restore rebinds metadata to the new revision. |
-| [Content runtime](../packages/sync-client/src/sync/content/content-runtime.ts) and host adapters | Own bounded reads, byte reservations and cancellation. Expose host support for staged installation. Keep existing v2 whole-buffer costs visible. |
+| [Mutation builder](../packages/sync-runtime/src/state/mutation/build.ts) | Keep allocating or reusing the root before encrypting revision metadata. Persist the reference and sealed metadata together. Later, select a layout here for changed bytes and persist its write plan in the same operation. |
+| [Upload staging](../packages/sync-runtime/src/content-storage/stage.ts) and [payload preparation](../packages/sync-runtime/src/content-storage/payload.ts) | Reserve memory, verify the queued hash, handle retry reuse and stage the v2 object. Push owns mutation ordering and decides when to retain a Markdown base. |
+| [Verified reads](../packages/sync-runtime/src/content-storage/read.ts) | Pull, history preview and config restore share downloads. Recovery verifies local journal ciphertext offline. Callers decide when to cache or install verified bytes. |
+| [Client state](../packages/sync-runtime/src/store/records.ts) and [restore](../packages/sync-runtime/src/history/restore.ts) | Translate existing live, base, dirty and historical blob references at persistence and protocol boundaries. Keep null and deletion semantics. Restore rebinds metadata to the new revision. |
+| [Content runtime](../packages/sync-runtime/src/content/content-runtime.ts) and host adapters | Own bounded reads, byte reservations and cancellation. Expose host support for staged installation. Keep existing v2 whole-buffer costs visible. |
 | [Vault crypto](../packages/vault-crypto/src/crypto.ts) | Own envelope versions, key separation, authenticated context and encoded size calculation. Preserve v2 test vectors. |
 | [Vault engine](../apps/api/src/server/engine/README.md) | Keep entry commits and history independent of object layout. Centralize availability, pinning and accounting behind the existing storage transaction boundary. |
 

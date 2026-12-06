@@ -1,5 +1,5 @@
 import { TFile, WorkspaceLeaf } from "obsidian";
-import { SyncRuntime } from "@synch/sync-client/runtime";
+import { SyncRuntime } from "@synch/sync-runtime";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { SynchVersionHistoryView } from "../ui/version-history/version-history-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

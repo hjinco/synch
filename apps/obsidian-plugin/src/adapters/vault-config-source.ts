@@ -1,7 +1,7 @@
 import { shouldSyncVaultConfigPath, type VaultConfigSyncRules } from "@synch/sync-engine/rules";
 import type { Plugin } from "obsidian";
 
-import type { SyncVaultFile } from "@synch/sync-client/vault";
+import type { SyncVaultFile } from "@synch/sync-runtime/vault";
 
 export class ObsidianVaultConfigSource {
   constructor(

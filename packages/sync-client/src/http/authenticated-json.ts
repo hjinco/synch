@@ -1,4 +1,4 @@
-import { createApiRequestError, type HttpClient } from "./request";
+import { createApiRequestError, type HttpClient } from "@synch/sync-transport/http";
 
 export async function requestAuthenticatedJson<T>(
   http: HttpClient,

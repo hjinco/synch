@@ -7,7 +7,7 @@ import { watch, type FSWatcher } from "chokidar";
 import type {
   SyncChangeSource,
   SyncChangeSourceContext,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 import { VAULT_TMP_FILE_MARKER, type NodeSyncVaultAdapter } from "./vault-adapter";
 
 const DEFAULT_EVENT_DEBOUNCE_MS = 200;

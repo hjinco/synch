@@ -96,12 +96,14 @@ packages/sync-testkit/           @synch/sync-testkit; private
   src/transport.ts              real HTTP/WebSocket, optional observation hooks
   src/faults.ts                 opt-in barriers, delays and corruption for E2E
 
-packages/sync-client/            production client and unit tests
+packages/sync-client/            account and vault service APIs
+packages/sync-transport/         shared network contracts and authenticated requests
+packages/sync-runtime/           production sync runtime and unit tests
   benchmarks/                   only independently useful local microbenchmarks
 ```
 
 Add `benchmarks/*` to `pnpm-workspace.yaml`. E2E and benchmarks depend on testkit
-and the client's public exports; production packages never depend on testkit.
+and the runtime's public exports; production packages never depend on testkit.
 Testkit contains no Vitest assertions, timing statistics, scenario registry,
 benchmark datasets, or replicas of API business rules. Do not introduce a common
 base class for E2E devices and benchmark devices merely to share construction code.
@@ -111,7 +113,7 @@ tools, assets, migrations, and config from that checkout. This makes base/head
 comparison possible without importing API internals. Preserve production config
 derivation and temporary storage ownership when moving the existing launcher.
 Keep `typescript`/runtime tooling dependencies where the launcher actually needs
-them. Consumer dependencies on testkit and sync-client are development-only.
+them. Benchmark dependencies on testkit and sync-runtime are development-only.
 
 Extract the filesystem adapter or fixture helpers into testkit only when a second
 consumer needs them. A benchmark fixture catalog does not belong in a shared

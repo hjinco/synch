@@ -14,7 +14,9 @@ system benchmarks. Production packages must not import this package.
 
 E2E opts into capture/corruption in its own network wrapper. Benchmarks keep only
 bounded counters and completion timestamps. This package owns no fake server
-policy, fixture catalog, test assertions, performance statistics or scenario runner.
+policy, fixture catalog, performance statistics or scenario runner.
+The [workspace architecture tests](src/architecture.test.ts) check package
+dependencies and public imports across the client, runtime and transport.
 Node clients and loopback servers are supported on the macOS/Linux development and
 CI environments; process-group cleanup is used there. Windows is not a validated
 server lifecycle environment.

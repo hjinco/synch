@@ -2,8 +2,8 @@ import { requestAuthenticatedJson } from "../http/authenticated-json";
 import {
   stripTrailingSlash,
   type HttpClient,
-} from "../http/request";
-import { remoteVaultUnavailableFromApiError } from "./unavailable";
+} from "@synch/sync-transport/http";
+import { remoteVaultUnavailableFromApiError } from "@synch/sync-transport/access";
 import { SharingClient } from "../sharing/client";
 import type {
   CreateRemoteVaultResponse,

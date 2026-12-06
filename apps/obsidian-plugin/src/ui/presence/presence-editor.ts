@@ -14,7 +14,7 @@ import {
 import type {
   PresencePosition,
   PresenceSelection,
-} from "@synch/sync-client/core";
+} from "@synch/sync-runtime/core";
 
 export type RemotePresenceCaret = {
   presenceId: string;

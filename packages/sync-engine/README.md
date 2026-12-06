@@ -2,14 +2,14 @@
 
 [SyncEngine](src/engine/index.ts) plans synchronous changes for one vault.
 [SyncEngineContract](src/contracts/engine.ts) defines the operations every
-implementation must support. The [runtime](../sync-client/README.md) reads the vault,
+implementation must support. The [runtime](../sync-runtime/README.md) reads the vault,
 executes plans, encrypts transfers and persists results.
 
 ## Using an engine
 
 ```ts
 import { SyncEngine } from "@synch/sync-engine";
-import { SyncRuntime } from "@synch/sync-client/runtime";
+import { SyncRuntime } from "@synch/sync-runtime";
 
 const runtime = new SyncRuntime({ ...deps, engine: new SyncEngine() });
 // Attach the store and run the session.
@@ -91,6 +91,6 @@ encoding.
 
 ```sh
 pnpm -C packages/sync-engine test --run
-pnpm -C packages/sync-client test --run
+pnpm -C packages/sync-runtime test --run
 pnpm -C tests/sync-e2e test:e2e
 ```

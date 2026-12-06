@@ -1,4 +1,4 @@
-import type { PresenceSelection } from "@synch/sync-client/core";
+import type { PresenceSelection } from "@synch/sync-runtime/core";
 
 export type PresencePeer = {
   presenceId: string;

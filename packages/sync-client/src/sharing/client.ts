@@ -7,7 +7,7 @@ import {
   ApiRequestError,
   stripTrailingSlash,
   type HttpClient,
-} from "../http/request";
+} from "@synch/sync-transport/http";
 
 export type SharingRole = "owner" | "admin" | "member";
 export interface SharingOrganizationSummary {

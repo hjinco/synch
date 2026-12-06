@@ -1,11 +1,11 @@
-import { SyncBlobClient, SyncRealtimeClient } from "@synch/sync-client/testing/engine";
+import { SyncBlobClient, SyncRealtimeClient } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   createCommit, createRealtimeSession, createToken, encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
-} from "@synch/sync-client/testing/scenarios";
+} from "@synch/sync-runtime/testing/scenarios";
 import { CliAppContext } from "../app/context";
 import { runPull } from "./pull";
 

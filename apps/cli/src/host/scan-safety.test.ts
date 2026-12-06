@@ -1,13 +1,13 @@
 import { SyncEngine } from "@synch/sync-engine";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-engine/rules";
-import { SyncLocalReconcileService } from "@synch/sync-client/testing/engine";
+import { SyncLocalReconcileService } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime, hashBytes } from "@synch/sync-client/core";
+import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/core";
 import type { CliAppContext } from "../app/context";
 import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";

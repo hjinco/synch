@@ -1,8 +1,8 @@
 import { TFile, type Plugin } from "obsidian";
 import { vi } from "vitest";
 
-import { encryptSyncBlob, hashBytes } from "@synch/sync-client/core";
-import type { SyncStore } from "@synch/sync-client/store";
+import { encryptSyncBlob, hashBytes } from "@synch/sync-runtime/core";
+import type { SyncStore } from "@synch/sync-runtime/store";
 
 /** A synced note whose TFile follows renames, as it does in Obsidian. */
 export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey: Uint8Array) {

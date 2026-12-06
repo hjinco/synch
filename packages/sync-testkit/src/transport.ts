@@ -1,5 +1,5 @@
 import WebSocket from "ws";
-import type { HttpClient, HttpRequestInput } from "@synch/sync-client/http";
+import type { HttpClient, HttpRequestInput } from "@synch/sync-transport/http";
 
 export interface TransportHooks {
   beforeSend?(text: string): void | Promise<void>;

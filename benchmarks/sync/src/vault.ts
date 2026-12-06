@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
-import type { SyncVaultAdapter, SyncVaultFile } from "@synch/sync-client/vault";
+import type { SyncVaultAdapter, SyncVaultFile } from "@synch/sync-runtime/vault";
 
 /** Ordinary filesystem mutations, with no overlay or retained file contents. */
 export class FilesystemVault implements SyncVaultAdapter {

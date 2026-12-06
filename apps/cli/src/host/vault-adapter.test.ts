@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { writeVaultBytes } from "@synch/sync-client/vault";
+import { writeVaultBytes } from "@synch/sync-runtime/vault";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 
 let vaultPath: string;

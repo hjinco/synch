@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, cp, readFile, rm, symlink, realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createReport, options, root, save, sourceIdentity } from "./cli";
@@ -50,6 +51,18 @@ function command(executable: string, args: string[], cwd: string, input?: string
 
 /** Measurement dependencies are pinned without rewriting the product lockfile. */
 async function stageDefinition(checkout: string, frozen: string) {
+  // Older checkouts exported the runtime and its test adapters from sync-client.
+  const runtime = join(checkout, "packages/sync-runtime");
+  const client = join(checkout, "packages/sync-client");
+  const transport = join(checkout, "packages/sync-transport");
+  const workspacePackages = new Map([
+    ["@synch/sync-client", client],
+    ["@synch/sync-runtime", existsSync(join(runtime, "package.json")) ? runtime : client],
+    ["@synch/sync-testkit", join(checkout, "packages/sync-testkit")],
+    ["@synch/vault-crypto", join(checkout, "packages/vault-crypto")],
+  ]);
+  // Pre-split checkouts use the harness copy for the unused injected adapter.
+  if (existsSync(join(transport, "package.json"))) workspacePackages.set("@synch/sync-transport", transport);
   for (const folder of ["benchmarks/sync", "packages/sync-testkit"]) {
     // These are isolated, owned checkouts. Remove old definitions before copying.
     await rm(join(checkout, folder), { recursive: true, force: true });
@@ -58,10 +71,7 @@ async function stageDefinition(checkout: string, frozen: string) {
     for (const name of Object.keys(manifest.devDependencies)) {
       const link = join(checkout, folder, "node_modules", name);
       await mkdir(dirname(link), { recursive: true });
-      const target = name === "@synch/sync-testkit" ? join(checkout, "packages/sync-testkit")
-        : name === "@synch/sync-client" ? join(checkout, "packages/sync-client")
-        : name === "@synch/vault-crypto" ? join(checkout, "packages/vault-crypto")
-        : await realpath(join(root, folder, "node_modules", name));
+      const target = workspacePackages.get(name) ?? await realpath(join(root, folder, "node_modules", name));
       await symlink(target, link, "dir");
     }
   }

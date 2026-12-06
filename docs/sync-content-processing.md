@@ -29,7 +29,7 @@ That means they share both the SHA-256 worker pool and the byte budget; a
 pull-specific or push-specific hash pool is not created.
 
 The runtime is defined in
-packages/sync-client/src/sync/content/content-runtime.ts. Its default components
+packages/sync-runtime/src/content/content-runtime.ts. Its default components
 are a browser SHA-256 worker pool when Web Workers are available and a direct
 WebCrypto implementation otherwise.
 
@@ -51,7 +51,7 @@ the read inside the lock. Pull can charge an existing group reservation.
 ## SHA-256 worker pool
 
 The implementation in
-packages/sync-client/src/sync/content/sha256-worker-pool.ts has these properties:
+packages/sync-runtime/src/content/sha256-worker-pool.ts has these properties:
 
 - The default concurrency is `max(1, min(4, floor(hardwareConcurrency / 2)))`.
   Explicit concurrency values are clamped to the same range.
@@ -85,7 +85,7 @@ the returned `HashedBytes.bytes` value.
 
 ## File size, storage and working memory
 
-[Content size calculations](../packages/sync-client/src/sync/content-storage/sizes.ts)
+[Content size calculations](../packages/sync-runtime/src/content-storage/sizes.ts)
 keep three byte counts separate. For a 64-byte file with the current v2 envelope,
 the portable reader uses the following values.
 
@@ -103,7 +103,7 @@ receipt. A known zero-length file still has an authenticated envelope.
 ## Byte-based backpressure
 
 `BytesInFlightBudget` in
-packages/sync-client/src/sync/content/bytes-in-flight.ts uses a weighted
+packages/sync-runtime/src/content/bytes-in-flight.ts uses a weighted
 reservation rather than a task count.
 
 - The default is 512 MiB. Obsidian uses up to 20% of reported RAM on desktop
@@ -129,7 +129,7 @@ Other hosts use whole-file reads.
 
 ### Push
 
-[Upload staging](../packages/sync-client/src/sync/content-storage/stage.ts)
+[Upload staging](../packages/sync-runtime/src/content-storage/stage.ts)
 reserves memory before push starts watching for local state changes. Push
 chooses whether it needs a Markdown merge base and passes that decision to
 staging. A retry verifies the current file even when the server already has
@@ -146,7 +146,7 @@ reservations can be released.
 ### Pull
 
 Pull, history preview and configuration restore use the same
-[verified download](../packages/sync-client/src/sync/content-storage/read.ts).
+[verified download](../packages/sync-runtime/src/content-storage/read.ts).
 Recovery decrypts journal or cached bytes locally and uses the same hash check.
 The caller decides whether to retain ciphertext after decryption.
 
@@ -181,15 +181,15 @@ for remaining limits and device verification.
 
 The behavior is covered by:
 
-- `packages/sync-client/src/sync/content/native-files.test.ts`
-- `packages/sync-client/src/sync/content/sha256-worker-pool.test.ts`
-- `packages/sync-client/src/sync/content/bytes-in-flight.test.ts`
+- `packages/sync-runtime/src/content/native-files.test.ts`
+- `packages/sync-runtime/src/content/sha256-worker-pool.test.ts`
+- `packages/sync-runtime/src/content/bytes-in-flight.test.ts`
 
 Useful verification commands are:
 
 ~~~sh
-pnpm -C packages/sync-client typecheck
-pnpm -C packages/sync-client test -- --run
+pnpm -C packages/sync-runtime typecheck
+pnpm -C packages/sync-runtime test -- --run
 pnpm -C apps/obsidian-plugin typecheck
 pnpm -C apps/obsidian-plugin test -- --run
 ~~~

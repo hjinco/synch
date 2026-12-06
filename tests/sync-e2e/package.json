@@ -8,7 +8,8 @@
     "typecheck": "tsgo --noEmit"
   },
   "devDependencies": {
-    "@synch/sync-client": "workspace:*",
+    "@synch/sync-runtime": "workspace:*",
+    "@synch/sync-transport": "workspace:*",
     "@synch/sync-engine": "workspace:*",
     "@synch/vault-crypto": "workspace:*",
     "@types/node": "^25.6.0",

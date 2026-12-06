@@ -1,17 +1,17 @@
-import { testSyncStore } from "@synch/sync-client/testing/contracts";
+import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { InMemorySyncStore } from "@synch/sync-client/testing";
-import { encryptSyncMetadata } from "@synch/sync-client/core";
+import { InMemorySyncStore } from "@synch/sync-runtime/testing";
+import { encryptSyncMetadata } from "@synch/sync-runtime/core";
 import type {
   AcceptedPushMutationRow,
   PendingMutationRow,
   TextMergeIntent,
   SyncStore,
-} from "@synch/sync-client/store";
+} from "@synch/sync-runtime/store";
 import { SqliteSyncStore } from "./store";
 
 let tempDir: string;

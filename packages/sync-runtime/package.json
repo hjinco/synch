@@ -1,0 +1,31 @@
+{
+  "name": "@synch/sync-runtime",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts",
+    "./diagnostics": "./src/diagnostics.ts",
+    "./store": "./src/store.ts",
+    "./store/entry-record": "./src/store/entry-record.ts",
+    "./testing/engine": "./src/test-support/engine.ts",
+    "./testing/contracts": "./src/test-support/contracts/store.ts",
+    "./testing/scenarios": "./src/test-support/scenarios/pull.ts",
+    "./testing": "./src/testing.ts",
+    "./vault": "./src/vault.ts"
+  },
+  "scripts": {
+    "test": "vitest --config vitest.config.mts",
+    "typecheck": "tsgo --noEmit --skipLibCheck"
+  },
+  "dependencies": {
+    "@synch/sync-engine": "workspace:*",
+    "@synch/sync-transport": "workspace:*",
+    "@synch/vault-crypto": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "vitest": "^4.1.4"
+  }
+}

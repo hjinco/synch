@@ -6,7 +6,7 @@ import { vi } from "vitest";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { ObsidianAuthSessionTokenStore } from "../../adapters/auth-session-storage";
 import { writeStoredRemoteVaultKeySecret } from "../../adapters/remote-vault-device-storage";
-import type { SyncConnection } from "@synch/sync-client/store";
+import type { SyncConnection } from "@synch/sync-runtime/store";
 import { DEFAULT_SYNCH_PLUGIN_SETTINGS, SYNCH_SETTINGS_KEY, type SynchPluginSettings } from "../../settings/schema";
 import {
   createMockPlugin,

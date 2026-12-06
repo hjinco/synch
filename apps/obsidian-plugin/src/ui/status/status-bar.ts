@@ -1,4 +1,4 @@
-import type { UserVisibleSyncProgress } from "@synch/sync-client/runtime";
+import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { setIcon, type Plugin } from "obsidian";
 
 import { t } from "../../i18n";

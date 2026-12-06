@@ -1,7 +1,7 @@
 # @synch/cli
 
 Headless CLI for Synch, the end-to-end encrypted Obsidian Sync alternative. It
-drives `@synch/sync-client` with Node host adapters so a vault directory can be
+drives `@synch/sync-runtime` with Node host adapters so a vault directory can be
 synchronized from servers, containers, or scripts without Obsidian.
 
 Requires Node.js >= 22.5 (`node:sqlite`, global `fetch`/`WebSocket`/WebCrypto).

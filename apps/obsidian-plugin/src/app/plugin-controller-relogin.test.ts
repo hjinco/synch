@@ -1,6 +1,6 @@
 import { AuthClient } from "@synch/sync-client/auth";
-import { hashBytes } from "@synch/sync-client/core";
-import { SyncRuntime } from "@synch/sync-client/runtime";
+import { hashBytes } from "@synch/sync-runtime/core";
+import { SyncRuntime } from "@synch/sync-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import * as browser from "../adapters/external-browser";

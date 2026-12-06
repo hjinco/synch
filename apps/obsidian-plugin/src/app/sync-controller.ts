@@ -8,13 +8,8 @@ import {
 } from "@synch/sync-client/http";
 import {
   isRemoteVaultUnavailableError,
-  isSyncPausedError,
   type RemoteVaultUnavailableError,
   type SyncTokenResponse,
-  type DeletedEntryPageCursor,
-  type EntryVersion,
-  type EntryVersionPageCursor,
-  type SyncStorageStatus,
 } from "@synch/sync-client/remote";
 
 import type {
@@ -22,17 +17,22 @@ import type {
   SyncDiagnosticSource,
   SyncDiagnostics,
   SyncFailurePhase,
-} from "@synch/sync-client/diagnostics";
+} from "@synch/sync-runtime/diagnostics";
 
-import type { PresenceSelection } from "@synch/sync-client/core";
+import type { PresenceSelection } from "@synch/sync-runtime/core";
 
 import {
   clearDexieSyncStore,
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "../adapters/dexie-store";
-import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-client/store";
+import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-runtime/store";
 import {
+  isSyncPausedError,
+  type DeletedEntryPageCursor,
+  type EntryVersion,
+  type EntryVersionPageCursor,
+  type SyncStorageStatus,
   type ReconcileOnceResult,
   type SyncStopScope,
   type SyncDeletedEntriesPage,
@@ -44,7 +44,7 @@ import {
   getUserVisibleSyncDisplayPercent,
   type UserVisibleSyncProgress,
   type UserVisibleSyncState,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 
 import { VaultEventReadiness } from "../adapters/startup-vault-changes";
 import { createObsidianSyncRuntime } from "../adapters/sync-runtime";

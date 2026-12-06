@@ -1,8 +1,9 @@
+import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/access";
 import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
-import * as client from "@synch/sync-client";
-import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-client/runtime";
-import { createTestSyncStore } from "@synch/sync-client/testing";
+import * as runtime from "@synch/sync-runtime";
+import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-runtime";
+import { createTestSyncStore } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
 import { SharedBandwidth } from "./bandwidth";
@@ -17,7 +18,7 @@ function runtimeConstructor(exports: { SyncRuntime?: typeof SyncRuntime; SyncEng
   return Runtime;
 }
 
-const Runtime = runtimeConstructor(client);
+const Runtime = runtimeConstructor(runtime);
 
 export class Device {
   readonly store = createTestSyncStore();
@@ -76,17 +77,25 @@ export class Device {
   constructor(directory: string, baseUrl: string, remote: TestVault, key: Uint8Array) {
     this.vault = new FilesystemVault(directory);
     const error = (message: unknown) => { if (this.errors.length < 20) this.errors.push(String(message)); };
-    this.runtime = new Runtime({
-      nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
-      vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
+    const requests: SyncRequestDeps = {
+      getApiBaseUrl: () => baseUrl,
+      getSyncToken: () => remote.token(this.localId),
+      invalidateSyncToken() {},
       httpClient: { request: async input => {
         const shaped = this.measuring && input.url.includes("/blobs/") ? this.bandwidth : undefined;
         if (input.method === "PUT" && input.body instanceof ArrayBuffer) await shaped?.transfer(input.body.byteLength);
         const response = await this.transport.httpClient.request(input);
         if (input.method !== "PUT" && response.arrayBuffer) await shaped?.transfer(response.arrayBuffer.byteLength);
         return response;
-      } }, createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
-      getApiBaseUrl: () => baseUrl, getSyncToken: () => remote.token(this.localId), invalidateSyncToken() {},
+      } },
+    };
+    this.runtime = new Runtime({
+      nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
+      vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
+      // Older comparison targets construct their own authorized HTTP client.
+      ...requests,
+      ...createSyncAccess(requests),
+      createWebSocket: (url, protocols) => this.transport.createWebSocket(url, protocols),
       getRemoteVaultKey: () => key, getConfigDir: () => ".obsidian",
       // Use the same selection for both checkouts, even when product defaults change.
       getSyncFileRules: () => ({

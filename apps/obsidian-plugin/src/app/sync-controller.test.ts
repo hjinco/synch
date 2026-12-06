@@ -8,8 +8,8 @@ import { ApiRequestError } from "@synch/sync-client/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SyncTokenResponse } from "@synch/sync-client/remote";
-import { hashBytes } from "@synch/sync-client/core";
-import { InMemoryVaultAdapter } from "@synch/sync-client/testing";
+import { hashBytes } from "@synch/sync-runtime/core";
+import { InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
 import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
@@ -18,8 +18,8 @@ import { createTestPlugin } from "../test-support/test-plugin";
 import { t } from "../i18n";
 import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
-import { SyncRuntime } from "@synch/sync-client/runtime";
-import { InMemorySyncDiagnostics } from "@synch/sync-client/diagnostics";
+import { SyncRuntime } from "@synch/sync-runtime";
+import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 const engine = SyncRuntime.prototype;
 const unchangedScan = { filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };

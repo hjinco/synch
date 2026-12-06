@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SyncChangeSourceContext } from "@synch/sync-client/runtime";
+import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { NodeFsChangeSource } from "./change-source";
 import { NodeSyncVaultAdapter, VAULT_TMP_FILE_MARKER } from "./vault-adapter";
 

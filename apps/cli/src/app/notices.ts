@@ -3,7 +3,7 @@ import type { RemoteVaultNoticeEvent } from "@synch/sync-client/remote";
 import type {
   UserVisibleSyncProgress,
   UserVisibleSyncState,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 
 export interface Logger {
   log(message: string): void;

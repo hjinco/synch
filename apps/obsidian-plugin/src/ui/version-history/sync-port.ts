@@ -2,14 +2,12 @@ import type {
   DeletedEntryPageCursor,
   EntryVersion,
   EntryVersionPageCursor,
-} from "@synch/sync-client/remote";
-import type {
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,
   SyncDeletedEntriesRestoreResult,
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
-} from "@synch/sync-client/runtime";
+} from "@synch/sync-runtime";
 
 // Minimal port of SyncController required by the version history UI.
 export interface VersionHistorySyncPort {

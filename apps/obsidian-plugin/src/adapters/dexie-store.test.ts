@@ -1,9 +1,9 @@
-import { testSyncStore } from "@synch/sync-client/testing/contracts";
+import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
-import { decryptSyncMetadata, encryptSyncMetadata } from "@synch/sync-client/core";
-import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "@synch/sync-client/store";
-import { createEmptyEntryRecord } from "@synch/sync-client/store/entry-record";
+import { decryptSyncMetadata, encryptSyncMetadata } from "@synch/sync-runtime/core";
+import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "@synch/sync-runtime/store";
+import { createEmptyEntryRecord } from "@synch/sync-runtime/store/entry-record";
 import { SyncDexieDatabase, syncStoreDbName, METADATA_ID } from "./dexie-store/database";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
