@@ -4,6 +4,7 @@ import { describe, expect, vi } from "vitest";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { createDeferred } from "../test-support/clock/deferred";
+import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
@@ -34,6 +35,55 @@ import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
 const CONFIG_DIR = ".obsidian";
 
 describe("SyncRuntime", () => {
+  it.for([true, false])("recovers a missing confirmation without repeating the restore (auto sync=%s)", async (auto, { store }) => {
+    useTestTimers();
+    const vault = new InMemoryVaultAdapter();
+    const file = { entryId: "note", path: "note.md", blobId: "old-blob" };
+    const text = "restored note";
+    const hash = await hashText(text);
+    const encryptedMetadata = await encryptRemoteMetadata({ ...file, revision: 1, hash });
+    const bytes = await encryptSyncBlob(TEST_VAULT_KEY, encodeUtf8(text), { blobId: file.blobId });
+    const session = await remotePage(1, [{ ...file, revision: 3, hash }]);
+    const list = vi.spyOn(session, "listEntryStates");
+    session.listEntryVersions = async () => ({
+      entryId: file.entryId, hasMore: false, nextBefore: null,
+      versions: [{
+        versionId: "old", sourceRevision: 1, op: "upsert", blobId: file.blobId,
+        encryptedMetadata, reason: "before_delete", capturedAt: 1,
+      }],
+    });
+    const restore = vi.fn(async () => ({ cursor: 1, results: [] }));
+    session.restoreEntryVersions = restore;
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    let defer = true;
+    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { shouldDeferSyncWork: () => defer });
+    setHttpHandler(async () => ({ status: 200, arrayBuffer: bytes.slice().buffer }));
+    syncRuntime.setStore(store);
+    try {
+      if (auto) await syncRuntime.startAutoSync();
+      await expect(syncRuntime.restoreDeletedEntries([{ entryId: file.entryId, revision: 2 }]))
+        .rejects.toThrow("Restore results do not match");
+      if (auto) {
+        expect(list).not.toHaveBeenCalled();
+        list.mockRejectedValueOnce(new Error("offline"));
+        defer = false;
+        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
+        expect(list).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(await vault.readBytes(file.path)).toEqual(encodeUtf8(text));
+      expect(await store.getCursor()).toBe(1);
+      expect(restore).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledTimes(auto ? 2 : 1);
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
   it("rejects a history lookup that finishes reading the store after disposal", async ({ store }) => {
     const resume = createDeferred();
     vi.spyOn(store, "getEntryByPath").mockImplementationOnce(async () => {
@@ -439,6 +489,31 @@ describe("SyncRuntime", () => {
       }
     },
   );
+
+  it("skips reserved theme files and continues applying other remote settings", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = `${CONFIG_DIR}/themes/example/.git/config`;
+    vault.seedText(path, "local settings");
+    await store.applyRemoteState({
+      entryId: "reserved", path, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
+    });
+    const allowed = `${CONFIG_DIR}/snippets/old.css`;
+    vault.seedText(allowed, "old");
+    await store.applyRemoteState({
+      entryId: "snippet", path: allowed, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
+    });
+    const { syncRuntime } = createTestRuntime(vault, {
+      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+    });
+    syncRuntime.setStore(store);
+    try {
+      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
+      expect(await vault.exists(allowed)).toBe(false);
+      expect(await vault.readBytes(path)).toEqual(encodeUtf8("local settings"));
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
 
   it("reapplies previously skipped remote vault config before reconcile queues local writes", async ({
     store,

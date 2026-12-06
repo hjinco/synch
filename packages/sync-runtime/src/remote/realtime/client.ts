@@ -1,10 +1,7 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { SyncRealtimeApiSession } from "./api-session";
-import { SyncRealtimeSocketSession, waitForOpen } from "./socket-session";
+import { openSocketSession } from "./socket-session";
 import type {
-  RealtimeSessionState,
-  SyncPolicy,
-  SyncStorageStatus,
   SyncRealtimeCallbacks,
   SyncRealtimeClientOptions,
   SyncRealtimeSession,
@@ -47,40 +44,7 @@ export class SyncRealtimeClient {
       [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],
     );
 
-    await waitForOpen(socket, token.vaultId, signal);
-    const state: RealtimeSessionState = {
-      storageStatus: {
-        storageUsedBytes: 0,
-        storageLimitBytes: 0,
-      },
-      policy: {
-        storageLimitBytes: 0,
-        maxFileSizeBytes: 0,
-      },
-    };
-    function updateStorage(status: SyncStorageStatus, policy: SyncPolicy): SyncStorageStatus {
-      if (!policy) throw new Error("sync websocket response is missing its policy");
-      state.policy = policy;
-      state.storageStatus = {
-        storageUsedBytes: status.storageUsedBytes,
-        storageLimitBytes: policy.storageLimitBytes,
-      };
-      return state.storageStatus;
-    }
-
-    const transport = new SyncRealtimeSocketSession(
-      socket,
-      {
-        ...callbacks,
-        onStorageStatusUpdated(status) {
-          callbacks.onStorageStatusUpdated(updateStorage(status, state.policy));
-        },
-        onPolicyUpdated(policy, status) {
-          callbacks.onPolicyUpdated(policy, updateStorage(status, policy));
-        },
-      },
-      this.options,
-    );
+    const transport = await openSocketSession(socket, token.vaultId, callbacks, this.options, signal);
     const cancel = () => transport.close();
     signal?.addEventListener("abort", cancel);
     try {
@@ -91,9 +55,8 @@ export class SyncRealtimeClient {
       });
       if (signal?.aborted) throw new Error("Sync session was stopped.");
       expectReply(hello, "hello_ack", "hello");
-      updateStorage(hello.storageStatus, hello.policy);
       transport.startHeartbeat();
-      return new SyncRealtimeApiSession(transport, hello, state);
+      return new SyncRealtimeApiSession(transport, hello);
     } catch (error) {
       transport.close();
       throw error;

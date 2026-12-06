@@ -21,6 +21,23 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await store.getRemoteStateByPath(file.path)).toEqual(remote);
     });
 
+    it("keeps the previous file and pending edit when a later update lacks its required base", async () => {
+      const store = await open();
+      await store.applyLocalState(local);
+      await queueMutation(store, { ...file, mutationId: "existing" });
+      const before = await store.getEntryStateById(file.entryId);
+      await expect(store.applyReconcileEntryUpdates([
+        { entryId: file.entryId, local: { ...local, path: "moved.md" }, clearDirty: true },
+        { entryId: "other", requireBaseBlob: true, dirty: {
+          entryId: "other", mutationId: "queued", op: "upsert", baseRevision: 1,
+          baseBlobId: "missing", baseHash: "original", blobId: "next", hash: "next",
+          encryptedMetadata: "opaque", createdAt: 1,
+        } },
+      ])).rejects.toThrow("requires cached base blob");
+      expect(await store.getEntryStateById(file.entryId)).toEqual(before);
+      expect(await store.getEntryStateById("other")).toBeNull();
+    });
+
     it("clears only the requested mutation", async () => {
       const store = await open();
       await queueMutation(store, { ...file, mutationId: "old" });

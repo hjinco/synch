@@ -1,15 +1,87 @@
 import { describe, expect, it, vi } from "vitest";
 import frames from "../../../../fixtures/realtime.json";
+import { SyncRealtimeClient } from "../client";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../protocol";
 import {
   createMutation,
   MockWebSocket,
   openRealtimeSession,
+  realtimeCallbacks,
   replyToRequest,
   waitForSentMessage,
 } from "./helpers";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("observes a close between the open event and sending hello", async () => {
+    const socket = new MockWebSocket();
+    const client = new SyncRealtimeClient({ create: () => socket });
+    const opening = client.openSession(
+      frames.apiBaseUrl,
+      { vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" },
+      0,
+      realtimeCallbacks({ onError: vi.fn() }),
+    );
+    socket.emit("open", undefined);
+    socket.emit("close", { code: 4409, reason: "replaced" });
+    await expect(opening).rejects.toMatchObject({ code: "local_vault_replaced" });
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("does not start heartbeat when the socket closes immediately after hello", async () => {
+    vi.useFakeTimers();
+    await expect(openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      afterHello: socket => socket.emit("close", { code: 1000, reason: "" }),
+    })).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the server close code when a session error interrupts a heartbeat", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    const onError = vi.fn();
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      callbacks: { onClose, onError },
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    const failed = expect(session.detachLocalVault()).rejects.toMatchObject({ code: "local_vault_replaced" });
+    socket.emitMessage({ type: "session_error", code: "local_vault_replaced", message: "replaced" });
+    await failed;
+    socket.emit("close", { code: 4409, reason: "replaced" });
+    expect(onClose).toHaveBeenCalledExactlyOnceWith({ code: 4409, reason: "replaced" });
+    expect(onError).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a policy push delivered immediately after hello", async () => {
+    const { session } = await openRealtimeSession({
+      afterHello: socket => socket.emitMessage({
+        type: "policy_updated",
+        policy: { storageLimitBytes: 60, maxFileSizeBytes: 20 },
+        storageStatus: { storageUsedBytes: 10, storageLimitBytes: 50 },
+      }),
+    });
+    expect(session.storageUsedBytes).toBe(10);
+    expect(session.storageLimitBytes).toBe(60);
+    expect(session.maxFileSizeBytes).toBe(20);
+    session.close();
+  });
+
+  it("rejects malformed policy pushes without replacing the current limits", async () => {
+    const onError = vi.fn();
+    const { socket, session } = await openRealtimeSession({ callbacks: { onError } });
+    socket.emitMessage({
+      type: "policy_updated", policy: { storageLimitBytes: 1 },
+      storageStatus: { storageUsedBytes: 0 },
+    });
+    socket.emitMessage({ type: "storage_status_updated", storageStatus: { storageUsedBytes: 42 } });
+    expect(onError).toHaveBeenCalledOnce();
+    expect(session.storageUsedBytes).toBe(42);
+    expect(session.storageLimitBytes).toBe(100_000_000);
+    session.close();
+  });
+
   it.each([1013, 4403])("reports repair pauses over websocket (%i)", async (code) => {
     const onError = vi.fn();
     const { socket, session } = await openRealtimeSession({ callbacks: { onError } });

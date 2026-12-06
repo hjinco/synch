@@ -7,12 +7,12 @@ import {
   renameAliasedVaultPath,
   renameVaultPath,
   replaceVaultTextIfUnchanged,
+  writeVaultBinary,
   writeVaultBytes,
 } from "../../vault/vault-writer";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
 import type { PreparedManifestApplication } from "../planning/groups";
 import { PullLocalFileSnapshots } from "../preparation/local-files";
-import { PullPendingMutationHandler } from "../preparation/pending";
 import { uniqueSyncPaths, type PlannedEntryState, type PullEntryStateManifestItem } from "../types";
 import { capturePullStoreSnapshot } from "./store-snapshot";
 
@@ -22,7 +22,6 @@ export class ApplyGroup {
       "vaultAdapter" | "eventGate" | "onFileSyncStarted" | "onFileSyncFailed" | "onFileSyncCompleted" | "onConflict" | "onLocalMutationQueued">,
     private readonly writeRecovery: WriteRecovery,
     private readonly localFiles: Pick<PullLocalFileSnapshots, "capture">,
-    private readonly pendingMutations: Pick<PullPendingMutationHandler, "applyPreparedPendingConflict">,
   ) {}
 
   private async applySkippedRemoteStates(
@@ -77,8 +76,12 @@ export class ApplyGroup {
           let removedTotal = 0;
           // Materialize local conflict copies before releasing their owner's
           // path or dirty record, including when the process exits mid-apply.
-          for (const conflict of prepared.conflictCopies) {
-            await this.pendingMutations.applyPreparedPendingConflict(store, conflict);
+          for (const { event, conflictBytes, pending } of prepared.conflictCopies) {
+            if (event.conflictPath && conflictBytes) {
+              await writeVaultBinary(this.deps.vaultAdapter, event.conflictPath, conflictBytes);
+            }
+            await store.clearDirtyEntryByMutationId(pending.mutationId);
+            this.deps.onConflict?.(event);
           }
           await this.applySkippedRemoteStates(store, prepared.skipped);
           await this.applySupersededRemoteEntries(store, prepared);
@@ -185,14 +188,17 @@ export class ApplyGroup {
       }
     } catch (error) {
       this.writeRecovery.invalidate(store);
-      for (const event of fileEvents) {
-        this.deps.onFileSyncFailed?.({
-          operation: event.operation,
-          path: event.path,
-          reason: "apply_failed",
+      try {
+        for (const { operation, path } of fileEvents) {
+          this.deps.onFileSyncFailed?.({ operation, path, reason: "apply_failed" });
+        }
+      } catch (notificationError) {
+        throw Object.assign(new Error("Pull application and failure notification both failed"), {
+          cause: error, notificationError,
         });
+      } finally {
+        await snapshot.restore();
       }
-      await snapshot.restore();
       throw error;
     }
     try {

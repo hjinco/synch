@@ -1,7 +1,10 @@
 import { encryptSyncMetadata } from "../crypto/crypto";
 import type {
   EntryVersion,
+  EntryVersionRestoredResponse,
+  RestoreEntryVersionBatchResult,
   RestoreEntryVersionPayload,
+  SyncRealtimeSession,
 } from "../remote/realtime/protocol";
 import type {
   RestorableEntry,
@@ -9,19 +12,90 @@ import type {
   SyncDeletedEntryRestoreFailure,
   SyncVersionHistoryServiceDeps,
 } from "./contracts";
-import { summarizeBatch } from "./deleted";
 import { decryptVersionMetadata, findLatestRestorableEntryVersion } from "./versions";
 
 type RestoreDeps = Pick<
   SyncVersionHistoryServiceDeps,
-  "getStore" | "runLocalMutationWork" | "getRemoteVaultKey" | "withRealtimeSession" | "pullOnce"
+  "getStore" | "runLocalMutationWork" | "getRemoteVaultKey" | "withRealtimeSession" | "pullOnce" | "recoverUnconfirmedRestore"
 >;
 
-async function createRestoreEntryVersionPayload(
+interface PreparedRestore {
+  payload: RestoreEntryVersionPayload;
+  sourceRevision: number;
+}
+
+function verifyRestore({ payload, sourceRevision }: PreparedRestore, result: EntryVersionRestoredResponse) {
+  if (
+    result.entryId !== payload.entryId ||
+    result.restoredFromVersionId !== payload.versionId ||
+    result.restoredFromRevision !== sourceRevision ||
+    result.revision !== payload.baseRevision + 1
+  ) {
+    throw new Error("Restore confirmation does not match the requested version.");
+  }
+}
+
+function countConfirmedRestores(
+  prepared: readonly PreparedRestore[],
+  results: readonly RestoreEntryVersionBatchResult[],
+  failures: SyncDeletedEntryRestoreFailure[],
+): number {
+  // The server returns one result per submitted version in request order.
+  const mismatch = "Restore results do not match the submitted entries.";
+  if (results.length !== prepared.length) throw new Error(mismatch);
+  let restored = 0;
+  for (const [index, result] of results.entries()) {
+    const request = prepared[index];
+    if (result.status === "accepted") {
+      verifyRestore(request, result);
+      restored++;
+    } else if (
+      result.status === "rejected" &&
+      result.entryId === request.payload.entryId &&
+      result.versionId === request.payload.versionId &&
+      typeof result.message === "string"
+    ) {
+      failures.push({ entryId: result.entryId, message: result.message });
+    } else {
+      throw new Error(mismatch);
+    }
+  }
+  return restored;
+}
+
+async function finishRestore(
+  deps: RestoreDeps,
+  session: SyncRealtimeSession,
+  countConfirmed: () => number,
+): Promise<number> {
+  let restored: number;
+  try {
+    restored = countConfirmed();
+  } catch (error) {
+    // The server skips the requesting socket when broadcasting a committed restore.
+    // Read from the saved cursor even if the reply cannot confirm what changed.
+    try {
+      await deps.recoverUnconfirmedRestore(session);
+    } catch (pullError) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw Object.assign(new Error(`${message} Could not fetch the latest vault changes.`), {
+        cause: error, pullError,
+      });
+    }
+    throw error;
+  }
+  if (restored > 0) await deps.pullOnce(session);
+  return restored;
+}
+
+async function prepareRestore(
   deps: Pick<SyncVersionHistoryServiceDeps, "getRemoteVaultKey">,
   entry: RestorableEntry,
   version: EntryVersion,
-): Promise<RestoreEntryVersionPayload> {
+): Promise<PreparedRestore> {
+  if (!Number.isSafeInteger(entry.revision + 1)) {
+    throw new Error("The restored revision exceeds the supported range.");
+  }
   const metadata = await decryptVersionMetadata(deps, entry.entryId, version);
   const encryptedMetadata = await encryptSyncMetadata(
     deps.getRemoteVaultKey(),
@@ -34,12 +108,15 @@ async function createRestoreEntryVersionPayload(
     },
   );
   return {
-    entryId: entry.entryId,
-    versionId: version.versionId,
-    baseRevision: entry.revision,
-    op: version.op,
-    blobId: version.blobId,
-    encryptedMetadata,
+    sourceRevision: version.sourceRevision,
+    payload: {
+      entryId: entry.entryId,
+      versionId: version.versionId,
+      baseRevision: entry.revision,
+      op: version.op,
+      blobId: version.blobId,
+      encryptedMetadata,
+    },
   };
 }
 
@@ -59,10 +136,13 @@ export async function restoreEntryVersionForPath(
       throw new Error("Sync local changes before restoring version history.");
     }
 
-    const payload = await createRestoreEntryVersionPayload(deps, entry, version);
+    const prepared = await prepareRestore(deps, entry, version);
     await deps.withRealtimeSession(async (session) => {
-      await session.restoreEntryVersion(payload);
-      await deps.pullOnce(session);
+      const result = await session.restoreEntryVersion(prepared.payload);
+      await finishRestore(deps, session, () => {
+        verifyRestore(prepared, result);
+        return 1;
+      });
     });
   });
 }
@@ -74,9 +154,9 @@ export async function restoreDeletedEntries(
   return await deps.runLocalMutationWork(async () => {
     const store = deps.getStore();
     const failures: SyncDeletedEntryRestoreFailure[] = [];
-    const payloads: RestoreEntryVersionPayload[] = [];
+    const prepared: PreparedRestore[] = [];
 
-    await deps.withRealtimeSession(async (session) => {
+    return await deps.withRealtimeSession(async (session) => {
       for (const entry of entries) {
         const dirty = await store.getDirtyEntryMutation(entry.entryId);
         if (dirty) {
@@ -100,7 +180,7 @@ export async function restoreDeletedEntries(
         }
 
         try {
-          payloads.push(await createRestoreEntryVersionPayload(deps, entry, version));
+          prepared.push(await prepareRestore(deps, entry, version));
         } catch (error) {
           failures.push({
             entryId: entry.entryId,
@@ -109,21 +189,11 @@ export async function restoreDeletedEntries(
         }
       }
 
-      if (payloads.length === 0) {
-        return;
-      }
+      if (prepared.length === 0) return { restored: 0, failures };
 
-      const restored = await session.restoreEntryVersions(payloads);
-      const batch = summarizeBatch(restored.results);
-      for (const failure of batch.failures) failures.push(failure);
-      if (batch.accepted > 0) {
-        await deps.pullOnce(session);
-      }
+      const { results } = await session.restoreEntryVersions(prepared.map(item => item.payload));
+      const restored = await finishRestore(deps, session, () => countConfirmedRestores(prepared, results, failures));
+      return { restored, failures };
     });
-
-    return {
-      restored: entries.length - failures.length,
-      failures,
-    };
   });
 }

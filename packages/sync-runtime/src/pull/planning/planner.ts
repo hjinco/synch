@@ -84,11 +84,11 @@ export class PullManifestPlanner {
       if (!finalPath) throw new Error(`Entry state ${state.entryId}@${state.revision} has no target path.`);
       const vaultMove = pathConflict ? null : await this.planVaultMove(store, state.entryId, source, finalPath, adopted);
       const supersededPathOwner = decision === "supersede" && pathOwner?.entryId !== state.entryId ? pathOwner : null;
-      reservedPaths.add(finalPath);
+      if (!pathConflict) reservedPaths.add(finalPath);
       plans.push({ ...plan, finalPath, pathConflict, adoptedLocalEntry: adopted, vaultMove, supersededPathOwner });
     }
 
-    return { plans, deferred, superseded, skipped };
+    return { plans, deferred, superseded, skipped, reservedPaths };
   }
 
   private async collectManifest(
@@ -243,13 +243,12 @@ export class PullManifestPlanner {
   private async createPathCollisionEvent(
     entryId: string,
     path: string,
-    reservedPaths: ReadonlySet<string>,
+    reservedPaths: Set<string>,
   ): Promise<PullConflictEvent> {
     const vault = this.deps.vaultAdapter;
     const conflictPath = await getAvailableConflictCopyPath({
-      exists: async candidate => reservedPaths.has(candidate) ||
-        !!await vault.isExcludedPath?.(candidate) || await vault.exists(candidate),
-    }, path, this.deps.now);
+      exists: async candidate => !!await vault.isExcludedPath?.(candidate) || await vault.exists(candidate),
+    }, path, this.deps.now, reservedPaths);
 
     return {
       entryId,

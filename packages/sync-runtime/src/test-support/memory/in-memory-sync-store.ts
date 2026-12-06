@@ -332,6 +332,10 @@ export class InMemorySyncStore implements SyncStore {
   }
 
   async applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void> {
+    // Validate the whole batch before changing state, as the DB transaction would.
+    for (const { deleteEntry, dirty, requireBaseBlob } of updates) {
+      if (!deleteEntry && dirty && requireBaseBlob) this.assertRequiredBaseBlob(normalizePendingMutation(dirty));
+    }
     for (const update of updates) {
       if (update.deleteEntry) {
         this.entries.delete(update.entryId);
@@ -339,9 +343,6 @@ export class InMemorySyncStore implements SyncStore {
       }
       const state = this.getOrCreateEntry(update.entryId);
       if (update.dirty !== undefined) {
-        if (update.dirty && update.requireBaseBlob) {
-          this.assertRequiredBaseBlob(normalizePendingMutation(update.dirty));
-        }
         state.dirty = cloneMutation(update.dirty);
       } else if (update.clearDirty) {
         state.dirty = null;

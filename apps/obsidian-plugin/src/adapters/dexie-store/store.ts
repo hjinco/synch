@@ -258,10 +258,8 @@ export class DexieSyncStore implements SyncStore {
   }
 
   async countSyncProgress(): Promise<SyncProgressCounts> {
-    const metadata = await this.readMetadata();
-    if (hasProgressSnapshot(metadata)) {
-      return toProgressCounts(metadata);
-    }
+    const progress = cachedProgress(await this.readMetadata());
+    if (progress) return progress;
 
     return await this.db.transaction("rw", this.db.entries, this.db.metadata,
       () => this.ensureProgressSnapshot(),
@@ -565,13 +563,25 @@ export class DexieSyncStore implements SyncStore {
     await this.applyProgressDelta(getProgressDelta(before, after));
   }
 
-  private async ensureProgressSnapshot(): Promise<SyncProgressCounts> {
+  private async ensureProgressSnapshot(delta?: SyncProgressCounts): Promise<SyncProgressCounts> {
     const metadata = await this.readMetadata();
-    if (hasProgressSnapshot(metadata)) {
-      return toProgressCounts(metadata);
-    }
+    const cached = cachedProgress(metadata, delta);
+    if (cached && !delta) return cached;
 
-    const progress = calculateProgressSnapshot(await this.db.entries.toArray());
+    // Writes are already visible in this transaction. A recount includes the delta.
+    const progress = cached ?? calculateProgressSnapshot(await this.db.entries.toArray());
+    await this.saveMetadata(metadata, progress);
+    return progress;
+  }
+
+  private async applyProgressDelta(delta: SyncProgressCounts): Promise<void> {
+    if (delta.completedEntries || delta.totalEntries) await this.ensureProgressSnapshot(delta);
+  }
+
+  private async saveMetadata(
+    metadata: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor"> | null,
+    progress: SyncProgressCounts,
+  ): Promise<void> {
     await this.db.metadata.put({
       id: METADATA_ID,
       remoteVaultId: metadata?.remoteVaultId ?? null,
@@ -579,37 +589,6 @@ export class DexieSyncStore implements SyncStore {
       progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
       progressCompletedEntries: progress.completedEntries,
       progressTotalEntries: progress.totalEntries,
-    });
-    return progress;
-  }
-
-  private async applyProgressDelta(delta: SyncProgressCounts): Promise<void> {
-    if (delta.completedEntries === 0 && delta.totalEntries === 0) {
-      return;
-    }
-
-    const metadata = await this.readMetadata();
-    if (!hasProgressSnapshot(metadata)) {
-      const progress = calculateProgressSnapshot(await this.db.entries.toArray());
-      await this.db.metadata.put({
-        id: METADATA_ID,
-        remoteVaultId: metadata?.remoteVaultId ?? null,
-        lastPulledCursor: metadata?.lastPulledCursor ?? 0,
-        progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-        progressCompletedEntries: progress.completedEntries,
-        progressTotalEntries: progress.totalEntries,
-      });
-      return;
-    }
-
-    const current = toProgressCounts(metadata);
-    await this.db.metadata.put({
-      id: METADATA_ID,
-      remoteVaultId: metadata?.remoteVaultId ?? null,
-      lastPulledCursor: metadata?.lastPulledCursor ?? 0,
-      progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-      progressCompletedEntries: current.completedEntries + delta.completedEntries,
-      progressTotalEntries: current.totalEntries + delta.totalEntries,
     });
   }
 
@@ -636,43 +615,24 @@ export class DexieSyncStore implements SyncStore {
     metadata: Pick<MetadataRecord, "remoteVaultId" | "lastPulledCursor">,
   ): Promise<void> {
     await this.db.transaction("rw", this.db.entries, this.db.metadata, async () => {
-      const existing = await this.readMetadata();
-      const progress = hasProgressSnapshot(existing)
-        ? toProgressCounts(existing)
-        : await this.ensureProgressSnapshot();
-      await this.db.metadata.put({
-        id: METADATA_ID,
-        remoteVaultId: metadata.remoteVaultId,
-        lastPulledCursor: metadata.lastPulledCursor,
-        progressSnapshotVersion: PROGRESS_SNAPSHOT_VERSION,
-        progressCompletedEntries: progress.completedEntries,
-        progressTotalEntries: progress.totalEntries,
-      });
+      const progress = cachedProgress(await this.readMetadata()) ?? calculateProgressSnapshot(await this.db.entries.toArray());
+      await this.saveMetadata(metadata, progress);
     });
   }
 }
 
-function hasProgressSnapshot(
-  metadata: MetadataRecord | null | undefined,
-): metadata is MetadataRecord &
-  Required<Pick<MetadataRecord, "progressCompletedEntries" | "progressTotalEntries">> {
-  return (
-    metadata?.progressSnapshotVersion === PROGRESS_SNAPSHOT_VERSION &&
-    typeof metadata?.progressCompletedEntries === "number" &&
-    Number.isFinite(metadata.progressCompletedEntries) &&
-    typeof metadata.progressTotalEntries === "number" &&
-    Number.isFinite(metadata.progressTotalEntries)
-  );
+function validProgress(completed: number | undefined, total: number | undefined): SyncProgressCounts | null {
+  if (completed === undefined || total === undefined ||
+      !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
+      completed < 0 || completed > total) return null;
+  return { completedEntries: completed, totalEntries: total };
 }
 
-function toProgressCounts(
-  metadata: MetadataRecord &
-    Required<Pick<MetadataRecord, "progressCompletedEntries" | "progressTotalEntries">>,
-): SyncProgressCounts {
-  return {
-    completedEntries: metadata.progressCompletedEntries,
-    totalEntries: metadata.progressTotalEntries,
-  };
+function cachedProgress(metadata: MetadataRecord | null, delta?: SyncProgressCounts): SyncProgressCounts | null {
+  if (metadata?.progressSnapshotVersion !== PROGRESS_SNAPSHOT_VERSION) return null;
+  const current = validProgress(metadata.progressCompletedEntries, metadata.progressTotalEntries);
+  if (!current || !delta) return current;
+  return validProgress(current.completedEntries + delta.completedEntries, current.totalEntries + delta.totalEntries);
 }
 
 function calculateProgressSnapshot(entries: EntryRecord[]): SyncProgressCounts {

@@ -72,6 +72,44 @@ describe("SyncAutoLoop subscriptions", () => {
     expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(3);
   });
 
+  it("uses the latest watch list when storage restoration changes it synchronously", async () => {
+    const { autoLoop, sessions, onStorageStatusChange } = createSubscriptionsTest();
+    autoLoop.subscriptions.setStorageStatusWatching(true);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["old"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
+    onStorageStatusChange.mockImplementationOnce(() => {
+      autoLoop.subscriptions.setPresenceWatchEntryIds(["new"]);
+    });
+    await autoLoop.start();
+    expect(sessions[0]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["new"]);
+  });
+
+  it("unsubscribes the previous watch even if replacing its entries failed", async () => {
+    const { autoLoop, sessions } = createSubscriptionsTest();
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["old"]);
+    autoLoop.subscriptions.setPresenceWatching(true);
+    await autoLoop.start();
+    vi.mocked(sessions[0]!.watchPresence).mockImplementationOnce(() => {
+      throw new SyncRealtimeConnectionError("send failed");
+    });
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["new"]);
+    autoLoop.subscriptions.setPresenceWatching(false);
+    expect(sessions[0]!.unwatchPresence).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed watch replacement until the new list has been sent", async () => {
+    const { autoLoop, sessions } = createSubscriptionsTest();
+    autoLoop.subscriptions.setPresenceWatching(true);
+    await autoLoop.start();
+    const watch = vi.mocked(sessions[0]!.watchPresence).mockClear().mockImplementationOnce(() => {
+      throw new SyncRealtimeConnectionError("send failed");
+    });
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["new"]);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["new"]);
+    autoLoop.subscriptions.setPresenceWatchEntryIds(["new"]);
+    expect(watch.mock.calls).toEqual([[["new"]], [["new"]]]);
+  });
+
   it("retries a failed clear instead of remembering it as sent", async () => {
     const clearPresence = vi.fn()
       .mockImplementationOnce(() => { throw new SyncRealtimeConnectionError("closed"); })

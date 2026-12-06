@@ -281,6 +281,93 @@ describe("SyncAutoLoop lifecycle", () => {
     },
   );
 
+  it("queues a pull requested synchronously while a drain opens a replacement socket", async () => {
+    useTestTimers();
+    const events: string[] = [];
+    let reconnecting = false;
+    const context = createLoop({
+      onConnectionStateChange(state) {
+        if (reconnecting && state === "connecting") context.autoLoop.requestPull();
+      },
+      async pullOnce() {
+        events.push("pull");
+        await Promise.resolve();
+        events.push("applied");
+      },
+      async pushPendingMutations() {
+        events.push("push");
+        return createPushResult();
+      },
+    });
+    await context.autoLoop.start();
+    context.callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
+    reconnecting = true;
+    await context.autoLoop.syncNow();
+    expect(events).toEqual(["pull", "applied", "push", "pull", "applied"]);
+    expect(context.onError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("joins the same handshake when a connecting callback requests a session", async () => {
+    let joined: Promise<void> | undefined;
+    const context = createLoop({
+      onConnectionStateChange(state) {
+        if (state === "connecting") joined = context.autoLoop.ensureRealtimeSession();
+      },
+    });
+    await context.autoLoop.start();
+    await joined;
+    expect(context.sessions).toHaveLength(1);
+  });
+
+  it.each(["error", "reconnecting"])(
+    "does not apply the failed handshake's backoff to a restart from the %s callback",
+    async (trigger) => {
+      useTestTimers();
+      const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(new Error("offline"));
+      let restarted: Promise<boolean> | undefined;
+      function restart() {
+        context.autoLoop.stop();
+        restarted = context.autoLoop.start();
+      }
+      const context = createLoop({
+        realtimeClient: { openSession },
+        onError() {
+          if (trigger === "error") restart();
+        },
+        onConnectionStateChange(state) {
+          if (trigger === "reconnecting" && state === "reconnecting") restart();
+        },
+      });
+      await context.autoLoop.start();
+      await restarted;
+      expect(openSession).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["onError", "onRetryScheduled"] as const)(
+    "keeps a failed pull's retry timer out of a restart from %s",
+    async trigger => {
+      useTestTimers();
+      let restarted: Promise<boolean> | undefined;
+      const { autoLoop, pullOnce } = createLoop({
+        [trigger]() {
+          autoLoop.stop();
+          restarted = autoLoop.start();
+        },
+      });
+      pullOnce.mockRejectedValueOnce(new Error("connection interrupted"));
+      await autoLoop.start();
+      await autoLoop.syncNow();
+      await expect(restarted).resolves.toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      autoLoop.requestPull();
+      await autoLoop.waitForInFlightDrain();
+      expect(pullOnce).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("clears reconnect backoff when manual sync opens a replacement session", async () => {
     useTestTimers();
     const { autoLoop, callbacks, sessions } = createLoop();

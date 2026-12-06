@@ -4,7 +4,6 @@ import type {
   CommitMutationPayload,
   HelloAckMessage,
   PurgeDeletedEntryPayload,
-  RealtimeSessionState,
   RestoreEntryVersionPayload,
   SyncRealtimeSession,
 } from "./protocol";
@@ -18,22 +17,21 @@ export class SyncRealtimeApiSession implements SyncRealtimeSession {
   constructor(
     private readonly transport: SyncRealtimeSocketSession,
     hello: HelloAckMessage,
-    private readonly state: RealtimeSessionState,
   ) {
     this.serverCursor = hello.cursor;
     this.presenceSupported = hello.presenceSupported === true;
   }
 
   get storageUsedBytes(): number {
-    return this.state.storageStatus.storageUsedBytes;
+    return this.transport.state.storageStatus.storageUsedBytes;
   }
 
   get storageLimitBytes(): number {
-    return this.state.storageStatus.storageLimitBytes;
+    return this.transport.state.storageStatus.storageLimitBytes;
   }
 
   get maxFileSizeBytes(): number {
-    return this.state.policy.maxFileSizeBytes;
+    return this.transport.state.policy.maxFileSizeBytes;
   }
 
   watchStorageStatus(): void {

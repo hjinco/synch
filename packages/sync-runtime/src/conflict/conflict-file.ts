@@ -19,6 +19,7 @@ export async function getAvailableConflictCopyPath(
   writer: Pick<ConflictFileWriter, "exists">,
   path: string,
   now = Date.now,
+  reservedPaths?: Set<string>,
 ): Promise<string> {
   const timestamp = formatConflictTimestamp(now());
   const slashIndex = path.lastIndexOf("/");
@@ -32,7 +33,12 @@ export async function getAvailableConflictCopyPath(
   for (let attempt = 1; ; attempt += 1) {
     const suffix = attempt === 1 ? "" : `-${attempt}`;
     const candidate = `${baseName}${suffix}${extension}`;
-    if (!await writer.exists(candidate)) return candidate;
+    if (reservedPaths?.has(candidate)) continue;
+    // Parallel preparations can finish the same existence check before either
+    // writes its file. Check and claim the name together after the last await.
+    if (await writer.exists(candidate) || reservedPaths?.has(candidate)) continue;
+    reservedPaths?.add(candidate);
+    return candidate;
   }
 }
 

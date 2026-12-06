@@ -12,6 +12,7 @@ import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors"
 import { pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
 import { recoverStaleMutations } from "./stale";
 import { SyncSessionSubscriptions } from "./subscriptions";
+import { pendingTask } from "./task";
 import { AutoSyncTimers } from "./timers";
 
 const DEFAULT_PUSH_DEBOUNCE_MS = 100;
@@ -271,8 +272,9 @@ export class SyncAutoLoop {
     }
     if (!hasPending(status)) return;
 
-    const running = this.drainUntilIdle(run);
+    const { promise: running, start } = pendingTask();
     this.drainPromise = running;
+    start(this.drainUntilIdle(run));
     try {
       await running;
     } finally {
@@ -322,7 +324,7 @@ export class SyncAutoLoop {
         const session = this.connection.session;
         if (!session) {
           this.schedule.requeue();
-          if (!this.timers.has("reconnect")) this.scheduleSyncRetry();
+          if (!this.timers.has("reconnect")) this.scheduleSyncRetry(run);
           return;
         }
         await this.runBatch(run, session, first);
@@ -335,7 +337,7 @@ export class SyncAutoLoop {
         if (!isRealtimeConnectionError(error) && !(error instanceof DeviceFileRulesChangedError)) {
           this.handleError(error);
         }
-        this.scheduleSyncRetry();
+        this.scheduleSyncRetry(run);
         return;
       }
     }
@@ -377,8 +379,8 @@ export class SyncAutoLoop {
     }
   }
 
-  private scheduleSyncRetry(): void {
-    if (!this.isActive() || this.timers.has("syncRetry")) {
+  private scheduleSyncRetry(run: number): void {
+    if (!this.schedule.isCurrent(run) || this.timers.has("syncRetry")) {
       return;
     }
 
@@ -390,7 +392,6 @@ export class SyncAutoLoop {
     const baseDelay = this.deps.syncRetryBaseDelayMs ?? DEFAULT_SYNC_RETRY_BASE_DELAY_MS;
     const maxDelay = this.deps.syncRetryMaxDelayMs ?? DEFAULT_SYNC_RETRY_MAX_DELAY_MS;
     const retry = this.schedule.nextRetry(baseDelay, maxDelay);
-    this.deps.onRetryScheduled?.(retry);
     this.timers.set("syncRetry", () => {
       const status = this.schedule.status();
       if (!status.active || !hasPending(status)) {
@@ -400,6 +401,7 @@ export class SyncAutoLoop {
       this.deps.onSyncScheduled?.();
       void this.drain();
     }, retry.delayMs);
+    this.deps.onRetryScheduled?.(retry);
   }
 
   private resetSyncRetry(): void {

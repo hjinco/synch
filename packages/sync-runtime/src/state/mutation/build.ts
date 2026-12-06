@@ -1,10 +1,10 @@
 import type { LocalFileStat } from "../../entries";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../../crypto/crypto";
-import type { SyncMutationStore } from "../../store/ports";
+import type { SyncReconcileStore } from "../../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/records";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 
-type PendingMutationWriter = Pick<SyncMutationStore, "replaceDirtyEntry">;
+type PendingMutationWriter = Pick<SyncReconcileStore, "applyReconcileEntryUpdates">;
 
 type MutationContent = Pick<LocalSyncEntryRow, "deleted" | "blobId" | "hash">;
 type MutationBase = MutationContent & Pick<RemoteSyncEntryRow, "revision">;
@@ -49,7 +49,7 @@ export async function queueLocalFileUpsert(
   const metadataCrypto = createSyncCryptoContext(input.remoteVaultKey);
   try {
     const update = await buildLocalFileUpsert({ ...input, metadataCrypto }, localPath, stat);
-    await store.replaceDirtyEntry(update.dirty, { requireBaseBlob: update.requireBaseBlob });
+    await store.applyReconcileEntryUpdates([update]);
     return update;
   } finally {
     metadataCrypto.dispose();
@@ -85,12 +85,12 @@ export async function buildLocalMutation(
 export async function queueLocalDeleteMutation(
   store: PendingMutationWriter,
   input: LocalDelete & { remoteVaultKey: Uint8Array },
-): Promise<PendingMutationRow> {
+  local: LocalSyncEntryRow,
+): Promise<void> {
   const metadataCrypto = createSyncCryptoContext(input.remoteVaultKey);
   try {
-    const mutation = await buildLocalMutation({ ...input, metadataCrypto });
-    await store.replaceDirtyEntry(mutation);
-    return mutation;
+    const dirty = await buildLocalMutation({ ...input, metadataCrypto });
+    await store.applyReconcileEntryUpdates([{ entryId: local.entryId, local, dirty }]);
   } finally {
     metadataCrypto.dispose();
   }

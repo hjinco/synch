@@ -27,6 +27,28 @@ import {
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
 describe("SyncPushService stale revisions", () => {
+  it.for([
+    { baseRevision: 9, revision: 9 },
+    { baseRevision: 9, revision: 11 },
+    { baseRevision: Number.MAX_SAFE_INTEGER, revision: Number.MAX_SAFE_INTEGER + 1 },
+  ])("preserves the pending mutation and cursor for invalid revision $revision", async ({ baseRevision, revision }, { store }) => {
+    await store.setCursor(7);
+    await queueMutation(store, {
+      mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
+      baseRevision, blobId: null, hash: null,
+    });
+    const before = await store.getEntryStateById("note");
+    const session = createPushSession(async () => ({
+      entryId: "note", cursor: 8, revision,
+    }));
+    const failures: string[] = [];
+    const service = createPushService(store, { onFileSyncFailed: event => failures.push(event.reason) });
+    await expect(service.pushPendingMutations(session)).rejects.toThrow("Invalid accepted push revision");
+    expect(failures).toEqual(["commit_failed"]);
+    expect(await store.getEntryStateById("note")).toEqual(before);
+    expect(await store.getCursor()).toBe(7);
+  });
+
   it("keeps a pending delete when the server sends string revisions", async ({ store }) => {
     await queueMutation(store, {
       mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",

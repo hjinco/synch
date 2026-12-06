@@ -8,6 +8,51 @@ import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
 
 describe("SyncPushService drain: batching", () => {
+  it("keeps the entire batch pending after ambiguous replies and accepts a reordered replay", async ({ store }) => {
+    for (const [createdAt, id] of ["first", "second"].entries()) {
+      await queueMutation(store, {
+        entryId: id, mutationId: id, path: id + ".md", op: "delete", baseRevision: createdAt + 1,
+        blobId: null, hash: null, createdAt,
+      });
+    }
+    const before = await store.listDirtyEntries();
+    const completed = vi.fn();
+    const service = createPushService(store, { onFileSyncCompleted: completed });
+    const invalid = [
+      ["duplicate", "Duplicate push commit result"],
+      ["wrongOwner", "Push commit result belongs to another entry"],
+      ["missing", "Commit batch did not include"],
+      ["extra", "Unexpected push commit result"],
+      ["unsafeCursor", "Invalid accepted push cursor"],
+    ] as const;
+    const session = (reply: typeof invalid[number][0] | "replay") => createPushSession(
+      async () => { throw new Error("Expected a batch"); },
+      async mutations => {
+        const results = mutations.map(({ mutationId, entryId, baseRevision }, i) => ({
+          status: "accepted" as const, mutationId, entryId, revision: baseRevision + 1, cursor: i + 1,
+        }));
+        if (reply === "duplicate") results.push(results[0]);
+        if (reply === "wrongOwner") results[1].entryId = results[0].entryId;
+        if (reply === "missing") results.pop();
+        if (reply === "extra") results.push({ ...results[0], mutationId: "unrequested" });
+        if (reply === "unsafeCursor") results[1].cursor = Number.MAX_SAFE_INTEGER + 1;
+        return { cursor: 2, results: results.reverse() };
+      },
+    );
+    for (const [reply, message] of invalid) {
+      await expect(service.pushPendingMutations(session(reply))).rejects.toThrow(message);
+      expect(await store.listDirtyEntries()).toEqual(before);
+      expect(await store.getCursor()).toBe(0);
+      expect(completed).not.toHaveBeenCalled();
+    }
+    await expect(service.pushPendingMutations(session("replay"))).resolves.toMatchObject({
+      cursor: 2, mutationsPushed: 2, filesDeleted: 2,
+    });
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getCursor()).toBe(2);
+    expect(completed).toHaveBeenCalledTimes(2);
+  });
+
   it("drains more than 1000 mutations and reports all completed work", async ({ store }) => {
     const mutationCount = 1_001;
     const body = new TextEncoder().encode("body");

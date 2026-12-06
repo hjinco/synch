@@ -97,7 +97,7 @@ describe("SynchPluginController readiness reconciliation", () => {
         queueMicrotask(() => this.dispatchEvent(new Event("open")));
       }
       send(data: string): void {
-        const { type, requestId } = JSON.parse(data);
+        const { type, requestId, entryId } = JSON.parse(data);
         const reply = (body: object) => this.dispatchEvent(new MessageEvent("message", {
           data: JSON.stringify({ ...body, requestId }),
         }));
@@ -107,7 +107,9 @@ describe("SynchPluginController readiness reconciliation", () => {
             storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000 } }));
         } else if (type === "list_entry_versions") {
           pageRequested.resolve();
-          void sendPage.promise.then(() => reply({ type: "entry_versions_listed", versions: [], hasMore: false, nextBefore: null }));
+          void sendPage.promise.then(() => reply({
+            type: "entry_versions_listed", entryId, versions: [], hasMore: false, nextBefore: null,
+          }));
         }
       }
       close(): void {

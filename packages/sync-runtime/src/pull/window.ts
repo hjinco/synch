@@ -35,15 +35,13 @@ export class PullEntryStateApplier {
   private readonly application: ApplyGroup;
   private readonly blobPreparer: PullBlobPreparer;
   private readonly manifestPlanner: PullManifestPlanner;
-  private readonly pendingMutations: PullPendingMutationHandler;
   private readonly localFiles: PullLocalFileSnapshots;
 
   constructor(private readonly deps: PullEntryStateApplierDeps, private readonly writeRecovery: WriteRecovery) {
     this.blobPreparer = new PullBlobPreparer(deps);
     this.manifestPlanner = new PullManifestPlanner(deps);
-    this.pendingMutations = new PullPendingMutationHandler(deps);
     this.localFiles = new PullLocalFileSnapshots(deps);
-    this.application = new ApplyGroup(deps, writeRecovery, this.localFiles, this.pendingMutations);
+    this.application = new ApplyGroup(deps, writeRecovery, this.localFiles);
   }
 
   async applyManifestWindow(
@@ -83,7 +81,7 @@ export class PullEntryStateApplier {
     completed: Set<string>,
     totals: PullEntryStateApplyResult,
   ): Promise<PullEntryStateManifestItem[]> {
-    const { plans, deferred, superseded, skipped } = await this.manifestPlanner.planManifest(
+    const { plans, deferred, superseded, skipped, reservedPaths } = await this.manifestPlanner.planManifest(
       store, manifest, { finalWindow: options.finalWindow, appliedEntryIds: completed, selection: options.selection },
     );
     // A replica may have been edited since a partial pull committed this entry
@@ -135,6 +133,7 @@ export class PullEntryStateApplier {
         },
       });
     }
+    const pendingMutations = new PullPendingMutationHandler(this.deps, reservedPaths);
     let needsReplan = false;
     await runPullPreparationPipeline({
       groups,
@@ -147,7 +146,7 @@ export class PullEntryStateApplier {
           const localFiles = await this.localFiles.capture(pathsToSnapshot, reservation);
           if (await this.localFiles.recordUnobservedEdits(store, prepared.plans, localFiles, reservation)) return null;
           await prepareApplicationGroup(
-            this.blobPreparer, this.pendingMutations, this.deps.vaultAdapter,
+            this.blobPreparer, pendingMutations, this.deps.vaultAdapter,
             store, token, prepared, reservation, options,
           );
           for (const conflict of prepared.conflictCopies) {

@@ -9,4 +9,17 @@
 
 ## Fixed
 
+- Synch now queues sync requests that arrive during reconnection so two updates cannot apply to the same vault at once.
+- Synch now detects connections that close during setup and keeps storage limit changes that arrive immediately after connecting.
+- A pending connection check no longer hides the server’s reason for ending a sync session.
+- Synch now recalculates sync progress if saved counts are invalid, such as when the completed count exceeds the total.
+- If Synch cannot save a local edit or deletion, it keeps the previous file record and pending edit together.
+- Version history now reports incomplete or mismatched restore and permanent deletion results as errors. If Synch cannot confirm a restore, it checks for files the server already restored.
+- Previewing a deleted note stops with an error if the server repeats a page of versions.
+- When cursor sharing ends, Synch now unsubscribes from earlier notes even if the last update to the open notes failed.
+- Restarting sync after a connection error no longer waits for the previous session’s retry timer.
+- Reapplying vault settings now skips reserved folders inside themes and snippets so other settings can still sync.
 - Closing the plugin now cancels pending server connections, even when the server stops responding.
+- Sync keeps local changes queued if the server sends an invalid revision, repeats an upload confirmation, or confirms the wrong file.
+- Sync gives local and remote conflict copies distinct names when both need to be saved at the same time.
+- If Sync cannot apply downloaded changes, it restores pending edits even when it encounters an error reporting the failure.

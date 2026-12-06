@@ -62,6 +62,14 @@ describe("SyncVersionHistoryService", () => {
     expect(withRealtimeSession).not.toHaveBeenCalled();
   });
 
+  it("rejects a history page for a different active entry", async ({ store }) => {
+    await store.upsertEntry(activeEntry);
+    const session = testSession({ listEntryVersions: deletedHistory() });
+    const service = createService(store, { withRealtimeSession: work => work(session) });
+    await expect(service.listEntryVersionsForPath("Folder/active.md", null, 25))
+      .rejects.toThrow("different entry");
+  });
+
   it("lists server deleted entries as decrypted pages", async ({ store }) => {
     const encryptedMetadata = await encryptTestMetadata({
       entryId: "entry-deleted",
@@ -147,6 +155,97 @@ describe("SyncVersionHistoryService", () => {
       }),
     ]);
     expect(pullOnce).toHaveBeenCalledWith(session);
+  });
+
+  it("requests one recovery pull when a restore confirmation is missing", async ({ store }) => {
+    const version = await createEntryVersion({ entryId: "entry-deleted" });
+    const restoreEntryVersions = vi.fn(async () => ({ cursor: 4, results: [] }));
+    const session = testSession({
+      listEntryVersions: deletedHistory(version),
+      restoreEntryVersions,
+    });
+    const pullOnce = vi.fn();
+    const recoverUnconfirmedRestore = vi.fn();
+    const service = createService(store, {
+      pullOnce,
+      recoverUnconfirmedRestore,
+      withRealtimeSession: work => work(session),
+    });
+    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
+      .rejects.toThrow("Restore results do not match");
+    expect(restoreEntryVersions).toHaveBeenCalledOnce();
+    expect(recoverUnconfirmedRestore).toHaveBeenCalledExactlyOnceWith(session);
+    expect(pullOnce).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    { entryId: "other" },
+    { restoredFromVersionId: "other" },
+    { restoredFromRevision: 1 },
+    { revision: 5 },
+  ])("requests recovery and reports a mismatched active restore (%o)", async (mismatch, { store }) => {
+    await store.upsertEntry(activeEntry);
+    const session = testSession({
+      restoreEntryVersion: async () => ({
+        entryId: "entry-active", restoredFromVersionId: "version-old", restoredFromRevision: 2,
+        revision: 4, cursor: 4, ...mismatch,
+      }),
+    });
+    const pullOnce = vi.fn();
+    const recoverUnconfirmedRestore = vi.fn();
+    const service = createService(store, { pullOnce, recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
+      .rejects.toThrow("Restore confirmation does not match");
+    expect(recoverUnconfirmedRestore).toHaveBeenCalledExactlyOnceWith(session);
+    expect(pullOnce).not.toHaveBeenCalled();
+  });
+
+  it("preserves the confirmation error if the recovery pull also fails", async ({ store }) => {
+    const version = await createEntryVersion({ entryId: "entry-deleted" });
+    const session = testSession({
+      listEntryVersions: deletedHistory(version),
+      restoreEntryVersions: async () => ({ cursor: 4, results: [] }),
+    });
+    const pullError = new Error("offline");
+    const recoverUnconfirmedRestore = vi.fn().mockRejectedValue(pullError);
+    const service = createService(store, { recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
+      .rejects.toMatchObject({ message: expect.stringContaining("Restore results do not match"), pullError });
+    expect(recoverUnconfirmedRestore).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a rejected restore as a per-file failure without pulling", async ({ store }) => {
+    const version = await createEntryVersion({ entryId: "entry-deleted" });
+    const session = testSession({
+      listEntryVersions: deletedHistory(version),
+      restoreEntryVersions: async () => ({
+        cursor: 4,
+        results: [{
+          status: "rejected", entryId: "entry-deleted", versionId: version.versionId,
+          code: "stale_revision", message: "revision changed",
+        }],
+      }),
+    });
+    const pullOnce = vi.fn();
+    const recoverUnconfirmedRestore = vi.fn();
+    const service = createService(store, { pullOnce, recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).resolves.toEqual({
+      restored: 0, failures: [{ entryId: "entry-deleted", message: "revision changed" }],
+    });
+    expect(pullOnce).not.toHaveBeenCalled();
+    expect(recoverUnconfirmedRestore).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    { results: [] },
+    { results: [{ status: "accepted" as const, entryId: "other" }] },
+  ])("rejects incomplete or mismatched purge confirmations (%o)", async (reply, { store }) => {
+    const session = testSession({
+      purgeDeletedEntries: async () => reply,
+    });
+    const service = createService(store, { withRealtimeSession: work => work(session) });
+    await expect(service.purgeDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
+      .rejects.toThrow("Purge results do not match");
   });
 
   it("purges deleted entries through the realtime session", async ({ store }) => {
@@ -305,11 +404,27 @@ describe("SyncVersionHistoryService", () => {
     });
   }
 
-  it("follows the history cursor to preview the newest upsert after a page of deletions", async ({ store }) => {
+  it("stops a deleted preview when the server repeats a page cursor", async ({ store }) => {
+    const cursor = { capturedAt: 300, versionId: "version-delete" };
+    let pages = 0;
+    const session = testSession({
+      listEntryVersions: async ({ entryId }) => {
+        if (++pages > 2) throw new Error("unexpected extra page");
+        return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
+      },
+    });
+    const service = createService(store, { withRealtimeSession: work => work(session) });
+    await expect(service.previewDeletedEntry("entry-deleted", "deleted.md"))
+      .rejects.toThrow("cursor that did not advance");
+    expect(pages).toBe(2);
+  });
+
+  it("follows tied history cursors to preview the newest upsert after deletions", async ({ store }) => {
     await store.upsertEntry(deletedEntry);
     const body = "deleted body";
     const version = await createEntryVersion({ entryId: "entry-deleted", path: "Folder/deleted.md", body });
     const cursor = { capturedAt: deletedVersion.capturedAt, versionId: deletedVersion.versionId };
+    const older = { ...cursor, versionId: "a" };
     let page = 0;
     const session = testSession({
       listEntryVersions: async ({ entryId, before }) => {
@@ -317,7 +432,11 @@ describe("SyncVersionHistoryService", () => {
           expect(before).toBeNull();
           return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
         }
-        expect(before).toEqual(cursor);
+        if (page === 2) {
+          expect(before).toEqual(cursor);
+          return { entryId, versions: [{ ...deletedVersion, ...older }], hasMore: true, nextBefore: older };
+        }
+        expect(before).toEqual(older);
         return { entryId, versions: [version], hasMore: false, nextBefore: null };
       },
     });
@@ -458,6 +577,7 @@ function createService(
     withRealtimeSession: async (work) => await work(testSession({})),
     runLocalMutationWork: async (work) => await work(),
     pullOnce: vi.fn(),
+    recoverUnconfirmedRestore: vi.fn(),
     ...overrides,
   });
 }

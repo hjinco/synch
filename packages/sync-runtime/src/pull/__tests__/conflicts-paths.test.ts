@@ -376,6 +376,29 @@ describe("SyncPullService path conflicts", () => {
     ]);
   });
 
+  for (const atomicWrites of [false, true]) {
+    it(`keeps local and remote copies with the same proposed name (atomicWrites=${atomicWrites})`, async ({ store }) => {
+      const adapter = { ...createVaultAdapter({ [sharedPath]: "local" }), atomicWrites };
+      await seedUnpushedFile(store, await hashText("local"));
+      const { session, blobClient } = await servePage(3, [
+        { ...testFile("remote-a", sharedPath), cursor: 2, body: "first" },
+        { ...testFile("remote-b", sharedPath), cursor: 3, body: "second" },
+      ]);
+      const conflicts: PullConflictSummary[] = [];
+      const service = createPullService(store, adapter, {
+        blobClient, now: conflictTimestamp, onConflict: collectConflicts(conflicts),
+      });
+
+      await service.pullOnce(session);
+      const localCopy = conflictPath.replace(".md", "-2.md");
+      expect(adapter.text(sharedPath)).toBe("first");
+      expect(adapter.text(conflictPath)).toBe("second");
+      expect(adapter.text(localCopy)).toBe("local");
+      expect(conflicts.map(event => event.conflictPath).sort()).toEqual([conflictPath, localCopy].sort());
+      expect(await store.listDirtyEntries()).toEqual([]);
+    });
+  }
+
   it("adopts the remote identity but preserves differing unpushed local content as a conflict copy", async ({
     store,
   }) => {

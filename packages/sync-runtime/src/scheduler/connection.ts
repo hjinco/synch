@@ -13,6 +13,7 @@ import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors"
 import { assertServerCursor } from "./isolated-session";
 import { SyncSessionSubscriptions } from "./subscriptions";
 import { AutoSyncTimers } from "./timers";
+import { pendingTask } from "./task";
 
 const DEFAULT_RECONNECT_DELAY_MS = 3_000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
@@ -55,10 +56,11 @@ export class RealtimeConnection {
   get connecting() { return this.connectAttempt?.promise; }
 
   detach(): SyncRealtimeSession | null {
-    this.lifetime.abort();
-    this.lifetime = new AbortController();
+    const lifetime = this.lifetime;
     const session = this.realtimeSession;
+    this.lifetime = new AbortController();
     this.realtimeSession = null;
+    lifetime.abort();
     return session;
   }
 
@@ -69,12 +71,13 @@ export class RealtimeConnection {
     while (this.schedule.isCurrent(run)) {
       // The socket is assigned before initialization finishes. Every caller
       // must join that initialization before treating the session as ready.
-      if (!this.connectAttempt && this.realtimeSession) return;
-      const attempt = this.connectAttempt ?? {
-        signal: this.lifetime.signal,
-        promise: this.openRealtimeSession(this.lifetime.signal),
-      };
-      this.connectAttempt = attempt;
+      let attempt = this.connectAttempt;
+      if (!attempt) {
+        if (this.realtimeSession) return;
+        const { promise, start } = pendingTask();
+        attempt = this.connectAttempt = { signal: this.lifetime.signal, promise };
+        start(this.openRealtimeSession(attempt.signal));
+      }
       try {
         await attempt.promise;
       } finally {
@@ -153,6 +156,7 @@ export class RealtimeConnection {
     let session: SyncRealtimeSession | null = null;
     try {
       this.dispatch("connect");
+      if (!this.isCurrentConnection(signal)) return;
       const store = this.deps.getSyncStore();
       if (!store) {
         throw new Error("Sync store is not initialized.");
@@ -187,8 +191,9 @@ export class RealtimeConnection {
       if (needsPull) {
         this.host.queue("pull");
       }
+      if (!this.isCurrentConnection(signal)) return;
       this.dispatch("connected");
-      this.host.onConnected();
+      if (this.isCurrentConnection(signal)) this.host.onConnected();
     } catch (error) {
       if (!this.isCurrentConnection(signal)) return;
       // Invalidate callbacks before closing; close may synchronously emit events.
@@ -197,26 +202,26 @@ export class RealtimeConnection {
         this.subscriptions.disconnect();
         session.close();
       }
-      if (this.host.handleTerminalError(error)) return;
+      if (!this.schedule.isCurrent(run) || this.host.handleTerminalError(error)) return;
       if (!isRealtimeConnectionError(error)) {
         this.host.handleError(error);
       }
-      this.scheduleReconnect();
+      this.scheduleReconnect(run);
     }
   }
 
-  private scheduleReconnect(): void {
-    if (!this.schedule.active() || this.timers.has("reconnect")) {
+  private scheduleReconnect(run: number): void {
+    if (!this.schedule.isCurrent(run) || this.timers.has("reconnect")) {
       return;
     }
 
-    this.dispatch("reconnect");
     const baseDelay = this.deps.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
     const maxDelay = this.deps.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
     const delay = this.schedule.nextReconnect(baseDelay, maxDelay);
     this.timers.set("reconnect", () => {
       void this.ensureRealtimeSession();
     }, delay);
+    this.dispatch("reconnect");
   }
 
   private markRealtimeDisconnected(scheduleReconnect = true): void {
@@ -224,11 +229,12 @@ export class RealtimeConnection {
       return;
     }
 
+    const run = this.schedule.status().generation;
     const session = this.detach();
     this.subscriptions.disconnect();
     session?.close();
     if (scheduleReconnect) {
-      this.scheduleReconnect();
+      this.scheduleReconnect(run);
     }
   }
 

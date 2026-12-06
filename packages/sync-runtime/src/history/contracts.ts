@@ -19,6 +19,7 @@ export interface SyncVersionHistoryServiceDeps extends SyncContentRuntimeDeps {
   ) => Promise<T>;
   runLocalMutationWork: <T>(work: () => Promise<T>) => Promise<T>;
   pullOnce: (session: SyncRealtimeSession) => Promise<void>;
+  recoverUnconfirmedRestore: (session: SyncRealtimeSession) => Promise<void>;
 }
 
 export interface SyncVersionHistoryStore

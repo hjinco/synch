@@ -532,9 +532,9 @@ describe("local edits overlapping remote sync", () => {
     test.adapter.files.set("note.md", encode(test.local));
     const saving = createDeferred();
     const release = createDeferred();
-    const replace = test.store.replaceDirtyEntry.bind(test.store);
-    vi.spyOn(test.store, "replaceDirtyEntry").mockImplementationOnce(async (...args) => {
-      expect(args[0].baseRevision).toBe(2);
+    const replace = test.store.applyReconcileEntryUpdates.bind(test.store);
+    vi.spyOn(test.store, "applyReconcileEntryUpdates").mockImplementationOnce(async (...args) => {
+      expect(args[0][0]?.dirty?.baseRevision).toBe(2);
       saving.resolve();
       await release.promise;
       await replace(...args);
@@ -682,8 +682,8 @@ describe("local edits overlapping remote sync", () => {
     const test = await fixture();
     const saving = createDeferred();
     const release = createDeferred();
-    const replace = test.store.replaceDirtyEntry.bind(test.store);
-    vi.spyOn(test.store, "replaceDirtyEntry").mockImplementationOnce(async (...args) => {
+    const replace = test.store.applyReconcileEntryUpdates.bind(test.store);
+    vi.spyOn(test.store, "applyReconcileEntryUpdates").mockImplementationOnce(async (...args) => {
       saving.resolve();
       await release.promise;
       await replace(...args);

@@ -155,6 +155,11 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     withRealtimeSession: (work) => loop.withHistorySession(work),
     runLocalMutationWork: work => operations.runHistoryMutation(work, () => loop.assertOpen()),
     pullOnce: operations.pullForHistory,
+    async recoverUnconfirmedRestore(session) {
+      if (loop.isActive()) return loop.requestPull();
+      // An isolated history session closes as soon as the operation returns.
+      await operations.pullForHistory(session);
+    },
   });
   const polling = new ReconcilePolling({
     active: () => loop.isActive(),

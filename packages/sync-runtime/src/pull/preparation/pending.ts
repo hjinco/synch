@@ -4,7 +4,6 @@ import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { PendingMutationRow } from "../../store/records";
-import { writeVaultBinary } from "../../vault/vault-writer";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
 import type { PlannedEntryState, PreparedConflictCopy, PreparedEntryBlob, PreparedPendingConflict } from "../types";
 import { preparePendingTextMerge } from "./text-merge";
@@ -12,8 +11,8 @@ import { preparePendingTextMerge } from "./text-merge";
 export class PullPendingMutationHandler {
   constructor(private readonly deps: Pick<PullEntryStateApplierDeps,
     "contentRuntime" | "getRemoteVaultKey" | "vaultAdapter" | "isDeviceFileExcluded" |
-    "shouldUseLatestRemoteVersion" | "getConflictPolicy" | "now" | "onConflict"
-  >) {}
+    "shouldUseLatestRemoteVersion" | "getConflictPolicy" | "now"
+  >, private readonly reservedPaths: Set<string>) {}
 
   async prepareConflictingPendingMutations(
     store: PullEntryStateStore,
@@ -106,6 +105,7 @@ export class PullPendingMutationHandler {
         this.deps.vaultAdapter,
         path,
         this.deps.now,
+        this.reservedPaths,
       );
     }
 
@@ -117,22 +117,6 @@ export class PullPendingMutationHandler {
       conflictPath,
     };
     return { pending, event, conflictBytes };
-  }
-
-  async applyPreparedPendingConflict(
-    store: PullEntryStateStore,
-    prepared: PreparedConflictCopy,
-  ): Promise<void> {
-    if (prepared.event.conflictPath && prepared.conflictBytes) {
-      await writeVaultBinary(
-        this.deps.vaultAdapter,
-        prepared.event.conflictPath,
-        prepared.conflictBytes,
-      );
-    }
-
-    await store.clearDirtyEntryByMutationId(prepared.pending.mutationId);
-    this.deps.onConflict?.(prepared.event);
   }
 
   private async findConflictingPendingMutation(

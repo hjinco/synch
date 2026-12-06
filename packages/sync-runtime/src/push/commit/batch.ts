@@ -2,14 +2,14 @@ import { applyAcceptedPushBatch } from "./acceptance";
 import { isCurrentMutation } from "../../store/mutation-version";
 import type { FileSyncCallbacks } from "../../diagnostics/file-transfer";
 import { SyncWorkProgress } from "../../diagnostics/work-progress";
-import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
+import type { CommitMutationBatchResult, SyncRealtimeSession } from "../../remote/realtime/protocol";
 import { syncStateCoordinator, syncStateKeys, withSyncState } from "../../state/concurrency/coordinator";
 import type { AcceptedPushMutationRow, PendingMutationRow } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { createAliasLookup } from "../../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultPathAliases, SyncVaultScanner } from "../../vault/ports";
 import type { PreparedPushMutation } from "../types";
-import type { RejectedCommit } from "./protocol";
+import { matchCommitResults, type RejectedCommit } from "./protocol";
 import type { PushMutationCommitter } from "./committer";
 
 export interface Committable {
@@ -101,7 +101,7 @@ export async function commitBatch({
   progress: Pick<SyncWorkProgress, "complete">;
 }) {
   const accepted: Array<{ mutation: PendingMutationRow; acceptedCursor: number }> = [];
-  let committed;
+  let matched: CommitMutationBatchResult[];
   try {
     await Promise.all(committable.flatMap(({ prepared: { upload } }) =>
       upload ? [upload.transfer.start("commit")] : [],
@@ -113,9 +113,9 @@ export async function commitBatch({
       if (!committable.length) return { accepted, rejected: [] };
     }
     for (const { path } of committable) assertUploadAllowed(path);
-    committed = await session.commitMutations(
-      committable.map(({ prepared }) => prepared.commitPayload),
-    );
+    const mutations = committable.map(({ prepared }) => prepared.commitPayload);
+    const committed = await session.commitMutations(mutations);
+    matched = matchCommitResults(mutations, committed.results);
   } catch (error) {
     for (const { mutation, path, prepared } of committable) {
       prepared.upload?.transfer.end("commit", false);
@@ -127,9 +127,6 @@ export async function commitBatch({
     }
     throw error;
   }
-  const resultsByMutationId = new Map(
-    committed.results.map((result) => [result.mutationId, result]),
-  );
 
   const acceptedPushMutations: AcceptedPushMutationRow[] = [];
   const rejectedPushMutations: Array<{
@@ -137,12 +134,9 @@ export async function commitBatch({
     result: RejectedCommit;
     path: string;
   }> = [];
-  for (const { mutation, prepared, path } of committable) {
-    const batchResult = resultsByMutationId.get(mutation.mutationId);
-    prepared.upload?.transfer.end("commit", batchResult?.status === "accepted");
-    if (!batchResult) {
-      throw new Error(`Commit batch did not include ${mutation.mutationId}.`);
-    }
+  for (const [index, { mutation, prepared, path }] of committable.entries()) {
+    const batchResult = matched[index];
+    prepared.upload?.transfer.end("commit", batchResult.status === "accepted");
 
     if (batchResult.status === "accepted") {
       const acceptedPushMutation =

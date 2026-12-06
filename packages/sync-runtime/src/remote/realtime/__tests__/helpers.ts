@@ -37,6 +37,7 @@ export function realtimeCallbacks(overrides: Partial<SyncRealtimeCallbacks> = {}
 export async function openRealtimeSession(
   input: {
     socket?: MockWebSocket;
+    afterHello?: (socket: MockWebSocket) => void;
     callbacks?: Partial<SyncRealtimeCallbacks>;
     clientOptions?: Partial<SyncRealtimeClientOptions>;
     helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
@@ -77,6 +78,7 @@ export async function openRealtimeSession(
       : { presenceSupported: input.helloPresenceSupported ?? true }),
   });
 
+  input.afterHello?.(socket);
   return { socket, session: await openPromise };
 }
 

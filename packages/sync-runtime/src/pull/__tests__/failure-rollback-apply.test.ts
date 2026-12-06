@@ -7,6 +7,7 @@ import {
   createPullService,
   createVaultAdapter,
   hashText,
+  remotePage,
   seedPendingEdit,
   servePage,
 } from "../../test-support/scenarios/pull";
@@ -20,10 +21,10 @@ async function pendingMerge(store: SyncStore, remoteBody: string) {
   const localHash = await hashText(localBody);
   const adapter = createVaultAdapter({ [path]: localBody });
   await seedPendingEdit(store, "Title\n\noriginal line\n", localHash, { path, mutationId: "mutation-note" });
-  const { session, blobClient } = await servePage(3, [
-    { entryId: "entry-note", revision: 3, blobId: "blob-remote", path, body: remoteBody },
-  ]);
-  return { adapter, localHash, session, blobClient };
+  const change = { entryId: "entry-note", revision: 3, blobId: "blob-remote", path };
+  const { session, blobClient } = await servePage(3, [{ ...change, body: remoteBody }]);
+  const replay = () => remotePage(3, [{ ...change, text: remoteBody }]);
+  return { adapter, localHash, session, blobClient, replay };
 }
 
 async function expectOriginalPendingEdit(store: SyncStore, localHash: string) {
@@ -78,6 +79,27 @@ describe("SyncPullService failure rollback: apply", () => {
     await expect(service.pullOnce(session)).rejects.toThrow("simulated dirty rebase failure");
     expect(adapter.text(path)).toBe(mergedBody);
     await expectOriginalPendingEdit(store, localHash);
+  });
+
+  it("restores the original pending edit even if reporting the failure throws", async ({ store }) => {
+    const { adapter, localHash, session, blobClient, replay } = await pendingMerge(store, cleanMerge);
+    vi.spyOn(store, "replaceDirtyEntry").mockRejectedValueOnce(new Error("rebase failed"));
+    const service = createPullService(store, adapter, {
+      blobClient,
+      onFileSyncFailed: () => { throw new Error("notification failed"); },
+    });
+
+    await expect(service.pullOnce(session)).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: "rebase failed" }),
+      notificationError: expect.objectContaining({ message: "notification failed" }),
+    });
+    await expectOriginalPendingEdit(store, localHash);
+    expect(adapter.text(path)).toBe(mergedBody);
+    expect(await store.textMerges.listEntryIds()).toEqual(["entry-note"]);
+
+    await service.pullOnce(await replay());
+    expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ baseRevision: 3 });
+    expect(await store.textMerges.listEntryIds()).toEqual([]);
   });
 
   it("preserves completed independent groups when a later group write fails", async ({ store }) => {

@@ -1,9 +1,7 @@
 import { decryptSyncMetadata } from "../crypto/crypto";
 import type {
   DeletedEntryPageCursor,
-  PurgeDeletedEntryBatchResult,
   PurgeDeletedEntryPayload,
-  RestoreEntryVersionBatchResult,
 } from "../remote/realtime/protocol";
 import type {
   SyncDeletedEntriesPage,
@@ -52,22 +50,15 @@ export async function purgeDeletedEntries(
 ): Promise<SyncDeletedEntriesPurgeResult> {
   return await deps.withRealtimeSession(async (session) => {
     const { results } = await session.purgeDeletedEntries(entries);
-    const { accepted: purged, failures } = summarizeBatch(results);
-    return { purged, failures };
-  });
-}
-
-export function summarizeBatch(
-  results: readonly (PurgeDeletedEntryBatchResult | RestoreEntryVersionBatchResult)[],
-) {
-  let accepted = 0;
-  const failures: SyncDeletedEntriesPurgeResult["failures"] = [];
-  for (const result of results) {
-    if (result.status === "accepted") {
-      accepted++;
-    } else if (result.status === "rejected") {
+    const mismatch = "Purge results do not match the submitted entries.";
+    if (results.length !== entries.length) throw new Error(mismatch);
+    const failures: SyncDeletedEntriesPurgeResult["failures"] = [];
+    for (const [index, result] of results.entries()) {
+      if (result.entryId !== entries[index].entryId) throw new Error(mismatch);
+      if (result.status === "accepted") continue;
+      if (result.status !== "rejected" || typeof result.message !== "string") throw new Error(mismatch);
       failures.push({ entryId: result.entryId, message: result.message });
     }
-  }
-  return { accepted, failures };
+    return { purged: results.length - failures.length, failures };
+  });
 }

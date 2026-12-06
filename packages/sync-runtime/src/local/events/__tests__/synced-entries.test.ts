@@ -41,6 +41,16 @@ describe("SyncEventRecorder synced entries", () => {
     expect(await store.getDirtyEntryMutation("entry-1")).toMatchObject({ baseRevision: 2 });
   });
 
+  it("preserves the local file and its queued edit when deletion encryption fails", async ({ store }) => {
+    const file = testFile("1", "Folder/file.md");
+    await store.upsertEntry(syncedEntry({ ...file, revision: 7, hash: "hash-1" }));
+    await queueMutation(store, { ...file, mutationId: "queued", baseRevision: 7, hash: "hash-1" });
+    const before = await store.getEntryStateById(file.entryId);
+    const recorder = createRecorder(store, { getRemoteVaultKey: () => { throw new Error("vault locked"); } });
+    await expect(recorder.recordDelete(file.path)).rejects.toThrow("vault locked");
+    expect(await store.getEntryStateById(file.entryId)).toEqual(before);
+  });
+
   it("queues a delete mutation for a previously synced file", async ({ store }) => {
     const recorder = createRecorder(store);
 

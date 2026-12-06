@@ -10,6 +10,7 @@ import type {
   SyncEntryStore,
   SyncLocalEntryStore,
   SyncMutationStore,
+  SyncReconcileStore,
   SyncRemoteEntryStore,
 } from "../../store/ports";
 import type { LocalSyncEntryRow, RemoteSyncEntryRow } from "../../store/records";
@@ -35,13 +36,8 @@ export interface SyncEventRecorderStore
       SyncRemoteEntryStore,
       "getRemoteStateById"
     >,
-    Pick<
-      SyncMutationStore,
-      | "getDirtyEntryMutation"
-      | "listDirtyEntries"
-      | "markEntryClean"
-      | "replaceDirtyEntry"
-    > {}
+    Pick<SyncReconcileStore, "applyReconcileEntryUpdates">,
+    Pick<SyncMutationStore, "getDirtyEntryMutation" | "listDirtyEntries"> {}
 
 type CurrentFile = () => LocalFileStat & { path: string };
 
@@ -184,7 +180,7 @@ export class SyncEventRecorder {
     }
     if (action.kind !== "upsert") throw new Error("Invalid local upsert plan.");
 
-    const queued = await queueLocalFileUpsert(store, {
+    await queueLocalFileUpsert(store, {
       remoteVaultKey: this.deps.getRemoteVaultKey(),
       path: source === "rename" ? path : await pathForLocalEdit({
         path, localPath: existing?.path, remotePath: remote?.path, vault: this.deps,
@@ -196,7 +192,6 @@ export class SyncEventRecorder {
       hash,
       requireBaseBlob: action.requireBaseBlob,
     }, path, localStat);
-    await store.applyLocalState(queued.local);
     return true;
   }
 
@@ -225,18 +220,16 @@ export class SyncEventRecorder {
 
     const action = planLocalChange({ kind: "delete", base: remote, path, now: Date.now() });
     if (action.kind !== "forget" && action.kind !== "delete") throw new Error("Invalid local delete plan.");
-    await store.markEntryClean(existing.entryId);
     if (action.kind === "forget") {
       await store.deleteEntry(existing.entryId);
       return false;
     }
 
     const { deletion } = action;
-    await store.applyLocalState(deletion.local);
     await queueLocalDeleteMutation(store, {
       ...deletion.mutation,
       remoteVaultKey: this.deps.getRemoteVaultKey(),
-    });
+    }, deletion.local);
     return true;
   }
 

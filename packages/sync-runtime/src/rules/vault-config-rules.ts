@@ -1,5 +1,5 @@
 import type { VaultConfigSyncRules } from "./types";
-import { normalizeVaultPath } from "./reserved-paths";
+import { isNeverSyncReservedPath, normalizeVaultPath } from "./reserved-paths";
 
 export const DEFAULT_VAULT_CONFIG_SYNC_RULES: VaultConfigSyncRules = {
   enabled: false,
@@ -55,7 +55,7 @@ export function shouldSyncVaultConfigPath(
   }
 
   const relativePath = getConfigRelativePath(path, configDir);
-  if (!relativePath || isDeniedConfigRelativePath(relativePath)) {
+  if (!relativePath || isDeniedConfigRelativePath(relativePath) || isNeverSyncReservedPath(path)) {
     return false;
   }
 

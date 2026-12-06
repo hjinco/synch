@@ -16,7 +16,7 @@ import type {
 import { listDeletedEntries, purgeDeletedEntries } from "./deleted";
 import { previewEntryVersion } from "./preview";
 import { restoreDeletedEntries, restoreEntryVersionForPath } from "./restore";
-import { findLatestRestorableEntryVersion } from "./versions";
+import { findLatestRestorableEntryVersion, listVersionPage } from "./versions";
 
 export class SyncVersionHistoryService {
   constructor(private readonly deps: SyncVersionHistoryServiceDeps) {}
@@ -33,11 +33,7 @@ export class SyncVersionHistoryService {
     }
 
     return await this.deps.withRealtimeSession(async (session) => {
-      const page = await session.listEntryVersions({
-        entryId: entry.entryId,
-        before,
-        limit,
-      });
+      const page = await listVersionPage(session, entry.entryId, before, limit);
       const dirty = await store.getDirtyEntryMutation(entry.entryId);
       return {
         path,

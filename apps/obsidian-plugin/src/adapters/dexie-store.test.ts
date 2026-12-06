@@ -422,7 +422,13 @@ describe("DexieSyncStore", () => {
     expect(await store.getCursor()).toBe(10);
   });
 
-  it("repairs legacy cached counters from entries when reopening", async () => {
+  it.each([
+    { legacy: true, completed: 0, total: 0 },
+    { legacy: false, completed: 2, total: 1 },
+    { legacy: false, completed: -1, total: 0 },
+    { legacy: false, completed: 0.5, total: 1 },
+    { legacy: false, completed: 0, total: Number.MAX_SAFE_INTEGER + 1 },
+  ])("repairs stale or impossible cached counters on reopen ($completed/$total)", async ({ legacy, completed, total }) => {
     const plugin = createPlugin();
     const store = await createDexieSyncStore(plugin);
     const localVaultId = await store.readLocalVaultId();
@@ -435,8 +441,8 @@ describe("DexieSyncStore", () => {
     const db = new SyncDexieDatabase(syncStoreDbName(localVaultId));
     await db.open();
     await db.metadata.update(METADATA_ID, {
-      progressSnapshotVersion: undefined,
-      progressCompletedEntries: 232, progressTotalEntries: 231,
+      ...(legacy ? { progressSnapshotVersion: undefined } : {}),
+      progressCompletedEntries: completed, progressTotalEntries: total,
     });
     db.close();
     const reopened = await createDexieSyncStore(plugin);
@@ -444,6 +450,21 @@ describe("DexieSyncStore", () => {
     expect(await reopened.getCursor()).toBe(7);
     expect((await reopened.readSyncConnection())?.remoteVaultId).toBe("remote");
     await reopened.close();
+  });
+
+  it("recounts the post-write rows once if a delta makes the cache impossible", async () => {
+    const store = await openTestStore();
+    await store.upsertEntry(storedEntry({ entryId: "a", path: "a.md", revision: 1 }));
+    await store.upsertEntry(storedEntry({ entryId: "b", path: "b.md", revision: 1 }));
+    const db = new SyncDexieDatabase(syncStoreDbName(await store.readLocalVaultId()));
+    await db.open();
+    onTestFinished(() => db.close());
+    await db.metadata.update(METADATA_ID, { progressCompletedEntries: 0, progressTotalEntries: 0 });
+
+    await store.deleteEntry("a");
+    expect(await db.metadata.get(METADATA_ID)).toMatchObject({
+      progressCompletedEntries: 1, progressTotalEntries: 1,
+    });
   });
 
   it("counts progress without materializing store rows", async () => {

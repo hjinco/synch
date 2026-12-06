@@ -12,7 +12,8 @@ export class SyncSessionSubscriptions {
   private storageStatusWatching = false;
   private presenceWatching = false;
   private presenceWatchEntryIds: string[] = [];
-  private presenceWatchSent = false;
+  // Keep the last successful watch until a replacement or unsubscribe succeeds.
+  private sentPresenceEntryIds: string[] | null = null;
   private presenceAvailable = false;
   private presenceSupported = true;
   private presenceCleared = false;
@@ -27,7 +28,7 @@ export class SyncSessionSubscriptions {
 
   restore(session: SyncRealtimeSession): void {
     this.presenceSupported = session.presenceSupported !== false;
-    this.presenceWatchSent = false;
+    this.sentPresenceEntryIds = null;
     this.setPresenceAvailability(false);
     if (this.storageStatusWatching) {
       this.applyStorageStatusWatch();
@@ -38,13 +39,12 @@ export class SyncSessionSubscriptions {
   }
 
   resetPresence(): void {
-    this.presenceWatchSent = false;
+    this.sentPresenceEntryIds = null;
     this.setPresenceAvailability(false);
     this.deps.onPresenceSessionReset?.();
   }
 
   disconnect(): void {
-    this.presenceWatchSent = false;
     this.deps.onStorageStatusChange?.(null);
     this.resetPresence();
   }
@@ -68,15 +68,9 @@ export class SyncSessionSubscriptions {
   }
 
   setPresenceWatching(enabled: boolean): void {
-    if (this.presenceWatching === enabled) {
-      if (enabled && !this.presenceWatchSent) {
-        this.applyPresenceWatch();
-      }
-      return;
-    }
-
+    const disabling = this.presenceWatching && !enabled;
     this.presenceWatching = enabled;
-    if (!enabled) {
+    if (disabling) {
       this.presenceWatchEntryIds = [];
       this.setPresenceAvailability(false);
       this.deps.onPresenceSessionReset?.();
@@ -85,13 +79,7 @@ export class SyncSessionSubscriptions {
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    const normalizedEntryIds = normalizePresenceEntryIds(entryIds);
-    if (samePresenceEntryIds(this.presenceWatchEntryIds, normalizedEntryIds)) {
-      return;
-    }
-
-    this.presenceWatchEntryIds = normalizedEntryIds;
-    this.presenceWatchSent = false;
+    this.presenceWatchEntryIds = normalizePresenceEntryIds(entryIds);
     if (this.presenceWatching) {
       this.applyPresenceWatch();
     }
@@ -150,14 +138,11 @@ export class SyncSessionSubscriptions {
     }
 
     this.withSession((session) => {
-      if (this.presenceWatching === this.presenceWatchSent) return;
-      if (this.presenceWatching) {
-        session.watchPresence(this.presenceWatchEntryIds);
-        this.presenceWatchSent = true;
-      } else {
-        session.unwatchPresence();
-        this.presenceWatchSent = false;
-      }
+      const entries = this.presenceWatching ? this.presenceWatchEntryIds : null;
+      if (samePresenceEntryIds(entries, this.sentPresenceEntryIds)) return;
+      if (entries) session.watchPresence(entries);
+      else session.unwatchPresence();
+      this.sentPresenceEntryIds = entries;
     });
   }
 
@@ -178,7 +163,8 @@ export class SyncSessionSubscriptions {
   }
 }
 
-function samePresenceEntryIds(left: string[], right: string[]): boolean {
+function samePresenceEntryIds(left: string[] | null, right: string[] | null): boolean {
+  if (!left || !right) return left === right;
   if (left.length !== right.length) {
     return false;
   }
