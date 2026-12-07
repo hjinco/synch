@@ -90,3 +90,46 @@ pub fn conflict_policy(value: &str) -> String {
     }
     .into()
 }
+
+struct Claims(Option<js_sys::Set>);
+
+impl core::CopyClaims for Claims {
+    fn claimed(&self, path: &str) -> bool {
+        self.0.as_ref().is_some_and(|set| set.has(&path.into()))
+    }
+    fn claim(&self, path: String) {
+        if let Some(set) = &self.0 {
+            set.add(&path.into());
+        }
+    }
+}
+
+/// Names a conflict copy beside `path` using the host's local time. `taken`
+/// reports whether a candidate is unavailable and may claim it on disk.
+#[wasm_bindgen(js_name = availableConflictCopyPath)]
+pub async fn available_conflict_copy(
+    path: String,
+    timestamp: f64,
+    #[wasm_bindgen(unchecked_param_type = "(path: string) => Promise<boolean> | boolean")]
+    taken: js_sys::Function,
+    #[wasm_bindgen(unchecked_param_type = "Set<string> | undefined")] reserved: Option<js_sys::Set>,
+) -> Result<String, JsValue> {
+    let date = js_sys::Date::new(&timestamp.into());
+    if date.get_time().is_nan() {
+        return Err(JsError::new("Invalid conflict copy timestamp").into());
+    }
+    let at = core::LocalTime {
+        year: date.get_full_year(),
+        month: date.get_month() + 1,
+        day: date.get_date(),
+        hour: date.get_hours(),
+        minute: date.get_minutes(),
+        second: date.get_seconds(),
+    };
+    core::available_conflict_copy(&path, at, &Claims(reserved), async |candidate: &str| {
+        let result = taken.call1(&JsValue::UNDEFINED, &candidate.into())?;
+        let value = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&result)).await?;
+        Ok(value.is_truthy())
+    })
+    .await
+}

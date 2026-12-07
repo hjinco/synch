@@ -121,6 +121,93 @@ pub fn conflict_original(path: &str) -> Option<String> {
     })
 }
 
+/// Wall-clock fields in the host's local time zone. Wasm has no time zone
+/// database, so the host converts the timestamp before naming a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// Successive candidate names for one conflict copy, all sharing one
+/// timestamp: `stem.sync-conflict-YYYYMMDD-HHMMSS[-n].ext`.
+pub fn conflict_copy_names(path: &str, at: LocalTime) -> impl Iterator<Item = String> {
+    let slash = path.rfind('/');
+    let parent = match slash {
+        Some(i) if i > 0 => &path[..=i],
+        _ => "",
+    };
+    let name = &path[slash.map_or(0, |i| i + 1)..];
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    };
+    let LocalTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    } = at;
+    let base =
+        format!("{parent}{stem}{MARKER}{year}{month:02}{day:02}-{hour:02}{minute:02}{second:02}");
+    let ext = ext.to_owned();
+    (1u64..).map(move |attempt| match attempt {
+        1 => format!("{base}{ext}"),
+        n => format!("{base}-{n}{ext}"),
+    })
+}
+
+/// Names already claimed by concurrent preparations in the same batch.
+pub trait CopyClaims {
+    fn claimed(&self, path: &str) -> bool;
+    fn claim(&self, path: String);
+}
+
+impl CopyClaims for () {
+    fn claimed(&self, _: &str) -> bool {
+        false
+    }
+    fn claim(&self, _: String) {}
+}
+
+impl CopyClaims for std::cell::RefCell<HashSet<String>> {
+    fn claimed(&self, path: &str) -> bool {
+        self.borrow().contains(path)
+    }
+    fn claim(&self, path: String) {
+        self.borrow_mut().insert(path);
+    }
+}
+
+/// Returns the first candidate that is neither claimed nor reported as taken.
+/// `taken` may have side effects, such as linking the copy into place.
+pub async fn available_conflict_copy<E>(
+    path: &str,
+    at: LocalTime,
+    claims: &impl CopyClaims,
+    mut taken: impl AsyncFnMut(&str) -> Result<bool, E>,
+) -> Result<String, E> {
+    for candidate in conflict_copy_names(path, at) {
+        if claims.claimed(&candidate) {
+            continue;
+        }
+        // Parallel preparations can finish the same existence check before
+        // either writes its file. Check and claim together after the await.
+        if taken(&candidate).await? || claims.claimed(&candidate) {
+            continue;
+        }
+        claims.claim(candidate.clone());
+        return Ok(candidate);
+    }
+    unreachable!("conflict copy candidates are unbounded")
+}
+
 impl FileRules {
     pub fn includes(&self, path: &str, dir: &str) -> bool {
         let path = normalize(path);

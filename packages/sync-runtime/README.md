@@ -72,9 +72,11 @@ and checks that snapshots still apply before committing changes.
   frees the Wasm handle.
 - [Vault path rules](../../crates/sync-runtime/src/rules) decide which files
   to sync, which remote changes to accept, and when to prefer remote config.
-  Rust also checks portable names, identifies conflict copies and selects
-  text merge candidates. The TypeScript adapter reads host settings, copies
+  Rust also checks portable names, names and identifies conflict copies and
+  selects text merge candidates. The TypeScript adapter reads host settings, copies
   snapshots, sorts folders with the host locale and checks rule versions.
+  The Wasm binding converts conflict copy timestamps to host local time and
+  calls the host to check whether each candidate is taken.
   Keep tombstone eligibility separate from local file selection.
 - [Local event handling](../../crates/sync-runtime/src/local/events.rs) decides
   whether to ignore an edit, refresh file stats, queue a mutation or forget

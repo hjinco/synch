@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 #[test]
 fn normalization_preserves_js_whitespace_and_folder_boundaries() {
@@ -188,4 +189,174 @@ fn merge_bases_require_a_live_markdown_file_with_a_blob() {
     assert!(!requires_base(".md", false, true));
     assert!(!requires_base("a.md", true, true));
     assert!(!requires_base("a.md", false, false));
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+    }
+}
+
+// Resolve on the second poll so concurrent callers interleave.
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|_| {
+        if std::mem::replace(&mut yielded, true) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+const AT: LocalTime = LocalTime {
+    year: 2026,
+    month: 1,
+    day: 2,
+    hour: 3,
+    minute: 4,
+    second: 5,
+};
+
+#[test]
+fn conflict_copy_names_insert_the_marker_before_the_final_extension() {
+    for (path, first) in [
+        ("note.md", "note.sync-conflict-20260102-030405.md"),
+        (
+            "Folder/note.en.md",
+            "Folder/note.en.sync-conflict-20260102-030405.md",
+        ),
+        ("a.tar.gz", "a.tar.sync-conflict-20260102-030405.gz"),
+        ("noext", "noext.sync-conflict-20260102-030405"),
+        (".hidden", ".hidden.sync-conflict-20260102-030405"),
+        (
+            "dir.v2/README",
+            "dir.v2/README.sync-conflict-20260102-030405",
+        ),
+        ("한글/a.b.MD", "한글/a.b.sync-conflict-20260102-030405.MD"),
+    ] {
+        assert_eq!(
+            conflict_copy_names(path, AT).next().as_deref(),
+            Some(first),
+            "{path}"
+        );
+    }
+    let late = LocalTime {
+        year: 2026,
+        month: 12,
+        day: 31,
+        hour: 23,
+        minute: 59,
+        second: 58,
+    };
+    let names: Vec<_> = conflict_copy_names("note.md", late).take(3).collect();
+    assert_eq!(
+        names,
+        [
+            "note.sync-conflict-20261231-235958.md",
+            "note.sync-conflict-20261231-235958-2.md",
+            "note.sync-conflict-20261231-235958-3.md",
+        ]
+    );
+}
+
+#[test]
+fn every_generated_conflict_copy_maps_back_to_its_original() {
+    for path in [
+        "note.md",
+        "Folder/note.en.md",
+        "a.tar.gz",
+        "noext",
+        ".hidden",
+        "한글/a.b.MD",
+    ] {
+        for copy in conflict_copy_names(path, AT).take(3) {
+            assert_eq!(conflict_original(&copy).as_deref(), Some(path), "{copy}");
+            assert!(!rules().file_rules.includes(&copy, ""), "{copy}");
+        }
+    }
+}
+
+#[test]
+fn available_conflict_copy_checks_successive_names_with_one_timestamp() {
+    let mut checked = Vec::new();
+    let path = block_on(available_conflict_copy(
+        "Folder/note.en.md",
+        AT,
+        &(),
+        async |candidate: &str| {
+            checked.push(candidate.to_owned());
+            Ok::<_, ()>(checked.len() < 3)
+        },
+    ));
+    let base = "Folder/note.en.sync-conflict-20260102-030405";
+    assert_eq!(
+        checked,
+        [
+            format!("{base}.md"),
+            format!("{base}-2.md"),
+            format!("{base}-3.md")
+        ]
+    );
+    assert_eq!(path, Ok(format!("{base}-3.md")));
+}
+
+#[test]
+fn available_conflict_copy_propagates_lookup_errors() {
+    let result = block_on(available_conflict_copy(
+        "note.md",
+        AT,
+        &(),
+        async |_: &str| Err("stat failed"),
+    ));
+    assert_eq!(result, Err("stat failed"));
+}
+
+#[test]
+fn parallel_conflict_copies_claim_distinct_names_in_an_empty_vault() {
+    let claims = std::cell::RefCell::new(HashSet::new());
+    let allocate = || {
+        available_conflict_copy("note.md", AT, &claims, async |_: &str| {
+            yield_once().await;
+            Ok::<_, ()>(false)
+        })
+    };
+    let (first, second) = block_on(futures_util::future::join(allocate(), allocate()));
+    let paths = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        paths,
+        [
+            "note.sync-conflict-20260102-030405.md",
+            "note.sync-conflict-20260102-030405-2.md"
+        ]
+    );
+    assert_eq!(*claims.borrow(), HashSet::from(paths));
+}
+
+#[test]
+fn claimed_conflict_copy_names_are_skipped_without_a_lookup() {
+    let claims = std::cell::RefCell::new(HashSet::from([
+        "note.sync-conflict-20260102-030405.md".to_owned()
+    ]));
+    let mut checked = Vec::new();
+    let path = block_on(available_conflict_copy(
+        "note.md",
+        AT,
+        &claims,
+        async |candidate: &str| {
+            checked.push(candidate.to_owned());
+            Ok::<_, ()>(false)
+        },
+    ));
+    assert_eq!(
+        path.as_deref(),
+        Ok("note.sync-conflict-20260102-030405-2.md")
+    );
+    assert_eq!(checked, ["note.sync-conflict-20260102-030405-2.md"]);
 }

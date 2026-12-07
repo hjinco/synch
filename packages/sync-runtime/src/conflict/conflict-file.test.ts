@@ -2,26 +2,27 @@ import { expect, it } from "vitest";
 
 import { getAvailableConflictCopyPath } from "./conflict-file";
 
-it("checks successive conflict names before the final extension using one timestamp", async () => {
+// Naming and claim rules are tested in crates/sync-runtime/src/rules/tests/files.rs.
+// This covers the Wasm boundary: host local time, async callbacks and the shared Set.
+it("names copies in host local time and claims them in the caller's set", async () => {
+  const reserved = new Set(["Folder/note.sync-conflict-20260102-030405.md"]);
   const checked: string[] = [];
   const path = await getAvailableConflictCopyPath({
     async exists(candidate) {
       checked.push(candidate);
-      return checked.length < 3;
+      return checked.length < 2;
     },
-  }, "Folder/note.en.md", () => new Date(2026, 0, 2, 3, 4, 5 + checked.length).getTime());
+  }, "Folder/note.md", () => new Date(2026, 0, 2, 3, 4, 5).getTime(), reserved);
 
-  const base = "Folder/note.en.sync-conflict-20260102-030405";
-  expect(checked).toEqual([`${base}.md`, `${base}-2.md`, `${base}-3.md`]);
+  const base = "Folder/note.sync-conflict-20260102-030405";
+  expect(checked).toEqual([`${base}-2.md`, `${base}-3.md`]);
   expect(path).toBe(`${base}-3.md`);
+  expect(reserved).toEqual(new Set([`${base}.md`, path]));
 });
 
-it("claims distinct names when parallel preparations both see an empty vault", async () => {
-  const reserved = new Set<string>();
-  const now = () => new Date(2026, 0, 2, 3, 4, 5).getTime();
-  const allocate = () => getAvailableConflictCopyPath({ exists: async () => false }, "note.md", now, reserved);
-
-  const paths = await Promise.all([allocate(), allocate()]);
-  expect(paths).toEqual(["note.sync-conflict-20260102-030405.md", "note.sync-conflict-20260102-030405-2.md"]);
-  expect(reserved).toEqual(new Set(paths));
+it("rejects with the host lookup error", async () => {
+  const failure = new Error("stat failed");
+  await expect(getAvailableConflictCopyPath({
+    exists: async () => { throw failure; },
+  }, "note.md")).rejects.toBe(failure);
 });
