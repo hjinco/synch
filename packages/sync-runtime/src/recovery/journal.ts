@@ -2,8 +2,7 @@ import type { Snapshot } from "../wasm/recovery-ports";
 import type { ContentReservation } from "../content/content-runtime";
 import type { PullWriteIntent, SyncEntryStateRow } from "../store/records";
 import { wasmRuntime } from "../wasm/runtime";
-import { SyncStateChangedError } from "../errors";
-import { syncStateCoordinator, withSyncState } from "../state/concurrency/coordinator";
+import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../state/coordination";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 import { DownloadRecovery } from "./download";
 import { JournalFiles } from "./files";
@@ -53,34 +52,28 @@ export class WriteRecovery {
   }
 
   private async recoverEntry(store: RecoveryStore, entryId: string, reservation: ContentReservation): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
-      let entered = false;
+    await retrySyncStateWork(async beginWrite => {
       const snapshot = syncStateCoordinator(store).watch();
       try {
         const intent = await store.textMerges.get(entryId);
         if (!intent) return;
         const { path } = intent;
         if (await this.files.isExcluded(path)) {
-          this.invalidate(store);
-          break;
+          return this.invalidate(store);
         }
         const paths = intent.kind === "download" && intent.localPath ? [path, intent.localPath] : [path];
         await withSyncState(store, { entryIds: [entryId], paths }, async () => {
-          entered = true;
+          beginWrite();
           if (!await this.replay(store, intent, reservation)) return this.invalidate(store);
           if (intent.kind === "download") {
             await this.deps.vaultAdapter.discardStagedWrite?.(intent.journalId);
           }
           await store.textMerges.remove(entryId);
         }, snapshot);
-        break;
-      } catch (error) {
-        // Only retry stale lock discovery. Recovery may already have moved a file.
-        if (entered || !(error instanceof SyncStateChangedError) || attempt >= 2) throw error;
       } finally {
-        snapshot.dispose();
+        snapshot.free();
       }
-    }
+    });
   }
 
   private async replay(store: RecoveryStore, intent: PullWriteIntent, reservation: ContentReservation) {

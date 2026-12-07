@@ -1,14 +1,10 @@
-import type { SyncCryptoContext } from "../crypto/crypto";
 import type { LocalFileStat } from "../entries";
-import type { SyncPushAcceptanceStore } from "../store/ports";
 import type {
   AcceptedPushMutationRow, SyncReconcileEntryUpdate, LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow,
 } from "../store/records";
 
 type Header = Pick<PendingMutationRow,
   "mutationId" | "entryId" | "op" | "baseRevision" | "blobId" | "baseBlobId" | "hash" | "baseHash">;
-type Apply = (store: SyncPushAcceptanceStore, crypto: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">,
-  rows: AcceptedPushMutationRow[]) => Promise<void>;
 type Replace = (io: import("./local-ports").MutationIO, input: {
   mutation: Header; remote: RemoteSyncEntryRow | null; storedBytes: number; limit: number;
   entryId: string; path: string; localPath: string; previous: LocalSyncEntryRow | null; hash: string; plaintextBytes: number;
@@ -18,6 +14,9 @@ export type Deferral = "restored" | "superseded" | "excluded" | null;
 
 // F stays in JS. Each invocation supplies the same handle back to the adapter.
 export interface PushIO<F> {
+  readonly store: import("../store/ports").SyncPushAcceptanceStore;
+  readonly owners: import("./bindings.js").StateStore;
+  readonly crypto: Pick<import("../crypto/crypto").SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
   interrupted(): boolean;
   memoryWaiting(): boolean;
   read(priority: boolean, ids: string[], limit: number): Promise<{ files: F[]; deferred: string[] }>;
@@ -37,7 +36,7 @@ export interface PushIO<F> {
   forget(id: string): void;
   endTransfer(file: F, accepted: boolean): void;
   complete(file: F, revision: number | null): void;
-  persist(files: F[], revisions: number[], apply: Apply): Promise<void>;
+  accepted(files: F[], revisions: number[]): AcceptedPushMutationRow[];
   repair(file: F, index: number, action: "replace" | "copy" | "clear" | "fail"): Promise<boolean>;
   progress(): Promise<void>;
 }

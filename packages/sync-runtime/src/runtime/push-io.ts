@@ -1,9 +1,10 @@
+import { SyncStateChangedError } from "../errors";
 import { writeConflictCopy } from "../conflict/conflict-file";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncWorkProgress } from "../diagnostics/work-progress";
 import { SyncRealtimeError, type CommitMutationBatchResult, type SyncRealtimeSession } from "../remote/realtime/protocol";
-import { syncStateCoordinator, syncStateKeys, withSyncState } from "../state/concurrency/coordinator";
+import { stateStore, syncStateCoordinator, withSyncState } from "../state/coordination";
 import { isCurrentMutation } from "../store/mutation-version";
 import { createAliasLookup } from "../vault/path-aliases";
 import { hostTimers } from "@synch/sync-transport/platform";
@@ -50,6 +51,7 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
   let cancelTimer: (() => void) | undefined;
   let replies: CommitMutationBatchResult[] = [];
   return {
+    store, owners: stateStore(store), crypto: deps.syncCryptoContext,
     ...uploadIO(deps, session.maxFileSizeBytes, file => deps.onFileSyncStarted?.(event(file)), id => progress.register([id])),
     interrupted: () => deps.shouldYield(),
     memoryWaiting: () => deps.contentRuntime.hasWaitingReservations,
@@ -121,18 +123,20 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
             paths.push(path);
           }
         }
-        const keys = syncStateKeys({ entryIds, paths });
-        watch.assertCurrent(keys);
+        const checkCurrent = () => {
+          if (!watch.canDispatch(entryIds, paths)) throw new SyncStateChangedError();
+        };
+        checkCurrent();
         // Callbacks and queued microtasks can change a path between verification
         // and dispatch. Keep this batch's watch alive across the Wasm return.
         const first = files.find((_, i) => !reasons[i]);
-        if (first && keys.length) {
-          first.verification = { check: () => watch.assertCurrent(keys), dispose: () => watch.dispose() };
+        if (first && paths.length) {
+          first.verification = { check: checkCurrent, dispose: () => watch.free() };
           retained = true;
         }
         return reasons;
       } finally {
-        if (!retained) watch.dispose();
+        if (!retained) watch.free();
       }
     },
     async send(files) {
@@ -154,8 +158,8 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
       deps.blobRetryCache?.delete(id);
     },
     endTransfer(file, accepted) { file.upload?.transfer.end("commit", accepted); },
-    async persist(files, revisions, apply) {
-      const writes = files.map((file, i) => {
+    accepted(files, revisions) {
+      return files.map((file, i) => {
         const { mutation } = file;
         const acceptedAt = Date.now();
         return {
@@ -165,9 +169,6 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
           remoteCacheBlob: file.upload?.mergeBase(mutation.entryId, acceptedAt) ?? null,
         };
       });
-      await withSyncState(store, {
-        entryIds: writes.map(item => item.mutation.entryId), paths: writes.map(item => item.metadata.path),
-      }, () => apply(store, deps.syncCryptoContext, writes));
     },
     async repair(file, index, action) {
       const result = replies[index];

@@ -34,6 +34,7 @@ export interface EventIO extends PathIO {
 
 type Listed = LocalFileStat & { path: string; handle: number };
 export interface ScanIO extends PathIO {
+  stale(): unknown;
   files(offset: number, count: number): Promise<Listed[]>;
   entries(offset: number, count: number): Promise<SyncReconcileEntryState[]>;
   included(path: string): boolean;

@@ -28,6 +28,7 @@ impl SnapshotRevisions {
 }
 
 pub struct PullService<'a, I> {
+    pub(super) coordinator: crate::coordinator::Coordinator,
     pub(super) io: &'a I,
     pub(super) options: Options,
 }
@@ -48,8 +49,12 @@ impl Work {
     }
 }
 impl<'a, I: Listing> PullService<'a, I> {
-    pub fn new(io: &'a I, options: Options) -> Self {
-        Self { io, options }
+    pub fn new(coordinator: crate::coordinator::Coordinator, io: &'a I, options: Options) -> Self {
+        Self {
+            coordinator,
+            io,
+            options,
+        }
     }
     pub(super) async fn decode(&self, states: Vec<State>) -> Result<Vec<Entry>, I::Error> {
         // Drain even failed pages before returning the key to the caller. Preserve

@@ -6,7 +6,6 @@ import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChan
 import { SyncEventRecorder } from "./local-events";
 import type { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
-import { syncStateCoordinator, type SyncStateSnapshot } from "../state/concurrency/coordinator";
 import type { PullIO, SelectionIO } from "../wasm/pull-ports";
 import { unsigned } from "../wasm/values";
 import { diskHash, PullPayload } from "./pull-content";
@@ -21,7 +20,6 @@ export function createPullIO(
   const vault = deps.vaultAdapter;
   const reserved = new Set<string>();
   const payloads = new Map<number, PullPayload>();
-  let watch: SyncStateSnapshot;
   let vaultId: string;
   const payload = (slot: number) => {
     const value = payloads.get(slot);
@@ -88,8 +86,7 @@ export function createPullIO(
       exists: async candidate => !!await vault.isExcludedPath?.(candidate) || await vault.exists(candidate),
     } : vault, path, deps.now, reserved),
     claim: path => { reserved.add(path); },
-    watch: () => { reserved.clear(); watch = syncStateCoordinator(store).watch(); },
-    dispose: () => watch.dispose(),
+    resetClaims: () => reserved.clear(),
     retry: error => error instanceof SyncStateChangedError,
     stale: () => new SyncStateChangedError(),
     estimate: async (sizes, paths) => {
@@ -123,13 +120,9 @@ export function createPullIO(
       if (error instanceof LocalFilesChangedError) return;
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
-    apply: async (slot, app) => {
-      try {
-        return await applyPull(deps, store, recovery, watch, payload(slot), app, check);
-      } catch (error) {
-        if (error instanceof LocalFilesChangedError) await record(slot, error.paths);
-        throw error;
-      }
+    apply: (slot, app) => applyPull(deps, store, recovery, payload(slot), app, check),
+    recordChanged: async (slot, error) => {
+      if (error instanceof LocalFilesChangedError) await record(slot, error.paths);
     },
   };
 }

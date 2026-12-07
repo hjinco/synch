@@ -10,7 +10,7 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncVaultFile } from "../vault/ports";
-import { withSyncState } from "../state/concurrency/coordinator";
+import { syncStateCoordinator, withSyncState } from "../state/coordination";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../scheduler/contracts";
 import type { PushMutationDeps, SyncPushStore } from "./push-storage";
@@ -71,7 +71,7 @@ export class SyncPushService {
         syncCryptoContext: crypto, vaultId: token.vaultId, stalled: () => new PushNoProgressError(),
         remotelyStagedBlobIds: this.remotelyStagedBlobIds, blobRetryCache: this.blobRetryCache,
       });
-      summary = await wasmRuntime().pushPending(io, BigInt(unsigned(startingCursor)),
+      summary = await wasmRuntime().pushPending(syncStateCoordinator(store), io, BigInt(unsigned(startingCursor)),
         [...(options.priorityEntryIds ?? [])], this.deps.prepareConcurrency);
     } finally {
       crypto.dispose();

@@ -84,6 +84,7 @@ pub(super) async fn select<S: Scan>(
                 row.local_size = None;
                 Some(row)
             };
+            changes.remember_paths(e);
             e.local = local.clone();
             e.dirty = None;
             e.delete_path = None;

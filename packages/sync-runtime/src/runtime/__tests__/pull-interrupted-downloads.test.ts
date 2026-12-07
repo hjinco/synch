@@ -1,4 +1,4 @@
-import { withSyncState } from "../../state/concurrency/coordinator";
+import { withSyncState } from "../../state/coordination";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";

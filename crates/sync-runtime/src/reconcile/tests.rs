@@ -26,6 +26,9 @@ impl Logged for Vault {
     }
 }
 impl Scan for Vault {
+    fn stale(&self) -> &'static str {
+        "stale"
+    }
     async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>> {
         Ok(self
             .files
@@ -142,7 +145,14 @@ fn options(v: &Vault) -> Options {
     }
 }
 fn run(v: &Vault) -> Summary {
-    reconcile(v, options(v)).now_or_never().unwrap().unwrap()
+    reconcile(
+        v,
+        options(v),
+        crate::coordinator::Coordinator::default().watch(),
+    )
+    .now_or_never()
+    .unwrap()
+    .unwrap()
 }
 
 #[test]
@@ -244,7 +254,11 @@ fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
     let mut v = vault(&["first", "bad", "later"], vec![]);
     v.defer_first.set(true);
     v.fail_second = true;
-    let mut run = Box::pin(reconcile(&v, options(&v)));
+    let mut run = Box::pin(reconcile(
+        &v,
+        options(&v),
+        crate::coordinator::Coordinator::default().watch(),
+    ));
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.reads.borrow(), [0, 1]);
     v.finish.set(true);
@@ -262,5 +276,34 @@ fn ordinary_updates_are_chunked_but_committed_under_one_watch() {
     assert_eq!(
         *v.log.calls.borrow(),
         ["stage false 500", "stage false 1", "commit "]
+    );
+}
+
+#[test]
+fn a_discarded_rows_original_path_still_invalidates_the_scan() {
+    use crate::coordinator::{Coordinator, Resources};
+    let mut v = vault(&[], vec![entry("a", "hidden", 1)]);
+    v.hidden.insert("hidden".into());
+    let state = Coordinator::default();
+    let watch = state.watch();
+    let changed = Resources {
+        entries: vec![],
+        paths: vec!["hidden".into()],
+    };
+    drop(
+        state
+            .acquire(&changed, &[])
+            .now_or_never()
+            .unwrap()
+            .unwrap(),
+    );
+    let result = reconcile(&v, options(&v), watch).now_or_never().unwrap();
+    assert_eq!(result.err(), Some("stale"));
+    assert!(
+        !v.log
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.starts_with("commit"))
     );
 }

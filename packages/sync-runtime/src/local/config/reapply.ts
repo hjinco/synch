@@ -1,7 +1,7 @@
 import { isPortableVaultPath } from "../../rules/portable-path";
 import { shouldSyncVaultConfigPath } from "../../rules/vault-config-rules";
 import type { VaultConfigSyncRules } from "../../rules/types";
-import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../state/concurrency/coordinator";
+import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../../state/coordination";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import { downloadVerifiedContent } from "../../content-storage/read";
 import type { SyncEventGate } from "../../vault/event-gate";
@@ -35,7 +35,7 @@ export async function reapplyAllowedRemoteVaultConfig(
   let token: SyncTokenResponse | undefined;
   let applied = 0;
   for (const entryId of ids) {
-    applied += await retrySyncStateWork(async () => {
+    applied += await retrySyncStateWork(async beginWrite => {
       const snapshot = syncStateCoordinator(store).watch();
       try {
         const remote = await store.getRemoteStateById(entryId);
@@ -66,6 +66,7 @@ export async function reapplyAllowedRemoteVaultConfig(
         return await withSyncState(store, { entryIds: [remote.entryId], paths: [path] }, async () =>
           await deps.eventGate.suppressPaths([path], async () => {
             if (!allowed(path)) return 0;
+            beginWrite();
             if (content === "delete") {
               await removeVaultPathIfExists(deps.vaultWriter, path);
             } else if (local?.deleted) {
@@ -87,7 +88,7 @@ export async function reapplyAllowedRemoteVaultConfig(
           }), snapshot,
         );
       } finally {
-        snapshot.dispose();
+        snapshot.free();
       }
     });
   }

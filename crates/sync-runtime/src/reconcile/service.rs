@@ -1,4 +1,5 @@
 use super::*;
+use crate::coordinator::{Resources, Watch};
 use crate::{
     local::{self, Paths},
     mutation::{self, Edit, Row, Update},
@@ -41,6 +42,7 @@ pub struct Summary {
 
 #[allow(async_fn_in_trait)]
 pub trait Scan: Paths {
+    fn stale(&self) -> Self::Error;
     async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, Self::Error>;
     async fn entries(&self, offset: usize, count: usize) -> Result<Vec<Entry>, Self::Error>;
     fn included(&self, path: &str) -> Result<bool, Self::Error>;
@@ -63,9 +65,24 @@ pub(super) struct Changes {
     pub canceled: Vec<(String, String)>,
     pub baselines: Vec<Update>,
     pub positions: HashMap<String, usize>,
+    displaced_paths: Vec<String>,
+}
+impl Entry {
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.local
+            .iter()
+            .chain(&self.remote)
+            .filter_map(|row| row.path.as_ref())
+    }
 }
 impl Changes {
+    // Keep only paths that selection may discard before we know the write set.
+    pub fn remember_paths(&mut self, e: &Entry) {
+        self.displaced_paths.extend(e.paths().cloned());
+    }
+
     pub fn clear(&mut self, e: &Entry, forget: bool) {
+        self.remember_paths(e);
         if forget {
             self.positions.remove(&e.entry_id);
             self.excluded.push(e.entry_id.clone());
@@ -77,7 +94,12 @@ impl Changes {
             ..Default::default()
         });
     }
-    async fn persist<S: Scan>(mut self, io: &S) -> Result<Vec<(String, String)>, S::Error> {
+    async fn persist<S: Scan>(
+        mut self,
+        io: &S,
+        watch: &Watch,
+        entries: &[Entry],
+    ) -> Result<Vec<(String, String)>, S::Error> {
         let mut remaining = vec![];
         let mut queued = HashSet::new();
         for update in self.updates {
@@ -110,6 +132,18 @@ impl Changes {
             for chunk in remaining.chunks(BATCH) {
                 io.stage(false, chunk).await?;
             }
+            let updates = self.baselines.iter().chain(&remaining);
+            let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
+            let mut paths = self.displaced_paths;
+            for entry in entries.iter().filter(|e| ids.contains(&e.entry_id)) {
+                paths.extend(entry.paths().cloned());
+            }
+            paths.extend(updates.filter_map(|u| u.local.as_ref()?.path.clone()));
+            let resources = Resources {
+                entries: ids.into_iter().cloned().collect(),
+                paths,
+            };
+            let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
             io.commit(self.excluded).await?;
         }
         Ok(self.canceled)
@@ -142,7 +176,11 @@ async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<S
     failure.map_or(Ok(results), Err)
 }
 
-pub async fn reconcile<S: Scan>(io: &S, options: Options) -> Result<Summary, S::Error> {
+pub async fn reconcile<S: Scan>(
+    io: &S,
+    options: Options,
+    watch: Watch,
+) -> Result<Summary, S::Error> {
     let mut files = owners::Files::default();
     let mut offset = 0;
     loop {
@@ -280,6 +318,6 @@ pub async fn reconcile<S: Scan>(io: &S, options: Options) -> Result<Summary, S::
             changes.clear(e, false);
         }
     }
-    summary.canceled_deletes = changes.persist(io).await?;
+    summary.canceled_deletes = changes.persist(io, &watch, &entries).await?;
     Ok(summary)
 }

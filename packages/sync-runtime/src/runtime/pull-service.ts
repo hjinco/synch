@@ -1,3 +1,4 @@
+import { syncStateCoordinator } from "../state/coordination";
 import { WriteRecovery } from "../recovery/journal";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
@@ -34,13 +35,13 @@ export class SyncPullService {
 
   async recoverEntryStates(session: Session, ids: string[], progress = this.deps.onProgress) {
     if (!ids.length) return;
-    const { io, options } = this.open(session, progress, false);
-    await wasmRuntime().recoverEntryStates(io, options, ids);
+    const { state, io, options } = this.open(session, progress, false);
+    await wasmRuntime().recoverEntryStates(state, io, options, ids);
   }
 
   async pullOnce(session: Session, progress = this.deps.onProgress, mode: PullMode = "bidirectional") {
-    const { io, options } = this.open(session, progress, mode === "read-only");
-    return wasmRuntime().pullOnce(io, options);
+    const { state, io, options } = this.open(session, progress, mode === "read-only");
+    return wasmRuntime().pullOnce(state, io, options);
   }
 
   private cached(store: SyncPullStore, version?: number) {
@@ -83,7 +84,7 @@ export class SyncPullService {
     };
     const io = createPullIO(this.deps, store, session, this.recovery, this.selection(store, rules.version),
       rules.assertCurrent, progress);
-    return { io, options };
+    return { state: syncStateCoordinator(store), io, options };
   }
 }
 

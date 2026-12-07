@@ -10,7 +10,7 @@ import type { PushIO } from "../wasm/push-ports";
 import { isCurrentMutation } from "../store/mutation-version";
 import { wasmPath } from "../rules/wasm-path";
 import { SyncStateChangedError } from "../errors";
-import { syncStateCoordinator, withSyncState } from "../state/concurrency/coordinator";
+import { syncStateCoordinator, withSyncState } from "../state/coordination";
 import { mutationIO } from "../state/mutation-io";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { checkStoredLimit, fileSizes } from "../content-storage/sizes";
@@ -156,7 +156,7 @@ export function uploadIO(deps: PushMutationDeps & { store: SyncPushStore; vaultI
         if (error instanceof SyncStateChangedError) return { kind: "retry" };
         throw error;
       } finally {
-        watch.dispose();
+        watch.free();
         if (!file.upload) upload.release();
       }
     },

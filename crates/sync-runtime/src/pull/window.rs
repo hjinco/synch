@@ -1,4 +1,22 @@
 use super::run::Totals;
+use crate::coordinator::{self, Resources, Watch};
+
+struct Owners<'a, I>(&'a I);
+impl<I: Workspace> coordinator::Store for Owners<'_, I> {
+    type Error = I::Error;
+    async fn owner(&self, path: &str) -> Result<Option<String>, Self::Error> {
+        Ok(self.0.owner(path).await?.map(|row| row.entry_id))
+    }
+    async fn path(&self, id: &str) -> Result<Option<String>, Self::Error> {
+        Ok(self.0.entry(id).await?.and_then(|row| row.path))
+    }
+    fn stale(&self) -> Self::Error {
+        self.0.stale()
+    }
+    fn changed(&self, error: &Self::Error) -> bool {
+        self.0.retry(error)
+    }
+}
 use super::{selection::Selection, service::Work, *};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
@@ -47,15 +65,16 @@ impl<I: Workspace> PullService<'_, I> {
                 if !self.options.read_only {
                     io.recover().await?
                 }
-                io.watch();
+                io.reset_claims();
+                let watch = self.coordinator.watch();
                 let result = async {
                     let (batches, deferred) =
                         self.plan(selection, &items, last, &completed).await?;
-                    self.execute(batches, &mut completed, &mut totals).await?;
+                    self.execute(&watch, batches, &mut completed, &mut totals)
+                        .await?;
                     Ok(deferred)
                 }
                 .await;
-                io.dispose();
                 match result {
                     Ok(rest) => {
                         deferred = rest;
@@ -126,6 +145,7 @@ impl<I: Workspace> PullService<'_, I> {
     // payloads immediately so blocked reservations can drain without deadlocking.
     async fn execute<'a>(
         &'a self,
+        watch: &Watch,
         batches: Vec<Batch>,
         completed: &mut HashSet<String>,
         totals: &mut Totals,
@@ -189,7 +209,26 @@ impl<I: Workspace> PullService<'_, I> {
                 replan = true;
                 continue;
             };
-            let mut apply = std::pin::pin!(self.io.apply(slot, application));
+            let mut apply = std::pin::pin!(async {
+                let locks = &application.locks;
+                let resources = Resources {
+                    entries: locks
+                        .entry_ids
+                        .iter()
+                        .chain(&locks.dirty_entry_ids)
+                        .cloned()
+                        .collect(),
+                    paths: locks.paths.clone(),
+                };
+                let guard = watch.request(resources).resolve(&Owners(self.io)).await?;
+                let result = self.io.apply(slot, application).await;
+                // Recording a concurrent local edit takes the same path lock.
+                drop(guard);
+                if let Err(error) = &result {
+                    self.io.record_changed(slot, error).await?;
+                }
+                result
+            });
             let result = poll_fn(|cx| {
                 collect(cx, &mut ready, &mut failure);
                 apply.as_mut().poll(cx)

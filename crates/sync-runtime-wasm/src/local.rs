@@ -32,6 +32,8 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
+    #[wasm_bindgen(method)]
+    fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn uuid(this: &Io) -> Result<String, JsValue>;
     #[wasm_bindgen(method)]
@@ -81,6 +83,7 @@ methods!(Scan {
     stage(atomic: bool, updates: &[Update]) -> ();
     commit(excluded: Vec<String>) -> ();
 }
+    fn stale(&self) -> JsValue { self.stale() }
     fn included(&self, path: &str) -> Result<bool, JsValue> { self.included(path) }
     fn device(&self, path: &str) -> Result<bool, JsValue> { self.device(path) }
     fn fold(&self, path: &str) -> Result<String, JsValue> { self.fold(path) }
@@ -89,13 +92,17 @@ methods!(Scan {
 #[wasm_bindgen(typescript_custom_section)]
 const LOCAL: &str = r#"
 export function recordLocal(io: import('./local-ports').EventIO, path: string, event: import('./local-ports').LocalEvent): Promise<boolean>;
-export function reconcileLocal(io: import('./local-ports').ScanIO, options: import('./local-ports').ScanOptions): Promise<import('./local-ports').ScanResult>;
+export function reconcileLocal(watch: StateWatch, io: import('./local-ports').ScanIO, options: import('./local-ports').ScanOptions): Promise<import('./local-ports').ScanResult>;
 "#;
 #[wasm_bindgen(js_name=recordLocal,skip_typescript)]
 pub async fn record_local(io: Io, path: String, event: JsValue) -> Result<bool, JsValue> {
     events::record(&io, &path, decode(event)?).await
 }
 #[wasm_bindgen(js_name=reconcileLocal,skip_typescript)]
-pub async fn reconcile_local(io: Io, options: JsValue) -> Result<JsValue, JsValue> {
-    encode(&reconcile::reconcile(&io, decode(options)?).await?)
+pub async fn reconcile_local(
+    watch: &crate::coordinator::StateWatch,
+    io: Io,
+    options: JsValue,
+) -> Result<JsValue, JsValue> {
+    encode(&reconcile::reconcile(&io, decode(options)?, watch.0.clone()).await?)
 }

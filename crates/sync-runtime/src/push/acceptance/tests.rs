@@ -26,6 +26,22 @@ struct Store {
     conflicts: usize,
 }
 
+impl coordinator::Store for Store {
+    type Error = &'static str;
+    async fn owner(&self, _: &str) -> Result<Option<String>, Self::Error> {
+        Ok(None)
+    }
+    async fn path(&self, _: &str) -> Result<Option<String>, Self::Error> {
+        Ok(None)
+    }
+    fn stale(&self) -> Self::Error {
+        "stale"
+    }
+    fn changed(&self, error: &Self::Error) -> bool {
+        *error == "stale"
+    }
+}
+
 impl AcceptanceStore for Store {
     type Error = &'static str;
     type Evidence = usize;
@@ -74,7 +90,7 @@ impl MetadataCrypto for Crypto {
 }
 
 fn apply(store: &Store, item: Acknowledgement) -> Result<(), ApplyError<&'static str>> {
-    apply_accepted(store, &Crypto, &[item])
+    apply_accepted(&Coordinator::default(), store, store, &Crypto, &[item])
         .now_or_never()
         .expect("fake dependencies resolve immediately")
 }

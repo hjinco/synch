@@ -45,8 +45,8 @@ pub trait Workspace: Listing {
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     async fn conflict_path(&self, path: &str, collision: bool) -> Result<String, Self::Error>;
     fn claim(&self, path: &str);
-    fn watch(&self);
-    fn dispose(&self);
+    fn reset_claims(&self);
+    async fn record_changed(&self, slot: usize, error: &Self::Error) -> Result<(), Self::Error>;
     fn retry(&self, error: &Self::Error) -> bool;
     fn stale(&self) -> Self::Error;
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;

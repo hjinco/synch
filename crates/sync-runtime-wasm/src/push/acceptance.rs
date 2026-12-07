@@ -32,10 +32,6 @@ extern "C" {
         context: JsValue,
     ) -> Result<JsValue, JsValue>;
 
-    #[wasm_bindgen(
-        typescript_type = "ReadonlyArray<import('../store/records').AcceptedPushMutationRow>"
-    )]
-    pub type AcceptedRows;
 }
 
 fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsValue> {
@@ -62,12 +58,12 @@ impl MetadataCrypto for Crypto {
     }
 }
 
-struct BatchStore {
-    store: Store,
+struct BatchStore<'a> {
+    store: &'a Store,
     blobs: Vec<JsValue>,
 }
 
-impl AcceptanceStore for BatchStore {
+impl AcceptanceStore for BatchStore<'_> {
     type Error = JsValue;
     type Evidence = Array;
 
@@ -122,10 +118,12 @@ impl AcceptanceStore for BatchStore {
     }
 }
 
-async fn apply_accepted_push_batch(
-    store: Store,
-    crypto: Crypto,
-    accepted: AcceptedRows,
+pub(super) async fn apply_accepted_push_batch(
+    state: &sync_runtime::coordinator::Coordinator,
+    owners: &crate::coordinator::Io,
+    store: &Store,
+    crypto: &Crypto,
+    accepted: JsValue,
 ) -> Result<(), JsValue> {
     let rows = accepted.dyn_into::<Array>()?;
     let headers = Array::new();
@@ -156,23 +154,19 @@ async fn apply_accepted_push_batch(
         });
     }
     let accepted: Vec<Acknowledgement> = decode(&headers)?;
-    acceptance::apply_accepted(&BatchStore { store, blobs }, &crypto, &accepted)
-        .await
-        .map_err(|error| match error {
-            ApplyError::Dependency(original) => original,
-            ApplyError::Invalid(message) => Error::new(message).into(),
-            ApplyError::SnapshotConflict => {
-                Error::new("Accepted push batch changed while applying; retry limit exceeded.")
-                    .into()
-            }
-        })
-}
-
-pub(super) fn callback() -> Closure<dyn Fn(Store, Crypto, AcceptedRows) -> js_sys::Promise> {
-    Closure::wrap(Box::new(|store, crypto, rows| {
-        wasm_bindgen_futures::future_to_promise(async move {
-            apply_accepted_push_batch(store, crypto, rows).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }))
+    acceptance::apply_accepted(
+        state,
+        owners,
+        &BatchStore { store, blobs },
+        crypto,
+        &accepted,
+    )
+    .await
+    .map_err(|error| match error {
+        ApplyError::Dependency(original) => original,
+        ApplyError::Invalid(message) => Error::new(message).into(),
+        ApplyError::SnapshotConflict => {
+            Error::new("Accepted push batch changed while applying; retry limit exceeded.").into()
+        }
+    })
 }

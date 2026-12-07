@@ -1,7 +1,6 @@
 import { LocalFilesChangedError } from "../errors";
 import type { WriteRecovery } from "../recovery/journal";
 import { commitTextMerge } from "../recovery/text-merge";
-import { withSyncState, type SyncStateSnapshot } from "../state/concurrency/coordinator";
 import {
   removeVaultPathIfExists, renameAliasedVaultPath, renameVaultPath, replaceVaultTextIfUnchanged,
   writeVaultBinary, writeVaultBytes,
@@ -12,48 +11,45 @@ import type { SyncPullServiceDeps, SyncPullStore } from "./pull-deps";
 import { capturePullStoreSnapshot } from "./pull-snapshot";
 
 export async function applyPull(
-  deps: SyncPullServiceDeps, store: SyncPullStore, recovery: WriteRecovery, watch: SyncStateSnapshot,
+  deps: SyncPullServiceDeps, store: SyncPullStore, recovery: WriteRecovery,
   payload: PullPayload, app: Application, check: () => void,
 ) {
-  const { entryIds, dirtyEntryIds, paths } = app.locks;
-  return withSyncState(store, { entryIds: [...entryIds, ...dirtyEntryIds], paths }, async () => {
-    const changed = [];
-    for (const [path, hash] of app.disk) {
-      if (await diskHash(deps, path, payload.reservation) !== hash) changed.push(path);
-    }
-    if (changed.length) throw new LocalFilesChangedError(changed);
-    const snapshot = await capturePullStoreSnapshot(store, app.locks);
-    check();
-    for (const { operation, path } of app.files) deps.onFileSyncStarted?.({ operation, path });
-    const write = () => executeWrites(deps, store, recovery, payload, app.writes);
-    let result;
+  const changed = [];
+  for (const [path, hash] of app.disk) {
+    if (await diskHash(deps, path, payload.reservation) !== hash) changed.push(path);
+  }
+  if (changed.length) throw new LocalFilesChangedError(changed);
+  const snapshot = await capturePullStoreSnapshot(store, app.locks);
+  check();
+  for (const { operation, path } of app.files) deps.onFileSyncStarted?.({ operation, path });
+  const write = () => executeWrites(deps, store, recovery, payload, app.writes);
+  let result;
+  try {
+    result = deps.eventGate ? await deps.eventGate.suppressPaths(app.suppress, write) : await write();
+    for (const event of app.collisions) deps.onConflict?.(event);
+    for (const event of app.files) deps.onFileSyncCompleted?.(event);
+  } catch (error) {
+    recovery.invalidate(store);
     try {
-      result = deps.eventGate ? await deps.eventGate.suppressPaths(app.suppress, write) : await write();
-      for (const event of app.collisions) deps.onConflict?.(event);
-      for (const event of app.files) deps.onFileSyncCompleted?.(event);
-    } catch (error) {
-      recovery.invalidate(store);
-      try {
-        for (const { operation, path } of app.files) deps.onFileSyncFailed?.({ operation, path, reason: "apply_failed" });
-      } catch (notificationError) {
-        throw Object.assign(new Error("Pull application and failure notification both failed"), {
-          cause: error, notificationError,
-        });
-      } finally {
-        await snapshot.restore();
-      }
-      throw error;
+      for (const { operation, path } of app.files) deps.onFileSyncFailed?.({ operation, path, reason: "apply_failed" });
+    } catch (notificationError) {
+      throw Object.assign(new Error("Pull application and failure notification both failed"), {
+        cause: error, notificationError,
+      });
+    } finally {
+      await snapshot.restore();
     }
-    // Once committed, a failed journal cleanup must be replayed without undoing the store.
-    try {
-      for (const id of app.cleanup) await store.textMerges.remove(id);
-      if (app.queued) deps.onLocalMutationQueued?.();
-    } catch (error) {
-      recovery.invalidate(store);
-      throw error;
-    }
-    return result;
-  }, watch);
+    throw error;
+  }
+  // Once committed, a failed journal cleanup must be replayed without undoing the store.
+  try {
+    for (const id of app.cleanup) await store.textMerges.remove(id);
+    if (app.queued) deps.onLocalMutationQueued?.();
+  } catch (error) {
+    recovery.invalidate(store);
+    throw error;
+  }
+  return result;
 }
 
 async function executeWrites(

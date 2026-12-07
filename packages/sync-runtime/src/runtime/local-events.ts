@@ -5,7 +5,7 @@ import { localIO } from "../state/mutation-io";
 import type { LocalFileStat } from "../entries";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../content/native-files";
-import { retrySyncStateWork, withSyncState } from "../state/concurrency/coordinator";
+import { retrySyncStateWork, withSyncState } from "../state/coordination";
 import type {
   SyncEntryStore,
   SyncLocalEntryStore,

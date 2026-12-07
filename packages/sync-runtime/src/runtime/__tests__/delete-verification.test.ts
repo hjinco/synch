@@ -3,7 +3,7 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createReconcileService, localFile, scanFiles } from "./reconcile-helpers";
-import { withSyncState, syncStateCoordinator } from "../../state/concurrency/coordinator";
+import { withSyncState } from "../../state/coordination";
 import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession } from "./helpers";
 
@@ -196,13 +196,11 @@ it("keeps the delete watch across the async return from verification to dispatch
       lookupFile: async () => { verifying = true; return null; },
       reconcile: async () => {},
     },
-    isExcludedAlias() {
-      if (verifying) {
-        // Queue a path writer while the final alias check returns. The
-        // coordinator acquires its keys after verification yields to Wasm.
-        queueMicrotask(() => {
-          change = syncStateCoordinator(store).run(["path:" + file.path], async () => {});
-        });
+    isDeviceFileExcluded() {
+      // The last upload policy check runs after verification, immediately
+      // before dispatch. The writer is still discovering the path owner.
+      if (verifying && !change) {
+        change = withSyncState(store, { paths: [file.path] }, async () => {});
       }
       return false;
     },
@@ -210,6 +208,7 @@ it("keeps the delete watch across the async return from verification to dispatch
   const session = createPushSession(async () => { throw new Error("unexpected commit"); });
   const batch = vi.spyOn(session, "commitMutations");
   await expect(push.pushPendingMutations(session)).rejects.toBeInstanceOf(SyncStateChangedError);
+  expect(change).toBeDefined();
   await change;
   expect(batch).not.toHaveBeenCalled();
 });

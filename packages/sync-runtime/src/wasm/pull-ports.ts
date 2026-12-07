@@ -101,8 +101,8 @@ export interface PullIO extends SelectionIO {
   exists(path: string): Promise<boolean>;
   conflictPath(path: string, collision: boolean): Promise<string>;
   claim(path: string): void;
-  watch(): void;
-  dispose(): void;
+  resetClaims(): void;
+  recordChanged(slot: number, error: unknown): Promise<void>;
   retry(error: unknown): boolean;
   stale(): Error;
   estimate(sizes: number[], paths: string[]): Promise<number>;

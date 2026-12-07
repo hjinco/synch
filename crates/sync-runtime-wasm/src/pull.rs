@@ -15,7 +15,7 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
     serde_json::from_str(&json).map_err(|_| Error::new("Invalid pull data").into())
 }
 
-// The adapter owns reservations, watches, keys and payloads. Only the scoped
+// The adapter owns reservations, keys and payloads. Only the scoped
 // text merge callback reads file bytes. Preserve original JS exceptions.
 #[wasm_bindgen]
 extern "C" {
@@ -47,10 +47,10 @@ extern "C" {
     fn managed(this: &Io, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method)]
     fn claim(this: &Io, path: &str);
-    #[wasm_bindgen(method)]
-    fn watch(this: &Io);
-    #[wasm_bindgen(method)]
-    fn dispose(this: &Io);
+    #[wasm_bindgen(method, js_name=resetClaims)]
+    fn reset_claims(this: &Io);
+    #[wasm_bindgen(method, catch, js_name=recordChanged)]
+    async fn record_changed(this: &Io, slot: usize, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn retry(this: &Io, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
@@ -170,11 +170,9 @@ methods!(Workspace {
     fn claim(&self, path: &str) {
         self.claim(path)
     }
-    fn watch(&self) {
-        self.watch()
-    }
-    fn dispose(&self) {
-        self.dispose()
+    fn reset_claims(&self) { self.reset_claims() }
+    async fn record_changed(&self, slot: usize, error: &JsValue) -> Result<(), JsValue> {
+        self.record_changed(slot, error).await.map(|_| ())
     }
     fn retry(&self, error: &JsValue) -> bool {
         self.retry(error)
@@ -203,18 +201,31 @@ methods!(Journal {
 
 #[wasm_bindgen(typescript_custom_section)]
 const PULL: &str = r#"
-export function pullOnce(io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions): Promise<import('./pull-ports').PullOnceResult>;
-export function recoverEntryStates(io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions, ids: string[]): Promise<void>;
+export function pullOnce(state: StateCoordinator, io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions): Promise<import('./pull-ports').PullOnceResult>;
+export function recoverEntryStates(state: StateCoordinator, io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions, ids: string[]): Promise<void>;
 export function hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
 export function recoverPendingWrites(io: {restoreFiles(): Promise<void>; intents(): Promise<string[]>; replay(id: string): Promise<void>}): Promise<void>;
 "#;
 #[wasm_bindgen(js_name=pullOnce,skip_typescript)]
-pub async fn pull_once(io: Io, options: JsValue) -> Result<JsValue, JsValue> {
-    encode(&PullService::new(&io, decode(options)?).pull_once().await?)
+pub async fn pull_once(
+    state: &crate::coordinator::StateCoordinator,
+    io: Io,
+    options: JsValue,
+) -> Result<JsValue, JsValue> {
+    encode(
+        &PullService::new(state.0.clone(), &io, decode(options)?)
+            .pull_once()
+            .await?,
+    )
 }
 #[wasm_bindgen(js_name=recoverEntryStates,skip_typescript)]
-pub async fn recover(io: Io, options: JsValue, ids: Vec<String>) -> Result<(), JsValue> {
-    PullService::new(&io, decode(options)?)
+pub async fn recover(
+    state: &crate::coordinator::StateCoordinator,
+    io: Io,
+    options: JsValue,
+    ids: Vec<String>,
+) -> Result<(), JsValue> {
+    PullService::new(state.0.clone(), &io, decode(options)?)
         .recover_entry_states(ids)
         .await
 }

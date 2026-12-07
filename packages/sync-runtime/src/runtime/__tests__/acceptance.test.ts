@@ -2,7 +2,7 @@ import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { queueMutation, queueNewFile } from "../../test-support/fixtures/sync";
-import { syncStateCoordinator } from "../../state/concurrency/coordinator";
+import { withSyncState } from "../../state/coordination";
 import * as crypto from "../../crypto/crypto";
 import { createPushService, createPushSession } from "./helpers";
 
@@ -62,7 +62,7 @@ it("joins concurrent rebases before returning the original rejection and releasi
   });
   const rejected = expect(createPushService(store).pushPendingMutations(session)).rejects.toBe(failure);
   await started.promise;
-  const next = syncStateCoordinator(store).run(["entry:a"], async () => { events.push("unlocked"); });
+  const next = withSyncState(store, { entryIds: ["a"] }, async () => { events.push("unlocked"); });
   gate.resolve();
   await Promise.all([rejected, next]);
   expect(events).toEqual(["decrypted", "unlocked"]);

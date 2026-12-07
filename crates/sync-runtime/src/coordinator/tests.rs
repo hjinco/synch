@@ -1,0 +1,164 @@
+use super::*;
+use futures_util::FutureExt;
+use std::cell::Cell;
+
+fn keys(ids: &[&str], paths: &[&str]) -> Resources {
+    Resources {
+        entries: ids.iter().map(|s| s.to_string()).collect(),
+        paths: paths.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn lock(c: &Coordinator, r: &Resources) -> Guard {
+    c.acquire(r, &[]).now_or_never().unwrap().unwrap()
+}
+
+#[test]
+fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
+    let c = Coordinator::default();
+    let first = lock(&c, &keys(&["a"], &["old", "new"]));
+    let rename = keys(&["b"], &["new", "old", "old"]);
+    let follow = keys(&["b"], &[]);
+    let mut second = Box::pin(c.acquire(&rename, &[]));
+    let mut third = Box::pin(c.acquire(&follow, &[]));
+    assert!(second.as_mut().now_or_never().is_none());
+    assert!(third.as_mut().now_or_never().is_none());
+    drop(lock(&c, &keys(&["old"], &["a"])));
+    drop(first);
+    let second = second.now_or_never().unwrap().unwrap();
+    assert!(third.as_mut().now_or_never().is_none());
+    drop(second);
+    drop(third.now_or_never().unwrap().unwrap());
+    assert!(c.0.borrow().queues.is_empty());
+}
+
+#[test]
+fn cancelling_a_waiter_releases_only_its_own_place_on_each_key() {
+    let c = Coordinator::default();
+    let a = keys(&["a"], &[]);
+    let b = keys(&["b"], &[]);
+    let both = keys(&["a", "b"], &[]);
+    let first = lock(&c, &a);
+    let mut waiting = Box::pin(c.acquire(&both, &[]));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    let mut next = Box::pin(c.acquire(&b, &[]));
+    assert!(next.as_mut().now_or_never().is_none());
+    drop(waiting);
+    drop(next.now_or_never().unwrap().unwrap());
+    assert!(c.acquire(&a, &[]).now_or_never().is_none());
+    drop(first);
+    assert!(c.0.borrow().queues.is_empty());
+}
+
+#[test]
+fn watches_include_active_writes_and_reject_only_related_keys() {
+    let c = Coordinator::default();
+    let r = keys(&["a"], &["note"]);
+    let before = c.watch();
+    let writing = lock(&c, &r);
+    let during = c.watch();
+    drop(writing);
+    for (watch, other) in [(before, "b"), (during, "c")] {
+        assert!(watch.acquire(&r).now_or_never().unwrap().is_none());
+        drop(
+            watch
+                .acquire(&keys(&[], &[other]))
+                .now_or_never()
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert!(c.watch().current(&r));
+}
+
+#[test]
+fn delete_dispatch_observes_unpolled_requests_without_invalidating_cancelled_work() {
+    let c = Coordinator::default();
+    let watch = c.watch();
+    let r = keys(&[], &["note"]);
+    let pending = c.request(r.clone(), None);
+    assert!(!watch.can_dispatch(&r));
+    assert!(watch.can_dispatch(&keys(&[], &["other"])));
+    assert!(Coordinator::default().watch().can_dispatch(&r));
+    drop(pending);
+    assert!(watch.can_dispatch(&r));
+    drop(lock(&c, &r));
+    assert!(!watch.can_dispatch(&r));
+}
+
+#[derive(Default)]
+struct MovingStore {
+    state: Coordinator,
+    reads: Cell<usize>,
+    moves: usize,
+}
+impl Store for MovingStore {
+    type Error = &'static str;
+    async fn owner(&self, path: &str) -> Result<Option<String>, Self::Error> {
+        let n = self.reads.get();
+        self.reads.set(n + 1);
+        if n < self.moves {
+            drop(lock(&self.state, &keys(&[], &[path])));
+        }
+        Ok(Some(format!("owner{n}")))
+    }
+    async fn path(&self, id: &str) -> Result<Option<String>, Self::Error> {
+        Ok(Some(format!("{id}.md")))
+    }
+    fn stale(&self) -> Self::Error {
+        "stale"
+    }
+    fn changed(&self, e: &Self::Error) -> bool {
+        *e == "stale"
+    }
+}
+
+#[test]
+fn discovery_retries_with_the_new_owner_and_its_current_path() {
+    let s = MovingStore {
+        moves: 1,
+        ..Default::default()
+    };
+    let request = s.state.request(keys(&[], &["note", "note"]), None);
+    let _guard = request.resolve(&s).now_or_never().unwrap().unwrap();
+    assert_eq!(s.reads.get(), 2);
+    assert_eq!(
+        _guard.keys,
+        keys(&["owner1"], &["note", "owner1.md"]).keys()
+    );
+}
+
+#[test]
+fn stale_preparation_returns_immediately_and_continuous_edits_have_a_bound() {
+    for prepared in [true, false] {
+        let s = MovingStore {
+            moves: 10,
+            ..Default::default()
+        };
+        let watch = prepared.then(|| s.state.watch());
+        let request = s.state.request(keys(&[], &["note"]), watch.as_ref());
+        assert_eq!(
+            request.resolve(&s).now_or_never().unwrap().err(),
+            Some("stale")
+        );
+        assert_eq!(s.reads.get(), if prepared { 1 } else { 3 });
+        assert!(s.state.0.borrow().queues.is_empty());
+    }
+}
+
+#[test]
+fn retry_is_bounded_and_preserves_non_state_errors() {
+    for (error, expected) in [("stale", 3), ("storage", 1)] {
+        let mut attempts = 0;
+        let result = retry(
+            async || {
+                attempts += 1;
+                Err::<(), _>(error)
+            },
+            |e| *e == "stale",
+        )
+        .now_or_never();
+        assert_eq!(result, Some(Err(error)));
+        assert_eq!(attempts, expected);
+    }
+}

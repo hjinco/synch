@@ -21,6 +21,7 @@ macro_rules! methods {
     };
 }
 
+mod coordinator;
 mod local;
 mod pull;
 mod push;

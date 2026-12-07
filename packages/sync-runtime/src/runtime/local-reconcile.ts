@@ -1,7 +1,8 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncDiagnostics } from "../diagnostics/types";
+import { SyncStateChangedError } from "../errors";
 import { localIO } from "../state/mutation-io";
-import { retrySyncStateWork, syncStateCoordinator, syncStateKeys } from "../state/concurrency/coordinator";
+import { retrySyncStateWork, syncStateCoordinator } from "../state/coordination";
 import type { SyncLocalEntryStore, SyncReconcileStore } from "../store/ports";
 import type { SyncReconcileEntryUpdate } from "../store/records";
 import { foldVaultPath } from "../vault/path-aliases";
@@ -35,14 +36,15 @@ export class SyncLocalReconcileService {
     const store = this.deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
     const key = this.deps.getRemoteVaultKey();
-    return retrySyncStateWork(() => scan(this.deps, store, key, checkSelection));
+    return retrySyncStateWork(beginWrite => scan(this.deps, store, key, beginWrite, checkSelection));
   }
 }
 
-async function scan(deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint8Array, checkSelection?: () => void) {
+async function scan(
+  deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint8Array, beginWrite: () => void, checkSelection?: () => void,
+) {
   const { scanner, hashConcurrency = 8 } = deps;
-  const coordinator = syncStateCoordinator(store);
-  const watch = coordinator.watch();
+  const watch = syncStateCoordinator(store).watch();
   const io = localIO(() => key, scanner);
   try {
     const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
@@ -71,7 +73,8 @@ async function scan(deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint
     }
     const baselines: SyncReconcileEntryUpdate[] = [];
     const batches: SyncReconcileEntryUpdate[][] = [];
-    const result = await wasmRuntime().reconcileLocal({
+    const result = await wasmRuntime().reconcileLocal(watch, {
+      stale: () => new SyncStateChangedError(),
       ...io, device, fold: foldVaultPath,
       files: async (offset, count) => listing.slice(offset, offset + count),
       entries: async (offset, count) => snapshot.slice(offset, offset + count),
@@ -92,16 +95,11 @@ async function scan(deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint
         else batches.push(updates);
       },
       async commit(excludedIds) {
-        const updates = [...baselines, ...batches.flat()];
-        const ids = new Set(updates.map(u => u.entryId));
-        const paths = snapshot.filter(e => ids.has(e.entryId)).flatMap(e => [e.local?.path, e.remote?.path]);
-        const keys = syncStateKeys({ entryIds: [...ids], paths: paths.concat(updates.map(u => u.local?.path)) });
-        await coordinator.run(keys, async () => {
-          checkSelection?.();
-          for (const id of excludedIds) await store.clearLocalState(id);
-          if (baselines.length) await store.applyReconcileEntryUpdates(baselines);
-          for (const batch of batches) await store.applyReconcileEntryUpdates(batch);
-        }, [watch]);
+        checkSelection?.();
+        beginWrite();
+        for (const id of excludedIds) await store.clearLocalState(id);
+        if (baselines.length) await store.applyReconcileEntryUpdates(baselines);
+        for (const batch of batches) await store.applyReconcileEntryUpdates(batch);
       },
     }, {
       lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
@@ -116,7 +114,7 @@ async function scan(deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint
       filesQueuedForDelete: result.queuedDeletes.length,
     };
   } finally {
-    watch.dispose();
+    watch.free();
     io.dispose();
   }
 }

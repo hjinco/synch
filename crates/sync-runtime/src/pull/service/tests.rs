@@ -43,7 +43,6 @@ struct Vault {
     applied: RefCell<Vec<Value>>,
     reserved: RefCell<HashSet<usize>>,
     peak: Cell<usize>,
-    watches: Cell<usize>,
     retry: Cell<usize>,
     fail_checkpoint: Option<u64>,
     fail_apply: bool,
@@ -103,7 +102,7 @@ impl Vault {
         }
     }
     fn service(&self) -> PullService<'_, Self> {
-        PullService::new(self, options())
+        PullService::new(Default::default(), self, options())
     }
     fn pull(&self) -> Result<ResultSummary> {
         let result = self
@@ -116,7 +115,6 @@ impl Vault {
     }
     fn drained(&self) {
         assert!(self.reserved.borrow().is_empty());
-        assert_eq!(self.watches.get(), 0)
     }
     fn recover_ids(&self, ids: &[&str]) -> Result<()> {
         let result = self
@@ -289,11 +287,9 @@ impl Workspace for Vault {
         Ok(format!("{path}.copy"))
     }
     fn claim(&self, _: &str) {}
-    fn watch(&self) {
-        assert_eq!(self.watches.replace(1), 0)
-    }
-    fn dispose(&self) {
-        assert_eq!(self.watches.replace(0), 1)
+    fn reset_claims(&self) {}
+    async fn record_changed(&self, _: usize, _: &String) -> Result<()> {
+        Ok(())
     }
     fn retry(&self, e: &String) -> bool {
         e == "stale"
@@ -368,6 +364,7 @@ fn metadata_drains_all_workers_and_reports_first_manifest_error() {
     v.fail_decode = true;
     v.decode_first.close();
     let service = PullService::new(
+        Default::default(),
         &v,
         Options {
             concurrency: 2,
@@ -395,6 +392,7 @@ fn conflicting_revisions_abort_before_applying_the_window() {
     ] {
         let v = Vault::new(pages);
         let service = PullService::new(
+            Default::default(),
             &v,
             Options {
                 window_size: 2,
@@ -601,6 +599,7 @@ fn stale_retry_preserves_completed_groups_and_totals() {
 fn read_only_bypasses_journals_and_local_snapshots() {
     let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
     PullService::new(
+        Default::default(),
         &v,
         Options {
             read_only: true,
@@ -621,6 +620,7 @@ fn read_only_bypasses_journals_and_local_snapshots() {
 fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
     let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
     PullService::new(
+        Default::default(),
         &v,
         Options {
             atomic_writes: false,

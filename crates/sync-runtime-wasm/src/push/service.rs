@@ -9,6 +9,12 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
+    #[wasm_bindgen(method, getter)]
+    fn owners(this: &Io) -> crate::coordinator::Io;
+    #[wasm_bindgen(method, getter)]
+    fn store(this: &Io) -> super::acceptance::Store;
+    #[wasm_bindgen(method, getter)]
+    fn crypto(this: &Io) -> super::acceptance::Crypto;
     #[wasm_bindgen(method, catch)]
     fn interrupted(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
@@ -54,12 +60,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn complete(this: &Io, file: &JsValue, revision: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn persist(
-        this: &Io,
-        files: Array,
-        revisions: JsValue,
-        apply: &Function,
-    ) -> Result<(), JsValue>;
+    fn accepted(this: &Io, files: Array, revisions: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn repair(
         this: &Io,
@@ -75,20 +76,25 @@ fn array(files: &[JsValue]) -> Array {
     files.iter().collect()
 }
 
-impl Upload for Io {
+struct Adapter<'a> {
+    state: &'a crate::coordinator::StateCoordinator,
+    io: Io,
+}
+
+impl Upload for Adapter<'_> {
     type File = JsValue;
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
     async fn open(&self, file: &JsValue) -> Result<Open, JsValue> {
-        decode(&self.open(file).await?)
+        decode(&self.io.open(file).await?)
     }
     async fn size(&self, file: &JsValue) -> Result<Option<(prepare::Oversized, u64)>, JsValue> {
-        decode(&self.size(file).await?)
+        decode(&self.io.size(file).await?)
     }
     async fn block(&self, file: &JsValue, bytes: Option<u64>) -> Result<(), JsValue> {
-        self.block(file, encode(&bytes)?).await
+        self.io.block(file, encode(&bytes)?).await
     }
     async fn stage(&self, file: &JsValue, reuse: bool, retain: bool) -> Result<Staged, JsValue> {
         // The store must read the replacement base and write under the same watch.
@@ -99,24 +105,25 @@ impl Upload for Io {
         });
         decode(
             &self
+                .io
                 .stage(file, reuse, retain, replace.as_ref().unchecked_ref())
                 .await?,
         )
     }
     fn failed(&self, file: &JsValue, reason: &str) -> Result<(), JsValue> {
-        self.failed(file, reason)
+        self.io.failed(file, reason)
     }
     fn release(&self, file: &JsValue) {
-        self.release(file)
+        self.io.release(file)
     }
 }
 
-impl QueueIo for Io {
+impl QueueIo for Adapter<'_> {
     fn interrupted(&self) -> Result<bool, JsValue> {
-        self.interrupted()
+        self.io.interrupted()
     }
     fn memory_waiting(&self) -> Result<bool, JsValue> {
-        self.pressure()
+        self.io.pressure()
     }
     async fn read(
         &self,
@@ -125,6 +132,7 @@ impl QueueIo for Io {
         limit: usize,
     ) -> Result<Page<JsValue>, JsValue> {
         let page = self
+            .io
             .read(
                 priority,
                 ids.into_iter().map(JsValue::from).collect(),
@@ -151,25 +159,25 @@ impl QueueIo for Io {
                 self.0.cancel()
             }
         }
-        let guard = Timer(self);
-        let timer = JsFuture::from(self.timer(ms));
+        let guard = Timer(&self.io);
+        let timer = JsFuture::from(self.io.timer(ms));
         Box::pin(async move {
             let _ = timer.await;
             drop(guard)
         })
     }
     async fn reconcile(&self, files: &[JsValue]) -> Result<bool, JsValue> {
-        decode(&self.reconcile(array(files)).await?)
+        decode(&self.io.reconcile(array(files)).await?)
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.checkpoint(cursor as f64).await
+        self.io.checkpoint(cursor as f64).await
     }
     fn stalled(&self) -> JsValue {
-        self.stalled()
+        self.io.stalled()
     }
 }
 
-impl Commit for Io {
+impl Commit for Adapter<'_> {
     async fn verify(&self, files: &[JsValue]) -> Result<Vec<Option<Deferral>>, JsValue> {
         let check = Closure::wrap(Box::new(|current, present, other| {
             commit::verify_delete(current, present, other).map(str::to_owned)
@@ -177,28 +185,35 @@ impl Commit for Io {
             as Box<dyn Fn(bool, bool, bool) -> Option<String>>);
         decode(
             &self
+                .io
                 .verify(array(files), check.as_ref().unchecked_ref())
                 .await?,
         )
     }
     async fn send(&self, files: &[JsValue]) -> Result<Vec<commit::Reply>, JsValue> {
-        decode(&self.send(array(files)).await?)
+        decode(&self.io.send(array(files)).await?)
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
-        self.forget(id)
+        self.io.forget(id)
     }
     fn end_transfer(&self, file: &JsValue, accepted: bool) -> Result<(), JsValue> {
-        self.end(file, accepted)
+        self.io.end(file, accepted)
     }
     fn complete(&self, file: &JsValue, revision: Option<u64>) -> Result<(), JsValue> {
-        self.complete(file, encode(&revision)?)
+        self.io.complete(file, encode(&revision)?)
     }
     async fn persist(&self, accepted: &[(JsValue, u64)]) -> Result<(), JsValue> {
         let files = accepted.iter().map(|(f, _)| f).collect();
         let revisions = encode(&accepted.iter().map(|(_, r)| r).collect::<Vec<_>>())?;
-        let apply = super::acceptance::callback();
-        self.persist(files, revisions, apply.as_ref().unchecked_ref())
-            .await
+        let rows = self.io.accepted(files, revisions)?;
+        super::acceptance::apply_accepted_push_batch(
+            &self.state.0,
+            &self.io.owners(),
+            &self.io.store(),
+            &self.io.crypto(),
+            rows,
+        )
+        .await
     }
     async fn repair(
         &self,
@@ -206,18 +221,19 @@ impl Commit for Io {
         reply: usize,
         action: commit::Action,
     ) -> Result<bool, JsValue> {
-        decode(&self.repair(file, reply, encode(&action)?).await?)
+        decode(&self.io.repair(file, reply, encode(&action)?).await?)
     }
     async fn progress(&self) -> Result<(), JsValue> {
-        self.progress().await
+        self.io.progress().await
     }
 }
 
 #[wasm_bindgen(typescript_custom_section)]
-const PUSH: &str = "export function pushPending<F extends { mutation: import('../store/records').PendingMutationRow }>(io: import('./push-ports').PushIO<F>, cursor: bigint, priority: string[], concurrency?: number): Promise<import('./push-ports').PushSummary>;";
+const PUSH: &str = "export function pushPending<F extends { mutation: import('../store/records').PendingMutationRow }>(state: StateCoordinator, io: import('./push-ports').PushIO<F>, cursor: bigint, priority: string[], concurrency?: number): Promise<import('./push-ports').PushSummary>;";
 
 #[wasm_bindgen(js_name=pushPending, skip_typescript)]
 pub async fn push_pending(
+    state: &crate::coordinator::StateCoordinator,
     io: Io,
     cursor: u64,
     priority: Vec<String>,
@@ -225,7 +241,7 @@ pub async fn push_pending(
 ) -> Result<JsValue, JsValue> {
     let workers = concurrency.map(|n| if n.is_finite() { n as usize } else { 1 });
     let report = PushService::new(cursor, priority, workers)
-        .push_pending(&io)
+        .push_pending(&Adapter { state, io })
         .await?;
     encode(&report)
 }

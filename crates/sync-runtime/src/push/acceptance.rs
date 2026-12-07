@@ -3,7 +3,10 @@
 use super::ports::{
     AcceptanceStore, MAX_SAFE_REVISION, MetadataContext, MetadataCrypto, Snapshots,
 };
-use crate::Operation;
+use crate::{
+    Operation,
+    coordinator::{self, Coordinator, Resources},
+};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -125,6 +128,8 @@ pub struct Rebase {
 }
 
 pub async fn apply_accepted<S, C>(
+    state: &Coordinator,
+    owners: &impl coordinator::Store<Error = S::Error>,
     store: &S,
     crypto: &C,
     accepted: &[Acknowledgement],
@@ -144,6 +149,15 @@ where
         }
         ids.push(item.entry_id.as_str());
     }
+    let resources = Resources {
+        entries: accepted.iter().map(|a| a.entry_id.clone()).collect(),
+        paths: accepted.iter().map(|a| a.path.clone()).collect(),
+    };
+    let _guard = state
+        .request(resources, None)
+        .resolve(owners)
+        .await
+        .map_err(ApplyError::Dependency)?;
     for _ in 0..MAX_ATTEMPTS {
         let Snapshots { expected, rows } =
             store.read(&ids).await.map_err(ApplyError::Dependency)?;
