@@ -7,14 +7,15 @@ import type {
   SyncEntryVersionsPage,
 } from "../history/contracts";
 import type { ReconcileOnceResult } from "../local/reconcile/reconcile";
-import { listBlockedSyncFiles, type SyncBlockedSyncFile } from "../push/selection/file-size-blocked";
 import type { PresenceSelection } from "../remote/presence";
 import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "../remote/realtime/protocol";
 import type { SyncStopScope } from "../scheduler/contracts";
 import { getOrCreateStoredLocalVaultId } from "../store/connection";
 import type { SyncStore } from "../store/ports";
+import type { SyncBlockedSyncFile } from "../store/records";
 import { createSyncServices } from "./composition";
 import type { SyncRuntimeDeps } from "./contracts";
+export type { SyncBlockedSyncFile } from "../store/records";
 export type { SyncRuntimeDeps } from "./contracts";
 
 export class SyncRuntime {
@@ -203,12 +204,7 @@ export class SyncRuntime {
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
-    const store = this.syncStore;
-    if (!store) {
-      return [];
-    }
-
-    return await listBlockedSyncFiles(store, this.deps.getRemoteVaultKey());
+    return this.services.push.listBlockedSyncFiles();
   }
 
   async listEntryVersionsForPath(
@@ -268,5 +264,3 @@ export class SyncRuntime {
     return this.syncStore;
   }
 }
-
-export type { SyncBlockedSyncFile } from "../push/selection/file-size-blocked";

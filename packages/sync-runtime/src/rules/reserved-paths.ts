@@ -1,9 +1,6 @@
-const NEVER_SYNC_RESERVED_SEGMENTS = new Set([
-  ".git",
-  ".trash",
-  ".synch",
-  "node_modules",
-]);
+import { wasmRuntime } from "../wasm/runtime";
+import { wasmPath } from "./wasm-path";
+import { choice } from "../wasm/values";
 
 export type SyncPathSafetyClass =
   | "normal"
@@ -14,21 +11,8 @@ export function classifySyncPath(
   path: string,
   configDir = "",
 ): SyncPathSafetyClass {
-  const normalized = normalizeVaultPath(path);
-  if (!normalized) {
-    return "normal";
-  }
-
-  const segments = normalized.split("/");
-  if (segments.some((segment) => NEVER_SYNC_RESERVED_SEGMENTS.has(segment))) {
-    return "reserved-never-sync";
-  }
-
-  if (configDir && segments[0] === configDir) {
-    return "reserved-config-managed";
-  }
-
-  return "normal";
+  return choice(wasmRuntime().classifySyncPath(wasmPath(path), wasmPath(configDir)),
+    "normal", "reserved-never-sync", "reserved-config-managed");
 }
 
 export function isReservedSyncPath(path: string, configDir = ""): boolean {
@@ -40,5 +24,5 @@ export function isNeverSyncReservedPath(path: string): boolean {
 }
 
 export function normalizeVaultPath(path: string): string {
-  return path.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  return wasmRuntime().normalizeVaultPath(wasmPath(path));
 }

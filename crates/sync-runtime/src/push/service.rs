@@ -1,0 +1,347 @@
+//! One drain owns its workers, timer and receipt. File handles retain the
+//! adapter's reservations until the corresponding local commit has settled.
+pub use super::driver::Deferral;
+pub use super::run::{PushReport, PushResult, Stale, StopReason};
+use super::{
+    Candidate, Prepared,
+    commit::{Action, Reply, Request},
+    driver::{Driver, Step},
+    prepare,
+};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{Either, LocalBoxFuture, select},
+    stream::FuturesUnordered,
+};
+use std::{cell::RefCell, collections::HashMap, future::poll_fn, task::Poll};
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Open {
+    Deferred,
+    Retry,
+    Inspect(prepare::Input),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Staged {
+    Ready,
+    Retry,
+    Quota,
+    Blocked,
+    TooLarge { stored_bytes: u64 },
+}
+
+enum Outcome {
+    Ready(Box<Request>),
+    Retry,
+    Deferred,
+    IncompatiblePath,
+    FileTooLarge,
+    Quota,
+}
+
+impl Outcome {
+    fn prepared(&self) -> Prepared {
+        match self {
+            Self::Ready(_) => Prepared::Ready,
+            Self::Retry => Prepared::Retry,
+            Self::Deferred => Prepared::Deferred,
+            Self::Quota => Prepared::Quota,
+            Self::IncompatiblePath | Self::FileTooLarge => Prepared::Blocked,
+        }
+    }
+}
+
+pub struct Page<F> {
+    pub rows: Vec<(Candidate, F)>,
+    pub deferred: Vec<String>,
+}
+
+// These futures borrow per-run resources and need no Send bound on Wasm.
+#[allow(async_fn_in_trait)]
+pub trait Upload {
+    type File: Clone;
+    type Error;
+    fn invalid(message: &str) -> Self::Error;
+    async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
+    async fn size(
+        &self,
+        file: &Self::File,
+    ) -> Result<Option<(prepare::Oversized, u64)>, Self::Error>;
+    async fn block(&self, file: &Self::File, bytes: Option<u64>) -> Result<(), Self::Error>;
+    async fn stage(
+        &self,
+        file: &Self::File,
+        reuse: bool,
+        retain: bool,
+    ) -> Result<Staged, Self::Error>;
+    fn failed(&self, file: &Self::File, reason: &str) -> Result<(), Self::Error>;
+    fn release(&self, file: &Self::File);
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Commit: Upload {
+    async fn verify(&self, files: &[Self::File]) -> Result<Vec<Option<Deferral>>, Self::Error>;
+    async fn send(&self, files: &[Self::File]) -> Result<Vec<Reply>, Self::Error>;
+    fn forget(&self, id: &str) -> Result<(), Self::Error>;
+    fn end_transfer(&self, file: &Self::File, accepted: bool) -> Result<(), Self::Error>;
+    fn complete(&self, file: &Self::File, revision: Option<u64>) -> Result<(), Self::Error>;
+    async fn persist(&self, accepted: &[(Self::File, u64)]) -> Result<(), Self::Error>;
+    async fn repair(
+        &self,
+        file: &Self::File,
+        reply: usize,
+        action: Action,
+    ) -> Result<bool, Self::Error>;
+    async fn progress(&self) -> Result<(), Self::Error>;
+}
+
+#[allow(async_fn_in_trait)]
+pub trait QueueIo: Upload {
+    fn interrupted(&self) -> Result<bool, Self::Error>;
+    fn memory_waiting(&self) -> Result<bool, Self::Error>;
+    async fn read(
+        &self,
+        priority: bool,
+        ids: Vec<String>,
+        limit: usize,
+    ) -> Result<Page<Self::File>, Self::Error>;
+    fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()>;
+    async fn reconcile(&self, restored: &[Self::File]) -> Result<bool, Self::Error>;
+    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+    fn stalled(&self) -> Self::Error;
+}
+
+mod batch;
+use batch::{Batch, commit};
+
+type Job<'a, I> = LocalBoxFuture<
+    'a,
+    (
+        String,
+        <I as Upload>::File,
+        Result<Outcome, <I as Upload>::Error>,
+    ),
+>;
+
+struct Workers<'a, I: QueueIo> {
+    io: &'a I,
+    run: &'a RefCell<Driver>,
+    waiting: HashMap<String, I::File>,
+    ready: HashMap<String, (I::File, Outcome)>,
+    jobs: FuturesUnordered<Job<'a, I>>,
+    timer: Option<LocalBoxFuture<'a, ()>>,
+    expired: bool,
+    failure: Option<I::Error>,
+}
+
+impl<'a, I: QueueIo> Workers<'a, I> {
+    fn start(&mut self) -> Result<(), I::Error> {
+        let io = self.io;
+        let interrupt = io.interrupted()?;
+        for id in self.run.borrow_mut().workers(interrupt) {
+            let file = self
+                .waiting
+                .remove(&id)
+                .ok_or_else(|| I::invalid("Missing push candidate"))?;
+            self.jobs.push(
+                async move {
+                    let result = batch::prepare(io, &id, &file).await;
+                    (id, file, result)
+                }
+                .boxed_local(),
+            );
+        }
+        Ok(())
+    }
+
+    async fn event(&mut self) -> Result<(), I::Error> {
+        poll_fn(|cx| {
+            if let Some(timer) = &mut self.timer
+                && timer.as_mut().poll(cx).is_ready()
+            {
+                self.timer = None;
+                self.expired = true;
+                return Poll::Ready(Ok(()));
+            }
+            let Poll::Ready(Some((id, file, result))) = self.jobs.poll_next_unpin(cx) else {
+                return Poll::Pending;
+            };
+            let outcome = match result {
+                Ok(value) => value,
+                Err(e) => {
+                    self.io.release(&file);
+                    self.io.failed(&file, "prepare_failed")?;
+                    return Poll::Ready(Err(e));
+                }
+            };
+            let prepared = outcome.prepared();
+            self.ready.insert(id.clone(), (file, outcome));
+            self.run
+                .borrow_mut()
+                .ready(id, prepared)
+                .map_err(I::invalid)?;
+            if self.timer.is_none() && !self.expired {
+                self.timer = Some(self.io.delay(100))
+            }
+            Poll::Ready(self.start())
+        })
+        .await
+    }
+
+    // Keep replenishing workers while a store read or commit waits. Never
+    // cancel an entered transaction or a JS promise on a sibling failure.
+    async fn during<T>(
+        &mut self,
+        work: impl Future<Output = Result<T, I::Error>>,
+    ) -> Result<T, I::Error> {
+        let mut work = std::pin::pin!(work);
+        loop {
+            let error = match select(work.as_mut(), Box::pin(self.event())).await {
+                Either::Left((result, _)) => return result,
+                Either::Right((Ok(()), _)) => continue,
+                Either::Right((Err(e), _)) => e,
+            };
+            self.failure = Some(error);
+            self.release_ready();
+            return work.await;
+        }
+    }
+    fn release_ready(&mut self) {
+        self.timer = None;
+        for (_, (file, _)) in self.ready.drain() {
+            self.io.release(&file)
+        }
+    }
+    async fn drain(&mut self) {
+        self.release_ready();
+        self.waiting.clear();
+        while let Some((_, file, _)) = self.jobs.next().await {
+            self.io.release(&file)
+        }
+    }
+}
+
+pub struct PushService {
+    driver: Driver,
+}
+impl PushService {
+    pub fn new(cursor: u64, priority: Vec<String>, workers: Option<usize>) -> Self {
+        Self {
+            driver: Driver::new(cursor, priority, workers),
+        }
+    }
+    pub async fn push_pending<I: QueueIo + Commit>(self, io: &I) -> Result<PushReport, I::Error> {
+        let run = RefCell::new(self.driver);
+        let mut workers = Workers {
+            io,
+            run: &run,
+            waiting: HashMap::new(),
+            ready: HashMap::new(),
+            jobs: FuturesUnordered::new(),
+            timer: None,
+            expired: false,
+            failure: None,
+        };
+        let mut restored = vec![];
+        let result = async {
+            loop {
+                if let Some(error) = workers.failure.take() {
+                    return Err(error);
+                }
+                let interrupt = io.interrupted()?;
+                let pressure = !workers.ready.is_empty() && io.memory_waiting()?;
+                let step = run
+                    .borrow_mut()
+                    .advance(interrupt, workers.expired, pressure)
+                    .map_err(I::invalid)?;
+                match step {
+                    Step::Priority | Step::Regular => {
+                        let (ids, limit) = {
+                            let d = run.borrow();
+                            (d.ids(), d.limit())
+                        };
+                        let page = workers
+                            .during(io.read(step == Step::Priority, ids, limit))
+                            .await?;
+                        if workers.failure.is_some() {
+                            continue;
+                        }
+                        let (headers, files): (Vec<_>, Vec<_>) = page
+                            .rows
+                            .into_iter()
+                            .map(|(row, file)| {
+                                let id = row.entry_id.clone();
+                                (row, (id, file))
+                            })
+                            .unzip();
+                        let interrupt = io.interrupted()?;
+                        let selected = run
+                            .borrow_mut()
+                            .loaded(headers, page.deferred, interrupt)
+                            .map_err(I::invalid)?;
+                        for i in selected {
+                            workers
+                                .waiting
+                                .insert(files[i].0.clone(), files[i].1.clone());
+                        }
+                        workers.start()?;
+                    }
+                    Step::Wait => workers.event().await?,
+                    Step::Commit => {
+                        workers.timer = None;
+                        workers.expired = false;
+                        let (ids, prefix) = {
+                            let d = run.borrow();
+                            (d.ids(), d.prefix())
+                        };
+                        let mut batch: Batch<I::File> = vec![];
+                        for id in ids {
+                            let (file, outcome) = workers
+                                .ready
+                                .remove(&id)
+                                .ok_or_else(|| I::invalid("Missing prepared push file"))?;
+                            batch.push((file, outcome));
+                        }
+                        let result = workers
+                            .during(async {
+                                commit(io, &run, &batch[..prefix], &mut restored).await?;
+                                io.progress().await
+                            })
+                            .await;
+                        for (file, _) in batch {
+                            io.release(&file)
+                        }
+                        result?;
+                    }
+                    Step::Drain => workers.drain().await,
+                    Step::Reconcile => {
+                        if !io.reconcile(&restored).await? {
+                            return Err(io.stalled());
+                        }
+                    }
+                    Step::Checkpoint => {
+                        let cursor = run.borrow().checkpoint();
+                        io.checkpoint(cursor).await?;
+                    }
+                    Step::Stalled => return Err(io.stalled()),
+                    Step::Done => return Ok(()),
+                }
+            }
+        }
+        .await;
+        workers.drain().await;
+        drop(workers);
+        result?;
+        Ok(run.into_inner().finish())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -6,7 +6,7 @@ import { createTestContentRuntime } from "../../test-support/fixtures/content-ru
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncLocalReconcileService } from "../../local/reconcile/reconcile";
 import { SyncPullService } from "../pipeline";
-import { SyncPushService } from "../../push/pipeline";
+import { SyncPushService } from "../../runtime/push-service";
 import {
   createBlobClient,
   createCommit,

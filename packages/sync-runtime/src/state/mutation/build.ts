@@ -82,18 +82,19 @@ export async function buildLocalMutation(
   };
 }
 
-export async function queueLocalDeleteMutation(
-  store: PendingMutationWriter,
-  input: LocalDelete & { remoteVaultKey: Uint8Array },
-  local: LocalSyncEntryRow,
-): Promise<void> {
-  const metadataCrypto = createSyncCryptoContext(input.remoteVaultKey);
-  try {
-    const dirty = await buildLocalMutation({ ...input, metadataCrypto });
-    await store.applyReconcileEntryUpdates([{ entryId: local.entryId, local, dirty }]);
-  } finally {
-    metadataCrypto.dispose();
-  }
+export function withStat(local: LocalSyncEntryRow, stat: LocalFileStat): LocalSyncEntryRow {
+  return { ...local, localMtime: stat.mtime, localSize: stat.size };
+}
+
+export async function buildLocalDelete(
+  base: RemoteSyncEntryRow, path: string, now: number, metadataCrypto: MetadataWriter,
+) {
+  const { entryId } = base;
+  const local: LocalSyncEntryRow = {
+    entryId, path: null, blobId: null, hash: null, deleted: true, updatedAt: now, localMtime: null, localSize: null,
+  };
+  const dirty = await buildLocalMutation({ entryId, base, path, hash: null, metadataCrypto });
+  return { entryId, local, dirty };
 }
 
 function createNextBlobId(

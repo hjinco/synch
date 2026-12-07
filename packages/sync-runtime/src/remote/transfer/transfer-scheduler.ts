@@ -1,120 +1,75 @@
-import { AdaptiveConcurrencyPolicy } from "./adaptive-concurrency-policy";
+import type { TransferLane } from "../../wasm/bindings.js";
+import { wasmRuntime } from "../../wasm/runtime";
 
 export type TransferDirection = "upload" | "download";
 export interface TransferResult<T> { value: T; bytes: number }
+
 interface Lane {
-  policy: AdaptiveConcurrencyPolicy;
-  queue: Array<() => void>;
-  active: number;
-  pausedAt?: number;
-  window?: {
-    busySince?: number;
-    elapsedMs: number;
-    bytes: number;
-    count: number;
-    duration: number;
-  };
+  policy: TransferLane;
+  queue: Array<{ start(): void; reject(error: Error): void }>;
+  active: Set<Promise<void>>;
 }
 
-const OBSERVATION_EXPIRY_MS = 10_000;
+function createLane(): Lane {
+  const { TransferLane } = wasmRuntime();
+  return { policy: new TransferLane(), queue: [], active: new Set() };
+}
 
-/** Admission control shared by transfers in one sync runtime. */
+/** Rust admits work independently in each direction. The host owns FIFO jobs. */
 export class TransferScheduler {
-  private readonly lanes: Record<TransferDirection, Lane>;
-  private closed = false;
-  private readonly pending = new Set<Promise<unknown>>();
+  private readonly lanes: Partial<Record<TransferDirection, Lane>> = {};
+  private closing?: Promise<void>;
 
-  constructor(private readonly now: () => number = () => performance.now()) {
-    const lane = (): Lane => ({ policy: new AdaptiveConcurrencyPolicy(), queue: [], active: 0 });
-    this.lanes = { upload: lane(), download: lane() };
-  }
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   run<T>(direction: TransferDirection, work: () => Promise<TransferResult<T>>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("Transfer scheduler is closed."));
-    const lane = this.lanes[direction];
-    const promise = new Promise<T>((resolve, reject) => {
-      lane.queue.push(() => {
-        if (this.closed) {
-          reject(new Error("Transfer scheduler is closed."));
-          return;
-        }
-        lane.active += 1;
-        const start = this.now();
-        void Promise.resolve().then(work).then(result => {
-          if (lane.window?.busySince !== undefined) {
-            lane.window.bytes += result.bytes;
-            lane.window.count += 1;
-            lane.window.duration += this.now() - start;
-          }
+    if (this.closing) return Promise.reject(new Error("Transfer scheduler is closed."));
+    return new Promise<T>((resolve, reject) => {
+      const lane = this.lanes[direction] ??= createLane();
+      const start = () => {
+        const started = this.now();
+        const job = Promise.resolve().then(work).then(result => {
+          lane.policy.succeeded(result.bytes, this.now() - started);
           resolve(result.value);
         }, (error: unknown) => {
-          if (isCongestionError(error)) lane.policy.congested(this.now());
-          else lane.policy.idle();
-          lane.window = undefined;
+          lane.policy.failed(this.now(), isCongestionError(error));
           // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Forward the original failure, including status/code used by the caller's retry policy.
           reject(error);
         }).finally(() => {
-          lane.active -= 1;
+          lane.active.delete(job);
           this.pump(lane);
         });
-      });
+        lane.active.add(job);
+      };
+      lane.queue.push({ start, reject });
       this.pump(lane);
     });
-    this.pending.add(promise);
-    void promise.then(() => this.pending.delete(promise), () => this.pending.delete(promise));
-    return promise;
   }
 
-  async dispose(): Promise<void> {
-    this.closed = true;
-    for (const lane of Object.values(this.lanes)) {
-      for (const start of lane.queue.splice(0)) start();
+  dispose(): Promise<void> {
+    if (this.closing) return this.closing;
+    const lanes = Object.values(this.lanes);
+    // Join the final pump too. The caller's result can settle before that callback.
+    this.closing = Promise.allSettled(lanes.flatMap(lane => [...lane.active])).then(() => {
+      for (const lane of lanes) lane.policy.free();
+    });
+    for (const lane of lanes) {
+      for (const job of lane.queue.splice(0)) job.reject(new Error("Transfer scheduler is closed."));
     }
-    await Promise.allSettled([...this.pending]);
+    return this.closing;
   }
 
   private pump(lane: Lane): void {
-    const now = this.now();
-    // Brief preparation/apply gaps belong to the same workload. A long gap
-    // invalidates both accumulated samples and any unfinished concurrency probe.
-    if (lane.pausedAt !== undefined && now - lane.pausedAt >= OBSERVATION_EXPIRY_MS) {
-      lane.window = undefined;
-      lane.policy.idle();
-      lane.pausedAt = undefined;
-    }
-    const window = lane.window;
-    if (window?.busySince !== undefined) {
-      window.elapsedMs += now - window.busySince;
-      window.busySince = now;
-    }
-    if (window && window.elapsedMs >= 2_000 && window.count >= 4) {
-      lane.policy.observe({
-        bytes: window.bytes,
-        elapsedMs: window.elapsedMs,
-        meanDurationMs: window.duration / window.count,
-      }, now);
-      lane.window = undefined;
-    }
-    while (!this.closed && lane.active < lane.policy.limit && lane.queue.length > 0) {
-      lane.queue.shift()!();
-    }
-    if (lane.queue.length > 0 && lane.active >= lane.policy.limit) {
-      lane.pausedAt = undefined;
-      lane.window ??= { elapsedMs: 0, bytes: 0, count: 0, duration: 0 };
-      lane.window.busySince = now;
-    } else {
-      // Pause the busy clock and ignore tail completions until demand resumes.
-      // Keeping the partial window lets short batches eventually yield a sample.
-      if (lane.window) lane.window.busySince = undefined;
-      lane.pausedAt ??= now;
-    }
+    if (this.closing) return;
+    const count = lane.policy.admit(this.now(), lane.active.size, lane.queue.length);
+    for (const job of lane.queue.splice(0, count)) job.start();
   }
 }
 
 function isCongestionError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const value = error as { status?: unknown; name?: unknown; code?: unknown };
-  return [408, 429, 502, 503, 504].includes(value.status as number)
+  return (typeof value.status === "number" && [408, 429, 502, 503, 504].includes(value.status))
     || value.name === "TimeoutError"
     || value.code === "ETIMEDOUT"
     || value.code === "ESOCKETTIMEDOUT";

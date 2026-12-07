@@ -135,3 +135,6 @@ fn diff<'a>(base: &[&str], variant: &'a [&'a str]) -> Vec<Replacement<'a>> {
     }
     changes
 }
+
+#[cfg(test)]
+mod tests;

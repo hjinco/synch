@@ -1,8 +1,7 @@
+import { wasmRuntime } from "../wasm/runtime";
+import { wasmPath } from "./wasm-path";
+import { flag, record } from "../wasm/values";
 import type { PathSelection, VaultPathPolicyRules } from "./types";
-import { isPathUnderFolders, pathHasHiddenSegment, shouldSyncPath } from "./file-rules";
-import { isPortableVaultPath } from "./portable-path";
-import { classifySyncPath } from "./reserved-paths";
-import { isDeniedVaultConfigPath, shouldSyncVaultConfigPath } from "./vault-config-rules";
 
 export function copyPathRules(rules: VaultPathPolicyRules): VaultPathPolicyRules {
   return {
@@ -17,27 +16,16 @@ export function copyPathRules(rules: VaultPathPolicyRules): VaultPathPolicyRules
 }
 
 export function selectPath(path: string, rules: VaultPathPolicyRules, deleted = false): PathSelection {
-  const kind = classifySyncPath(path, rules.configDir);
-  const managedConfig = kind === "reserved-config-managed";
-  const forbidden = kind === "reserved-never-sync" || isDeniedVaultConfigPath(path, rules.configDir);
-  const selected = managedConfig
-    ? shouldSyncVaultConfigPath(path, rules.vaultConfigRules, rules.configDir)
-    : kind === "normal" && shouldSyncPath(path, rules.fileRules, rules.configDir);
-  const included = !forbidden && selected;
-
-  // A tombstone can remove an already tracked, non-portable path safely.
-  const acceptRemote = !forbidden && (deleted || isPortableVaultPath(path)) && (managedConfig
-    ? included
-    : !pathHasHiddenSegment(path) || isPathUnderFolders(path, rules.fileRules.includedHiddenFolders));
+  const result = record(JSON.parse(wasmRuntime().selectPath(wasmPath(path), JSON.stringify(rules), deleted)));
   return {
-    included,
-    excludedByDevice: kind === "normal" && !selected,
-    managedConfig,
-    acceptRemote,
-    preferRemote: managedConfig && included,
+    included: flag(result.included),
+    excludedByDevice: flag(result.excludedByDevice),
+    managedConfig: flag(result.managedConfig),
+    acceptRemote: flag(result.acceptRemote),
+    preferRemote: flag(result.preferRemote),
   };
 }
 
 export function isForbiddenVaultPath(path: string, configDir: string): boolean {
-  return classifySyncPath(path, configDir) === "reserved-never-sync" || isDeniedVaultConfigPath(path, configDir);
+  return wasmRuntime().isForbiddenVaultPath(wasmPath(path), wasmPath(configDir));
 }

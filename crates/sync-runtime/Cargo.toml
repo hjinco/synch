@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

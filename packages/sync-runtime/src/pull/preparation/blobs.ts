@@ -1,4 +1,3 @@
-import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../../diagnostics/types";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../../content/content-runtime";
@@ -9,7 +8,7 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import type { SyncBlobStore } from "../../store/ports";
 import type { SyncVaultAccess } from "../../vault/ports";
-import { type PlannedEntryState, type PreparedEntryBlob, requireBlobId } from "../types";
+import { type ContentPlan, type PlannedEntryState, type PreparedEntryBlob, requireBlobId } from "../types";
 
 interface PullBlobPreparerDeps extends SyncContentRuntimeDeps {
   diagnostics?: SyncDiagnostics;
@@ -24,24 +23,22 @@ export class PullBlobPreparer {
   async prepareGroupBlobs(
     store: SyncBlobStore,
     token: SyncTokenResponse,
-    plans: PlannedEntryState[],
+    plans: ContentPlan[],
     reservation: ContentReservation,
     checkSelection?: () => void,
   ): Promise<Map<PlannedEntryState, PreparedEntryBlob>> {
     const blobs = new Map<PlannedEntryState, PreparedEntryBlob>();
     for (const plan of plans) {
+      if (plan.content === "none" || plan.content === "reuse") continue;
       const path = plan.finalPath;
-      if (!path || plan.state.deleted) continue;
-      if (plan.skipVaultWrite) {
-        // Adopted bytes must still match the planned hash before becoming the merge base.
-        if (plan.adoptedLocalEntry?.hashMatches && plan.adoptedLocalEntry.entry.path === path) {
-          checkSelection?.();
-          await this.prepareAdoptedLocalBase(store, plan, reservation);
-        }
+      if (!path) throw new Error("Missing path for pull content");
+      checkSelection?.();
+      if (plan.content === "adopt") {
+        // Recheck adopted bytes before using them as the merge base.
+        await this.prepareAdoptedLocalBase(store, plan, reservation);
         continue;
       }
 
-      checkSelection?.();
       const storedBytes = plan.state.blobSize;
       const fileSize = storedBytes == null ? null : downloadSizes(storedBytes).plaintextBytesHint;
       const transfer = new FileTransferLog(this.deps.diagnostics, "download", path, fileSize);
@@ -53,7 +50,7 @@ export class PullBlobPreparer {
 
   private async prepareAdoptedLocalBase(
     store: SyncBlobStore,
-    plan: PlannedEntryState,
+    plan: ContentPlan,
     reservation: ContentReservation,
   ): Promise<void> {
     const path = plan.finalPath;
@@ -69,7 +66,7 @@ export class PullBlobPreparer {
     }
 
     const size = await this.deps.vaultAdapter.getFileSize(path);
-    if (!isAutoMergeTextPath(path)) {
+    if (!plan.cacheBase) {
       const hash = await this.deps.contentRuntime.hashFile(path, size, () => this.deps.vaultAdapter.readBytes(path), reservation);
       if (hash !== expectedHash) throw new PullLocalSnapshotChangedError(path);
       return;
@@ -102,13 +99,12 @@ export class PullBlobPreparer {
   private async downloadAndVerifyEntryBlob(
     store: SyncBlobStore,
     token: SyncTokenResponse,
-    plan: PlannedEntryState,
+    plan: ContentPlan,
     transfer: FileTransferLog,
     reservation: ContentReservation,
     checkSelection?: () => void,
   ): Promise<Pick<PreparedEntryBlob, "bytes" | "journalCiphertext">> {
     const blobId = requireBlobId(plan.state);
-    const forMerge = !!plan.finalPath && isAutoMergeTextPath(plan.finalPath);
     const { entryId, revision, blobSize } = plan.state;
     const content = await downloadVerifiedContent(this.deps, {
       vaultId: token.vaultId, blobId, expectedHash: plan.hash,
@@ -116,7 +112,7 @@ export class PullBlobPreparer {
       sizeHint: blobSize == null ? undefined : {
         storedBytes: blobSize, error: `Entry state ${entryId} blob size does not match metadata.`,
       },
-      ciphertext: forMerge ? { mergeBaseFor: entryId } : this.deps.vaultAdapter.atomicWrites ? "discard" : "journal",
+      ciphertext: plan.cacheBase ? { mergeBaseFor: entryId } : this.deps.vaultAdapter.atomicWrites ? "discard" : "journal",
       transfer, reservation, checkSelection,
     });
     if (content.mergeBase) await store.putBlob({ ...content.mergeBase, cachedAt: Date.now() });

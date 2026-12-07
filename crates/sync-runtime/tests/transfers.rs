@@ -1,5 +1,4 @@
 use sync_runtime::pull_run::{Applied, PageAction, PullRun, Totals};
-use sync_runtime::push_run::{Accepted, Flow, Prepared, PushRun, Rejected};
 
 fn applied(window: &[u64], deferred: &[u64]) -> Applied {
     Applied {
@@ -58,81 +57,4 @@ fn re_inclusion_requires_one_snapshot_even_when_the_delta_is_empty() {
     let mut empty = PullRun::new(4, 1, true);
     assert_eq!(empty.page(12, false, 0), Ok(PageAction::IncludeDeferred));
     assert_eq!(empty.applied(applied(&[2], &[])), Ok(Some(12)));
-}
-
-fn accepted(cursor: u64) -> Accepted {
-    Accepted {
-        entry_id: "a".into(),
-        cursor,
-        deleted: false,
-    }
-}
-
-#[test]
-fn quota_stops_admission_but_preserves_the_ready_prefix() {
-    let mut run = PushRun::new(10);
-    let selection = run.prepared(vec![
-        Prepared::Ready,
-        Prepared::StopAfterBatch,
-        Prepared::Blocked,
-    ]);
-    assert_eq!(selection.count, 2);
-    assert_eq!(selection.flow, Flow::Stop);
-    run.accepted(vec![accepted(12)]);
-    let result = run.finish();
-    assert!(result.quota_exceeded && !result.blocked && result.should_pull_after_push);
-    assert_eq!((result.checkpoint, result.cursor), (10, 12));
-}
-
-#[test]
-fn acknowledgement_closes_gaps_and_resets_only_that_entrys_retries() {
-    let mut run = PushRun::new(10);
-    let retry = |id: &str| Prepared::Retry {
-        entry_id: id.into(),
-    };
-    assert_eq!(
-        run.prepared(vec![retry("a"), retry("b")]).flow,
-        Flow::Continue
-    );
-    run.accepted(vec![accepted(13), accepted(12)]);
-    assert_eq!(run.prepared(vec![retry("a")]).flow, Flow::Continue);
-    run.accepted(vec![Accepted {
-        deleted: true,
-        ..accepted(11)
-    }]);
-    assert_eq!(
-        run.rejected(Rejected::Retry {
-            entry_id: "b".into()
-        }),
-        Flow::Drain
-    );
-    let result = run.finish();
-    assert_eq!((result.checkpoint, result.cursor), (13, 13));
-    assert_eq!(
-        (result.files_deleted, result.files_created_or_updated),
-        (1, 2)
-    );
-    assert_eq!(result.mutations_requeued, 4);
-    assert!(result.repeated_retry && !result.should_pull_after_push);
-}
-
-#[test]
-fn stale_rejection_requests_a_pull_even_without_a_cursor_gap() {
-    let mut run = PushRun::new(10);
-    assert_eq!(
-        run.rejected(Rejected::Stale {
-            entry_id: "a".into(),
-            base_revision: 3
-        }),
-        Flow::Stop
-    );
-    assert_eq!(
-        run.rejected(Rejected::Conflict {
-            conflicts_created: 1
-        }),
-        Flow::Stop
-    );
-    let result = run.finish();
-    assert!(result.should_pull_after_push);
-    assert_eq!(result.stale_mutations[0].base_revision, 3);
 }

@@ -1,15 +1,22 @@
 import { FileTransferLog } from "../../diagnostics/file-transfer";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { isSyncPausedError } from "../sync-pause";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { SyncBlobClient } from "./blob-client";
+import { TransferScheduler } from "./transfer-scheduler";
 import { SyncAuthorizedRequestClient } from "@synch/sync-transport/access";
+
+function withScheduler(requests: SyncAuthorizedRequestClient) {
+  const scheduler = new TransferScheduler();
+  onTestFinished(() => scheduler.dispose());
+  return new SyncBlobClient(requests, scheduler);
+}
 
 describe("SyncBlobClient", () => {
   it.each(["upload", "download"] as const)("preserves the server pause code on %s errors", async direction => {
-    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
+    const client = withScheduler(new SyncAuthorizedRequestClient({
       getApiBaseUrl: () => "https://sync.example",
       getSyncToken: async () => ({ token: "token", expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
       invalidateSyncToken: () => {},
@@ -24,7 +31,7 @@ describe("SyncBlobClient", () => {
   it.each(["upload", "download"] as const)(
     "applies overload backoff to real %s requests and preserves the HTTP error", async direction => {
       const pending: Array<(response: HttpResponseLike) => void> = [];
-      const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
+      const client = withScheduler(new SyncAuthorizedRequestClient({
         getApiBaseUrl: () => "https://sync.example",
         getSyncToken: async () => ({ token: "token", expiresAt: 1_000, vaultId: "v", localVaultId: "l" }),
         invalidateSyncToken: () => {},
@@ -60,7 +67,7 @@ describe("SyncBlobClient", () => {
 
   it.each(["upload", "download"] as const)("checks selection on queued %s requests and authorization retries", async direction => {
     const pending: Array<(response: HttpResponseLike) => void> = [];
-    const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
+    const client = withScheduler(new SyncAuthorizedRequestClient({
       getApiBaseUrl: () => "https://sync.example",
       getSyncToken: async () => ({ token: "token", expiresAt: 1000, vaultId: "v", localVaultId: "l" }),
       invalidateSyncToken: () => {},
@@ -85,7 +92,7 @@ describe("SyncBlobClient", () => {
       const bytes = new Uint8Array([1, 2, 3]);
       let token = "expired-token";
       const invalidateSyncToken = vi.fn(() => { token = "fresh-token"; });
-      const client = new SyncBlobClient(new SyncAuthorizedRequestClient({
+      const client = withScheduler(new SyncAuthorizedRequestClient({
         getApiBaseUrl: () => "https://sync.example/",
         getSyncToken: async () => ({
           token,
@@ -194,5 +201,5 @@ function createBlobClient(requests: HttpRequestInput[], response: HttpResponseLi
     },
   });
 
-  return new SyncBlobClient(requestClient);
+  return withScheduler(requestClient);
 }

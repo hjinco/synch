@@ -1,4 +1,4 @@
-import { applyAcceptedPushBatch } from "@synch/sync-runtime/testing/engine";
+import { pushWithConcurrentEdit } from "@synch/sync-runtime/testing/engine";
 import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
@@ -580,28 +580,24 @@ describe("DexieSyncStore", () => {
     const store = await openTestStore();
     const key = new Uint8Array(32).fill(17);
     const path = "note.md";
-    await store.upsertEntry({
-      entryId: "note", path, revision: remoteRevision, blobId: "remote", hash: "remote-hash",
-      deleted: false, updatedAt: 10, localMtime: null, localSize: null,
+    const { before } = await pushWithConcurrentEdit(store, key, { entryId: "note", path, blobId: "accepted", baseRevision: 2 }, async () => {
+      await store.upsertEntry({
+        entryId: "note", path, revision: remoteRevision, blobId: "remote", hash: "remote-hash",
+        deleted: false, updatedAt: 10, localMtime: null, localSize: null,
+      });
+      const pending: PendingMutationRow = {
+        entryId: "note", mutationId: "newer-edit", op: "upsert", baseRevision: remoteRevision,
+        baseBlobId: "remote", baseHash: "remote-hash", blobId: "new-local", hash: "new-hash", createdAt: 20,
+        encryptedMetadata: await encryptSyncMetadata(key, { path, hash: "new-hash" }, {
+          entryId: "note", revision: remoteRevision + 1, op: "upsert", blobId: "new-local",
+        }),
+      };
+      await store.replaceDirtyEntry(pending);
+      await store.applyLocalState({
+        entryId: "note", path, blobId: "new-local", hash: "new-hash", deleted: false,
+        updatedAt: 20, localMtime: null, localSize: null,
+      });
     });
-    const pending: PendingMutationRow = {
-      entryId: "note", mutationId: "newer-edit", op: "upsert", baseRevision: remoteRevision,
-      baseBlobId: "remote", baseHash: "remote-hash", blobId: "new-local", hash: "new-hash", createdAt: 20,
-      encryptedMetadata: await encryptSyncMetadata(key, { path, hash: "new-hash" }, {
-        entryId: "note", revision: remoteRevision + 1, op: "upsert", blobId: "new-local",
-      }),
-    };
-    await store.replaceDirtyEntry(pending);
-    await store.applyLocalState({
-      entryId: "note", path, blobId: "new-local", hash: "new-hash", deleted: false,
-      updatedAt: 20, localMtime: null, localSize: null,
-    });
-    const before = await store.getEntryStateById("note");
-    await applyAcceptedPushBatch(store, [{
-      mutation: { ...pending, mutationId: "earlier-edit", baseRevision: 2, blobId: "accepted", hash: "accepted-hash" },
-      metadata: { path, hash: "accepted-hash" }, acceptedRevision: 3,
-      remoteBlobId: "accepted", localHash: "accepted-hash", acceptedAt: 15,
-    }], key);
     const after = await store.getEntryStateById("note");
     expect(after?.local).toEqual(before?.local);
     expect(after?.dirty).toMatchObject({ mutationId: "newer-edit", baseRevision: remoteRevision, hash: "new-hash" });

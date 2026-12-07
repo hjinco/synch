@@ -10,7 +10,7 @@ import type {
 } from "../../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "../loop";
-import type { PushPendingMutationsResult } from "../../push/types";
+import type { PushPendingMutationsResult } from "../contracts";
 
 export function createPushResult(
   overrides: Partial<PushPendingMutationsResult> = {},

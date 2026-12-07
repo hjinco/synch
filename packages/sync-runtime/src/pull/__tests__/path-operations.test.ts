@@ -3,7 +3,7 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { listBlockedSyncFiles } from "../../push/selection/file-size-blocked";
+import { createPushService } from "../../runtime/__tests__/helpers";
 import {
   collectConflicts,
   createBlobClient,
@@ -22,7 +22,6 @@ import {
   remotePage,
   servePage,
   singlePageSession,
-  TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 
 describe("SyncPullService path operations", () => {
@@ -87,6 +86,7 @@ describe("SyncPullService path operations", () => {
     "reports a skipped remote file and clears its warning after a remote %s",
     async (operation) => {
       const store = createTestSyncStore();
+      const push = createPushService(store);
       const adapter = createVaultAdapter({});
       const path = "bad:name.md";
       const hash = await hashText("remote content");
@@ -100,7 +100,7 @@ describe("SyncPullService path operations", () => {
 
       expect(adapter.files.size).toBe(0);
       expect(await store.listDirtyEntries()).toEqual([]);
-      await expect(listBlockedSyncFiles(store, TEST_VAULT_KEY)).resolves.toEqual([
+      await expect(push.listBlockedSyncFiles()).resolves.toEqual([
         { path, reason: "incompatible_path", encryptedSizeBytes: null, maxFileSizeBytes: null },
       ]);
       expect(onRemoteStatesChange).toHaveBeenCalledTimes(1);
@@ -124,7 +124,7 @@ describe("SyncPullService path operations", () => {
           }),
         })]),
       );
-      await expect(listBlockedSyncFiles(store, TEST_VAULT_KEY)).resolves.toEqual([]);
+      await expect(push.listBlockedSyncFiles()).resolves.toEqual([]);
       expect(onRemoteStatesChange).toHaveBeenCalledTimes(2);
       if (!deleted) expect(adapter.text("safe.md")).toBe("remote content");
 

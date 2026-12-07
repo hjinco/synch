@@ -1,4 +1,4 @@
-import type { StalePushMutation } from "../push/types";
+import type { StalePushMutation } from "./contracts";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "./contracts";
 

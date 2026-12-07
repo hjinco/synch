@@ -1,10 +1,11 @@
-import { planLocalChange } from "../reconcile/local";
+import { runPlan } from "../../wasm/runtime";
+import { flag, record } from "../../wasm/values";
 import type { LocalFileStat } from "../../entries";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
-import { decryptSyncMetadata } from "../../crypto/crypto";
+import { createSyncCryptoContext, decryptSyncMetadata } from "../../crypto/crypto";
 import { readNativeFile, FILE_CHUNK_BYTES } from "../../content/native-files";
 import { retrySyncStateWork, withSyncState } from "../../state/concurrency/coordinator";
-import { queueLocalDeleteMutation, queueLocalFileUpsert } from "../../state/mutation/build";
+import { buildLocalDelete, queueLocalFileUpsert, withStat } from "../../state/mutation/build";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type {
   SyncEntryStore,
@@ -169,13 +170,15 @@ export class SyncEventRecorder {
       : await getVisibleRemoteEntryByPath(store, path);
     const entryId = existing?.entryId ?? remote?.entryId ?? (await store.getOrCreateEntryId(path));
     const pending = existing?.hash === hash ? await store.getDirtyEntryMutation(existing.entryId) : null;
-    const action = planLocalChange({
-      kind: "upsert", source, path, hash, stat: localStat, existing, base: remote,
+    const action = record(runPlan("planLocalChange", {
+      kind: "upsert", source, path, hash, existing, base: remote,
+      stat: localStat && { mtime: localStat.mtime, size: localStat.size },
       pending: pending ? { op: pending.op, hash: pending.hash } : null,
-    });
+    }));
     if (action.kind === "ignore") return false;
     if (action.kind === "refresh") {
-      await store.applyLocalState(action.local);
+      if (!existing || !localStat) throw new Error("Invalid local refresh");
+      await store.applyLocalState(withStat(existing, localStat));
       return false;
     }
     if (action.kind !== "upsert") throw new Error("Invalid local upsert plan.");
@@ -190,7 +193,7 @@ export class SyncEventRecorder {
       base: remote,
       previousLocal: existing,
       hash,
-      requireBaseBlob: action.requireBaseBlob,
+      requireBaseBlob: flag(action.requireBaseBlob),
     }, path, localStat);
     return true;
   }
@@ -218,19 +221,19 @@ export class SyncEventRecorder {
 
     const remote = await store.getRemoteStateById(existing.entryId);
 
-    const action = planLocalChange({ kind: "delete", base: remote, path, now: Date.now() });
-    if (action.kind !== "forget" && action.kind !== "delete") throw new Error("Invalid local delete plan.");
+    const action = record(runPlan("planLocalChange", { kind: "delete", base: remote }));
     if (action.kind === "forget") {
       await store.deleteEntry(existing.entryId);
       return false;
     }
-
-    const { deletion } = action;
-    await queueLocalDeleteMutation(store, {
-      ...deletion.mutation,
-      remoteVaultKey: this.deps.getRemoteVaultKey(),
-    }, deletion.local);
-    return true;
+    if (action.kind !== "delete" || !remote) throw new Error("Invalid local delete plan.");
+    const crypto = createSyncCryptoContext(this.deps.getRemoteVaultKey());
+    try {
+      await store.applyReconcileEntryUpdates([await buildLocalDelete(remote, path, Date.now(), crypto)]);
+      return true;
+    } finally {
+      crypto.dispose();
+    }
   }
 
   private isSuppressed(path: string): boolean {

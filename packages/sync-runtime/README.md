@@ -31,7 +31,7 @@ and lock the path before reading. The runtime serializes events with scans
 and restores, records mutations and schedules uploads. It records a rename
 before recovery so the original entry keeps its identity.
 
-For an [accepted push](src/push/commit/acceptance.ts), the runtime reads a
+For an [accepted push](../../crates/sync-runtime/src/push/acceptance.rs), the runtime reads a
 batch of entry snapshots and re-encrypts newer pending edits against the
 accepted revision. The store checks every snapshot in one transaction.
 If any entry changed, the store returns false without writing anything.
@@ -70,31 +70,54 @@ and checks that snapshots still apply before committing changes.
   Stopping clears queued work. Restarting advances the generation so stale
   completions cannot consume new work. Disposal waits for session tasks and
   frees the Wasm handle.
+- [Vault path rules](../../crates/sync-runtime/src/rules) decide which files
+  to sync, which remote changes to accept, and when to prefer remote config.
+  Rust also checks portable names, identifies conflict copies and selects
+  text merge candidates. The TypeScript adapter reads host settings, copies
+  snapshots, sorts folders with the host locale and checks rule versions.
+  Keep tombstone eligibility separate from local file selection.
 - [Local change planning](../../crates/sync-runtime/src/local.rs) decides
   whether to ignore an edit, refresh file stats, queue a mutation or forget
-  a local entry. It also follows displaced path owners when restoring scan
-  baselines after file selection changes.
-- Text merging receives three decoded strings. An absent result means a
-  conflict. An empty string is a successful merge.
-- Reconciliation sends one scan of hashes, entry IDs and ownership flags.
-  Rust returns ordered actions indexed into the original snapshot. TypeScript
-  builds the store records, applies the shared merge-base policy and checks
-  the snapshot before writing. Vault keys and file bytes stay out of the scan.
-- Pull planning selects manifest owners, defers dependent paths and groups
-  writes that share resources. The host checks live paths and reserves
-  conflict copies. Rust decides when a pending edit needs verification,
-  merging or a conflict copy.
-- Push planning selects pending entries, sizes commit batches, checks blob
-  reuse and handles rejection decisions. The host supplies cached hashes
-  only when the local file still matches its recorded stat.
+  a local entry. It shares hash cache checks with push and merge-base rules
+  with reconciliation.
+- [Conflict preparation](../../crates/sync-runtime/src/conflict.rs) decides
+  when to accept a delete, verify disk bytes or try a three-way merge. Rust
+  reads the three byte buffers as strict UTF-8 and preserves byte order marks.
+  An absent result means the host should consult the conflict policy. An empty
+  buffer is a successful merge. The host encrypts the recovery journal.
+- [Reconciliation](../../crates/sync-runtime/src/reconcile.rs) follows displaced
+  path owners when restoring excluded entries. The host resolves aliases on
+  disk and sends file metadata in batches. One Rust scan selects files to
+  hash and matches renames across batches. The host reads the requested files,
+  encrypts mutations and checks the snapshot before writing. Vault keys and
+  file bytes stay out of Wasm.
+- [Pull planning](../../crates/sync-runtime/src/pull/manifest.rs) selects path
+  owners, rejects replayed revisions and defers dependent changes. The host
+  checks live paths and reserves conflict copies. Rust groups writes by
+  shared paths and entry IDs, keeping lock targets separate from files
+  that need snapshots or removal. The same snapshot determines whether to
+  reuse, adopt or download content and whether to cache a merge base.
+- Each direction has a [transfer lane](../../crates/sync-runtime/src/transfer.rs).
+  Rust measures throughput only while requests are waiting, adjusts the
+  concurrency limit and tells the host how many requests to start. The
+  [host scheduler](src/remote/transfer/transfer-scheduler.ts) keeps FIFO order,
+  forwards request errors and drains active callbacks before freeing the lanes.
+- The [push driver](../../crates/sync-runtime/src/push/driver.rs) requests
+  priority or regular entries, schedules workers, selects commit batches and
+  decides when to reconcile, probe for more work and save the cursor.
+  Its [queue](../../crates/sync-runtime/src/push/queue.rs) holds each entry
+  through local apply. Ready uploads can pass a slow upload while retaining
+  their relative selection order. A pending pull stops admission.
+- [Upload preparation](../../crates/sync-runtime/src/push/prepare.rs) checks
+  paths, hashes, reuse and replacement bases. The
+  [commit code](../../crates/sync-runtime/src/push/commit.rs) validates the
+  entire response, matches reordered results and selects repairs. A receipt
+  keeps acknowledgements pending until the local transaction succeeds.
+  Only contiguous acknowledgements advance the stored cursor.
 - Each [pull](../../crates/sync-runtime/src/pull_run.rs) tracks seen revisions,
   buffered pages and the first deferred sequence. The host can prefetch one
   page while applying a window. It saves the proposed cursor only after
   the window succeeds and joins the prefetch before freeing the handle.
-- Each [push](../../crates/sync-runtime/src/push_run.rs) tracks retries and
-  acknowledgements across batches. Rust tells the host when to stop taking
-  new work, finish outstanding uploads or stop after the current batch.
-  Only contiguous acknowledgements advance the stored cursor.
 - [Journal recovery](../../crates/sync-runtime/src/recovery.rs) uses one
   handle per replay attempt. Rust checks revisions, pending edits, renames
   and disk hashes. TypeScript holds the locks, authenticates staged content,
@@ -170,16 +193,16 @@ host adapters. [Runtime operations](src/runtime/operations.ts) sequence
 scans, recovery and transfers for the scheduler and version history.
 
 - [Reconcile](src/local/reconcile/reconcile.ts) collects file and store
-  evidence, calls [`planReconcile`](src/local/reconcile/plan.ts) and applies
+  evidence, drives [`ReconcileRun`](../../crates/sync-runtime-wasm/src/reconcile.rs) and applies
   the resulting mutations under the original scan snapshot.
-- [Pull](src/pull/planning/planner.ts) uses `selectManifest` to resolve
-  competing entries before looking up path owners. It passes those owners
-  to [`planPull`](src/pull/planning/plan.ts) and reserves conflict paths
-  against the live vault.
-- [Push](src/push/pipeline.ts) prepares and commits batches.
-  [PushOutcomes](src/push/outcomes.ts) reports batch results to Rust
-  and delivers progress and file callbacks. [Push planning](src/push/planning/plan.ts) selects
-  pending uploads and handles rejection decisions.
+- [Pull](src/pull/manifest/targets.ts) creates one `PullManifest` per window
+  attempt. It supplies store revisions and live path owners, then resolves
+  destinations in order so earlier conflict copies can reserve a path.
+  [Application groups](src/pull/application/groups.ts) map Rust decisions
+  back to the watched store snapshot.
+- [Push](../../crates/sync-runtime/src/push/service.rs) runs the workers and
+  commits each batch. The [runtime adapter](src/runtime/push-io.ts) supplies
+  vault, crypto, network and store operations.
 - The [scheduler](src/scheduler/loop.ts) owns a [schedule handle](src/scheduler/schedule.ts)
   per runtime. It reserves work with `beginBatch` and passes each result to
   `advanceBatch`. New notifications wait in the pending queue. A generation
@@ -191,9 +214,9 @@ scans, recovery and transfers for the scheduler and version history.
 | `scheduler` | Queue and run pull and push work, manage connections and arm retry timers |
 | `local` | Scan the vault, reconcile changes and record local events |
 | `state` | Coordinate concurrent work and build encrypted mutations |
-| `push` | Select pending mutations, prepare batches, stage uploads and persist accepted commits |
+| `push` | Execute Rust push requests, hold upload resources and persist acknowledged changes |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
-| `conflict` | Resolve conflicts, merge text, allocate copy paths and write conflict files |
+| `conflict` | Define conflict events, reserve copy paths and write conflict files |
 | `recovery` | Resume interrupted writes from durable journal entries |
 | `history` | List, preview and restore versions and deleted entries |
 | `rules` | Select files, validate paths and apply device settings |
@@ -214,6 +237,12 @@ and check that concurrent local edits survive. For large transfers, preserve the
 [memory budget](../../docs/sync-memory-safety.md).
 
 ## Testing changes
+
+Keep policy tests with the implementation as each feature moves to Rust.
+Run `cargo test -p sync-runtime --lib rules:: --locked` for the
+[rule unit tests](../../crates/sync-runtime/src/rules/tests).
+The [TypeScript tests](src/rules/host.test.ts) exercise the public API with
+host settings, locale sorting, UTF-16 paths and results from the bundled Wasm.
 
 - Reuse the [JSON planning examples](fixtures/decisions.json) when checking
   another implementation against TypeScript.

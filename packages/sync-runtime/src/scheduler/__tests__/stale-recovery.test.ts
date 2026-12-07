@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
 import { RecoveryPendingDependenciesError } from "../../pull/manifest/recovery";
-import type { PushPendingMutationsOptions } from "../../push/types";
+import type { PushPendingMutationsOptions } from "../contracts";
 import { createAutoLoop, createPushResult, createRealtimeClient } from "./helpers";
 
 async function setup(recover: "resolve" | "unchanged" | "fail", resolveInDelta = false) {

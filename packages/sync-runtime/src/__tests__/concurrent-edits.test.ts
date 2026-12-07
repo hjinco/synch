@@ -8,7 +8,7 @@ import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
 import { SyncEventRecorder } from "../local/events/recorder";
 import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
 import { SyncPullService, type SyncPullServiceDeps } from "../pull/pipeline";
-import { SyncPushService } from "../push/pipeline";
+import { SyncPushService } from "../runtime/push-service";
 import {
   createBlobClient,
   createCommit,
@@ -21,7 +21,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../test-support/scenarios/pull";
-import { createPushSession } from "../push/__tests__/helpers";
+import { createPushSession } from "../runtime/__tests__/helpers";
 
 const encode = (value: string) => new TextEncoder().encode(value);
 

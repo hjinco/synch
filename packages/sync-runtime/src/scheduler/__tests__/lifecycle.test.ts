@@ -4,7 +4,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "../contracts";
-import type { PushPendingMutationsResult } from "../../push/types";
+import type { PushPendingMutationsResult } from "../contracts";
 import { createAutoLoop, createPushResult, createRealtimeClient, createToken, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];

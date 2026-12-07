@@ -1,4 +1,8 @@
+import { wasmRuntime } from "../wasm/runtime";
+import { choice } from "../wasm/values";
 import type { SyncConflictPolicy } from "./types";
+
 export function normalizeSyncConflictPolicy(value: unknown): SyncConflictPolicy {
-  return value === "prefer-remote" ? "prefer-remote" : "conflict-copy";
+  const policy = wasmRuntime().normalizeConflictPolicy(typeof value === "string" ? value : "");
+  return choice(policy, "conflict-copy", "prefer-remote");
 }

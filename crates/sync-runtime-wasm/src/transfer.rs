@@ -1,7 +1,4 @@
-use sync_runtime::{
-    pull_run::{self, PageAction},
-    push_run,
-};
+use sync_runtime::pull_run::{self, PageAction};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -49,33 +46,24 @@ impl PullRun {
 }
 
 #[wasm_bindgen]
-pub struct PushRun(push_run::PushRun);
+pub struct TransferLane(sync_runtime::transfer::TransferLane);
 
 #[wasm_bindgen]
-impl PushRun {
+impl TransferLane {
     #[wasm_bindgen(constructor)]
-    pub fn new(cursor: u64) -> Self {
-        Self(push_run::PushRun::new(cursor))
+    pub fn new() -> Self {
+        Self(sync_runtime::transfer::TransferLane::default())
     }
 
-    pub fn prepared(&mut self, batch: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(
-            &self.0.prepared(serde_json::from_str(batch)?),
-        )?)
+    pub fn admit(&mut self, now: f64, active: usize, queued: usize) -> usize {
+        self.0.admit(now, active, queued)
     }
 
-    pub fn accepted(&mut self, batch: &str) -> Result<(), JsError> {
-        self.0.accepted(serde_json::from_str(batch)?);
-        Ok(())
+    pub fn succeeded(&mut self, bytes: f64, duration: f64) {
+        self.0.succeeded(bytes, duration);
     }
 
-    pub fn rejected(&mut self, result: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(
-            &self.0.rejected(serde_json::from_str(result)?),
-        )?)
-    }
-
-    pub fn finish(&self) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.finish())?)
+    pub fn failed(&mut self, now: f64, congested: bool) {
+        self.0.failed(now, congested);
     }
 }

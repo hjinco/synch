@@ -131,10 +131,7 @@ const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport
 const decisions = new Set([
   "wasm/runtime.ts", "wasm/values.ts", "wasm/bindings.js",
   "entries.ts", "rules.ts",
-  "conflict/resolution.ts", "conflict/text-merge.ts", "conflict/types.ts",
-  "local/reconcile/baselines.ts", "local/reconcile/local.ts", "local/reconcile/plan.ts", "local/reconcile/types.ts",
-  "pull/planning/ownership.ts", "pull/planning/plan.ts", "pull/planning/types.ts",
-  ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/") || path.startsWith("push/planning/")),
+  ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/")),
 ]);
 
 const packages = [
@@ -156,11 +153,7 @@ const packages = [
     name: "sync-runtime",
     root: src,
     graph: runtimeGraph,
-    policies: [
-      "push/preparation/batches.ts",
-      ...decisions,
-      "scheduler/schedule.ts",
-    ],
+    policies: [...decisions, "scheduler/schedule.ts"],
     allowed: new Set(transportImports),
   },
 ];

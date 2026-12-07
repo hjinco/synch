@@ -6,7 +6,7 @@ import { reapplyAllowedRemoteVaultConfig } from "../local/config/reapply";
 import { SyncEventRecorder } from "../local/events/recorder";
 import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
 import { SyncPullService } from "../pull/pipeline";
-import { SyncPushService } from "../push/pipeline";
+import { SyncPushService } from "./push-service";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
@@ -171,7 +171,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   });
 
   return {
-    activity, history, local, loop, polling, recorder, selection,
+    activity, history, local, loop, polling, recorder, selection, push,
     reconcile,
     reapplyConfig: () => config.reapply(() => loop.requestPull()),
     async dispose() {

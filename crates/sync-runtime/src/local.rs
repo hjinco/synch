@@ -1,9 +1,61 @@
-use crate::Operation;
+use crate::{Operation, rules};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
 
-pub fn server_backed(revision: Option<u64>) -> bool {
-    revision.is_some_and(|revision| revision != 0)
+#[derive(Deserialize, Clone, Copy)]
+pub struct Stat {
+    mtime: f64,
+    size: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Local {
+    pub path: Option<String>,
+    pub deleted: bool,
+    pub hash: Option<String>,
+    local_mtime: Option<f64>,
+    local_size: Option<f64>,
+}
+
+impl Local {
+    fn matches_stat(&self, stat: Stat) -> bool {
+        self.local_mtime == Some(stat.mtime) && self.local_size == Some(stat.size)
+    }
+
+    pub fn live_hash(&self, path: &str) -> Option<&str> {
+        if self.deleted || self.path.as_deref() != Some(path) {
+            return None;
+        }
+        self.hash.as_deref()
+    }
+
+    pub fn cached_hash(&self, path: &str, stat: Stat) -> Option<&str> {
+        self.live_hash(path)
+            .filter(|hash| !hash.is_empty() && self.matches_stat(stat))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Base {
+    revision: u64,
+    pub path: Option<String>,
+    pub deleted: bool,
+    blob_id: Option<String>,
+}
+
+pub fn server_backed(base: Option<&Base>) -> bool {
+    base.is_some_and(|entry| entry.revision != 0)
+}
+
+pub fn requires_base(path: &str, base: Option<&Base>) -> bool {
+    base.is_some_and(|entry| {
+        rules::requires_base(
+            path,
+            entry.deleted,
+            entry.blob_id.as_ref().is_some_and(|id| !id.is_empty()),
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -16,28 +68,24 @@ pub enum Source {
 
 #[derive(Deserialize)]
 pub struct Pending {
-    pub op: Operation,
-    pub hash: Option<String>,
+    op: Operation,
+    hash: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Change {
     Delete {
-        base_revision: Option<u64>,
+        base: Option<Base>,
     },
     Upsert {
         source: Source,
+        path: String,
         hash: String,
-        existing_hash: Option<String>,
-        same_path: bool,
-        stat_changed: bool,
+        stat: Option<Stat>,
+        existing: Option<Local>,
+        base: Option<Base>,
         pending: Option<Pending>,
-        needs_merge_base: bool,
     },
 }
 
@@ -57,8 +105,8 @@ pub enum Action {
 
 pub fn plan_change(change: Change) -> Action {
     match change {
-        Change::Delete { base_revision } => {
-            if server_backed(base_revision) {
+        Change::Delete { base } => {
+            if server_backed(base.as_ref()) {
                 Action::Delete
             } else {
                 Action::Forget
@@ -66,97 +114,36 @@ pub fn plan_change(change: Change) -> Action {
         }
         Change::Upsert {
             source,
+            path,
             hash,
-            existing_hash,
-            same_path,
-            stat_changed,
+            stat,
+            existing,
+            base,
             pending,
-            needs_merge_base,
         } => {
-            let same_content = existing_hash.as_ref() == Some(&hash);
-            let moved = matches!(source, Source::Rename) && !same_path;
             // Restoring identical content must still replace a queued deletion.
             let pending_matches = pending.is_none_or(|item| {
                 item.op == Operation::Upsert && item.hash.as_ref() == Some(&hash)
             });
-            if same_content && !moved && pending_matches {
-                return if stat_changed {
+            if let Some(local) = existing
+                && !local.deleted
+                && local.hash.as_ref() == Some(&hash)
+                && (!matches!(source, Source::Rename) || local.path.as_ref() == Some(&path))
+                && pending_matches
+            {
+                return if stat.is_some_and(|s| !local.matches_stat(s)) {
                     Action::Refresh
                 } else {
                     Action::Ignore
                 };
             }
             Action::Upsert {
-                require_base_blob: !matches!(source, Source::Pull) && needs_merge_base,
+                require_base_blob: !matches!(source, Source::Pull)
+                    && requires_base(&path, base.as_ref()),
             }
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BaselineEntry {
-    pub entry_id: String,
-    pub local_path: Option<String>,
-    pub remote_path: Option<String>,
-    pub revision: Option<u64>,
-}
-
-#[derive(Deserialize)]
-pub struct Baselines {
-    pub excluded: Vec<BaselineEntry>,
-    pub entries: Vec<BaselineEntry>,
-}
-
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Restore {
-    /// Index into excluded followed by entries. An excluded entry may be absent from entries.
-    pub index: usize,
-    pub delete_entry: bool,
-}
-
-/// Restoring a rename can displace another local path owner. Follow that chain
-/// in scan order, visiting each identity once even when two entries swapped paths.
-pub fn restore_baselines(input: &Baselines) -> Vec<Restore> {
-    let offset = input.excluded.len();
-    let owners: HashMap<_, _> = input
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            entry
-                .local_path
-                .as_deref()
-                .filter(|path| !path.is_empty())
-                .map(|path| (path, offset + index))
-        })
-        .collect();
-    let mut queue: VecDeque<_> = (0..offset).collect();
-    let mut seen = HashSet::new();
-    let mut updates = Vec::new();
-    while let Some(index) = queue.pop_front() {
-        let entry = if index < offset {
-            &input.excluded[index]
-        } else {
-            &input.entries[index - offset]
-        };
-        if !seen.insert(&entry.entry_id) {
-            continue;
-        }
-        let delete_entry = !server_backed(entry.revision);
-        updates.push(Restore {
-            index,
-            delete_entry,
-        });
-        if !delete_entry
-            && let Some(owner) = entry
-                .remote_path
-                .as_deref()
-                .and_then(|path| owners.get(path))
-        {
-            queue.push_back(*owner);
-        }
-    }
-    updates
-}
+#[cfg(test)]
+mod tests;

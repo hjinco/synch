@@ -1,6 +1,6 @@
-import type { ReconcileAction } from "./types";
+import { flag, index, record } from "../../wasm/values";
 import type { SyncCryptoContext } from "../../crypto/crypto";
-import { buildLocalFileUpsert, buildLocalMutation } from "../../state/mutation/build";
+import { buildLocalDelete, buildLocalFileUpsert, withStat } from "../../state/mutation/build";
 import { pathForLocalEdit } from "../mutations/path";
 import type { ScanPolicy, VaultScan } from "./scan";
 import { syncStateCoordinator, syncStateKeys, type SyncStateSnapshot } from "../../state/concurrency/coordinator";
@@ -14,34 +14,40 @@ export async function applyScan(
   store: SyncLocalReconcileStore,
   metadataCrypto: Pick<SyncCryptoContext, "encryptMetadata">,
   scan: VaultScan,
-  actions: readonly ReconcileAction[],
   prepared: SyncStateSnapshot,
   checkSelection?: () => void,
 ) {
-  const { files, localByPath, pendingDeletes, cleanupUpdates: updates, canceledDeletes } = scan;
+  const { files, localByPath, hashed, missing, actions, cleanupUpdates: updates, canceledDeletes } = scan;
   let filesQueuedForUpsert = 0;
   const queuedDeletes: string[] = [];
-  for (const action of actions) {
+  const now = Date.now();
+  for (const value of actions) {
+    const action = record(value);
     switch (action.kind) {
-      case "refresh":
-        updates.push({ entryId: action.local.entryId, local: action.local });
+      case "refresh": {
+        const { existing, stat } = hashed[index(action.file, hashed.length)];
+        if (!existing) throw new Error("Invalid reconcile refresh");
+        updates.push({ entryId: existing.entryId, local: withStat(existing, stat) });
         break;
-      case "forget":
-        updates.push({ entryId: action.entryId, clearDirty: true, deleteEntry: true });
+      }
+      case "forget": {
+        const { local } = missing[index(action.missing, missing.length)];
+        updates.push({ entryId: local.entryId, clearDirty: true, deleteEntry: true });
         break;
+      }
       case "delete": {
-        const { local, mutation } = action.deletion;
-        updates.push({
-          entryId: local.entryId, local,
-          dirty: await buildLocalMutation({ ...mutation, metadataCrypto }),
-        });
-        queuedDeletes.push(mutation.path);
+        const { local, base } = missing[index(action.missing, missing.length)];
+        if (!local.path || !base) throw new Error("Invalid reconcile deletion");
+        updates.push(await buildLocalDelete(base, local.path, now, metadataCrypto));
+        queuedDeletes.push(local.path);
         break;
       }
       case "upsert": {
-        const { path, previous, base, hash, requireBaseBlob } = action;
+        const { path, hash, existing, base: currentBase } = hashed[index(action.file, hashed.length)];
+        const rename = action.rename === null ? null : missing[index(action.rename, missing.length)];
+        const previous = existing ?? rename?.local ?? null;
+        const base = rename?.base ?? currentBase;
         const tracked = localByPath.get(path);
-        const existing = tracked?.local ?? pendingDeletes.get(path);
         updates.push(await buildLocalFileUpsert({
           metadataCrypto,
           path: await pathForLocalEdit({
@@ -49,13 +55,13 @@ export async function applyScan(
             getPending: () => tracked?.dirty ?? null, getRemoteVaultKey: () => deps.getRemoteVaultKey(),
           }),
           entryId: previous?.entryId ?? base?.entryId ?? crypto.randomUUID(),
-          base, previousLocal: previous, hash, requireBaseBlob,
+          base, previousLocal: previous, hash, requireBaseBlob: flag(action.requireBaseBlob),
         }, path, files.get(path)!));
         filesQueuedForUpsert += 1;
         break;
       }
       default:
-        action satisfies never;
+        throw new Error("Unknown reconcile action");
     }
   }
 

@@ -27,16 +27,3 @@ export interface LocalEntry extends Entry {
   localMtime: number | null;
   localSize: number | null;
 }
-
-export function canSkipHash(
-  existing: LocalEntry | null,
-  file: LocalFileStat,
-): boolean {
-  return (
-    !!existing &&
-    !existing.deleted &&
-    !!existing.hash &&
-    existing.localMtime === file.mtime &&
-    existing.localSize === file.size
-  );
-}

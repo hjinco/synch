@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { testFile } from "../../test-support/fixtures/sync";
@@ -103,9 +103,10 @@ describe("SyncPullService pending upsert rebase conflict resolution", () => {
         { ...testFile("note"), revision: 3, blobId: "blob-remote", hash: remoteHash, body: remoteBody },
       ]);
 
+      const getConflictPolicy = policy === undefined ? undefined : vi.fn(() => policy);
       const service = createPullService(store, adapter, {
         contentRuntime: createTestContentRuntime({ maxBytesInFlight: 1 }),
-        getConflictPolicy: policy === undefined ? undefined : () => policy,
+        getConflictPolicy,
         blobClient,
         onConflict: collectConflicts(conflicts),
         now: conflictTimestamp,
@@ -114,6 +115,7 @@ describe("SyncPullService pending upsert rebase conflict resolution", () => {
       await expect(service.pullOnce(session)).resolves.toEqual(
         pullResult({ cursor: 3, entriesApplied: 1, filesWritten: 1 }),
       );
+      if (getConflictPolicy) expect(getConflictPolicy).not.toHaveBeenCalled();
       expect(await adapter.readBytes("Folder/note.md")).toEqual(new TextEncoder().encode(mergedBody));
       expect(conflicts).toEqual([]);
       expect(await store.getRemoteStateById("entry-note")).toMatchObject({

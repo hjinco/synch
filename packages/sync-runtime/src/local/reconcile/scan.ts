@@ -1,6 +1,5 @@
-import { filesToHash } from "./plan";
-import { restoreScanBaselines } from "./baselines";
-import type { ReconcileInput } from "./types";
+import { runPlan, wasmRuntime } from "../../wasm/runtime";
+import { flag, index, list, record } from "../../wasm/values";
 import type { SyncContentRuntimeDeps } from "../../content/content-runtime";
 import type { SyncCryptoContext } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
@@ -16,6 +15,8 @@ import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../..
 import { createAliasLookup } from "../../vault/path-aliases";
 
 const DEFAULT_HASH_CONCURRENCY = 8;
+// Bound transient JSON and Wasm allocations even when most of the vault is unchanged.
+const SCAN_BATCH_SIZE = 500;
 
 function readMetadata(crypto: Pick<SyncCryptoContext, "decryptMetadata">, pending: PendingMutationRow) {
   return crypto.decryptMetadata(pending.encryptedMetadata, metadataContextFromPendingMutation(pending));
@@ -39,33 +40,35 @@ export async function collectScan(
   const files = new Map<string, SyncVaultFile>();
   for (const file of await deps.scanner.listFiles()) files.set(file.path, file);
   const snapshot = await store.listReconcileEntryStates();
-  const index = await scanKnownEntries(deps, snapshot, files, metadataCrypto);
-  const { localByPath, pendingDeletes, remoteById, visibleRemoteByPath, missing } = index;
-  const candidates = [...files.values()].map(({ path, mtime, size }) => {
+  const state = await scanKnownEntries(deps, snapshot, files, metadataCrypto);
+  const { localByPath, pendingDeletes, remoteById, visibleRemoteByPath } = state;
+  const candidate = ({ path, mtime, size }: SyncVaultFile) => {
     const tracked = localByPath.get(path);
-    return {
-      path, mtime, size,
-      existing: tracked?.local ?? pendingDeletes.get(path) ?? null,
-      pendingDelete: tracked?.dirty?.op === "delete",
-    };
-  });
-  const hashed = await mapWithConcurrency(
-    filesToHash(candidates),
-    deps.hashConcurrency ?? DEFAULT_HASH_CONCURRENCY,
-    async input => {
-      const file = files.get(input.path)!;
-      const hash = await deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
-      const base = input.existing ? remoteById.get(input.existing.entryId) : visibleRemoteByPath.get(file.path);
-      return { ...input, hash, base: base ?? null };
-    },
-  );
-  const input: ReconcileInput = {
-    files: hashed,
-    missing: missing.map(local => ({ local, base: remoteById.get(local.entryId) ?? null })),
-    now: Date.now(),
+    const existing = tracked?.local ?? pendingDeletes.get(path) ?? null;
+    const base = existing ? remoteById.get(existing.entryId) : visibleRemoteByPath.get(path);
+    return { path, stat: { mtime, size }, existing, base: base ?? null, pendingDelete: tracked?.dirty?.op === "delete" };
   };
-  const { cleanupUpdates, baselines, excludedEntryIds, canceledDeletes } = index;
-  return { input, files, snapshot, localByPath, pendingDeletes, cleanupUpdates, baselines, excludedEntryIds, canceledDeletes };
+  const missing = state.missing.map(local => ({ local, base: remoteById.get(local.entryId) ?? null }));
+  const { ReconcileRun } = wasmRuntime();
+  const run = new ReconcileRun(JSON.stringify(missing));
+  try {
+    const listed = [...files.values()];
+    const requested: ReturnType<typeof candidate>[] = [];
+    for (let offset = 0; offset < listed.length; offset += SCAN_BATCH_SIZE) {
+      const batch = listed.slice(offset, offset + SCAN_BATCH_SIZE).map(candidate);
+      for (const i of run.addFiles(JSON.stringify(batch))) requested.push(batch[index(i, batch.length)]);
+    }
+    const hashed = await mapWithConcurrency(requested, deps.hashConcurrency ?? DEFAULT_HASH_CONCURRENCY, async item => {
+      const file = files.get(item.path)!;
+      const hash = await deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
+      return { ...item, hash };
+    });
+    const actions = list(JSON.parse(run.plan(JSON.stringify(hashed.map(file => file.hash)))));
+    const { cleanupUpdates, baselines, excludedEntryIds, canceledDeletes } = state;
+    return { files, snapshot, localByPath, hashed, missing, actions, cleanupUpdates, baselines, excludedEntryIds, canceledDeletes };
+  } finally {
+    run.free();
+  }
 }
 
 type ScanEntry = SyncReconcileEntryState & { deletePath?: string };
@@ -107,7 +110,7 @@ async function scanKnownEntries(
     clearExcluded(entry);
   };
   const safeEntries: ScanEntry[] = [];
-  const excludedMutations: SyncReconcileEntryState[] = [];
+  const excludedMutations = new Set<string>();
   const isExcluded = scanDeviceExclusions(deps);
   for (const path of files.keys()) {
     const decision = isExcluded(path);
@@ -137,7 +140,7 @@ async function scanKnownEntries(
     const deletePath = dirty?.op === "delete" ? mutationPath : undefined;
     const path = deletePath ?? local?.path ?? mutationPath;
     if (dirty && path && !files.has(path) && await isExcluded(path)) {
-      excludedMutations.push(entry);
+      excludedMutations.add(entry.entryId);
     } else if (deletePath && !deps.shouldSyncPath(deletePath)) {
       // Keep the local deletion recorded, but cancel its upload. Re-enabling
       // settings can then restore the remote copy if the file is still absent.
@@ -149,9 +152,22 @@ async function scanKnownEntries(
   }
 
   const baselines = new Map<string, SyncReconcileEntryUpdate>();
-  if (excludedMutations.length) {
-    for (const update of restoreScanBaselines(excludedMutations, safeEntries)) {
-      baselines.set(update.entryId, update);
+  if (excludedMutations.size) {
+    const baselineEntries = safeEntries.map(({ entryId, local, remote }) => ({
+      entryId, local, remote, excluded: excludedMutations.has(entryId),
+    }));
+    for (const value of list(runPlan("restoreScanBaselines", baselineEntries))) {
+      const action = record(value);
+      const { entryId, remote } = baselineEntries[index(action.index, baselineEntries.length)];
+      if (flag(action.deleteEntry)) {
+        baselines.set(entryId, { entryId, deleteEntry: true });
+      } else {
+        if (!remote) throw new Error("Missing remote scan baseline");
+        const { path, blobId, hash, deleted, updatedAt } = remote;
+        baselines.set(entryId, { entryId, clearDirty: true, local: {
+          entryId, path, blobId, hash, deleted, updatedAt, localMtime: null, localSize: null,
+        } });
+      }
     }
   }
   for (const original of safeEntries) {
@@ -169,11 +185,11 @@ async function scanKnownEntries(
     if (entry.dirty || !entry.remote?.revision) clearExcluded(entry);
   }
 
-  const index = await indexScan(retained, files, deps, entry => {
+  const indexed = await indexScan(retained, files, deps, entry => {
     baselines.delete(entry.entryId);
     forgetLocal(entry);
   });
-  return { ...index, cleanupUpdates, excludedEntryIds, baselines, canceledDeletes };
+  return { ...indexed, cleanupUpdates, excludedEntryIds, baselines, canceledDeletes };
 }
 
 async function indexScan(

@@ -2,7 +2,7 @@ import type { SyncVaultAccess } from "../../vault/ports";
 import type { ContentReservation } from "../../content/content-runtime";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { PullEntryStateStore, PullWindowOptions } from "../contracts";
-import type { PreparedManifestApplication } from "../planning/groups";
+import type { PreparedManifestApplication } from "../application/groups";
 import type { PreparedPendingMerge } from "../types";
 import { PullBlobPreparer } from "./blobs";
 import { PullPendingMutationHandler } from "./pending";
@@ -42,7 +42,7 @@ export async function prepareApplicationGroup(
     }
     if (merge?.kind === "local" || merge?.kind === "keep-source") prepared.localMerges.set(plan, merge);
     const path = plan.finalPath;
-    if (!blob || !path || plan.skipVaultWrite || merge?.kind === "keep-source") continue;
+    if (!blob || !path || merge?.kind === "keep-source") continue;
     // Only bidirectional pulls capture the destination for interrupted-write recovery.
     if (!readOnly && !vault.atomicWrites && (!merge || merge.kind === "remote-text")) {
       prepared.writes.push({ path, blob, action: { kind: "journal", pendingMutationId, sourceText: merge?.sourceText } });

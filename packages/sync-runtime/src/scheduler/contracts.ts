@@ -1,7 +1,8 @@
 import type { SyncConnectionState } from "./types";
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
 import type { PullMode } from "../pull/types";
-import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../push/types";
+import type { PushPendingMutationsResult } from "../wasm/push-ports";
+export type { PushPendingMutationsResult, StalePushMutation } from "../wasm/push-ports";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../remote/realtime/protocol";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
@@ -55,4 +56,9 @@ export type SyncTerminalStopReason =
 
 export interface SyncRealtimeClientLike {
   openSession: SyncRealtimeClient["openSession"];
+}
+
+export interface PushPendingMutationsOptions {
+  /** Drain these entries before admitting the rest of the pending queue. */
+  priorityEntryIds?: readonly string[];
 }

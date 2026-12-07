@@ -5,7 +5,7 @@ import type {
   SyncRemoteEntryStore,
 } from "../../store/ports";
 import type { LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow } from "../../store/records";
-import type { PullApplicationTargets } from "../planning/groups";
+import type { PullApplicationTargets } from "./groups";
 
 interface PullSnapshotStore
   extends Pick<SyncEntryStore, "deleteEntry">,

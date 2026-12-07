@@ -1,5 +1,5 @@
-import { applyAcceptedPushBatch } from "../../push/commit/acceptance";
-import { describe, expect, it } from "vitest";
+import { pushWithConcurrentEdit } from "../fixtures/acceptance";
+import { describe, expect, it, vi } from "vitest";
 import type { RemoteWriteIntent } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
@@ -77,30 +77,24 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
 
     it("retries and rebases an edit made between preparing and committing an acknowledgement", async () => {
       const store = await open();
-      await queueMutation(store, { ...file, mutationId: "sent" });
-      const sent = await store.getDirtyEntryMutation(file.entryId);
-      if (!sent) throw new Error("Expected queued mutation");
       const edit = { ...file, hash: "b", blobId: "second" };
       let attempts = 0;
-      await applyAcceptedPushBatch({
-        readPushEntries: ids => store.readPushEntries(ids),
-        async commitPushEntries(writes) {
-          if (++attempts === 1) {
-            await store.applyLocalState({ ...local, ...edit });
-            await queueMutation(store, { ...edit, mutationId: "editing" });
-          }
-          return store.commitPushEntries(writes);
-        },
-      }, [{
-        mutation: sent, acceptedRevision: 1, acceptedAt: 1, remoteBlobId: file.blobId,
-        localHash: file.hash, metadata: { path: file.path, hash: file.hash },
-      }], TEST_VAULT_KEY);
+      const commit = store.commitPushEntries.bind(store);
+      const spy = vi.spyOn(store, "commitPushEntries").mockImplementation(async writes => {
+        if (++attempts === 1) {
+          await store.applyLocalState({ ...local, ...edit });
+          await queueMutation(store, { ...edit, mutationId: "editing" });
+        }
+        return commit(writes);
+      });
+      const { hash } = await pushWithConcurrentEdit(store, TEST_VAULT_KEY, { ...file, baseRevision: 0 }, async () => {});
+      spy.mockRestore();
       expect(attempts).toBe(2);
       const pending = await store.getDirtyEntryMutation(file.entryId);
       expect(pending).toMatchObject({ baseRevision: 1, mutationId: "editing", hash: edit.hash });
       expect(await decryptPendingMetadata(pending)).toEqual({ path: edit.path, hash: edit.hash });
       expect(await store.getLocalStateById(file.entryId)).toMatchObject(edit);
-      expect(await store.getRemoteStateById(file.entryId)).toMatchObject(remote);
+      expect(await store.getRemoteStateById(file.entryId)).toMatchObject({ ...remote, hash, updatedAt: expect.any(Number) });
     });
 
     it("persists a checkpoint on the active connection", async () => {

@@ -1,0 +1,174 @@
+use super::{Action, Commit, Deferral, Driver, Open, Outcome, Staged, Upload, prepare};
+use std::cell::RefCell;
+
+pub(super) async fn prepare<I: Upload>(
+    io: &I,
+    id: &str,
+    file: &I::File,
+) -> Result<Outcome, I::Error> {
+    let input = match io.open(file).await? {
+        Open::Deferred => return Ok(Outcome::Deferred),
+        Open::Retry => return Ok(Outcome::Retry),
+        Open::Inspect(input) => input,
+    };
+    if input.request.entry_id != id {
+        return Err(I::invalid("Push entry changed during preparation"));
+    }
+    match prepare::inspect(&input).map_err(|e| I::invalid(&e))? {
+        prepare::Action::Delete => Ok(Outcome::Ready(input.request)),
+        prepare::Action::Block => {
+            io.block(file, None).await?;
+            Ok(Outcome::IncompatiblePath)
+        }
+        prepare::Action::Upload {
+            reuse_base,
+            retain_ciphertext,
+        } => {
+            if let Some((evidence, bytes)) = io.size(file).await?
+                && prepare::block_oversized(evidence)
+            {
+                io.block(file, Some(bytes)).await?;
+                return Ok(Outcome::FileTooLarge);
+            }
+            Ok(match io.stage(file, reuse_base, retain_ciphertext).await? {
+                Staged::Ready => Outcome::Ready(input.request),
+                Staged::Retry => Outcome::Retry,
+                Staged::Quota => Outcome::Quota,
+                Staged::Blocked => Outcome::FileTooLarge,
+                Staged::TooLarge { stored_bytes } => {
+                    io.block(file, Some(stored_bytes)).await?;
+                    Outcome::FileTooLarge
+                }
+            })
+        }
+    }
+}
+
+pub(super) type Batch<F> = Vec<(F, Outcome)>;
+
+pub(super) async fn commit<I: Commit>(
+    io: &I,
+    driver: &RefCell<Driver>,
+    batch: &[(I::File, Outcome)],
+    restored: &mut Vec<I::File>,
+) -> Result<(), I::Error> {
+    let mut files = vec![];
+    let mut headers = vec![];
+    for (file, outcome) in batch {
+        let reason = match outcome {
+            Outcome::Ready(request) => {
+                files.push(file.clone());
+                headers.push(request);
+                continue;
+            }
+            Outcome::Deferred => {
+                io.complete(file, None)?;
+                continue;
+            }
+            Outcome::Retry => "requeued",
+            Outcome::Quota => "storage_quota_exceeded",
+            Outcome::IncompatiblePath => "incompatible_path",
+            Outcome::FileTooLarge => "file_too_large",
+        };
+        io.failed(file, reason)?;
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    let send = async {
+        let checks = io.verify(&files).await?;
+        if checks.len() != files.len() {
+            return Err(I::invalid("Missing push verification"));
+        }
+        let mut ready = vec![];
+        let mut requests = Vec::new();
+        for ((request, file), check) in headers.into_iter().zip(&files).zip(checks) {
+            if let Some(reason) = check {
+                driver.borrow_mut().defer(request.entry_id.clone(), reason);
+                let message = match reason {
+                    Deferral::Restored => {
+                        restored.push(file.clone());
+                        "delete_restored"
+                    }
+                    Deferral::Superseded => "delete_superseded",
+                    Deferral::Excluded => "excluded",
+                };
+                io.end_transfer(file, false)?;
+                io.complete(file, None)?;
+                io.failed(file, message)?;
+            } else {
+                requests.push((**request).clone());
+                ready.push(file.clone())
+            }
+        }
+        files = ready;
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let replies = io.send(&files).await?;
+        driver
+            .borrow_mut()
+            .match_results(requests, replies)
+            .map(Some)
+            .map_err(|e| I::invalid(&e))
+    }
+    .await;
+    let effects = match send {
+        Ok(None) => return Ok(()),
+        Ok(Some(value)) => value,
+        Err(e) => {
+            for f in &files {
+                io.end_transfer(f, false)?;
+                io.failed(f, "commit_failed")?;
+            }
+            return Err(e);
+        }
+    };
+    for id in effects.forget {
+        io.forget(&id)?;
+    }
+    let mut accepted = vec![];
+    for (file, revision) in files.iter().zip(effects.revisions) {
+        io.end_transfer(file, revision.is_some())?;
+        if let Some(revision) = revision {
+            accepted.push((file.clone(), revision))
+        }
+    }
+    if !accepted.is_empty() {
+        if let Err(e) = io.persist(&accepted).await {
+            for (file, _) in &accepted {
+                io.failed(file, "local_commit_failed")?;
+            }
+            return Err(e);
+        }
+        driver.borrow_mut().applied().map_err(I::invalid)?;
+        for (file, revision) in &accepted {
+            io.complete(file, Some(*revision))?;
+        }
+    }
+    for repair in effects.repairs {
+        let crate::push::commit::RepairEffect {
+            index,
+            reply,
+            action,
+        } = repair;
+        let file = &files[index];
+        let copied = if matches!(action, Action::Stale) {
+            false
+        } else {
+            match io.repair(file, reply, action).await {
+                Ok(copied) => copied,
+                Err(e) => {
+                    io.failed(file, "rejected")?;
+                    return Err(e);
+                }
+            }
+        };
+        let reason = driver.borrow_mut().repaired(copied).map_err(I::invalid)?;
+        if reason == "requeued" {
+            io.complete(file, None)?
+        }
+        io.failed(file, reason)?;
+    }
+    Ok(())
+}

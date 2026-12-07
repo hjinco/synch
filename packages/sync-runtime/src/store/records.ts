@@ -46,6 +46,13 @@ export type SyncBlobRole = "base" | "remote" | "local-cache";
 
 export type PendingMutationBlockedReason = "file_too_large" | "incompatible_path";
 
+export interface SyncBlockedSyncFile {
+  path: string;
+  encryptedSizeBytes: number | null;
+  maxFileSizeBytes: number | null;
+  reason: PendingMutationBlockedReason;
+}
+
 export interface PendingMutationRow {
   mutationId: string;
   entryId: string;

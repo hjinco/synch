@@ -1,10 +1,9 @@
-import { mergeText3 } from "../../conflict/text-merge";
-import { isAutoMergeTextPath } from "../../rules/text-merge-policy";
+import { wasmRuntime } from "../../wasm/runtime";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { decodeUtf8 } from "../../content/content";
 import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncBlob, encryptSyncBlob, encryptSyncMetadata } from "../../crypto/crypto";
-import type { SyncEntryStateRow, TextMergeIntent } from "../../store/records";
+import type { BaseSyncEntryRow, PendingMutationRow, TextMergeIntent } from "../../store/records";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
 import { requireBlobId, type PlannedEntryState, type PreparedEntryBlob, type PreparedPendingMerge } from "../types";
 
@@ -12,38 +11,19 @@ export async function preparePendingTextMerge(
   deps: Pick<PullEntryStateApplierDeps, "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
   store: Pick<PullEntryStateStore, "getBlob">,
   plan: PlannedEntryState,
-  entryState: SyncEntryStateRow | null,
-  remoteBlob: PreparedEntryBlob | null,
+  dirty: PendingMutationRow,
+  base: BaseSyncEntryRow,
+  remoteBlob: PreparedEntryBlob,
   reservation?: ContentReservation,
 ): Promise<PreparedPendingMerge | null> {
-  const dirty = entryState?.dirty ?? null;
-  const local = entryState?.local ?? null;
-  const base = entryState?.base ?? null;
-  if (
-    dirty?.op !== "upsert" ||
-    entryState?.entryId !== plan.state.entryId ||
-    plan.state.deleted ||
-    !plan.finalPath ||
-    !local?.path ||
-    local.path !== plan.finalPath ||
-    !isAutoMergeTextPath(plan.finalPath) ||
-    !base?.blobId ||
-    !base.hash ||
-    !remoteBlob ||
-    !plan.hash
-  ) {
-    return null;
-  }
-
-  const finalPath = plan.finalPath;
-  const baseHash = plan.hash;
-  const localPath = local.path;
+  const { finalPath, hash: baseHash } = plan;
+  if (!finalPath || !baseHash || !base.blobId || !base.hash) throw new Error("Incomplete pull merge plan");
 
   const cachedBase = await store.getBlob(base.blobId);
   if (!cachedBase || cachedBase.hash !== base.hash) {
     return null;
   }
-  if (!(await deps.vaultAdapter.exists(local.path))) {
+  if (!(await deps.vaultAdapter.exists(finalPath))) {
     return null;
   }
 
@@ -55,27 +35,17 @@ export async function preparePendingTextMerge(
   );
 
   return await deps.contentRuntime.withReadBytes(
-    await deps.vaultAdapter.getFileSize(localPath),
-    async () => await deps.vaultAdapter.readBytes(localPath),
+    await deps.vaultAdapter.getFileSize(finalPath),
+    async () => await deps.vaultAdapter.readBytes(finalPath),
     async (localBytes) => {
-      const baseText = decodeUtf8(baseBytes);
+      const merged = wasmRuntime().mergePendingBytes(baseBytes, localBytes, remoteBlob.bytes);
+      if (merged === undefined) return null;
       const localText = decodeUtf8(localBytes);
-      const remoteText = decodeUtf8(remoteBlob.bytes);
-      if (baseText === null || localText === null || remoteText === null) {
-        return null;
-      }
-
-      const merged = mergeText3(baseText, localText, remoteText);
-      if (merged.status !== "clean") {
-        return null;
-      }
-
-      let mergedBytes: Uint8Array = new TextEncoder().encode(merged.text);
-      const hashed = await deps.contentRuntime.hashAndReturnBytes(mergedBytes);
-      mergedBytes = hashed.bytes;
-      const mergedHash = hashed.hash;
+      if (localText === null) throw new Error("Invalid UTF-8 in clean merge source");
+      const hashed = await deps.contentRuntime.hashAndReturnBytes(merged);
+      const { bytes: mergedBytes, hash: mergedHash } = hashed;
       const keepSource = deps.vaultAdapter.canCompareTextForWrite?.(localText, finalPath) === false;
-      if (mergedHash === plan.hash && !keepSource) {
+      if (mergedHash === baseHash && !keepSource) {
         return { kind: "remote-text", sourceText: localText };
       }
 

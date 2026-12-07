@@ -4,7 +4,7 @@ export { type PullConflictEvent } from "../conflict/events";
 import type { FileTransferLog } from "../diagnostics/file-transfer";
 import type { HashedBytes } from "../content/content";
 import type { RemoteEntryState } from "../remote/changes";
-import type { PendingMutationRow, SyncEntryRow, TextMergeIntent } from "../store/records";
+import type { PendingMutationRow, SyncEntryRow, SyncEntryStateRow, TextMergeIntent } from "../store/records";
 
 // Group preparation is byte-budgeted; retain a separate work/network cap for
 // small files and legacy servers that do not advertise encrypted blob sizes.
@@ -32,12 +32,17 @@ export type PlannedEntryState = {
   existing: SyncEntryRow | null;
   adoptedLocalEntry: AdoptedLocalEntry | null;
   vaultMove: PlannedVaultMove | null;
-  skipVaultWrite: boolean;
   metadata: SyncedEntryMetadata;
   finalPath: string | null;
   hash: string | null;
   pathConflict: PullConflictEvent | null;
   supersededPathOwner: SyncEntryRow | null;
+};
+
+export type ContentPlan = PlannedEntryState & {
+  content: "none" | "reuse" | "adopt" | "download";
+  cacheBase: boolean;
+  pendingEntry: SyncEntryStateRow | null;
 };
 
 export type PlannedVaultMove = {
@@ -95,23 +100,6 @@ export function uniqueSyncPaths(
   paths: ReadonlyArray<string | null | undefined>,
 ): Array<string> {
   return [...new Set(paths.filter((path): path is string => !!path))];
-}
-
-export function pathsToRemoveForPlan(
-  plan: PlannedEntryState,
-): Array<string | null | undefined> {
-  if (plan.state.deleted) {
-    // Metadata keeps the entry's historical path, which another entry may now
-    // own. Only remove a path still associated with the deleted entry itself.
-    return [plan.existing?.deleted ? null : plan.existing?.path];
-  }
-
-  if (plan.vaultMove) {
-    return [];
-  }
-
-  return !plan.existing?.deleted && plan.existing?.path !== plan.finalPath
-    ? [plan.existing?.path] : [];
 }
 
 export function requireBlobId(state: RemoteEntryState): string {

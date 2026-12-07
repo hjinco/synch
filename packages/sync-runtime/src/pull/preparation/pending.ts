@@ -1,11 +1,12 @@
-import { planConflict } from "../../conflict/resolution";
+import { runPlan, wasmRuntime } from "../../wasm/runtime";
+import { choice, list } from "../../wasm/values";
 import { getAvailableConflictCopyPath } from "../../conflict/conflict-file";
 import type { ContentReservation } from "../../content/content-runtime";
 import { decryptSyncMetadata } from "../../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../../crypto/mutation-metadata";
 import type { PendingMutationRow } from "../../store/records";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
-import type { PlannedEntryState, PreparedConflictCopy, PreparedEntryBlob, PreparedPendingConflict } from "../types";
+import type { ContentPlan, PlannedEntryState, PreparedConflictCopy, PreparedEntryBlob, PreparedPendingConflict } from "../types";
 import { preparePendingTextMerge } from "./text-merge";
 
 export class PullPendingMutationHandler {
@@ -16,14 +17,12 @@ export class PullPendingMutationHandler {
 
   async prepareConflictingPendingMutations(
     store: PullEntryStateStore,
-    plan: PlannedEntryState,
+    plan: ContentPlan,
     remoteBlob: PreparedEntryBlob | null,
     reservation?: ContentReservation,
   ): Promise<PreparedPendingConflict[]> {
     const adoption = plan.adoptedLocalEntry;
-    const primary = adoption
-      ? await store.getDirtyEntryMutation(plan.state.entryId)
-      : await this.findConflictingPendingMutation(store, plan);
+    const primary = plan.pendingEntry?.dirty ?? (adoption ? null : await this.findPathMutation(store, plan));
     const owner = plan.supersededPathOwner;
     const displaced = owner && owner.entryId !== primary?.entryId
       ? await store.getDirtyEntryMutation(owner.entryId) : null;
@@ -36,33 +35,45 @@ export class PullPendingMutationHandler {
 
   private async preparePendingConflict(
     store: PullEntryStateStore,
-    plan: PlannedEntryState,
+    plan: ContentPlan,
     pending: PendingMutationRow,
     remoteBlob: PreparedEntryBlob | null,
     reservation?: ContentReservation,
   ): Promise<PreparedPendingConflict> {
     const metadata = await pendingMetadata(this.deps.getRemoteVaultKey(), pending);
-    const useRemote = await this.useRemoteVersionForPath(metadata.path);
-    if (
-      useRemote || await isSameEntryPendingMutationAlreadyRemote(
-        this.deps, pending, metadata, plan, reservation,
-      )
-    ) {
-      return {
-        pending,
-        merge: { kind: !useRemote && pending.op === "upsert" ? "already-present" : "remote" },
-      };
-    }
+    if (await this.useRemoteVersionForPath(metadata.path)) return { pending, merge: { kind: "remote" } };
 
-    const entryState = await store.getEntryStateById(pending.entryId);
-    const merge = await preparePendingTextMerge(
-      this.deps, store,
-      plan,
-      entryState,
-      remoteBlob,
-      reservation,
-    );
-    if (merge) return { pending, merge };
+    const entry = plan.pendingEntry;
+    const attempts = list(runPlan("pendingAttempts", {
+      pending: { entryId: pending.entryId, op: pending.op, path: metadata.path, hash: metadata.hash },
+      incoming: {
+        entryId: plan.state.entryId, deleted: plan.state.deleted, path: plan.metadata.path,
+        finalPath: plan.finalPath, hash: plan.hash,
+      },
+      source: remoteBlob && entry?.dirty?.mutationId === pending.mutationId ? {
+        localPath: entry.local?.path, baseBlobId: entry.base.blobId, baseHash: entry.base.hash,
+      } : null,
+    }));
+    for (const attempt of attempts) {
+      switch (choice(attempt, "accept-delete", "verify-file", "merge")) {
+        case "accept-delete": return { pending, merge: { kind: "remote" } };
+        case "verify-file": {
+          const { vaultAdapter, contentRuntime } = this.deps;
+          const { path, hash } = metadata;
+          if (!await vaultAdapter.exists(path)) break;
+          const diskHash = await contentRuntime.hashFile(
+            path, await vaultAdapter.getFileSize(path), () => vaultAdapter.readBytes(path), reservation,
+          );
+          if (diskHash === hash) return { pending, merge: { kind: "already-present" } };
+          break;
+        }
+        case "merge": {
+          if (!entry || !remoteBlob) throw new Error("Missing pull merge source");
+          const merge = await preparePendingTextMerge(this.deps, store, plan, pending, entry.base, remoteBlob, reservation);
+          if (merge) return { pending, merge };
+        }
+      }
+    }
     return this.prepareConflictCopy(pending, metadata.path, reservation);
   }
 
@@ -90,9 +101,7 @@ export class PullPendingMutationHandler {
     // Only consult the fallback policy after attempting a clean text merge.
     // Path collisions and rollback protection are handled separately.
     if (
-      planConflict({
-        kind: "unmerged", op: pending.op, policy: this.deps.getConflictPolicy?.() ?? "conflict-copy",
-      }) === "copy" &&
+      wasmRuntime().preserveConflictCopy(pending.op === "upsert", this.deps.getConflictPolicy?.() ?? "conflict-copy") &&
       (await this.deps.vaultAdapter.exists(path))
     ) {
       conflictBytes = await this.deps.contentRuntime.withReadBytes(
@@ -119,15 +128,10 @@ export class PullPendingMutationHandler {
     return { pending, event, conflictBytes };
   }
 
-  private async findConflictingPendingMutation(
+  private async findPathMutation(
     store: PullEntryStateStore,
     plan: PlannedEntryState,
   ): Promise<PendingMutationRow | null> {
-    const entryMutation = await store.getDirtyEntryMutation(plan.state.entryId);
-    if (entryMutation) {
-      return entryMutation;
-    }
-
     // A tombstone's historical path may now belong to a different entry.
     const candidatePaths = plan.state.deleted ? [plan.existing?.path] : [plan.finalPath, plan.existing?.path];
     if (!candidatePaths.some(Boolean)) return null;
@@ -142,36 +146,6 @@ export class PullPendingMutationHandler {
 
     return null;
   }
-}
-
-async function isSameEntryPendingMutationAlreadyRemote(
-  { vaultAdapter, contentRuntime }: Pick<PullEntryStateApplierDeps, "vaultAdapter" | "contentRuntime">,
-  pending: PendingMutationRow,
-  metadata: { path: string; hash: string | null },
-  plan: PlannedEntryState,
-  reservation?: ContentReservation,
-): Promise<boolean> {
-  const comparison = planConflict({
-    kind: "incoming",
-    pending: { entryId: pending.entryId, op: pending.op, path: metadata.path, hash: metadata.hash },
-    incoming: {
-      entryId: plan.state.entryId, deleted: plan.state.deleted, path: plan.metadata.path,
-      finalPath: plan.finalPath, hash: plan.hash,
-    },
-  });
-  if (comparison !== "verify-file") return comparison === "accept";
-
-  if (!(await vaultAdapter.exists(metadata.path))) {
-    return false;
-  }
-
-  return (
-    await contentRuntime.hashFile(
-      metadata.path, await vaultAdapter.getFileSize(metadata.path),
-      async () => await vaultAdapter.readBytes(metadata.path),
-      reservation,
-    )
-  ) === metadata.hash;
 }
 
 function pendingMetadata(key: Uint8Array, pending: PendingMutationRow) {

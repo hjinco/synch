@@ -39,5 +39,10 @@ for (const [extension, extra] of [
 ]) {
   const file = "bindings." + extension;
   const source = readFileSync(join(out, file), "utf8").replace(/^\/\* (?:tslint:disable|eslint-disable) \*\/\n/gm, "");
-  writeFileSync(join(dest, file), header + source + "\n" + extra + "\n");
+  // wasm-bindgen emits untyped externrefs in the raw Wasm exports. Keep them
+  // opaque while preserving the typed public functions above InitOutput.
+  const bindings = extension === "d.ts"
+    ? source.replace(/export interface InitOutput \{[^}]*\}/, abi => abi.replace(/\bany\b/g, "unknown"))
+    : source;
+  writeFileSync(join(dest, file), header + bindings + "\n" + extra + "\n");
 }

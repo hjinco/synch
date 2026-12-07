@@ -1,4 +1,4 @@
-import { applyAcceptedPushBatch } from "@synch/sync-runtime/testing/engine";
+import { pushWithConcurrentEdit } from "@synch/sync-runtime/testing/engine";
 import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InMemorySyncStore } from "@synch/sync-runtime/testing";
 import { encryptSyncMetadata } from "@synch/sync-runtime/core";
 import type {
-  AcceptedPushMutationRow,
   PendingMutationRow,
   TextMergeIntent,
   SyncStore,
@@ -360,10 +359,6 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
     const reference = new InMemorySyncStore(await store.readLocalVaultId());
     await connect(store);
 
-    const acceptedMutation = await makePendingUpsert("e1", "a.md", {
-      mutationId: "m1",
-      createdAt: 100,
-    });
     const replacedMutation = await makePendingUpsert("e1", "a.md", {
       mutationId: "m2",
       blobId: "blob-next",
@@ -371,37 +366,17 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
       createdAt: 200,
     });
 
-    const accepted: AcceptedPushMutationRow[] = [
-      {
-        mutation: acceptedMutation,
-        metadata: { path: "a.md", hash: acceptedMutation.hash },
-        acceptedRevision: 7,
-        remoteBlobId: "remote-blob",
-        localHash: acceptedMutation.hash,
-        acceptedAt: 500,
-        remoteCacheBlob: {
-          blobId: "remote-blob",
-          hash: acceptedMutation.hash,
-          encryptedBytes: new Uint8Array([1]),
-          cachedAt: 500,
-          role: "base",
-          refEntryId: "e1",
-        },
-      },
-    ];
-
     for (const target of [store, reference] as SyncStore[]) {
-      await target.markEntryDirty(acceptedMutation);
-      // Local file changed again while the push was in flight.
-      await target.replaceDirtyEntry(replacedMutation);
-      await applyAcceptedPushBatch(target, accepted, remoteVaultKey);
+      await pushWithConcurrentEdit(target, remoteVaultKey, {
+        entryId: "e1", path: "a.md", blobId: "remote-blob", baseRevision: 6,
+      }, () => target.replaceDirtyEntry(replacedMutation));
     }
 
     const sqliteState = await store.getEntryStateById("e1");
     const referenceState = await reference.getEntryStateById("e1");
-    expect(sqliteState?.remote).toEqual(referenceState?.remote);
+    expect(sqliteState?.remote).toEqual({ ...referenceState?.remote, updatedAt: expect.any(Number) });
     expect(sqliteState?.base).toEqual(referenceState?.base);
-    expect(sqliteState?.local).toEqual(referenceState?.local);
+    expect(sqliteState?.local).toEqual({ ...referenceState?.local, updatedAt: expect.any(Number) });
 
     // The still-pending mutation is rebased onto the accepted revision.
     expect(sqliteState?.dirty?.mutationId).toBe("m2");

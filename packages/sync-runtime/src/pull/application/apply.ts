@@ -11,7 +11,7 @@ import {
   writeVaultBytes,
 } from "../../vault/vault-writer";
 import type { PullEntryStateApplierDeps, PullEntryStateStore } from "../contracts";
-import type { PreparedManifestApplication } from "../planning/groups";
+import type { PreparedManifestApplication } from "./groups";
 import { PullLocalFileSnapshots } from "../preparation/local-files";
 import { uniqueSyncPaths, type PlannedEntryState, type PullEntryStateManifestItem } from "../types";
 import { capturePullStoreSnapshot } from "./store-snapshot";
@@ -165,8 +165,8 @@ export class ApplyGroup {
             }
             // Store the remote spelling and the filesystem's local spelling
             // together if a shared parent directory could not be renamed.
-            const adopted = plan.skipVaultWrite ? plan.adoptedLocalEntry?.entry : null;
-            const existing = plan.skipVaultWrite ? plan.existing : null;
+            const adopted = plan.content === "adopt" ? plan.adoptedLocalEntry?.entry : null;
+            const existing = plan.content === "reuse" || plan.content === "adopt" ? plan.existing : null;
             await store.upsertEntry({
               ...remoteState(plan, plan.state.deleted ? plan.metadata.path : plan.finalPath),
               localMtime: adopted?.localMtime ?? existing?.localMtime ?? null,

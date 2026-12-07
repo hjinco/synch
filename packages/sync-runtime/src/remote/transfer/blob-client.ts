@@ -2,7 +2,7 @@ import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
 import type { FileTransferLog } from "../../diagnostics/file-transfer";
-import { TransferScheduler, type TransferDirection, type TransferResult } from "./transfer-scheduler";
+import type { TransferScheduler, TransferDirection, TransferResult } from "./transfer-scheduler";
 
 function blobPath(vaultId: string, blobId: string): string {
   return `/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
@@ -11,7 +11,7 @@ function blobPath(vaultId: string, blobId: string): string {
 export class SyncBlobClient {
   constructor(
     private readonly requestClient: AuthorizedRequests,
-    private readonly transfers = new TransferScheduler(),
+    private readonly transfers: TransferScheduler,
   ) {}
 
   async uploadBlob(

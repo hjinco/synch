@@ -16,8 +16,8 @@ import type {
   PullEntryStateWindowApplyResult,
   PullWindowOptions,
 } from "./contracts";
-import { groupPullApplications, pullPlanFilePaths, type PreparedManifestApplication } from "./planning/groups";
-import { PullManifestPlanner } from "./planning/planner";
+import { groupPullApplications, type PreparedManifestApplication } from "./application/groups";
+import { PullManifestPlanner } from "./manifest/targets";
 import { PullBlobPreparer } from "./preparation/blobs";
 import { prepareApplicationGroup } from "./preparation/group";
 import { PullLocalFileSnapshots } from "./preparation/local-files";
@@ -25,9 +25,7 @@ import { PullPendingMutationHandler } from "./preparation/pending";
 import { runPullPreparationPipeline } from "./preparation/pipeline";
 import {
   DEFAULT_PREPARE_CONCURRENCY,
-  pathsToRemoveForPlan,
   uniqueSyncPaths,
-  type PlannedEntryState,
   type PullEntryStateManifestItem,
 } from "./types";
 
@@ -84,33 +82,25 @@ export class PullEntryStateApplier {
     const { plans, deferred, superseded, skipped, reservedPaths } = await this.manifestPlanner.planManifest(
       store, manifest, { finalWindow: options.finalWindow, appliedEntryIds: completed, selection: options.selection },
     );
-    // A replica may have been edited since a partial pull committed this entry
-    // but before it checkpointed the window. Reinstall even a replayed version.
-    if (options.mode !== "read-only") await this.markAlreadyCurrentVaultWrites(store, plans);
-    const withExistingPaths = async (items: PullEntryStateManifestItem[]) =>
-      await Promise.all(items.map(async (item) => ({
-        item, existingPath: (await store.getEntryById(item.state.entryId))?.path ?? null,
-      })));
-    const [supersededWithPaths, skippedWithPaths] = await Promise.all([
-      withExistingPaths(superseded), withExistingPaths(skipped),
-    ]);
     const groups: Array<{
       prepared: PreparedManifestApplication;
       estimate: number;
       pathsToSnapshot: string[];
     }> = [];
-    for (const group of groupPullApplications(plans, supersededWithPaths, skippedWithPaths)) {
+    const applications = await groupPullApplications(store, plans, superseded, skipped, options.mode === "read-only");
+    for (const { retire, snapshotPaths, ...group } of applications) {
       let estimate = 0;
-      const supersededPathsToRemove = await this.findSupersededPathsToRemove(store, group.superseded, plans);
-      const pathsToSnapshot = options.mode === "read-only" ? [] : uniqueSyncPaths([
-        ...group.plans.flatMap(pullPlanFilePaths), ...supersededPathsToRemove,
-      ]);
+      const supersededPathsToRemove = [];
+      for (const path of uniqueSyncPaths(retire)) {
+        if (!await this.deps.isDeviceFileExcluded?.(path)) supersededPathsToRemove.push(path);
+      }
+      const pathsToSnapshot = options.mode === "read-only" ? [] : uniqueSyncPaths([...snapshotPaths, ...supersededPathsToRemove]);
       for (const plan of group.plans) {
         const storedBytes = plan.state.blobSize;
         if (storedBytes != null && (!Number.isSafeInteger(storedBytes) || storedBytes < 0)) {
           throw new Error(`Entry state ${plan.state.entryId} has an invalid blob size.`);
         }
-        if (!plan.state.deleted && !plan.skipVaultWrite && storedBytes != null) {
+        if (plan.content === "download" && storedBytes != null) {
           estimate += downloadSizes(storedBytes).workingBytes;
         }
       }
@@ -125,7 +115,6 @@ export class PullEntryStateApplier {
         prepared: {
           ...group,
           supersededPathsToRemove,
-          pathsToRemove: uniqueSyncPaths(group.plans.flatMap(pathsToRemoveForPlan)),
           pendingToClear: [],
           localMerges: new Map(),
           conflictCopies: [],
@@ -202,86 +191,5 @@ export class PullEntryStateApplier {
     // Gather edits from the entire window before spending a retry on replanning.
     if (needsReplan) throw new SyncStateChangedError();
     return deferred;
-  }
-
-  private async markAlreadyCurrentVaultWrites(
-    store: PullEntryStateStore,
-    plans: PlannedEntryState[],
-  ): Promise<void> {
-    for (const plan of plans) {
-      // Only adopted files already at the target path can skip the vault write.
-      // Path-collision plans still need their conflict copy materialized.
-      if (
-        (plan.adoptedLocalEntry?.hashMatches &&
-          // Removing the old name before the write can unlink its adopted
-          // destination when the filesystem treats the two paths as aliases.
-          !pathsToRemoveForPlan(plan).some(Boolean) &&
-          plan.adoptedLocalEntry.entry.path === plan.finalPath) ||
-        (await this.isAlreadyAppliedToVault(store, plan))
-      ) {
-        plan.skipVaultWrite = true;
-      }
-    }
-  }
-
-  private async isAlreadyAppliedToVault(
-    store: PullEntryStateStore,
-    plan: PlannedEntryState,
-  ): Promise<boolean> {
-    if (
-      plan.state.deleted ||
-      !plan.finalPath ||
-      plan.pathConflict ||
-      plan.adoptedLocalEntry ||
-      !plan.state.blobId ||
-      !plan.hash
-    ) {
-      return false;
-    }
-
-    const pending = await store.getDirtyEntryMutation(plan.state.entryId);
-    if (pending) {
-      return false;
-    }
-
-    const remote = await store.getRemoteStateById(plan.state.entryId);
-    if (
-      !remote ||
-      remote.deleted ||
-      remote.revision !== plan.state.revision ||
-      remote.path !== plan.finalPath ||
-      remote.blobId !== plan.state.blobId ||
-      remote.hash !== plan.hash
-    ) {
-      return false;
-    }
-
-    const local = await store.getLocalStateById(plan.state.entryId);
-    return (
-      !!local &&
-      !local.deleted &&
-      local.path === plan.finalPath &&
-      local.blobId === plan.state.blobId &&
-      local.hash === plan.hash
-    );
-  }
-
-  private async findSupersededPathsToRemove(
-    store: PullEntryStateStore,
-    superseded: PullEntryStateManifestItem[],
-    plans: PlannedEntryState[],
-  ): Promise<string[]> {
-    const claimedPaths = new Set(
-      plans.map((plan) => plan.finalPath).filter((path): path is string => !!path),
-    );
-    const paths: Array<string | null> = [];
-    for (const item of superseded) {
-      const existing = await store.getEntryById(item.state.entryId);
-      if (existing?.path && !existing.deleted && !claimedPaths.has(existing.path) &&
-          !await this.deps.isDeviceFileExcluded?.(existing.path)) {
-        paths.push(existing.path);
-      }
-    }
-    return uniqueSyncPaths(paths);
   }
 }

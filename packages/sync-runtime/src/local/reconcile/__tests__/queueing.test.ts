@@ -25,7 +25,9 @@ describe("SyncLocalReconcileService queueing", () => {
     const hash = await hashBytes(bytes);
     const file = localFile(path, bytes);
     if (source === "event") {
-      await createRecorder(store).recordUpsertFromFile(path, file.readBytes, file);
+      // A host can pass a file object as the stat. Only its numeric fields belong in Wasm.
+      const hostFile = { ...file, toJSON() { throw new Error("Unexpected file serialization"); } };
+      await createRecorder(store).recordUpsertFromFile(path, file.readBytes, hostFile);
     } else {
       await createReconcileService(store, { scanner: scanFiles(file) }).reconcileOnce();
     }
