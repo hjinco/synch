@@ -28,11 +28,3 @@ export interface VaultPathPolicyRules {
 }
 
 export type SyncConflictPolicy = "conflict-copy" | "prefer-remote";
-
-export interface PathSelection {
-  included: boolean;
-  excludedByDevice: boolean;
-  managedConfig: boolean;
-  acceptRemote: boolean;
-  preferRemote: boolean;
-}

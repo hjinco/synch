@@ -1,9 +1,11 @@
-import { isPortableVaultPath } from "../../rules/portable-path";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createPushService } from "../../runtime/__tests__/helpers";
+import { pathRules } from "../../test-support/rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import {
   collectConflicts,
   createBlobClient,
@@ -23,6 +25,11 @@ import {
   servePage,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
+
+// Remote paths go through the production selection, which rejects non-portable names.
+const defaultRules = pathRules({
+  configDir: ".obsidian", fileRules: DEFAULT_SYNC_FILE_RULES, vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES,
+});
 
 describe("Pull path operations", () => {
   it.each([false, true])("preserves a blocked rename's local path (paginated: %s)", async (paginated) => {
@@ -59,7 +66,7 @@ describe("Pull path operations", () => {
     const blobClient = await encryptedBlobs({ "blob-b": "content B" });
     const download = vi.spyOn(blobClient, "downloadBlob");
     const service = createPullService(store, adapter, {
-      shouldApplyRemotePath: (path, deleted) => deleted || isPortableVaultPath(path),
+      shouldApplyRemotePath: defaultRules.acceptRemote,
       blobClient,
       applyWindowSize: paginated ? 1 : undefined,
       onConflict: (event) => conflicts.push(event),
@@ -92,7 +99,7 @@ describe("Pull path operations", () => {
       const hash = await hashText("remote content");
       const onRemoteStatesChange = vi.fn();
       const service = createPullService(store, adapter, {
-        shouldApplyRemotePath: (path, deleted) => deleted || isPortableVaultPath(path),
+        shouldApplyRemotePath: defaultRules.acceptRemote,
         blobClient: await encryptedBlobs({ "blob-remote": "remote content" }),
         onRemoteStatesChange,
       });

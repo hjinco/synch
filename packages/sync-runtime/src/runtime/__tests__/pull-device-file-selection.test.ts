@@ -1,5 +1,5 @@
 import { testScan, testPull, testPush } from "../../test-support/operations";
-import { selectPath } from "../../rules/vault-path-policy";
+import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import { describe, expect, it, vi } from "vitest";
@@ -27,9 +27,7 @@ function setup() {
   const rules = {
     configDir: ".obsidian", vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES, fileRules,
   };
-  const excludes = (path: string) => {
-    return selectPath(path, rules).excludedByDevice;
-  };
+  const excludes = pathRules(rules).excludedByDevice;
   const common = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     isDeviceFileExcluded: excludes, contentRuntime: createTestContentRuntime(),

@@ -1,11 +1,6 @@
 use sync_runtime::rules as core;
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(js_name = selectPath)]
-pub fn select_path(path: &str, rules: &str, deleted: bool) -> Result<String, JsError> {
-    super::plan(rules, |r: core::PathRules| r.select(path, deleted))
-}
-
 #[wasm_bindgen(js_name = shouldSyncPath)]
 pub fn should_sync_path(path: &str, rules: &str, dir: &str) -> Result<bool, JsError> {
     Ok(serde_json::from_str::<core::FileRules>(rules)?.includes(path, dir))
@@ -34,11 +29,6 @@ pub fn forbidden(path: &str, dir: &str) -> bool {
 #[wasm_bindgen(js_name = normalizeVaultPath)]
 pub fn normalize(path: &str) -> String {
     core::normalize(path).into()
-}
-
-#[wasm_bindgen(js_name = isPortableVaultPath)]
-pub fn portable(path: &str) -> bool {
-    core::portable(path)
 }
 
 #[wasm_bindgen(js_name = pathHasHiddenSegment)]

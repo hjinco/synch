@@ -1,5 +1,5 @@
 import type { VaultPathPolicyRules } from "../rules/types";
-import { copyPathRules, selectPath } from "../rules/vault-path-policy";
+import { pathRules } from "../test-support/rules";
 import { expect, it } from "vitest";
 it("applies changed device rules and a custom configuration directory", () => {
   const rules: VaultPathPolicyRules = {
@@ -14,14 +14,14 @@ it("applies changed device rules and a custom configuration directory", () => {
       communityPluginFiles: false, communityPluginData: false,
     },
   };
-  let snapshot = copyPathRules(rules);
-  expect(selectPath("Private/a.md", snapshot).excludedByDevice).toBe(true);
-  expect(selectPath(".settings/app.json", snapshot)).toMatchObject({ managedConfig: true, included: true });
+  const selection = pathRules(rules);
+  expect(selection.excludedByDevice("Private/a.md")).toBe(true);
+  expect(selection.includes(".settings/app.json")).toBe(true);
+  // Only managed config prefers the remote version.
+  expect(selection.preferRemote(".settings/app.json")).toBe(true);
   rules.fileRules.excludedFolders.length = 0;
   rules.vaultConfigRules.enabled = false;
-  expect(selectPath("Private/a.md", snapshot).excludedByDevice).toBe(true);
-  expect(selectPath(".settings/app.json", snapshot).included).toBe(true);
-  snapshot = copyPathRules(rules);
-  expect(selectPath(".settings/app.json", snapshot).included).toBe(false);
-  expect(selectPath("Private/a.md", snapshot).included).toBe(true);
+  expect(selection.includes(".settings/app.json")).toBe(false);
+  expect(selection.includes("Private/a.md")).toBe(true);
+  expect(selection.excludedByDevice("Private/a.md")).toBe(false);
 });

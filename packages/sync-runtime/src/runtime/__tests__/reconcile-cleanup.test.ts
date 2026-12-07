@@ -1,4 +1,4 @@
-import { selectPath } from "../../rules/vault-path-policy";
+import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import { describe, expect } from "vitest";
@@ -16,10 +16,11 @@ describe("Reconcile cleanup", () => {
       fileRules: DEFAULT_SYNC_FILE_RULES,
       vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true },
     };
+    const selection = pathRules(rules);
     const service = createReconcileService(store, {
       scanner: scanFiles(),
-      shouldSyncPath: path => selectPath(path, rules).included,
-      isDeviceFileExcluded: path => selectPath(path, rules).excludedByDevice,
+      shouldSyncPath: selection.includes,
+      isDeviceFileExcluded: selection.excludedByDevice,
     });
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
     rules.vaultConfigRules.enabled = false;

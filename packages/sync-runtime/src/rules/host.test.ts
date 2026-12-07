@@ -7,10 +7,10 @@ import {
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
   normalizeVaultPath,
-  selectPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
 } from "../rules";
+import { pathRules } from "../test-support/rules";
 
 const rules = {
   configDir: ".obsidian",
@@ -50,15 +50,13 @@ it("passes current settings to Wasm and decodes the complete selection", () => {
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(false);
   config.enabled = true;
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
-  expect(selectPath(path, { ...rules, vaultConfigRules: config })).toEqual({
-    included: true,
-    excludedByDevice: false,
-    managedConfig: true,
-    acceptRemote: true,
-    preferRemote: true,
-  });
-  expect(selectPath("Notes/a:b.md", rules).acceptRemote).toBe(false);
-  expect(selectPath("Notes/a:b.md", rules, true).acceptRemote).toBe(true);
+  const managed = pathRules({ ...rules, vaultConfigRules: config });
+  expect(managed.includes(path)).toBe(true);
+  expect(managed.excludedByDevice(path)).toBe(false);
+  expect(managed.acceptRemote(path)).toBe(true);
+  expect(managed.preferRemote(path)).toBe(true);
+  expect(pathRules(rules).acceptRemote("Notes/a:b.md")).toBe(false);
+  expect(pathRules(rules).acceptRemote("Notes/a:b.md", true)).toBe(true);
 });
 
 it("decodes nullable conflict paths from Wasm", () => {
@@ -68,9 +66,9 @@ it("decodes nullable conflict paths from Wasm", () => {
 
 it("rejects unpaired UTF-16 surrogates before Wasm can alias another vault path", () => {
   expect(normalizeVaultPath("/😀/�.md/")).toBe("😀/�.md");
-  expect(selectPath("😀/�.md", rules).included).toBe(true);
+  expect(shouldSyncPath("😀/�.md", rules.fileRules)).toBe(true);
   expect(() => normalizeVaultPath("/\uDC00.md/")).toThrow("Invalid Unicode in vault path");
-  expect(() => selectPath("😀/\uD800.md", rules)).toThrow("Invalid Unicode in vault path");
+  expect(() => shouldSyncPath("😀/\uD800.md", rules.fileRules)).toThrow("Invalid Unicode in vault path");
   expect(() => getConflictOriginalPath("\uD800.sync-conflict-20261207-120000.md")).toThrow(
     "Invalid Unicode in vault path",
   );

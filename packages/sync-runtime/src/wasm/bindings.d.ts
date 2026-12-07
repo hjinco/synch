@@ -151,8 +151,6 @@ export function isImagePath(path: string): boolean;
 
 export function isPathUnderFolders(path: string, folders: string): boolean;
 
-export function isPortableVaultPath(path: string): boolean;
-
 export function isSyncPausedClose(code: number, reason: string): boolean;
 
 export function normalizeConflictPolicy(value: string): string;
@@ -166,8 +164,6 @@ export function observeChange(state: StateCoordinator, io: import('./local-ports
 export function pathHasHiddenSegment(path: string): boolean;
 
 export function pruneFolders(entries: string): string;
-
-export function selectPath(path: string, rules: string, deleted: boolean): string;
 
 export function shouldSyncPath(path: string, rules: string, dir: string): boolean;
 
@@ -192,7 +188,6 @@ export interface InitOutput {
     readonly isForbiddenVaultPath: (a: number, b: number, c: number, d: number) => number;
     readonly isImagePath: (a: number, b: number) => number;
     readonly isPathUnderFolders: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly isPortableVaultPath: (a: number, b: number) => number;
     readonly isSyncPausedClose: (a: number, b: number, c: number) => number;
     readonly isolatedevents_close: (a: number) => [number, number];
     readonly isolatedevents_fail: (a: number, b: unknown) => void;
@@ -289,7 +284,6 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
-    readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
@@ -301,8 +295,8 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__117: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__118: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__115: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__116: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
