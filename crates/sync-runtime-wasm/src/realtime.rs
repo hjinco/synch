@@ -376,11 +376,6 @@ impl RealtimeSession {
     }
 }
 
-#[wasm_bindgen(js_name=presenceEntryIds)]
-pub fn presence_entry_ids(ids: Vec<String>) -> Vec<String> {
-    realtime::presence_ids(ids)
-}
-
 #[wasm_bindgen(js_name=isSyncPausedClose)]
 pub fn paused(code: u16, reason: &str) -> bool {
     realtime::paused(code, reason)

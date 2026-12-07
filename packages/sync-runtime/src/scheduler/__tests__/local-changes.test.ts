@@ -58,7 +58,7 @@ describe("SyncAutoLoop local changes", () => {
 
     const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onStorageStatusChange });
 
-    autoLoop.subscriptions.setStorageStatusWatching(true);
+    autoLoop.setStorageStatusWatching(true);
     await autoLoop.start();
     sync.callbacks[0]?.onCursorAdvanced(2);
     sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });

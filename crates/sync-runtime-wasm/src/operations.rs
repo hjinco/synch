@@ -12,7 +12,9 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Operations {
-    pub(crate) core: operations::Operations,
+    pub(crate) core: Rc<operations::Operations>,
+    pub(crate) links:
+        Rc<sync_runtime::scheduler::connection::Connections<crate::connection::Socket>>,
     rules: RefCell<Option<(String, Rc<operations::FileSelection>)>>,
 }
 

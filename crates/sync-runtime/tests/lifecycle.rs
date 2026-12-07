@@ -229,3 +229,17 @@ fn queued_socket_waits_for_failure_and_skips_a_canceled_request() {
     assert_eq!(first.now_or_never(), Some(Err("failed")));
     assert_eq!(last.now_or_never(), Some(42));
 }
+
+#[test]
+fn session_tasks_overlap_but_shutdown_waits_for_their_last_local_write() {
+    let ops = Operations::default();
+    let first = ops.track_session(pending::<()>());
+    assert_eq!(ops.track_session(async { 42 }).now_or_never(), Some(42));
+    let mut shutdown = Box::pin(ops.shutdown(|| async { Ok::<_, ()>(()) }, async || Ok(())));
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    let write = ops.local.reserve();
+    drop(first);
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    drop(write);
+    assert_eq!(shutdown.now_or_never(), Some(Ok(())));
+}

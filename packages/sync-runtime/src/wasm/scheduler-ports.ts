@@ -1,3 +1,5 @@
+import type { SyncTokenResponse } from "@synch/sync-transport/access";
+import type { SyncRealtimeSession } from "../realtime-contracts";
 import type { PushPendingMutationsResult } from "./push-ports";
 
 export interface ScheduleStatus {
@@ -25,19 +27,46 @@ export interface DrainIO {
   retry(retry: { attempt: number; delayMs: number } | null): void;
 }
 
-export interface ReplicaIO {
-  dirty(): Promise<boolean>;
-  blocked(reason: "file_too_large" | "incompatible_path"): Promise<boolean>;
-  pull(): Promise<void>;
+interface Credentials {
+  token: SyncTokenResponse;
+  signal: AbortSignal;
+  cursor(): Promise<number>;
 }
 
-export interface SessionIO {
-  attached(): boolean;
-  mismatch(): Error;
-  subscribe(): void;
-  unblock(): Promise<boolean>;
+export interface ConnectionIO {
+  credentials(): Promise<Credentials>;
+  cursor(auth: Credentials): Promise<number>;
+  open(auth: Credentials, cursor: number): Promise<SyncRealtimeSession>;
+  abort(): void;
+  mismatch(message: string): Error;
+  terminal(error: unknown): boolean;
+  report(error: unknown): void;
+  state(name: "connecting" | "live" | "reconnecting"): void;
+  base: number;
+  max: number;
+  retrying(): boolean;
+  retry(delay: number): void;
+  cancelRetry(): void;
+  storage(session: SyncRealtimeSession | null): void;
+  availability(enabled: boolean): void;
+  resetPresence(): void;
+  unblock(session: SyncRealtimeSession): Promise<boolean>;
   newlyIncluded(): Promise<boolean>;
   scheduled(): void;
-  live(): void;
   ready(): void;
+}
+
+export interface IsolatedIO {
+  aborted(): boolean;
+  mismatch(message: string): Error;
+  cursor(): Promise<number>;
+  token(): Promise<SyncTokenResponse>;
+  open(token: SyncTokenResponse, cursor: number, events: { fail(error: Error): void; close(): void }): Promise<SyncRealtimeSession>;
+  detach(): void;
+}
+
+export interface ReplicaIO extends IsolatedIO {
+  dirty(): Promise<boolean>;
+  blocked(reason: "file_too_large" | "incompatible_path"): Promise<boolean>;
+  pull(session: SyncRealtimeSession): Promise<unknown>;
 }

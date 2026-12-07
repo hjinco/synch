@@ -8,7 +8,7 @@ export function runLocal<T>(ops: Operations, recover: () => Promise<void>, work:
 
 
 
-export function runSocket<T>(ops: Operations, work: () => Promise<T>): Promise<T>;
+export function withSession<T>(ops: Operations, io: import('./scheduler-ports').ConnectionIO, work: (session: import('../realtime-contracts').SyncRealtimeSession) => Promise<T>, history?: () => import('./scheduler-ports').IsolatedIO): Promise<T>;
 
 
 
@@ -23,16 +23,26 @@ export interface StateStore {
 type SessionApi = import('../realtime-contracts').SyncRealtimeSession;
 
 
+export class IsolatedEvents {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    close(): void;
+    fail(error: Error): void;
+}
+
 export class Operations {
     free(): void;
     [Symbol.dispose](): void;
     acceptRemote(path: string, rules: string, deleted: boolean): boolean;
     active(): boolean;
-    applyPolicy(run: bigint, io: import('./scheduler-ports').SessionIO): Promise<boolean>;
+    applyPolicy(io: import('./scheduler-ports').ConnectionIO): Promise<boolean>;
     assertOpen(): void;
     checkAlias(folded: string, rules: string, fold: (path: string) => string): boolean;
-    connecting(): boolean;
+    clearPresence(io: import('./scheduler-ports').ConnectionIO): void;
+    connect(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
     deletedFiles(io: import('./history-ports').Reader, rows: import('../history-contracts').DeletedEntry[]): Promise<import('../history-contracts').SyncDeletedEntry[]>;
+    disconnected(io: import('./scheduler-ports').ConnectionIO): void;
     drain(run: bigint, io: import('./scheduler-ports').DrainIO): Promise<void>;
     ensureScanned(host: import('./operation-ports').RuntimeIO): Promise<void>;
     excludedByDevice(path: string, rules: string): boolean;
@@ -40,7 +50,6 @@ export class Operations {
     hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
     hasPendingConfig(host: import('./operation-ports').RuntimeIO): boolean;
     includes(path: string, rules: string): boolean;
-    initializeSession(run: bigint, local: number, server: number, io: import('./scheduler-ports').SessionIO): Promise<void>;
     invalidate(): void;
     isCurrent(run: bigint): boolean;
     latestVersion(io: import('./history-ports').Versions, id: string): Promise<import('../history-contracts').EntryVersion | null>;
@@ -51,7 +60,10 @@ export class Operations {
     poll(run: bigint, scan: () => Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>): Promise<boolean>;
     preferRemote(path: string, rules: string): boolean;
     prepareVersion(io: import('./history-ports').Prepare, entry: import('../history-contracts').RestorableEntry, version: import('../history-contracts').EntryVersion): Promise<import('./history-ports').Prepared>;
+    presenceAvailable(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
+    presenceEntries(io: import('./scheduler-ports').ConnectionIO, ids: string[]): void;
     previewImageType(header: Uint8Array | number[]): string | undefined;
+    publishPresence(io: import('./scheduler-ports').ConnectionIO, id: string, selection: import('../realtime-contracts').PresenceSelection): void;
     pullOnce(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, mode: 'scheduled' | 'readOnly' | 'history', open: import('./operation-ports').OpenPull): Promise<import('./pull-ports').PullOnceResult>;
     purgeResult(entries: import('../history-contracts').PurgeDeletedEntryPayload[], replies: import('../history-contracts').PurgeDeletedEntryBatchResult[]): import('../history-contracts').SyncDeletedEntriesPurgeResult;
     pushPending(state: StateCoordinator, host: import('./operation-ports').RuntimeIO, open: import('./operation-ports').OpenPush, limit: bigint, priority: string[], concurrency?: number | null): Promise<import('./push-ports').PushSummary>;
@@ -59,26 +71,30 @@ export class Operations {
     readOnly(busy: boolean, io: import('./scheduler-ports').ReplicaIO): Promise<void>;
     reapply(host: import('./operation-ports').RuntimeIO): Promise<number>;
     reconcile(state: StateCoordinator, open: () => Promise<import('./local-ports').ScanIO>, options: import('./local-ports').ScanOptions, version: number, changed: (error: unknown) => boolean): Promise<import('./local-ports').ScanResult>;
-    reconnect(run: bigint, base: number, max: number): [number, boolean] | null;
     recoverEntryStates(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, ids: string[], open: import('./operation-ports').OpenPull): Promise<void>;
     requireHistoryEntry(row: import('./history-ports').Active | null): import('../history-contracts').RestorableEntry;
     restoreConfig(state: StateCoordinator, owners: StateStore, io: import('./operation-ports').ConfigIO, ids?: string[] | null): Promise<number>;
     restoreDeleted(io: import('./history-ports').Restore, entries: import('../history-contracts').RestorableEntry[]): Promise<import('../history-contracts').SyncDeletedEntriesRestoreResult>;
     restoreVersion(io: import('./history-ports').Restore, request: import('./history-ports').Prepared): Promise<void>;
+    resumeConnection(io: import('./scheduler-ports').ConnectionIO, replace: boolean): Promise<void>;
     settle(run: bigint, retrying: boolean, blocked: boolean, debounced: boolean): 'continue' | 'idle' | 'done';
-    sharedSession(): boolean;
     shouldYieldPush(run: bigint): boolean;
     shutdown(stop: () => Promise<void>, release: () => Promise<void>): Promise<void>;
     start(): boolean;
     status(): import('./scheduler-ports').ScheduleStatus;
+    stopConnection(io: import('./scheduler-ports').ConnectionIO): void;
     stop(): void;
     unblockUploads(state: StateCoordinator, owners: StateStore, store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'getDirtyEntryMutation' | 'updateDirtyEntry'>, limit: bigint): Promise<number>;
     versionPage(io: import('./history-ports').Versions, id: string, before: import('../history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('../history-contracts').EntryVersionsResponse>;
     versionPreview(io: import('./history-ports').Reader, id: string, version: import('../history-contracts').EntryVersion | null, path: string): Promise<import('./history-ports').Preview>;
     wait(): Promise<void>;
+    watchPresence(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
+    watchStorage(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
     readonly busy: boolean;
     readonly disposed: boolean;
+    readonly session: import('../realtime-contracts').SyncRealtimeSession | undefined;
     readonly version: number;
+    readonly watchingStorage: boolean;
 }
 
 export class RealtimeSession {
@@ -158,8 +174,6 @@ export function observeChange(state: StateCoordinator, store: StateStore, io: im
 
 export function pathHasHiddenSegment(path: string): boolean;
 
-export function presenceEntryIds(ids: string[]): string[];
-
 export function pruneFolders(entries: string): string;
 
 export function recoverPendingWrites(state: StateCoordinator, store: StateStore, io: import('./recovery-ports').RecoveryIO): Promise<boolean>;
@@ -176,6 +190,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
     readonly __wbg_operations_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
@@ -189,18 +204,22 @@ export interface InitOutput {
     readonly isPathUnderFolders: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly isPortableVaultPath: (a: number, b: number) => number;
     readonly isSyncPausedClose: (a: number, b: number, c: number) => number;
+    readonly isolatedevents_close: (a: number) => [number, number];
+    readonly isolatedevents_fail: (a: number, b: unknown) => void;
     readonly normalizeConflictPolicy: (a: number, b: number) => [number, number];
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
     readonly observeChange: (a: number, b: unknown, c: unknown, d: number, e: number, f: unknown, g: number) => [number, number, number];
     readonly operations_acceptRemote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly operations_active: (a: number) => number;
-    readonly operations_applyPolicy: (a: number, b: bigint, c: unknown) => unknown;
+    readonly operations_applyPolicy: (a: number, b: unknown) => unknown;
     readonly operations_assertOpen: (a: number) => [number, number];
     readonly operations_busy: (a: number) => number;
     readonly operations_checkAlias: (a: number, b: number, c: number, d: number, e: number, f: unknown) => [number, number, number];
-    readonly operations_connecting: (a: number) => number;
+    readonly operations_clearPresence: (a: number, b: unknown) => [number, number];
+    readonly operations_connect: (a: number, b: unknown) => unknown;
     readonly operations_deletedFiles: (a: number, b: unknown, c: unknown) => unknown;
+    readonly operations_disconnected: (a: number, b: unknown) => [number, number];
     readonly operations_disposed: (a: number) => number;
     readonly operations_drain: (a: number, b: bigint, c: unknown) => unknown;
     readonly operations_ensureScanned: (a: number, b: unknown) => unknown;
@@ -209,7 +228,6 @@ export interface InitOutput {
     readonly operations_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
     readonly operations_hasPendingConfig: (a: number, b: unknown) => [number, number, number];
     readonly operations_includes: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
-    readonly operations_initializeSession: (a: number, b: bigint, c: unknown, d: unknown, e: unknown) => unknown;
     readonly operations_invalidate: (a: number) => void;
     readonly operations_isCurrent: (a: number, b: bigint) => number;
     readonly operations_latestVersion: (a: number, b: unknown, c: number, d: number) => unknown;
@@ -220,7 +238,10 @@ export interface InitOutput {
     readonly operations_poll: (a: number, b: bigint, c: unknown) => unknown;
     readonly operations_preferRemote: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly operations_prepareVersion: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
+    readonly operations_presenceAvailable: (a: number, b: unknown, c: number) => [number, number];
+    readonly operations_presenceEntries: (a: number, b: unknown, c: number, d: number) => [number, number];
     readonly operations_previewImageType: (a: number, b: number, c: number) => [number, number];
+    readonly operations_publishPresence: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number];
     readonly operations_pullOnce: (a: number, b: unknown, c: number, d: unknown, e: unknown) => unknown;
     readonly operations_purgeResult: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly operations_pushPending: (a: number, b: number, c: unknown, d: unknown, e: bigint, f: number, g: number, h: number, i: number) => unknown;
@@ -228,26 +249,29 @@ export interface InitOutput {
     readonly operations_readOnly: (a: number, b: number, c: unknown) => [number, number, number];
     readonly operations_reapply: (a: number, b: unknown) => unknown;
     readonly operations_reconcile: (a: number, b: number, c: unknown, d: unknown, e: number, f: unknown) => unknown;
-    readonly operations_reconnect: (a: number, b: bigint, c: number, d: number) => [number, number, number];
     readonly operations_recoverEntryStates: (a: number, b: unknown, c: number, d: number, e: number, f: unknown) => unknown;
     readonly operations_requireHistoryEntry: (a: number, b: unknown) => [number, number, number];
     readonly operations_restoreConfig: (a: number, b: number, c: unknown, d: unknown, e: number, f: number) => unknown;
     readonly operations_restoreDeleted: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_restoreVersion: (a: number, b: unknown, c: unknown) => unknown;
+    readonly operations_resumeConnection: (a: number, b: unknown, c: number) => unknown;
+    readonly operations_session: (a: number) => unknown;
     readonly operations_settle: (a: number, b: bigint, c: number, d: number, e: number) => [number, number];
-    readonly operations_sharedSession: (a: number) => [number, number, number];
     readonly operations_shouldYieldPush: (a: number, b: bigint) => number;
     readonly operations_shutdown: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_start: (a: number) => [number, number, number];
     readonly operations_status: (a: number) => [number, number, number];
     readonly operations_stop: (a: number) => void;
+    readonly operations_stopConnection: (a: number, b: unknown) => [number, number];
     readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: bigint) => unknown;
     readonly operations_version: (a: number) => number;
     readonly operations_versionPage: (a: number, b: unknown, c: number, d: number, e: unknown, f: unknown) => unknown;
     readonly operations_versionPreview: (a: number, b: unknown, c: number, d: number, e: unknown, f: number, g: number) => unknown;
     readonly operations_wait: (a: number) => unknown;
+    readonly operations_watchPresence: (a: number, b: unknown, c: number) => [number, number];
+    readonly operations_watchStorage: (a: number, b: unknown, c: number) => [number, number];
+    readonly operations_watchingStorage: (a: number) => number;
     readonly pathHasHiddenSegment: (a: number, b: number) => number;
-    readonly presenceEntryIds: (a: number, b: number) => [number, number];
     readonly preserveMerge: (a: unknown, b: unknown, c: number, d: number, e: number, f: number) => unknown;
     readonly pruneFolders: (a: number, b: number) => [number, number, number, number];
     readonly realtimesession_clearPresence: (a: number) => [number, number];
@@ -281,7 +305,6 @@ export interface InitOutput {
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
     readonly recoverPendingWrites: (a: number, b: unknown, c: unknown) => unknown;
     readonly runLocal: (a: number, b: unknown, c: unknown, d: number) => unknown;
-    readonly runSocket: (a: number, b: unknown) => unknown;
     readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -291,9 +314,11 @@ export interface InitOutput {
     readonly transferlane_failed: (a: number, b: number, c: number) => void;
     readonly transferlane_new: () => number;
     readonly transferlane_succeeded: (a: number, b: number, c: number) => void;
+    readonly withSession: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__123: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

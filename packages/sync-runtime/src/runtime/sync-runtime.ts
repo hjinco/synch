@@ -157,23 +157,23 @@ export class SyncRuntime {
   }
 
   setStorageStatusWatching(enabled: boolean): void {
-    this.services.loop.subscriptions.setStorageStatusWatching(enabled);
+    this.services.loop.setStorageStatusWatching(enabled);
   }
 
   setPresenceWatching(enabled: boolean): void {
-    this.services.loop.subscriptions.setPresenceWatching(enabled);
+    this.services.loop.setPresenceWatching(enabled);
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.services.loop.subscriptions.setPresenceWatchEntryIds(entryIds);
+    this.services.loop.setPresenceWatchEntryIds(entryIds);
   }
 
   updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.services.loop.subscriptions.updatePresence(entryId, selection);
+    this.services.loop.updatePresence(entryId, selection);
   }
 
   clearPresence(): void {
-    this.services.loop.subscriptions.clearPresence();
+    this.services.loop.clearPresence();
   }
 
   async reconcileOnce(): Promise<ReconcileOnceResult> {

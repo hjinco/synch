@@ -1,5 +1,5 @@
 pub mod config;
-mod queue;
+pub(crate) mod queue;
 mod selection;
 pub use selection::FileSelection;
 
@@ -22,6 +22,7 @@ pub struct Operations {
     // A device may have only one socket per vault. History holds its place
     // until close. Automatic sync holds it through handshake and initialization.
     pub sockets: queue::SerialQueue,
+    session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
     version: Cell<u32>,
     scanned: Cell<u32>,
@@ -188,6 +189,17 @@ impl Operations {
 }
 
 impl Operations {
+    /// Hold a place ahead of shutdown before the first host callback. Tasks
+    /// run concurrently. Only shutdown waits at the front of this queue.
+    pub fn track_session<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
+        let ticket = self.session_tasks.reserve();
+        async move {
+            let result = work.await;
+            drop(ticket);
+            result
+        }
+    }
+
     /// Close admission before aborting sockets. Session work may enqueue local
     /// writes during cancellation, so take the queue barrier after it settles.
     pub fn shutdown<E, F, S, R>(
@@ -202,10 +214,12 @@ impl Operations {
     {
         self.schedule.borrow_mut().dispose();
         let stopped = stop();
+        let tasks = self.session_tasks.clone();
         let sockets = self.sockets.clone();
         let local = self.local.clone();
         async move {
             let result = stopped.await;
+            tasks.reserve().wait().await;
             sockets.reserve().wait().await;
             local.reserve().wait().await;
             result.and(release().await)

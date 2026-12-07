@@ -1,3 +1,4 @@
+pub mod connection;
 mod drain;
 pub mod lifecycle;
 pub use drain::{Driver, Pushed, RetryState, Runtime, drain};

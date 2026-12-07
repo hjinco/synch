@@ -1,0 +1,310 @@
+use super::*;
+use futures_util::FutureExt;
+use std::{
+    future::{pending, poll_fn},
+    task::Poll,
+};
+
+type Result<T = ()> = std::result::Result<T, &'static str>;
+
+#[derive(Default)]
+struct Device {
+    log: RefCell<Vec<String>>,
+    fail_send: Cell<bool>,
+    pause_open: Cell<bool>,
+    retry: Cell<bool>,
+    aborted: Cell<bool>,
+    events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
+}
+
+impl Device {
+    fn record(&self, event: impl Into<String>) {
+        self.log.borrow_mut().push(event.into());
+    }
+    fn send(&self, event: impl Into<String>) -> Result {
+        self.record(event);
+        if self.fail_send.replace(false) {
+            Err("send failed")
+        } else {
+            Ok(())
+        }
+    }
+    fn take(&self) -> Vec<String> {
+        self.log.take()
+    }
+}
+impl Socket for Rc<Device> {
+    type Error = &'static str;
+    type Selection = ();
+    fn cursor(&self) -> Result<u64> {
+        Ok(0)
+    }
+    fn close(&self) -> Result {
+        self.record("close");
+        Ok(())
+    }
+    fn supports_presence(&self) -> bool {
+        true
+    }
+    fn storage(&self, watch: bool) -> Result {
+        self.send(if watch { "storage" } else { "unwatch storage" })
+    }
+    fn watch(&self, ids: Option<&[String]>) -> Result {
+        self.send(
+            ids.map(|v| format!("watch {}", v.join(",")))
+                .unwrap_or_else(|| "unwatch".into()),
+        )
+    }
+    fn publish(&self, update: Option<(&str, &())>) -> Result {
+        self.send(if update.is_some() { "publish" } else { "clear" })
+    }
+}
+
+impl Host for Rc<Device> {
+    type Error = &'static str;
+    type Socket = Self;
+    type Credentials = ();
+    async fn credentials(&self) -> Result {
+        self.record("token");
+        Ok(())
+    }
+    async fn cursor(&self, _: &()) -> Result<u64> {
+        Ok(0)
+    }
+    async fn open(&self, _: (), _: u64) -> Result<Self> {
+        self.record("open");
+        poll_fn(|_| {
+            if self.pause_open.get() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+        Ok(self.clone())
+    }
+    fn abort(&self) {
+        self.record("abort")
+    }
+    fn mismatch(&self, _: &str) -> Self::Error {
+        "mismatch"
+    }
+    fn terminal(&self, _: &&'static str) -> Result<bool> {
+        Ok(false)
+    }
+    fn report(&self, error: &&'static str) -> Result {
+        self.record(*error);
+        Ok(())
+    }
+    fn state(&self, name: &str) -> Result {
+        self.record(name);
+        Ok(())
+    }
+    fn retrying(&self) -> bool {
+        self.retry.get()
+    }
+    fn delays(&self) -> (f64, f64) {
+        (10., 100.)
+    }
+    fn retry(&self, _: f64) {
+        self.retry.set(true)
+    }
+    fn cancel_retry(&self) {
+        self.retry.set(false)
+    }
+    fn storage(&self, _: Option<&Self>) -> Result {
+        Ok(())
+    }
+    fn availability(&self, enabled: bool) -> Result {
+        self.record(if enabled { "available" } else { "unavailable" });
+        Ok(())
+    }
+    fn reset_presence(&self) -> Result {
+        self.record("reset");
+        Ok(())
+    }
+    async fn unblock(&self, _: &Self) -> Result<bool> {
+        Ok(false)
+    }
+    async fn newly_included(&self) -> Result<bool> {
+        Ok(false)
+    }
+    fn scheduled(&self) -> Result {
+        Ok(())
+    }
+    fn ready(&self) -> Result {
+        self.record("ready");
+        Ok(())
+    }
+}
+
+impl Isolated for Rc<Device> {
+    type Error = &'static str;
+    type Socket = Self;
+    type Token = ();
+    fn aborted(&self) -> bool {
+        self.aborted.get()
+    }
+    fn invalid(message: &'static str) -> Self::Error {
+        message
+    }
+    fn mismatch(&self, _: &str) -> Self::Error {
+        "mismatch"
+    }
+    async fn cursor(&self) -> Result<u64> {
+        Ok(0)
+    }
+    async fn token(&self) -> Result {
+        self.credentials().await
+    }
+    async fn open(&self, _: (), cursor: u64, events: Rc<Events<Self>>) -> Result<Self> {
+        self.events.replace(Some(events));
+        Host::open(self, (), cursor).await
+    }
+    fn detach(&self) {
+        self.events.take();
+        self.record("detach");
+    }
+}
+
+fn setup() -> (Operations, Connections<Rc<Device>>, Rc<Device>) {
+    let ops = Operations::default();
+    ops.schedule.borrow_mut().start().unwrap();
+    (ops, Connections::default(), Rc::default())
+}
+
+#[test]
+fn concurrent_callers_join_one_open_and_restart_discards_the_late_socket() {
+    let (ops, links, io) = setup();
+    io.pause_open.set(true);
+    let mut first = Box::pin(links.ensure(&ops, &io));
+    assert!(first.as_mut().now_or_never().is_none());
+    ops.schedule.borrow_mut().stop();
+    links.stop(&io).unwrap();
+    ops.schedule.borrow_mut().start().unwrap();
+    let mut next = Box::pin(links.ensure(&ops, &io));
+    assert!(next.as_mut().now_or_never().is_none());
+    io.pause_open.set(false);
+    first.now_or_never().unwrap().unwrap();
+    next.now_or_never().unwrap().unwrap();
+    assert_eq!(
+        io.take(),
+        [
+            "connecting",
+            "token",
+            "open",
+            "abort",
+            "reset",
+            "close",
+            "connecting",
+            "token",
+            "open",
+            "live",
+            "ready"
+        ]
+    );
+    assert!(!links.connecting());
+    assert!(!ops.sockets.busy());
+}
+
+#[test]
+fn only_successful_watches_replace_the_last_sent_list() {
+    let (ops, links, io) = setup();
+    let change = |c| links.change(&io, c).unwrap();
+    change(Change::Entries(vec![" a ".into(), "b".into(), "a".into()]));
+    change(Change::Watching(true));
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    assert_eq!(
+        io.take(),
+        ["connecting", "token", "open", "watch a,b", "live", "ready"]
+    );
+    change(Change::Entries(vec!["b".into(), "a".into()]));
+    io.fail_send.set(true);
+    change(Change::Entries(vec!["new".into()]));
+    change(Change::Watching(false));
+    change(Change::Watching(false));
+    change(Change::Watching(true));
+    assert_eq!(
+        io.take(),
+        ["watch new", "send failed", "reset", "unwatch", "watch "]
+    );
+    io.fail_send.set(true);
+    for _ in 0..3 {
+        change(Change::Entries(vec!["retry".into()]));
+    }
+    assert_eq!(io.take(), ["watch retry", "send failed", "watch retry"]);
+}
+
+#[test]
+fn clear_is_deduplicated_only_after_success_and_until_publication_or_availability_changes() {
+    let (ops, links, io) = setup();
+    let change = |c| links.change(&io, c).unwrap();
+    change(Change::Watching(true));
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    io.take();
+    change(Change::Clear);
+    change(Change::Availability(true));
+    io.fail_send.set(true);
+    for _ in 0..3 {
+        change(Change::Clear);
+    }
+    change(Change::Publish("a".into(), ()));
+    change(Change::Clear);
+    change(Change::Availability(false));
+    change(Change::Clear);
+    change(Change::Availability(true));
+    change(Change::Clear);
+    assert_eq!(
+        io.take(),
+        [
+            "available",
+            "clear",
+            "send failed",
+            "clear",
+            "publish",
+            "clear",
+            "unavailable",
+            "available",
+            "clear"
+        ]
+    );
+}
+
+#[test]
+fn isolated_abort_closes_a_late_socket_without_running_work() {
+    let io = Rc::new(Device::default());
+    io.pause_open.set(true);
+    let mut work = Box::pin(isolated(&io, false, async |_| -> Result {
+        panic!("canceled work ran")
+    }));
+    assert!(work.as_mut().now_or_never().is_none());
+    io.aborted.set(true);
+    io.events.borrow().as_ref().unwrap().close().unwrap();
+    io.pause_open.set(false);
+    assert_eq!(work.now_or_never(), Some(Err("Sync session was stopped.")));
+    assert_eq!(io.take(), ["token", "open", "close", "detach"]);
+}
+
+#[test]
+fn dropping_isolated_work_detaches_and_closes_exactly_once() {
+    let io = Rc::new(Device::default());
+    let mut work = Box::pin(isolated(&io, false, async |_| pending::<Result>().await));
+    assert!(work.as_mut().now_or_never().is_none());
+    drop(work);
+    assert_eq!(io.take(), ["token", "open", "detach", "close"]);
+}
+
+#[test]
+fn isolated_preserves_first_error_even_if_work_succeeds() {
+    let io = Rc::new(Device::default());
+    let result = isolated(&io, false, async |_| {
+        let events = io.events.borrow();
+        let events = events.as_ref().unwrap();
+        events.fail("first");
+        events.fail("second");
+        Ok(())
+    })
+    .now_or_never();
+    assert_eq!(result, Some(Err("first")));
+    assert_eq!(io.take(), ["token", "open", "close", "detach"]);
+}

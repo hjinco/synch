@@ -66,6 +66,54 @@ async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncSt
 }
 
 describe("SyncAutoLoop lifecycle", () => {
+  it("waits for shared session work that starts shutdown from its own callback", async () => {
+    const { autoLoop } = createLoop();
+    await autoLoop.start();
+    const release = vi.fn(async () => {});
+    const entered = createDeferred<void>();
+    const finish = createDeferred<void>();
+    let shutdown: Promise<void> | undefined;
+    const work = autoLoop.withRealtimeSession(async () => {
+      shutdown = autoLoop.shutdown(release);
+      entered.resolve();
+      await finish.promise;
+    });
+    await entered.promise;
+    try {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await work;
+      await shutdown;
+    }
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("closes a history socket that arrives after cancellation exactly once", async () => {
+    const opening = createDeferred<void>();
+    const finish = createDeferred<void>();
+    const close = vi.fn();
+    const client = createRealtimeClient(undefined, session => { session.close = close; });
+    const { autoLoop } = createLoop({
+      realtimeClient: {
+        async openSession(...args) {
+          opening.resolve();
+          await finish.promise;
+          return client.openSession(...args);
+        },
+      },
+    });
+    const work = vi.fn(async () => {});
+    const read = autoLoop.withHistorySession(work);
+    await opening.promise;
+    autoLoop.cancelIsolatedHistory();
+    finish.resolve();
+    await expect(read).rejects.toThrow("Sync session was stopped.");
+    expect(work).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
     const close = vi.fn();
     const { autoLoop, pullOnce, pushPendingMutations } = createLoop({

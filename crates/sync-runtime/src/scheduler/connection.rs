@@ -1,0 +1,346 @@
+mod isolated;
+mod subscriptions;
+use super::{Event, lifecycle};
+use crate::operations::{Operations, queue::SerialQueue};
+pub use isolated::{Events, Isolated, isolated};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+pub use subscriptions::Change;
+use subscriptions::Subscriptions;
+
+const MISMATCH: &str = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.";
+
+pub trait Socket: Clone {
+    type Error: Clone;
+    type Selection;
+    fn cursor(&self) -> Result<u64, Self::Error>;
+    fn close(&self) -> Result<(), Self::Error>;
+    fn supports_presence(&self) -> bool;
+    fn storage(&self, watch: bool) -> Result<(), Self::Error>;
+    fn watch(&self, ids: Option<&[String]>) -> Result<(), Self::Error>;
+    fn publish(&self, update: Option<(&str, &Self::Selection)>) -> Result<(), Self::Error>;
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Host {
+    type Error: Clone;
+    type Socket: Socket<Error = Self::Error>;
+    type Credentials;
+    async fn credentials(&self) -> Result<Self::Credentials, Self::Error>;
+    async fn cursor(&self, auth: &Self::Credentials) -> Result<u64, Self::Error>;
+    async fn open(&self, auth: Self::Credentials, cursor: u64)
+    -> Result<Self::Socket, Self::Error>;
+    fn abort(&self);
+    fn mismatch(&self, message: &str) -> Self::Error;
+    fn terminal(&self, error: &Self::Error) -> Result<bool, Self::Error>;
+    fn report(&self, error: &Self::Error) -> Result<(), Self::Error>;
+    fn state(&self, name: &str) -> Result<(), Self::Error>;
+    fn retrying(&self) -> bool;
+    fn delays(&self) -> (f64, f64);
+    fn retry(&self, delay: f64);
+    fn cancel_retry(&self);
+    fn storage(&self, socket: Option<&Self::Socket>) -> Result<(), Self::Error>;
+    fn availability(&self, enabled: bool) -> Result<(), Self::Error>;
+    fn reset_presence(&self) -> Result<(), Self::Error>;
+    async fn unblock(&self, socket: &Self::Socket) -> Result<bool, Self::Error>;
+    async fn newly_included(&self) -> Result<bool, Self::Error>;
+    fn scheduled(&self) -> Result<(), Self::Error>;
+    fn ready(&self) -> Result<(), Self::Error>;
+}
+
+// A separate barrier lets reentrant callers join this handshake without
+// taking another place in the device socket queue behind unrelated history.
+struct Attempt<E> {
+    epoch: u64,
+    done: SerialQueue,
+    error: RefCell<Option<E>>,
+}
+
+pub struct Connections<S: Socket> {
+    epoch: Cell<u64>,
+    session: RefCell<Option<S>>,
+    attempt: RefCell<Option<Rc<Attempt<S::Error>>>>,
+    watches: Subscriptions,
+}
+impl<S: Socket> Default for Connections<S> {
+    fn default() -> Self {
+        Self {
+            epoch: Cell::new(0),
+            session: RefCell::default(),
+            attempt: RefCell::default(),
+            watches: Subscriptions::default(),
+        }
+    }
+}
+
+impl<S: Socket> Connections<S> {
+    pub fn session(&self) -> Option<S> {
+        self.session.borrow().clone()
+    }
+    pub fn connecting(&self) -> bool {
+        self.attempt.borrow().is_some()
+    }
+    pub fn watching_storage(&self) -> bool {
+        self.watches.storage.get()
+    }
+
+    fn current(&self, ops: &Operations, run: u64, epoch: u64) -> bool {
+        self.epoch.get() == epoch && ops.schedule.borrow().is_current(run)
+    }
+
+    pub async fn ensure<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+    ) -> Result<(), S::Error> {
+        let run = ops.schedule.borrow().status().generation;
+        while ops.schedule.borrow().is_current(run) {
+            let pending = self.attempt.borrow().clone();
+            let epoch = if let Some(attempt) = pending {
+                attempt.done.reserve().wait().await;
+                if let Some(error) = attempt.error.borrow().clone() {
+                    return Err(error);
+                }
+                attempt.epoch
+            } else {
+                if self.session.borrow().is_some() {
+                    return Ok(());
+                }
+                let epoch = self.epoch.get();
+                let attempt = Rc::new(Attempt {
+                    epoch,
+                    done: SerialQueue::default(),
+                    error: RefCell::default(),
+                });
+                let _barrier = attempt.done.reserve();
+                self.attempt.replace(Some(attempt.clone()));
+                let _clear = ClearAttempt(self);
+                let result = ops
+                    .sockets
+                    .submit(|| self.connect(ops, io, run, epoch))
+                    .await;
+                if let Err(error) = result {
+                    attempt.error.replace(Some(error.clone()));
+                    return Err(error);
+                }
+                epoch
+            };
+            // A restart can join a stale attempt. Open with fresh credentials
+            // unless the failure already scheduled a reconnect for this run.
+            if self.epoch.get() == epoch || io.retrying() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn connect<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+        run: u64,
+        epoch: u64,
+    ) -> Result<(), S::Error> {
+        let current = || self.current(ops, run, epoch);
+        if !current() {
+            return Ok(());
+        }
+        let result = async {
+            let notify = ops.schedule.borrow_mut().dispatch(Event::Connect);
+            if let Some(name) = notify {
+                io.state(name)?;
+            }
+            if !current() {
+                return Ok(());
+            }
+            let auth = io.credentials().await?;
+            if !current() {
+                return Ok(());
+            }
+            let cursor = io.cursor(&auth).await?;
+            if !current() {
+                return Ok(());
+            }
+            let socket = io.open(auth, cursor).await?;
+            if !current() {
+                return socket.close();
+            }
+            self.session.replace(Some(socket.clone()));
+            let session = Attached {
+                links: self,
+                io,
+                socket,
+                epoch,
+            };
+            lifecycle::initialize(
+                &ops.schedule,
+                run,
+                cursor,
+                session.socket.cursor()?,
+                &session,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            if !current() {
+                return Ok(());
+            }
+            self.detach(io, Reset::Failed)?;
+            if !ops.schedule.borrow().is_current(run) || io.terminal(&error)? {
+                return Ok(());
+            }
+            io.report(&error)?;
+            self.schedule_retry(ops, io, run)?;
+        }
+        Ok(())
+    }
+
+    fn schedule_retry<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+        run: u64,
+    ) -> Result<(), S::Error> {
+        if io.retrying() {
+            return Ok(());
+        }
+        let (base, max) = io.delays();
+        let plan = ops.schedule.borrow_mut().reconnect(run, base, max);
+        if let Some((delay, notify)) = plan {
+            io.retry(delay);
+            if notify {
+                io.state("reconnecting")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn detach<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        io: &H,
+        reset: Reset,
+    ) -> Result<(), S::Error> {
+        // Invalidate callbacks before abort/close, both of which may emit events.
+        self.epoch.set(self.epoch.get() + 1);
+        let socket = self.session.take();
+        io.abort();
+        let notifications = match reset {
+            Reset::Failed if socket.is_none() => Ok(()),
+            Reset::Stop => self.reset_presence(io),
+            _ => io.storage(None).and_then(|_| self.reset_presence(io)),
+        };
+        if let Some(socket) = socket {
+            socket.close()?;
+        }
+        notifications
+    }
+
+    pub fn stop<H: Host<Socket = S, Error = S::Error>>(&self, io: &H) -> Result<(), S::Error> {
+        self.detach(io, Reset::Stop)
+    }
+    pub fn disconnected<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+    ) -> Result<(), S::Error> {
+        let status = ops.schedule.borrow().status();
+        if !status.active {
+            return Ok(());
+        }
+        self.detach(io, Reset::Disconnect)?;
+        self.schedule_retry(ops, io, status.generation)
+    }
+    pub async fn resume<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+        replace: bool,
+    ) -> Result<(), S::Error> {
+        if !ops.schedule.borrow().active() {
+            return Ok(());
+        }
+        io.cancel_retry();
+        if replace {
+            self.detach(io, Reset::Disconnect)?;
+        }
+        self.ensure(ops, io).await
+    }
+    pub async fn policy<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+    ) -> Result<bool, S::Error> {
+        let Some(socket) = self.session() else {
+            return Ok(false);
+        };
+        let run = ops.schedule.borrow().status().generation;
+        let session = Attached {
+            links: self,
+            io,
+            socket,
+            epoch: self.epoch.get(),
+        };
+        match lifecycle::policy(&ops.schedule, run, &session).await {
+            Ok(changed) => Ok(changed),
+            Err(error) => {
+                if self.current(ops, run, session.epoch) {
+                    io.report(&error)?;
+                }
+                Ok(false)
+            }
+        }
+    }
+}
+
+enum Reset {
+    Stop,
+    Disconnect,
+    Failed,
+}
+struct ClearAttempt<'a, S: Socket>(&'a Connections<S>);
+impl<S: Socket> Drop for ClearAttempt<'_, S> {
+    fn drop(&mut self) {
+        self.0.attempt.take();
+    }
+}
+
+struct Attached<'a, H: Host> {
+    links: &'a Connections<H::Socket>,
+    io: &'a H,
+    socket: H::Socket,
+    epoch: u64,
+}
+impl<H: Host> lifecycle::Session for Attached<'_, H> {
+    type Error = H::Error;
+    fn attached(&self) -> bool {
+        self.links.epoch.get() == self.epoch
+    }
+    fn mismatch(&self) -> H::Error {
+        self.io.mismatch(MISMATCH)
+    }
+    fn subscribe(&self) -> Result<(), H::Error> {
+        self.io.cancel_retry();
+        self.links.restore(self.io, &self.socket)
+    }
+    async fn unblock(&self) -> Result<bool, H::Error> {
+        self.io.unblock(&self.socket).await
+    }
+    async fn newly_included(&self) -> Result<bool, H::Error> {
+        self.io.newly_included().await
+    }
+    fn scheduled(&self) -> Result<(), H::Error> {
+        self.io.scheduled()
+    }
+    fn live(&self) -> Result<(), H::Error> {
+        self.io.state("live")
+    }
+    fn ready(&self) -> Result<(), H::Error> {
+        self.io.ready()
+    }
+}
+
+#[cfg(test)]
+mod tests;

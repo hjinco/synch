@@ -22,6 +22,7 @@ macro_rules! methods {
 }
 
 mod config;
+mod connection;
 mod coordinator;
 mod history;
 mod lifecycle;
