@@ -1,6 +1,7 @@
 pub mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
+pub mod history;
 pub mod local;
 pub mod mutation;
 pub mod operations;

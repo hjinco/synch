@@ -5,7 +5,7 @@ import type {
   SyncDeletedEntriesRestoreResult,
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
-} from "../history/contracts";
+} from "../history-contracts";
 import type { ReconcileOnceResult } from "./scan-io";
 import type { PresenceSelection } from "../remote/presence";
 import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "../remote/realtime/protocol";

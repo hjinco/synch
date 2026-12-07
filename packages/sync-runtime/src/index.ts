@@ -15,7 +15,7 @@ export type {
   SyncDeletedEntriesPurgeResult,
   SyncDeletedEntryPurgeFailure,
   SyncEntryVersionPreview,
-} from "./history/contracts";
+} from "./history-contracts";
 export { isSyncPausedError } from "./remote/sync-pause";
 export type {
   DeletedEntryPageCursor,

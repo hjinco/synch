@@ -1,3 +1,5 @@
+mod drain;
+pub use drain::{Driver, Pushed, RetryState, Runtime, drain};
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -26,9 +28,6 @@ pub enum Event {
     Connect,
     Connected,
     Reconnect,
-    Drain,
-    Retry,
-    Idle,
 }
 
 #[derive(Deserialize)]
@@ -68,12 +67,6 @@ pub enum StopReason {
     StorageQuotaExceeded,
 }
 
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
 pub enum Completed {
     Pull,
     Push {
@@ -83,15 +76,10 @@ pub enum Completed {
     },
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Action<'a> {
+#[derive(Debug, PartialEq)]
+pub enum Action {
     Pull,
-    Push { priority_entry_ids: &'a [String] },
+    Push { priority_entry_ids: Vec<String> },
     Stop { reason: StopReason },
 }
 
@@ -176,18 +164,6 @@ impl Schedule {
                 return None;
             }
             _ if !self.active() => return None,
-            Event::Drain => {
-                self.execution = Execution::Draining;
-                return None;
-            }
-            Event::Retry => {
-                self.execution = Execution::RetryWait;
-                return None;
-            }
-            Event::Idle => {
-                self.execution = Execution::Idle;
-                return None;
-            }
             Event::Connect => (Connection::Connecting, "connecting"),
             Event::Connected => (Connection::Live, "live"),
             Event::Reconnect => (Connection::Reconnecting, "reconnecting"),
@@ -231,20 +207,20 @@ impl Schedule {
         self.pending.take_from(&mut self.running);
     }
 
-    fn next(&self) -> Option<Action<'_>> {
+    fn next(&self) -> Option<Action> {
         // Recovery may need a local path owner to commit before the pull can proceed.
         if self.running.pull && (!self.running.push || self.priority.is_empty()) {
             Some(Action::Pull)
         } else if self.running.push {
             Some(Action::Push {
-                priority_entry_ids: &self.priority,
+                priority_entry_ids: self.priority.clone(),
             })
         } else {
             None
         }
     }
 
-    pub fn begin_batch(&mut self, generation: u64) -> Option<Action<'_>> {
+    pub fn begin_batch(&mut self, generation: u64) -> Option<Action> {
         if !self.is_current(generation) || !(self.pending.pull || self.pending.push) {
             return None;
         }
@@ -253,7 +229,7 @@ impl Schedule {
         self.next()
     }
 
-    pub fn advance_batch(&mut self, generation: u64, completed: Completed) -> Option<Action<'_>> {
+    pub fn advance_batch(&mut self, generation: u64, completed: Completed) -> Option<Action> {
         if !self.is_current(generation) {
             return None;
         }
@@ -276,6 +252,34 @@ impl Schedule {
             }
         }
         self.next()
+    }
+
+    // Notifications can arrive between the last batch and the host observing
+    // its completion. Check again before publishing an idle transition.
+    pub fn settle(
+        &mut self,
+        run: u64,
+        retrying: bool,
+        blocked: bool,
+        debounced: bool,
+    ) -> &'static str {
+        if !self.is_current(run) {
+            return "done";
+        }
+        let pending = self.pending.pull || self.pending.push;
+        if pending && !retrying && !blocked {
+            return "continue";
+        }
+        self.execution = if retrying {
+            Execution::RetryWait
+        } else {
+            Execution::Idle
+        };
+        if self.connection == Connection::Live && !pending && !retrying && !debounced {
+            "idle"
+        } else {
+            "done"
+        }
     }
 
     pub fn next_retry(&mut self, base_ms: f64, max_ms: f64) -> Retry {

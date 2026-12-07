@@ -6,8 +6,9 @@ import { it } from "../test-support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
 import { hashBytes } from "../content/content";
 import type { EntryVersion } from "../remote/realtime/protocol";
-import { SyncVersionHistoryService } from "./service";
-import type { SyncVersionHistoryStore } from "./contracts";
+import { bindHistory } from "./io";
+import { lazyOperations } from "../wasm/runtime";
+import type { HistoryDeps, SyncVersionHistoryStore } from "./contracts";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
@@ -43,7 +44,7 @@ function deletedHistory(...versions: EntryVersion[]) {
   });
 }
 
-describe("SyncVersionHistoryService", () => {
+describe("Version history", () => {
   it("does not request remote history for local-only entries", async ({ store }) => {
     await store.applyLocalState({
       entryId: "entry-local",
@@ -157,6 +158,18 @@ describe("SyncVersionHistoryService", () => {
     expect(pullOnce).toHaveBeenCalledWith(session);
   });
 
+  it("propagates transport errors without resubmitting the restore or starting a recovery pull", async ({ store }) => {
+    const version = await createEntryVersion({ entryId: "entry-deleted" });
+    const error = new Error("Connection closed");
+    const restoreEntryVersions = vi.fn().mockRejectedValue(error);
+    const session = testSession({ listEntryVersions: deletedHistory(version), restoreEntryVersions });
+    const recoverUnconfirmedRestore = vi.fn();
+    const service = createService(store, { recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).rejects.toBe(error);
+    expect(restoreEntryVersions).toHaveBeenCalledOnce();
+    expect(recoverUnconfirmedRestore).not.toHaveBeenCalled();
+  });
+
   it("requests one recovery pull when a restore confirmation is missing", async ({ store }) => {
     const version = await createEntryVersion({ entryId: "entry-deleted" });
     const restoreEntryVersions = vi.fn(async () => ({ cursor: 4, results: [] }));
@@ -183,6 +196,7 @@ describe("SyncVersionHistoryService", () => {
     { restoredFromVersionId: "other" },
     { restoredFromRevision: 1 },
     { revision: 5 },
+    { revision: Number.NaN },
   ])("requests recovery and reports a mismatched active restore (%o)", async (mismatch, { store }) => {
     await store.upsertEntry(activeEntry);
     const session = testSession({
@@ -561,9 +575,9 @@ describe("SyncVersionHistoryService", () => {
 
 function createService(
   store: SyncVersionHistoryStore,
-  overrides: Partial<ConstructorParameters<typeof SyncVersionHistoryService>[0]> = {},
-): SyncVersionHistoryService {
-  return new SyncVersionHistoryService({
+  overrides: Partial<HistoryDeps> = {},
+) {
+  return bindHistory(lazyOperations(), {
     contentRuntime: createTestContentRuntime(),
     getSyncToken: async () => ({
       token: "sync-token",

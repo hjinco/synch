@@ -17,6 +17,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
+    pub schedule: Rc<RefCell<crate::scheduler::Schedule>>,
     pub local: queue::LocalQueue,
     pub uploads: Uploads,
     version: Cell<u32>,

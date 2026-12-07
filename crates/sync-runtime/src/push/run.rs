@@ -30,7 +30,7 @@ pub enum Rejected {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stale {
     pub entry_id: String,

@@ -125,7 +125,7 @@ describe("SyncAutoLoop local changes", () => {
     const autoLoop = sync.create({ unblockFileSizeBlockedMutations });
 
     await autoLoop.start();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(sync.pushPendingMutations).toHaveBeenCalled());
 
     expect(unblockFileSizeBlockedMutations).toHaveBeenCalledWith(sync.sessions[0]);
     expect(sync.pushPendingMutations).toHaveBeenCalledWith(sync.sessions[0], expect.any(Function), {

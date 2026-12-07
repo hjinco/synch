@@ -13,7 +13,7 @@ describe("SyncAutoLoop remote cursors", () => {
     const autoLoop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 11) });
 
     await autoLoop.start();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(sync.pullOnce).toHaveBeenCalled());
 
     expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
     expect(sync.pullOnce).toHaveBeenCalledTimes(1);
@@ -118,8 +118,7 @@ describe("SyncAutoLoop remote cursors", () => {
 
     await autoLoop.start();
     sync.callbacks[0]?.onCursorAdvanced(12);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(sync.pullOnce).toHaveBeenCalled());
 
     expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
     expect(sync.pullOnce).toHaveBeenCalledTimes(1);

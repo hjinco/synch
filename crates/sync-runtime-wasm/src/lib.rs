@@ -23,6 +23,7 @@ macro_rules! methods {
 
 mod config;
 mod coordinator;
+mod history;
 mod local;
 mod operations;
 mod pull;

@@ -1,3 +1,29 @@
+import type {
+  RestoreEntryVersionPayload,
+  PurgeDeletedEntryPayload,
+  EntryVersionPageCursor,
+  DeletedEntryPageCursor,
+  EntryVersionsResponse,
+  DeletedEntriesResponse,
+  EntryVersionRestoredResponse,
+  EntryVersionsRestoredResponse,
+  DeletedEntriesPurgedResponse,
+} from "../../history-contracts";
+export type {
+  RestoreEntryVersionPayload,
+  PurgeDeletedEntryPayload,
+  EntryVersionPageCursor,
+  DeletedEntryPageCursor,
+  EntryVersion,
+  EntryVersionsResponse,
+  DeletedEntry,
+  DeletedEntriesResponse,
+  EntryVersionRestoredResponse,
+  RestoreEntryVersionBatchResult,
+  EntryVersionsRestoredResponse,
+  PurgeDeletedEntryBatchResult,
+  DeletedEntriesPurgedResponse,
+} from "../../history-contracts";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type {
   EntryStatePageCursor, ListEntryStatesRequest,
@@ -73,20 +99,6 @@ export interface CommitMutationsResult {
   results: CommitMutationBatchResult[];
 }
 
-export interface RestoreEntryVersionPayload {
-  entryId: string;
-  versionId: string;
-  baseRevision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-  encryptedMetadata: string;
-}
-
-export interface PurgeDeletedEntryPayload {
-  entryId: string;
-  revision: number;
-}
-
 export interface SyncRealtimeSession {
   serverCursor: number;
   storageUsedBytes: number;
@@ -123,90 +135,6 @@ export interface SyncRealtimeSession {
   commitMutation(mutation: CommitMutationPayload): Promise<CommitAcceptedResult>;
   commitMutations(mutations: CommitMutationPayload[]): Promise<CommitMutationsResult>;
   close(): void;
-}
-
-export interface EntryVersionPageCursor {
-  capturedAt: number;
-  versionId: string;
-}
-
-export interface DeletedEntryPageCursor {
-  deletedAt: number;
-  entryId: string;
-}
-
-export interface EntryVersion {
-  versionId: string;
-  sourceRevision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-  encryptedMetadata: string;
-  reason: "auto" | "before_delete" | "before_restore" | "manual";
-  capturedAt: number;
-}
-
-export interface EntryVersionsResponse {
-  entryId: string;
-  versions: EntryVersion[];
-  hasMore: boolean;
-  nextBefore: EntryVersionPageCursor | null;
-}
-
-export interface DeletedEntry {
-  entryId: string;
-  revision: number;
-  encryptedMetadata: string;
-  deletedAt: number;
-}
-
-export interface DeletedEntriesResponse {
-  entries: DeletedEntry[];
-  hasMore: boolean;
-  nextBefore: DeletedEntryPageCursor | null;
-}
-
-export interface EntryVersionRestoredResponse {
-  entryId: string;
-  restoredFromVersionId: string;
-  restoredFromRevision: number;
-  cursor: number;
-  revision: number;
-}
-
-export type RestoreEntryVersionBatchResult =
-  | ({
-      status: "accepted";
-    } & EntryVersionRestoredResponse)
-  | {
-      status: "rejected";
-      entryId: string;
-      versionId: string;
-      code: string;
-      message: string;
-      expectedBaseRevision?: number;
-      receivedBaseRevision?: number;
-    };
-
-export interface EntryVersionsRestoredResponse {
-  cursor: number;
-  results: RestoreEntryVersionBatchResult[];
-}
-
-export type PurgeDeletedEntryBatchResult =
-  | {
-      status: "accepted";
-      entryId: string;
-    }
-  | {
-      status: "rejected";
-      entryId: string;
-      code: string;
-      message: string;
-      expectedRevision?: number;
-    };
-
-export interface DeletedEntriesPurgedResponse {
-  results: PurgeDeletedEntryBatchResult[];
 }
 
 export class SyncRealtimeError extends Error {

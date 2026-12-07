@@ -1,0 +1,266 @@
+use super::*;
+
+const RESTORE: &str = "Restore results do not match the submitted entries.";
+const CONFIRM: &str = "Restore confirmation does not match the requested version.";
+const PURGE: &str = "Purge results do not match the submitted entries.";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Payload {
+    entry_id: String,
+    version_id: String,
+    base_revision: u64,
+    op: Operation,
+    blob_id: Option<String>,
+    encrypted_metadata: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    pub payload: Payload,
+    source_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmation {
+    pub entry_id: String,
+    pub restored_from_version_id: String,
+    pub restored_from_revision: u64,
+    pub revision: u64,
+}
+#[derive(Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Reply {
+    Accepted(Confirmation),
+    Rejected {
+        entry_id: String,
+        version_id: String,
+        message: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PurgeReply {
+    Accepted { entry_id: String },
+    Rejected { entry_id: String, message: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Failure {
+    entry_id: String,
+    message: String,
+}
+#[derive(Default, Serialize)]
+pub struct Restored {
+    pub restored: usize,
+    pub failures: Vec<Failure>,
+}
+#[derive(Default, Serialize)]
+pub struct Purged {
+    pub purged: usize,
+    pub failures: Vec<Failure>,
+}
+
+pub fn purged(entries: &[Entry], replies: Option<Vec<PurgeReply>>) -> Result<Purged, &'static str> {
+    let replies = replies.filter(|r| r.len() == entries.len()).ok_or(PURGE)?;
+    let mut result = Purged::default();
+    for (entry, reply) in entries.iter().zip(replies) {
+        match reply {
+            PurgeReply::Accepted { entry_id } if entry_id == entry.entry_id => result.purged += 1,
+            PurgeReply::Rejected { entry_id, message } if entry_id == entry.entry_id => {
+                result.failures.push(Failure { entry_id, message })
+            }
+            _ => return Err(PURGE),
+        }
+    }
+    Ok(result)
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Prepare: Errors {
+    async fn dirty(&self, id: &str) -> Result<bool, Self::Error>;
+    async fn reseal(
+        &self,
+        cipher: &str,
+        source: Context<'_>,
+        target: Context<'_>,
+    ) -> Result<String, Self::Error>;
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Restore: Prepare + Versions {
+    // A malformed acknowledgement may follow a committed write. Keep it
+    // distinct from a rejected transport promise so it triggers recovery.
+    async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, Self::Error>;
+    async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, Self::Error>;
+    async fn pull(&self) -> Result<(), Self::Error>;
+    async fn recover(&self) -> Result<(), Self::Error>;
+    fn recovery_error(message: &str, error: Self::Error) -> Self::Error;
+    fn message(error: Self::Error) -> String;
+}
+
+async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<Prepared, I::Error> {
+    if entry.revision >= 9_007_199_254_740_991 {
+        return Err(I::invalid(
+            "The restored revision exceeds the supported range.",
+        ));
+    }
+    let target = Context {
+        revision: entry.revision + 1,
+        ..version.context(&entry.entry_id)
+    };
+    let encrypted_metadata = io
+        .reseal(
+            &version.encrypted_metadata,
+            version.context(&entry.entry_id),
+            target,
+        )
+        .await?;
+    Ok(Prepared {
+        source_revision: version.source_revision,
+        payload: Payload {
+            entry_id: entry.entry_id,
+            version_id: version.version_id,
+            base_revision: entry.revision,
+            op: version.op,
+            blob_id: version.blob_id,
+            encrypted_metadata,
+        },
+    })
+}
+
+pub async fn prepare_active<I: Prepare>(
+    io: &I,
+    entry: Entry,
+    version: Version,
+) -> Result<Prepared, I::Error> {
+    if io.dirty(&entry.entry_id).await? {
+        return Err(I::invalid(
+            "Sync local changes before restoring version history.",
+        ));
+    }
+    prepare(io, entry, version).await
+}
+
+impl Prepared {
+    fn verify(&self, reply: &Confirmation) -> Result<(), &'static str> {
+        if reply.entry_id != self.payload.entry_id
+            || reply.restored_from_version_id != self.payload.version_id
+            || reply.restored_from_revision != self.source_revision
+            || Some(reply.revision) != self.payload.base_revision.checked_add(1)
+        {
+            return Err(CONFIRM);
+        }
+        Ok(())
+    }
+}
+
+async fn finish<I: Restore>(
+    io: &I,
+    confirmed: Result<usize, &'static str>,
+) -> Result<usize, I::Error> {
+    match confirmed {
+        Ok(count) => {
+            if count > 0 {
+                io.pull().await?
+            }
+            Ok(count)
+        }
+        Err(message) => {
+            // The server does not broadcast the change to the requesting socket.
+            if let Err(error) = io.recover().await {
+                return Err(I::recovery_error(message, error));
+            }
+            Err(I::invalid(message))
+        }
+    }
+}
+
+pub async fn restore_active<I: Restore>(io: &I, prepared: Prepared) -> Result<(), I::Error> {
+    let reply = io.one(&prepared.payload).await?;
+    finish(
+        io,
+        reply
+            .as_ref()
+            .ok_or(CONFIRM)
+            .and_then(|r| prepared.verify(r))
+            .map(|()| 1),
+    )
+    .await
+    .map(drop)
+}
+
+fn confirmed(
+    prepared: &[Prepared],
+    replies: Option<Vec<Reply>>,
+    failures: &mut Vec<Failure>,
+) -> Result<usize, &'static str> {
+    let replies = replies
+        .filter(|r| r.len() == prepared.len())
+        .ok_or(RESTORE)?;
+    let mut count = 0;
+    for (request, reply) in prepared.iter().zip(replies) {
+        match reply {
+            Reply::Accepted(reply) => {
+                request.verify(&reply)?;
+                count += 1;
+            }
+            Reply::Rejected {
+                entry_id,
+                version_id,
+                message,
+            } if entry_id == request.payload.entry_id
+                && version_id == request.payload.version_id =>
+            {
+                failures.push(Failure { entry_id, message })
+            }
+            _ => return Err(RESTORE),
+        }
+    }
+    Ok(count)
+}
+
+pub async fn restore_deleted<I: Restore>(
+    io: &I,
+    entries: Vec<Entry>,
+) -> Result<Restored, I::Error> {
+    let mut failures = vec![];
+    let mut prepared = vec![];
+    for entry in entries {
+        let entry_id = entry.entry_id.clone();
+        let message = if io.dirty(&entry_id).await? {
+            "Sync local changes before restoring this deleted file.".into()
+        } else if let Some(version) = latest(io, &entry_id).await? {
+            match prepare(io, entry, version).await {
+                Ok(request) => {
+                    prepared.push(request);
+                    continue;
+                }
+                Err(error) => I::message(error),
+            }
+        } else {
+            "No restorable version exists for this deleted file.".into()
+        };
+        failures.push(Failure { entry_id, message });
+    }
+    let restored = if prepared.is_empty() {
+        0
+    } else {
+        let replies = io
+            .batch(prepared.iter().map(|p| &p.payload).collect())
+            .await?;
+        finish(io, confirmed(&prepared, replies, &mut failures)).await?
+    };
+    Ok(Restored { restored, failures })
+}

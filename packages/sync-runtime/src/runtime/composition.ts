@@ -12,7 +12,7 @@ import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
-import { SyncVersionHistoryService } from "../history/service";
+import { bindHistory } from "../history/io";
 import { SyncEventRecorder } from "./local-events";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
@@ -171,11 +171,11 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     }),
     shouldDeferSyncWork: () => deps.shouldDeferSyncWork(),
     ...statusCallbacks(deps, () => polling.stop()),
-  });
+  }, ops);
   const pullForHistory = (session: SyncRealtimeSession) => activity.run("pull", async report => {
     await pull.pullOnce(session, report, "history");
   });
-  const history = new SyncVersionHistoryService({
+  const history = bindHistory(ops, {
     getSyncToken: access.getSyncToken,
     getStore: host.requireStore,
     getRemoteVaultKey: shared.getRemoteVaultKey,

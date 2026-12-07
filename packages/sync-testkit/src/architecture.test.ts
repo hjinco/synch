@@ -153,7 +153,7 @@ const packages = [
     name: "sync-runtime",
     root: src,
     graph: runtimeGraph,
-    policies: [...decisions, "scheduler/schedule.ts"],
+    policies: [...decisions],
     allowed: new Set(transportImports),
   },
 ];
