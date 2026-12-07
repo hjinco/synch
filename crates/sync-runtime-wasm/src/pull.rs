@@ -1,6 +1,9 @@
+mod content;
 mod execute;
 
-use js_sys::{Error, JSON, Uint8Array};
+pub(crate) use content::PullContent;
+
+use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
 use sync_runtime::store::Query;
@@ -35,15 +38,9 @@ extern "C" {
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &Io) -> crate::store::Tables;
-    #[wasm_bindgen(method,catch,js_name=merge)]
-    async fn prepare_merge(
-        this: &Io,
-        slot: usize,
-        id: &str,
-        pending: JsValue,
-        base: JsValue,
-        merge: &js_sys::Function,
-    ) -> Result<JsValue, JsValue>;
+    /// A fresh handle each call. Rust takes ownership of it.
+    #[wasm_bindgen(method, catch)]
+    fn content(this: &Io) -> Result<content::PullContent, JsValue>;
     #[wasm_bindgen(method)]
     fn remember(this: &Io, clear: bool);
     #[wasm_bindgen(method)]
@@ -74,8 +71,6 @@ extern "C" {
     fn retry(this: &Io, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
-    #[wasm_bindgen(method)]
-    fn release(this: &Io, slot: usize);
     #[wasm_bindgen(method, catch)]
     fn policy(this: &Io) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -170,12 +165,22 @@ methods!(Listing {
 methods!(Workspace {
     exists(path: &str) -> bool;
     conflict_path => conflictPath(path: &str, collision: bool) -> String;
-    estimate(sizes: &[u64], paths: &[String]) -> f64;
-    reserve(slot: usize, bytes: f64) -> ();
-    hash(slot: usize, path: &str) -> Option<String>;
-    content(slot: usize, request: &Download<'_>) -> ();
-    copy(slot: usize, path: &str, destination: &str) -> ();
 }
+    async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
+        self.content()?.0.estimate(sizes, paths).await
+    }
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
+        self.content()?.0.reserve(slot, bytes).await
+    }
+    async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
+        self.content()?.0.hash(slot, path).await
+    }
+    async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), JsValue> {
+        self.content()?.0.content(slot, request).await
+    }
+    async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
+        self.content()?.0.copy(slot, path, destination).await
+    }
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
         let context = pending.context().ok_or_else(|| Error::new("Invalid pending revision"))?;
         self.cipher()?.open(&pending.encrypted_metadata, &context).await
@@ -190,27 +195,7 @@ methods!(Workspace {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, JsValue> {
-        let merge = Closure::<dyn Fn(Uint8Array, Uint8Array, Uint8Array) -> JsValue>::new(
-            |base: Uint8Array, local: Uint8Array, remote: Uint8Array| {
-                sync_runtime::conflict::merge_bytes(
-                    &base.to_vec(),
-                    &local.to_vec(),
-                    &remote.to_vec(),
-                )
-                .map(|bytes| JsValue::from(Uint8Array::from(bytes.as_slice())))
-                .unwrap_or(JsValue::UNDEFINED)
-            },
-        );
-        decode(
-            self.prepare_merge(
-                slot,
-                id,
-                encode(pending)?,
-                encode(base)?,
-                merge.as_ref().unchecked_ref(),
-            )
-            .await?,
-        )
+        self.content()?.0.merge(slot, id, pending, base).await
     }
     fn claim(&self, path: &str) {
         self.claim(path)
@@ -237,7 +222,9 @@ methods!(Workspace {
         self.stale()
     }
     fn release(&self, slot: usize) {
-        self.release(slot)
+        if let Ok(content) = self.content() {
+            content.0.release(slot);
+        }
     }
     fn policy(&self) -> Result<String, JsValue> {
         self.policy()

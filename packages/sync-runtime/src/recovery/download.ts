@@ -36,7 +36,8 @@ interface InstallPlan {
   pendingMutationId: string | null;
   /** Rust decides whether the replaced file is auto-merge text. */
   text: boolean;
-  mergeSource?: string;
+  /** The local text a clean merge matched. */
+  mergeSource?: string | Uint8Array;
   localPath?: string;
 }
 

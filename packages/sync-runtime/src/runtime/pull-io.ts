@@ -1,19 +1,44 @@
 import type { OpenPull } from "../wasm/operation-ports";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
-import type { Operations } from "../wasm/bindings.js";
+import type { Operations, PullContent } from "../wasm/bindings.js";
+import { wasmRuntime } from "../wasm/runtime";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
-import { downloadSizes } from "../content-storage/sizes";
+import { FileTransferLog } from "../diagnostics/file-transfer";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
-import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
+import {
+  LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, SyncStateChangedError,
+} from "../errors";
 import { eventIO } from "./event-io";
 import { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
-import type { PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
+import type { ContentHost, PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
 import { unsigned } from "../wasm/values";
-import { diskHash, PullPayload } from "./pull-content";
 import type { PullDeps, SyncPullStore } from "./pull-deps";
-import { preparePendingTextMerge } from "./pull-merge";
 import { pullWriteIO } from "./pull-write-io";
+
+/** Primitives Rust uses to read, verify, cache and merge pulled content. */
+function contentHost(deps: PullDeps, store: SyncPullStore, vaultId: () => string, check: () => void): ContentHost {
+  const vault = deps.vaultAdapter;
+  const runtime = deps.contentRuntime;
+  return {
+    reserve: bytes => runtime.reserve(bytes),
+    exists: path => vault.exists(path),
+    size: path => vault.getFileSize(path),
+    read: path => vault.readBytes(path),
+    hashFile: (path, size, reservation) => runtime.hashFile(path, size, () => vault.readBytes(path), reservation),
+    hash: bytes => runtime.hashAndReturnBytes(bytes),
+    transfer: (path, size) => new FileTransferLog(deps.diagnostics, "download", path, size ?? null),
+    download: (blobId, transfer) => deps.blobClient.downloadBlob(vaultId(), blobId, transfer, check),
+    check,
+    cached: blobId => store.getBlob(blobId),
+    cache: blob => store.putBlob(blob),
+    comparable: (text, path) => vault.canCompareTextForWrite?.(text, path) !== false,
+    atomicWrites: !!vault.atomicWrites,
+    uuid: () => crypto.randomUUID(),
+    now: () => Date.now(),
+    snapshotChanged: path => new PullLocalSnapshotChangedError(path),
+  };
+}
 
 function createPullIO(
   deps: PullDeps, store: SyncPullStore, session: Pick<SyncRealtimeSession, "listEntryStates">,
@@ -21,22 +46,23 @@ function createPullIO(
 ): PullIO {
   const vault = deps.vaultAdapter;
   const reserved = new Set<string>();
-  const payloads = new Map<number, PullPayload>();
-  let vaultId: string;
+  let vaultId: string | undefined;
   let crypto: SyncCryptoContext | undefined;
-  const payload = (slot: number) => {
-    const value = payloads.get(slot);
-    if (!value) throw new Error("Missing pull reservation");
-    return value;
-  };
+  let pulled: PullContent | undefined;
+  const cipher = () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share();
+  const host = contentHost(deps, store, () => {
+    if (vaultId === undefined) throw new Error("Pull is not authorized.");
+    return vaultId;
+  }, check);
+  const content = () => (pulled ??= new (wasmRuntime().PullContent)(host, cipher())).share();
   const events = {
     contentRuntime: deps.contentRuntime,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     areSameFilePaths: vault.areSameFilePaths?.bind(vault),
   };
   return {
-    ...selection, check,
-    observePath: (slot, path) => eventIO(events, store, null, () => diskHash(deps, path, payload(slot).reservation)),
+    ...selection, check, content,
+    observePath: (slot, path) => eventIO(events, store, null, async () => (await content().diskHash(slot, path)) ?? null),
     queued: () => deps.onLocalMutationQueued?.(),
     changedPaths: error => error instanceof LocalFilesChangedError ? error.paths : [],
     cursor: async () => unsigned(await store.getCursor()),
@@ -46,7 +72,7 @@ function createPullIO(
     saveMarkers: async files => { await store.deferredFiles?.put(files); },
     removeMarkers: async ids => { await store.deferredFiles?.remove(ids); },
     journal: () => recovery.journal(store),
-    cipher: () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
+    cipher,
     authorize: async () => { vaultId = (await deps.getSyncToken()).vaultId; },
     list: async request => {
       const page = await session.listEntryStates(request);
@@ -76,38 +102,12 @@ function createPullIO(
     resetClaims: () => reserved.clear(),
     retry: error => error instanceof SyncStateChangedError,
     stale: () => new SyncStateChangedError(),
-    estimate: async (sizes, paths) => {
-      let bytes = sizes.reduce((sum, size) => sum + downloadSizes(size).workingBytes, 0);
-      for (const path of paths) if (await vault.exists(path)) bytes += (await vault.getFileSize(path)) * 8;
-      return bytes;
-    },
-    reserve: async (slot, bytes) => { payloads.set(slot, new PullPayload(await deps.contentRuntime.reserve(bytes))); },
-    release: slot => {
-      const { reservation } = payload(slot);
-      payloads.delete(slot);
-      reservation.release();
-    },
-    hash: (slot, path) => diskHash(deps, path, payload(slot).reservation),
-    content: (slot, plan) => payload(slot).load(deps, store, vaultId, plan, check),
-    merge: async (slot, id, pending, base, mergeBytes) => {
-      const group = payload(slot);
-      const blob = group.blob(id);
-      const merge = await preparePendingTextMerge(deps, store, blob.plan, pending, base, blob.bytes, mergeBytes, group.reservation);
-      if (merge) blob.merge = merge;
-      return merge?.kind ?? null;
-    },
     policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
-    copy: async (slot, path, destination) => {
-      const group = payload(slot);
-      group.copies.set(destination, await deps.contentRuntime.withReadBytes(
-        await vault.getFileSize(path), () => vault.readBytes(path), async bytes => bytes, group.reservation,
-      ));
-    },
     failed: (error, files) => {
       if (error instanceof LocalFilesChangedError) return;
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
-    application: slot => pullWriteIO(deps, store, recovery, payload(slot), check),
+    application: slot => pullWriteIO(deps, store, recovery, content, slot, check),
   };
 }
 

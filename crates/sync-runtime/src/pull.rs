@@ -5,6 +5,7 @@ mod execute;
 mod groups;
 mod manifest;
 mod model;
+pub mod payload;
 mod planning;
 mod ports;
 mod preparation;

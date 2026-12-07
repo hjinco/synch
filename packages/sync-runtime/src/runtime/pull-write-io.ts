@@ -5,20 +5,21 @@ import {
   assertWritableVaultPath, removeVaultPathIfExists, renameVaultPath, replaceVaultTextIfUnchanged,
   writeVaultBinary, writeVaultBytes,
 } from "../vault/vault-writer";
+import type { PullContent } from "../wasm/bindings.js";
 import type { ApplyIO } from "../wasm/pull-ports";
-import { diskHash, type PullPayload } from "./pull-content";
 import type { PullDeps, SyncPullStore } from "./pull-deps";
 
+/** Vault and journal writes. Rust holds the content and decides each write. */
 export function pullWriteIO(
   deps: PullDeps, store: SyncPullStore, recovery: WriteRecovery,
-  payload: PullPayload, check: () => void,
+  content: () => PullContent, slot: number, check: () => void,
 ): ApplyIO {
   const vault = deps.vaultAdapter;
-  const { reservation } = payload;
   return {
     tables: store,
+    content,
+    slot,
     hidden: async path => !!await vault.isExcludedPath?.(path),
-    hash: path => diskHash(deps, path, reservation),
     remove: path => removeVaultPathIfExists(vault, path),
     moveFile: (from, to) => renameVaultPath(vault, from, to),
     writable: path => assertWritableVaultPath(vault, path),
@@ -28,54 +29,27 @@ export function pullWriteIO(
       assertWritableVaultPath(vault, to);
       await vault.rename(from, to);
     },
-    destination(id) {
-      const { finalPath, hash } = payload.blob(id).plan;
-      return { path: finalPath, hash };
-    },
-    async conflictCopy(path) {
-      const bytes = payload.copies.get(path);
-      if (!bytes) throw new Error("Missing conflict copy");
-      await writeVaultBinary(vault, path, bytes);
-    },
-    journal(id, expected, pending, localPath, text) {
-      const blob = payload.blob(id);
-      return recovery.downloads.install(store, blob, {
-        expectedHash: expected, pendingMutationId: pending, text,
-        mergeSource: blob.merge?.kind === "remote-text" ? blob.merge.sourceText : undefined,
-        localPath: localPath ?? undefined,
-      }, reservation);
-    },
-    async replace(id, local) {
-      const { plan, transfer, bytes, merge } = payload.blob(id);
-      if (!merge || merge.kind === "keep-source" || local !== (merge.kind === "local")) {
-        throw new Error("Missing conditional pull write");
-      }
-      if (merge.kind === "local") await store.textMerges.put(merge.intent);
-      const replacement = merge.kind === "local" ? merge.bytes : bytes;
+    writeCopy: (path, bytes) => writeVaultBinary(vault, path, bytes),
+    writeFile: (path, bytes, transfer) => transfer.run("write", () => writeVaultBytes(vault, path, bytes)),
+    journalWrite: (write, install, reservation) => recovery.downloads.install(store, write, {
+      ...install, localPath: install.localPath ?? undefined,
+    }, reservation),
+    async replaceText(path, source, bytes, intent, transfer) {
+      if (intent) await store.textMerges.put(intent);
       const installed = await transfer.run("write", () =>
-        replaceVaultTextIfUnchanged(vault, plan.finalPath, merge.sourceText, replacement), written => written);
+        replaceVaultTextIfUnchanged(vault, path, source, bytes), written => written);
       if (!installed) {
-        if (merge.kind === "local") await store.textMerges.remove(id);
-        throw new LocalFilesChangedError([plan.finalPath]);
+        if (intent) await store.textMerges.remove(intent.entryId);
+        throw new LocalFilesChangedError([path]);
       }
-      if (merge.kind === "local") await store.textMerges.put({ ...merge.intent, installed: true });
+      if (intent) await store.textMerges.put({ ...intent, installed: true });
     },
-    async install(id) {
-      const { plan, transfer, bytes } = payload.blob(id);
-      await transfer.run("write", () => writeVaultBytes(vault, plan.finalPath, bytes));
+    async preserveMerge(intent, merged, reservation) {
+      await store.textMerges.put(intent);
+      const replay = recovery.merges.open(store, intent, reservation, merged);
+      return { ...replay, path: intent.path, hash: merged.hash };
     },
-    async preserve(id) {
-      const { merge } = payload.blob(id);
-      if (merge?.kind !== "keep-source") throw new Error("Missing preserved merge");
-      await store.textMerges.put(merge.intent);
-      const replay = recovery.merges.open(store, merge.intent, reservation, merge.merged);
-      return { ...replay, path: merge.intent.path, hash: merge.merged.hash };
-    },
-    commitMerge(id) {
-      const { merge } = payload.blob(id);
-      if (merge?.kind !== "local") throw new Error("Missing local merge");
-      return commitTextMerge(store, merge.intent);
-    },
+    commitMerge: intent => commitTextMerge(store, intent),
     suppress: paths => deps.eventGate?.holdPaths(paths) ?? (() => {}),
     check,
     started: ({ operation, path }) => deps.onFileSyncStarted?.({ operation, path }),

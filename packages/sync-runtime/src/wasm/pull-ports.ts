@@ -1,6 +1,8 @@
 import type { ListEntryStatesRequest, ListEntryStatesResponse, PullConflictEvent, PullRollbackEvent, RemoteEntryState } from "../pull-contracts";
 import type { SyncEntryTables } from "../store/ports";
-import type { BaseSyncEntryRow, DeferredSyncFile, PendingMutationRow, RemoteSyncEntryRow, SyncEntryRow } from "../store/records";
+import type {
+  CachedSyncBlobRow, DeferredSyncFile, RemoteSyncEntryRow, SyncEntryRow, TextMergeIntent,
+} from "../store/records";
 
 export interface PullOnceResult {
   cursor: number;
@@ -19,9 +21,6 @@ export interface PullOptions {
   windowSize: number;
 }
 
-export type Pending = Pick<PendingMutationRow,
-  "entryId" | "mutationId" | "op" | "baseRevision" | "blobId" | "encryptedMetadata">;
-export type Base = Pick<BaseSyncEntryRow, "blobId" | "hash">;
 export interface Download {
   state: RemoteEntryState & { blobId: string };
   finalPath: string;
@@ -37,7 +36,6 @@ export interface ApplyIO {
   /** Rust reads and writes entry records here directly. */
   readonly tables: SyncEntryTables;
   hidden(path: string): Promise<boolean>;
-  hash(path: string): Promise<string | null>;
   remove(path: string): Promise<boolean>;
   moveFile(from: string, to: string): Promise<void>;
   /** Throws when the host must never modify `path`. */
@@ -45,19 +43,23 @@ export interface ApplyIO {
   onlyChild(path: string): Promise<boolean>;
   /** Changes the spelling of one existing path in place. */
   respell(from: string, to: string): Promise<void>;
-  destination(id: string): { path: string; hash: string };
-  conflictCopy(path: string): Promise<void>;
-  /** `text` keeps the replaced text so the install can compare it before writing. */
-  journal(id: string, expected: string | null, pending: string | null, localPath: string | null, text: boolean): Promise<void>;
-  replace(id: string, local: boolean): Promise<void>;
-  install(id: string): Promise<void>;
-  preserve(id: string): Promise<{
+  /** A fresh handle each call. Rust takes ownership of it. */
+  content(): import("./bindings.js").PullContent;
+  /** The window slot whose content Rust writes through this port. */
+  readonly slot: number;
+  writeCopy(path: string, bytes: Uint8Array): Promise<void>;
+  writeFile(path: string, bytes: Uint8Array, transfer: Transfer): Promise<void>;
+  /** `install.text` keeps the replaced text so the install can compare it before writing. */
+  journalWrite(write: JournalWrite, install: JournalInstall, reservation: Reservation): Promise<void>;
+  /** Writes `bytes` only if the file still holds `source`. A local merge records `intent` first. */
+  replaceText(path: string, source: Uint8Array, bytes: Uint8Array, intent: TextMergeIntent | null, transfer: Transfer): Promise<void>;
+  preserveMerge(intent: TextMergeIntent, merged: { hash: string; bytes: Uint8Array }, reservation: Reservation): Promise<{
     io: import("./recovery-ports").MergeIO & { dispose(): void };
     base: RemoteSyncEntryRow;
     path: string;
     hash: string;
   }>;
-  commitMerge(id: string): Promise<void>;
+  commitMerge(intent: TextMergeIntent): Promise<void>;
   suppress(paths: string[]): () => void;
   check(): void;
   started(file: FileEvent): void;
@@ -76,7 +78,46 @@ export interface SelectionIO {
   remember(clear: boolean): void;
 }
 
-export type MergeBytes = (base: Uint8Array, local: Uint8Array, remote: Uint8Array) => Uint8Array | undefined;
+type Reservation = import("../content/content-runtime").ContentReservation;
+type Transfer = import("../diagnostics/file-transfer").FileTransferLog;
+
+export interface JournalWrite {
+  plan: Download;
+  bytes: Uint8Array;
+  transfer: Transfer;
+  journalCiphertext?: Uint8Array;
+}
+
+export interface JournalInstall {
+  expectedHash: string | null;
+  pendingMutationId: string | null;
+  text: boolean;
+  /** The local text a clean merge matched. */
+  mergeSource?: Uint8Array;
+  localPath: string | null;
+}
+
+/** Primitives for pull content. Rust decides what to read, verify, cache and merge. */
+export interface ContentHost {
+  reserve(bytes: number): Promise<Reservation>;
+  exists(path: string): Promise<boolean>;
+  size(path: string): Promise<number>;
+  read(path: string): Promise<Uint8Array>;
+  hashFile(path: string, size: number, reservation: Reservation): Promise<string>;
+  /** A worker may take `bytes`. Rust uses the returned buffer. */
+  hash(bytes: Uint8Array): Promise<{ hash: string; bytes: Uint8Array }>;
+  transfer(path: string, size: number | undefined): Transfer;
+  download(blobId: string, transfer: Transfer): Promise<Uint8Array>;
+  /** Throws when the device file selection changed. */
+  check(): void;
+  cached(blobId: string): Promise<CachedSyncBlobRow | null>;
+  cache(blob: CachedSyncBlobRow): Promise<void>;
+  comparable(text: Uint8Array, path: string): boolean;
+  readonly atomicWrites: boolean;
+  uuid(): string;
+  now(): number;
+  snapshotChanged(path: string): Error;
+}
 
 export interface PullIO extends SelectionIO {
   /** Rust reads entry records here directly. */
@@ -108,16 +149,11 @@ export interface PullIO extends SelectionIO {
   changedPaths(error: unknown): readonly string[];
   retry(error: unknown): boolean;
   stale(): Error;
-  estimate(sizes: number[], paths: string[]): Promise<number>;
-  reserve(slot: number, bytes: number): Promise<void>;
-  release(slot: number): void;
-  hash(slot: number, path: string): Promise<string | null>;
   observePath(slot: number, path: string): import("./local-ports").EventIO;
   queued(): void;
-  content(slot: number, plan: Download): Promise<void>;
-  merge(slot: number, id: string, pending: Pending, base: Base, merge: MergeBytes): Promise<"local" | "remote-text" | "keep-source" | null>;
+  /** A fresh handle each call. Rust takes ownership of it. */
+  content(): import("./bindings.js").PullContent;
   policy(): string;
-  copy(slot: number, path: string, destination: string): Promise<void>;
   failed(error: unknown, files: FileEvent[]): void;
   application(slot: number): ApplyIO;
 }

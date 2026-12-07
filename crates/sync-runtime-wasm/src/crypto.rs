@@ -43,7 +43,8 @@ extern "C" {
     fn random(this: &CryptoHost, length: u32) -> Result<JsValue, JsValue>;
 }
 
-pub struct JsBytes(Uint8Array);
+#[derive(Clone)]
+pub struct JsBytes(pub(crate) Uint8Array);
 
 impl Bytes for JsBytes {
     fn len(&self) -> usize {
@@ -165,6 +166,9 @@ pub struct SyncCipher(Rc<Cipher<Host>>);
 
 /// Ports that Rust drives directly. Hosts hand over a `share()` of their handle.
 impl SyncCipher {
+    pub(crate) fn inner(&self) -> &Cipher<Host> {
+        &self.0
+    }
     pub(crate) async fn seal(
         &self,
         metadata: &Metadata,

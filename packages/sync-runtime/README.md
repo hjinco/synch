@@ -110,6 +110,13 @@ and checks that snapshots still apply before committing changes.
   state coordinator call these primitives from Rust directly. Their ports
   pass the store as `tables` instead of forwarding row methods. Recovery
   journals still use the row methods.
+- [Pull content](../../crates/sync-runtime/src/pull/payload.rs) belongs to
+  each window slot. Rust downloads, decrypts and verifies remote blobs,
+  adopts matching local files, caches merge bases, prepares three-way merges
+  with their recovery intents and keeps conflict copy sources. The host
+  supplies memory reservations, hashing, vault reads, blob transfer and the
+  blob cache through the [content host](src/wasm/pull-ports.ts). Pull writes
+  call small vault and journal primitives with the bytes Rust holds.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to

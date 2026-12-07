@@ -317,6 +317,22 @@ describe("Pull path conflicts", () => {
     expect(conflicts).toEqual([]);
   });
 
+  it.each([["note", "Folder/note.md"], ["image", "Folder/image.png"]])(
+    "rejects downloaded %s content that does not match its authenticated metadata hash",
+    async (_kind, path) => {
+      const store = createTestSyncStore();
+      const adapter = createVaultAdapter();
+      const { session, blobClient } = await servePage(2, [
+        { ...testFile("remote", path), hash: await hashText("expected body"), body: "served body" },
+      ]);
+      const service = createPullService(store, adapter, { blobClient });
+      await expect(service.pullOnce(session)).rejects.toThrow("Entry state entry-remote@1 hash does not match metadata.");
+      expect(adapter.text(path)).toBeNull();
+      expect(await store.getEntryById("entry-remote")).toBeNull();
+      expect(await store.getCursor()).toBe(0);
+    },
+  );
+
   it("preserves an adopted local entry when its file no longer matches the recorded hash", async ({
     store,
   }) => {

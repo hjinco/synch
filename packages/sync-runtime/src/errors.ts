@@ -20,3 +20,12 @@ export class RecoveryPendingDependenciesError extends Error {
     this.name = "RecoveryPendingDependenciesError";
   }
 }
+
+export class PullLocalSnapshotChangedError extends Error {
+  readonly code = "local_snapshot_changed" as const;
+
+  constructor(readonly path: string) {
+    super(`Local file changed while adopting remote entry: ${path}`);
+    this.name = "PullLocalSnapshotChangedError";
+  }
+}
