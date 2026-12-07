@@ -35,6 +35,41 @@ import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
 const CONFIG_DIR = ".obsidian";
 
 describe("SyncRuntime", () => {
+  it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
+    const replacement = createTestSyncStore();
+    const session = singlePageSession(0, []);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    const onSyncError = vi.fn();
+    const setSyncProgress = vi.fn();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      onSyncError, setSyncProgress,
+      onReconcileStatusChange: active => {
+        if (!active) syncRuntime.setStore(replacement);
+      },
+    });
+    syncRuntime.setStore(store);
+    try {
+      await syncRuntime.startAutoSync();
+      syncRuntime.invalidateDeviceFileRules();
+      if (kind === "pull") {
+        expect(await syncRuntime.syncNow()).toBe(false);
+      } else {
+        syncRuntime.notifyLocalChange();
+        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
+      }
+      expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
+        new Error(`Sync store changed during ${kind}.`), "auto_sync",
+      );
+      expect(setSyncProgress).toHaveBeenLastCalledWith(await replacement.countSyncProgress());
+      expect(await syncRuntime.syncNow()).toBe(true);
+      expect(await store.getCursor()).toBe(0);
+    } finally {
+      open.mockRestore();
+      await syncRuntime.dispose();
+      await replacement.close();
+    }
+  });
+
   it.for([true, false])("recovers a missing confirmation without repeating the restore (auto sync=%s)", async (auto, { store }) => {
     useTestTimers();
     const vault = new InMemoryVaultAdapter();

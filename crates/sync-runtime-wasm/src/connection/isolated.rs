@@ -1,4 +1,4 @@
-use super::{Operations, Socket, decode, encode};
+use super::{Operations, Socket, decode};
 use js_sys::{Error, Function, Promise};
 use sync_runtime::scheduler::{
     connection::{Events, Isolated, isolated},
@@ -41,7 +41,9 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn detach(this: &Io);
     #[wasm_bindgen(method, catch)]
-    async fn pull(this: &Io, socket: Socket) -> Result<JsValue, JsValue>;
+    async fn dirty(this: &Io) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn blocked(this: &Io, reason: &str) -> Result<JsValue, JsValue>;
 }
 impl Isolated for Io {
     type Error = JsValue;
@@ -76,27 +78,46 @@ impl Isolated for Io {
     }
 }
 
-methods!(Replica {
-    dirty() -> bool;
-    blocked(reason:&str) -> bool;
+struct ReadOnly {
+    io: Io,
+    run: crate::scheduler::Run,
 }
-    type Error=JsValue;
-    fn invalid(message:&'static str)->JsValue{Error::new(message).into()}
-    async fn pull(&self)->Result<(),JsValue>{
-        isolated(self,true,async |socket|self.pull(socket).await.map(drop)).await
+impl Replica for ReadOnly {
+    type Error = JsValue;
+    fn invalid(message: &'static str) -> JsValue {
+        Error::new(message).into()
     }
-);
+    async fn dirty(&self) -> Result<bool, JsValue> {
+        decode(self.io.dirty().await?)
+    }
+    async fn blocked(&self, reason: &str) -> Result<bool, JsValue> {
+        decode(self.io.blocked(reason).await?)
+    }
+    async fn pull(&self) -> Result<(), JsValue> {
+        isolated(&self.io, true, async |socket| {
+            self.run
+                .pull_session(&socket, sync_runtime::operations::PullMode::ReadOnly)
+                .await
+        })
+        .await
+    }
+}
 
 #[wasm_bindgen]
 impl Operations {
     #[wasm_bindgen(js_name=readOnly,unchecked_return_type="Promise<void>")]
     pub fn read_only(
         &self,
+        connection: super::Io,
         #[wasm_bindgen(unchecked_param_type = "import('./scheduler-ports').ReplicaIO")] io: Io,
     ) -> Result<Promise, JsValue> {
-        let work = self
-            .core
-            .read_only(self.links.connecting() || self.core.sockets.busy(), io)?;
+        let work = self.core.read_only(
+            self.links.connecting() || self.core.sockets.busy(),
+            ReadOnly {
+                io,
+                run: self.run(connection),
+            },
+        )?;
         Ok(future_to_promise(async move {
             work.await?;
             Ok(JsValue::UNDEFINED)

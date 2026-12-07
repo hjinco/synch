@@ -24,7 +24,6 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
   readonly vaultId: string;
   readonly owners: import("./bindings.js").StateStore;
   readonly crypto: Pick<import("../crypto/crypto").SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
-  interrupted(): boolean;
   memoryWaiting(): boolean;
   deferred(id: string): Promise<boolean>;
   pending(id: string): Promise<F | null>;
@@ -71,9 +70,4 @@ export interface PushPendingMutationsResult {
   hasMore: boolean;
   staleMutations?: StalePushMutation[];
   stopReason?: "storage_quota_exceeded";
-}
-
-export interface PushSummary {
-  blocked: boolean;
-  result: PushPendingMutationsResult;
 }

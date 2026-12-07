@@ -1,5 +1,4 @@
-import type { RuntimeIO } from "../wasm/operation-ports";
-import type { PushSummary } from "../wasm/push-ports";
+import type { OpenPush, PushWork } from "../wasm/operation-ports";
 import { unsigned } from "../wasm/values";
 import { createSyncCryptoContext } from "../crypto/crypto";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
@@ -7,7 +6,6 @@ import { SyncWorkProgress } from "../diagnostics/work-progress";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
-import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../scheduler/contracts";
 import type { Operations } from "../wasm/bindings.js";
 import type { LocalFileStat, SyncedEntryMetadata } from "../entries";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
@@ -99,7 +97,6 @@ interface Run extends PushMutationDeps, FileSyncCallbacks {
   deleteVerification?: { lookupFile(path: string): Promise<SyncVaultFile | null>; reconcile(): Promise<unknown> };
   progress: SyncWorkProgress;
   onProgress: (progress: ReturnType<SyncWorkProgress["snapshot"]>) => Promise<void>;
-  shouldYield(): boolean;
   assertUploadAllowed(path: string): void;
   stalled(): Error;
 }
@@ -152,7 +149,6 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
       file.upload?.release();
       delete file.upload;
     },
-    interrupted: () => deps.shouldYield(),
     memoryWaiting: () => deps.contentRuntime.hasWaitingReservations,
     timer: ms => new Promise(resolve => {
       const timer = timers.setTimeout(resolve, ms);
@@ -241,15 +237,13 @@ export interface PushDeps extends FileSyncCallbacks, Pick<PushMutationDeps,
   onBlockedSyncFilesChange?: () => void;
 }
 
-export function bindPush(ops: () => Operations, host: RuntimeIO, deps: PushDeps) {
+export function bindPush(ops: () => Operations, deps: PushDeps) {
   const blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
 
-  async function pushPendingMutations(
+  function preparePush(
     session: Pick<SyncRealtimeSession, "commitMutations" | "maxFileSizeBytes">,
     onProgress = deps.onProgress ?? (async (_progress: SyncOperationProgress) => {}),
-    shouldYield: () => boolean = () => false,
-    options: PushPendingMutationsOptions = {},
-  ): Promise<PushPendingMutationsResult> {
+  ): PushWork {
     const store = deps.getSyncStore();
     if (!store) {
       throw new Error("Sync store is not initialized.");
@@ -257,32 +251,31 @@ export function bindPush(ops: () => Operations, host: RuntimeIO, deps: PushDeps)
 
     const progress = new SyncWorkProgress("push");
     let crypto: SyncCryptoContext | undefined;
-    let summary: PushSummary;
-    try {
-      summary = await ops().pushPending(syncStateCoordinator(store), host, async () => {
-        if (deps.getSyncStore() !== store) throw new Error("Sync store changed during push.");
-        const rules = captureDeviceFileRulesVersion(() => deps.getDeviceFileRulesVersion?.());
-        const assertUploadAllowed = (path: string) => {
-          rules.assertCurrent();
-          if (deps.isDeviceFileExcluded?.(path)) throw new DeviceFileRulesChangedError();
-        };
-        await onProgress(progress.snapshot());
-        const token = await deps.getSyncToken();
-        const cursor = unsigned(await store.getCursor());
-        crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
-        return [cursor, createPushIO({
-          ...deps, store, session, progress, assertUploadAllowed, shouldYield, onProgress,
-          syncCryptoContext: crypto, vaultId: token.vaultId, stalled: () => new PushNoProgressError(),
-          blobRetryCache,
-        })];
-      }, BigInt(unsigned(session.maxFileSizeBytes)), [...(options.priorityEntryIds ?? [])], deps.prepareConcurrency);
-    } finally {
+    const open: OpenPush = async () => {
+      if (deps.getSyncStore() !== store) throw new Error("Sync store changed during push.");
+      const rules = captureDeviceFileRulesVersion(() => deps.getDeviceFileRulesVersion?.());
+      const assertUploadAllowed = (path: string) => {
+        rules.assertCurrent();
+        if (deps.isDeviceFileExcluded?.(path)) throw new DeviceFileRulesChangedError();
+      };
+      await onProgress(progress.snapshot());
+      const token = await deps.getSyncToken();
+      const cursor = unsigned(await store.getCursor());
+      crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
+      return [cursor, createPushIO({
+        ...deps, store, session, progress, assertUploadAllowed, onProgress,
+        syncCryptoContext: crypto, vaultId: token.vaultId, stalled: () => new PushNoProgressError(),
+        blobRetryCache,
+      })];
+    };
+    const finish = async (blocked?: boolean) => {
       crypto?.dispose();
-    }
-    progress.seal();
-    await onProgress(progress.snapshot());
-    if (summary.blocked) deps.onBlockedSyncFilesChange?.();
-    return summary.result;
+      if (blocked === undefined) return;
+      progress.seal();
+      await onProgress(progress.snapshot());
+      if (blocked) deps.onBlockedSyncFilesChange?.();
+    };
+    return { open, finish, limit: BigInt(unsigned(session.maxFileSizeBytes)), concurrency: deps.prepareConcurrency };
   }
 
   async function listBlockedSyncFiles() {
@@ -301,7 +294,7 @@ export function bindPush(ops: () => Operations, host: RuntimeIO, deps: PushDeps)
     if (!store) throw new Error("Sync store is not initialized.");
     return ops().unblockUploads(syncStateCoordinator(store), stateStore(store), store, BigInt(unsigned(maxFileSizeBytes)));
   }
-  return { pushPendingMutations, listBlockedSyncFiles, unblockFileSizeBlockedMutations };
+  return { preparePush, listBlockedSyncFiles, unblockFileSizeBlockedMutations };
 }
 
 class PushNoProgressError extends Error {

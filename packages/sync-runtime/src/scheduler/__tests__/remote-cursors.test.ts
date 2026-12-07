@@ -13,11 +13,11 @@ describe("SyncAutoLoop remote cursors", () => {
     const autoLoop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 11) });
 
     await autoLoop.start();
-    await vi.waitFor(() => expect(sync.pullOnce).toHaveBeenCalled());
+    await vi.waitFor(() => expect(sync.onPull).toHaveBeenCalled());
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
-    expect(sync.pullOnce).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 11 }));
+    expect(sync.onPush).toHaveBeenCalledTimes(0);
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
+    expect(sync.onPull).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 11 }));
   });
 
   it("does not pull after reconnecting when the server cursor matches the local cursor", async ({
@@ -31,8 +31,8 @@ describe("SyncAutoLoop remote cursors", () => {
     await autoLoop.start();
     await Promise.resolve();
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(sync.onPush).toHaveBeenCalledTimes(0);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
 
   it("stops without reconnecting when the local cursor is ahead of the server", async ({ store, sync }) => {
@@ -47,8 +47,8 @@ describe("SyncAutoLoop remote cursors", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(openSession).toHaveBeenCalledTimes(1);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
-    expect(sync.pullOnce).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
+    expect(sync.onPull).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "cursor_ahead_of_server" });
   });
@@ -89,13 +89,13 @@ describe("SyncAutoLoop remote cursors", () => {
     useTestTimers();
     await store.setCursor(10);
     const cursorError = new SyncRealtimeError("cursor_ahead_of_server", "simulated cursor mismatch");
-    const pullOnce = vi.fn(async () => {
+    const onPull = vi.fn(async () => {
       throw cursorError;
     });
     const onError = vi.fn();
     const onTerminalStop = vi.fn();
     const autoLoop = sync.create({
-      pullOnce,
+      onPull,
       realtimeClient: createRealtimeClient(undefined, undefined, 10),
       syncRetryBaseDelayMs: 100,
       onError,
@@ -106,7 +106,7 @@ describe("SyncAutoLoop remote cursors", () => {
     autoLoop.requestPull();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(pullOnce).toHaveBeenCalledTimes(1);
+    expect(onPull).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(cursorError);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_history_mismatch", error: cursorError });
@@ -118,18 +118,18 @@ describe("SyncAutoLoop remote cursors", () => {
 
     await autoLoop.start();
     sync.callbacks[0]?.onCursorAdvanced(12);
-    await vi.waitFor(() => expect(sync.pullOnce).toHaveBeenCalled());
+    await vi.waitFor(() => expect(sync.onPull).toHaveBeenCalled());
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
-    expect(sync.pullOnce).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 0 }));
+    expect(sync.onPush).toHaveBeenCalledTimes(0);
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
+    expect(sync.onPull).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 0 }));
   });
 
   it("runs one follow-up pull for cursor notifications received during a pull", async ({ sync }) => {
     const autoLoop = sync.create();
     await autoLoop.start();
     const [socket] = sync.callbacks;
-    sync.pullOnce.mockImplementationOnce(async () => {
+    sync.onPull.mockImplementationOnce(async () => {
       socket.onCursorAdvanced(13);
       socket.onCursorAdvanced(14);
     });
@@ -137,7 +137,7 @@ describe("SyncAutoLoop remote cursors", () => {
     socket.onCursorAdvanced(12);
     await autoLoop.waitForInFlightDrain();
 
-    expect(sync.pullOnce).toHaveBeenCalledTimes(2);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPull).toHaveBeenCalledTimes(2);
+    expect(sync.onPush).not.toHaveBeenCalled();
   });
 });

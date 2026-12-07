@@ -8,7 +8,7 @@ import {
   SyncRealtimeError,
   type SyncRealtimeCallbacks,
 } from "../../realtime-contracts";
-import { createAutoLoop, createPushResult, createRealtimeClient, it } from "./helpers";
+import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 
 describe("SyncAutoLoop retry flow", () => {
   it("keeps an active realtime session open when resuming", async ({ sync }) => {
@@ -184,15 +184,15 @@ describe("SyncAutoLoop retry flow", () => {
 
   it("keeps realtime request closures out of user-visible error reporting", async ({ sync }) => {
     useTestTimers();
-    const pushPendingMutations = vi
+    const onPush = vi
       .fn()
       .mockRejectedValueOnce(
         new SyncRealtimeConnectionError("sync websocket closed before the request completed"),
       )
-      .mockResolvedValue(createPushResult());
+      .mockResolvedValue(undefined);
     const onError = vi.fn();
     const autoLoop = sync.create({
-      pushPendingMutations,
+      onPush,
       pushDebounceMs: 100,
       syncRetryBaseDelayMs: 1_000,
       syncRetryMaxDelayMs: 1_000,
@@ -204,25 +204,25 @@ describe("SyncAutoLoop retry flow", () => {
 
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(2);
+    expect(onPush).toHaveBeenCalledTimes(2);
   });
 
   it("retries a failed auto push with backoff", async ({ sync }) => {
     useTestTimers();
-    const pushPendingMutations = vi
+    const onPush = vi
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue(createPushResult());
+      .mockResolvedValue(undefined);
 
     const onError = vi.fn();
     const onIdle = vi.fn();
     const autoLoop = sync.create({
-      pushPendingMutations,
+      onPush,
       pushDebounceMs: 100,
       syncRetryBaseDelayMs: 1_000,
       syncRetryMaxDelayMs: 1_000,
@@ -236,18 +236,18 @@ describe("SyncAutoLoop retry flow", () => {
 
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onIdle).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(999);
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(1);
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(2);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(onPush).toHaveBeenCalledTimes(2);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
     expect(onIdle).toHaveBeenCalledTimes(1);
   });
 
@@ -268,85 +268,13 @@ describe("SyncAutoLoop retry flow", () => {
 
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(0);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(sync.onPush).toHaveBeenCalledTimes(0);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
     openSession.mockImplementation(sync.realtimeClient.openSession);
     await vi.advanceTimersByTimeAsync(3_000);
 
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries only pull when pull fails after a successful push", async ({ sync }) => {
-    useTestTimers();
-    const pushPendingMutations = vi.fn(async () => createPushResult({ shouldPullAfterPush: true }));
-    const pullOnce = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
-    const autoLoop = sync.create({
-      pushPendingMutations,
-      pullOnce,
-      pushDebounceMs: 100,
-      syncRetryBaseDelayMs: 1_000,
-      syncRetryMaxDelayMs: 1_000,
-    });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(pullOnce).toHaveBeenCalledTimes(1);
-    expect(pullOnce).toHaveBeenLastCalledWith(expect.objectContaining({ serverCursor: 0 }));
-
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(pullOnce).toHaveBeenCalledTimes(2);
-    expect(pullOnce).toHaveBeenLastCalledWith(expect.objectContaining({ serverCursor: 0 }));
-  });
-
-  it("pulls before retrying a push deferred by a stale revision", async ({ sync }) => {
-    useTestTimers();
-    const calls: string[] = [];
-    const pushPendingMutations = vi
-      .fn()
-      .mockImplementationOnce(async () => {
-        calls.push("push:stale");
-        return createPushResult({
-          cursor: 0,
-          mutationsPushed: 0,
-          mutationsRequeued: 1,
-          filesCreatedOrUpdated: 0,
-          shouldPullAfterPush: true,
-          hasMore: true,
-        });
-      })
-      .mockImplementationOnce(async () => {
-        calls.push("push:retry");
-        return createPushResult({
-          cursor: 2,
-          mutationsPushed: 1,
-          filesCreatedOrUpdated: 1,
-          shouldPullAfterPush: false,
-          hasMore: false,
-        });
-      });
-    const pullOnce = vi.fn(async () => {
-      calls.push("pull");
-    });
-    const onIdle = vi.fn();
-    const autoLoop = sync.create({ pushPendingMutations, pullOnce, pushDebounceMs: 100, onIdle });
-
-    await autoLoop.start();
-    onIdle.mockClear();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(calls).toEqual(["push:stale", "pull", "push:retry"]);
-    expect(pushPendingMutations).toHaveBeenCalledTimes(2);
-    expect(pullOnce).toHaveBeenCalledTimes(1);
-    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -367,7 +295,7 @@ describe("server pause terminal handling", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = createAutoLoop(store, {
       getSyncToken,
-      pullOnce: vi.fn(),
+      onPull: vi.fn(),
       onTerminalStop,
       onRemoteVaultUnavailable,
     });
@@ -388,7 +316,7 @@ describe("server pause terminal handling", () => {
     const onTerminalStop = vi.fn();
     const onError = vi.fn();
     const autoLoop = sync.create({
-      pullOnce: vi.fn(),
+      onPull: vi.fn(),
       realtimeClient: createRealtimeClient((next) => callbacks.push(next)),
       onTerminalStop,
       onError,
@@ -400,7 +328,7 @@ describe("server pause terminal handling", () => {
     autoLoop.notifyLocalChange();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(callbacks).toHaveLength(1);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
     expect(onTerminalStop).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
   });
@@ -414,20 +342,19 @@ describe("server pause terminal handling", () => {
     const mutation = { entryId: "note", mutationId: "local-edit", baseRevision: 3,
       op: "upsert" as const, blobId: "local-blob", hash: "local-hash", encryptedMetadata: "encrypted", createdAt: 1 };
     await store.markEntryDirty(mutation);
-    const pushPendingMutations = vi.fn(async () => {
+    const onPush = vi.fn(async () => {
       if (direction === "push") throw error;
-      return createPushResult();
     });
-    const pullOnce = vi.fn(async () => {
+    const onPull = vi.fn(async () => {
       if (direction === "pull") throw error;
     });
     const onTerminalStop = vi.fn();
-    const autoLoop = createAutoLoop(store, { pushPendingMutations, pullOnce, onTerminalStop });
+    const autoLoop = createAutoLoop(store, { onPush, onPull, onTerminalStop });
     await autoLoop.start();
     expect(await autoLoop.syncNow()).toBe(false);
-    const calls = [pushPendingMutations.mock.calls.length, pullOnce.mock.calls.length];
+    const calls = [onPush.mock.calls.length, onPull.mock.calls.length];
     await vi.advanceTimersByTimeAsync(300_000);
-    expect([pushPendingMutations.mock.calls.length, pullOnce.mock.calls.length]).toEqual(calls);
+    expect([onPush.mock.calls.length, onPull.mock.calls.length]).toEqual(calls);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
     expect(autoLoop.isActive()).toBe(false);
     expect(await store.getDirtyEntryMutation("note")).toEqual(mutation);

@@ -15,8 +15,6 @@ use wasm_bindgen_futures::JsFuture;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./push-ports').PushIO")]
     pub type Io;
-    #[wasm_bindgen(typescript_type = "import('./push-ports').PushSummary")]
-    pub type Summary;
     #[wasm_bindgen(method, getter)]
     fn writer(this: &Io) -> crate::local::Io;
     #[wasm_bindgen(method,getter,js_name=checkHidden)]
@@ -44,8 +42,6 @@ extern "C" {
     fn store(this: &Io) -> super::acceptance::Store;
     #[wasm_bindgen(method, getter)]
     fn crypto(this: &Io) -> super::acceptance::Crypto;
-    #[wasm_bindgen(method, catch)]
-    fn interrupted(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
     fn pressure(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -185,7 +181,8 @@ struct Adapter<'a> {
     writer: crate::local::Io,
     uploads: &'a Uploads,
     vault: String,
-    state: &'a crate::coordinator::StateCoordinator,
+    state: &'a sync_runtime::coordinator::Coordinator,
+    interrupt: &'a dyn Fn() -> Result<bool, JsValue>,
     owners: crate::coordinator::Io,
     store: super::acceptance::Store,
     io: Io,
@@ -197,7 +194,7 @@ impl Adapter<'_> {
     ) -> Workspace<'_, super::acceptance::Store, crate::coordinator::Io, Io, crate::local::Io> {
         Workspace {
             writer: &self.writer,
-            state: &self.state.0,
+            state: self.state,
             owners: &self.owners,
             store: &self.store,
             files: &self.io,
@@ -259,7 +256,7 @@ impl Upload for Adapter<'_> {
 
 impl QueueIo for Adapter<'_> {
     fn interrupted(&self) -> Result<bool, JsValue> {
-        self.io.interrupted()
+        (self.interrupt)()
     }
     fn memory_waiting(&self) -> Result<bool, JsValue> {
         self.io.pressure()
@@ -370,7 +367,7 @@ impl Commit for Adapter<'_> {
             blobs.push(self.io.merge_base(&file.handle, now)?);
         }
         super::acceptance::apply_accepted_push_batch(
-            &self.state.0,
+            self.state,
             &self.owners,
             &self.store,
             &self.io.crypto(),
@@ -392,44 +389,83 @@ impl Commit for Adapter<'_> {
     }
 }
 
-use crate::operations::Operations;
+use crate::operations::{Host, Operations};
+use js_sys::Function;
+
 #[wasm_bindgen]
-impl Operations {
-    #[wasm_bindgen(js_name=pushPending)]
-    pub async fn push_pending(
+extern "C" {
+    #[wasm_bindgen(typescript_type = "import('./operation-ports').PushWork")]
+    pub type PushWork;
+    #[wasm_bindgen(method, getter)]
+    fn limit(this: &PushWork) -> u64;
+    #[wasm_bindgen(method, getter)]
+    fn concurrency(this: &PushWork) -> Option<f64>;
+    #[wasm_bindgen(method, catch)]
+    async fn open(this: &PushWork) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn finish(this: &PushWork, blocked: Option<bool>) -> Result<(), JsValue>;
+}
+
+impl PushWork {
+    pub(crate) async fn execute(
         &self,
-        state: &crate::coordinator::StateCoordinator,
-        host: &crate::operations::Host,
-        #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPush")]
-        open: js_sys::Function,
-        limit: u64,
+        core: &sync_runtime::operations::Operations,
+        host: &Host,
+        state: &sync_runtime::coordinator::Coordinator,
         priority: Vec<String>,
-        concurrency: Option<f64>,
-    ) -> Result<Summary, JsValue> {
-        let workers = concurrency.map(|n| if n.is_finite() { n as usize } else { 1 });
-        let report = self
-            .core
+        interrupt: impl Fn() -> Result<bool, JsValue>,
+    ) -> Result<PushResult, JsValue> {
+        let workers = self
+            .concurrency()
+            .map(|n| if n.is_finite() { n as usize } else { 1 });
+        let result = core
             .push(host, priority, workers, async || {
-                let pair = Array::from(
-                    &JsFuture::from(Promise::resolve(&open.call0(&JsValue::UNDEFINED)?)).await?,
-                );
+                let pair = Array::from(&self.open().await?);
                 let cursor = decode(&pair.get(0))?;
                 let io: Io = pair.get(1).unchecked_into();
                 Ok((
                     cursor,
                     Adapter {
                         writer: io.writer(),
-                        uploads: &self.core.uploads,
+                        uploads: &core.uploads,
                         vault: io.vault(),
                         state,
+                        interrupt: &interrupt,
                         owners: io.owners(),
                         store: io.store(),
                         io,
-                        limit,
+                        limit: self.limit(),
                     },
                 ))
             })
+            .await;
+        // Always release the per-push key. Only successful pushes seal progress.
+        self.finish(result.as_ref().ok().map(|report| report.blocked))
             .await?;
-        Ok(encode(&report)?.unchecked_into())
+        Ok(result?.result)
+    }
+}
+
+#[wasm_bindgen]
+impl Operations {
+    #[wasm_bindgen(js_name=pushPending,unchecked_return_type="import('./push-ports').PushPendingMutationsResult")]
+    pub async fn push_pending(
+        &self,
+        host: &Host,
+        state: &crate::coordinator::StateCoordinator,
+        work: PushWork,
+        priority: Vec<String>,
+        #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] interrupt: Option<
+            Function,
+        >,
+    ) -> Result<JsValue, JsValue> {
+        encode(
+            &work
+                .execute(&self.core, host, &state.0, priority, || match &interrupt {
+                    Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
+                    None => Ok(false),
+                })
+                .await?,
+        )
     }
 }

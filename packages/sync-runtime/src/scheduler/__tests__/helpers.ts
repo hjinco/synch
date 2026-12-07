@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import type { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { it as storeTest } from "../../test-support/memory/store-test";
-import { createToken } from "../../test-support/fixtures/sync";
+import { createToken, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import type {
   CommitMutationPayload,
   SyncRealtimeCallbacks,
@@ -10,23 +10,20 @@ import type {
 } from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "../adapter";
-import type { PushPendingMutationsResult } from "../contracts";
+import { syncStateCoordinator } from "../../state/coordination";
+import type { SyncStore } from "../../store/ports";
+import { bindPull } from "../../runtime/pull-io";
+import { bindPush, type PushDeps } from "../../runtime/push-io";
+import { lazyOperations } from "../../wasm/runtime";
+import { isolatedHost } from "../../test-support/operations";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { createVaultAdapter } from "../../test-support/memory/recording-vault";
 
-export function createPushResult(
-  overrides: Partial<PushPendingMutationsResult> = {},
-): PushPendingMutationsResult {
-  return {
-    cursor: 1,
-    mutationsPushed: 1,
-    mutationsRequeued: 0,
-    filesCreatedOrUpdated: 1,
-    filesDeleted: 0,
-    conflictsCreated: 0,
-    shouldPullAfterPush: false,
-    hasMore: false,
-    ...overrides,
-  };
-}
+export type LoopOptions = Partial<SyncAutoLoopDeps> & {
+  pushDeps?: PushDeps;
+  onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
+  onPush?: (session: SyncRealtimeSession) => Promise<unknown>;
+};
 
 export function createRealtimeClient(
   onOpen?: (callbacks: SyncRealtimeCallbacks) => void,
@@ -38,8 +35,8 @@ export function createRealtimeClient(
       onOpen?.(callbacks);
       const session: SyncRealtimeSession = testSession({
         serverCursor,
-        async listEntryStates() {
-          return { targetCursor: 0, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+        async listEntryStates(request) {
+          return { targetCursor: Math.max(serverCursor, request.sinceCursor), totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
         },
         async commitMutation(_mutation: CommitMutationPayload) {
           return { cursor: 1, entryId: "entry-1", revision: 1 };
@@ -64,18 +61,45 @@ export function createRealtimeClient(
 }
 
 export function createAutoLoop(
-  store: ReturnType<SyncAutoLoopDeps["getSyncStore"]>,
-  options: Partial<SyncAutoLoopDeps> = {},
+  store: SyncStore | null,
+  options: LoopOptions = {},
 ) {
+  const ops = lazyOperations();
+  const { onPull, onPush, pushDeps, ...overrides } = options;
+  if (store) ops().attachState(syncStateCoordinator(store));
+  const vault = createVaultAdapter();
+  const shared = {
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    contentRuntime: createTestContentRuntime(),
+  };
+  const pull = bindPull(ops, {
+    ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
+    blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
+  });
+  const push = pushDeps && bindPush(ops, pushDeps);
   return new SyncAutoLoop({
     getSyncStore: () => store,
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
-    pullOnce: vi.fn(async () => {}),
-    pushPendingMutations: vi.fn(async () => createPushResult()),
     realtimeClient: createRealtimeClient(),
-    ...options,
-  });
+    pipeline: {
+      host: isolatedHost,
+      begin: () => ({ report: async () => {}, finish: async () => {} }),
+      preparePull: (session, report) => pull.preparePull({
+        async listEntryStates(request) {
+          await onPull?.(session);
+          return session.listEntryStates(request);
+        },
+      }, report),
+      preparePush: push?.preparePush ?? ((session, report) => bindPush(ops, {
+        ...shared, fileReader: vault,
+        getSyncToken: async () => { await onPush?.(session); return createToken(); },
+        blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
+      }).preparePush(session, report)),
+    },
+    ...overrides,
+  }, ops);
 }
 
 export { createToken };
@@ -100,17 +124,17 @@ function autoSyncFixture(
   onFinish: (loop: SyncAutoLoop) => void,
 ) {
   const connection = observeSessions();
-  const pullOnce = vi.fn(async () => {});
-  const pushPendingMutations = vi.fn(async () => createPushResult());
+  const onPull = vi.fn(async () => {});
+  const onPush = vi.fn(async () => {});
   return {
     ...connection,
-    pullOnce,
-    pushPendingMutations,
-    create(options: Partial<SyncAutoLoopDeps> = {}) {
+    onPull,
+    onPush,
+    create(options: LoopOptions = {}) {
       const loop = createAutoLoop(store, {
         realtimeClient: connection.realtimeClient,
-        pullOnce,
-        pushPendingMutations,
+        onPull,
+        onPush,
         ...options,
       });
       onFinish(loop);

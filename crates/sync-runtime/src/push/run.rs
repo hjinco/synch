@@ -37,7 +37,7 @@ pub struct Stale {
     pub base_revision: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushResult {
     pub cursor: u64,

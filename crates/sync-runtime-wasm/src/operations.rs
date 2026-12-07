@@ -15,6 +15,7 @@ pub struct Operations {
     pub(crate) core: Rc<operations::Operations>,
     pub(crate) links:
         Rc<sync_runtime::scheduler::connection::Connections<crate::connection::Socket>>,
+    pub(crate) state: Rc<RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
     pub(crate) disposal: RefCell<Option<Promise>>,
     rules: RefCell<Option<(String, Rc<operations::FileSelection>)>>,
 }
@@ -46,6 +47,15 @@ impl Operations {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[wasm_bindgen(js_name=attachState)]
+    pub fn attach_state(&self, state: &StateCoordinator) {
+        self.state.replace(Some(state.0.clone()));
+    }
+    #[wasm_bindgen(js_name=detachState)]
+    pub fn detach_state(&self) {
+        self.state.take();
     }
 
     #[wasm_bindgen(getter)]
@@ -156,10 +166,10 @@ impl Operations {
         &self,
         host: &Host,
         state: &StateCoordinator,
-        #[wasm_bindgen(unchecked_param_type = "'scheduled' | 'readOnly' | 'history'")]
-        mode: JsValue,
         #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPull")]
         open: Function,
+        #[wasm_bindgen(unchecked_param_type = "'scheduled' | 'readOnly' | 'history'")]
+        mode: JsValue,
     ) -> Result<JsValue, JsValue> {
         encode(
             &self
@@ -168,15 +178,14 @@ impl Operations {
                 .await?,
         )
     }
-
     #[wasm_bindgen(js_name=recoverEntryStates)]
     pub async fn recover_entries(
         &self,
         host: &Host,
         state: &StateCoordinator,
-        ids: Vec<String>,
         #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPull")]
         open: Function,
+        ids: Vec<String>,
     ) -> Result<(), JsValue> {
         self.core
             .recover_entries(host, state.0.clone(), ids, || open_pull(&open))
@@ -247,7 +256,9 @@ pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
         .map_err(|_| js_sys::Error::new("Invalid path rules").into())
 }
 
-fn open_pull(open: &Function) -> Result<(pull::Io, sync_runtime::pull::Options), JsValue> {
+pub(crate) fn open_pull(
+    open: &Function,
+) -> Result<(pull::Io, sync_runtime::pull::Options), JsValue> {
     let pair = js_sys::Array::from(&open.call0(&JsValue::UNDEFINED)?);
     Ok((pair.get(0).unchecked_into(), decode(pair.get(1))?))
 }

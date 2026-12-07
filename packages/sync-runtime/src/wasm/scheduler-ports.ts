@@ -1,6 +1,16 @@
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncRealtimeSession } from "../realtime-contracts";
-import type { PushPendingMutationsResult } from "./push-ports";
+import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
+import type { OpenPull, PushWork, RuntimeIO } from "./operation-ports";
+
+type Report = (progress: SyncOperationProgress) => Promise<void>;
+
+export interface SyncPipeline {
+  host: RuntimeIO;
+  begin(kind: "pull" | "push"): { report: Report; finish(): Promise<void> };
+  preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
+  preparePush(session: SyncRealtimeSession, report: Report): PushWork;
+}
 
 export type TerminalError =
   | { type: "sync_paused"; error: Error }
@@ -25,13 +35,11 @@ interface SchedulerIO {
   scan(): Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>;
   changed(): void;
   scanError(error: unknown): void;
-  pull(session: SyncRealtimeSession): Promise<unknown>;
-  push(session: SyncRealtimeSession, run: bigint, priority: string[]): Promise<PushPendingMutationsResult>;
+  pipeline: SyncPipeline;
   quota(): Promise<void>;
   stopQuota(): void;
   revision(id: string): Promise<number | null>;
   deferred(id: string): Promise<boolean>;
-  recover(session: SyncRealtimeSession, ids: string[]): Promise<boolean>;
   stale(): Error;
   priority(error: unknown): readonly string[] | undefined;
   reportSync(error: unknown): void;
@@ -75,5 +83,4 @@ export interface IsolatedIO {
 export interface ReplicaIO extends IsolatedIO {
   dirty(): Promise<boolean>;
   blocked(reason: "file_too_large" | "incompatible_path"): Promise<boolean>;
-  pull(session: SyncRealtimeSession): Promise<unknown>;
 }

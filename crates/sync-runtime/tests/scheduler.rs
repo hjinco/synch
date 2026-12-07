@@ -148,7 +148,10 @@ mod driver {
     use sync_runtime::{
         operations::Operations,
         push::service::Stale,
-        scheduler::{Control, Driver, Pushed, Retry, Runtime, Timer, drain, lifecycle::Changes},
+        scheduler::{
+            Control, Driver, PushResult, Retry, Runtime, StopReason, Timer, drain,
+            lifecycle::Changes,
+        },
     };
     type Result<T> = std::result::Result<T, &'static str>;
 
@@ -163,6 +166,13 @@ mod driver {
         restart: Cell<bool>,
         resolved: Cell<bool>,
         can_resolve: Cell<bool>,
+        resolve_on_pull: Cell<bool>,
+        fail_pull: Cell<bool>,
+        recovery_error: Cell<Option<&'static str>>,
+        results: RefCell<std::collections::VecDeque<PushResult>>,
+        priorities: RefCell<Vec<Vec<String>>>,
+        retries: RefCell<Vec<(u32, f64)>>,
+        pause_push_at: Cell<usize>,
     }
     impl Control for Host {
         type Error = &'static str;
@@ -218,6 +228,12 @@ mod driver {
         }
         async fn pull(&self, _: &()) -> Result<()> {
             self.calls.borrow_mut().push("pull");
+            if self.fail_pull.replace(false) {
+                return Err("offline");
+            }
+            if self.resolve_on_pull.get() {
+                self.resolved.set(true);
+            }
             std::future::poll_fn(|_| {
                 if self.pause.get() {
                     std::task::Poll::Pending
@@ -228,26 +244,29 @@ mod driver {
             .await;
             Ok(())
         }
-        async fn push(&self, _: &(), _: u64, _: Vec<String>) -> Result<Pushed> {
+        async fn push(&self, _: &(), _: u64, priority: Vec<String>) -> Result<PushResult> {
             self.calls.borrow_mut().push("push");
+            self.priorities.borrow_mut().push(priority);
+            std::future::poll_fn(|_| {
+                if self.pause_push_at.get() == self.priorities.borrow().len() {
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+            .await;
             if self.restart.get() {
                 let mut s = self.ops.schedule.borrow_mut();
                 s.stop();
                 s.start().unwrap();
                 s.queue(Work::Pull);
             }
-            Ok(Pushed {
-                has_more: false,
-                should_pull_after_push: false,
-                stop_reason: None,
-                stale_mutations: vec![Stale {
-                    entry_id: "note".into(),
-                    base_revision: 3,
-                }],
-            })
+            Ok(self.results.borrow_mut().pop_front().unwrap_or_else(stale))
         }
         async fn quota(&self, _: u64) -> Result<()> {
-            panic!("unexpected quota")
+            self.calls.borrow_mut().push("quota");
+            self.ops.stop_sync(self);
+            Ok(())
         }
         async fn base(&self, _: &str) -> Result<Option<u64>> {
             Ok(Some(if self.resolved.get() { 4 } else { 3 }))
@@ -255,11 +274,14 @@ mod driver {
         async fn deferred(&self, _: &str) -> Result<bool> {
             Ok(false)
         }
-        async fn recover(&self, _: &(), ids: Vec<String>) -> Result<bool> {
+        async fn recover(&self, _: &(), ids: Vec<String>) -> Result<()> {
             assert_eq!(ids, ["note"]);
             self.calls.borrow_mut().push("recover");
+            if let Some(error) = self.recovery_error.get() {
+                return Err(error);
+            }
             self.resolved.set(self.can_resolve.get());
-            Ok(true)
+            Ok(())
         }
         fn stale(&self) -> Self::Error {
             "stale"
@@ -269,20 +291,51 @@ mod driver {
         fn terminal(&self, _: &&'static str) -> Result<bool> {
             Ok(false)
         }
-        fn priority(&self, _: &&'static str) -> Result<Option<Vec<String>>> {
-            Ok(None)
+        fn priority(&self, error: &&'static str) -> Result<Option<Vec<String>>> {
+            Ok((*error == "dependency").then(|| vec!["owner".into()]))
         }
         fn report(&self, error: &&'static str) -> Result<()> {
             self.calls.borrow_mut().push(error);
             Ok(())
         }
         fn retry(&self, retry: Retry) -> Result<()> {
-            assert_eq!(retry.delay_ms, 100.);
+            self.retries
+                .borrow_mut()
+                .push((retry.attempt, retry.delay_ms));
             self.calls.borrow_mut().push("retry");
             Ok(())
         }
     }
+    fn stale() -> PushResult {
+        PushResult {
+            stale_mutations: vec![Stale {
+                entry_id: "note".into(),
+                base_revision: 3,
+            }],
+            ..Default::default()
+        }
+    }
+    fn stale_batch() -> PushResult {
+        PushResult {
+            has_more: true,
+            should_pull_after_push: true,
+            ..stale()
+        }
+    }
     impl Host {
+        fn live(&self) {
+            self.start();
+            self.ops.schedule.borrow_mut().dispatch(Event::Connected);
+        }
+        fn run(&self) {
+            assert_eq!(self.ops.wait_sync(self).now_or_never(), Some(Ok(())));
+        }
+        fn retry_now(&self) {
+            assert!(self.armed(Timer::SyncRetry));
+            self.timer(Timer::SyncRetry, None);
+            assert_eq!(self.ops.retry_due(self).now_or_never(), Some(Ok(())));
+        }
+
         fn start(&self) -> u64 {
             let mut s = self.ops.schedule.borrow_mut();
             s.start().unwrap();
@@ -419,5 +472,162 @@ mod driver {
         assert!(h.timers.borrow().is_empty());
         assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
         assert_eq!(*h.calls.borrow(), ["changed", "scheduled"]);
+    }
+
+    #[test]
+    fn follow_up_push_keeps_waiters_until_the_last_batch() {
+        let h = Host::default();
+        h.live();
+        h.results.borrow_mut().extend([
+            PushResult {
+                has_more: true,
+                ..Default::default()
+            },
+            PushResult::default(),
+        ]);
+        h.pause_push_at.set(2);
+        let mut first = Box::pin(h.ops.wait_sync(&h));
+        let mut joined = Box::pin(h.ops.wait_sync(&h));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(joined.as_mut().now_or_never().is_none());
+        assert_eq!(*h.calls.borrow(), ["connect", "push", "connect", "push"]);
+        h.pause_push_at.set(0);
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(joined.as_mut().now_or_never().is_none());
+        assert_eq!(first.now_or_never(), Some(Ok(())));
+        assert_eq!(joined.now_or_never(), Some(Ok(())));
+        assert_eq!(h.calls.borrow().last(), Some(&"idle"));
+        assert!(!h.ops.sync_busy());
+    }
+
+    #[test]
+    fn quota_stops_once_and_an_obsolete_quota_cannot_stop_a_restart() {
+        for restart in [false, true] {
+            let h = Host::default();
+            h.live();
+            h.restart.set(restart);
+            h.results.borrow_mut().push_back(PushResult {
+                has_more: true,
+                should_pull_after_push: true,
+                stop_reason: Some(StopReason::StorageQuotaExceeded),
+                ..Default::default()
+            });
+            h.run();
+            assert_eq!(h.ops.schedule.borrow().active(), restart);
+            assert_eq!(h.calls.borrow().contains(&"quota"), !restart);
+            assert_eq!(h.priorities.borrow().len(), 1);
+            assert!(h.timers.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_follow_up_pull_retries_only_the_pull() {
+        let h = Host::default();
+        h.live();
+        h.fail_pull.set(true);
+        h.results.borrow_mut().push_back(PushResult {
+            should_pull_after_push: true,
+            ..Default::default()
+        });
+        h.run();
+        h.retry_now();
+        assert_eq!(
+            *h.calls.borrow(),
+            [
+                "connect",
+                "push",
+                "pull",
+                "offline",
+                "retry",
+                "scheduled",
+                "connect",
+                "pull",
+                "idle"
+            ]
+        );
+    }
+
+    #[test]
+    fn stale_push_pulls_then_recovers_only_if_the_old_base_is_still_pending() {
+        for resolved in [false, true] {
+            let h = Host::default();
+            h.live();
+            h.resolve_on_pull.set(resolved);
+            h.can_resolve.set(true);
+            h.results
+                .borrow_mut()
+                .extend([stale_batch(), PushResult::default()]);
+            h.run();
+            let mut expected = vec!["connect", "push", "pull"];
+            if !resolved {
+                expected.push("recover");
+            }
+            expected.extend(["connect", "push", "idle"]);
+            assert_eq!(*h.calls.borrow(), expected);
+            assert!(h.retries.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn unresolved_or_failed_recovery_preserves_backoff_across_notifications_and_other_commits() {
+        for error in [None, Some("offline")] {
+            let h = Host::default();
+            h.live();
+            h.recovery_error.set(error);
+            for cursor in 100..104 {
+                h.results.borrow_mut().push_back(PushResult {
+                    cursor,
+                    mutations_pushed: 1,
+                    ..stale_batch()
+                });
+            }
+            h.run();
+            assert_eq!(h.ops.request_pull(&h).now_or_never(), Some(Ok(())));
+            assert_eq!(h.ops.push_due(&h).now_or_never(), Some(Ok(())));
+            assert_eq!(h.priorities.borrow().len(), 1);
+            for _ in 0..3 {
+                h.retry_now();
+            }
+            assert_eq!(
+                *h.retries.borrow(),
+                [(1, 100.), (2, 200.), (3, 400.), (4, 500.)]
+            );
+            assert!(!h.calls.borrow().contains(&"idle"));
+            assert!(h.ops.schedule.borrow().status().pending_push);
+            h.recovery_error.set(None);
+            h.can_resolve.set(true);
+            h.results
+                .borrow_mut()
+                .extend([stale_batch(), PushResult::default()]);
+            h.retry_now();
+            assert_eq!(h.calls.borrow().last(), Some(&"idle"));
+            assert!(h.timers.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn recovery_dependency_stays_first_until_resolved() {
+        let h = Host::default();
+        h.live();
+        h.results.borrow_mut().extend([
+            stale_batch(),
+            stale_batch(),
+            stale_batch(),
+            stale_batch(),
+            PushResult::default(),
+        ]);
+        h.run();
+        h.recovery_error.set(Some("dependency"));
+        h.retry_now();
+        h.retry_now();
+        assert_eq!(*h.retries.borrow(), [(1, 100.), (2, 200.), (3, 400.)]);
+        h.recovery_error.set(None);
+        h.can_resolve.set(true);
+        h.retry_now();
+        let priorities = h.priorities.borrow();
+        assert_eq!(priorities[2], ["owner"]);
+        assert_eq!(priorities[3], ["owner"]);
+        assert_eq!(h.calls.borrow().last(), Some(&"idle"));
+        assert!(h.timers.borrow().is_empty());
     }
 }

@@ -1,12 +1,13 @@
 import { testPush } from "../../test-support/operations";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { useTestTimers } from "../../test-support/clock/timers";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncAutoLoop } from "../../scheduler/adapter";
-import { createRealtimeClient } from "../../scheduler/__tests__/helpers";
+import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
+import { createAutoLoop, createRealtimeClient } from "../../scheduler/__tests__/helpers";
 import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
 
 async function fixture(count: number) {
@@ -67,6 +68,74 @@ describe("continuous push", () => {
     }
   });
 
+  it("targets stale entries and preserves backoff when a newer edit has the same base", async () => {
+    useTestTimers();
+    const { store, deps } = await fixture(1);
+    const onRetryScheduled = vi.fn();
+    const requests: (string[] | undefined)[] = [];
+    const realtimeClient = createRealtimeClient(undefined, session => {
+      const list = session.listEntryStates.bind(session);
+      session.listEntryStates = request => {
+        requests.push(request.entryIds);
+        return list(request);
+      };
+      session.commitMutations = async mutations => ({
+        cursor: 0,
+        results: mutations.map(({ mutationId, entryId, baseRevision }) => ({
+          status: "rejected" as const, code: "stale_revision", message: "stale",
+          mutationId, entryId, expectedBaseRevision: baseRevision + 1, receivedBaseRevision: baseRevision,
+        })),
+      });
+    });
+    const loop = createAutoLoop(store, {
+      realtimeClient, onRetryScheduled,
+      pushDeps: { ...deps, blobClient: { async uploadBlob() {} } },
+    });
+    try {
+      await loop.start();
+      loop.notifyLocalChange();
+      loop.flushDebouncedPush();
+      await loop.waitForInFlightDrain();
+      expect(requests).toEqual([undefined, ["entry-0"]]);
+      expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
+      const pending = await store.getDirtyEntryMutation("entry-0");
+      if (!pending) throw new Error("Missing pending edit");
+      await store.replaceDirtyEntry({ ...pending, mutationId: "newer-edit" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await loop.waitForInFlightDrain();
+      expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
+      expect(await store.getDirtyEntryMutation("entry-0")).toMatchObject({
+        mutationId: "newer-edit", baseRevision: pending.baseRevision,
+      });
+    } finally {
+      loop.stop();
+      await store.close();
+    }
+  });
+
+  it("stops the scheduler on a real quota rejection and keeps the mutation pending", async () => {
+    const { store, deps } = await fixture(1);
+    const onTerminalStop = vi.fn();
+    const uploadBlob = vi.fn(async () => {
+      throw new SyncBlobUploadError(413, "quota_exceeded", "quota exceeded");
+    });
+    const loop = createAutoLoop(store, {
+      pushDeps: { ...deps, blobClient: { uploadBlob } },
+      onTerminalStop,
+    });
+    try {
+      await loop.start();
+      expect(await loop.syncNow()).toBe(false);
+      expect(loop.isActive()).toBe(false);
+      expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
+      expect(uploadBlob).toHaveBeenCalledOnce();
+      expect(await store.listDirtyEntries()).toHaveLength(1);
+    } finally {
+      loop.stop();
+      await store.close();
+    }
+  });
+
   it.each(["pull", "stop"] as const)(
     "joins started work before %s and preserves the remaining queue",
     async (action) => {
@@ -75,7 +144,7 @@ describe("continuous push", () => {
       let started = 0;
       let completed = 0;
       let pulled = false;
-      const service = testPush({
+      const pushDeps = {
         ...deps,
         blobClient: {
           async uploadBlob() {
@@ -84,16 +153,15 @@ describe("continuous push", () => {
           },
         },
         onFileSyncCompleted() { completed++; },
-      });
-      const loop = new SyncAutoLoop({
+      };
+      const loop = createAutoLoop(store, {
         ...deps,
         getApiBaseUrl: () => "http://127.0.0.1:8787",
         realtimeClient: createRealtimeClient(undefined, (next) => {
           next.commitMutations = session.commitMutations;
         }),
-        pushPendingMutations: (next, shouldYield) =>
-          service.pushPendingMutations(next, ignoreProgress, shouldYield),
-        async pullOnce() {
+        pushDeps,
+        async onPull() {
           expect(started).toBe(12);
           expect(completed).toBe(12);
           expect(await store.getCursor()).toBe(12);

@@ -1,3 +1,4 @@
+import { syncStateCoordinator } from "../state/coordination";
 import { recordChange } from "./local-events";
 import type {
   DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor,
@@ -32,6 +33,7 @@ export class SyncRuntime {
   }
 
   setStore(store: SyncStore): void {
+    this.services.ops().attachState(syncStateCoordinator(store));
     this.syncStore = store;
   }
 
@@ -41,6 +43,7 @@ export class SyncRuntime {
 
   detachStore(): SyncStore | null {
     const store = this.syncStore;
+    if (store) this.services.ops().detachState();
     this.syncStore = null;
     return store;
   }

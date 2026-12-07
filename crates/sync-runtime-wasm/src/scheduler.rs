@@ -3,12 +3,16 @@ use crate::{
     local::{decode, encode},
     operations::Operations,
 };
-use js_sys::Promise;
+use crate::{
+    operations::{Host as RuntimeHost, open_pull},
+    push::PushWork,
+};
+use js_sys::{Function, Promise};
 use std::rc::Rc;
 use sync_runtime::{
     operations,
     scheduler::{
-        self, Control, Driver, Pushed, Timer,
+        self, Control, Driver, PushResult, Timer,
         connection::{Connections, Host},
     },
 };
@@ -46,10 +50,30 @@ extern "C" {
     fn changed(this: &Io);
     #[wasm_bindgen(method,js_name=scanError)]
     fn scan_error(this: &Io, error: JsValue);
+    #[wasm_bindgen(method, getter)]
+    fn pipeline(this: &Io) -> Pipeline;
+    pub type Pipeline;
+    #[wasm_bindgen(method, getter)]
+    fn host(this: &Pipeline) -> RuntimeHost;
     #[wasm_bindgen(method, catch)]
-    async fn pull(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
+    fn begin(this: &Pipeline, kind: &str) -> Result<Activity, JsValue>;
+    pub type Activity;
+    #[wasm_bindgen(method, getter)]
+    fn report(this: &Activity) -> Function;
     #[wasm_bindgen(method, catch)]
-    async fn push(this: &Io, socket: &Socket, run: u64, ids: JsValue) -> Result<JsValue, JsValue>;
+    async fn finish(this: &Activity) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,catch,js_name=preparePull)]
+    fn prepare_pull(
+        this: &Pipeline,
+        socket: &Socket,
+        report: Function,
+    ) -> Result<Function, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=preparePush)]
+    fn prepare_push(
+        this: &Pipeline,
+        socket: &Socket,
+        report: Function,
+    ) -> Result<PushWork, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn quota(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=stopQuota)]
@@ -58,8 +82,6 @@ extern "C" {
     async fn revision(this: &Io, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn deferred(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn recover(this: &Io, socket: &Socket, ids: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -82,6 +104,7 @@ fn name(timer: Timer) -> &'static str {
 #[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) core: Rc<operations::Operations>,
+    state: Rc<std::cell::RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
     pub(crate) links: Rc<Connections<Socket>>,
     pub(crate) io: Io,
 }
@@ -149,6 +172,45 @@ impl Control for Run {
     }
 }
 
+impl Run {
+    // Capture the store's shared coordinator before opening the operation.
+    // A later store switch must not redirect an in-flight batch to a new queue.
+    fn state(&self) -> Result<sync_runtime::coordinator::Coordinator, JsValue> {
+        self.state
+            .borrow()
+            .clone()
+            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
+    }
+
+    async fn activity<T>(
+        &self,
+        kind: &str,
+        work: impl AsyncFnOnce(&Pipeline, Function) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        let pipeline = self.io.pipeline();
+        let activity = pipeline.begin(kind)?;
+        let result = work(&pipeline, activity.report()).await;
+        activity.finish().await?;
+        result
+    }
+
+    pub(crate) async fn pull_session(
+        &self,
+        session: &Socket,
+        mode: operations::PullMode,
+    ) -> Result<(), JsValue> {
+        self.activity("pull", async |p, report| {
+            let state = self.state()?;
+            let open = p.prepare_pull(session, report)?;
+            self.core
+                .pull(&p.host(), state, mode, || open_pull(&open))
+                .await
+                .map(drop)
+        })
+        .await
+    }
+}
+
 impl Driver for Run {
     type Session = Socket;
     async fn connect(&self) -> Result<Option<Socket>, JsValue> {
@@ -156,15 +218,24 @@ impl Driver for Run {
         Ok(self.links.session())
     }
     async fn pull(&self, session: &Socket) -> Result<(), JsValue> {
-        self.io.pull(session).await.map(drop)
+        self.pull_session(session, operations::PullMode::Scheduled)
+            .await
     }
     async fn push(
         &self,
         session: &Socket,
         run: u64,
         priority: Vec<String>,
-    ) -> Result<Pushed, JsValue> {
-        decode(self.io.push(session, run, encode(&priority)?).await?)
+    ) -> Result<PushResult, JsValue> {
+        self.activity("push", async |p, report| {
+            let state = self.state()?;
+            p.prepare_push(session, report)?
+                .execute(&self.core, &p.host(), &state, priority, || {
+                    Ok(self.core.schedule.borrow().should_yield_push(run))
+                })
+                .await
+        })
+        .await
     }
     async fn quota(&self, run: u64) -> Result<(), JsValue> {
         let result = self.io.quota().await;
@@ -180,8 +251,15 @@ impl Driver for Run {
     async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
         decode(self.io.deferred(id).await?)
     }
-    async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<bool, JsValue> {
-        decode(self.io.recover(session, encode(&ids)?).await?)
+    async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
+        self.activity("pull", async |p, report| {
+            let state = self.state()?;
+            let open = p.prepare_pull(session, report)?;
+            self.core
+                .recover_entries(&p.host(), state, ids, || open_pull(&open))
+                .await
+        })
+        .await
     }
     fn stale(&self) -> JsValue {
         self.io.stale()
@@ -206,6 +284,7 @@ impl Operations {
     pub(crate) fn run(&self, io: Io) -> Run {
         Run {
             core: self.core.clone(),
+            state: self.state.clone(),
             links: self.links.clone(),
             io,
         }
@@ -214,12 +293,17 @@ impl Operations {
 
 #[wasm_bindgen]
 impl Operations {
+    #[wasm_bindgen(js_name=pullHistory,unchecked_return_type="Promise<void>")]
+    pub fn pull_history(&self, io: Io, session: Socket) -> Promise {
+        let run = self.run(io);
+        start(async move {
+            run.pull_session(&session, operations::PullMode::History)
+                .await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
     pub fn active(&self) -> bool {
         self.core.schedule.borrow().active()
-    }
-    #[wasm_bindgen(js_name=shouldYieldPush)]
-    pub fn should_yield_push(&self, run: u64) -> bool {
-        self.core.schedule.borrow().should_yield_push(run)
     }
     #[wasm_bindgen(js_name=syncBusy)]
     pub fn sync_busy(&self, io: &Io) -> bool {

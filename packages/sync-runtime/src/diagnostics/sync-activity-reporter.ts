@@ -27,25 +27,31 @@ export class SyncActivityReporter {
     kind: SyncActivityKind,
     work: (report: ProgressReporter) => Promise<T>,
   ): Promise<T> {
+    const activity = this.begin(kind);
+    try {
+      return await work(activity.report);
+    } finally {
+      await activity.finish();
+    }
+  }
+
+  begin(kind: SyncActivityKind) {
     const activity: SyncActivity = { kind };
     this.activities.add(activity);
-    try {
-      return await work(async (progress) => {
+    return {
+      report: async (progress: SyncOperationProgress) => {
         if (!this.activities.has(activity)) return;
         activity.progress = progress;
-        if (this.visibleRemoteActivity() === activity) {
-          this.deps.setProgress(progress);
-        }
-      });
-    } finally {
-      const wasVisible = this.visibleRemoteActivity() === activity;
-      this.activities.delete(activity);
-      const visible = this.visibleRemoteActivity();
-      if (wasVisible && visible?.progress) {
-        this.deps.setProgress(visible.progress);
-      }
-      await this.refreshBaseline();
-    }
+        if (this.visibleRemoteActivity() === activity) this.deps.setProgress(progress);
+      },
+      finish: async () => {
+        const wasVisible = this.visibleRemoteActivity() === activity;
+        this.activities.delete(activity);
+        const visible = this.visibleRemoteActivity();
+        if (wasVisible && visible?.progress) this.deps.setProgress(visible.progress);
+        await this.refreshBaseline();
+      },
+    };
   }
 
   async refreshBaseline(): Promise<void> {

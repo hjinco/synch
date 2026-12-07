@@ -1,8 +1,5 @@
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
-import type { TerminalError } from "../wasm/scheduler-ports";
-import type { PullMode } from "../pull-contracts";
-import type { PushPendingMutationsResult } from "../wasm/push-ports";
-export type { PushPendingMutationsResult, StalePushMutation } from "../wasm/push-ports";
+import type { SyncPipeline, TerminalError } from "../wasm/scheduler-ports";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../realtime-contracts";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
@@ -18,18 +15,12 @@ export interface SyncAutoLoopDeps {
   getApiBaseUrl: () => string;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
-  pushPendingMutations: (
-    session: SyncRealtimeSession,
-    shouldYield: () => boolean,
-    options?: PushPendingMutationsOptions,
-  ) => Promise<PushPendingMutationsResult>;
+  pipeline: SyncPipeline;
   unblockFileSizeBlockedMutations?: (
     session: SyncRealtimeSession,
   ) => Promise<number>;
   isDeferredEntry?: (id: string) => Promise<boolean>;
   hasNewlyIncludedFiles?: () => Promise<boolean>;
-  pullOnce: (session: SyncRealtimeSession, mode?: PullMode) => Promise<unknown>;
-  recoverEntryStates?: (session: SyncRealtimeSession, entryIds: string[]) => Promise<void>;
   realtimeClient: SyncRealtimeClientLike;
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
@@ -59,9 +50,4 @@ export type SyncTerminalStopReason = TerminalError | { type: "storage_quota_exce
 
 export interface SyncRealtimeClientLike {
   openSession: SyncRealtimeClient["openSession"];
-}
-
-export interface PushPendingMutationsOptions {
-  /** Drain these entries before admitting the rest of the pending queue. */
-  priorityEntryIds?: readonly string[];
 }

@@ -35,7 +35,7 @@ export class SyncAutoLoop {
   requestPull() { void this.schedule().requestPull(this.connection); }
 
   async pullOnlyOnce(): Promise<void> {
-    await this.schedule().readOnly(replicaIO(this.deps, this.lifetime.signal));
+    await this.schedule().readOnly(this.connection, replicaIO(this.deps, this.lifetime.signal));
   }
 
   ensureRealtimeSession(): Promise<void> {
@@ -45,6 +45,10 @@ export class SyncAutoLoop {
   cancelIsolatedHistory(): void {
     this.historyLifetime.abort();
     this.historyLifetime = new AbortController();
+  }
+
+  pullHistory(session: SyncRealtimeSession): Promise<void> {
+    return this.schedule().pullHistory(this.connection, session);
   }
 
   withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {

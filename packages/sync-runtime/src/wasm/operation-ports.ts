@@ -27,3 +27,10 @@ export interface ConfigIO {
 
 export type OpenPull = () => [import("./pull-ports").PullIO, import("./pull-ports").PullOptions];
 export type OpenPush = () => Promise<[number, import("./push-ports").PushIO]>;
+
+export interface PushWork {
+  limit: bigint;
+  concurrency?: number;
+  open: OpenPush;
+  finish(blocked?: boolean): Promise<void>;
+}

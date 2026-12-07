@@ -1,7 +1,7 @@
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
-import { createPushResult, it } from "./helpers";
+import { it } from "./helpers";
 
 describe("SyncAutoLoop local changes", () => {
   it("waits for a debounced upload before reporting idle after a pull", async ({ sync }) => {
@@ -14,11 +14,11 @@ describe("SyncAutoLoop local changes", () => {
     loop.notifyLocalChange();
     loop.requestPull();
     await loop.waitForInFlightDrain();
-    expect(sync.pullOnce).toHaveBeenCalledOnce();
+    expect(sync.onPull).toHaveBeenCalledOnce();
     expect(onIdle).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(100);
-    expect(sync.pushPendingMutations).toHaveBeenCalledOnce();
+    expect(sync.onPush).toHaveBeenCalledOnce();
     expect(onIdle).toHaveBeenCalledOnce();
   });
 
@@ -30,26 +30,26 @@ describe("SyncAutoLoop local changes", () => {
     autoLoop.notifyLocalChange();
     await Promise.resolve();
 
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
     expect(onSyncDeferred).toHaveBeenCalledTimes(1);
 
     await autoLoop.syncNow();
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 
   it("defers failed periodic work instead of retrying it immediately", async ({ sync }) => {
-    const pushPendingMutations = vi.fn(async () => {
+    const onPush = vi.fn(async () => {
       throw new Error("push failed");
     });
     const onSyncDeferred = vi.fn();
-    const autoLoop = sync.create({ pushPendingMutations, shouldDeferSyncWork: () => true, onSyncDeferred });
+    const autoLoop = sync.create({ onPush, shouldDeferSyncWork: () => true, onSyncDeferred });
 
     await autoLoop.start();
     await autoLoop.syncNow();
     await Promise.resolve();
 
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
     expect(onSyncDeferred).toHaveBeenCalledTimes(1);
   });
 
@@ -64,13 +64,13 @@ describe("SyncAutoLoop local changes", () => {
     sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
     await Promise.resolve();
 
-    expect(sync.pullOnce).not.toHaveBeenCalled();
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPull).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
     expect(onStorageStatusChange).toHaveBeenLastCalledWith({ storageUsedBytes: 123, storageLimitBytes: 456 });
 
     await autoLoop.syncNow();
 
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
   });
 
   it("runs ad-hoc realtime work on the active session", async ({ sync }) => {
@@ -98,11 +98,9 @@ describe("SyncAutoLoop local changes", () => {
 
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(sync.pushPendingMutations).toHaveBeenCalledWith(sync.sessions[0], expect.any(Function), {
-      priorityEntryIds: [],
-    });
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
 
   it("flushes a debounced push immediately when manual sync is requested", async ({ sync }) => {
@@ -115,8 +113,8 @@ describe("SyncAutoLoop local changes", () => {
     await autoLoop.syncNow();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
   });
 
   it("pushes file-size blocked mutations unblocked by the current session policy", async ({ sync }) => {
@@ -125,13 +123,11 @@ describe("SyncAutoLoop local changes", () => {
     const autoLoop = sync.create({ unblockFileSizeBlockedMutations });
 
     await autoLoop.start();
-    await vi.waitFor(() => expect(sync.pushPendingMutations).toHaveBeenCalled());
+    await vi.waitFor(() => expect(sync.onPush).toHaveBeenCalled());
 
     expect(unblockFileSizeBlockedMutations).toHaveBeenCalledWith(sync.sessions[0]);
-    expect(sync.pushPendingMutations).toHaveBeenCalledWith(sync.sessions[0], expect.any(Function), {
-      priorityEntryIds: [],
-    });
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
 
   it("retries file-size blocked mutations after policy updates", async ({ sync }) => {
@@ -145,14 +141,12 @@ describe("SyncAutoLoop local changes", () => {
       { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
     );
     await vi.waitFor(() => {
-      expect(sync.pushPendingMutations).toHaveBeenCalledWith(sync.sessions[0], expect.any(Function), {
-        priorityEntryIds: [],
-      });
+      expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
     });
 
     expect(unblockFileSizeBlockedMutations).toHaveBeenCalledTimes(2);
     expect(unblockFileSizeBlockedMutations).toHaveBeenLastCalledWith(sync.sessions[0]);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
+    expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
 
   it("reopens the realtime session after file-size unblock initialization fails", async ({ sync }) => {
@@ -174,45 +168,6 @@ describe("SyncAutoLoop local changes", () => {
     expect(sync.closed).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
   });
-
-  it("keeps pushing when the push service reports more pending work", async ({ sync }) => {
-    useTestTimers();
-    const pushPendingMutations = vi
-      .fn()
-      .mockResolvedValueOnce(createPushResult({ hasMore: true }))
-      .mockResolvedValueOnce(createPushResult({ hasMore: false }));
-
-    const autoLoop = sync.create({ pushPendingMutations, pushDebounceMs: 100 });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(pushPendingMutations).toHaveBeenCalledTimes(2);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
-  });
-
-  it("stops auto sync instead of re-pushing when storage quota is exceeded", async ({ sync }) => {
-    useTestTimers();
-    const pushPendingMutations = vi.fn(async () =>
-      createPushResult({ hasMore: true, stopReason: "storage_quota_exceeded" }),
-    );
-
-    const onStorageQuotaExceeded = vi.fn(async () => {});
-    const autoLoop = sync.create({ pushPendingMutations, pushDebounceMs: 100, onStorageQuotaExceeded });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
-    expect(sync.pullOnce).toHaveBeenCalledTimes(0);
-    expect(onStorageQuotaExceeded).toHaveBeenCalledTimes(1);
-    expect(sync.closed).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("SyncAutoLoop in-flight drain", () => {
@@ -225,7 +180,7 @@ describe("SyncAutoLoop in-flight drain", () => {
     await autoLoop.waitForInFlightDrain();
 
     expect(autoLoop.hasInFlightWork()).toBe(false);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
     expect(onIdle).not.toHaveBeenCalled();
   });
 
@@ -241,14 +196,14 @@ describe("SyncAutoLoop in-flight drain", () => {
   });
 
   it("waits until the current drain finishes", async ({ sync }) => {
-    const push = createDeferred<ReturnType<typeof createPushResult>>();
-    const pushPendingMutations = vi.fn(() => push.promise);
-    const autoLoop = sync.create({ pushPendingMutations, pushDebounceMs: 0 });
+    const push = createDeferred<void>();
+    const onPush = vi.fn(() => push.promise);
+    const autoLoop = sync.create({ onPush, pushDebounceMs: 0 });
 
     await autoLoop.start();
     autoLoop.notifyLocalChange();
     await vi.waitFor(() => {
-      expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+      expect(onPush).toHaveBeenCalledTimes(1);
     });
     expect(autoLoop.hasInFlightWork()).toBe(true);
 
@@ -259,38 +214,10 @@ describe("SyncAutoLoop in-flight drain", () => {
     await Promise.resolve();
     expect(settled).toBe(false);
 
-    push.resolve(createPushResult());
+    push.resolve();
     await wait;
     expect(settled).toBe(true);
     expect(autoLoop.hasInFlightWork()).toBe(false);
-  });
-
-  it("waits for follow-up push batches before resolving an in-flight drain wait", async ({ sync }) => {
-    const first = createDeferred<ReturnType<typeof createPushResult>>();
-    const second = createDeferred<ReturnType<typeof createPushResult>>();
-    const pushPendingMutations = vi.fn(() => second.promise).mockImplementationOnce(() => first.promise);
-    const autoLoop = sync.create({ pushPendingMutations, pushDebounceMs: 0 });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-    await vi.waitFor(() => {
-      expect(pushPendingMutations).toHaveBeenCalledTimes(1);
-    });
-
-    let settled = false;
-    const wait = autoLoop.waitForInFlightDrain().then(() => {
-      settled = true;
-    });
-    first.resolve(createPushResult({ hasMore: true }));
-    await vi.waitFor(() => {
-      expect(pushPendingMutations).toHaveBeenCalledTimes(2);
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-
-    second.resolve(createPushResult());
-    await wait;
-    expect(settled).toBe(true);
   });
 
   it("flushes a debounced push without waiting for the debounce timer", async ({ sync }) => {
@@ -303,20 +230,20 @@ describe("SyncAutoLoop in-flight drain", () => {
     autoLoop.flushDebouncedPush();
     await autoLoop.waitForInFlightDrain();
 
-    expect(sync.pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 
   it("does not stop auto sync when an in-flight wait times out", async ({ sync }) => {
     useTestTimers();
-    const pushPendingMutations = vi.fn(
-      async () => await new Promise<ReturnType<typeof createPushResult>>(() => {}),
+    const onPush = vi.fn(
+      async () => await new Promise<void>(() => {}),
     );
-    const autoLoop = sync.create({ pushPendingMutations, pushDebounceMs: 0 });
+    const autoLoop = sync.create({ onPush, pushDebounceMs: 0 });
 
     await autoLoop.start();
     autoLoop.notifyLocalChange();
     await vi.advanceTimersByTimeAsync(0);
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
 
     const wait = autoLoop.waitForInFlightDrain();
     const timedOut = Promise.race([
@@ -343,27 +270,27 @@ describe("SyncAutoLoop in-flight drain", () => {
     await autoLoop.waitForInFlightDrain();
 
     expect(autoLoop.hasInFlightWork()).toBe(false);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPush).not.toHaveBeenCalled();
   });
 
   it("waits for an already running deferred drain without starting another", async ({ sync }) => {
-    const push = createDeferred<ReturnType<typeof createPushResult>>();
-    const pushPendingMutations = vi.fn(() => push.promise);
-    const autoLoop = sync.create({ pushPendingMutations, shouldDeferSyncWork: () => true });
+    const push = createDeferred<void>();
+    const onPush = vi.fn(() => push.promise);
+    const autoLoop = sync.create({ onPush, shouldDeferSyncWork: () => true });
 
     await autoLoop.start();
     const syncNow = autoLoop.syncNow();
     await vi.waitFor(() => {
-      expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+      expect(onPush).toHaveBeenCalledTimes(1);
     });
 
     const wait = autoLoop.waitForInFlightDrain();
     await Promise.resolve();
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
 
-    push.resolve(createPushResult());
+    push.resolve();
     await wait;
     await syncNow;
-    expect(pushPendingMutations).toHaveBeenCalledTimes(1);
+    expect(onPush).toHaveBeenCalledTimes(1);
   });
 });

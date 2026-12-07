@@ -2,16 +2,6 @@ use super::*;
 use crate::push::service::Stale;
 use std::{cell::RefCell, rc::Rc};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Pushed {
-    pub has_more: bool,
-    pub should_pull_after_push: bool,
-    pub stop_reason: Option<StopReason>,
-    #[serde(default)]
-    pub stale_mutations: Vec<Stale>,
-}
-
 #[allow(async_fn_in_trait)]
 pub trait Driver: Control {
     type Session;
@@ -22,12 +12,11 @@ pub trait Driver: Control {
         session: &Self::Session,
         run: u64,
         priority: Vec<String>,
-    ) -> Result<Pushed, Self::Error>;
+    ) -> Result<PushResult, Self::Error>;
     async fn quota(&self, run: u64) -> Result<(), Self::Error>;
     async fn base(&self, id: &str) -> Result<Option<u64>, Self::Error>;
     async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
-    async fn recover(&self, session: &Self::Session, ids: Vec<String>)
-    -> Result<bool, Self::Error>;
+    async fn recover(&self, session: &Self::Session, ids: Vec<String>) -> Result<(), Self::Error>;
     fn stale(&self) -> Self::Error;
 }
 
@@ -56,9 +45,7 @@ async fn recover<D: Driver>(
     if !current() || ids.is_empty() {
         return Ok(());
     }
-    if !io.recover(session, ids).await? {
-        return if current() { Err(io.stale()) } else { Ok(()) };
-    }
+    io.recover(session, ids).await?;
     if !current() {
         return Ok(());
     }

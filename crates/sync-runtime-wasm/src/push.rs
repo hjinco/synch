@@ -4,6 +4,7 @@ use js_sys::{Error, JSON, Reflect};
 use serde::{Serialize, de::DeserializeOwned};
 
 mod service;
+pub(crate) use service::PushWork;
 mod storage;
 use wasm_bindgen::prelude::*;
 

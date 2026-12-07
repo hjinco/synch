@@ -115,21 +115,13 @@ export function connectionIO(
     },
     changed: () => deps.polling?.notify(),
     scanError: error => deps.polling?.onError(error),
-    pull: session => deps.pullOnce(session),
-    push: (session, run, priorityEntryIds) => deps.pushPendingMutations(
-      session, () => ops().shouldYieldPush(run), { priorityEntryIds },
-    ),
+    pipeline: deps.pipeline,
     quota: async () => { await deps.onStorageQuotaExceeded?.(); },
     stopQuota() {
       deps.onTerminalStop?.({ type: "storage_quota_exceeded" });
     },
     revision: async id => (await requireStore(deps.getSyncStore()).getDirtyEntryMutation(id))?.baseRevision ?? null,
     deferred: async id => !!await deps.isDeferredEntry?.(id),
-    async recover(session, ids) {
-      if (!deps.recoverEntryStates) return false;
-      await deps.recoverEntryStates(session, ids);
-      return true;
-    },
     stale: () => new SyncRealtimeError("stale_revision",
       "Sync could not reconcile an outdated file revision. Local changes are preserved; retrying with backoff."),
     priority: error => error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
@@ -174,6 +166,5 @@ export function replicaIO(deps: SyncAutoLoopDeps, signal: AbortSignal): ReplicaI
     ...isolatedIO(deps, signal, store),
     dirty: async () => (await requireStore(store).listDirtyEntries(1)).length > 0,
     blocked: async reason => (await requireStore(store).listBlockedDirtyEntriesByReason(reason)).length > 0,
-    pull: session => deps.pullOnce(session, "read-only"),
   };
 }

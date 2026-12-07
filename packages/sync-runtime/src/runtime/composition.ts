@@ -8,7 +8,6 @@ import { foldVaultPath } from "../vault/path-aliases";
 import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 import type { RuntimeIO } from "../wasm/operation-ports";
 import { stateStore, syncStateCoordinator } from "../state/coordination";
-import type { SyncRealtimeSession } from "../realtime-contracts";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -94,7 +93,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   };
 
   const preferRemote = (path: string) => ops().preferRemote(wasmPath(path), rules());
-  const pull = bindPull(ops, io, {
+  const pull = bindPull(ops, {
     ...pipeline,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: host.notifyLocalChange,
@@ -134,7 +133,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     }
   };
 
-  const push = bindPush(ops, io, {
+  const push = bindPush(ops, {
     ...pipeline,
     getDeviceFileRulesVersion: () => ops().version,
     fileReader: vaultAdapter,
@@ -148,12 +147,12 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   const loop = new SyncAutoLoop({
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
     hasNewlyIncludedFiles: async () => ops().hasPendingConfig(io) || await pull.hasNewlyIncludedFiles(),
-    pushPendingMutations: (session, yieldWork, options) => activity.run("push", report =>
-      push.pushPendingMutations(session, report, yieldWork, options)),
-    pullOnce: (session, mode) => activity.run("pull", report =>
-      pull.pullOnce(session, report, mode)),
-    recoverEntryStates: (session, ids) => activity.run("pull", report =>
-      pull.recoverEntryStates(session, ids, report)),
+    pipeline: {
+      host: io,
+      begin: kind => activity.begin(kind),
+      preparePull: pull.preparePull,
+      preparePush: push.preparePush,
+    },
     unblockFileSizeBlockedMutations: session => activity.run("local", async () => {
       const count = await push.unblockFileSizeBlockedMutations(session.maxFileSizeBytes);
       if (count > 0) notifyBlocked();
@@ -177,9 +176,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     },
     ...statusCallbacks(deps),
   }, ops);
-  const pullForHistory = (session: SyncRealtimeSession) => activity.run("pull", async report => {
-    await pull.pullOnce(session, report, "history");
-  });
   const history = bindHistory(ops, {
     getSyncToken: access.getSyncToken,
     getStore: host.requireStore,
@@ -192,11 +188,11 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
       ops().assertOpen();
       return local(work);
     },
-    pullOnce: pullForHistory,
+    pullOnce: session => loop.pullHistory(session),
     async recoverUnconfirmedRestore(session) {
       if (loop.isActive()) return loop.requestPull();
       // An isolated history session closes as soon as the operation returns.
-      await pullForHistory(session);
+      await loop.pullHistory(session);
     },
   });
 

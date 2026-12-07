@@ -1,7 +1,5 @@
-import type { RuntimeIO, OpenPull } from "../wasm/operation-ports";
-import { syncStateCoordinator } from "../state/coordination";
+import type { OpenPull } from "../wasm/operation-ports";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
-import type { PullMode } from "../pull-contracts";
 import type { Operations } from "../wasm/bindings.js";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { downloadSizes } from "../content-storage/sizes";
@@ -134,7 +132,7 @@ function createPullIO(
 
 type Session = Pick<SyncRealtimeSession, "listEntryStates">;
 
-export function bindPull(ops: () => Operations, host: RuntimeIO, deps: PullDeps) {
+export function bindPull(ops: () => Operations, deps: PullDeps) {
   let checked: { store: SyncPullStore; version: number } | undefined;
   const recovery = new WriteRecovery(deps);
 
@@ -148,17 +146,6 @@ export function bindPull(ops: () => Operations, host: RuntimeIO, deps: PullDeps)
     const version = deps.getDeviceFileRulesVersion?.();
     if (!store || cached(store, version)) return false;
     return ops().hasNewlyIncludedFiles(selection(store, version));
-  }
-
-  async function recoverEntryStates(session: Session, ids: string[], progress = deps.onProgress) {
-    const { state, open } = prepare(session, progress);
-    await ops().recoverEntryStates(host, state, ids, open);
-  }
-
-  async function pullOnce(session: Session, progress = deps.onProgress, mode: PullMode | "history" = "bidirectional") {
-    const { state, open } = prepare(session, progress);
-    const kind = mode === "read-only" ? "readOnly" : mode === "history" ? "history" : "scheduled";
-    return ops().pullOnce(host, state, kind, open);
   }
 
   function cached(store: SyncPullStore, version?: number) {
@@ -186,10 +173,10 @@ export function bindPull(ops: () => Operations, host: RuntimeIO, deps: PullDeps)
     };
   }
 
-  function prepare(session: Session, progress: PullDeps["onProgress"]) {
+  function preparePull(session: Session, progress = deps.onProgress): OpenPull {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
-    const open: OpenPull = () => {
+    return () => {
       if (deps.getSyncStore() !== store) throw new Error("Sync store changed during pull.");
       const rules = captureDeviceFileRulesVersion(() => deps.getDeviceFileRulesVersion?.());
       const options: PullOptions = {
@@ -204,9 +191,8 @@ export function bindPull(ops: () => Operations, host: RuntimeIO, deps: PullDeps)
         rules.assertCurrent, progress);
       return [io, options];
     };
-    return { state: syncStateCoordinator(store), open };
   }
-  return { recoverPendingWrites, hasNewlyIncludedFiles, recoverEntryStates, pullOnce };
+  return { recoverPendingWrites, hasNewlyIncludedFiles, preparePull };
 }
 
 function limit(value: number, fallback: number) {

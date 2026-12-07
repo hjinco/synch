@@ -12,16 +12,16 @@ describe("SyncAutoLoop pull-only", () => {
       const pending = new Promise<void>((resolve) => {
         finish = resolve;
       });
-      const pullOnce = vi.fn(async () => {
+      const onPull = vi.fn(async () => {
         await pending;
         if (outcome === "failure") throw new Error("pull failed");
       });
       const openSession = vi.fn(createRealtimeClient().openSession);
-      const autoLoop = createAutoLoop(store, { pullOnce, realtimeClient: { openSession } });
+      const autoLoop = createAutoLoop(store, { onPull, realtimeClient: { openSession } });
       const pull = autoLoop.pullOnlyOnce();
       const result = pull.catch((error: unknown) => error);
       try {
-        await vi.waitFor(() => expect(pullOnce).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
         expect(autoLoop.hasInFlightWork()).toBe(true);
         await expect(autoLoop.start()).rejects.toThrow("pull-only session");
         await expect(autoLoop.withRealtimeSession(async () => {})).rejects.toThrow("pull-only session");
@@ -67,8 +67,8 @@ describe("SyncAutoLoop pull-only", () => {
       expect.any(Object),
       expect.any(AbortSignal),
     );
-    expect(sync.pullOnce).toHaveBeenCalledTimes(1);
-    expect(sync.pushPendingMutations).not.toHaveBeenCalled();
+    expect(sync.onPull).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).not.toHaveBeenCalled();
     expect(sessionClosed).toBe(true);
   });
 
@@ -97,13 +97,13 @@ describe("SyncAutoLoop pull-only", () => {
         encryptedMetadata: "encrypted-metadata",
         createdAt: 1,
       });
-      const pullOnce = vi.fn(async () => {});
+      const onPull = vi.fn(async () => {});
       const openSession = vi.fn(createRealtimeClient().openSession);
-      const autoLoop = createAutoLoop(store, { pullOnce, realtimeClient: { openSession } });
+      const autoLoop = createAutoLoop(store, { onPull, realtimeClient: { openSession } });
 
       await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("no pending local changes");
       expect(openSession).not.toHaveBeenCalled();
-      expect(pullOnce).not.toHaveBeenCalled();
+      expect(onPull).not.toHaveBeenCalled();
       await store.close();
     },
   );
@@ -122,12 +122,12 @@ describe("SyncAutoLoop pull-only", () => {
       let sessionClosed = false;
       const sessionError = new Error("session failed");
       let callbacks: SyncRealtimeCallbacks | undefined;
-      const pullOnce = vi.fn(async () => {
+      const onPull = vi.fn(async () => {
         callbacks?.onError(sessionError);
         callbacks?.onError(new Error("later failure"));
       });
       const autoLoop = createAutoLoop(store, {
-        pullOnce,
+        onPull,
         realtimeClient: createRealtimeClient(
           (openedCallbacks) => {
             callbacks = openedCallbacks;
@@ -142,7 +142,7 @@ describe("SyncAutoLoop pull-only", () => {
       });
 
       await expect(autoLoop.pullOnlyOnce()).rejects.toBe(sessionError);
-      expect(pullOnce).toHaveBeenCalledTimes(phase === "pulling" ? 1 : 0);
+      expect(onPull).toHaveBeenCalledTimes(phase === "pulling" ? 1 : 0);
       expect(sessionClosed).toBe(true);
       await store.close();
     },

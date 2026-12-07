@@ -2,9 +2,10 @@ pub mod connection;
 mod drain;
 pub mod lifecycle;
 mod runner;
-pub use drain::{Driver, Pushed, Runtime, drain};
+pub use crate::push::service::{PushResult, StopReason};
+pub use drain::{Driver, Runtime, drain};
 pub use runner::{Control, Timer};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Debug, PartialEq)]
 pub enum Settled {
@@ -64,12 +65,6 @@ pub struct Status {
     pub live_and_idle: bool,
     pub pending_pull: bool,
     pub pending_push: bool,
-}
-
-#[derive(Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum StopReason {
-    StorageQuotaExceeded,
 }
 
 pub enum Completed {

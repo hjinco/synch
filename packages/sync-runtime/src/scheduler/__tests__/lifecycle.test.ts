@@ -3,9 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
-import type { SyncAutoLoopDeps } from "../contracts";
-import type { PushPendingMutationsResult } from "../contracts";
-import { createAutoLoop, createPushResult, createRealtimeClient, createToken, observeSessions } from "./helpers";
+import type { LoopOptions } from "./helpers";
+import { createAutoLoop, createRealtimeClient, createToken, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -13,11 +12,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-function createLoop(overrides: Partial<SyncAutoLoopDeps> = {}) {
+function createLoop(overrides: LoopOptions = {}) {
   const store = createTestSyncStore();
   const { callbacks, sessions, realtimeClient } = observeSessions();
-  const pullOnce = vi.fn(async () => {});
-  const pushPendingMutations = vi.fn(async () => createPushResult());
+  const onPull = vi.fn(async () => {});
+  const onPush = vi.fn(async () => {});
   const onError = vi.fn();
   const onIdle = vi.fn();
   const onTerminalStop = vi.fn();
@@ -25,8 +24,8 @@ function createLoop(overrides: Partial<SyncAutoLoopDeps> = {}) {
   const onPresenceAvailabilityChanged = vi.fn();
   const onStorageQuotaExceeded = vi.fn();
   const autoLoop = createAutoLoop(store, {
-    pullOnce,
-    pushPendingMutations,
+    onPull,
+    onPush,
     realtimeClient,
     onError,
     onIdle,
@@ -42,7 +41,7 @@ function createLoop(overrides: Partial<SyncAutoLoopDeps> = {}) {
     await store.close();
   });
   return {
-    store, autoLoop, callbacks, sessions, pullOnce, pushPendingMutations,
+    store, autoLoop, callbacks, sessions, onPull, onPush,
     onError, onIdle, onTerminalStop, onStorageStatusChange,
     onPresenceAvailabilityChanged, onStorageQuotaExceeded,
   };
@@ -72,7 +71,7 @@ describe("SyncAutoLoop lifecycle", () => {
     const release = vi.fn(async () => {});
     let closing: Promise<void> | undefined;
     const { autoLoop } = createLoop({
-      pullOnce: async () => {
+      onPull: async () => {
         closing = autoLoop.shutdown(release);
         entered.resolve();
         await finish.promise;
@@ -145,7 +144,7 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
     const close = vi.fn();
-    const { autoLoop, pullOnce, pushPendingMutations } = createLoop({
+    const { autoLoop, onPull, onPush } = createLoop({
       realtimeClient: createRealtimeClient(
         undefined,
         (session) => {
@@ -158,8 +157,8 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(close).toHaveBeenCalledOnce();
     autoLoop.notifyLocalChange();
     expect(await autoLoop.syncNow()).toBe(false);
-    expect(pullOnce).not.toHaveBeenCalled();
-    expect(pushPendingMutations).not.toHaveBeenCalled();
+    expect(onPull).not.toHaveBeenCalled();
+    expect(onPush).not.toHaveBeenCalled();
   });
 
   it("finishes queued history reads before starting sync, even if the first read fails", async () => {
@@ -247,10 +246,9 @@ describe("SyncAutoLoop lifecycle", () => {
     const events: string[] = [];
     const { autoLoop } = createLoop({
       onConnectionStateChange: (state) => events.push(state),
-      pullOnce: async () => { events.push("pull"); },
-      pushPendingMutations: async () => {
+      onPull: async () => { events.push("pull"); },
+      onPush: async () => {
         events.push("push");
-        return createPushResult();
       },
       onIdle: () => events.push("idle"),
     });
@@ -274,12 +272,11 @@ describe("SyncAutoLoop lifecycle", () => {
         await context.store.unblockDirtyEntriesByReason("file_too_large");
         return 1;
       },
-      pushPendingMutations: async () => {
+      onPush: async () => {
         for (const mutation of await context.store.listDirtyEntries()) {
           uploaded.push(mutation.entryId);
           await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
         }
-        return createPushResult();
       },
     });
     await seedSizeBlockedMutation(context.store);
@@ -321,12 +318,11 @@ describe("SyncAutoLoop lifecycle", () => {
           }
           return blocked.length;
         },
-        pushPendingMutations: async () => {
+        onPush: async () => {
           for (const mutation of await context.store.listDirtyEntries()) {
             uploaded.push(mutation.entryId);
             await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
           }
-          return createPushResult();
         },
       });
       if (phase === "initialization") await seedSizeBlockedMutation(context.store);
@@ -366,14 +362,13 @@ describe("SyncAutoLoop lifecycle", () => {
       onConnectionStateChange(state) {
         if (reconnecting && state === "connecting") context.autoLoop.requestPull();
       },
-      async pullOnce() {
+      async onPull() {
         events.push("pull");
         await Promise.resolve();
         events.push("applied");
       },
-      async pushPendingMutations() {
+      async onPush() {
         events.push("push");
-        return createPushResult();
       },
     });
     await context.autoLoop.start();
@@ -428,20 +423,20 @@ describe("SyncAutoLoop lifecycle", () => {
     async trigger => {
       useTestTimers();
       let restarted: Promise<boolean> | undefined;
-      const { autoLoop, pullOnce } = createLoop({
+      const { autoLoop, onPull } = createLoop({
         [trigger]() {
           autoLoop.stop();
           restarted = autoLoop.start();
         },
       });
-      pullOnce.mockRejectedValueOnce(new Error("connection interrupted"));
+      onPull.mockRejectedValueOnce(new Error("connection interrupted"));
       await autoLoop.start();
       await autoLoop.syncNow();
       await expect(restarted).resolves.toBe(true);
       expect(vi.getTimerCount()).toBe(0);
       autoLoop.requestPull();
       await autoLoop.waitForInFlightDrain();
-      expect(pullOnce).toHaveBeenCalledTimes(2);
+      expect(onPull).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -459,7 +454,7 @@ describe("SyncAutoLoop lifecycle", () => {
   it("stays stopped when connection initialization finishes after stop", async () => {
     const unblocked = createDeferred<number>();
     const unblockFileSizeBlockedMutations = vi.fn(() => unblocked.promise);
-    const { autoLoop, onIdle, pushPendingMutations } = createLoop({ unblockFileSizeBlockedMutations });
+    const { autoLoop, onIdle, onPush } = createLoop({ unblockFileSizeBlockedMutations });
     const start = autoLoop.start();
     await vi.waitFor(() => expect(unblockFileSizeBlockedMutations).toHaveBeenCalledTimes(1));
 
@@ -470,7 +465,7 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(autoLoop.isActive()).toBe(false);
     expect(await autoLoop.syncNow()).toBe(false);
     expect(onIdle).not.toHaveBeenCalled();
-    expect(pushPendingMutations).not.toHaveBeenCalled();
+    expect(onPush).not.toHaveBeenCalled();
   });
 
   it("does not open a socket when token acquisition finishes after stop", async () => {
@@ -554,7 +549,7 @@ describe("SyncAutoLoop lifecycle", () => {
 
     expect(autoLoop.isActive()).toBe(true);
     expect(sessions[1]!.close).not.toHaveBeenCalled();
-    expect(context.pullOnce).not.toHaveBeenCalled();
+    expect(context.onPull).not.toHaveBeenCalled();
     expect(context.onStorageStatusChange).not.toHaveBeenCalled();
     expect(unblockFileSizeBlockedMutations).not.toHaveBeenCalled();
     expect(onPresenceUpdated).not.toHaveBeenCalled();
@@ -566,27 +561,27 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("does not start a push after stopping during a pull", async () => {
     const pulled = createDeferred<void>();
-    const pullOnce = vi.fn(() => pulled.promise);
-    const { autoLoop, pushPendingMutations, onIdle } = createLoop({ pullOnce });
+    const onPull = vi.fn(() => pulled.promise);
+    const { autoLoop, onPush, onIdle } = createLoop({ onPull });
     await autoLoop.start();
     onIdle.mockClear();
     const sync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(pullOnce).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
     autoLoop.stop();
     pulled.resolve();
 
     expect(await sync).toBe(false);
-    expect(pushPendingMutations).not.toHaveBeenCalled();
+    expect(onPush).not.toHaveBeenCalled();
     expect(onIdle).not.toHaveBeenCalled();
   });
 
   it("drains work requested by a new run after the previous pull finishes", async () => {
     const pulled = createDeferred<void>();
-    const pullOnce = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
-    const { autoLoop, sessions, pushPendingMutations } = createLoop({ pullOnce });
+    const onPull = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
+    const { autoLoop, sessions, onPush } = createLoop({ onPull });
     await autoLoop.start();
     const oldSync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(pullOnce).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
     autoLoop.stop();
     await autoLoop.start();
     const newSync = autoLoop.syncNow();
@@ -594,11 +589,9 @@ describe("SyncAutoLoop lifecycle", () => {
 
     expect(await oldSync).toBe(false);
     expect(await newSync).toBe(true);
-    expect(pullOnce).toHaveBeenCalledTimes(2);
-    expect(pullOnce).toHaveBeenLastCalledWith(sessions[1]);
-    expect(pushPendingMutations).toHaveBeenCalledExactlyOnceWith(
-      sessions[1], expect.any(Function), expect.any(Object),
-    );
+    expect(onPull).toHaveBeenCalledTimes(2);
+    expect(onPull).toHaveBeenLastCalledWith(sessions[1]);
+    expect(onPush).toHaveBeenCalledExactlyOnceWith(sessions[1]);
   });
 
   it("does not schedule work when an obsolete policy update finishes", async () => {
@@ -618,7 +611,7 @@ describe("SyncAutoLoop lifecycle", () => {
     await unblocked.promise;
     await autoLoop.waitForInFlightDrain();
 
-    expect(context.pushPendingMutations).not.toHaveBeenCalled();
+    expect(context.onPush).not.toHaveBeenCalled();
     expect(autoLoop.isActive()).toBe(true);
   });
 
@@ -639,11 +632,11 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("does not repeat a terminal notification when a stopped request rejects", async () => {
     const pulled = createDeferred<void>();
-    const pullOnce = vi.fn(() => pulled.promise);
-    const { autoLoop, callbacks, onTerminalStop, onError } = createLoop({ pullOnce });
+    const onPull = vi.fn(() => pulled.promise);
+    const { autoLoop, callbacks, onTerminalStop, onError } = createLoop({ onPull });
     await autoLoop.start();
     const sync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(pullOnce).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
     const error = new SyncRealtimeError("sync_paused", "paused for repair");
     callbacks[0]!.onError(error);
     pulled.reject(error);
@@ -656,17 +649,17 @@ describe("SyncAutoLoop lifecycle", () => {
   it.each(["resolve", "reject"] as const)(
     "ignores stale push results that %s after restart",
     async (outcome) => {
-      const pushed = createDeferred<PushPendingMutationsResult>();
-      const pushPendingMutations = vi.fn(() => pushed.promise);
-      const context = createLoop({ pushPendingMutations });
+      const pushed = createDeferred<void>();
+      const onPush = vi.fn(() => pushed.promise);
+      const context = createLoop({ onPush });
       const { autoLoop } = context;
       await autoLoop.start();
       const sync = autoLoop.syncNow();
-      await vi.waitFor(() => expect(pushPendingMutations).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(onPush).toHaveBeenCalledTimes(1));
       autoLoop.stop();
       await autoLoop.start();
 
-      if (outcome === "resolve") pushed.resolve(createPushResult({ stopReason: "storage_quota_exceeded" }));
+      if (outcome === "resolve") pushed.resolve();
       else pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
       expect(await sync).toBe(false);
 
