@@ -59,7 +59,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn stalled(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    async fn open(this: &Io, file: &JsValue) -> Result<JsValue, JsValue>;
+    fn open(this: &Io, file: &JsValue, metadata: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn size(this: &Io, file: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -208,13 +208,18 @@ impl Upload for Adapter<'_> {
         Error::new(message).into()
     }
     async fn open(&self, file: &Rc<File>) -> Result<Open, JsValue> {
-        let metadata = self.io.open(&file.handle).await?;
-        let request = decode(&get(&file.handle, "mutation")?)?;
-        let input = prepare::Input::new(
-            request,
-            decode(&get(&metadata, "path")?)?,
-            decode(&get(&metadata, "hash")?)?,
-        );
+        let mutation = get(&file.handle, "mutation")?;
+        let pending: sync_runtime::mutation::Pending = decode(&mutation)?;
+        let context = pending
+            .context()
+            .ok_or_else(|| Error::new("Invalid pending revision"))?;
+        let metadata = self
+            .io
+            .cipher()?
+            .open(&pending.encrypted_metadata, &context)
+            .await?;
+        self.io.open(&file.handle, encode(&metadata)?)?;
+        let input = prepare::Input::new(decode(&mutation)?, metadata.path, metadata.hash);
         file.input
             .set(input)
             .map_err(|_| Error::new("Push file opened twice"))?;

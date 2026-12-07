@@ -38,7 +38,8 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
   excluded(path: string): Promise<boolean>;
   hidden(path: string): Promise<boolean>;
   same(a: string, b: string): Promise<boolean>;
-  open(file: F): Promise<SyncedEntryMetadata>;
+  /** Rust authenticated the metadata of `file.mutation`. */
+  open(file: F, metadata: SyncedEntryMetadata): void;
   size(file: F): Promise<[LocalFileStat, number] | null>;
   reserve(file: F): Promise<Upload>;
   failed(file: F, reason: string): void;

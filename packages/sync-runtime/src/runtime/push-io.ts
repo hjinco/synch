@@ -16,7 +16,6 @@ import type { PendingMutationRow } from "../store/records";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 
 import { writeConflictCopy } from "../conflict/conflict-file";
-import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import { SyncRealtimeError, type CommitMutationBatchResult, type SyncRealtimeSession } from "../realtime-contracts";
 import { stateStore, syncStateCoordinator } from "../state/coordination";
@@ -28,7 +27,7 @@ import { hostTimers } from "@synch/sync-transport/platform";
 import type { PushIO } from "../wasm/push-ports";
 
 export interface PushMutationDeps extends UploadDeps {
-  syncCryptoContext: UploadDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "decryptMetadata" | "share">;
+  syncCryptoContext: UploadDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "share">;
   isDeviceFileExcluded?: (path: string) => boolean;
   isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   fileReader: LocalFileReader;
@@ -119,15 +118,11 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
     excluded: async path => !!await deps.isExcludedAlias?.(path),
     hidden: async path => !!await fileReader.isExcludedPath?.(path),
     same: async (a, b) => !!await fileReader.areSameFilePaths?.(a, b),
-    async open(file) {
-      const { mutation } = file;
-      progress.register([mutation.mutationId]);
-      file.metadata = await deps.syncCryptoContext.decryptMetadata(
-        mutation.encryptedMetadata, metadataContextFromPendingMutation(mutation),
-      );
+    open(file, metadata) {
+      progress.register([file.mutation.mutationId]);
+      file.metadata = metadata;
       deps.onFileSyncStarted?.(event(file));
-      wasmPath(file.metadata.path);
-      return file.metadata;
+      wasmPath(metadata.path);
     },
     async size(file) {
       const { path } = metadata(file);
