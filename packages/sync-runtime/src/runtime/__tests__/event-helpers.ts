@@ -29,6 +29,7 @@ export {
 
 // A suppressed pull observation still claims the path and its owner while
 // reading. Exercise that real contention without committing another mutation.
+// Pull claims synchronously, unlike vault events, which queue behind each other.
 export async function observePath(
   store: NonNullable<ReturnType<LocalEventDeps["getSyncStore"]>>, path: string,
   read: () => Promise<void> = async () => {},
@@ -39,7 +40,7 @@ export async function observePath(
       getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime,
       eventGate: { isSuppressed: () => true },
     }, store, null, async () => { await read(); return null; });
-    await wasmRuntime().observeChange(syncStateCoordinator(store), io, wasmPath(path), { operation: "pull" }, true);
+    await wasmRuntime().observePull(syncStateCoordinator(store), io, wasmPath(path));
   } finally {
     await contentRuntime.dispose();
   }

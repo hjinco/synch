@@ -543,8 +543,9 @@ describe("local edits overlapping remote sync", () => {
     const pull = test.pull.pullOnce(test.session());
     try {
       await vi.waitFor(() => expect(read).toHaveBeenCalled());
-      // A separate file still proceeds while note.md's state is occupied.
-      await test.recorder.edit("other.txt", encode("independent"));
+      // Another writer on the same store still proceeds on a separate file.
+      // One runtime's own vault events run in order, so use a second recorder.
+      await testEvents(test.deps).edit("other.txt", encode("independent"));
       expect((await test.store.getRemoteStateById("note"))?.revision).toBe(2);
     } finally {
       release.resolve();

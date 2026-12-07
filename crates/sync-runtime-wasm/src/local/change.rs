@@ -1,4 +1,4 @@
-use super::{Io, decode, encode};
+use super::{Io, encode};
 use crate::{
     coordinator::StateCoordinator,
     operations::{Host, Operations},
@@ -50,8 +50,8 @@ pub(crate) fn observe(
     change: Change,
     local_only: bool,
 ) -> impl Future<Output = Result<Outcome, JsValue>> {
-    // Start path admission synchronously, including when a test or pull
-    // observes a path outside the local event queue.
+    // Start path admission synchronously, including when pull observes a
+    // path outside the local event queue.
     let work = events::observe(state, io.owners(), io.clone(), path, change, local_only);
     async move {
         let result = match work {
@@ -129,14 +129,15 @@ impl Operations {
     }
 }
 
-#[wasm_bindgen(js_name=observeChange,unchecked_return_type="Promise<import('./local-ports').Observed>")]
-pub fn observe_change(
+/// Pull observes paths outside the local event queue and claims them
+/// synchronously. Tests use this to reproduce that timing against push and
+/// scans. Vault events must go through `Operations.handleLocalChange`.
+#[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./local-ports').Observed>")]
+pub fn observe_pull(
     state: &StateCoordinator,
     #[wasm_bindgen(unchecked_param_type = "import('./local-ports').EventIO")] io: Io,
     path: String,
-    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').Change")] change: JsValue,
-    local_only: bool,
-) -> Result<Promise, JsValue> {
-    let work = observe(state.0.clone(), io, path, decode(change)?, local_only);
-    Ok(future_to_promise(async move { encode(&work.await?) }))
+) -> Promise {
+    let work = observe(state.0.clone(), io, path, Change::Pull, true);
+    future_to_promise(async move { encode(&work.await?) })
 }

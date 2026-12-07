@@ -15,10 +15,6 @@ export interface PathIO extends MutationIO {
   decrypt(pending: Pick<PendingMutationRow, "entryId" | "op" | "baseRevision" | "blobId" | "encryptedMetadata">): Promise<string>;
 }
 
-export type Change =
-  | { operation: "create" | "modify" | "delete" | "pull" }
-  | { operation: "rename"; oldPath: string; fromIncluded: boolean; hasFile: boolean };
-
 export type Observed = "ignored" | "untracked-delete" |
   { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
 

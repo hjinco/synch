@@ -157,7 +157,12 @@ export function normalizeFolders(entries: string, hidden: boolean, dir: string):
 
 export function normalizeVaultPath(path: string): string;
 
-export function observeChange(state: StateCoordinator, io: import('./local-ports').EventIO, path: string, change: import('./local-ports').Change, local_only: boolean): Promise<import('./local-ports').Observed>;
+/**
+ * Pull observes paths outside the local event queue and claims them
+ * synchronously. Tests use this to reproduce that timing against push and
+ * scans. Vault events must go through `Operations.handleLocalChange`.
+ */
+export function observePull(state: StateCoordinator, io: import('./local-ports').EventIO, path: string): Promise<import('./local-ports').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
@@ -191,7 +196,7 @@ export interface InitOutput {
     readonly normalizeConflictPolicy: (a: number, b: number) => [number, number];
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
-    readonly observeChange: (a: number, b: unknown, c: number, d: number, e: unknown, f: number) => [number, number, number];
+    readonly observePull: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly operations_acceptRemote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly operations_active: (a: number) => number;
     readonly operations_applyPolicy: (a: number, b: unknown) => unknown;
