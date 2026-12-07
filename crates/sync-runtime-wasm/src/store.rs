@@ -3,8 +3,82 @@
 //! transaction.
 
 use crate::local::{decode, encode};
-use sync_runtime::store::{Plan, Query};
+use js_sys::{Array, Promise};
+use serde::de::DeserializeOwned;
+use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen]
+extern "C" {
+    /// A host store. Rust reads and writes its records directly.
+    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
+    #[derive(Clone)]
+    pub type Tables;
+    #[wasm_bindgen(method, catch, js_name = readEntries)]
+    fn read_entries(this: &Tables, lookups: JsValue) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = transactEntries)]
+    fn transact_entries(
+        this: &Tables,
+        reads: JsValue,
+        decide: &js_sys::Function,
+    ) -> Result<Promise, JsValue>;
+}
+
+/// A JS error. The core needs an error type it can build from `Invalid`.
+pub struct Failure(pub JsValue);
+
+impl From<Invalid> for Failure {
+    fn from(error: Invalid) -> Self {
+        Self(invalid(error))
+    }
+}
+
+impl store::Tables for Tables {
+    type Error = Failure;
+    async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Failure> {
+        let promise = self
+            .read_entries(encode(lookups).map_err(Failure)?)
+            .map_err(Failure)?;
+        decode(JsFuture::from(promise).await.map_err(Failure)?).map_err(Failure)
+    }
+    async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
+        let reads = encode(&plan.reads()).map_err(Failure)?;
+        // The host calls this once, synchronously, inside its transaction.
+        let decide = Closure::once(
+            move |entries: JsValue, hashes: JsValue| -> Result<JsValue, JsValue> {
+                let Some(writes) = plan
+                    .decide(decode(entries)?, decode(hashes)?)
+                    .map_err(invalid)?
+                else {
+                    return Ok(JsValue::NULL);
+                };
+                if !writes.blobs.is_empty() {
+                    return Err(js_sys::Error::new("Rust store writes carry no blobs").into());
+                }
+                let value = encode(&writes)?;
+                js_sys::Reflect::set(&value, &"blobs".into(), &Array::new())?;
+                Ok(value)
+            },
+        );
+        let promise = self
+            .transact_entries(reads, decide.as_ref().unchecked_ref())
+            .map_err(Failure)?;
+        let written = JsFuture::from(promise).await.map_err(Failure)?;
+        Ok(written.as_bool().unwrap_or(false))
+    }
+}
+
+impl Tables {
+    pub(crate) async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+        store::query(self, query)
+            .await
+            .map_err(|Failure(error)| error)
+    }
+    pub(crate) async fn run(&self, op: Op) -> Result<bool, JsValue> {
+        store::run(self, op).await.map_err(|Failure(error)| error)
+    }
+}
 
 fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
     js_sys::Error::new(&error.0).into()

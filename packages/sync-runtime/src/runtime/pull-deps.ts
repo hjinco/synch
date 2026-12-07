@@ -4,7 +4,7 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalEventStore } from "./event-io";
 import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import type { SyncCursorStore, SyncEntryStore, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
+import type { SyncCursorStore, SyncEntryStore, SyncEntryTables, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { PullRollbackEvent } from "../pull-contracts";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
@@ -28,7 +28,7 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
 }
 
 export interface SyncPullStore
-  extends RecoveryStore, LocalEventStore, SyncCursorStore, Pick<SyncStore, "deferredFiles">,
+  extends RecoveryStore, LocalEventStore, SyncCursorStore, SyncEntryTables, Pick<SyncStore, "deferredFiles">,
     Pick<SyncEntryStore, "deleteEntry">,
     Pick<SyncRemoteEntryStore, "clearRemoteState" | "getRemoteStateById" | "listRemoteStates">,
     Pick<SyncLocalEntryStore, "clearLocalState" | "getLocalStateById">,

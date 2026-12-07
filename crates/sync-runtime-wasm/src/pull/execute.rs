@@ -1,25 +1,16 @@
 use super::{decode, encode};
 use js_sys::{Error, Function, Reflect};
-use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, Remote, Row};
+use sync_runtime::{
+    pull::{Apply, Conflict, ExpectedFile, FileEvent, Remote, Row},
+    store::{EntryRow, Mutation, Op, Query, RemoteRow},
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
     pub(super) type Io;
-    #[wasm_bindgen(method, catch)]
-    async fn remote(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn local(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn dirty(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=saveRemote)]
-    async fn save_remote(this: &Io, row: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=restoreLocal)]
-    async fn restore_local(this: &Io, row: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=restoreDirty)]
-    async fn restore_dirty(this: &Io, row: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=releaseRemotePath)]
-    async fn release_remote_path(this: &Io, row: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     async fn preserve(this: &Io, id: &str) -> Result<crate::recovery::Preservation, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -46,16 +37,25 @@ extern "C" {
     fn queued(this: &Io) -> Result<(), JsValue>;
 }
 
-fn row(value: JsValue) -> Option<JsValue> {
-    (!value.is_null() && !value.is_undefined()).then_some(value)
+fn remote(row: &Remote) -> RemoteRow {
+    RemoteRow {
+        entry_id: row.entry_id.clone(),
+        path: row.path.clone(),
+        revision: row.revision,
+        blob_id: row.blob_id.clone(),
+        hash: row.hash.clone(),
+        deleted: row.deleted,
+        updated_at: row.updated_at,
+    }
+}
+
+impl Io {
+    async fn run(&self, op: Op) -> Result<(), JsValue> {
+        self.tables().run(op).await.map(drop)
+    }
 }
 
 methods!(Apply {
-    clear_remote => clearRemote(id: &str) -> ();
-    clear_local => clearLocal(id: &str) -> ();
-    clear_dirty => clearDirty(id: &str) -> ();
-    delete_entry => deleteEntry(id: &str) -> ();
-    upsert(row: &Row, local_path: Option<&str>) -> ();
     hidden(path: &str) -> bool;
     hash(path: &str) -> Option<String>;
     remove(path: &str) -> bool;
@@ -70,29 +70,71 @@ methods!(Apply {
     cleanup(id: &str) -> ();
 }
     type Error = JsValue;
-    type Remote = JsValue;
-    type Local = JsValue;
-    type Dirty = JsValue;
+    type Remote = RemoteRow;
+    type Local = Row;
+    type Dirty = Mutation;
     type Suppression = Function;
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
         self.preserve(id).await?.run().await
     }
-
-
-    async fn remote(&self, id: &str) -> Result<Option<JsValue>, JsValue> { Ok(row(self.remote(id).await?)) }
-    async fn local(&self, id: &str) -> Result<Option<JsValue>, JsValue> { Ok(row(self.local(id).await?)) }
-    async fn dirty(&self, id: &str) -> Result<Option<JsValue>, JsValue> { Ok(row(self.dirty(id).await?)) }
-    async fn restore_remote(&self, row: &JsValue) -> Result<(), JsValue> { self.save_remote(row).await }
-    async fn restore_local(&self, row: &JsValue) -> Result<(), JsValue> { self.restore_local(row).await }
-    async fn restore_dirty(&self, row: &JsValue) -> Result<(), JsValue> { self.restore_dirty(row).await }
-    fn local_path(&self, row: &JsValue) -> Result<Option<String>, JsValue> {
-        Ok(Reflect::get(row, &"path".into())?.as_string())
+    async fn remote(&self, id: &str) -> Result<Option<RemoteRow>, JsValue> {
+        self.tables().query(Query::Remote(id.into())).await
     }
-    fn mutation_id(&self, row: &JsValue) -> Result<String, JsValue> {
-        Reflect::get(row, &"mutationId".into())?.as_string().ok_or_else(|| Error::new("Missing mutation ID").into())
+    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Local(id.into())).await
     }
-    async fn save_remote(&self, row: &Remote) -> Result<(), JsValue> { self.save_remote(&encode(row)?).await }
-    async fn release_remote_path(&self, row: &JsValue) -> Result<(), JsValue> { self.release_remote_path(row).await }
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>, JsValue> {
+        self.tables().query(Query::Dirty(id.into())).await
+    }
+    async fn restore_remote(&self, row: &RemoteRow) -> Result<(), JsValue> {
+        self.run(Op::ApplyRemote(row.clone())).await
+    }
+    async fn restore_local(&self, row: &Row) -> Result<(), JsValue> {
+        self.run(Op::ApplyLocal(row.clone())).await
+    }
+    async fn restore_dirty(&self, row: &Mutation) -> Result<(), JsValue> {
+        self.run(Op::MarkDirty { mutation: row.clone(), require_base_blob: false }).await
+    }
+    fn local_path(&self, row: &Row) -> Result<Option<String>, JsValue> {
+        Ok(row.path.clone())
+    }
+    fn mutation_id(&self, row: &Mutation) -> Result<String, JsValue> {
+        Ok(row.mutation_id.clone())
+    }
+    async fn clear_remote(&self, id: &str) -> Result<(), JsValue> {
+        self.run(Op::ClearRemote(id.into())).await
+    }
+    async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
+        self.run(Op::ClearLocal(id.into())).await
+    }
+    async fn clear_dirty(&self, mutation: &str) -> Result<(), JsValue> {
+        self.run(Op::ClearMutation(mutation.into())).await
+    }
+    async fn delete_entry(&self, id: &str) -> Result<(), JsValue> {
+        self.run(Op::Delete(id.into())).await
+    }
+    async fn save_remote(&self, row: &Remote) -> Result<(), JsValue> {
+        self.run(Op::ApplyRemote(remote(row))).await
+    }
+    /// A moved file no longer occupies its old remote path. A tombstone keeps it.
+    async fn release_remote_path(&self, row: &RemoteRow) -> Result<(), JsValue> {
+        let path = if row.deleted { row.path.clone() } else { None };
+        self.run(Op::ApplyRemote(RemoteRow { path, ..row.clone() })).await
+    }
+    async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<(), JsValue> {
+        let entry = EntryRow {
+            entry_id: row.entry_id.clone(),
+            path: row.path.clone(),
+            revision: row.revision.ok_or_else(|| Error::new("Missing pulled revision"))?,
+            blob_id: row.blob_id.clone(),
+            hash: row.hash.clone(),
+            deleted: row.deleted,
+            updated_at: row.updated_at,
+            local_mtime: row.local_mtime,
+            local_size: row.local_size,
+        };
+        self.run(Op::Upsert { entry, local_path: local_path.map(Into::into) }).await
+    }
 
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> { decode(self.destination(id)?) }
     fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.suppress(paths.to_vec()) }

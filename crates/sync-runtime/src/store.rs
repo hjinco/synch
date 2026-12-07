@@ -58,31 +58,29 @@ pub struct Writes {
 #[derive(Debug, PartialEq)]
 pub struct Invalid(pub String);
 
-/// The store primitives. `decide` runs synchronously between the reads and
-/// the writes because IndexedDB commits a transaction at the next await that
-/// is not one of its own requests.
+/// The store primitives. A transaction reads `plan.reads()`, calls
+/// `plan.decide` synchronously and applies the writes, because IndexedDB
+/// commits a transaction at the next await that is not one of its own
+/// requests. Returns whether the plan chose to write.
 #[allow(async_fn_in_trait)]
 pub trait Tables {
     type Error: From<Invalid>;
     async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, Self::Error>;
-    /// Returns whether `decide` chose to write.
-    async fn transact(
-        &self,
-        reads: &Reads,
-        decide: impl FnOnce(Vec<Vec<Record>>, Vec<Option<String>>) -> Result<Option<Writes>, Invalid>,
-    ) -> Result<bool, Self::Error>;
+    async fn transact(&self, plan: Plan) -> Result<bool, Self::Error>;
 }
 
 pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {
-    let plan = Plan::new(op);
-    store
-        .transact(&plan.reads(), |entries, blobs| plan.decide(entries, blobs))
-        .await
+    store.transact(Plan::new(op)).await
 }
 
-pub async fn query<S: Tables>(store: &S, query: Query) -> Result<serde_json::Value, S::Error> {
+/// Answers `query` as its row type.
+pub async fn query<S: Tables, T: serde::de::DeserializeOwned>(
+    store: &S,
+    query: Query,
+) -> Result<T, S::Error> {
     let rows = store.read(&query.lookups()).await?;
-    Ok(query.answer(rows)?)
+    let value = query.answer(rows)?;
+    serde_json::from_value(value).map_err(|e| Invalid(format!("Invalid store row: {e}")).into())
 }
 
 #[cfg(test)]

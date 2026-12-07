@@ -1,8 +1,6 @@
 import type { ListEntryStatesRequest, ListEntryStatesResponse, PullConflictEvent, PullRollbackEvent, RemoteEntryState } from "../pull-contracts";
-import type {
-  BaseSyncEntryRow, DeferredSyncFile, LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow,
-  SyncEntryRow, SyncEntryStateRow,
-} from "../store/records";
+import type { SyncEntryTables } from "../store/ports";
+import type { BaseSyncEntryRow, DeferredSyncFile, PendingMutationRow, RemoteSyncEntryRow, SyncEntryRow } from "../store/records";
 
 export interface PullOnceResult {
   cursor: number;
@@ -36,18 +34,8 @@ export interface Download {
 type FileEvent = { operation: "upsert" | "delete"; path: string; revision: number };
 
 export interface ApplyIO {
-  remote(id: string): Promise<RemoteSyncEntryRow | null>;
-  local(id: string): Promise<LocalSyncEntryRow | null>;
-  dirty(id: string): Promise<PendingMutationRow | null>;
-  saveRemote(row: RemoteSyncEntryRow): Promise<void>;
-  restoreLocal(row: LocalSyncEntryRow): Promise<void>;
-  restoreDirty(row: PendingMutationRow): Promise<void>;
-  releaseRemotePath(row: RemoteSyncEntryRow): Promise<void>;
-  clearRemote(id: string): Promise<void>;
-  clearLocal(id: string): Promise<void>;
-  clearDirty(mutationId: string): Promise<void>;
-  deleteEntry(id: string): Promise<void>;
-  upsert(row: SyncEntryRow, localPath: string | null): Promise<void>;
+  /** Rust reads and writes entry records here directly. */
+  readonly tables: SyncEntryTables;
   hidden(path: string): Promise<boolean>;
   hash(path: string): Promise<string | null>;
   remove(path: string): Promise<boolean>;
@@ -91,17 +79,10 @@ export interface SelectionIO {
 export type MergeBytes = (base: Uint8Array, local: Uint8Array, remote: Uint8Array) => Uint8Array | undefined;
 
 export interface PullIO extends SelectionIO {
+  /** Rust reads entry records here directly. */
+  readonly tables: SyncEntryTables;
   cursor(): Promise<number>;
   checkpoint(cursor: number): Promise<void>;
-  entry(id: string): Promise<SyncEntryRow | null>;
-  owner(path: string): Promise<SyncEntryRow | null>;
-  remote(id: string): Promise<RemoteSyncEntryRow | null>;
-  remotes(): Promise<RemoteSyncEntryRow[]>;
-  local(id: string): Promise<LocalSyncEntryRow | null>;
-  localAt(path: string): Promise<LocalSyncEntryRow | null>;
-  stored(id: string): Promise<SyncEntryStateRow | null>;
-  dirty(id: string): Promise<Pending | null>;
-  mutations(): Promise<Pending[]>;
   lookupMarkers(ids: string[]): Promise<(DeferredSyncFile | undefined)[]>;
   saveMarkers(files: DeferredSyncFile[]): Promise<void>;
   removeMarkers(ids: string[]): Promise<void>;

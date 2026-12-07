@@ -4,6 +4,7 @@ use crate::crypto::SyncCipher;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
+    Operation,
     local::{
         Paths,
         events::{self, Events, Observer},
@@ -11,6 +12,7 @@ use sync_runtime::{
     mutation::*,
     pull::Metadata,
     reconcile::{Entry, Listed, Scan},
+    store::{EntryRow, Op, Query, Reconcile},
 };
 use wasm_bindgen::prelude::*;
 
@@ -39,8 +41,6 @@ extern "C" {
     pub type Io;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn dispose(this: &Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=applyBatch)]
-    async fn apply_batch(this: &Io, batch: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -55,6 +55,8 @@ extern "C" {
     fn fold(this: &Io, path: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
@@ -100,18 +102,63 @@ impl Paths for Io {
     }
 }
 
-methods!(Events {
-    local_at => localAt(path: &str) -> Option<Row>;
-    local(id: &str) -> Option<Row>;
-    visible(path: &str) -> Option<String>;
-    remote(id: &str) -> Option<Row>;
-    identify(path: &str) -> String;
-    dirty(id: &str) -> Option<Pending>;
-    deletes() -> Vec<Pending>;
-    forget(id: &str) -> ();
-    refresh(row: Row) -> ();
-    apply(update: Update) -> ();
-});
+/// Entry rows come from the host store through Rust store queries.
+impl Events for Io {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::LocalAt(path.into())).await
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Local(id.into())).await
+    }
+    async fn visible(&self, path: &str) -> Result<Option<String>, JsValue> {
+        let entry: Option<EntryRow> = self.tables().query(Query::EntryAt(path.into())).await?;
+        Ok(entry.map(|entry| entry.entry_id))
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Remote(id.into())).await
+    }
+    async fn identify(&self, path: &str) -> Result<String, JsValue> {
+        match Events::visible(self, path).await? {
+            Some(id) => Ok(id),
+            None => Writer::uuid(self),
+        }
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
+        self.tables().query(Query::Dirty(id.into())).await
+    }
+    async fn deletes(&self) -> Result<Vec<Pending>, JsValue> {
+        let pending: Vec<Pending> = self
+            .tables()
+            .query(Query::Pending {
+                limit: None,
+                exclude: Vec::new(),
+            })
+            .await?;
+        Ok(pending
+            .into_iter()
+            .filter(|p| p.op == Operation::Delete)
+            .collect())
+    }
+    async fn forget(&self, id: &str) -> Result<(), JsValue> {
+        self.tables().run(Op::Delete(id.into())).await.map(drop)
+    }
+    async fn refresh(&self, row: Row) -> Result<(), JsValue> {
+        self.tables().run(Op::ApplyLocal(row)).await.map(drop)
+    }
+    async fn apply(&self, update: Update) -> Result<(), JsValue> {
+        self.tables()
+            .run(Op::Reconcile(vec![reconcile(&update)?]))
+            .await
+            .map(drop)
+    }
+}
+
+/// The runtime's update as the store reads it.
+fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
+    serde_json::to_value(update)
+        .and_then(serde_json::from_value)
+        .map_err(|_| Error::new("Invalid sync update").into())
+}
 
 methods!(Scan {
     files(offset: usize, count: usize) -> Vec<Listed>;
@@ -121,19 +168,17 @@ methods!(Scan {
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
     hash(handle: usize) -> String;
-    clear_local => clearLocal(id: &str) -> ();
 }
-    type Batch = JsValue;
-    fn prepare(&self, updates: &[Update]) -> Result<JsValue, JsValue> {
-        // Bound each JSON conversion even when a rename cycle spans many files.
-        const LIMIT: usize = 500;
-        if updates.len() <= LIMIT { return encode(updates); }
-        let parts = js_sys::Array::new();
-        for chunk in updates.chunks(LIMIT) { parts.push(&encode(chunk)?); }
-        Ok(parts.flat(1).into())
+    type Batch = Vec<Reconcile>;
+    fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
+        updates.iter().map(reconcile).collect()
     }
-    async fn apply_batch(&self, batch: JsValue) -> Result<(), JsValue> {
-        self.apply_batch(batch).await.map(drop)
+    async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
+        self.tables().run(Op::ClearLocal(id.into())).await.map(drop)
+    }
+    async fn apply_batch(&self, batch: Vec<Reconcile>) -> Result<(), JsValue> {
+        if batch.is_empty() { return Ok(()); }
+        self.tables().run(Op::Reconcile(batch)).await.map(drop)
     }
     fn stale(&self) -> JsValue { self.stale() }
     fn included(&self, path: &str) -> Result<bool, JsValue> { self.included(path) }

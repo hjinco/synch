@@ -3,6 +3,7 @@ mod execute;
 use js_sys::{Error, JSON, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
+use sync_runtime::store::Query;
 use sync_runtime::{
     coordinator::Coordinator,
     local::events::{Change, Outcome},
@@ -32,6 +33,8 @@ extern "C" {
     fn journal(this: &Io) -> Result<crate::recovery::Journal, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method,catch,js_name=merge)]
     async fn prepare_merge(
         this: &Io,
@@ -92,19 +95,37 @@ methods!(SelectionStore {
 methods!(Store {
     cursor() -> u64;
     checkpoint(cursor: u64) -> ();
-    entry(id: &str) -> Option<Row>;
-    owner(path: &str) -> Option<Row>;
-    remote(id: &str) -> Option<Row>;
-    remotes() -> Vec<Row>;
-    local(id: &str) -> Option<Row>;
-    local_at => localAt(path: &str) -> Option<Row>;
-    stored(id: &str) -> Option<StoredEntry>;
-    dirty(id: &str) -> Option<Pending>;
-    mutations() -> Vec<Pending>;
     lookup_markers => lookupMarkers(ids: &[String]) -> Vec<Option<Marker>>;
     save_markers => saveMarkers(files: &[Marker]) -> ();
     remove_markers => removeMarkers(ids: &[String]) -> ();
 }
+    async fn entry(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Entry(id.into())).await
+    }
+    async fn owner(&self, path: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::EntryAt(path.into())).await
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Remote(id.into())).await
+    }
+    async fn remotes(&self) -> Result<Vec<Row>, JsValue> {
+        self.tables().query(Query::Remotes).await
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::Local(id.into())).await
+    }
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
+        self.tables().query(Query::LocalAt(path.into())).await
+    }
+    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, JsValue> {
+        self.tables().query(Query::State(id.into())).await
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
+        self.tables().query(Query::Dirty(id.into())).await
+    }
+    async fn mutations(&self) -> Result<Vec<Pending>, JsValue> {
+        self.tables().query(Query::Pending { limit: None, exclude: Vec::new() }).await
+    }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
         self.journal()?.run(state).await
     }

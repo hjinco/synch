@@ -68,11 +68,8 @@ impl Tables for Memory {
             .map(|lookup| Self::find(&entries, lookup))
             .collect())
     }
-    async fn transact(
-        &self,
-        reads: &Reads,
-        decide: impl FnOnce(Vec<Vec<Record>>, Vec<Option<String>>) -> Result<Option<Writes>, Invalid>,
-    ) -> Result<bool, String> {
+    async fn transact(&self, plan: Plan) -> Result<bool, String> {
+        let reads = plan.reads();
         let mut entries = self.entries.borrow().clone();
         let rows = reads
             .entries
@@ -84,7 +81,7 @@ impl Tables for Memory {
             .iter()
             .map(|id| self.blobs.get(id).cloned().flatten())
             .collect();
-        let Some(writes) = decide(rows, blobs)? else {
+        let Some(writes) = plan.decide(rows, blobs)? else {
             return Ok(false);
         };
         for id in &writes.remove {
@@ -122,7 +119,11 @@ fn apply(store: &Memory, op: Value) -> Result<bool, String> {
 }
 
 fn ask(store: &Memory, query: Value) -> Value {
-    block_on(super::query(store, serde_json::from_value(query).unwrap())).unwrap()
+    block_on(super::query::<_, Value>(
+        store,
+        serde_json::from_value(query).unwrap(),
+    ))
+    .unwrap()
 }
 
 fn local(id: &str, path: &str) -> Value {

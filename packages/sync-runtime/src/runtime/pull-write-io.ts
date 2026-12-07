@@ -16,18 +16,7 @@ export function pullWriteIO(
   const vault = deps.vaultAdapter;
   const { reservation } = payload;
   return {
-    remote: id => store.getRemoteStateById(id),
-    local: id => store.getLocalStateById(id),
-    dirty: id => store.getDirtyEntryMutation(id),
-    saveRemote: row => store.applyRemoteState(row),
-    restoreLocal: row => store.applyLocalState(row),
-    restoreDirty: row => store.markEntryDirty(row),
-    releaseRemotePath: row => store.applyRemoteState({ ...row, path: row.deleted ? row.path : null }),
-    clearRemote: id => store.clearRemoteState(id),
-    clearLocal: id => store.clearLocalState(id),
-    clearDirty: mutationId => store.clearDirtyEntryByMutationId(mutationId),
-    deleteEntry: id => store.deleteEntry(id),
-    upsert: (row, localPath) => store.upsertEntry(row, localPath ?? undefined),
+    tables: store,
     hidden: async path => !!await vault.isExcludedPath?.(path),
     hash: path => diskHash(deps, path, reservation),
     remove: path => removeVaultPathIfExists(vault, path),

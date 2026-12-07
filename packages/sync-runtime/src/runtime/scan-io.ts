@@ -3,11 +3,11 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncStateChangedError } from "../errors";
 import { localIO } from "../state/mutation-io";
 import type { ScanResult, ScanWork } from "../wasm/local-ports";
-import type { SyncLocalEntryStore, SyncReconcileStore } from "../store/ports";
+import type { SyncEntryTables, SyncReconcileStore } from "../store/ports";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../vault/ports";
 
-type Store = SyncReconcileStore & Pick<SyncLocalEntryStore, "clearLocalState">;
+type Store = SyncEntryTables & Pick<SyncReconcileStore, "listReconcileEntryStates">;
 
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
@@ -83,8 +83,7 @@ export function bindScan(deps: ScanDeps) {
             const file = handles[handle];
             return deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
           },
-          clearLocal: id => store.clearLocalState(id),
-          applyBatch: updates => store.applyReconcileEntryUpdates(updates),
+          tables: store,
         };
       },
     };

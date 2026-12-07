@@ -20,14 +20,14 @@ it("rebuilds a Rust scan invalidated by a standalone writer on the same store", 
 it("propagates the original write error without replay and releases the Rust lock", async ({ store }) => {
   const file = localFile("note.md", new Uint8Array([1]));
   const failure = new SyncStateChangedError();
-  const apply = vi.spyOn(store, "applyReconcileEntryUpdates").mockRejectedValueOnce(failure);
+  const apply = vi.spyOn(store, "transactEntries").mockRejectedValueOnce(failure);
   const scan = createReconcileService(store, { scanner: scanFiles(file) });
   await expect(scan.reconcileOnce()).rejects.toBe(failure);
   expect(apply).toHaveBeenCalledTimes(1);
   await observePath(store, file.path);
 });
 
-it("restores a rename cycle larger than a WASM serialization chunk in one store transaction", async ({ store }) => {
+it("restores a rename cycle across many files in one store transaction", async ({ store }) => {
   const count = 501;
   await queueMutation(store, { entryId: "0", mutationId: "rename", path: "0.md", blobId: "blob", hash: "hash" });
   const dirty = await store.getDirtyEntryMutation("0");
@@ -38,8 +38,15 @@ it("restores a rename cycle larger than a WASM serialization chunk in one store 
     return { entryId, local, remote, dirty: i === 0 ? dirty : null };
   });
   vi.spyOn(store, "listReconcileEntryStates").mockResolvedValue(entries);
-  const apply = vi.spyOn(store, "applyReconcileEntryUpdates").mockResolvedValue(undefined);
+  const written: (string | null)[][] = [];
+  const transact = store.transactEntries.bind(store);
+  const apply = vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+    transact(reads, (rows, hashes) => {
+      const writes = decide(rows, hashes);
+      written.push(writes?.put.map(record => record.localPath) ?? []);
+      return writes;
+    }));
   await createReconcileService(store, { scanner: scanFiles(), isDeviceFileExcluded: () => true }).reconcileOnce();
   expect(apply).toHaveBeenCalledOnce();
-  expect(apply.mock.calls[0][0].map(update => update.local?.path)).toEqual(entries.map(entry => entry.remote.path));
+  expect(written[0]).toEqual(entries.map(entry => entry.remote.path));
 });

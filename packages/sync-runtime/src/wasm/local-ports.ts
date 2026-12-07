@@ -1,7 +1,5 @@
 import type { LocalFileStat } from "../entries";
-import type {
-  LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow, SyncReconcileEntryState, SyncReconcileEntryUpdate,
-} from "../store/records";
+import type { SyncReconcileEntryState } from "../store/records";
 
 export interface MutationIO {
   uuid(): string;
@@ -45,16 +43,8 @@ export interface EventIO extends PathIO {
   suppressed(path: string): boolean;
   reserve(): Promise<void>;
   read(): Promise<{ hash: string; stat: LocalFileStat | null } | null>;
-  localAt(path: string): Promise<LocalSyncEntryRow | null>;
-  local(id: string): Promise<LocalSyncEntryRow | null>;
-  visible(path: string): Promise<string | null>;
-  remote(id: string): Promise<RemoteSyncEntryRow | null>;
-  identify(path: string): Promise<string>;
-  dirty(id: string): Promise<PendingMutationRow | null>;
-  deletes(): Promise<PendingMutationRow[]>;
-  forget(id: string): Promise<void>;
-  refresh(row: LocalSyncEntryRow): Promise<void>;
-  apply(update: SyncReconcileEntryUpdate): Promise<void>;
+  /** Rust reads and writes entry records here directly. */
+  readonly tables: import("../store/ports").SyncEntryTables;
 }
 
 type Listed = LocalFileStat & { path: string; handle: number };
@@ -70,8 +60,8 @@ export interface ScanIO extends PathIO {
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
   hash(handle: number): Promise<string>;
-  clearLocal(id: string): Promise<void>;
-  applyBatch(updates: SyncReconcileEntryUpdate[]): Promise<void>;
+  /** Rust writes entry records here directly. */
+  readonly tables: import("../store/ports").SyncEntryTables;
 }
 export interface ScanOptions {
   lookup: boolean;

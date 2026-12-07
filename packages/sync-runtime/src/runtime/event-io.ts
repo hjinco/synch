@@ -4,13 +4,7 @@ import type { ContentReservation, SyncContentRuntimeDeps } from "../content/cont
 import { readNativeFile, FILE_CHUNK_BYTES, type NativeFileAccess } from "../content/native-files";
 import { stateStore } from "../state/coordination";
 import type { ChangedFile } from "./change-source";
-import type {
-  SyncEntryStore,
-  SyncLocalEntryStore,
-  SyncMutationStore,
-  SyncReconcileStore,
-  SyncRemoteEntryStore,
-} from "../store/ports";
+import type { SyncEntryStore, SyncEntryTables } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultPathAliases } from "../vault/ports";
 
@@ -19,18 +13,8 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
 }
 
-export interface LocalEventStore
-  extends Pick<SyncEntryStore, "deleteEntry" | "getEntryById" | "getEntryByPath" | "getOrCreateEntryId">,
-    Pick<
-      SyncLocalEntryStore,
-      "applyLocalState" | "getLocalStateById" | "getLocalStateByPath"
-    >,
-    Pick<
-      SyncRemoteEntryStore,
-      "getRemoteStateById"
-    >,
-    Pick<SyncReconcileStore, "applyReconcileEntryUpdates">,
-    Pick<SyncMutationStore, "getDirtyEntryMutation" | "listDirtyEntries"> {}
+/** Rust reads and writes entries through the tables. Path owners still use the row API. */
+export interface LocalEventStore extends SyncEntryTables, Pick<SyncEntryStore, "getEntryById" | "getEntryByPath"> {}
 
 export function eventIO(
   deps: EventDeps, store: LocalEventStore, file: ChangedFile | null,
@@ -71,15 +55,6 @@ export function eventIO(
       const stat = current ?? initial;
       return { hash, stat: stat ? { mtime: stat.mtime, size: stat.size } : null };
     },
-    localAt: path => store.getLocalStateByPath(path),
-    local: id => store.getLocalStateById(id),
-    visible: async path => (await store.getEntryByPath(path))?.entryId ?? null,
-    remote: id => store.getRemoteStateById(id),
-    identify: path => store.getOrCreateEntryId(path),
-    dirty: id => store.getDirtyEntryMutation(id),
-    deletes: async () => (await store.listDirtyEntries()).filter(p => p.op === "delete"),
-    forget: id => store.deleteEntry(id),
-    refresh: row => store.applyLocalState(row),
-    apply: update => store.applyReconcileEntryUpdates([update]),
+    tables: store,
   };
 }

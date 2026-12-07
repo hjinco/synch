@@ -460,13 +460,13 @@ describe("Reconcile queueing", () => {
 
   it("reads files concurrently while applying queued mutations in scan order", async ({ store }) => {
     const appliedPaths: Array<string | null> = [];
-    const applyUpdates = store.applyReconcileEntryUpdates.bind(store);
-    vi.spyOn(store, "applyReconcileEntryUpdates").mockImplementation(async (updates) => {
-      appliedPaths.push(
-        ...updates.filter((update) => update.local).map((update) => update.local?.path ?? null),
-      );
-      await applyUpdates(updates);
-    });
+    const transact = store.transactEntries.bind(store);
+    vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+      transact(reads, (rows, hashes) => {
+        const writes = decide(rows, hashes);
+        appliedPaths.push(...writes?.put.filter(row => row.dirty).map(row => row.localPath) ?? []);
+        return writes;
+      }));
     const bodies = ["first", "second", "third"].map(encodeUtf8);
     const readsStarted: string[] = [];
     const deferredReads = new Map<string, Deferred<Uint8Array>>();

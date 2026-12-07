@@ -530,12 +530,15 @@ describe("local edits overlapping remote sync", () => {
     test.adapter.files.set("note.md", encode(test.local));
     const saving = createDeferred();
     const release = createDeferred();
-    const replace = test.store.applyReconcileEntryUpdates.bind(test.store);
-    vi.spyOn(test.store, "applyReconcileEntryUpdates").mockImplementationOnce(async (...args) => {
-      expect(args[0][0]?.dirty?.baseRevision).toBe(2);
+    const transact = test.store.transactEntries.bind(test.store);
+    vi.spyOn(test.store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
       saving.resolve();
       await release.promise;
-      await replace(...args);
+      return await transact(reads, (rows, hashes) => {
+        const writes = decide(rows, hashes);
+        expect(writes?.put[0]?.pendingBaseRevision).toBe(2);
+        return writes;
+      });
     });
     const edit = test.recorder.edit("note.md", encode(test.local));
     await saving.promise;
@@ -681,11 +684,11 @@ describe("local edits overlapping remote sync", () => {
     const test = await fixture();
     const saving = createDeferred();
     const release = createDeferred();
-    const replace = test.store.applyReconcileEntryUpdates.bind(test.store);
-    vi.spyOn(test.store, "applyReconcileEntryUpdates").mockImplementationOnce(async (...args) => {
+    const transact = test.store.transactEntries.bind(test.store);
+    vi.spyOn(test.store, "transactEntries").mockImplementationOnce(async (...args) => {
       saving.resolve();
       await release.promise;
-      await replace(...args);
+      return await transact(...args);
     });
     const rename = test.recorder.rename("note.md", "renamed.md", encode(test.base));
     await saving.promise;
