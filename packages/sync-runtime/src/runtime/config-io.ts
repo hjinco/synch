@@ -5,6 +5,7 @@ import type { SyncStore } from "../store/ports";
 import type { SyncEventGate } from "../vault/event-gate";
 import type { SyncVaultAccess } from "../vault/ports";
 import { removeVaultPathIfExists, writeVaultBinaryIfAbsent, writeVaultBytes } from "../vault/vault-writer";
+import { stateStore } from "../state/coordination";
 import type { ConfigIO } from "../wasm/operation-ports";
 
 export function configIO(store: SyncStore, rules: ConfigIO["rules"], deps: SyncContentRuntimeDeps & {
@@ -16,7 +17,7 @@ export function configIO(store: SyncStore, rules: ConfigIO["rules"], deps: SyncC
 }): ConfigIO {
   let vaultId: string | undefined;
   return {
-    rules,
+    owners: stateStore(store), rules,
     list: async () => (await store.listRemoteStates()).map(row => [row.entryId, row.path]),
     remote: id => store.getRemoteStateById(id),
     dirty: async id => !!await store.getDirtyEntryMutation(id),

@@ -1,11 +1,16 @@
+mod scan;
 use crate::{
     coordinator::StateCoordinator,
     local::{decode, encode},
     pull,
 };
 use js_sys::{Function, Promise};
+use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::{operations, pull::has_newly_included_files, rules::PathRules};
+use sync_runtime::{
+    coordinator::Coordinator, operations, operations::Runtime, pull::has_newly_included_files,
+    rules::PathRules,
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
@@ -15,7 +20,7 @@ pub struct Operations {
     pub(crate) core: Rc<operations::Operations>,
     pub(crate) links:
         Rc<sync_runtime::scheduler::connection::Connections<crate::connection::Socket>>,
-    pub(crate) state: Rc<RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
+    pub(crate) state: Rc<RefCell<Option<Coordinator>>>,
     pub(crate) disposal: RefCell<Option<Promise>>,
     rules: RefCell<Option<(String, Rc<operations::FileSelection>)>>,
 }
@@ -27,17 +32,27 @@ async fn call(f: &Function) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./operation-ports').RuntimeIO")]
+    #[derive(Clone)]
     pub type Host;
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Host) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn scan(this: &Host) -> Result<JsValue, JsValue>;
+    fn journal(this: &Host) -> Result<Option<crate::recovery::Journal>, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=prepareScan)]
+    fn prepare_scan(this: &Host) -> Result<Scan, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn recover(this: &Host) -> Result<JsValue, JsValue>;
+    fn scanning(this: &Host, active: bool) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn begin(this: &Host, kind: &str) -> Result<Activity, JsValue>;
+    pub type Activity;
+    #[wasm_bindgen(method, getter)]
+    fn report(this: &Activity) -> Function;
+    #[wasm_bindgen(method, catch)]
+    async fn finish(this: &Activity) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    async fn restore(this: &Host, ids: Option<Vec<String>>) -> Result<JsValue, JsValue>;
+    fn config(this: &Host) -> Result<crate::config::Io, JsValue>;
     #[wasm_bindgen(method,catch,js_name=requestPull)]
     fn request_pull(this: &Host) -> Result<(), JsValue>;
 }
@@ -129,36 +144,13 @@ impl Operations {
     }
     #[wasm_bindgen(js_name=ensureScanned)]
     pub async fn ensure_scanned(&self, host: &Host) -> Result<(), JsValue> {
-        self.core.ensure_scanned(host).await
+        self.core.ensure_scanned(&self.bind(host)).await
     }
 
-    #[wasm_bindgen(unchecked_return_type = "import('./local-ports').ScanResult")]
-    pub async fn reconcile(
-        &self,
-        state: &StateCoordinator,
-        #[wasm_bindgen(unchecked_param_type = "() => Promise<import('./local-ports').ScanIO>")]
-        open: Function,
-        #[wasm_bindgen(unchecked_param_type = "import('./local-ports').ScanOptions")]
-        options: JsValue,
-        version: u32,
-        #[wasm_bindgen(unchecked_param_type = "(error: unknown) => boolean")] changed: Function,
-    ) -> Result<JsValue, JsValue> {
-        encode(
-            &self
-                .core
-                .reconcile::<crate::local::Io>(
-                    &state.0,
-                    decode(options)?,
-                    version,
-                    async || Ok(call(&open).await?.unchecked_into()),
-                    |error| {
-                        changed
-                            .call1(&JsValue::UNDEFINED, error)
-                            .is_ok_and(|v| v.is_truthy())
-                    },
-                )
-                .await?,
-        )
+    #[wasm_bindgen(unchecked_return_type = "Promise<import('./local-ports').ScanResult>")]
+    pub fn reconcile(&self, host: &Host) -> Result<Promise, JsValue> {
+        let scan = self.bind(host).reconcile()?;
+        Ok(future_to_promise(async move { encode(&scan.await?) }))
     }
 
     #[wasm_bindgen(js_name=pullOnce,unchecked_return_type="import('./pull-ports').PullOnceResult")]
@@ -174,7 +166,9 @@ impl Operations {
         encode(
             &self
                 .core
-                .pull(host, state.0.clone(), decode(mode)?, || open_pull(&open))
+                .pull(&self.bind(host), state.0.clone(), decode(mode)?, || {
+                    open_pull(&open)
+                })
                 .await?,
         )
     }
@@ -188,7 +182,7 @@ impl Operations {
         ids: Vec<String>,
     ) -> Result<(), JsValue> {
         self.core
-            .recover_entries(host, state.0.clone(), ids, || open_pull(&open))
+            .recover_entries(&self.bind(host), state.0.clone(), ids, || open_pull(&open))
             .await
     }
 
@@ -206,49 +200,123 @@ impl Operations {
     }
 
     pub async fn reapply(&self, host: &Host) -> Result<usize, JsValue> {
-        self.core.reapply(host).await
+        self.core.reapply(&self.bind(host)).await
     }
 }
 
-impl operations::Runtime for Host {
+#[derive(Clone)]
+pub(crate) struct RuntimeContext {
+    pub core: Rc<operations::Operations>,
+    pub state: Rc<RefCell<Option<Coordinator>>>,
+    pub host: Host,
+}
+
+impl Operations {
+    pub(crate) fn bind(&self, host: &Host) -> RuntimeContext {
+        RuntimeContext {
+            core: self.core.clone(),
+            state: self.state.clone(),
+            host: host.clone(),
+        }
+    }
+}
+
+impl RuntimeContext {
+    pub fn state(&self) -> Result<Coordinator, JsValue> {
+        self.state
+            .borrow()
+            .clone()
+            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
+    }
+
+    pub async fn activity<T>(
+        &self,
+        kind: &str,
+        work: impl AsyncFnOnce(Function) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        let activity = self.host.begin(kind)?;
+        let result = work(activity.report()).await;
+        activity.finish().await?;
+        result
+    }
+
+    // Reserve before returning to JS so later events and shutdown cannot overtake this work.
+    fn local<T>(
+        self,
+        rename: bool,
+        work: impl AsyncFnOnce(&Self) -> Result<T, JsValue>,
+    ) -> impl Future<Output = Result<T, JsValue>> {
+        let ticket = self.core.local.reserve();
+        async move {
+            ticket
+                .run(
+                    rename,
+                    async || self.recover().await,
+                    async || self.activity("local", async |_| work(&self).await).await,
+                )
+                .await
+        }
+    }
+
+    pub fn reconcile(self) -> Result<impl Future<Output = Result<ScanResult, JsValue>>, JsValue> {
+        self.host.scanning(true)?;
+        let host = self.host.clone();
+        let work = self.local(false, async |runtime| {
+            let state = runtime.state()?;
+            let scan = runtime.host.prepare_scan()?;
+            let result = scan.run(runtime, &state).await;
+            scan.dispose()?;
+            result
+        });
+        Ok(async move {
+            let result = work.await;
+            host.scanning(false)?;
+            result
+        })
+    }
+}
+
+impl Runtime for RuntimeContext {
     type Error = JsValue;
     fn rules(&self) -> Result<PathRules, JsValue> {
-        parse_rules(self.rules()?)
+        parse_rules(self.host.rules()?)
     }
     fn changed(&self) -> JsValue {
-        self.changed()
+        self.host.changed()
     }
     async fn scan(&self) -> Result<(), JsValue> {
-        self.scan().await.map(drop)
+        self.clone().reconcile()?.await.map(drop)
     }
     async fn recover(&self) -> Result<(), JsValue> {
-        self.recover().await.map(drop)
+        if let Some(journal) = self.host.journal()? {
+            journal.run(&self.state()?).await?;
+        }
+        Ok(())
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
-        decode(self.restore(ids).await?)
+        self.clone()
+            .local(false, async |runtime| {
+                let io = runtime.host.config()?;
+                crate::config::restore(&runtime.state()?, io, ids).await
+            })
+            .await
     }
     fn request_pull(&self) -> Result<(), JsValue> {
-        self.request_pull()
+        self.host.request_pull()
     }
 }
 
 #[wasm_bindgen(js_name=runLocal,skip_typescript)]
-pub fn run_local(ops: &Operations, recover: Function, work: Function, rename: bool) -> Promise {
-    let ticket = ops.core.local.reserve();
-    future_to_promise(async move {
-        ticket
-            .run(
-                rename,
-                async || call(&recover).await.map(drop),
-                async || call(&work).await,
-            )
-            .await
-    })
+pub fn run_local(ops: &Operations, host: &Host, work: Function, rename: bool) -> Promise {
+    future_to_promise(
+        ops.bind(host)
+            .local(rename, async move |_| call(&work).await),
+    )
 }
 
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = r#"
-export function runLocal<T>(ops: Operations, recover: () => Promise<void>, work: () => Promise<T>, rename: boolean): Promise<T>;
+export function runLocal<T>(ops: Operations, host: import('./operation-ports').RuntimeIO, work: () => Promise<T>, rename: boolean): Promise<T>;
 "#;
 
 pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {

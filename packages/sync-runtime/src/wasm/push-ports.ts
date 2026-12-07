@@ -30,7 +30,6 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
   page(ids: string[], limit: number): Promise<{ files: F[]; deferred: string[] }>;
   timer(ms: number): Promise<void>;
   cancel(): void;
-  reconcile(): Promise<void>;
   checkpoint(cursor: number): Promise<void>;
   stalled(): Error;
   readonly checkHidden: boolean;

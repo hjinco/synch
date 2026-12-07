@@ -116,9 +116,6 @@ impl Scan for Vault {
         }
         Ok(updates.len())
     }
-    fn check_rules(&self) -> Result<()> {
-        Ok(())
-    }
     async fn clear_local(&self, id: &str) -> Result<()> {
         self.log.call(&format!("clear {id}"));
         Ok(())
@@ -156,10 +153,11 @@ fn options(v: &Vault) -> Options {
     }
 }
 fn run(v: &Vault) -> Summary {
-    reconcile(
+    attempt(
         v,
         options(v),
         crate::coordinator::Coordinator::default().watch(),
+        || Ok(()),
     )
     .now_or_never()
     .unwrap()
@@ -265,10 +263,11 @@ fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
     let mut v = vault(&["first", "bad", "later"], vec![]);
     v.defer_first.set(true);
     v.fail_second = true;
-    let mut run = Box::pin(reconcile(
+    let mut run = Box::pin(attempt(
         &v,
         options(&v),
         crate::coordinator::Coordinator::default().watch(),
+        || Ok(()),
     ));
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.reads.borrow(), [0, 1]);
@@ -305,7 +304,9 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
             .unwrap()
             .unwrap(),
     );
-    let result = reconcile(&v, options(&v), watch).now_or_never().unwrap();
+    let result = attempt(&v, options(&v), watch, || Ok(()))
+        .now_or_never()
+        .unwrap();
     assert_eq!(result.err(), Some("stale"));
     assert!(
         !v.log
@@ -329,7 +330,7 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
         .reconcile(
             &state,
             options(&Vault::default()),
-            0,
+            || "rules changed",
             async || {
                 attempts.set(attempts.get() + 1);
                 if attempts.get() == 1 {
@@ -349,4 +350,26 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
         .unwrap();
     assert_eq!(result.err(), Some("stale"));
     assert_eq!(attempts.get(), 2);
+}
+
+#[test]
+fn rejects_rules_changed_during_listing_before_writing() {
+    let ops = crate::operations::Operations::default();
+    let state = crate::coordinator::Coordinator::default();
+    let result = ops
+        .reconcile(
+            &state,
+            options(&Vault::default()),
+            || "rules changed",
+            async || {
+                ops.invalidate();
+                let mut v = vault(&["new.md"], vec![]);
+                v.fail_commit = true;
+                Ok(v)
+            },
+            |_| false,
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result.err(), Some("rules changed"));
 }

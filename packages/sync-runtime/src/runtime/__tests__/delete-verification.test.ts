@@ -20,10 +20,7 @@ it("defers only the delete whose folder becomes excluded during verification", a
   });
   const push = createPushService(store, {
     isExcludedAlias: async name => excluded && name === path,
-    deleteVerification: {
-      lookupFile,
-      reconcile: async () => { throw new Error("unexpected rescan"); },
-    },
+    lookupFile,
   });
   const committed: string[] = [];
   const session = createPushSession(async mutation => {
@@ -73,10 +70,8 @@ it("rechecks a queued deletion and restores an unlisted file without dropping ot
   });
   const push = createPushService(store, {
     onFileSyncStarted: () => { restored = true; },
-    deleteVerification: {
-      lookupFile,
-      reconcile: () => scan.reconcileOnce(),
-    },
+    lookupFile,
+    scan: scan.deps,
     fileReader: { readBytes: async () => bytes },
     blobClient: { uploadBlob: async () => {} },
   });
@@ -96,7 +91,7 @@ it("leaves the delete pending when verification fails and retries after storage 
   const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-photo", revision: 3 }));
   const session = createPushSession(commit);
   const lookupFile = vi.fn(async () => null).mockRejectedValueOnce(new Error("storage unavailable"));
-  const push = createPushService(store, { deleteVerification: { lookupFile, reconcile: () => scan.reconcileOnce() } });
+  const push = createPushService(store, { lookupFile, scan: scan.deps });
   await expect(push.pushPendingMutations(session)).rejects.toThrow("storage unavailable");
   expect(commit).not.toHaveBeenCalled();
   expect(await store.getDirtyEntryMutation("entry-photo")).toMatchObject({ op: "delete" });
@@ -111,10 +106,7 @@ it("never commits a delete superseded during verification, even in a delete-only
   const session = createPushSession(commit);
   const batch = vi.spyOn(session, "commitMutations");
   const push = createPushService(store, {
-    deleteVerification: {
-      lookupFile: async () => { await store.markEntryClean("entry-photo"); return null; },
-      reconcile: async () => {},
-    },
+    lookupFile: async () => { await store.markEntryClean("entry-photo"); return null; },
   });
   expect(await push.pushPendingMutations(session)).toMatchObject({ filesDeleted: 0 });
   expect(batch).not.toHaveBeenCalled();
@@ -131,10 +123,7 @@ it.for(["reused.jpg", "Reused.jpg"])("allows deleting the old entry when a diffe
       readBytes: async () => encodeUtf8("replacement"),
       areSameFilePaths: async (a, b) => a.toLowerCase() === b.toLowerCase(),
     },
-    deleteVerification: {
-      lookupFile: async () => localFile(path, encodeUtf8("replacement")),
-      reconcile: async () => { throw new Error("unexpected rescan"); },
-    },
+    lookupFile: async () => localFile(path, encodeUtf8("replacement")),
   });
   expect(await push.pushPendingMutations(createPushSession(commit))).toMatchObject({ filesDeleted: 1 });
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({ op: "delete", entryId: "entry-old" }));
@@ -155,7 +144,7 @@ it("protects a restored file when a differently capitalized path belongs to a se
   });
   const push = createPushService(store, {
     fileReader: { readBytes: async () => bytes, areSameFilePaths },
-    deleteVerification: { lookupFile, reconcile: () => scan.reconcileOnce() },
+    lookupFile, scan: scan.deps,
   });
   const session = createPushSession(async () => { throw new Error("unexpected commit"); });
   expect(await push.pushPendingMutations(session)).toMatchObject({ filesDeleted: 0, hasMore: true });
@@ -170,13 +159,10 @@ it("invalidates an earlier delete if its path changes while checking the rest of
   await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
   let first: string | undefined;
   const push = createPushService(store, {
-    deleteVerification: {
-      lookupFile: async path => {
-        if (first) await observePath(store, first);
-        else first = path;
-        return null;
-      },
-      reconcile: async () => {},
+    lookupFile: async path => {
+      if (first) await observePath(store, first);
+      else first = path;
+      return null;
     },
   });
   const session = createPushSession(async () => { throw new Error("unexpected commit"); });
@@ -192,10 +178,7 @@ it("keeps the delete watch across the async return from verification to dispatch
   let verifying = false;
   let change: Promise<void> | undefined;
   const push = createPushService(store, {
-    deleteVerification: {
-      lookupFile: async () => { verifying = true; return null; },
-      reconcile: async () => {},
-    },
+    lookupFile: async () => { verifying = true; return null; },
     isDeviceFileExcluded() {
       // The last upload policy check runs after verification, immediately
       // before dispatch. The writer is still discovering the path owner.

@@ -109,10 +109,6 @@ export function connectionIO(
     idle: () => deps.onIdle?.(),
     polling: () => deps.polling?.enabled() ?? false,
     pollReady: () => deps.polling?.ready() ?? false,
-    scan: () => {
-      if (!deps.polling) throw new Error("Polling is not configured.");
-      return deps.polling.reconcile();
-    },
     changed: () => deps.polling?.notify(),
     scanError: error => deps.polling?.onError(error),
     pipeline: deps.pipeline,

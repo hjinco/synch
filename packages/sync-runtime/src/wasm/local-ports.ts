@@ -51,7 +51,6 @@ export interface ScanIO extends PathIO {
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
   hash(handle: number): Promise<string>;
-  checkRules(): void;
   clearLocal(id: string): Promise<void>;
   applyBatch(updates: SyncReconcileEntryUpdate[]): Promise<void>;
 }
@@ -64,5 +63,12 @@ export interface ScanOptions {
 export interface ScanResult {
   filesScanned: number;
   filesQueuedForUpsert: number;
-  queuedDeletes: string[];
+  filesQueuedForDelete: number;
+}
+export interface ScanWork {
+  options: ScanOptions;
+  open(): Promise<ScanIO>;
+  stale(error: unknown): boolean;
+  deleted(paths: string[]): void;
+  dispose(): void;
 }

@@ -84,18 +84,26 @@ impl Operations {
         &self,
         state: &Coordinator,
         options: reconcile::Options,
-        version: u32,
+        rules_changed: impl Fn() -> I::Error,
         open: impl AsyncFn() -> Result<I, I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
         // Watch before listing files. A failed commit may already have persisted
         // part of the batch, so only rebuild snapshots before the first write.
+        let version = self.version();
         let writing = Cell::new(false);
         let mut summary = crate::coordinator::retry(
             async || {
                 let watch = state.watch();
                 let io = open().await?;
-                reconcile::attempt(&io, options, watch, &writing).await
+                reconcile::attempt(&io, options, watch, || {
+                    if self.version() != version {
+                        return Err(rules_changed());
+                    }
+                    writing.set(true);
+                    Ok(())
+                })
+                .await
             },
             |error| !writing.get() && changed(error),
         )

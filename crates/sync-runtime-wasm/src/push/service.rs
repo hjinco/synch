@@ -1,7 +1,7 @@
 use super::{decode, encode, get};
 use js_sys::{Array, Error, Promise};
 use std::{cell::OnceCell, rc::Rc};
-use sync_runtime::push::uploads::{Transfer, Uploads};
+use sync_runtime::push::uploads::Transfer;
 use sync_runtime::push::{Candidate, commit, prepare, service::*};
 use sync_runtime::{
     Operation, coordinator::Store as _, local::Stat, mutation::Writer, push::workspace::*,
@@ -54,8 +54,6 @@ extern "C" {
     fn timer(this: &Io, ms: u32) -> Promise;
     #[wasm_bindgen(method)]
     fn cancel(this: &Io);
-    #[wasm_bindgen(method, catch)]
-    async fn reconcile(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn checkpoint(this: &Io, cursor: f64) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
@@ -179,7 +177,7 @@ fn array(files: &[Rc<File>]) -> Array {
 
 struct Adapter<'a> {
     writer: crate::local::Io,
-    uploads: &'a Uploads,
+    runtime: &'a RuntimeContext,
     vault: String,
     state: &'a sync_runtime::coordinator::Coordinator,
     interrupt: &'a dyn Fn() -> Result<bool, JsValue>,
@@ -241,7 +239,11 @@ impl Upload for Adapter<'_> {
             .blob_id()
             .ok_or_else(|| Error::new("Missing upload identity"))?;
         let slot: Slot = self.io.reserve(&file.handle).await?.unchecked_into();
-        let upload = self.uploads.stage(&slot, &self.vault, blob, reuse, retain);
+        let upload = self
+            .runtime
+            .core
+            .uploads
+            .stage(&slot, &self.vault, blob, reuse, retain);
         self.workspace()
             .stage(input, upload, || self.io.release(&file.handle))
             .await
@@ -301,7 +303,7 @@ impl QueueIo for Adapter<'_> {
         })
     }
     async fn reconcile(&self, files: &[Rc<File>]) -> Result<bool, JsValue> {
-        self.io.reconcile().await?;
+        self.runtime.clone().reconcile()?.await?;
         for file in files {
             if self.store.current(file.input()?.request()).await?.is_some() {
                 return Ok(false);
@@ -345,7 +347,7 @@ impl Commit for Adapter<'_> {
         decode(&self.io.send(payload).await?)
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
-        self.uploads.forget(&self.vault, id);
+        self.runtime.core.uploads.forget(&self.vault, id);
         self.io.forget(id)
     }
     fn end_transfer(&self, file: &Rc<File>, accepted: bool) -> Result<(), JsValue> {
@@ -389,7 +391,7 @@ impl Commit for Adapter<'_> {
     }
 }
 
-use crate::operations::{Host, Operations};
+use crate::operations::{Host, Operations, RuntimeContext};
 use js_sys::Function;
 
 #[wasm_bindgen]
@@ -409,8 +411,7 @@ extern "C" {
 impl PushWork {
     pub(crate) async fn execute(
         &self,
-        core: &sync_runtime::operations::Operations,
-        host: &Host,
+        runtime: &RuntimeContext,
         state: &sync_runtime::coordinator::Coordinator,
         priority: Vec<String>,
         interrupt: impl Fn() -> Result<bool, JsValue>,
@@ -418,8 +419,9 @@ impl PushWork {
         let workers = self
             .concurrency()
             .map(|n| if n.is_finite() { n as usize } else { 1 });
-        let result = core
-            .push(host, priority, workers, async || {
+        let result = runtime
+            .core
+            .push(runtime, priority, workers, async || {
                 let pair = Array::from(&self.open().await?);
                 let cursor = decode(&pair.get(0))?;
                 let io: Io = pair.get(1).unchecked_into();
@@ -427,7 +429,7 @@ impl PushWork {
                     cursor,
                     Adapter {
                         writer: io.writer(),
-                        uploads: &core.uploads,
+                        runtime,
                         vault: io.vault(),
                         state,
                         interrupt: &interrupt,
@@ -461,7 +463,7 @@ impl Operations {
     ) -> Result<JsValue, JsValue> {
         encode(
             &work
-                .execute(&self.core, host, &state.0, priority, || match &interrupt {
+                .execute(&self.bind(host), &state.0, priority, || match &interrupt {
                     Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
                     None => Ok(false),
                 })

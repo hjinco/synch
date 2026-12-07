@@ -464,6 +464,27 @@ describe("SyncRuntime", () => {
     });
   });
 
+  it("releases a failed scan and retries recovery before the next queued scan", async ({ store }) => {
+    const order: string[] = [];
+    const recoverInterruptedWrites = vi.fn(async () => { order.push("recovered"); })
+      .mockRejectedValueOnce(new Error("interrupted"));
+    const vault = Object.assign(new InMemoryVaultAdapter(), { recoverInterruptedWrites });
+    vi.spyOn(vault, "listFiles").mockImplementation(async () => {
+      order.push("listed");
+      return [];
+    });
+    const { syncRuntime } = createTestRuntime(vault, {
+      onReconcileStatusChange: active => order.push(active ? "start" : "end"),
+    });
+    syncRuntime.setStore(store);
+    const failed = expect(syncRuntime.reconcileOnce()).rejects.toThrow("interrupted");
+    const next = syncRuntime.reconcileOnce();
+    expect(order).toEqual(["start", "start"]);
+    await failed;
+    await next;
+    expect(order).toEqual(["start", "start", "end", "recovered", "listed", "end"]);
+  });
+
   it("reports when reconcile status starts and ends", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");

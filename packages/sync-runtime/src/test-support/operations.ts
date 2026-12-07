@@ -4,17 +4,21 @@ import { bindPush, type PushDeps } from "../runtime/push-io";
 import { bindPull } from "../runtime/pull-io";
 import type { PullDeps } from "../runtime/pull-deps";
 import { bindScan, type ScanDeps } from "../runtime/scan-io";
-import { lazyOperations } from "../wasm/runtime";
+import type { Journal } from "../wasm/recovery-ports";
+import type { RuntimeIO } from "../wasm/operation-ports";
+import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 
 export type { PushDeps, PullDeps, ScanDeps };
 
 // Isolated adapter tests supply their own store and exercise one operation at a time.
-export const isolatedHost = {
+export const isolatedHost: RuntimeIO = {
   rules: () => { throw new Error("Unexpected config lookup"); },
-  scan: async () => {},
-  recover: async () => {},
+  begin: () => ({ report: async () => {}, finish: async () => {} }),
+  scanning: () => {},
+  prepareScan: () => { throw new Error("Unexpected rescan"); },
+  journal: () => undefined,
   changed: () => new Error("Unexpected rules change"),
-  restore: async () => 0,
+  config: () => { throw new Error("Unexpected config restore"); },
   requestPull: () => {},
 };
 
@@ -23,8 +27,17 @@ function state(store: object | null) {
   return syncStateCoordinator(store);
 }
 
-export function testPush(deps: PushDeps) {
+// Exercise the same recovery gate as local vault events, without a second WASM entry point.
+export function replayJournal(store: object, journal: Journal) {
+  const { Operations, runLocal } = wasmRuntime();
+  const ops = new Operations();
+  ops.attachState(state(store));
+  return runLocal(ops, { ...isolatedHost, journal: () => journal }, async () => {}, false);
+}
+
+export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   const ops = lazyOperations();
+  const host = deps.scan ? { ...isolatedHost, prepareScan: bindScan(deps.scan) } : isolatedHost;
   const { preparePush, ...other } = bindPush(ops, deps);
   return {
     ...other,
@@ -32,8 +45,10 @@ export function testPush(deps: PushDeps) {
       session: Parameters<typeof preparePush>[0], progress = deps.onProgress,
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
     ) {
+      const coordinator = state(deps.getSyncStore());
+      ops().attachState(coordinator);
       return ops().pushPending(
-        isolatedHost, state(deps.getSyncStore()), preparePush(session, progress),
+        host, coordinator, preparePush(session, progress),
         [...(options?.priorityEntryIds ?? [])], shouldYield,
       );
     },
@@ -42,10 +57,15 @@ export function testPush(deps: PushDeps) {
 
 export function testPull(deps: PullDeps) {
   const ops = lazyOperations();
-  const { preparePull, ...other } = bindPull(ops, deps);
+  const { preparePull, journal, ...other } = bindPull(ops, deps);
   type Session = Parameters<typeof preparePull>[0];
   return {
     ...other,
+    async recoverPendingWrites() {
+      const pending = journal();
+      const store = deps.getSyncStore();
+      if (pending && store) await replayJournal(store, pending);
+    },
     async pullOnce(session: Session, progress = deps.onProgress, mode: PullMode = "bidirectional") {
       return ops().pullOnce(isolatedHost, state(deps.getSyncStore()), preparePull(session, progress), mode === "read-only" ? "readOnly" : "scheduled");
     },
@@ -55,4 +75,14 @@ export function testPull(deps: PullDeps) {
   };
 }
 
-export const testScan = (deps: ScanDeps) => ({ reconcileOnce: bindScan(lazyOperations(), deps) });
+export function testScan(deps: ScanDeps) {
+  const ops = lazyOperations();
+  const host = { ...isolatedHost, prepareScan: bindScan(deps) };
+  return {
+    deps,
+    async reconcileOnce() {
+      ops().attachState(state(deps.getSyncStore()));
+      return ops().reconcile(host);
+    },
+  };
+}

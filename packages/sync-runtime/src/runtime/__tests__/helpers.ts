@@ -78,7 +78,7 @@ export function metadataContextFromPayload(payload: CommitMutationPayload | unde
 
 export function createPushService(
   store: NonNullable<ReturnType<PushDeps["getSyncStore"]>>,
-  options: Partial<PushDeps> = {},
+  options: Partial<Parameters<typeof testPush>[0]> = {},
 ) {
   return testPush({
     getSyncStore: () => store,

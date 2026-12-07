@@ -7,7 +7,6 @@ import { wasmPath } from "../rules/wasm-path";
 import { foldVaultPath } from "../vault/path-aliases";
 import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 import type { RuntimeIO } from "../wasm/operation-ports";
-import { stateStore, syncStateCoordinator } from "../state/coordination";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -80,18 +79,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     blobClient: blobs,
     onConflict: (event: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
   };
-  const io: RuntimeIO = {
-    rules, scan: () => reconcile(), recover: () => pull.recoverPendingWrites(),
-    changed: () => new DeviceFileRulesChangedError(),
-    requestPull: () => loop.requestPull(),
-    restore: ids => local(() => {
-      const store = host.requireStore();
-      return ops().restoreConfig(syncStateCoordinator(store), stateStore(store), configIO(store, rules, {
-        ...pipeline, eventGate, vaultWriter: vaultAdapter,
-      }), ids);
-    }),
-  };
-
   const preferRemote = (path: string) => ops().preferRemote(wasmPath(path), rules());
   const pull = bindPull(ops, {
     ...pipeline,
@@ -109,9 +96,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
 
-  const local = <T>(work: () => Promise<T>, rename = false) =>
-    wasmRuntime().runLocal(ops(), pull.recoverPendingWrites, () => activity.run("local", work), rename);
-  const scan = bindScan(ops, {
+  const prepareScan = bindScan({
     ...shared,
     isDeviceFileExcluded,
     shouldSyncPath: includes,
@@ -124,14 +109,16 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
       listFiles: async () => [...await vaultAdapter.listFiles(), ...await vaultConfigSource.listFiles()],
     },
   });
-  const reconcile = async () => {
-    deps.onReconcileStatusChange?.(true);
-    try {
-      return await local(scan);
-    } finally {
-      deps.onReconcileStatusChange?.(false);
-    }
+  const io: RuntimeIO = {
+    rules, prepareScan, journal: pull.journal,
+    begin: kind => activity.begin(kind),
+    scanning: active => deps.onReconcileStatusChange?.(active),
+    changed: () => new DeviceFileRulesChangedError(),
+    requestPull: () => loop.requestPull(),
+    config: () => configIO(host.requireStore(), rules, { ...pipeline, eventGate, vaultWriter: vaultAdapter }),
   };
+  const local = <T>(work: () => Promise<T>, rename = false) =>
+    wasmRuntime().runLocal(ops(), io, work, rename);
 
   const push = bindPush(ops, {
     ...pipeline,
@@ -139,7 +126,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     fileReader: vaultAdapter,
     isDeviceFileExcluded: path => ops().excludesUpload(wasmPath(path), rules(), !!host.getStore()?.deferredFiles),
     isExcludedAlias,
-    deleteVerification: lookupFile ? { lookupFile, reconcile } : undefined,
+    lookupFile,
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
@@ -149,7 +136,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     hasNewlyIncludedFiles: async () => ops().hasPendingConfig(io) || await pull.hasNewlyIncludedFiles(),
     pipeline: {
       host: io,
-      begin: kind => activity.begin(kind),
       preparePull: pull.preparePull,
       preparePush: push.preparePush,
     },
@@ -170,7 +156,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     polling: {
       enabled: host.hasPolledSources,
       ready: () => deps.hasActiveRemoteVaultSession() && !!host.getStore(),
-      reconcile,
       notify: host.notifyLocalChange,
       onError: error => { void deps.onSyncError(error, "hidden_folder_scan"); },
     },
@@ -199,7 +184,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   return {
     activity, history, local, loop, events, includes, ops,
     listBlocked: push.listBlockedSyncFiles,
-    reconcile,
+    reconcile: () => ops().reconcile(io),
     reapplyConfig: () => ops().reapply(io),
     dispose: () => loop.shutdown(async () => {
       try {

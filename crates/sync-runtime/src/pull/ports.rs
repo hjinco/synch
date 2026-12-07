@@ -23,7 +23,7 @@ pub trait Store: SelectionStore {
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
     async fn save_markers(&self, files: &[Marker]) -> Result<(), Self::Error>;
     async fn remove_markers(&self, ids: &[String]) -> Result<(), Self::Error>;
-    async fn recover(&self) -> Result<(), Self::Error>;
+    async fn recover(&self, state: &crate::coordinator::Coordinator) -> Result<(), Self::Error>;
 }
 pub trait Listing: Store {
     async fn authorize(&self) -> Result<(), Self::Error>;

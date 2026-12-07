@@ -94,7 +94,7 @@ interface Run extends PushMutationDeps, FileSyncCallbacks {
   store: SyncPushStore;
   vaultId: string;
   session: Pick<SyncRealtimeSession, "commitMutations" | "maxFileSizeBytes">;
-  deleteVerification?: { lookupFile(path: string): Promise<SyncVaultFile | null>; reconcile(): Promise<unknown> };
+  lookupFile?: PushDeps["lookupFile"];
   progress: SyncWorkProgress;
   onProgress: (progress: ReturnType<SyncWorkProgress["snapshot"]>) => Promise<void>;
   assertUploadAllowed(path: string): void;
@@ -168,7 +168,6 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
       const markers = rows.length ? await store.deferredFiles?.getMany(rows.map(row => row.entryId)) : [];
       return { files: rows.map(mutation => ({ mutation })), deferred: markers?.flatMap(row => row ? [row.entryId] : []) ?? [] };
     },
-    reconcile: async () => { await deps.deleteVerification?.reconcile(); },
     failed(file, reason) { deps.onFileSyncFailed?.({ ...event(file), reason }); },
     complete(file, revision) {
       progress.complete([file.mutation.mutationId]);
@@ -181,7 +180,7 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
         (await store.listLocalStates()).flatMap(local => local.path && !local.deleted ? [local.path] : []));
     },
     async lookup(path) {
-      const present = await deps.deleteVerification?.lookupFile(path);
+      const present = await deps.lookupFile?.(path);
       if (!present) return { present: false, owner: null };
       let owner = await store.getLocalStateByPath(present.path);
       if (!owner) {
@@ -228,10 +227,7 @@ export interface PushDeps extends FileSyncCallbacks, Pick<PushMutationDeps,
   getSyncStore: () => SyncPushStore | null;
   getRemoteVaultKey: () => Uint8Array;
   getDeviceFileRulesVersion?: () => number;
-  deleteVerification?: {
-    lookupFile: (path: string) => Promise<SyncVaultFile | null>;
-    reconcile(): Promise<unknown>;
-  };
+  lookupFile?: (path: string) => Promise<SyncVaultFile | null>;
   prepareConcurrency?: number;
   onProgress?: (progress: SyncOperationProgress) => Promise<void>;
   onBlockedSyncFilesChange?: () => void;

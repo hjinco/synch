@@ -63,7 +63,7 @@ impl<I: Workspace> PullService<'_, I> {
         if !items.is_empty() {
             for attempt in 0..3 {
                 if !self.options.read_only {
-                    io.recover().await?
+                    io.recover(&self.coordinator).await?
                 }
                 io.reset_claims();
                 let watch = self.coordinator.watch();

@@ -7,7 +7,6 @@ type Report = (progress: SyncOperationProgress) => Promise<void>;
 
 export interface SyncPipeline {
   host: RuntimeIO;
-  begin(kind: "pull" | "push"): { report: Report; finish(): Promise<void> };
   preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
   preparePush(session: SyncRealtimeSession, report: Report): PushWork;
 }
@@ -32,7 +31,6 @@ interface SchedulerIO {
   idle(): void;
   polling(): boolean;
   pollReady(): boolean;
-  scan(): Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>;
   changed(): void;
   scanError(error: unknown): void;
   pipeline: SyncPipeline;

@@ -4,7 +4,7 @@ export function preserveMerge(io: import('./recovery-ports').MergeIO, base: impo
 
 
 
-export function runLocal<T>(ops: Operations, recover: () => Promise<void>, work: () => Promise<T>, rename: boolean): Promise<T>;
+export function runLocal<T>(ops: Operations, host: import('./operation-ports').RuntimeIO, work: () => Promise<T>, rename: boolean): Promise<T>;
 
 
 
@@ -70,12 +70,11 @@ export class Operations {
     pushPending(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, work: import('./operation-ports').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./push-ports').PushPendingMutationsResult>;
     readOnly(connection: import('./scheduler-ports').ConnectionIO, io: import('./scheduler-ports').ReplicaIO): Promise<void>;
     reapply(host: import('./operation-ports').RuntimeIO): Promise<number>;
-    reconcile(state: StateCoordinator, open: () => Promise<import('./local-ports').ScanIO>, options: import('./local-ports').ScanOptions, version: number, changed: (error: unknown) => boolean): Promise<import('./local-ports').ScanResult>;
+    reconcile(host: import('./operation-ports').RuntimeIO): Promise<import('./local-ports').ScanResult>;
     recoverEntryStates(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, open: import('./operation-ports').OpenPull, ids: string[]): Promise<void>;
     refreshPolling(io: import('./scheduler-ports').ConnectionIO): void;
     requestPull(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
     requireHistoryEntry(row: import('./history-ports').Active | null): import('../history-contracts').RestorableEntry;
-    restoreConfig(state: StateCoordinator, owners: StateStore, io: import('./operation-ports').ConfigIO, ids?: string[] | null): Promise<number>;
     restoreDeleted(io: import('./history-ports').Restore, entries: import('../history-contracts').RestorableEntry[]): Promise<import('../history-contracts').SyncDeletedEntriesRestoreResult>;
     restoreVersion(io: import('./history-ports').Restore, request: import('./history-ports').Prepared): Promise<void>;
     resumeConnection(io: import('./scheduler-ports').ConnectionIO, replace: boolean): Promise<void>;
@@ -178,8 +177,6 @@ export function pathHasHiddenSegment(path: string): boolean;
 
 export function pruneFolders(entries: string): string;
 
-export function recoverPendingWrites(state: StateCoordinator, store: StateStore, io: import('./recovery-ports').RecoveryIO): Promise<boolean>;
-
 export function selectPath(path: string, rules: string, deleted: boolean): string;
 
 export function shouldSyncPath(path: string, rules: string, dir: string): boolean;
@@ -250,12 +247,11 @@ export interface InitOutput {
     readonly operations_pushPending: (a: number, b: unknown, c: number, d: unknown, e: number, f: number, g: number) => unknown;
     readonly operations_readOnly: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly operations_reapply: (a: number, b: unknown) => unknown;
-    readonly operations_reconcile: (a: number, b: number, c: unknown, d: unknown, e: number, f: unknown) => unknown;
+    readonly operations_reconcile: (a: number, b: unknown) => [number, number, number];
     readonly operations_recoverEntryStates: (a: number, b: unknown, c: number, d: unknown, e: number, f: number) => unknown;
     readonly operations_refreshPolling: (a: number, b: unknown) => void;
     readonly operations_requestPull: (a: number, b: unknown) => unknown;
     readonly operations_requireHistoryEntry: (a: number, b: unknown) => [number, number, number];
-    readonly operations_restoreConfig: (a: number, b: number, c: unknown, d: unknown, e: number, f: number) => unknown;
     readonly operations_restoreDeleted: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_restoreVersion: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_resumeConnection: (a: number, b: unknown, c: number) => unknown;
@@ -307,7 +303,6 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
-    readonly recoverPendingWrites: (a: number, b: unknown, c: unknown) => unknown;
     readonly runLocal: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -322,7 +317,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__125: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__123: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

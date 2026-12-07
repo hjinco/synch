@@ -1,16 +1,15 @@
-import type { Snapshot } from "../wasm/recovery-ports";
+import type { Journal, RecoveryIO, Snapshot } from "../wasm/recovery-ports";
 import type { ContentReservation } from "../content/content-runtime";
 import type { PullWriteIntent, SyncEntryStateRow } from "../store/records";
 import { wasmPath } from "../rules/wasm-path";
-import { wasmRuntime } from "../wasm/runtime";
-import { stateStore, syncStateCoordinator } from "../state/coordination";
+import { stateStore } from "../state/coordination";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 import { DownloadRecovery } from "./download";
 import { JournalFiles } from "./files";
 import { TextMergeRecovery } from "./text-merge";
 
 export class WriteRecovery {
-  private readonly checked = new WeakMap<RecoveryStore, Promise<void>>();
+  private readonly journals = new WeakMap<RecoveryStore, Journal>();
 
   private readonly files: JournalFiles;
   readonly merges: TextMergeRecovery;
@@ -23,32 +22,25 @@ export class WriteRecovery {
   }
 
   invalidate(store: RecoveryStore): void {
-    this.checked.delete(store);
+    this.journals.delete(store);
   }
 
-  recover(store: RecoveryStore): Promise<void> {
-    const checked = this.checked.get(store);
-    if (checked) return checked;
-    const invalidate = () => {
-      if (this.checked.get(store) === recovery) this.invalidate(store);
-    };
-    const recovery = this.recoverAll(store).then(complete => {
-      if (!complete) invalidate();
-    }, error => {
-      invalidate();
-      throw error;
-    });
-    this.checked.set(store, recovery);
-    return recovery;
+  journal(store: RecoveryStore): Journal {
+    let journal = this.journals.get(store);
+    if (!journal) {
+      journal = { owners: stateStore(store), open: () => this.open(store) };
+      this.journals.set(store, journal);
+    }
+    return journal;
   }
 
-  private recoverAll(store: RecoveryStore) {
+  private open(store: RecoveryStore): RecoveryIO {
     // Only project metadata across WASM. The current intent owns the ciphertext
     // and its exclusive reservation until Rust finishes replay and cleanup.
     let reservation: ContentReservation | undefined;
     let intent: PullWriteIntent | null = null;
     let writer: { dispose(): void } | undefined;
-    return wasmRuntime().recoverPendingWrites(syncStateCoordinator(store), stateStore(store), {
+    return {
       restoreFiles: async () => { await this.deps.vaultAdapter.recoverInterruptedWrites?.(); },
       intents: () => store.textMerges.listEntryIds(),
       reserveReplay: async () => { reservation = await this.deps.contentRuntime.reserveExclusive(); },
@@ -82,7 +74,7 @@ export class WriteRecovery {
       },
       discard: async id => { await this.deps.vaultAdapter.discardStagedWrite?.(id); },
       remove: id => store.textMerges.remove(id),
-    });
+    };
   }
 }
 

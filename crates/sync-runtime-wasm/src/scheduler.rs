@@ -4,7 +4,7 @@ use crate::{
     operations::Operations,
 };
 use crate::{
-    operations::{Host as RuntimeHost, open_pull},
+    operations::{Host as RuntimeHost, RuntimeContext, open_pull},
     push::PushWork,
 };
 use js_sys::{Function, Promise};
@@ -44,8 +44,6 @@ extern "C" {
     fn polling(this: &Io) -> bool;
     #[wasm_bindgen(method,js_name=pollReady)]
     fn poll_ready(this: &Io) -> bool;
-    #[wasm_bindgen(method, catch)]
-    async fn scan(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Io);
     #[wasm_bindgen(method,js_name=scanError)]
@@ -55,13 +53,6 @@ extern "C" {
     pub type Pipeline;
     #[wasm_bindgen(method, getter)]
     fn host(this: &Pipeline) -> RuntimeHost;
-    #[wasm_bindgen(method, catch)]
-    fn begin(this: &Pipeline, kind: &str) -> Result<Activity, JsValue>;
-    pub type Activity;
-    #[wasm_bindgen(method, getter)]
-    fn report(this: &Activity) -> Function;
-    #[wasm_bindgen(method, catch)]
-    async fn finish(this: &Activity) -> Result<(), JsValue>;
     #[wasm_bindgen(method,catch,js_name=preparePull)]
     fn prepare_pull(
         this: &Pipeline,
@@ -162,7 +153,11 @@ impl Control for Run {
         self.io.poll_ready()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
-        decode(self.io.scan().await?)
+        let result = self.bind(&self.io.pipeline()).reconcile()?.await?;
+        Ok(scheduler::lifecycle::Changes {
+            files_queued_for_upsert: result.files_queued_for_upsert,
+            files_queued_for_delete: result.files_queued_for_delete,
+        })
     }
     fn changed(&self) {
         self.io.changed()
@@ -173,25 +168,12 @@ impl Control for Run {
 }
 
 impl Run {
-    // Capture the store's shared coordinator before opening the operation.
-    // A later store switch must not redirect an in-flight batch to a new queue.
-    fn state(&self) -> Result<sync_runtime::coordinator::Coordinator, JsValue> {
-        self.state
-            .borrow()
-            .clone()
-            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
-    }
-
-    async fn activity<T>(
-        &self,
-        kind: &str,
-        work: impl AsyncFnOnce(&Pipeline, Function) -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        let pipeline = self.io.pipeline();
-        let activity = pipeline.begin(kind)?;
-        let result = work(&pipeline, activity.report()).await;
-        activity.finish().await?;
-        result
+    fn bind(&self, pipeline: &Pipeline) -> RuntimeContext {
+        RuntimeContext {
+            core: self.core.clone(),
+            state: self.state.clone(),
+            host: pipeline.host(),
+        }
     }
 
     pub(crate) async fn pull_session(
@@ -199,15 +181,18 @@ impl Run {
         session: &Socket,
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
-        self.activity("pull", async |p, report| {
-            let state = self.state()?;
-            let open = p.prepare_pull(session, report)?;
-            self.core
-                .pull(&p.host(), state, mode, || open_pull(&open))
-                .await
-                .map(drop)
-        })
-        .await
+        let p = self.io.pipeline();
+        let runtime = self.bind(&p);
+        runtime
+            .activity("pull", async |report| {
+                let state = runtime.state()?;
+                let open = p.prepare_pull(session, report)?;
+                self.core
+                    .pull(&runtime, state, mode, || open_pull(&open))
+                    .await
+                    .map(drop)
+            })
+            .await
     }
 }
 
@@ -227,15 +212,18 @@ impl Driver for Run {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
-        self.activity("push", async |p, report| {
-            let state = self.state()?;
-            p.prepare_push(session, report)?
-                .execute(&self.core, &p.host(), &state, priority, || {
-                    Ok(self.core.schedule.borrow().should_yield_push(run))
-                })
-                .await
-        })
-        .await
+        let p = self.io.pipeline();
+        let runtime = self.bind(&p);
+        runtime
+            .activity("push", async |report| {
+                let state = runtime.state()?;
+                p.prepare_push(session, report)?
+                    .execute(&runtime, &state, priority, || {
+                        Ok(self.core.schedule.borrow().should_yield_push(run))
+                    })
+                    .await
+            })
+            .await
     }
     async fn quota(&self, run: u64) -> Result<(), JsValue> {
         let result = self.io.quota().await;
@@ -252,14 +240,17 @@ impl Driver for Run {
         decode(self.io.deferred(id).await?)
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        self.activity("pull", async |p, report| {
-            let state = self.state()?;
-            let open = p.prepare_pull(session, report)?;
-            self.core
-                .recover_entries(&p.host(), state, ids, || open_pull(&open))
-                .await
-        })
-        .await
+        let p = self.io.pipeline();
+        let runtime = self.bind(&p);
+        runtime
+            .activity("pull", async |report| {
+                let state = runtime.state()?;
+                let open = p.prepare_pull(session, report)?;
+                self.core
+                    .recover_entries(&runtime, state, ids, || open_pull(&open))
+                    .await
+            })
+            .await
     }
     fn stale(&self) -> JsValue {
         self.io.stale()

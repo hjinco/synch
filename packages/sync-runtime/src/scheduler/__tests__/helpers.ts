@@ -12,6 +12,7 @@ import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "../adapter";
 import { syncStateCoordinator } from "../../state/coordination";
 import type { SyncStore } from "../../store/ports";
+import { bindScan, type ScanDeps } from "../../runtime/scan-io";
 import { bindPull } from "../../runtime/pull-io";
 import { bindPush, type PushDeps } from "../../runtime/push-io";
 import { lazyOperations } from "../../wasm/runtime";
@@ -20,6 +21,7 @@ import { createTestContentRuntime } from "../../test-support/fixtures/content-ru
 import { createVaultAdapter } from "../../test-support/memory/recording-vault";
 
 export type LoopOptions = Partial<SyncAutoLoopDeps> & {
+  scanner?: ScanDeps["scanner"];
   pushDeps?: PushDeps;
   onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
   onPush?: (session: SyncRealtimeSession) => Promise<unknown>;
@@ -65,7 +67,7 @@ export function createAutoLoop(
   options: LoopOptions = {},
 ) {
   const ops = lazyOperations();
-  const { onPull, onPush, pushDeps, ...overrides } = options;
+  const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
   if (store) ops().attachState(syncStateCoordinator(store));
   const vault = createVaultAdapter();
   const shared = {
@@ -84,8 +86,10 @@ export function createAutoLoop(
     getSyncToken: async () => createToken(),
     realtimeClient: createRealtimeClient(),
     pipeline: {
-      host: isolatedHost,
-      begin: () => ({ report: async () => {}, finish: async () => {} }),
+      host: scanner ? {
+        ...isolatedHost,
+        prepareScan: bindScan({ ...shared, scanner, shouldSyncPath: () => true }),
+      } : isolatedHost,
       preparePull: (session, report) => pull.preparePull({
         async listEntryStates(request) {
           await onPull?.(session);

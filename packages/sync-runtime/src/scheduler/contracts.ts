@@ -8,7 +8,6 @@ export interface SyncAutoLoopDeps {
   polling?: {
     enabled(): boolean;
     ready(): boolean;
-    reconcile(): Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>;
     notify(): void;
     onError(error: unknown): void;
   };

@@ -32,8 +32,6 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
-    #[wasm_bindgen(method,catch,js_name=checkRules)]
-    fn check_rules(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method,catch,js_name=applyBatch)]
     async fn apply_batch(this: &Io, batch: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
@@ -95,7 +93,6 @@ methods!(Scan {
         for chunk in updates.chunks(LIMIT) { parts.push(&encode(chunk)?); }
         Ok(parts.flat(1).into())
     }
-    fn check_rules(&self) -> Result<(), JsValue> { self.check_rules() }
     async fn apply_batch(&self, batch: JsValue) -> Result<(), JsValue> {
         self.apply_batch(batch).await.map(drop)
     }

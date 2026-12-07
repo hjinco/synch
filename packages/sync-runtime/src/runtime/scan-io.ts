@@ -1,13 +1,11 @@
-import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncStateChangedError } from "../errors";
 import { localIO } from "../state/mutation-io";
-import { syncStateCoordinator } from "../state/coordination";
+import type { ScanResult, ScanWork } from "../wasm/local-ports";
 import type { SyncLocalEntryStore, SyncReconcileStore } from "../store/ports";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../vault/ports";
-import type { Operations } from "../wasm/bindings.js";
 
 type Store = SyncReconcileStore & Pick<SyncLocalEntryStore, "clearLocalState">;
 
@@ -22,23 +20,28 @@ export interface ScanDeps extends SyncContentRuntimeDeps {
   diagnostics?: Pick<SyncDiagnostics, "record">;
 }
 
-export interface ReconcileOnceResult {
-  filesScanned: number;
-  filesQueuedForUpsert: number;
-  filesQueuedForDelete: number;
-}
+export type ReconcileOnceResult = ScanResult;
 
-export function bindScan(ops: () => Operations, deps: ScanDeps) {
-  return async function reconcileOnce(): Promise<ReconcileOnceResult> {
+export function bindScan(deps: ScanDeps) {
+  return function prepareScan(): ScanWork {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
     const key = deps.getRemoteVaultKey();
-    const operations = ops();
-    const version = operations.version;
     const { scanner, hashConcurrency = 8 } = deps;
     const io = localIO(() => key, scanner);
-    try {
-      const result = await operations.reconcile(syncStateCoordinator(store), async () => {
+    return {
+      options: {
+        lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
+        concurrency: Number.isFinite(hashConcurrency) ? Math.min(0xffffffff, Math.max(1, Math.floor(hashConcurrency))) : 1,
+      },
+      stale: error => error instanceof SyncStateChangedError,
+      deleted(paths) {
+        for (const path of paths) {
+          deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
+        }
+      },
+      dispose: () => io.dispose(),
+      async open() {
         const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
         const snapshot = await store.listReconcileEntryStates();
         const device = (path: string) => !!deps.isDeviceFileExcluded?.(path);
@@ -80,25 +83,10 @@ export function bindScan(ops: () => Operations, deps: ScanDeps) {
             const file = handles[handle];
             return deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
           },
-          checkRules() {
-            if (operations.version !== version) throw new DeviceFileRulesChangedError();
-          },
           clearLocal: id => store.clearLocalState(id),
           applyBatch: updates => store.applyReconcileEntryUpdates(updates),
         };
-      }, {
-        lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
-        concurrency: Number.isFinite(hashConcurrency) ? Math.min(0xffffffff, Math.max(1, Math.floor(hashConcurrency))) : 1,
-      }, version, error => error instanceof SyncStateChangedError);
-      for (const path of result.queuedDeletes) {
-        deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
-      }
-      return {
-        filesScanned: result.filesScanned, filesQueuedForUpsert: result.filesQueuedForUpsert,
-        filesQueuedForDelete: result.queuedDeletes.length,
-      };
-    } finally {
-      io.dispose();
-    }
+      },
+    };
   };
 }

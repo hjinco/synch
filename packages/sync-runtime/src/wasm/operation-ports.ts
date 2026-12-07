@@ -2,10 +2,15 @@ import type { CachedSyncBlobRow, LocalSyncEntryRow, RemoteSyncEntryRow, SyncEntr
 
 export interface RuntimeIO {
   rules(): string;
-  scan(): Promise<unknown>;
-  recover(): Promise<void>;
+  begin(kind: "pull" | "push" | "local"): {
+    report(progress: import("../diagnostics/user-visible-status").SyncOperationProgress): Promise<void>;
+    finish(): Promise<void>;
+  };
+  scanning(active: boolean): void;
+  prepareScan(): import("./local-ports").ScanWork;
+  journal(): import("./recovery-ports").Journal | undefined;
   changed(): Error;
-  restore(ids?: string[]): Promise<number>;
+  config(): ConfigIO;
   requestPull(): void;
 }
 
@@ -15,6 +20,7 @@ interface Content {
 }
 
 export interface ConfigIO {
+  owners: import("./bindings.js").StateStore;
   rules(): string;
   list(): Promise<[string, string | null][]>;
   remote(id: string): Promise<RemoteSyncEntryRow | null>;

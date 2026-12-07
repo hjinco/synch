@@ -56,7 +56,6 @@ pub trait Scan: Paths {
     async fn hash(&self, handle: usize) -> Result<String, Self::Error>;
     type Batch;
     fn prepare(&self, updates: &[Update]) -> Result<Self::Batch, Self::Error>;
-    fn check_rules(&self) -> Result<(), Self::Error>;
     async fn clear_local(&self, id: &str) -> Result<(), Self::Error>;
     async fn apply_batch(&self, batch: Self::Batch) -> Result<(), Self::Error>;
 }
@@ -102,7 +101,7 @@ impl Changes {
         mut self,
         io: &S,
         watch: &Watch,
-        writing: &std::cell::Cell<bool>,
+        before_write: impl FnOnce() -> Result<(), S::Error>,
         entries: &[Entry],
     ) -> Result<Vec<(String, String)>, S::Error> {
         let mut remaining = vec![];
@@ -151,8 +150,7 @@ impl Changes {
                 paths,
             };
             let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
-            io.check_rules()?;
-            writing.set(true);
+            before_write()?;
             for id in self.excluded {
                 io.clear_local(&id).await?;
             }
@@ -190,19 +188,11 @@ async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<S
     failure.map_or(Ok(results), Err)
 }
 
-pub async fn reconcile<S: Scan>(
-    io: &S,
-    options: Options,
-    watch: Watch,
-) -> Result<Summary, S::Error> {
-    attempt(io, options, watch, &std::cell::Cell::new(false)).await
-}
-
 pub(crate) async fn attempt<S: Scan>(
     io: &S,
     options: Options,
     watch: Watch,
-    writing: &std::cell::Cell<bool>,
+    before_write: impl FnOnce() -> Result<(), S::Error>,
 ) -> Result<Summary, S::Error> {
     let mut files = owners::Files::default();
     let mut offset = 0;
@@ -341,6 +331,6 @@ pub(crate) async fn attempt<S: Scan>(
             changes.clear(e, false);
         }
     }
-    summary.canceled_deletes = changes.persist(io, &watch, writing, &entries).await?;
+    summary.canceled_deletes = changes.persist(io, &watch, before_write, &entries).await?;
     Ok(summary)
 }

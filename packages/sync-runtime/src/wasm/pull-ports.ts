@@ -82,7 +82,7 @@ export interface PullIO extends SelectionIO {
   lookupMarkers(ids: string[]): Promise<(DeferredSyncFile | undefined)[]>;
   saveMarkers(files: DeferredSyncFile[]): Promise<void>;
   removeMarkers(ids: string[]): Promise<void>;
-  recover(): Promise<void>;
+  journal(): import("./recovery-ports").Journal;
   authorize(): Promise<void>;
   list(request: ListEntryStatesRequest): Promise<ListEntryStatesResponse>;
   decrypt(state: RemoteEntryState): Promise<SyncedEntryMetadata>;

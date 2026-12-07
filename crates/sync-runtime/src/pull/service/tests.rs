@@ -206,7 +206,7 @@ impl Store for Vault {
             .retain(|m| !ids.contains(&m.entry_id));
         Ok(())
     }
-    async fn recover(&self) -> Result<()> {
+    async fn recover(&self, _: &crate::coordinator::Coordinator) -> Result<()> {
         self.recoveries.set(self.recoveries.get() + 1);
         Ok(())
     }

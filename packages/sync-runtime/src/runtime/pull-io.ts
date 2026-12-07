@@ -57,7 +57,7 @@ function createPullIO(
     lookupMarkers: async ids => await store.deferredFiles?.getMany(ids) ?? ids.map(() => undefined),
     saveMarkers: async files => { await store.deferredFiles?.put(files); },
     removeMarkers: async ids => { await store.deferredFiles?.remove(ids); },
-    recover: () => recovery.recover(store),
+    journal: () => recovery.journal(store),
     authorize: async () => { vaultId = (await deps.getSyncToken()).vaultId; },
     list: async request => {
       const page = await session.listEntryStates(request);
@@ -136,9 +136,9 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
   let checked: { store: SyncPullStore; version: number } | undefined;
   const recovery = new WriteRecovery(deps);
 
-  async function recoverPendingWrites() {
+  function journal() {
     const store = deps.getSyncStore();
-    if (store) await recovery.recover(store);
+    return store ? recovery.journal(store) : undefined;
   }
 
   async function hasNewlyIncludedFiles() {
@@ -192,7 +192,7 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
       return [io, options];
     };
   }
-  return { recoverPendingWrites, hasNewlyIncludedFiles, preparePull };
+  return { journal, hasNewlyIncludedFiles, preparePull };
 }
 
 function limit(value: number, fallback: number) {

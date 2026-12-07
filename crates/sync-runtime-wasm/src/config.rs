@@ -1,7 +1,6 @@
 use crate::{
-    coordinator::{Io as Owners, StateCoordinator},
+    coordinator::Io as Owners,
     local::{decode, encode},
-    operations::Operations,
 };
 use std::rc::Rc;
 use sync_runtime::{
@@ -15,6 +14,8 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./operation-ports').ConfigIO")]
     pub type Io;
+    #[wasm_bindgen(method, getter)]
+    fn owners(this: &Io) -> Owners;
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -83,16 +84,11 @@ impl Vault for Adapter {
     }
 }
 
-#[wasm_bindgen]
-impl Operations {
-    #[wasm_bindgen(js_name=restoreConfig)]
-    pub async fn restore_config(
-        &self,
-        state: &StateCoordinator,
-        owners: Owners,
-        io: Io,
-        ids: Option<Vec<String>>,
-    ) -> Result<usize, JsValue> {
-        config::apply(&state.0, &Adapter { io, owners }, ids).await
-    }
+pub(crate) async fn restore(
+    state: &sync_runtime::coordinator::Coordinator,
+    io: Io,
+    ids: Option<Vec<String>>,
+) -> Result<usize, JsValue> {
+    let owners = io.owners();
+    config::apply(state, &Adapter { io, owners }, ids).await
 }

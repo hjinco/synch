@@ -20,6 +20,8 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
+    #[wasm_bindgen(method, catch)]
+    fn journal(this: &Io) -> Result<crate::recovery::Journal, JsValue>;
     #[wasm_bindgen(method,catch,js_name=merge)]
     async fn prepare_merge(
         this: &Io,
@@ -88,8 +90,10 @@ methods!(Store {
     lookup_markers => lookupMarkers(ids: &[String]) -> Vec<Option<Marker>>;
     save_markers => saveMarkers(files: &[Marker]) -> ();
     remove_markers => removeMarkers(ids: &[String]) -> ();
-    recover() -> ();
 }
+    async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
+        self.journal()?.run(state).await
+    }
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }

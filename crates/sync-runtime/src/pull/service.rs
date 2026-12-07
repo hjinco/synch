@@ -95,7 +95,7 @@ impl<I: Workspace> PullService<'_, I> {
             return Ok(());
         }
         let io = self.io;
-        io.recover().await?;
+        io.recover(&self.coordinator).await?;
         io.authorize().await?;
         let mut work = Work::default();
         work.report(io).await?;
@@ -118,7 +118,7 @@ impl<I: Workspace> PullService<'_, I> {
     pub async fn pull_once(&self) -> Result<ResultSummary, I::Error> {
         let io = self.io;
         if !self.options.read_only {
-            io.recover().await?
+            io.recover(&self.coordinator).await?
         }
         io.authorize().await?;
         let cursor = io.cursor().await?;

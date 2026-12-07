@@ -55,6 +55,12 @@ export interface MergeIO extends RepairIO {
   commitMerge(): Promise<void>;
 }
 
+export interface Journal {
+  owners: import("./bindings.js").StateStore;
+  pending?: Promise<void>;
+  open(): RecoveryIO;
+}
+
 export interface RecoveryIO {
   restoreFiles(): Promise<void>;
   intents(): Promise<string[]>;

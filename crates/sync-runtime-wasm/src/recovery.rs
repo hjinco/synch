@@ -93,15 +93,54 @@ mod journal {
         }
     );
 
-    #[wasm_bindgen(js_name=recoverPendingWrites)]
-    pub async fn recover_pending_writes(
-        state: &crate::coordinator::StateCoordinator,
-        store: &crate::coordinator::Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./recovery-ports').RecoveryIO")] io: Io,
-    ) -> Result<bool, JsValue> {
-        recover(&state.0, store, &io).await
+    use js_sys::Promise;
+    use sync_runtime::coordinator::Coordinator;
+    use wasm_bindgen_futures::{JsFuture, future_to_promise};
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(typescript_type = "import('./recovery-ports').Journal")]
+        #[derive(Clone)]
+        pub type Journal;
+        #[wasm_bindgen(method, getter)]
+        fn pending(this: &Journal) -> Option<Promise>;
+        #[wasm_bindgen(method, setter)]
+        fn set_pending(this: &Journal, value: Option<Promise>);
+        #[wasm_bindgen(method, getter)]
+        fn owners(this: &Journal) -> crate::coordinator::Io;
+        #[wasm_bindgen(method, catch)]
+        fn open(this: &Journal) -> Result<Io, JsValue>;
+    }
+
+    impl Journal {
+        fn start(&self, state: &Coordinator) -> Promise {
+            if let Some(pending) = self.pending() {
+                return pending;
+            }
+            // Publish before replay can reenter. Invalidation replaces the journal,
+            // so an old failure can only clear its own store generation.
+            let journal = self.clone();
+            let state = state.clone();
+            let pending = future_to_promise(async move {
+                let result = match journal.open() {
+                    Ok(io) => recover(&state, &journal.owners(), &io).await,
+                    Err(error) => Err(error),
+                };
+                if !matches!(result, Ok(true)) {
+                    journal.set_pending(None);
+                }
+                result.map(|_| JsValue::UNDEFINED)
+            });
+            self.set_pending(Some(pending.clone()));
+            pending
+        }
+
+        pub(crate) async fn run(&self, state: &Coordinator) -> Result<(), JsValue> {
+            JsFuture::from(self.start(state)).await.map(drop)
+        }
     }
 }
+pub(crate) use journal::Journal;
 
 struct Buffer(js_sys::Uint8Array);
 impl Bytes for Buffer {
