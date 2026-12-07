@@ -1,16 +1,17 @@
 import type { ConnectionIO } from "../wasm/scheduler-ports";
-import { lazyOperations, wasmRuntime } from "../wasm/runtime";
-import type { PresenceSelection, SyncRealtimeSession } from "../realtime-contracts";
+import { lazyOperations } from "../wasm/runtime";
+import type { PresenceSelection } from "../realtime-contracts";
 import { connectionIO, replicaIO, isolatedIO } from "./session-io";
 import type { SyncAutoLoopDeps, SyncStopScope } from "./contracts";
 
 export class SyncAutoLoop {
-  private readonly connection: ConnectionIO;
+  readonly connection: ConnectionIO;
   private readonly lifetime = new AbortController();
   private historyLifetime = new AbortController();
 
   constructor(private readonly deps: SyncAutoLoopDeps, private readonly schedule = lazyOperations()) {
     this.connection = connectionIO(deps, schedule, {
+      isolatedHistory: () => isolatedIO(this.deps, this.historyLifetime.signal),
       cancelHistory: () => this.cancelIsolatedHistory(),
       cancelReplica: () => this.lifetime.abort(),
     });
@@ -42,23 +43,14 @@ export class SyncAutoLoop {
     return this.schedule().connect(this.connection);
   }
 
-  cancelIsolatedHistory(): void {
+  private cancelIsolatedHistory(): void {
     this.historyLifetime.abort();
     this.historyLifetime = new AbortController();
   }
 
-  pullHistory(session: SyncRealtimeSession): Promise<void> {
-    return this.schedule().pullHistory(this.connection, session);
-  }
-
-  withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
-    return wasmRuntime().withSession(
-      this.schedule(), this.connection, work, () => isolatedIO(this.deps, this.historyLifetime.signal),
-    );
-  }
-
-  withRealtimeSession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
-    return wasmRuntime().withSession(this.schedule(), this.connection, work);
+  detachLocalVault(): Promise<void> {
+    this.cancelIsolatedHistory();
+    return this.schedule().detachLocalVault(this.connection);
   }
 
   setStorageStatusWatching(enabled: boolean): void {

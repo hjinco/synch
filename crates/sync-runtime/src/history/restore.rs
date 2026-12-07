@@ -14,10 +14,8 @@ pub struct Payload {
     blob_id: Option<String>,
     encrypted_metadata: String,
 }
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Prepared {
-    pub payload: Payload,
+pub(super) struct Prepared {
+    payload: Payload,
     source_revision: u64,
 }
 
@@ -99,7 +97,7 @@ pub trait Prepare: Errors {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Restore: Prepare + Versions {
+pub trait Restore: Versions {
     // A malformed acknowledgement may follow a committed write. Keep it
     // distinct from a rejected transport promise so it triggers recovery.
     async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, Self::Error>;
@@ -140,7 +138,7 @@ async fn prepare<I: Prepare>(io: &I, entry: Entry, version: Version) -> Result<P
     })
 }
 
-pub async fn prepare_active<I: Prepare>(
+pub(super) async fn prepare_active<I: Prepare>(
     io: &I,
     entry: Entry,
     version: Version,
@@ -187,7 +185,7 @@ async fn finish<I: Restore>(
     }
 }
 
-pub async fn restore_active<I: Restore>(io: &I, prepared: Prepared) -> Result<(), I::Error> {
+pub(super) async fn restore_active<I: Restore>(io: &I, prepared: Prepared) -> Result<(), I::Error> {
     let reply = io.one(&prepared.payload).await?;
     finish(
         io,
@@ -231,7 +229,8 @@ fn confirmed(
     Ok(count)
 }
 
-pub async fn restore_deleted<I: Restore>(
+pub(super) async fn restore_deleted<I: Restore>(
+    local: &impl Prepare<Error = I::Error>,
     io: &I,
     entries: Vec<Entry>,
 ) -> Result<Restored, I::Error> {
@@ -239,10 +238,10 @@ pub async fn restore_deleted<I: Restore>(
     let mut prepared = vec![];
     for entry in entries {
         let entry_id = entry.entry_id.clone();
-        let message = if io.dirty(&entry_id).await? {
+        let message = if local.dirty(&entry_id).await? {
             "Sync local changes before restoring this deleted file.".into()
         } else if let Some(version) = latest(io, &entry_id).await? {
-            match prepare(io, entry, version).await {
+            match prepare(local, entry, version).await {
                 Ok(request) => {
                     prepared.push(request);
                     continue;

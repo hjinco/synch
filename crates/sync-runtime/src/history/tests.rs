@@ -216,7 +216,7 @@ fn partial_batch_pulls_once_and_keeps_local_and_remote_failures() {
             message: "conflict".into(),
         },
     ]));
-    let result = restore_deleted(&host, vec![entry("dirty"), entry("a"), entry("b")])
+    let result = restore_deleted(&host, &host, vec![entry("dirty"), entry("a"), entry("b")])
         .now_or_never()
         .unwrap()
         .unwrap();
@@ -247,7 +247,7 @@ fn missing_or_reordered_batch_replies_trigger_recovery() {
         let host = Host::default();
         host.replies.replace(replies);
         assert!(
-            restore_deleted(&host, vec![entry("a"), entry("b")])
+            restore_deleted(&host, &host, vec![entry("a"), entry("b")])
                 .now_or_never()
                 .unwrap()
                 .is_err()
@@ -292,4 +292,72 @@ fn preview_sniffs_only_supported_headers() {
         assert_eq!(image_type(header), Some(mime));
         assert_eq!(image_type(&header[..header.len() - 1]), None);
     }
+}
+
+impl Local for Host {
+    async fn entry(&self, path: &str) -> Result<Option<Active>, String> {
+        Ok((path != "missing").then(|| Active {
+            entry_id: path.to_owned(),
+            revision: if path == "local" { 0 } else { 3 },
+            deleted: path == "deleted",
+        }))
+    }
+}
+
+#[derive(Default)]
+struct TestSessions {
+    opened: Cell<usize>,
+}
+
+impl Sessions for TestSessions {
+    type Error = String;
+    type Session = Host;
+
+    async fn with_session<T>(
+        &self,
+        work: impl AsyncFnOnce(Host) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.opened.set(self.opened.get() + 1);
+        let session = Host::default();
+        session.single.replace(Some(confirmation("a")));
+        work(session).await
+    }
+}
+
+#[test]
+fn lists_only_synced_entries_and_reports_local_changes() {
+    let local = Host::default();
+    let sessions = TestSessions::default();
+    let list = |path: &str| {
+        list_versions(&local, &sessions, path.into(), None, 25)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    };
+    for path in ["missing", "local", "deleted"] {
+        assert!(list(path).is_none());
+    }
+    assert_eq!(sessions.opened.get(), 0);
+    let page = serde_json::to_value(list("dirty").unwrap()).unwrap();
+    assert_eq!(page["path"], "dirty");
+    assert_eq!(page["dirty"], true);
+    assert_eq!(page["versions"][0]["versionId"], "v");
+    assert_eq!(sessions.opened.get(), 1);
+}
+
+#[test]
+fn validates_active_restores_before_opening_a_session() {
+    let local = Host::default();
+    let sessions = TestSessions::default();
+    let restore = |path: &str| {
+        restore_version(&local, &sessions, path, version())
+            .now_or_never()
+            .unwrap()
+    };
+    for path in ["missing", "deleted", "dirty"] {
+        assert!(restore(path).is_err());
+    }
+    assert_eq!(sessions.opened.get(), 0);
+    restore("a").unwrap();
+    assert_eq!(sessions.opened.get(), 1);
 }

@@ -73,16 +73,13 @@ describe("SyncAutoLoop local changes", () => {
     expect(sync.onPull).toHaveBeenCalledTimes(1);
   });
 
-  it("runs ad-hoc realtime work on the active session", async ({ sync }) => {
+  it("detaches the vault on the active session", async ({ sync }) => {
     const autoLoop = sync.create();
 
     await autoLoop.start();
-    const result = await autoLoop.withRealtimeSession(async (activeSession) => {
-      expect(activeSession).toBe(sync.sessions[0]);
-      return "done";
-    });
-
-    expect(result).toBe("done");
+    const detach = vi.spyOn(sync.sessions[0], "detachLocalVault");
+    await autoLoop.detachLocalVault();
+    expect(detach).toHaveBeenCalledOnce();
     expect(sync.callbacks).toHaveLength(1);
   });
 

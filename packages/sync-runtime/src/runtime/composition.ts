@@ -10,7 +10,7 @@ import type { RuntimeIO } from "../wasm/operation-ports";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
-import { bindHistory } from "../history/io";
+import { historyIO } from "./history-io";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
@@ -161,25 +161,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     },
     ...statusCallbacks(deps),
   }, ops);
-  const history = bindHistory(ops, {
-    getSyncToken: access.getSyncToken,
-    getStore: host.requireStore,
-    getRemoteVaultKey: shared.getRemoteVaultKey,
-    blobClient: blobs,
-    contentRuntime: content,
-    withRealtimeSession: (work) => loop.withHistorySession(work),
-    runLocalMutationWork: async work => {
-      await ops().ensureScanned(io);
-      ops().assertOpen();
-      return local(work);
-    },
-    pullOnce: session => loop.pullHistory(session),
-    async recoverUnconfirmedRestore(session) {
-      if (loop.isActive()) return loop.requestPull();
-      // An isolated history session closes as soon as the operation returns.
-      await loop.pullHistory(session);
-    },
-  });
+  const history = historyIO({ ...pipeline, connection: loop.connection, getStore: host.requireStore });
 
   return {
     activity, history, local, loop, events, includes, ops,

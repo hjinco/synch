@@ -1,3 +1,4 @@
+import { wasmPath } from "../rules/wasm-path";
 import { syncStateCoordinator } from "../state/coordination";
 import { recordChange } from "./local-events";
 import type {
@@ -78,10 +79,7 @@ export class SyncRuntime {
   }
 
   async detachLocalVaultFromServer(): Promise<void> {
-    this.services.loop.cancelIsolatedHistory();
-    await this.services.loop.withRealtimeSession(async (session) => {
-      await session.detachLocalVault();
-    });
+    await this.services.loop.detachLocalVault();
   }
 
   startAutoSync(): Promise<boolean> {
@@ -211,44 +209,44 @@ export class SyncRuntime {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEntryVersionsPage | null> {
-    return await this.services.history.listEntryVersionsForPath(path, before, limit);
+    return await this.services.ops().listEntryVersionsForPath(this.services.history, wasmPath(path), before, limit);
   }
 
   async previewEntryVersionForPath(
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.history.previewEntryVersionForPath(path, version);
+    return await this.services.ops().previewEntryVersionForPath(this.services.history, wasmPath(path), version);
   }
 
   async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    await this.services.history.restoreEntryVersionForPath(path, version);
+    await this.services.ops().restoreEntryVersionForPath(this.services.history, wasmPath(path), version);
   }
 
   async listDeletedEntries(
     before: DeletedEntryPageCursor | null,
     limit: number,
   ): Promise<SyncDeletedEntriesPage> {
-    return await this.services.history.listDeletedEntries(before, limit);
+    return await this.services.ops().listDeletedEntries(this.services.history, before, limit);
   }
 
   async restoreDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesRestoreResult> {
-    return await this.services.history.restoreDeletedEntries(entries);
+    return await this.services.ops().restoreDeletedEntries(this.services.history, entries);
   }
 
   async purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult> {
-    return await this.services.history.purgeDeletedEntries(entries);
+    return await this.services.ops().purgeDeletedEntries(this.services.history, entries);
   }
 
   async previewDeletedEntry(
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.history.previewDeletedEntry(entryId, fallbackPath);
+    return await this.services.ops().previewDeletedEntry(this.services.history, entryId, wasmPath(fallbackPath));
   }
 
   async waitForLocalMutationWork(): Promise<void> {

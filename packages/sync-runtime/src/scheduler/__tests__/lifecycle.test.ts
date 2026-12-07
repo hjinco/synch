@@ -95,17 +95,18 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("waits for shared session work that starts shutdown from its own callback", async () => {
-    const { autoLoop } = createLoop();
+    const { autoLoop, sessions } = createLoop();
     await autoLoop.start();
     const release = vi.fn(async () => {});
     const entered = createDeferred<void>();
     const finish = createDeferred<void>();
     let shutdown: Promise<void> | undefined;
-    const work = autoLoop.withRealtimeSession(async () => {
+    sessions[0].detachLocalVault = async () => {
       shutdown = autoLoop.shutdown(release);
       entered.resolve();
       await finish.promise;
-    });
+    };
+    const work = autoLoop.detachLocalVault();
     await entered.promise;
     try {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -116,130 +117,6 @@ describe("SyncAutoLoop lifecycle", () => {
       await shutdown;
     }
     expect(release).toHaveBeenCalledOnce();
-  });
-
-  it("closes a history socket that arrives after cancellation exactly once", async () => {
-    const opening = createDeferred<void>();
-    const finish = createDeferred<void>();
-    const close = vi.fn();
-    const client = createRealtimeClient(undefined, session => { session.close = close; });
-    const { autoLoop } = createLoop({
-      realtimeClient: {
-        async openSession(...args) {
-          opening.resolve();
-          await finish.promise;
-          return client.openSession(...args);
-        },
-      },
-    });
-    const work = vi.fn(async () => {});
-    const read = autoLoop.withHistorySession(work);
-    await opening.promise;
-    autoLoop.cancelIsolatedHistory();
-    finish.resolve();
-    await expect(read).rejects.toThrow("Sync session was stopped.");
-    expect(work).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledOnce();
-  });
-
-  it("closes a paused history query without pulling remote changes or scheduling uploads", async () => {
-    const close = vi.fn();
-    const { autoLoop, onPull, onPush } = createLoop({
-      realtimeClient: createRealtimeClient(
-        undefined,
-        (session) => {
-          session.close = close;
-        },
-        1,
-      ),
-    });
-    expect(await autoLoop.withHistorySession(async (session) => session.serverCursor)).toBe(1);
-    expect(close).toHaveBeenCalledOnce();
-    autoLoop.notifyLocalChange();
-    expect(await autoLoop.syncNow()).toBe(false);
-    expect(onPull).not.toHaveBeenCalled();
-    expect(onPush).not.toHaveBeenCalled();
-  });
-
-  it("finishes queued history reads before starting sync, even if the first read fails", async () => {
-    const { autoLoop, sessions } = createLoop();
-    const reading = createDeferred<void>();
-    const release = createDeferred<void>();
-    const first = autoLoop.withHistorySession(async () => {
-      reading.resolve();
-      await release.promise;
-      throw new Error("history read failed");
-    });
-    await reading.promise;
-    const second = autoLoop.withHistorySession(async (session) => session);
-    const starting = autoLoop.start();
-    const activeRead = autoLoop.withHistorySession(async (session) => session);
-    const failure = expect(first).rejects.toThrow("history read failed");
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const openedDuringFirstRead = sessions.length;
-    release.resolve();
-    const [, isolated, , active] = await Promise.all([failure, second, starting, activeRead]);
-
-    expect(openedDuringFirstRead).toBe(1);
-    expect(sessions).toHaveLength(3);
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    expect(isolated).toBe(sessions[1]);
-    expect(isolated.close).toHaveBeenCalledOnce();
-    expect(active).toBe(sessions[2]);
-    expect(active.close).not.toHaveBeenCalled();
-  });
-
-  it("waits for a stopped auto-sync handshake before opening paused history", async () => {
-    const handshaking = createDeferred<void>();
-    const finishHandshake = createDeferred<void>();
-    const closeOldSocket = vi.fn();
-    const client = createRealtimeClient();
-    const open = vi.spyOn(client, "openSession").mockImplementationOnce(async (...args) => {
-      handshaking.resolve();
-      await finishHandshake.promise;
-      const session = await createRealtimeClient().openSession(...args);
-      session.close = closeOldSocket;
-      return session;
-    });
-    const { autoLoop } = createLoop({ realtimeClient: client });
-    const starting = autoLoop.start();
-    await handshaking.promise;
-    autoLoop.stop("auto-sync");
-
-    const history = autoLoop.withHistorySession(async () => {
-      expect(closeOldSocket).toHaveBeenCalledOnce();
-    });
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const opensBeforeHandshakeFinished = open.mock.calls.length;
-    finishHandshake.resolve();
-    await Promise.all([starting, history]);
-    expect(opensBeforeHandshakeFinished).toBe(1);
-    expect(open).toHaveBeenCalledTimes(2);
-  });
-
-  it("cancels queued history on disconnect before admitting a new connection", async () => {
-    const { autoLoop, sessions } = createLoop();
-    const reading = createDeferred<void>();
-    const release = createDeferred<void>();
-    const first = autoLoop.withHistorySession(async () => {
-      reading.resolve();
-      await release.promise;
-    });
-    await reading.promise;
-    const oldWork = vi.fn();
-    const queued = autoLoop.withHistorySession(oldWork);
-    const canceled = [first, queued].map((request) =>
-      expect(request).rejects.toThrow("Sync session was stopped."),
-    );
-    autoLoop.stop();
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    const next = autoLoop.withHistorySession(async (session) => session);
-    release.resolve();
-    await Promise.all(canceled);
-    expect(await next).toBe(sessions[1]);
-    expect(sessions).toHaveLength(2);
-    expect(oldWork).not.toHaveBeenCalled();
-    expect(sessions[0].close).toHaveBeenCalledOnce();
   });
 
   it("reports a live connection during manual sync and waits for the batch before idle", async () => {

@@ -142,11 +142,6 @@ impl Operations {
                 .ok_or_else(|| js_sys::Error::new("Invalid folded path").into())
         })
     }
-    #[wasm_bindgen(js_name=ensureScanned)]
-    pub async fn ensure_scanned(&self, host: &Host) -> Result<(), JsValue> {
-        self.core.ensure_scanned(&self.bind(host)).await
-    }
-
     #[wasm_bindgen(unchecked_return_type = "Promise<import('./local-ports').ScanResult>")]
     pub fn reconcile(&self, host: &Host) -> Result<Promise, JsValue> {
         let scan = self.bind(host).reconcile()?;
@@ -256,6 +251,17 @@ impl RuntimeContext {
                 )
                 .await
         }
+    }
+
+    pub(crate) async fn history_mutation<T>(
+        self,
+        work: impl AsyncFnOnce() -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        crate::lifecycle::check_open(&self.core)?;
+        self.core.ensure_scanned(&self).await?;
+        // Shutdown may have started while the scan held the local queue.
+        crate::lifecycle::check_open(&self.core)?;
+        self.local(false, async |_| work().await).await
     }
 
     pub fn reconcile(self) -> Result<impl Future<Output = Result<ScanResult, JsValue>>, JsValue> {

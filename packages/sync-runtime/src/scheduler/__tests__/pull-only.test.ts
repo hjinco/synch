@@ -24,7 +24,7 @@ describe("SyncAutoLoop pull-only", () => {
         await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
         expect(autoLoop.hasInFlightWork()).toBe(true);
         await expect(autoLoop.start()).rejects.toThrow("pull-only session");
-        await expect(autoLoop.withRealtimeSession(async () => {})).rejects.toThrow("pull-only session");
+        await expect(autoLoop.detachLocalVault()).rejects.toThrow("pull-only session");
         await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("pull-only session");
         expect(openSession).toHaveBeenCalledTimes(1);
         finish();

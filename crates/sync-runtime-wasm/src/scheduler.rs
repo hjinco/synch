@@ -101,6 +101,13 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    pub(crate) fn request_pull(&self) -> Promise {
+        let run = self.clone();
+        start(async move {
+            run.core.request_pull(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
     pub(crate) fn on_connected(&self) {
         // Initialization still owns the handshake. Start the drain now but
         // let it join that handshake asynchronously.
@@ -153,7 +160,7 @@ impl Control for Run {
         self.io.poll_ready()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
-        let result = self.bind(&self.io.pipeline()).reconcile()?.await?;
+        let result = self.runtime().reconcile()?.await?;
         Ok(scheduler::lifecycle::Changes {
             files_queued_for_upsert: result.files_queued_for_upsert,
             files_queued_for_delete: result.files_queued_for_delete,
@@ -168,6 +175,10 @@ impl Control for Run {
 }
 
 impl Run {
+    pub(crate) fn runtime(&self) -> RuntimeContext {
+        self.bind(&self.io.pipeline())
+    }
+
     fn bind(&self, pipeline: &Pipeline) -> RuntimeContext {
         RuntimeContext {
             core: self.core.clone(),
@@ -284,15 +295,6 @@ impl Operations {
 
 #[wasm_bindgen]
 impl Operations {
-    #[wasm_bindgen(js_name=pullHistory,unchecked_return_type="Promise<void>")]
-    pub fn pull_history(&self, io: Io, session: Socket) -> Promise {
-        let run = self.run(io);
-        start(async move {
-            run.pull_session(&session, operations::PullMode::History)
-                .await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
     pub fn active(&self) -> bool {
         self.core.schedule.borrow().active()
     }
@@ -347,11 +349,7 @@ impl Operations {
     }
     #[wasm_bindgen(js_name=requestPull,unchecked_return_type="Promise<void>")]
     pub fn request_pull(&self, io: Io) -> Promise {
-        let r = self.run(io);
-        start(async move {
-            r.core.request_pull(&r).await?;
-            Ok(JsValue::UNDEFINED)
-        })
+        self.run(io).request_pull()
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn tick(

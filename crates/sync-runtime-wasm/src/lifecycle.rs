@@ -3,6 +3,10 @@ use js_sys::{Error, Function, Promise};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
+pub(crate) fn check_open(core: &sync_runtime::operations::Operations) -> Result<(), JsValue> {
+    Ok(core.schedule.borrow().check_open().map_err(Error::new)?)
+}
+
 #[wasm_bindgen]
 impl Operations {
     #[wasm_bindgen(getter)]
@@ -12,12 +16,7 @@ impl Operations {
 
     #[wasm_bindgen(js_name=assertOpen)]
     pub fn assert_open(&self) -> Result<(), JsValue> {
-        Ok(self
-            .core
-            .schedule
-            .borrow()
-            .check_open()
-            .map_err(Error::new)?)
+        check_open(&self.core)
     }
 
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]

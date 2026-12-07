@@ -20,7 +20,7 @@ function requireStore(store: ReturnType<SyncAutoLoopDeps["getSyncStore"]>) {
 }
 
 export function connectionIO(
-  deps: SyncAutoLoopDeps, ops: () => Operations, lifetimes: Pick<ConnectionIO, "cancelHistory" | "cancelReplica">,
+  deps: SyncAutoLoopDeps, ops: () => Operations, lifetimes: Pick<ConnectionIO, "cancelHistory" | "cancelReplica" | "isolatedHistory">,
 ): ConnectionIO {
   let lifetime = new AbortController();
 

@@ -1,11 +1,11 @@
-use super::{Operations, Socket, decode};
-use js_sys::{Error, Function, Promise};
+use super::{Io as Connection, Operations, Run, Socket, decode};
+use js_sys::{Error, Promise};
 use sync_runtime::scheduler::{
     connection::{Events, Isolated, isolated},
     lifecycle::Replica,
 };
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, future_to_promise};
+use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 pub struct IsolatedEvents(std::rc::Rc<Events<Socket>>);
@@ -124,31 +124,36 @@ impl Operations {
         }))
     }
 }
-#[wasm_bindgen(js_name=withSession,skip_typescript)]
-pub fn with_session(
-    ops: &Operations,
-    io: super::Io,
-    work: Function,
-    history: Option<Function>,
-) -> Promise {
-    let run = ops.run(io);
-    super::start(ops.core.track_session(async move {
-        let history = history.map(|open| {
-            move || {
-                open.call0(&JsValue::UNDEFINED)
-                    .map(JsValue::unchecked_into::<Io>)
-            }
-        });
-        run.links
-            .with_session(&run.core, &run, history, async |socket| {
-                let result = work.call1(&JsValue::UNDEFINED, &socket)?;
-                JsFuture::from(Promise::resolve(&result)).await
-            })
-            .await
-    }))
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name=isolatedHistory)]
+    fn isolated_history(this: &Connection) -> Result<Io, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=detachLocalVault)]
+    async fn detach_local_vault(this: &Socket) -> Result<(), JsValue>;
 }
 
-#[wasm_bindgen(typescript_custom_section)]
-const TYPES: &str = r#"
-export function withSession<T>(ops: Operations, io: import('./scheduler-ports').ConnectionIO, work: (session: import('../realtime-contracts').SyncRealtimeSession) => Promise<T>, history?: () => import('./scheduler-ports').IsolatedIO): Promise<T>;
-"#;
+impl Run {
+    pub(crate) async fn session<T>(
+        &self,
+        history: bool,
+        work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        let open = history.then_some(|| self.io.isolated_history());
+        self.core
+            .track_session(self.links.with_session(&self.core, self, open, work))
+            .await
+    }
+}
+
+#[wasm_bindgen]
+impl Operations {
+    #[wasm_bindgen(js_name=detachLocalVault,unchecked_return_type="Promise<void>")]
+    pub fn detach_local_vault(&self, io: Connection) -> Promise {
+        let run = self.run(io);
+        super::start(async move {
+            run.session(false, async |socket| socket.detach_local_vault().await)
+                .await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+}

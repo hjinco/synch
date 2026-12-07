@@ -19,6 +19,7 @@ export type TerminalError =
 export type Timer = "push" | "syncRetry" | "reconnect" | "poll";
 
 interface SchedulerIO {
+  isolatedHistory(): IsolatedIO;
   cancelHistory(): void;
   cancelReplica(): void;
   armed(timer: Timer): boolean;

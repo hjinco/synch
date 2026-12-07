@@ -1,58 +1,140 @@
 use crate::{
+    connection::{Io as Connection, Socket, start},
     local::{decode, encode},
     operations::Operations,
+    scheduler::Run,
 };
-use js_sys::{Error, Reflect};
-use sync_runtime::{history::*, mutation::Context};
+use js_sys::{Error, Promise, Reflect, Uint8Array};
+use serde::{Deserialize, Serialize};
+use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(typescript_type = "import('./history-ports').HistoryIO")]
     pub type Io;
+    #[wasm_bindgen(method, getter)]
+    fn connection(this: &Io) -> Connection;
+    #[wasm_bindgen(method, catch)]
+    fn store(this: &Io) -> Result<store::Io, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn download(this: &Io, blob: &str, hash: JsValue) -> Result<Uint8Array, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn text(this: &Io, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name=String,catch)]
     fn describe(error: JsValue) -> Result<String, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn one(this: &Io, payload: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn batch(this: &Io, payload: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=listEntryVersions)]
+    async fn versions(this: &Socket, request: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=listDeletedEntries)]
+    async fn deleted_page(this: &Socket, request: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=restoreEntryVersion)]
+    async fn one(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=restoreEntryVersions)]
+    async fn batch(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=purgeDeletedEntries)]
+    async fn purge(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
 }
+
 methods!(Reader {
     decrypt(cipher: &str, context: Context<'_>) -> Metadata;
 }
     type Error = JsValue;
 );
 
-impl Errors for Io {
-    type Error = JsValue;
+mod store {
+    use super::{Active, Context, Errors, Local, Prepare, decode, encode};
+    use wasm_bindgen::prelude::*;
 
+    #[wasm_bindgen]
+    extern "C" {
+        pub type Io;
+    }
+    impl Errors for Io {
+        type Error = JsValue;
+        fn invalid(message: &str) -> JsValue {
+            js_sys::Error::new(message).into()
+        }
+    }
+    methods!(Local {
+        entry(path: &str) -> Option<Active>;
+    });
+    methods!(Prepare {
+        dirty(id: &str) -> bool;
+        reseal(cipher: &str, source: Context<'_>, target: Context<'_>) -> String;
+    });
+}
+
+pub(crate) struct Session {
+    run: Run,
+    socket: Socket,
+}
+
+impl Sessions for Run {
+    type Error = JsValue;
+    type Session = Session;
+
+    async fn with_session<T>(
+        &self,
+        work: impl AsyncFnOnce(Session) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        self.session(true, async |socket| {
+            work(Session {
+                run: self.clone(),
+                socket,
+            })
+            .await
+        })
+        .await
+    }
+}
+
+impl Errors for Session {
+    type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
 }
 
-methods!(Versions {
-    list(id: &str, before: Option<&Cursor>, limit: u32) -> Page;
-});
-
-methods!(Prepare {
-    dirty(id: &str) -> bool;
-    reseal(cipher: &str, source: Context<'_>, target: Context<'_>) -> String;
-});
-
-methods!(Restore {
-    pull() -> ();
-    recover() -> ();
+impl Versions for Session {
+    async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, JsValue> {
+        let request = serde_json::json!({"entryId": id, "before": before, "limit": limit});
+        decode(self.socket.versions(encode(&request)?).await?)
+    }
 }
-    // A malformed acknowledgement may follow a committed write. Let the
-    // restore logic reconcile it, while propagating transport errors intact.
+
+#[derive(Deserialize)]
+struct Batch<T> {
+    results: Vec<T>,
+}
+
+impl Restore for Session {
+    // A malformed acknowledgement may follow a committed write. Transport
+    // failures still propagate without resubmitting or requesting a pull.
     async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, JsValue> {
-        let reply = self.one(encode(payload)?).await?;
+        let reply = self.socket.one(encode(payload)?).await?;
         Ok(decode(reply).ok())
     }
 
     async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, JsValue> {
-        let replies = self.batch(encode(&payloads)?).await?;
-        Ok(decode(replies).ok())
+        let reply = self.socket.batch(encode(&payloads)?).await?;
+        Ok(decode::<Batch<Reply>>(reply)
+            .ok()
+            .map(|batch| batch.results))
+    }
+
+    async fn pull(&self) -> Result<(), JsValue> {
+        self.run.pull_session(&self.socket, PullMode::History).await
+    }
+
+    async fn recover(&self) -> Result<(), JsValue> {
+        if self.run.core.schedule.borrow().active() {
+            // The scheduled pull may itself need the local queue held by this restore.
+            drop(self.run.request_pull());
+            Ok(())
+        } else {
+            // The isolated socket closes as soon as this operation returns.
+            self.pull().await
+        }
     }
 
     fn message(error: JsValue) -> String {
@@ -64,128 +146,184 @@ methods!(Restore {
     }
 
     fn recovery_error(message: &str, error: JsValue) -> JsValue {
-        let combined = Error::new(&format!("{message} Could not fetch the latest vault changes."));
+        let combined = Error::new(&format!(
+            "{message} Could not fetch the latest vault changes."
+        ));
         let _ = Reflect::set(&combined, &"cause".into(), &Error::new(message));
         let _ = Reflect::set(&combined, &"pullError".into(), &error);
         combined.into()
     }
-);
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletedCursor {
+    deleted_at: f64,
+    entry_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletedPage<T> {
+    entries: Vec<T>,
+    has_more: bool,
+    next_before: Option<DeletedCursor>,
+}
+
+async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
+    let Preview::Download {
+        path,
+        reason,
+        captured_at,
+        blob_id,
+        hash,
+    } = plan
+    else {
+        return encode(&plan);
+    };
+    let bytes = io.download(&blob_id, encode(&hash)?).await?;
+    // Only the signature crosses into WASM. Keep the verified buffer in JS.
+    let result =
+        encode(&serde_json::json!({"path": path, "reason": reason, "capturedAt": captured_at}))?;
+    let set = |key: &str, value: &JsValue| Reflect::set(&result, &key.into(), value);
+    if let Some(mime) = image_type(&bytes.subarray(0, 12).to_vec()) {
+        set("status", &"image".into())?;
+        set("mimeType", &mime.into())?;
+        set("bytes", &bytes)?;
+    } else {
+        let text = io.text(&bytes)?;
+        if text.is_null() {
+            set("status", &"unavailable".into())?;
+            set("message", &"This version is not a UTF-8 text file.".into())?;
+        } else {
+            set("status", &"text".into())?;
+            set("text", &text)?;
+        }
+    }
+    Ok(result)
+}
 
 #[wasm_bindgen]
 impl Operations {
-    #[wasm_bindgen(js_name=listedHistoryEntry,unchecked_return_type="import('../history-contracts').RestorableEntry | null")]
-    pub fn listed_history_entry(
+    #[wasm_bindgen(js_name=listEntryVersionsForPath,unchecked_return_type="Promise<import('../history-contracts').SyncEntryVersionsPage | null>")]
+    pub fn list_versions_for_path(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Active | null")]
-        row: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(&listed(decode(row)?))
-    }
-
-    #[wasm_bindgen(js_name=requireHistoryEntry,unchecked_return_type="import('../history-contracts').RestorableEntry")]
-    pub fn require_history_entry(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Active | null")]
-        row: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(&active(decode(row)?).map_err(Error::new)?)
-    }
-    #[wasm_bindgen(js_name=versionPage,unchecked_return_type="import('../history-contracts').EntryVersionsResponse")]
-    pub async fn version_page(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Versions")] io: Io,
-        id: String,
+        io: Io,
+        path: String,
         #[wasm_bindgen(
             unchecked_param_type = "import('../history-contracts').EntryVersionPageCursor | null"
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(
-            &page(
-                &io,
-                &id,
-                decode::<Option<Cursor>>(before)?.as_ref(),
-                decode(limit)?,
-            )
-            .await?,
-        )
+    ) -> Promise {
+        let run = self.run(io.connection());
+        start(async move {
+            encode(&list_versions(&io.store()?, &run, path, decode(before)?, decode(limit)?).await?)
+        })
     }
-    #[wasm_bindgen(js_name=latestVersion,unchecked_return_type="import('../history-contracts').EntryVersion | null")]
-    pub async fn latest_version(
+
+    #[wasm_bindgen(js_name=previewEntryVersionForPath,unchecked_return_type="import('../history-contracts').SyncEntryVersionPreview")]
+    pub async fn preview_version(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Versions")] io: Io,
-        id: String,
-    ) -> Result<JsValue, JsValue> {
-        encode(&latest(&io, &id).await?)
-    }
-    #[wasm_bindgen(js_name=deletedFiles,unchecked_return_type="import('../history-contracts').SyncDeletedEntry[]")]
-    pub async fn deleted_files(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Reader")] io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').DeletedEntry[]")]
-        rows: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(&deleted(&io, decode(rows)?).await?)
-    }
-    #[wasm_bindgen(js_name=versionPreview,unchecked_return_type="import('./history-ports').Preview")]
-    pub async fn version_preview(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Reader")] io: Io,
-        id: String,
-        #[wasm_bindgen(
-            unchecked_param_type = "import('../history-contracts').EntryVersion | null"
-        )]
-        version: JsValue,
+        io: Io,
         path: String,
-    ) -> Result<JsValue, JsValue> {
-        encode(&preview(&io, &id, decode(version)?, path).await?)
-    }
-    #[wasm_bindgen(js_name=previewImageType)]
-    pub fn preview_image_type(&self, header: &[u8]) -> Option<String> {
-        image_type(header).map(str::to_owned)
-    }
-    #[wasm_bindgen(js_name=prepareVersion,unchecked_return_type="import('./history-ports').Prepared")]
-    pub async fn prepare_version(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Prepare")] io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').RestorableEntry")]
-        entry: JsValue,
         #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').EntryVersion")]
         version: JsValue,
     ) -> Result<JsValue, JsValue> {
-        encode(&prepare_active(&io, decode(entry)?, decode(version)?).await?)
+        let entry = active(io.store()?.entry(&path).await?).map_err(Error::new)?;
+        render(
+            &io,
+            preview(&io, &entry.entry_id, Some(decode(version)?), path).await?,
+        )
+        .await
     }
-    #[wasm_bindgen(js_name=restoreVersion)]
-    pub async fn restore_version(
+
+    #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('../history-contracts').SyncEntryVersionPreview>")]
+    pub fn preview_deleted(&self, io: Io, id: String, fallback: String) -> Promise {
+        let run = self.run(io.connection());
+        start(async move {
+            let version = run
+                .with_session(async |session| latest(&session, &id).await)
+                .await?;
+            render(&io, preview(&io, &id, version, fallback).await?).await
+        })
+    }
+
+    #[wasm_bindgen(js_name=listDeletedEntries,unchecked_return_type="Promise<import('../history-contracts').SyncDeletedEntriesPage>")]
+    pub fn list_deleted(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Restore")] io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Prepared")]
-        request: JsValue,
-    ) -> Result<(), JsValue> {
-        restore_active(&io, decode(request)?).await
+        io: Io,
+        #[wasm_bindgen(
+            unchecked_param_type = "import('../history-contracts').DeletedEntryPageCursor | null"
+        )]
+        before: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
+    ) -> Promise {
+        let run = self.run(io.connection());
+        start(async move {
+            run.session(true, async |socket| {
+                let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
+                let page: DeletedPage<Deleted> = decode(socket.deleted_page(encode(&request)?).await?)?;
+                encode(&DeletedPage {
+                    entries: deleted(&io, page.entries).await?,
+                    has_more: page.has_more,
+                    next_before: page.next_before,
+                })
+            }).await
+        })
     }
-    #[wasm_bindgen(js_name=restoreDeleted,unchecked_return_type="import('../history-contracts').SyncDeletedEntriesRestoreResult")]
+
+    #[wasm_bindgen(js_name=restoreEntryVersionForPath)]
+    pub async fn restore_version_for_path(
+        &self,
+        io: Io,
+        path: String,
+        #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').EntryVersion")]
+        version: JsValue,
+    ) -> Result<(), JsValue> {
+        let run = self.run(io.connection());
+        run.runtime()
+            .history_mutation(async || {
+                restore_version(&io.store()?, &run, &path, decode(version)?).await
+            })
+            .await
+    }
+
+    #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('../history-contracts').SyncDeletedEntriesRestoreResult")]
     pub async fn restore_deleted_entries(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-ports').Restore")] io: Io,
+        io: Io,
         #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').RestorableEntry[]")]
         entries: JsValue,
     ) -> Result<JsValue, JsValue> {
-        encode(&restore_deleted(&io, decode(entries)?).await?)
+        let run = self.run(io.connection());
+        run.runtime()
+            .history_mutation(async || {
+                encode(&restore_entries(&io.store()?, &run, decode(entries)?).await?)
+            })
+            .await
     }
-    #[wasm_bindgen(js_name=purgeResult,unchecked_return_type="import('../history-contracts').SyncDeletedEntriesPurgeResult")]
-    pub fn purge_result(
+
+    #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('../history-contracts').SyncDeletedEntriesPurgeResult>")]
+    pub fn purge_deleted_entries(
         &self,
+        io: Io,
         #[wasm_bindgen(
             unchecked_param_type = "import('../history-contracts').PurgeDeletedEntryPayload[]"
         )]
         entries: JsValue,
-        #[wasm_bindgen(
-            unchecked_param_type = "import('../history-contracts').PurgeDeletedEntryBatchResult[]"
-        )]
-        replies: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(&purged(&decode::<Vec<Entry>>(entries)?, decode(replies).ok()).map_err(Error::new)?)
+    ) -> Promise {
+        let run = self.run(io.connection());
+        start(async move {
+            run.session(true, async |socket| {
+                let requested = decode::<Vec<Entry>>(entries.clone())?;
+                let reply = socket.purge(entries).await?;
+                let replies = decode::<Batch<PurgeReply>>(reply)
+                    .ok()
+                    .map(|batch| batch.results);
+                encode(&purged(&requested, replies).map_err(Error::new)?)
+            })
+            .await
+        })
     }
 }

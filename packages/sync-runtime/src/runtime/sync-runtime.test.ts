@@ -2,8 +2,6 @@ import { testPull } from "../test-support/operations";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { describe, expect, vi } from "vitest";
-import { createSyncAccess } from "@synch/sync-transport/access";
-import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { createDeferred } from "../test-support/clock/deferred";
 import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
@@ -14,7 +12,6 @@ import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
 import { createRecorder } from "./__tests__/event-helpers";
-import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import {
   arrangePendingUpsertWithCachedBase,
   createBlobClient,
@@ -29,10 +26,7 @@ import {
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { SyncAutoLoop } from "../scheduler/adapter";
-import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
-import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
-
-const CONFIG_DIR = ".obsidian";
+import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 
 describe("SyncRuntime", () => {
   it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
@@ -968,71 +962,6 @@ describe("SyncRuntime", () => {
     });
   });
 });
-
-class TestSyncChangeSource implements SyncChangeSource {
-  private context: SyncChangeSourceContext | null = null;
-
-  start(context: SyncChangeSourceContext): void {
-    this.context = context;
-  }
-
-  requireContext(): SyncChangeSourceContext {
-    if (!this.context) {
-      throw new Error("change source was not started");
-    }
-
-    return this.context;
-  }
-}
-
-interface TestRuntimeContext {
-  syncRuntime: SyncRuntime;
-  changeSource: TestSyncChangeSource;
-  setHttpHandler: (handler: (input: HttpRequestInput) => Promise<HttpResponseLike>) => void;
-}
-
-function createTestRuntime(
-  vault: InMemoryVaultAdapter,
-  overrides: Partial<SyncRuntimeDeps> = {},
-): TestRuntimeContext {
-  let httpHandler: (input: HttpRequestInput) => Promise<HttpResponseLike> = async () => {
-    throw new Error("http mock is not configured");
-  };
-  const changeSource = new TestSyncChangeSource();
-  const syncRuntime = new SyncRuntime({
-    vaultAdapter: vault,
-    vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
-    changeSource,
-    getConfigDir: () => CONFIG_DIR,
-    ...createSyncAccess({
-      httpClient: { request: (input) => httpHandler(input) },
-      getApiBaseUrl: overrides.getApiBaseUrl ?? (() => "http://127.0.0.1:8787"),
-      getSyncToken: overrides.getSyncToken ?? (async () => createToken()),
-      invalidateSyncToken: vi.fn(),
-    }),
-    getRemoteVaultKey: () => TEST_VAULT_KEY,
-    getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
-    getVaultConfigSyncRules: () => DEFAULT_VAULT_CONFIG_SYNC_RULES,
-    shouldDeferSyncWork: () => false,
-    hasActiveRemoteVaultSession: () => true,
-    diagnostics: new InMemorySyncDiagnostics("test"),
-    onSyncError: vi.fn(),
-    notifySyncConflict: vi.fn(),
-    notifyRollbackDetected: vi.fn(),
-    setSyncProgress: vi.fn(),
-    setSyncStatus: vi.fn(),
-    setStorageStatus: vi.fn(),
-    ...overrides,
-  });
-
-  return {
-    syncRuntime,
-    changeSource,
-    setHttpHandler: (handler) => {
-      httpHandler = handler;
-    },
-  };
-}
 
 async function nextTask(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));

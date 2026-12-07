@@ -1,14 +1,17 @@
-import { describe, expect, vi } from "vitest";
-import { createBlobClient, encryptedBlobs } from "../test-support/remote/blob-client";
-import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
-import { testSession } from "../test-support/remote/realtime-session";
-import { it } from "../test-support/memory/store-test";
-import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
-import { hashBytes } from "../content/content";
-import type { EntryVersion } from "../history-contracts";
-import { bindHistory } from "./io";
-import { lazyOperations } from "../wasm/runtime";
-import type { HistoryDeps, SyncVersionHistoryStore } from "./contracts";
+import { describe, expect, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../test-support/clock/deferred";
+import { encryptedBlobs } from "../../test-support/remote/blob-client";
+import { testSession } from "../../test-support/remote/realtime-session";
+import { it } from "../../test-support/memory/store-test";
+import { encryptTestMetadata, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { hashBytes } from "../../content/content";
+import type { EntryVersion } from "../../history-contracts";
+import { SyncRealtimeClient } from "../../remote/realtime/client";
+import { SyncBlobClient } from "../../remote/transfer/blob-client";
+import type { SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncStore } from "../../store/ports";
+import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
+import { createTestRuntime } from "./runtime-helpers";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
@@ -56,17 +59,17 @@ describe("Version history", () => {
       localMtime: null,
       localSize: null,
     });
-    const withRealtimeSession = vi.fn();
-    const service = createService(store, { withRealtimeSession });
+    const open = vi.fn();
+    const service = createService(store, { open });
 
     await expect(service.listEntryVersionsForPath("local-only.md", null, 25)).resolves.toBeNull();
-    expect(withRealtimeSession).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("rejects a history page for a different active entry", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const session = testSession({ listEntryVersions: deletedHistory() });
-    const service = createService(store, { withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.listEntryVersionsForPath("Folder/active.md", null, 25))
       .rejects.toThrow("different entry");
   });
@@ -86,7 +89,7 @@ describe("Version history", () => {
       nextBefore: { deletedAt: 30, entryId: "entry-deleted" },
     }));
     const service = createService(store, {
-      withRealtimeSession: async (work) => await work(testSession({ listDeletedEntries })),
+      session: testSession({ listDeletedEntries }),
     });
 
     await expect(service.listDeletedEntries({ deletedAt: 40, entryId: "entry-before" }, 25)).resolves.toEqual(
@@ -136,11 +139,7 @@ describe("Version history", () => {
       }),
       restoreEntryVersions,
     });
-    const pullOnce = vi.fn();
-    const service = createService(store, {
-      pullOnce,
-      withRealtimeSession: async (work) => await work(session),
-    });
+    const service = createService(store, { session });
 
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).resolves.toEqual(
       { restored: 1, failures: [] },
@@ -155,7 +154,7 @@ describe("Version history", () => {
         blobId: "blob-old",
       }),
     ]);
-    expect(pullOnce).toHaveBeenCalledWith(session);
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
   it("propagates transport errors without resubmitting the restore or starting a recovery pull", async ({ store }) => {
@@ -163,11 +162,10 @@ describe("Version history", () => {
     const error = new Error("Connection closed");
     const restoreEntryVersions = vi.fn().mockRejectedValue(error);
     const session = testSession({ listEntryVersions: deletedHistory(version), restoreEntryVersions });
-    const recoverUnconfirmedRestore = vi.fn();
-    const service = createService(store, { recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).rejects.toBe(error);
     expect(restoreEntryVersions).toHaveBeenCalledOnce();
-    expect(recoverUnconfirmedRestore).not.toHaveBeenCalled();
+    expect(session.listEntryStates).not.toHaveBeenCalled();
   });
 
   it("requests one recovery pull when a restore confirmation is missing", async ({ store }) => {
@@ -177,41 +175,25 @@ describe("Version history", () => {
       listEntryVersions: deletedHistory(version),
       restoreEntryVersions,
     });
-    const pullOnce = vi.fn();
-    const recoverUnconfirmedRestore = vi.fn();
-    const service = createService(store, {
-      pullOnce,
-      recoverUnconfirmedRestore,
-      withRealtimeSession: work => work(session),
-    });
+    const service = createService(store, { session });
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
       .rejects.toThrow("Restore results do not match");
     expect(restoreEntryVersions).toHaveBeenCalledOnce();
-    expect(recoverUnconfirmedRestore).toHaveBeenCalledExactlyOnceWith(session);
-    expect(pullOnce).not.toHaveBeenCalled();
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it.for([
-    { entryId: "other" },
-    { restoredFromVersionId: "other" },
-    { restoredFromRevision: 1 },
-    { revision: 5 },
-    { revision: Number.NaN },
-  ])("requests recovery and reports a mismatched active restore (%o)", async (mismatch, { store }) => {
+  it("recovers when a non-finite revision crosses the WASM boundary", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const session = testSession({
       restoreEntryVersion: async () => ({
         entryId: "entry-active", restoredFromVersionId: "version-old", restoredFromRevision: 2,
-        revision: 4, cursor: 4, ...mismatch,
+        revision: Number.NaN, cursor: 4,
       }),
     });
-    const pullOnce = vi.fn();
-    const recoverUnconfirmedRestore = vi.fn();
-    const service = createService(store, { pullOnce, recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
       .rejects.toThrow("Restore confirmation does not match");
-    expect(recoverUnconfirmedRestore).toHaveBeenCalledExactlyOnceWith(session);
-    expect(pullOnce).not.toHaveBeenCalled();
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
   it("preserves the confirmation error if the recovery pull also fails", async ({ store }) => {
@@ -221,11 +203,11 @@ describe("Version history", () => {
       restoreEntryVersions: async () => ({ cursor: 4, results: [] }),
     });
     const pullError = new Error("offline");
-    const recoverUnconfirmedRestore = vi.fn().mockRejectedValue(pullError);
-    const service = createService(store, { recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
+    vi.mocked(session.listEntryStates).mockRejectedValueOnce(pullError);
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
       .rejects.toMatchObject({ message: expect.stringContaining("Restore results do not match"), pullError });
-    expect(recoverUnconfirmedRestore).toHaveBeenCalledOnce();
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
   it("keeps a rejected restore as a per-file failure without pulling", async ({ store }) => {
@@ -240,14 +222,11 @@ describe("Version history", () => {
         }],
       }),
     });
-    const pullOnce = vi.fn();
-    const recoverUnconfirmedRestore = vi.fn();
-    const service = createService(store, { pullOnce, recoverUnconfirmedRestore, withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).resolves.toEqual({
       restored: 0, failures: [{ entryId: "entry-deleted", message: "revision changed" }],
     });
-    expect(pullOnce).not.toHaveBeenCalled();
-    expect(recoverUnconfirmedRestore).not.toHaveBeenCalled();
+    expect(session.listEntryStates).not.toHaveBeenCalled();
   });
 
   it.for([
@@ -257,7 +236,7 @@ describe("Version history", () => {
     const session = testSession({
       purgeDeletedEntries: async () => reply,
     });
-    const service = createService(store, { withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.purgeDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
       .rejects.toThrow("Purge results do not match");
   });
@@ -276,7 +255,7 @@ describe("Version history", () => {
       ],
     }));
     const service = createService(store, {
-      withRealtimeSession: async (work) => await work(testSession({ purgeDeletedEntries })),
+      session: testSession({ purgeDeletedEntries }),
     });
 
     await expect(
@@ -333,11 +312,7 @@ describe("Version history", () => {
       nextBefore: null,
     }));
     const session = testSession({ listEntryVersions, restoreEntryVersions });
-    const pullOnce = vi.fn();
-    const service = createService(store, {
-      pullOnce,
-      withRealtimeSession: async (work) => await work(session),
-    });
+    const service = createService(store, { session });
 
     await expect(
       service.restoreDeletedEntries([
@@ -349,7 +324,7 @@ describe("Version history", () => {
     expect(restoreEntryVersions).toHaveBeenCalledWith([
       expect.objectContaining({ entryId: "entry-good", versionId: "version-good" }),
     ]);
-    expect(pullOnce).toHaveBeenCalledWith(session);
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
   it("blocks active file version restore while the entry has local changes", async ({ store }) => {
@@ -368,7 +343,7 @@ describe("Version history", () => {
     });
     const restoreEntryVersion = vi.fn();
     const session = testSession({ restoreEntryVersion });
-    const service = createService(store, { withRealtimeSession: async (work) => await work(session) });
+    const service = createService(store, { session });
 
     await expect(
       service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()),
@@ -392,31 +367,40 @@ describe("Version history", () => {
     });
   });
 
-  for (const [format, mimeType, signature] of [
-    ["PNG", "image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]],
-    ["JPEG", "image/jpeg", [0xff, 0xd8, 0xff]],
-    ["GIF87a", "image/gif", [71, 73, 70, 56, 55, 97]],
-    ["GIF89a", "image/gif", [71, 73, 70, 56, 57, 97]],
-    ["WebP", "image/webp", [82, 73, 70, 70, 255, 0, 128, 0, 87, 69, 66, 80]],
-    ["AVIF", "image/avif", [0, 0, 0, 32, 102, 116, 121, 112, 97, 118, 105, 102]],
-  ] as const) {
-    it(`previews verified ${format} bytes regardless of extension`, async ({ store }) => {
-      await store.upsertEntry({ ...activeEntry, path: "Images/photo.png" });
-      const bytes = new Uint8Array(signature);
-      const version = await createEntryVersion({ path: "Images/photo.png", bytes });
-      const blobClient = await encryptedBlobs({ "blob-old": bytes });
-      const service = createService(store, { blobClient });
-
-      await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
-        status: "image",
-        path: "Images/photo.png",
-        reason: "before_delete",
-        capturedAt: 200,
-        mimeType,
-        bytes,
-      });
+  it("returns verified image bytes even when the extension differs", async ({ store }) => {
+    await store.upsertEntry({ ...activeEntry, path: "Images/photo.png" });
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
+    const version = await createEntryVersion({ path: "Images/photo.png", bytes });
+    const blobClient = await encryptedBlobs({ "blob-old": bytes });
+    const service = createService(store, { blobClient });
+    await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
+      status: "image",
+      path: "Images/photo.png",
+      reason: "before_delete",
+      capturedAt: 200,
+      mimeType: "image/jpeg",
+      bytes,
     });
-  }
+  });
+
+  it("keeps invalid UTF-8 unavailable after verifying the download", async ({ store }) => {
+    await store.upsertEntry(activeEntry);
+    const bytes = new Uint8Array([0xff, 0x00]);
+    const version = await createEntryVersion({ bytes });
+    const service = createService(store, { blobClient: await encryptedBlobs({ "blob-old": bytes }) });
+    await expect(service.previewEntryVersionForPath("Folder/active.md", version)).resolves.toMatchObject({
+      status: "unavailable", message: "This version is not a UTF-8 text file.",
+    });
+  });
+
+  it("rejects invalid UTF-16 before a path can resolve to a different file in WASM", async ({ store }) => {
+    await store.upsertEntry({ ...activeEntry, path: "\ufffd.md" });
+    const open = vi.fn();
+    const service = createService(store, { open });
+    await expect(service.restoreEntryVersionForPath("\ud800.md", await createEntryVersion()))
+      .rejects.toThrow("Invalid Unicode in vault path");
+    expect(open).not.toHaveBeenCalled();
+  });
 
   it("stops a deleted preview when the server repeats a page cursor", async ({ store }) => {
     const cursor = { capturedAt: 300, versionId: "version-delete" };
@@ -427,7 +411,7 @@ describe("Version history", () => {
         return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
       },
     });
-    const service = createService(store, { withRealtimeSession: work => work(session) });
+    const service = createService(store, { session });
     await expect(service.previewDeletedEntry("entry-deleted", "deleted.md"))
       .rejects.toThrow("cursor that did not advance");
     expect(pages).toBe(2);
@@ -456,7 +440,7 @@ describe("Version history", () => {
     });
     const service = createService(store, {
       blobClient: await encryptedBlobs({ "blob-old": body }),
-      withRealtimeSession: async (work) => await work(session),
+      session,
     });
 
     await expect(service.previewDeletedEntry("entry-deleted", "Folder/deleted.md")).resolves.toEqual(
@@ -467,7 +451,7 @@ describe("Version history", () => {
   it("returns unavailable preview when a deleted file has no upsert version", async ({ store }) => {
     await store.upsertEntry(deletedEntry);
     const session = testSession({ listEntryVersions: deletedHistory() });
-    const service = createService(store, { withRealtimeSession: async (work) => await work(session) });
+    const service = createService(store, { session });
 
     await expect(service.previewDeletedEntry("entry-deleted", "Folder/deleted.md")).resolves.toMatchObject({
       status: "unavailable",
@@ -531,7 +515,7 @@ describe("Version history", () => {
     await store.upsertEntry(deletedEntry);
     const restoreEntryVersions = vi.fn();
     const session = testSession({ listEntryVersions: deletedHistory(), restoreEntryVersions });
-    const service = createService(store, { withRealtimeSession: async (work) => await work(session) });
+    const service = createService(store, { session });
 
     await expect(
       service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]),
@@ -552,11 +536,7 @@ describe("Version history", () => {
       revision: 4,
     }));
     const session = testSession({ restoreEntryVersion });
-    const pullOnce = vi.fn();
-    const service = createService(store, {
-      pullOnce,
-      withRealtimeSession: async (work) => await work(session),
-    });
+    const service = createService(store, { session });
 
     await service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion());
 
@@ -569,31 +549,170 @@ describe("Version history", () => {
         blobId: "blob-old",
       }),
     );
-    expect(pullOnce).toHaveBeenCalledWith(session);
+    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 });
 
-function createService(
-  store: SyncVersionHistoryStore,
-  overrides: Partial<HistoryDeps> = {},
-) {
-  return bindHistory(lazyOperations(), {
-    contentRuntime: createTestContentRuntime(),
-    getSyncToken: async () => ({
-      token: "sync-token",
-      vaultId: "vault-1",
-      localVaultId: "local-vault-1",
-      expiresAt: Date.now() + 60_000,
-    }),
-    getStore: () => store,
-    getRemoteVaultKey: () => TEST_VAULT_KEY,
-    blobClient: createBlobClient({}),
-    withRealtimeSession: async (work) => await work(testSession({})),
-    runLocalMutationWork: async (work) => await work(),
-    pullOnce: vi.fn(),
-    recoverUnconfirmedRestore: vi.fn(),
-    ...overrides,
+describe("History sessions", () => {
+  function setup(store: SyncStore) {
+    const sessions: SyncRealtimeSession[] = [];
+    const opening = vi.fn(async () => {});
+    const read = vi.fn(async (_session: SyncRealtimeSession) => {});
+    const runtime = createService(store, {
+      async open() {
+        await opening();
+        const session = testSession({
+          close: vi.fn(),
+          async listDeletedEntries() {
+            await read(session);
+            return { entries: [], hasMore: false, nextBefore: null };
+          },
+        });
+        sessions.push(session);
+        return session;
+      },
+    });
+    return { runtime, sessions, opening, read, list: () => runtime.listDeletedEntries(null, 25) };
+  }
+
+  it("rejects restores after disposal before scanning or opening a session", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const list = vi.spyOn(vault, "listFiles");
+    const { syncRuntime } = createTestRuntime(vault);
+    syncRuntime.setStore(store);
+    syncRuntime.invalidateDeviceFileRules();
+    await syncRuntime.dispose();
+    await expect(syncRuntime.restoreDeletedEntries([])).rejects.toThrow("disposed");
+    expect(list).not.toHaveBeenCalled();
   });
+
+  it("does not start a restore after disposal during its required scan", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const listing = createDeferred();
+    const release = createDeferred();
+    vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
+      listing.resolve();
+      await release.promise;
+      return [];
+    });
+    const { syncRuntime } = createTestRuntime(vault);
+    syncRuntime.setStore(store);
+    syncRuntime.invalidateDeviceFileRules();
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
+    try {
+      const restore = expect(syncRuntime.restoreDeletedEntries([])).rejects.toThrow("disposed");
+      await listing.promise;
+      const shutdown = syncRuntime.dispose();
+      release.resolve();
+      await Promise.all([restore, shutdown]);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      open.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("closes a history socket that arrives after cancellation exactly once", async ({ store }) => {
+    const { runtime, sessions, opening, read, list } = setup(store);
+    const finish = createDeferred();
+    opening.mockImplementationOnce(() => finish.promise);
+    const request = list();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
+    runtime.stopAutoSync();
+    finish.resolve();
+    await expect(request).rejects.toThrow("Sync session was stopped.");
+    expect(read).not.toHaveBeenCalled();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+  });
+
+  it("closes a paused history query without starting sync", async ({ store }) => {
+    const { runtime, sessions, list } = setup(store);
+    await list();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    runtime.notifyLocalChange();
+    expect(await runtime.syncNow()).toBe(false);
+    expect(sessions).toHaveLength(1);
+  });
+
+  it("finishes queued history reads before starting sync even if the first fails", async ({ store }) => {
+    const { runtime, sessions, read, list } = setup(store);
+    const release = createDeferred();
+    read.mockImplementationOnce(async () => {
+      await release.promise;
+      throw new Error("history read failed");
+    });
+    const first = expect(list()).rejects.toThrow("history read failed");
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const second = list();
+    const starting = runtime.startAutoSync();
+    const active = list();
+    expect(sessions).toHaveLength(1);
+    release.resolve();
+    await Promise.all([first, second, starting, active]);
+    expect(read.mock.calls.map(([socket]) => socket)).toEqual(sessions);
+    expect(sessions).toHaveLength(3);
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    expect(sessions[1].close).toHaveBeenCalledOnce();
+    expect(sessions[2].close).not.toHaveBeenCalled();
+  });
+
+  it("waits for a stopped auto-sync handshake before opening paused history", async ({ store }) => {
+    const { runtime, sessions, opening, read, list } = setup(store);
+    const release = createDeferred();
+    opening.mockImplementationOnce(() => release.promise);
+    const starting = runtime.startAutoSync();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
+    runtime.stopAutoSync("auto-sync");
+    read.mockImplementationOnce(async () => { expect(sessions[0].close).toHaveBeenCalledOnce(); });
+    const history = list();
+    expect(opening).toHaveBeenCalledOnce();
+    release.resolve();
+    await Promise.all([starting, history]);
+    expect(opening).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels queued history before admitting a new connection", async ({ store }) => {
+    const { runtime, sessions, read, list } = setup(store);
+    const release = createDeferred();
+    read.mockImplementationOnce(() => release.promise);
+    const first = list();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const queued = list();
+    const canceled = [first, queued].map(request => expect(request).rejects.toThrow("Sync session was stopped."));
+    runtime.stopAutoSync();
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    const next = list();
+    release.resolve();
+    await Promise.all([...canceled, next]);
+    expect(sessions).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(sessions[1]);
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+  });
+});
+
+function createService(store: SyncStore, options: {
+  session?: SyncRealtimeSession;
+  blobClient?: Pick<SyncBlobClient, "downloadBlob">;
+  open?: () => Promise<SyncRealtimeSession>;
+} = {}) {
+  const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+  syncRuntime.setStore(store);
+  const session = options.session ?? testSession();
+  session.listEntryStates = vi.fn(async () => ({
+    targetCursor: 0, totalEntries: 0, hasMore: false, nextAfter: null, entries: [],
+  }));
+  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession")
+    .mockImplementation(options.open ?? (async () => session));
+  const download = options.blobClient && vi.spyOn(SyncBlobClient.prototype, "downloadBlob")
+    .mockImplementation(options.blobClient.downloadBlob);
+  onTestFinished(async () => {
+    open.mockRestore();
+    download?.mockRestore();
+    await syncRuntime.dispose();
+  });
+  return syncRuntime;
 }
 
 async function createEntryVersion({
