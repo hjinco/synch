@@ -106,8 +106,10 @@ and checks that snapshots still apply before committing changes.
   synchronously and applies its writes in the same transaction. IndexedDB
   commits at the next unrelated await, so the decision cannot await. Blob
   bytes stay in JavaScript. Rust selects which supplied blobs to write.
-  Pull, local events and scans call these primitives from Rust directly.
-  Their ports pass the store as `tables` instead of forwarding row methods.
+  Pull, push, local events, scans, history, vault config restores and the
+  state coordinator call these primitives from Rust directly. Their ports
+  pass the store as `tables` instead of forwarding row methods. Recovery
+  journals still use the row methods.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to

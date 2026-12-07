@@ -17,12 +17,7 @@ export function configIO(store: SyncStore, rules: ConfigIO["rules"], deps: SyncC
 }): ConfigIO {
   let vaultId: string | undefined;
   return {
-    owners: stateStore(store), rules,
-    list: async () => (await store.listRemoteStates()).map(row => [row.entryId, row.path]),
-    remote: id => store.getRemoteStateById(id),
-    dirty: async id => !!await store.getDirtyEntryMutation(id),
-    local: id => store.getLocalStateById(id),
-    current: id => store.getEntryById(id),
+    owners: stateStore(store), rules, tables: store,
     async download(row) {
       vaultId ??= (await deps.getSyncToken()).vaultId;
       return downloadVerifiedContent(deps, {

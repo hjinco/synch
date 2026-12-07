@@ -229,7 +229,7 @@ fn blocked_mutations_default_their_reason_and_unblock_by_reason() {
         row.pending_blocked_reason.as_deref(),
         Some("file_too_large")
     );
-    assert_eq!(row.pending_blocked_encrypted_size_bytes, Some(9.0));
+    assert_eq!(row.pending_blocked_encrypted_size_bytes, Some(9));
     let listed = ask(&store, json!({"blocked": "file_too_large"}));
     assert_eq!(listed[0]["status"], "blocked");
     assert_eq!(listed[0]["blockedMaxFileSizeBytes"], Value::Null);

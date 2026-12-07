@@ -159,9 +159,10 @@ describe("Push drain: limits", () => {
       blockedEncryptedSizeBytes: 50, blockedMaxFileSizeBytes: 10,
     };
     await store.markEntryDirty(mutation);
-    const read = store.listBlockedDirtyEntriesByReason.bind(store);
-    vi.spyOn(store, "listBlockedDirtyEntriesByReason").mockImplementationOnce(async reason => {
-      const rows = await read(reason);
+    // Grow the file after the blocked list is read, before Rust checks it under the entry lock.
+    const read = store.readEntries.bind(store);
+    vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
+      const rows = await read(lookups);
       await store.updateDirtyEntry({ ...mutation, blockedEncryptedSizeBytes: 150 });
       return rows;
     });

@@ -43,6 +43,36 @@ impl store::Tables for Tables {
         decode(JsFuture::from(promise).await.map_err(Failure)?).map_err(Failure)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
+        self.transact_with(plan, Vec::new()).await
+    }
+}
+
+/// A cached blob as stores write it. A missing role defaults as before.
+fn blob_record(blob: &JsValue) -> Result<JsValue, JsValue> {
+    let get = |key: &str| js_sys::Reflect::get(blob, &key.into());
+    let or = |value: JsValue, fallback: JsValue| {
+        if value.is_undefined() {
+            fallback
+        } else {
+            value
+        }
+    };
+    let record = js_sys::Object::new();
+    for key in ["blobId", "hash", "encryptedBytes", "cachedAt"] {
+        js_sys::Reflect::set(&record, &key.into(), &get(key)?)?;
+    }
+    js_sys::Reflect::set(&record, &"role".into(), &or(get("role")?, "base".into()))?;
+    js_sys::Reflect::set(
+        &record,
+        &"refEntryId".into(),
+        &or(get("refEntryId")?, JsValue::NULL),
+    )?;
+    Ok(record.into())
+}
+
+impl Tables {
+    /// `blobs` are host blob rows. The plan selects which to write by index.
+    async fn transact_with(&self, plan: Plan, blobs: Vec<JsValue>) -> Result<bool, Failure> {
         let reads = encode(&plan.reads()).map_err(Failure)?;
         // The host calls this once, synchronously, inside its transaction.
         let decide = Closure::once(
@@ -53,11 +83,15 @@ impl store::Tables for Tables {
                 else {
                     return Ok(JsValue::NULL);
                 };
-                if !writes.blobs.is_empty() {
-                    return Err(js_sys::Error::new("Rust store writes carry no blobs").into());
+                let selected = Array::new();
+                for index in &writes.blobs {
+                    let blob = blobs
+                        .get(*index)
+                        .ok_or_else(|| js_sys::Error::new("Missing push blob"))?;
+                    selected.push(&blob_record(blob)?);
                 }
                 let value = encode(&writes)?;
-                js_sys::Reflect::set(&value, &"blobs".into(), &Array::new())?;
+                js_sys::Reflect::set(&value, &"blobs".into(), &selected)?;
                 Ok(value)
             },
         );
@@ -67,9 +101,7 @@ impl store::Tables for Tables {
         let written = JsFuture::from(promise).await.map_err(Failure)?;
         Ok(written.as_bool().unwrap_or(false))
     }
-}
 
-impl Tables {
     pub(crate) async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         store::query(self, query)
             .await
@@ -77,6 +109,11 @@ impl Tables {
     }
     pub(crate) async fn run(&self, op: Op) -> Result<bool, JsValue> {
         store::run(self, op).await.map_err(|Failure(error)| error)
+    }
+    pub(crate) async fn run_with(&self, op: Op, blobs: Vec<JsValue>) -> Result<bool, JsValue> {
+        self.transact_with(Plan::new(op), blobs)
+            .await
+            .map_err(|Failure(error)| error)
     }
 }
 

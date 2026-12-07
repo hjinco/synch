@@ -115,9 +115,11 @@ describe("SyncRuntime", () => {
 
   it("rejects a history lookup that finishes reading the store after disposal", async ({ store }) => {
     const resume = createDeferred();
-    vi.spyOn(store, "getEntryByPath").mockImplementationOnce(async () => {
+    await store.upsertEntry(syncedEntry({ entryId: "note", path: "note.md", blobId: "blob", hash: "hash" }));
+    const read = store.readEntries.bind(store);
+    vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
       await resume.promise;
-      return syncedEntry({ entryId: "note", path: "note.md", blobId: "blob", hash: "hash" });
+      return read(lookups);
     });
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.setStore(store);

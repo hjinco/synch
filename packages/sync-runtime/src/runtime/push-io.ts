@@ -11,7 +11,7 @@ import type { LocalFileStat, SyncedEntryMetadata } from "../entries";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import { reserveContentUpload, type UploadDeps } from "../content-storage/stage";
 import type { SyncCryptoContext } from "../crypto/crypto";
-import type { SyncStore } from "../store/ports";
+import type { SyncEntryTables, SyncStore } from "../store/ports";
 import type { PendingMutationRow } from "../store/records";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 
@@ -50,14 +50,10 @@ interface PushConflictEvent {
   conflictPath: string | null;
 }
 
-export type SyncPushStore = Pick<SyncStore,
+/** Rust reads and writes entries through the tables. The rows serve the host callbacks below. */
+export type SyncPushStore = SyncEntryTables & Pick<SyncStore,
   "getCursor" | "setCursor" | "deferredFiles" | "getLocalStateByPath" | "listLocalStates" |
-  "listRemoteStates" | "listBlockedDirtyEntriesByReason" | "listDirtyEntries" | "readPushEntries" | "commitPushEntries"
-> & PushMutationStore;
-
-type PushMutationStore = Pick<SyncStore,
-  "getEntryById" | "getEntryByPath" | "getRemoteStateById" | "applyReconcileEntryUpdates" | "getLocalStateById" |
-  "clearLocalState" | "clearDirtyEntryByMutationId" | "getDirtyEntryMutation" | "updateDirtyEntry"
+  "listDirtyEntries" | "getEntryById" | "getEntryByPath" | "getDirtyEntryMutation"
 >;
 
 interface FileHandle {
@@ -112,7 +108,7 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
   let aliasFor: ReturnType<typeof createAliasLookup>;
   return {
     writer: mutationIO(() => deps.syncCryptoContext),
-    vaultId: deps.vaultId, store, owners: stateStore(store), cipher: () => deps.syncCryptoContext.share(),
+    vaultId: deps.vaultId, tables: store, owners: stateStore(store), cipher: () => deps.syncCryptoContext.share(),
     checkHidden: !!fileReader.isExcludedPath,
     device: path => !!deps.isDeviceFileExcluded?.(path),
     excluded: async path => !!await deps.isExcludedAlias?.(path),

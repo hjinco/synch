@@ -17,10 +17,8 @@ interface Upload {
 // F stays in JS. Each invocation supplies the same handle back to the adapter.
 export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation: PendingMutationRow }> {
   readonly writer: MutationIO;
-  readonly store: Pick<import("../store/ports").SyncStore,
-    "readPushEntries" | "commitPushEntries" | "getDirtyEntryMutation" | "updateDirtyEntry" |
-    "getLocalStateById" | "getRemoteStateById" | "getEntryById" | "clearLocalState" |
-    "clearDirtyEntryByMutationId" | "applyReconcileEntryUpdates">;
+  /** Rust reads and writes entry records here directly. */
+  readonly tables: import("../store/ports").SyncEntryTables;
   readonly vaultId: string;
   readonly owners: import("./bindings.js").StateStore;
   /** A fresh handle each call. Rust takes ownership of it. */

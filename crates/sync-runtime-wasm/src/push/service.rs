@@ -39,7 +39,7 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> crate::coordinator::Io;
     #[wasm_bindgen(method, getter)]
-    fn store(this: &Io) -> super::acceptance::Store;
+    fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
@@ -182,14 +182,14 @@ struct Adapter<'a> {
     state: &'a sync_runtime::coordinator::Coordinator,
     interrupt: &'a dyn Fn() -> Result<bool, JsValue>,
     owners: crate::coordinator::Io,
-    store: super::acceptance::Store,
+    store: crate::store::Tables,
     io: Io,
     limit: u64,
 }
 impl Adapter<'_> {
     fn workspace(
         &self,
-    ) -> Workspace<'_, super::acceptance::Store, crate::coordinator::Io, Io, crate::local::Io> {
+    ) -> Workspace<'_, crate::store::Tables, crate::coordinator::Io, Io, crate::local::Io> {
         Workspace {
             writer: &self.writer,
             state: self.state,
@@ -439,7 +439,7 @@ impl PushWork {
                         state,
                         interrupt: &interrupt,
                         owners: io.owners(),
-                        store: io.store(),
+                        store: io.tables(),
                         io,
                         limit: self.limit(),
                     },

@@ -112,13 +112,13 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const store = await open();
       const edit = { ...file, hash: "b", blobId: "second" };
       let attempts = 0;
-      const commit = store.commitPushEntries.bind(store);
-      const spy = vi.spyOn(store, "commitPushEntries").mockImplementation(async writes => {
-        if (++attempts === 1) {
+      const transact = store.transactEntries.bind(store);
+      const spy = vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {
+        if (reads.op === "commitPush" && ++attempts === 1) {
           await store.applyLocalState({ ...local, ...edit });
           await queueMutation(store, { ...edit, mutationId: "editing" });
         }
-        return commit(writes);
+        return transact(reads, decide);
       });
       const { hash } = await pushWithConcurrentEdit(store, TEST_VAULT_KEY, { ...file, baseRevision: 0 }, async () => {});
       spy.mockRestore();

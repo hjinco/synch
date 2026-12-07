@@ -202,7 +202,10 @@ impl Plan {
     }
 
     pub fn reads(&self) -> Reads {
-        let mut reads = Reads::default();
+        let mut reads = Reads {
+            op: self.name(),
+            ..Reads::default()
+        };
         let mut entry = |lookup: Lookup| {
             if !reads.entries.contains(&lookup) {
                 reads.entries.push(lookup);
@@ -231,6 +234,25 @@ impl Plan {
             }
         }
         reads
+    }
+
+    fn name(&self) -> &'static str {
+        match &self.0 {
+            Op::Reconcile(_) => "reconcile",
+            Op::CommitPush(_) => "commitPush",
+            Op::Ensure(_) => "ensure",
+            Op::ApplyRemote(_) => "applyRemote",
+            Op::ClearRemote(_) => "clearRemote",
+            Op::ApplyLocal(_) => "applyLocal",
+            Op::ClearLocal(_) => "clearLocal",
+            Op::Upsert { .. } => "upsert",
+            Op::Delete(_) => "delete",
+            Op::MarkDirty { .. } => "markDirty",
+            Op::Unblock(_) => "unblock",
+            Op::ClearMutation(_) => "clearMutation",
+            Op::MarkClean(_) => "markClean",
+            Op::Defer(_) => "defer",
+        }
     }
 
     /// Mutations whose cached base must exist with the expected hash.

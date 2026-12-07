@@ -18,7 +18,7 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn connection(this: &Io) -> Connection;
     #[wasm_bindgen(method, catch, js_name=store)]
-    fn store_io(this: &Io) -> Result<store::Io, JsValue>;
+    fn store_io(this: &Io) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -53,31 +53,21 @@ impl Reader for Io {
 impl Io {
     fn store(&self) -> Result<store::Store, JsValue> {
         Ok(store::Store {
-            io: self.store_io()?,
+            tables: self.store_io()?,
             cipher: self.cipher()?,
         })
     }
 }
 
 mod store {
-    use super::{Active, Context, Errors, Local, Prepare, SyncCipher, decode, encode};
+    use super::{Active, Context, Errors, Local, Prepare, SyncCipher};
+    use serde_json::Value;
+    use sync_runtime::store::Query;
     use wasm_bindgen::prelude::*;
 
-    #[wasm_bindgen]
-    extern "C" {
-        pub type Io;
-    }
-    #[wasm_bindgen]
-    extern "C" {
-        #[wasm_bindgen(method, catch, js_name = dirty)]
-        async fn dirty_js(this: &Io, id: JsValue) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(method, catch, js_name = entry)]
-        async fn entry_js(this: &Io, path: JsValue) -> Result<JsValue, JsValue>;
-    }
-
-    /// Restores reseal metadata with the vault cipher. The store supplies rows.
+    /// Reseals metadata with the vault cipher. Rows come from the host tables.
     pub struct Store {
-        pub io: Io,
+        pub tables: crate::store::Tables,
         pub cipher: SyncCipher,
     }
     impl Errors for Store {
@@ -88,12 +78,13 @@ mod store {
     }
     impl Local for Store {
         async fn entry(&self, path: &str) -> Result<Option<Active>, JsValue> {
-            decode(self.io.entry_js(encode(&path)?).await?)
+            self.tables.query(Query::EntryAt(path.into())).await
         }
     }
     impl Prepare for Store {
         async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
-            decode(self.io.dirty_js(encode(&id)?).await?)
+            let row: Option<Value> = self.tables.query(Query::Dirty(id.into())).await?;
+            Ok(row.is_some())
         }
         async fn reseal(
             &self,

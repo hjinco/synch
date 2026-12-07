@@ -6,7 +6,7 @@ import { observePath } from "./event-helpers";
 import { webCryptoHost } from "../../crypto/web-crypto";
 import { createPushService, createPushSession } from "./helpers";
 
-it("passes the original snapshot and cached bytes to the transaction without serializing the file", async ({ store }) => {
+it("passes the cached bytes to the transaction without serializing the file", async ({ store }) => {
   const bytes = new TextEncoder().encode("body");
   await queueNewFile(store, "note", bytes);
   let uploaded: Uint8Array | undefined;
@@ -16,13 +16,17 @@ it("passes the original snapshot and cached bytes to the transaction without ser
       uploaded = Object.assign(body, { toJSON() { throw new Error("Serialized file bytes"); } });
     } },
   });
-  const read = vi.spyOn(store, "readPushEntries");
-  const commit = vi.spyOn(store, "commitPushEntries");
+  const written: unknown[] = [];
+  const transact = store.transactEntries.bind(store);
+  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) => transact(reads, (rows, hashes) => {
+    const writes = decide(rows, hashes);
+    if (reads.op === "commitPush") written.push(...writes?.blobs.map(blob => blob.encryptedBytes) ?? []);
+    return writes;
+  }));
   await service.pushPendingMutations(createPushSession(async ({ entryId }) => ({ entryId, revision: 1, cursor: 1 })));
-  const [write] = commit.mock.calls[0][0];
-  expect(write.expected).toBe((await read.mock.results[0].value)[0]);
   expect(uploaded).toBeDefined();
-  expect(write.blob?.encryptedBytes).toBe(uploaded);
+  expect(written).toEqual([uploaded]);
+  expect(written[0]).toBe(uploaded);
 });
 
 it("joins concurrent rebases before returning the original rejection and releasing the entry lock", async ({ store, onTestFinished }) => {
@@ -52,7 +56,12 @@ it("joins concurrent rebases before returning the original rejection and releasi
     return open(key, nonce, aad, sealed, start);
   });
   onTestFinished(() => { gate.resolve(); spy.mockRestore(); });
-  const commit = vi.spyOn(store, "commitPushEntries");
+  const transact = store.transactEntries.bind(store);
+  const commits: unknown[] = [];
+  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) => {
+    if (reads.op === "commitPush") commits.push(reads);
+    return transact(reads, decide);
+  });
   const session = createPushSession(async ({ entryId }) => {
     await queue("edit");
     rebasing = true;
@@ -64,5 +73,5 @@ it("joins concurrent rebases before returning the original rejection and releasi
   gate.resolve();
   await Promise.all([rejected, next]);
   expect(events).toEqual(["decrypted", "unlocked"]);
-  expect(commit).not.toHaveBeenCalled();
+  expect(commits).toEqual([]);
 });

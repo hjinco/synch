@@ -38,6 +38,8 @@ pub enum Lookup {
 
 #[derive(Serialize, Debug, PartialEq, Default)]
 pub struct Reads {
+    /// The operation's name, for diagnostics. Stores ignore it.
+    pub op: &'static str,
     pub entries: Vec<Lookup>,
     /// Blobs whose hash the transaction checks.
     pub blobs: Vec<String>,

@@ -16,13 +16,7 @@ export function historyIO(deps: SyncContentRuntimeDeps & {
   return {
     connection: deps.connection,
     cipher: () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
-    store() {
-      const store = deps.getStore();
-      return {
-        entry: path => store.getEntryByPath(path),
-        dirty: async id => !!await store.getDirtyEntryMutation(id),
-      };
-    },
+    store: () => deps.getStore(),
     async download(blobId, expectedHash) {
       const { vaultId } = await deps.getSyncToken();
       const { bytes } = await downloadVerifiedContent(deps, {

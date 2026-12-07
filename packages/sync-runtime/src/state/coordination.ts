@@ -1,6 +1,5 @@
 import { SyncStateChangedError } from "../errors";
-import { wasmPath } from "../rules/wasm-path";
-import type { SyncEntryStore } from "../store/ports";
+import type { SyncEntryTables } from "../store/ports";
 import type { StateCoordinator, StateStore } from "../wasm/bindings.js";
 import { wasmRuntime } from "../wasm/runtime";
 
@@ -19,16 +18,6 @@ export function syncStateCoordinator(store: object): StateCoordinator {
 
 const changed = (error: unknown) => error instanceof SyncStateChangedError;
 
-type ResourceStore = Pick<SyncEntryStore, "getEntryById" | "getEntryByPath">;
-
-export function stateStore(store: ResourceStore): StateStore {
-  return {
-    owner: async path => (await store.getEntryByPath(path))?.entryId,
-    path: async id => {
-      const path = (await store.getEntryById(id))?.path;
-      return path ? wasmPath(path) : undefined;
-    },
-    stale: () => new SyncStateChangedError(),
-    changed,
-  };
+export function stateStore(tables: SyncEntryTables): StateStore {
+  return { tables, stale: () => new SyncStateChangedError(), changed };
 }

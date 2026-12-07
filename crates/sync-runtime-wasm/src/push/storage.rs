@@ -1,89 +1,96 @@
-use super::{
-    acceptance::{Store, set},
-    decode, encode,
-};
-use js_sys::{Array, Object};
+//! Push storage on the host's entry tables. Rust reads and writes the
+//! records directly.
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 use sync_runtime::{
     mutation::{Row, Update},
     push::workspace::*,
+    store::{Op, Query, Reconcile},
 };
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(method,catch,js_name=getDirtyEntryMutation)]
-    async fn read_dirty(this: &Store, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=updateDirtyEntry)]
-    async fn update_dirty(this: &Store, row: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=getLocalStateById)]
-    async fn read_local(this: &Store, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=getRemoteStateById)]
-    async fn read_remote(this: &Store, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=getEntryById)]
-    async fn read_entry(this: &Store, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=clearDirtyEntryByMutationId)]
-    async fn remove_dirty(this: &Store, id: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=clearLocalState)]
-    async fn remove_local(this: &Store, id: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=applyReconcileEntryUpdates)]
-    async fn write_updates(this: &Store, updates: Array) -> Result<(), JsValue>;
+use crate::store::Tables;
+
+fn invalid(message: &str) -> JsValue {
+    js_sys::Error::new(message).into()
 }
 
-fn patch(row: JsValue, fields: impl serde::Serialize) -> Result<JsValue, JsValue> {
-    Ok(Object::assign_many(
-        &Object::new(),
-        &[row.dyn_into()?, encode(&fields)?.dyn_into()?],
-    )?
-    .into())
+pub(super) fn from<T: DeserializeOwned>(value: Value) -> Result<T, JsValue> {
+    serde_json::from_value(value).map_err(|e| invalid(&format!("Invalid push entry data: {e}")))
 }
 
-impl Storage for Store {
+/// Copies `row` and overwrites the fields `fields` sets.
+pub(super) fn patch(row: &Value, fields: impl Serialize) -> Result<Value, JsValue> {
+    let (Value::Object(row), Ok(Value::Object(fields))) = (row, serde_json::to_value(fields))
+    else {
+        return Err(invalid("Invalid push entry data"));
+    };
+    let mut merged: Map<String, Value> = row.clone();
+    merged.extend(fields);
+    Ok(Value::Object(merged))
+}
+
+impl Tables {
+    async fn reconcile(&self, update: Value) -> Result<(), JsValue> {
+        let update: Reconcile = from(update)?;
+        self.run(Op::Reconcile(vec![update])).await.map(drop)
+    }
+}
+
+impl Storage for Tables {
     type Error = JsValue;
-    type Original = JsValue;
-    async fn dirty(&self, id: &str) -> Result<Option<(Version, JsValue)>, JsValue> {
-        let row = self.read_dirty(id).await?;
-        if row.is_null() || row.is_undefined() {
+    // The stored mutation, so a patch keeps every field the store holds.
+    type Original = Value;
+    async fn dirty(&self, id: &str) -> Result<Option<(Version, Value)>, JsValue> {
+        let Some(row) = self.query::<Option<Value>>(Query::Dirty(id.into())).await? else {
             return Ok(None);
-        }
-        Ok(Some((decode(&row)?, row)))
+        };
+        Ok(Some((from(row.clone())?, row)))
     }
-    async fn status(&self, row: JsValue, status: Status) -> Result<(), JsValue> {
-        self.update_dirty(patch(row, status)?).await
+    async fn status(&self, row: Value, status: Status) -> Result<(), JsValue> {
+        let mutation = from(patch(&row, status)?)?;
+        self.run(Op::MarkDirty {
+            mutation,
+            require_base_blob: false,
+        })
+        .await
+        .map(drop)
     }
 }
 
-impl Entries for Store {
+impl Entries for Tables {
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(&self.read_local(id).await?)
+        self.query(Query::Local(id.into())).await
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(&self.read_remote(id).await?)
+        self.query(Query::Remote(id.into())).await
     }
     async fn entry(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(&self.read_entry(id).await?)
+        self.query(Query::Entry(id.into())).await
     }
     async fn clear_dirty(&self, id: &str) -> Result<(), JsValue> {
-        self.remove_dirty(id).await
+        self.run(Op::ClearMutation(id.into())).await.map(drop)
     }
     async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
-        self.remove_local(id).await
+        self.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), JsValue> {
-        self.write_updates(Array::of1(&encode(&update)?)).await
+        self.reconcile(serde_json::to_value(update).map_err(|_| invalid("Invalid sync update"))?)
+            .await
     }
     async fn replace(
         &self,
         id: &str,
-        row: JsValue,
+        row: Value,
         identity: Replacement,
         local: Option<Row>,
     ) -> Result<(), JsValue> {
-        let update = Object::new();
-        set(&update, "entryId", &id.into())?;
-        set(&update, "dirty", &patch(row, identity)?)?;
+        let mut update = serde_json::json!({ "entryId": id, "dirty": patch(&row, identity)? });
         if let Some(local) = local {
-            set(&update, "local", &encode(&local)?)?;
+            update["local"] =
+                serde_json::to_value(local).map_err(|_| invalid("Invalid sync update"))?;
         }
-        self.write_updates(Array::of1(&update)).await
+        self.reconcile(update).await
     }
 }

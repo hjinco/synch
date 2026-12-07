@@ -1,58 +1,42 @@
-use super::{decode, encode};
-use crate::crypto::SyncCipher;
-use crate::operations::Operations;
-use js_sys::{Array, Error};
+use super::{encode, storage::from};
+use crate::{crypto::SyncCipher, operations::Operations, store::Tables};
+use js_sys::Error;
+use serde_json::Value;
 use sync_runtime::push::{
     blocked::{self, Blocked, Reason, Remote},
     ports::BlockedStore,
 };
+use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(
-        typescript_type = "Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason'>"
-    )]
-    pub type Mutations;
-    #[wasm_bindgen(
-        extends = Mutations,
-        typescript_type = "Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'listRemoteStates'>"
-    )]
-    pub type Store;
-    #[wasm_bindgen(method, catch, js_name = listBlockedDirtyEntriesByReason)]
-    async fn read_blocked(this: &Mutations, reason: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = listRemoteStates)]
-    async fn remote(this: &Store) -> Result<JsValue, JsValue>;
-
     #[wasm_bindgen(typescript_type = "import('../store/records').SyncBlockedSyncFile[]")]
     pub type Files;
-
 }
 
-impl BlockedStore for Store {
+impl BlockedStore for Tables {
     type Error = JsValue;
-
-    type Rows = Box<dyn Iterator<Item = Result<Blocked, JsValue>>>;
+    type Rows = std::vec::IntoIter<Result<Blocked, JsValue>>;
 
     async fn blocked(&self, reason: Reason) -> Result<Self::Rows, JsValue> {
-        let rows = self
-            .read_blocked(encode(&reason)?)
-            .await?
-            .dyn_into::<Array>()?;
-        Ok(Box::new(
-            (0..rows.length()).map(move |i| decode(&rows.get(i))),
-        ))
+        let rows: Vec<Value> = self.query(Query::Blocked(reason_name(reason)?)).await?;
+        Ok(rows.into_iter().map(from).collect::<Vec<_>>().into_iter())
     }
 
-    type Pages = Box<dyn Iterator<Item = Result<Vec<Remote>, JsValue>>>;
+    type Pages = std::vec::IntoIter<Result<Vec<Remote>, JsValue>>;
 
     async fn remote_pages(&self) -> Result<Self::Pages, JsValue> {
-        let rows = self.remote().await?.dyn_into::<Array>()?;
-        const PAGE: u32 = 256;
-        Ok(Box::new((0..rows.length()).step_by(PAGE as usize).map(
-            move |start| decode(&rows.slice(start, start.saturating_add(PAGE))),
-        )))
+        let rows: Vec<Remote> = self.query(Query::Remotes).await?;
+        Ok(vec![Ok(rows)].into_iter())
     }
+}
+
+fn reason_name(reason: Reason) -> Result<String, JsValue> {
+    serde_json::to_value(reason)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .ok_or_else(|| Error::new("Invalid blocked reason").into())
 }
 
 #[wasm_bindgen]
@@ -60,7 +44,7 @@ impl Operations {
     #[wasm_bindgen(js_name = listBlockedFiles)]
     pub async fn list_blocked_files(
         &self,
-        store: Store,
+        store: Tables,
         cipher: &SyncCipher,
     ) -> Result<Files, JsValue> {
         let warnings = blocked::list(&store, cipher)
@@ -77,21 +61,13 @@ impl Operations {
         &self,
         state: &crate::coordinator::StateCoordinator,
         owners: crate::coordinator::Io,
-        #[wasm_bindgen(
-            unchecked_param_type = "Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'getDirtyEntryMutation' | 'updateDirtyEntry'>"
-        )]
-        store: super::acceptance::Store,
+        store: Tables,
         limit: u64,
     ) -> Result<usize, JsValue> {
-        let reader: &Mutations = store.unchecked_ref();
-        let rows = reader
-            .read_blocked(encode(&Reason::FileTooLarge)?)
-            .await?
-            .dyn_into::<Array>()?;
-        let versions = rows
-            .iter()
-            .map(|row| decode(&row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows: Vec<Value> = store
+            .query(Query::Blocked(reason_name(Reason::FileTooLarge)?))
+            .await?;
+        let versions = rows.into_iter().map(from).collect::<Result<Vec<_>, _>>()?;
         sync_runtime::push::workspace::unblock(&state.0, &owners, &store, versions, limit).await
     }
 }

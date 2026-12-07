@@ -137,6 +137,27 @@ fn all(rows: impl Iterator<Item = Vec<Record>>) -> Vec<Record> {
     rows.flatten().collect()
 }
 
+/// JavaScript numbers have no integer type. Write integral values as integers
+/// so callers can read counts and sizes as integers, as they did from JSON.
 fn json(value: impl Serialize) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
+    integral(serde_json::to_value(value).unwrap_or(Value::Null))
+}
+
+fn integral(value: Value) -> Value {
+    const SAFE: f64 = 9_007_199_254_740_991.0;
+    match value {
+        Value::Number(number) => match number.as_f64() {
+            Some(n)
+                if !number.is_i64() && !number.is_u64() && n.fract() == 0.0 && n.abs() <= SAFE =>
+            {
+                (n as i64).into()
+            }
+            _ => Value::Number(number),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(integral).collect()),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, integral(v))).collect())
+        }
+        other => other,
+    }
 }

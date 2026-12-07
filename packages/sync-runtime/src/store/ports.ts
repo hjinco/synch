@@ -96,6 +96,8 @@ export type EntryLookup =
   | "all";
 
 export interface EntryReads {
+  /** The operation's name, such as "commitPush", for diagnostics. Stores ignore it. */
+  op: string;
   entries: EntryLookup[];
   /** Blobs whose hash the transaction checks. */
   blobs: string[];

@@ -1,4 +1,4 @@
-import type { CachedSyncBlobRow, LocalSyncEntryRow, RemoteSyncEntryRow, SyncEntryRow } from "../store/records";
+import type { CachedSyncBlobRow, RemoteSyncEntryRow, SyncEntryRow } from "../store/records";
 
 export interface RuntimeIO {
   rules(): string;
@@ -22,11 +22,8 @@ interface Content {
 export interface ConfigIO {
   owners: import("./bindings.js").StateStore;
   rules(): string;
-  list(): Promise<[string, string | null][]>;
-  remote(id: string): Promise<RemoteSyncEntryRow | null>;
-  dirty(id: string): Promise<boolean>;
-  local(id: string): Promise<LocalSyncEntryRow | null>;
-  current(id: string): Promise<SyncEntryRow | null>;
+  /** Rust reads entry records here directly. */
+  readonly tables: import("../store/ports").SyncEntryTables;
   download(row: RemoteSyncEntryRow & { blobId: string }): Promise<Content>;
   install(row: SyncEntryRow & { path: string }, content: Content | null, onlyIfAbsent: boolean): Promise<boolean>;
 }

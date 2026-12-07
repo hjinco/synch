@@ -46,8 +46,8 @@ pub struct Record {
     pub pending_op: Option<Operation>,
     pub pending_status: Option<Status>,
     pub pending_blocked_reason: Option<String>,
-    pub pending_blocked_encrypted_size_bytes: Option<f64>,
-    pub pending_blocked_max_file_size_bytes: Option<f64>,
+    pub pending_blocked_encrypted_size_bytes: Option<u64>,
+    pub pending_blocked_max_file_size_bytes: Option<u64>,
     pub pending_base_revision: Option<u64>,
     pub pending_base_blob_id: Option<String>,
     pub pending_base_hash: Option<String>,
@@ -85,9 +85,9 @@ pub struct Mutation {
     #[serde(default)]
     pub blocked_reason: Option<String>,
     #[serde(default)]
-    pub blocked_encrypted_size_bytes: Option<f64>,
+    pub blocked_encrypted_size_bytes: Option<u64>,
     #[serde(default)]
-    pub blocked_max_file_size_bytes: Option<f64>,
+    pub blocked_max_file_size_bytes: Option<u64>,
     pub base_revision: u64,
     #[serde(default)]
     pub base_blob_id: Option<String>,

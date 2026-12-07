@@ -1,6 +1,6 @@
 import type { PullConflictEvent } from "../pull-contracts";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { SyncStore } from "../store/ports";
+import type { SyncEntryTables, SyncStore } from "../store/ports";
 import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
@@ -12,7 +12,7 @@ export interface RecoveryDeps extends SyncContentRuntimeDeps {
   onConflict?: (event: PullConflictEvent) => void;
 }
 
-export type RecoveryStore = Pick<SyncStore,
+export type RecoveryStore = SyncEntryTables & Pick<SyncStore,
   | "textMerges" | "getEntryById" | "getEntryByPath" | "getEntryStateById" | "getLocalStateByPath"
   | "applyLocalState" | "applyRemoteState" | "upsertEntry" | "applyReconcileEntryUpdates"
   | "replaceDirtyEntry" | "clearDirtyEntryByMutationId" | "getBlob" | "putBlob"

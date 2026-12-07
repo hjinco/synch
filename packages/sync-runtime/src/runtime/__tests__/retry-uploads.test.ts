@@ -104,7 +104,15 @@ describe("Push retry uploads", () => {
       attempts.push(mutation.mutationId);
       return { cursor: 8, entryId: mutation.entryId, revision: 1 };
     });
-    vi.spyOn(store, "commitPushEntries").mockRejectedValueOnce(new Error("local write failed"));
+    const transact = store.transactEntries.bind(store);
+    let failed = false;
+    vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {
+      if (reads.op === "commitPush" && !failed) {
+        failed = true;
+        throw new Error("local write failed");
+      }
+      return await transact(reads, decide);
+    });
 
     await expect(service.pushPendingMutations(session)).rejects.toThrow("local write failed");
     expect(await store.getCursor()).toBe(7);

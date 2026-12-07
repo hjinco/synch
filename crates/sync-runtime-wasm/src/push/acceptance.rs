@@ -1,97 +1,73 @@
-//! Inject the JS store and the vault cipher separately. Each invocation
-//! retains its own original store rows and blob references, even across retries.
-use super::{decode, encode, get};
-use crate::crypto::SyncCipher;
-use js_sys::{Array, Error, Object, Reflect};
-use sync_runtime::push::{
-    acceptance::{self, Acknowledgement, ApplyError, Write},
-    ports::{AcceptanceStore, Snapshots},
+//! Each invocation retains its own original snapshots and blob references,
+//! even across retries. Rust compares and writes them on the host tables.
+use super::storage::{from, patch};
+use crate::{crypto::SyncCipher, store::Tables};
+use js_sys::Error;
+use serde_json::Value;
+use sync_runtime::{
+    push::{
+        acceptance::{self, Acknowledgement, ApplyError, Write},
+        ports::{AcceptanceStore, Snapshots},
+    },
+    store::{Op, PushWrite, Query},
 };
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncPushAcceptanceStore")]
-    pub type Store;
-
-    #[wasm_bindgen(method, catch, js_name = readPushEntries)]
-    async fn read_entries(this: &Store, ids: Array) -> Result<JsValue, JsValue>;
-
-    #[wasm_bindgen(method, catch, js_name = commitPushEntries)]
-    async fn commit_entries(this: &Store, writes: Array) -> Result<JsValue, JsValue>;
-}
-
-pub(super) fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsValue> {
-    if !Reflect::set(row, &key.into(), value)? {
-        return Err(Error::new("Cannot construct push write").into());
-    }
-    Ok(())
-}
-
 struct BatchStore<'a> {
-    store: &'a Store,
+    tables: &'a Tables,
     blobs: Vec<JsValue>,
 }
 
 impl AcceptanceStore for BatchStore<'_> {
     type Error = JsValue;
-    type Evidence = Array;
+    type Evidence = Vec<Value>;
 
-    async fn read(&self, ids: &[&str]) -> Result<Snapshots<Array>, JsValue> {
-        let ids = ids.iter().map(|id| JsValue::from_str(id)).collect();
-        let original = self
-            .store
-            .read_entries(ids)
-            .await?
-            .dyn_into::<Array>()
-            .map_err(|_| Error::new("Expected push snapshots"))?;
-        let snapshots = decode(&original)?;
-        Ok(Snapshots {
-            expected: original,
-            rows: snapshots,
-        })
+    async fn read(&self, ids: &[&str]) -> Result<Snapshots<Vec<Value>>, JsValue> {
+        let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+        let expected: Vec<Value> = self.tables.query(Query::States(ids)).await?;
+        let rows = from(Value::Array(expected.clone()))?;
+        Ok(Snapshots { expected, rows })
     }
 
-    async fn commit(&self, expected: Array, writes: Vec<Write>) -> Result<bool, JsValue> {
-        let batch = Array::new();
+    async fn commit(&self, expected: Vec<Value>, writes: Vec<Write>) -> Result<bool, JsValue> {
+        let mut batch = Vec::with_capacity(writes.len());
         for (i, write) in writes.into_iter().enumerate() {
-            let original = expected.get(i as u32);
+            let original = expected.get(i).cloned().unwrap_or(Value::Null);
             let next = match write {
                 Write::Keep => original.clone(),
                 Write::Update(update) => {
-                    let next = encode(&update)?;
+                    let mut next = serde_json::to_value(&update)
+                        .map_err(|_| Error::new("Invalid push write"))?;
                     if update.local.is_none() && !original.is_null() {
-                        set(&next, "local", &get(&original, "local")?)?;
+                        next["local"] = original["local"].clone();
                     }
                     if update.dirty.is_some() {
-                        // Preserve optional store fields on the newer mutation.
-                        // Never mutate the original used for compare-and-write.
-                        let old: Object = get(&original, "dirty")?.dyn_into()?;
-                        let patch: Object = get(&next, "dirty")?.dyn_into()?;
-                        let dirty = Object::assign_many(&Object::new(), &[old, patch])?;
-                        set(&next, "dirty", &dirty)?;
+                        // Keep optional store fields on the newer mutation.
+                        next["dirty"] = patch(&original["dirty"], &next["dirty"])?;
                     }
                     next
                 }
             };
-            let row = Object::new();
-            set(&row, "expected", &original)?;
-            set(&row, "next", &next)?;
-            set(&row, "blob", &self.blobs[i])?;
-            batch.push(&row);
+            let blob = self
+                .blobs
+                .get(i)
+                .is_some_and(|blob| !blob.is_null() && !blob.is_undefined());
+            batch.push(PushWrite {
+                expected: original,
+                next: from(next)?,
+                blob,
+            });
         }
-        self.store
-            .commit_entries(batch)
-            .await?
-            .as_bool()
-            .ok_or_else(|| Error::new("Expected conditional write result").into())
+        self.tables
+            .run_with(Op::CommitPush(batch), self.blobs.clone())
+            .await
     }
 }
 
 pub(super) async fn apply_accepted_push_batch(
     state: &sync_runtime::coordinator::Coordinator,
     owners: &crate::coordinator::Io,
-    store: &Store,
+    tables: &Tables,
     cipher: &SyncCipher,
     accepted: &[Acknowledgement],
     blobs: Vec<JsValue>,
@@ -99,7 +75,7 @@ pub(super) async fn apply_accepted_push_batch(
     acceptance::apply_accepted(
         state,
         owners,
-        &BatchStore { store, blobs },
+        &BatchStore { tables, blobs },
         cipher,
         accepted,
     )

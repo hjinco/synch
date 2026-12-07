@@ -71,8 +71,8 @@ pub struct PendingRow {
 pub struct BlockedRow {
     pub status: Status,
     pub blocked_reason: Option<String>,
-    pub blocked_encrypted_size_bytes: Option<f64>,
-    pub blocked_max_file_size_bytes: Option<f64>,
+    pub blocked_encrypted_size_bytes: Option<u64>,
+    pub blocked_max_file_size_bytes: Option<u64>,
 }
 
 #[derive(Serialize, Debug)]

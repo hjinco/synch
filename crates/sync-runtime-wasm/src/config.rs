@@ -7,6 +7,7 @@ use sync_runtime::{
     mutation::Row,
     operations::config::{self, Vault},
     rules::PathRules,
+    store::Query,
 };
 use wasm_bindgen::prelude::*;
 
@@ -16,18 +17,10 @@ extern "C" {
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> Owners;
+    #[wasm_bindgen(method, getter)]
+    fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn list(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn remote(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn dirty(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn local(this: &Io, id: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn current(this: &Io, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn download(this: &Io, row: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -53,19 +46,25 @@ impl Vault for Adapter {
         crate::operations::parse_rules(self.io.rules()?).map(Rc::new)
     }
     async fn list(&self) -> Result<Vec<(String, Option<String>)>, JsValue> {
-        decode(self.io.list().await?)
+        let rows: Vec<Row> = self.io.tables().query(Query::Remotes).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.entry_id, row.path))
+            .collect())
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(self.io.remote(id).await?)
+        self.io.tables().query(Query::Remote(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
-        decode(self.io.dirty(id).await?)
+        let row: Option<serde_json::Value> =
+            self.io.tables().query(Query::Dirty(id.into())).await?;
+        Ok(row.is_some())
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(self.io.local(id).await?)
+        self.io.tables().query(Query::Local(id.into())).await
     }
     async fn current(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        decode(self.io.current(id).await?)
+        self.io.tables().query(Query::Entry(id.into())).await
     }
     async fn download(&self, row: &Row) -> Result<JsValue, JsValue> {
         self.io.download(encode(row)?).await
