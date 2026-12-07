@@ -1,0 +1,369 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::rows::{BaseRow, RemoteRow, StateInput};
+use crate::{Operation, mutation::Row};
+
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pending,
+    Blocked,
+}
+
+/// One entry: the remote state, the base for local edits, the local state
+/// and at most one pending mutation. Unknown fields are kept as stored.
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Record {
+    pub entry_id: String,
+
+    pub remote_known: bool,
+    pub remote_path: Option<String>,
+    pub remote_revision: u64,
+    pub remote_blob_id: Option<String>,
+    pub remote_hash: Option<String>,
+    pub remote_deleted: bool,
+    pub remote_updated_at: f64,
+
+    pub base_path: Option<String>,
+    pub base_revision: u64,
+    pub base_blob_id: Option<String>,
+    pub base_hash: Option<String>,
+    pub base_deleted: bool,
+
+    pub local_known: bool,
+    pub local_path: Option<String>,
+    pub local_blob_id: Option<String>,
+    pub local_hash: Option<String>,
+    pub local_deleted: bool,
+    pub local_updated_at: f64,
+    pub local_mtime: Option<f64>,
+    pub local_size: Option<f64>,
+
+    pub dirty: bool,
+    pub pending_mutation_id: Option<String>,
+    pub pending_op: Option<Operation>,
+    pub pending_status: Option<Status>,
+    pub pending_blocked_reason: Option<String>,
+    pub pending_blocked_encrypted_size_bytes: Option<f64>,
+    pub pending_blocked_max_file_size_bytes: Option<f64>,
+    pub pending_base_revision: Option<u64>,
+    pub pending_base_blob_id: Option<String>,
+    pub pending_base_hash: Option<String>,
+    pub pending_blob_id: Option<String>,
+    pub pending_hash: Option<String>,
+    pub pending_encrypted_metadata: Option<String>,
+    pub pending_created_at: Option<f64>,
+
+    /// Unique lookup keys for visible paths. Absent keys are omitted so that
+    /// IndexedDB unique indexes skip the record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_path_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path_key: Option<String>,
+
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self::empty(String::new())
+    }
+}
+
+/// A pending mutation as written by the runtime. Optional fields default.
+#[derive(Clone, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Mutation {
+    pub mutation_id: String,
+    pub entry_id: String,
+    pub op: Operation,
+    #[serde(default)]
+    pub status: Option<Status>,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_encrypted_size_bytes: Option<f64>,
+    #[serde(default)]
+    pub blocked_max_file_size_bytes: Option<f64>,
+    pub base_revision: u64,
+    #[serde(default)]
+    pub base_blob_id: Option<String>,
+    #[serde(default)]
+    pub base_hash: Option<String>,
+    pub blob_id: Option<String>,
+    pub hash: Option<String>,
+    pub encrypted_metadata: String,
+    pub created_at: f64,
+}
+
+impl Mutation {
+    /// A required base names both its blob and its content hash.
+    pub(super) fn base_blob(&self) -> Option<&str> {
+        let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+        (present(&self.base_blob_id) && present(&self.base_hash))
+            .then(|| self.base_blob_id.as_deref().unwrap_or_default())
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub completed_entries: i64,
+    pub total_entries: i64,
+}
+
+impl Progress {
+    /// Visible files and pending edits count. Those the server confirmed are complete.
+    pub fn of(record: Option<&Record>) -> Self {
+        let Some(record) = record else {
+            return Self::default();
+        };
+        let pending = record.has_pending();
+        let deleted = if record.local_known {
+            record.local_deleted
+        } else if record.remote_known {
+            record.remote_deleted
+        } else {
+            true
+        };
+        if !pending && deleted {
+            return Self::default();
+        }
+        Self {
+            completed_entries: (record.remote_known && record.remote_revision > 0 && !pending)
+                .into(),
+            total_entries: 1,
+        }
+    }
+    pub fn delta(before: Option<&Record>, after: Option<&Record>) -> Self {
+        let (from, to) = (Self::of(before), Self::of(after));
+        Self {
+            completed_entries: to.completed_entries - from.completed_entries,
+            total_entries: to.total_entries - from.total_entries,
+        }
+    }
+    pub fn add(&mut self, other: Self) {
+        self.completed_entries += other.completed_entries;
+        self.total_entries += other.total_entries;
+    }
+}
+
+pub fn count<'a>(records: impl IntoIterator<Item = &'a Record>) -> Progress {
+    let mut total = Progress::default();
+    for record in records {
+        total.add(Progress::of(Some(record)));
+    }
+    total
+}
+
+impl Record {
+    pub fn empty(entry_id: String) -> Self {
+        Self {
+            entry_id,
+            remote_known: false,
+            remote_path: None,
+            remote_revision: 0,
+            remote_blob_id: None,
+            remote_hash: None,
+            remote_deleted: true,
+            remote_updated_at: 0.0,
+            base_path: None,
+            base_revision: 0,
+            base_blob_id: None,
+            base_hash: None,
+            base_deleted: true,
+            local_known: false,
+            local_path: None,
+            local_blob_id: None,
+            local_hash: None,
+            local_deleted: true,
+            local_updated_at: 0.0,
+            local_mtime: None,
+            local_size: None,
+            dirty: false,
+            pending_mutation_id: None,
+            pending_op: None,
+            pending_status: None,
+            pending_blocked_reason: None,
+            pending_blocked_encrypted_size_bytes: None,
+            pending_blocked_max_file_size_bytes: None,
+            pending_base_revision: None,
+            pending_base_blob_id: None,
+            pending_base_hash: None,
+            pending_blob_id: None,
+            pending_hash: None,
+            pending_encrypted_metadata: None,
+            pending_created_at: None,
+            remote_path_key: None,
+            local_path_key: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// A complete pending mutation. Partial pending fields are ignored.
+    pub fn has_pending(&self) -> bool {
+        self.dirty
+            && self
+                .pending_mutation_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty())
+            && self.pending_op.is_some()
+            && self.pending_status.is_some()
+            && self.pending_base_revision.is_some()
+            && self.pending_encrypted_metadata.is_some()
+            && self.pending_created_at.is_some()
+    }
+
+    pub(super) fn normalized(mut self) -> Self {
+        let visible = |known: bool, path: &Option<String>, deleted: bool| {
+            path.clone()
+                .filter(|path| known && !path.is_empty() && !deleted)
+        };
+        self.remote_path_key = visible(self.remote_known, &self.remote_path, self.remote_deleted);
+        self.local_path_key = visible(self.local_known, &self.local_path, self.local_deleted);
+        self
+    }
+
+    pub(super) fn clear_pending(&mut self) {
+        self.dirty = false;
+        self.pending_mutation_id = None;
+        self.pending_op = None;
+        self.pending_status = None;
+        self.pending_blocked_reason = None;
+        self.pending_blocked_encrypted_size_bytes = None;
+        self.pending_blocked_max_file_size_bytes = None;
+        self.pending_base_revision = None;
+        self.pending_base_blob_id = None;
+        self.pending_base_hash = None;
+        self.pending_blob_id = None;
+        self.pending_hash = None;
+        self.pending_encrypted_metadata = None;
+        self.pending_created_at = None;
+    }
+
+    fn set_pending_fields(&mut self, mutation: &Mutation) {
+        let blocked = mutation.status == Some(Status::Blocked);
+        self.dirty = true;
+        self.pending_mutation_id = Some(mutation.mutation_id.clone());
+        self.pending_op = Some(mutation.op);
+        self.pending_status = Some(if blocked {
+            Status::Blocked
+        } else {
+            Status::Pending
+        });
+        self.pending_blocked_reason = blocked.then(|| {
+            mutation
+                .blocked_reason
+                .clone()
+                .unwrap_or_else(|| "file_too_large".into())
+        });
+        self.pending_blocked_encrypted_size_bytes =
+            mutation.blocked_encrypted_size_bytes.filter(|_| blocked);
+        self.pending_blocked_max_file_size_bytes =
+            mutation.blocked_max_file_size_bytes.filter(|_| blocked);
+        self.pending_base_revision = Some(mutation.base_revision);
+        self.pending_base_blob_id = mutation.base_blob_id.clone();
+        self.pending_base_hash = mutation.base_hash.clone();
+        self.pending_blob_id = mutation.blob_id.clone();
+        self.pending_hash = mutation.hash.clone();
+        self.pending_encrypted_metadata = Some(mutation.encrypted_metadata.clone());
+        self.pending_created_at = Some(mutation.created_at);
+    }
+
+    /// The pending mutation also becomes the base for the next local edit.
+    pub(super) fn set_pending(&mut self, mutation: &Mutation) {
+        self.set_pending_fields(mutation);
+        self.base_revision = mutation.base_revision;
+        self.base_blob_id = mutation.base_blob_id.clone();
+        self.base_hash = mutation.base_hash.clone();
+        if self.remote_known {
+            self.base_path = self.remote_path.clone();
+            self.base_deleted = self.remote_deleted;
+        }
+    }
+
+    pub(super) fn unblock(&mut self) {
+        self.pending_status = Some(Status::Pending);
+        self.pending_blocked_reason = None;
+        self.pending_blocked_encrypted_size_bytes = None;
+        self.pending_blocked_max_file_size_bytes = None;
+    }
+
+    pub(super) fn set_local(&mut self, local: &Row) {
+        self.local_known = true;
+        self.local_path = local.path.clone();
+        self.local_blob_id = local.blob_id.clone();
+        self.local_hash = local.hash.clone();
+        self.local_deleted = local.deleted;
+        self.local_updated_at = local.updated_at;
+        self.local_mtime = local.local_mtime;
+        self.local_size = local.local_size;
+    }
+
+    pub(super) fn clear_local(&mut self) {
+        let empty = Self::empty(String::new());
+        self.local_known = false;
+        self.local_path = None;
+        self.local_blob_id = None;
+        self.local_hash = None;
+        self.local_deleted = true;
+        self.local_updated_at = empty.local_updated_at;
+        self.local_mtime = None;
+        self.local_size = None;
+    }
+
+    pub(super) fn set_remote(&mut self, remote: &RemoteRow) {
+        self.remote_known = true;
+        self.remote_path = remote.path.clone();
+        self.remote_revision = remote.revision;
+        self.remote_blob_id = remote.blob_id.clone();
+        self.remote_hash = remote.hash.clone();
+        self.remote_deleted = remote.deleted;
+        self.remote_updated_at = remote.updated_at;
+    }
+
+    pub(super) fn clear_remote(&mut self) {
+        self.remote_known = false;
+        self.remote_path = None;
+        self.remote_revision = 0;
+        self.remote_blob_id = None;
+        self.remote_hash = None;
+        self.remote_deleted = true;
+        self.remote_updated_at = 0.0;
+    }
+
+    pub(super) fn set_base(&mut self, base: &BaseRow) {
+        self.base_path = base.path.clone();
+        self.base_revision = base.revision;
+        self.base_blob_id = base.blob_id.clone();
+        self.base_hash = base.hash.clone();
+        self.base_deleted = base.deleted;
+    }
+
+    pub(super) fn copy_remote_to_base(&mut self) {
+        self.base_path = self.remote_path.clone();
+        self.base_revision = self.remote_revision;
+        self.base_blob_id = self.remote_blob_id.clone();
+        self.base_hash = self.remote_hash.clone();
+        self.base_deleted = self.remote_deleted;
+    }
+
+    /// The record that a state snapshot describes. The base stays as given.
+    pub(super) fn from_state(state: &StateInput) -> Self {
+        let mut record = Self::empty(state.entry_id.clone());
+        if let Some(remote) = &state.remote {
+            record.set_remote(remote);
+        }
+        record.set_base(&state.base);
+        if let Some(local) = &state.local {
+            record.set_local(local);
+        }
+        if let Some(dirty) = &state.dirty {
+            record.set_pending_fields(dirty);
+        }
+        record
+    }
+}

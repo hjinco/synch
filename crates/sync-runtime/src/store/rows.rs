@@ -1,0 +1,259 @@
+//! The row shapes hosts and the runtime read. Field presence follows the
+//! earlier TypeScript mappers so that snapshots compare equal.
+
+use std::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::record::{Mutation, Record, Status};
+use crate::{Operation, mutation::Row};
+
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRow {
+    pub entry_id: String,
+    pub path: Option<String>,
+    pub revision: u64,
+    pub blob_id: Option<String>,
+    pub hash: Option<String>,
+    pub deleted: bool,
+    pub updated_at: f64,
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseRow {
+    pub entry_id: String,
+    pub path: Option<String>,
+    pub revision: u64,
+    pub blob_id: Option<String>,
+    pub hash: Option<String>,
+    pub deleted: bool,
+}
+
+/// A remote row with the local timestamps, from the local side when known.
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryRow {
+    pub entry_id: String,
+    pub path: Option<String>,
+    pub revision: u64,
+    pub blob_id: Option<String>,
+    pub hash: Option<String>,
+    pub deleted: bool,
+    pub updated_at: f64,
+    pub local_mtime: Option<f64>,
+    pub local_size: Option<f64>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRow {
+    pub mutation_id: String,
+    pub entry_id: String,
+    pub op: Operation,
+    pub base_revision: u64,
+    pub blob_id: Option<String>,
+    pub hash: Option<String>,
+    pub encrypted_metadata: String,
+    pub created_at: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_blob_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_hash: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<BlockedRow>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedRow {
+    pub status: Status,
+    pub blocked_reason: Option<String>,
+    pub blocked_encrypted_size_bytes: Option<f64>,
+    pub blocked_max_file_size_bytes: Option<f64>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StateRow {
+    pub entry_id: String,
+    pub remote: Option<RemoteRow>,
+    pub base: BaseRow,
+    pub local: Option<Row>,
+    pub dirty: Option<PendingRow>,
+}
+
+/// A snapshot written back as a whole record.
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StateInput {
+    pub entry_id: String,
+    pub remote: Option<RemoteRow>,
+    pub base: BaseRow,
+    pub local: Option<Row>,
+    pub dirty: Option<Mutation>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileState {
+    pub entry_id: String,
+    pub remote: Option<RemoteRow>,
+    pub local: Option<Row>,
+    pub dirty: Option<PendingRow>,
+}
+
+impl Record {
+    pub fn remote(&self) -> Option<RemoteRow> {
+        self.remote_known.then(|| RemoteRow {
+            entry_id: self.entry_id.clone(),
+            path: self.remote_path.clone(),
+            revision: self.remote_revision,
+            blob_id: self.remote_blob_id.clone(),
+            hash: self.remote_hash.clone(),
+            deleted: self.remote_deleted,
+            updated_at: self.remote_updated_at,
+        })
+    }
+
+    pub fn local(&self) -> Option<Row> {
+        self.local_known.then(|| Row {
+            entry_id: self.entry_id.clone(),
+            path: self.local_path.clone(),
+            revision: None,
+            deleted: self.local_deleted,
+            blob_id: self.local_blob_id.clone(),
+            hash: self.local_hash.clone(),
+            updated_at: self.local_updated_at,
+            local_mtime: self.local_mtime,
+            local_size: self.local_size,
+        })
+    }
+
+    pub fn base(&self) -> BaseRow {
+        BaseRow {
+            entry_id: self.entry_id.clone(),
+            path: self.base_path.clone(),
+            revision: self.base_revision,
+            blob_id: self.base_blob_id.clone(),
+            hash: self.base_hash.clone(),
+            deleted: self.base_deleted,
+        }
+    }
+
+    pub fn pending(&self) -> Option<PendingRow> {
+        if !self.has_pending() {
+            return None;
+        }
+        let status = self.pending_status?;
+        Some(PendingRow {
+            mutation_id: self.pending_mutation_id.clone()?,
+            entry_id: self.entry_id.clone(),
+            op: self.pending_op?,
+            base_revision: self.pending_base_revision?,
+            blob_id: self.pending_blob_id.clone(),
+            hash: self.pending_hash.clone(),
+            encrypted_metadata: self.pending_encrypted_metadata.clone()?,
+            created_at: self.pending_created_at?,
+            base_blob_id: self.pending_base_blob_id.clone(),
+            base_hash: self.pending_base_hash.clone(),
+            blocked: (status == Status::Blocked).then(|| BlockedRow {
+                status,
+                blocked_reason: self.pending_blocked_reason.clone(),
+                blocked_encrypted_size_bytes: self.pending_blocked_encrypted_size_bytes,
+                blocked_max_file_size_bytes: self.pending_blocked_max_file_size_bytes,
+            }),
+        })
+    }
+
+    /// The local side wins when known. Absent when neither side is known.
+    pub fn entry(&self) -> Option<EntryRow> {
+        let local = self.local_known;
+        if !local && !self.remote_known {
+            return None;
+        }
+        let pick = |local_value: &Option<String>, remote_value: &Option<String>| {
+            if local { local_value } else { remote_value }.clone()
+        };
+        Some(EntryRow {
+            entry_id: self.entry_id.clone(),
+            path: pick(&self.local_path, &self.remote_path),
+            revision: if self.remote_known {
+                self.remote_revision
+            } else {
+                0
+            },
+            blob_id: pick(&self.local_blob_id, &self.remote_blob_id),
+            hash: pick(&self.local_hash, &self.remote_hash),
+            deleted: if local {
+                self.local_deleted
+            } else {
+                self.remote_deleted
+            },
+            updated_at: if local {
+                self.local_updated_at
+            } else {
+                self.remote_updated_at
+            },
+            local_mtime: self.local_mtime.filter(|_| local),
+            local_size: self.local_size.filter(|_| local),
+        })
+    }
+
+    pub fn state(&self) -> StateRow {
+        StateRow {
+            entry_id: self.entry_id.clone(),
+            remote: self.remote(),
+            base: self.base(),
+            local: self.local(),
+            dirty: self.pending(),
+        }
+    }
+
+    pub fn reconcile_state(&self) -> ReconcileState {
+        ReconcileState {
+            entry_id: self.entry_id.clone(),
+            remote: self.remote(),
+            local: self.local(),
+            dirty: self.pending(),
+        }
+    }
+}
+
+/// Oldest first, then by entry ID in code unit order.
+pub fn sort_by_update<T>(rows: &mut [T], key: impl Fn(&T) -> (f64, &str)) {
+    rows.sort_by(|a, b| {
+        let ((at, a), (bt, b)) = (key(a), key(b));
+        at.partial_cmp(&bt)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.cmp(b))
+    });
+}
+
+/// Compares a stored snapshot with the one a write was prepared from.
+/// Numbers compare by value because JSON may change their representation.
+pub fn same_snapshot(current: Option<&Record>, expected: &Value) -> bool {
+    match current {
+        None => expected.is_null(),
+        Some(record) => {
+            serde_json::to_value(record.state()).is_ok_and(|state| same(&state, expected))
+        }
+    }
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|other| same(value, other)))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        _ => a == b,
+    }
+}

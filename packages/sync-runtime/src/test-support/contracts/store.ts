@@ -55,6 +55,22 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await store.countSyncProgress()).toEqual(counts);
     });
 
+    it("keeps a record until neither side nor a pending edit remains", async () => {
+      const store = await open();
+      await store.applyRemoteState(remote);
+      await store.applyLocalState(local);
+      await store.clearRemoteState(file.entryId);
+      expect(await store.getRemoteStateById(file.entryId)).toBeNull();
+      expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: file.entryId, revision: 0 });
+      await store.applyRemoteState(remote);
+      await store.applyLocalState({ ...local, path: "moved.md" });
+      // The remote path no longer resolves once a local rename displaces it.
+      expect(await store.getEntryByPath(file.path)).toBeNull();
+      await store.clearLocalState(file.entryId);
+      await store.clearRemoteState(file.entryId);
+      expect(await store.getEntryStateById(file.entryId)).toBeNull();
+    });
+
     it("clears only the requested mutation", async () => {
       const store = await open();
       await queueMutation(store, { ...file, mutationId: "old" });

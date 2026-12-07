@@ -97,13 +97,15 @@ and checks that snapshots still apply before committing changes.
   return a `share()` of the host's cipher instead of encrypting in
   TypeScript. Desktop file uploads stream through Node AES-GCM using the
   framing that Rust returns.
-- [Store transactions](../../crates/sync-runtime/src/store.rs) own the
-  persisted entry record. A store implements `transactEntries`: it reads the
-  requested records and blob hashes, calls the Rust decision synchronously and
-  applies its writes in the same transaction. IndexedDB commits at the next
-  unrelated await, so the decision cannot await. Reconciliation batches use
-  this path on every store. The other store operations still use the shared
-  TypeScript record helpers.
+- [The store model](../../crates/sync-runtime/src/store.rs) owns the
+  persisted entry record and every entry operation. A store extends
+  [EntryStore](src/persistence/entry-store.ts) and supplies two primitives
+  over its tables and indexes. `readEntries` answers lookups by ID, visible
+  path, mutation ID, queue order or blocked reason. `transactEntries` reads
+  the requested records and blob hashes, calls the Rust decision
+  synchronously and applies its writes in the same transaction. IndexedDB
+  commits at the next unrelated await, so the decision cannot await. Blob
+  bytes stay in JavaScript. Rust selects which supplied blobs to write.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to

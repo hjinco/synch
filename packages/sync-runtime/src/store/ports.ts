@@ -14,7 +14,7 @@ import type {
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "./records";
-import type { EntryRecord } from "./entry-record";
+import type { BlobRecord, EntryRecord } from "./entry-record";
 
 export interface SyncConnectionStore {
   readLocalVaultId(): Promise<string>;
@@ -78,33 +78,80 @@ export interface SyncMutationStore {
 
 export interface SyncReconcileStore {
   listReconcileEntryStates(): Promise<SyncReconcileEntryState[]>;
-  /** Implement with `applyReconcileEntryUpdates` from this module. */
   applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void>;
 }
 
-/** Records to read in one transaction. */
+/** How a store finds records. Each lookup yields zero or more records. */
+export type EntryLookup =
+  | { id: string }
+  /** The record whose visible local path, `localPathKey`, is this one. */
+  | { localPath: string }
+  /** The record whose visible remote path, `remotePathKey`, is this one. */
+  | { remotePath: string }
+  | { mutationId: string }
+  /** Status "pending", ordered by `pendingCreatedAt` and entry ID. Skip `exclude`, then apply `limit`. */
+  | { pending: { limit: number | null; exclude: string[] } }
+  /** Status "blocked" with this `pendingBlockedReason`. */
+  | { blocked: PendingMutationBlockedReason }
+  | "all";
+
 export interface EntryReads {
-  entries: string[];
+  entries: EntryLookup[];
   /** Blobs whose hash the transaction checks. */
   blobs: string[];
 }
 
-/** Delete `remove`, then put `put`. A record may be in both when it releases a unique path. */
-export interface EntryWrites {
+/** Rust's decision. `blobs` indexes the blobs supplied with the operation. */
+export interface PlannedEntryWrites {
   remove: string[];
   put: EntryRecord[];
+  blobs: number[];
+  /** Change in sync progress counts, for stores that cache them. */
+  progress: SyncProgressCounts;
 }
 
-/** The store primitive behind Rust-decided transactions. */
-export interface SyncEntryTransactions {
+/** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
+export interface EntryWrites extends Omit<PlannedEntryWrites, "blobs"> {
+  blobs: BlobRecord[];
+}
+
+export type EntryOp =
+  | { reconcile: SyncReconcileEntryUpdate[] }
+  | { commitPush: { expected: SyncEntryStateRow | null; next: SyncEntryStateRow; blob: boolean }[] }
+  | { ensure: string }
+  | { applyRemote: RemoteSyncEntryRow }
+  | { clearRemote: string }
+  | { applyLocal: LocalSyncEntryRow }
+  | { clearLocal: string }
+  | { upsert: { entry: SyncEntryRow; localPath: string | null } }
+  | { delete: string }
+  | { markDirty: { mutation: PendingMutationRow; requireBaseBlob: boolean } }
+  | { unblock: PendingMutationBlockedReason }
+  | { clearMutation: string }
+  | { markClean: string }
+  | { defer: DeferredSyncFile[] };
+
+export type EntryQueryInput =
+  | { remote: string } | { remoteAt: string } | "remotes"
+  | { local: string } | { localAt: string } | "locals"
+  | { entry: string } | { entryAt: string } | "entries"
+  | { state: string } | { states: string[] }
+  | { dirty: string } | { pending: { limit: number | null; exclude: string[] } }
+  | { blocked: PendingMutationBlockedReason }
+  | "reconcileStates" | "progress";
+
+/** The two primitives a store implements. Rust decides every record. */
+export interface SyncEntryTables {
+  readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]>;
   /**
    * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
-   * Rows follow the order of `reads`. A missing record or blob is `null`. Throwing from `decide` aborts.
+   * Rows follow the order of `reads`. A missing blob is `null`. Throwing from `decide` aborts.
+   * Returns false without writing when `decide` returns null.
    */
   transactEntries(
     reads: EntryReads,
-    decide: (entries: (EntryRecord | null)[], blobHashes: (string | null)[]) => EntryWrites,
-  ): Promise<void>;
+    decide: (entries: EntryRecord[][], blobHashes: (string | null)[]) => EntryWrites | null,
+  ): Promise<boolean>;
 }
 
 export interface SyncBlobStore {
@@ -154,7 +201,7 @@ export interface SyncStore
     SyncMutationStore,
     SyncPushAcceptanceStore,
     SyncReconcileStore,
-    SyncEntryTransactions,
+    SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {
   readonly textMerges: TextMergeJournal;
