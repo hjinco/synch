@@ -22,6 +22,7 @@ pub struct Operations {
     // A device may have only one socket per vault. History holds its place
     // until close. Automatic sync holds it through handshake and initialization.
     pub sockets: queue::SerialQueue,
+    pub(crate) drains: queue::SerialQueue,
     session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
     version: Cell<u32>,
@@ -214,11 +215,13 @@ impl Operations {
     {
         self.schedule.borrow_mut().dispose();
         let stopped = stop();
+        let drains = self.drains.clone();
         let tasks = self.session_tasks.clone();
         let sockets = self.sockets.clone();
         let local = self.local.clone();
         async move {
             let result = stopped.await;
+            drains.reserve().wait().await;
             tasks.reserve().wait().await;
             sockets.reserve().wait().await;
             local.reserve().wait().await;

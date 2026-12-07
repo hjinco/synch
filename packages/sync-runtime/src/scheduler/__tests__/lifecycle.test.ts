@@ -66,6 +66,35 @@ async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncSt
 }
 
 describe("SyncAutoLoop lifecycle", () => {
+  it("keeps the store open when a pull starts shutdown and other callers join", async () => {
+    const entered = createDeferred<void>();
+    const finish = createDeferred<void>();
+    const release = vi.fn(async () => {});
+    let closing: Promise<void> | undefined;
+    const { autoLoop } = createLoop({
+      pullOnce: async () => {
+        closing = autoLoop.shutdown(release);
+        entered.resolve();
+        await finish.promise;
+      },
+    });
+    await autoLoop.start();
+    const syncing = autoLoop.syncNow();
+    await entered.promise;
+    const waits = [autoLoop.waitForInFlightDrain(), autoLoop.waitForInFlightDrain()];
+    try {
+      expect(autoLoop.shutdown(release)).toBe(closing);
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      await Promise.all([...waits, closing]);
+    }
+    expect(await syncing).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(autoLoop.hasInFlightWork()).toBe(false);
+  });
+
   it("waits for shared session work that starts shutdown from its own callback", async () => {
     const { autoLoop } = createLoop();
     await autoLoop.start();

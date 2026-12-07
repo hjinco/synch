@@ -1,4 +1,4 @@
-use sync_runtime::scheduler::{Action, Completed, Event, Schedule, Work};
+use sync_runtime::scheduler::{Action, Completed, Event, Schedule, Settled, Work};
 
 #[test]
 fn interrupted_batch_prioritizes_recovery_without_losing_new_notifications() {
@@ -52,7 +52,6 @@ fn late_completion_cannot_consume_a_restarted_batch() {
 #[test]
 fn connection_transitions_require_start_and_suppress_duplicates() {
     let mut s = Schedule::default();
-    assert_eq!(s.local_change(false), "ignore");
     s.start().unwrap();
     let run = s.status().generation;
     s.start().unwrap();
@@ -61,8 +60,8 @@ fn connection_transitions_require_start_and_suppress_duplicates() {
     assert_eq!(s.dispatch(Event::Reconnect), None);
     assert_eq!(s.dispatch(Event::Connect), Some("connecting"));
     assert_eq!(s.dispatch(Event::Connected), Some("live"));
-    assert_eq!(s.settle(run, false, false, false), "idle");
-    assert_eq!(s.settle(run, false, false, true), "done");
+    assert_eq!(s.settle(run, false, false, false), Settled::Idle);
+    assert_eq!(s.settle(run, false, false, true), Settled::Done);
     s.stop();
     for event in [Event::Connect, Event::Connected, Event::Reconnect] {
         assert_eq!(s.dispatch(event), None);
@@ -98,10 +97,9 @@ fn notifications_between_drain_and_idle_are_not_lost() {
     s.start().unwrap();
     s.dispatch(Event::Connected);
     let run = s.status().generation;
-    assert_eq!(s.local_change(false), "debounce");
-    assert_eq!(s.local_change(true), "queue");
-    assert_eq!(s.settle(run, false, false, false), "continue");
-    assert_eq!(s.settle(run, true, false, false), "done");
+    s.queue(Work::Push);
+    assert_eq!(s.settle(run, false, false, false), Settled::Continue);
+    assert_eq!(s.settle(run, true, false, false), Settled::Done);
     assert!(!s.status().live_and_idle);
     assert!(matches!(s.begin_batch(run), Some(Action::Push { .. })));
     assert_eq!(
@@ -117,7 +115,7 @@ fn notifications_between_drain_and_idle_are_not_lost() {
     );
     assert!(s.status().pending_push);
     assert_eq!(s.advance_batch(run, Completed::Pull), None);
-    assert_eq!(s.settle(run, false, true, false), "done");
+    assert_eq!(s.settle(run, false, true, false), Settled::Done);
 }
 
 #[test]
@@ -146,38 +144,94 @@ fn quota_stops_the_batch_before_a_follow_up_pull() {
 mod driver {
     use super::*;
     use futures_util::FutureExt;
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-    };
+    use std::cell::{Cell, RefCell};
     use sync_runtime::{
+        operations::Operations,
         push::service::Stale,
-        scheduler::{Driver, Pushed, Retry, RetryState, Runtime, drain},
+        scheduler::{Control, Driver, Pushed, Retry, Runtime, Timer, drain, lifecycle::Changes},
     };
     type Result<T> = std::result::Result<T, &'static str>;
 
     #[derive(Default)]
     struct Host {
-        schedule: Rc<RefCell<Schedule>>,
+        ops: Operations,
+        timers: RefCell<Vec<(Timer, f64)>>,
+        defer: Cell<bool>,
+        polling: Cell<bool>,
+        pause: Cell<bool>,
         calls: RefCell<Vec<&'static str>>,
         restart: Cell<bool>,
         resolved: Cell<bool>,
         can_resolve: Cell<bool>,
     }
-    impl Driver for &Host {
+    impl Control for Host {
         type Error = &'static str;
-        async fn connect(&self) -> Result<bool> {
-            self.calls.borrow_mut().push("connect");
-            Ok(true)
+        fn armed(&self, t: Timer) -> bool {
+            self.timers.borrow().iter().any(|(key, _)| *key == t)
         }
-        async fn pull(&self) -> Result<()> {
-            self.calls.borrow_mut().push("pull");
+        fn timer(&self, t: Timer, delay: Option<f64>) {
+            self.timers.borrow_mut().retain(|(key, _)| *key != t);
+            if let Some(ms) = delay {
+                self.timers.borrow_mut().push((t, ms));
+            }
+        }
+        fn delays(&self) -> (Option<f64>, Option<f64>) {
+            (Some(100.), Some(500.))
+        }
+        fn defer(&self) -> bool {
+            self.defer.get()
+        }
+        fn scheduled(&self, deferred: bool) -> Result<()> {
+            self.calls
+                .borrow_mut()
+                .push(if deferred { "deferred" } else { "scheduled" });
             Ok(())
         }
-        async fn push(&self, _: Vec<String>) -> Result<Pushed> {
+        fn idle(&self) -> Result<()> {
+            self.calls.borrow_mut().push("idle");
+            Ok(())
+        }
+        fn polling(&self) -> bool {
+            self.polling.get()
+        }
+        fn ready_to_poll(&self) -> bool {
+            true
+        }
+        async fn scan(&self) -> Result<Changes> {
+            Ok(Changes {
+                files_queued_for_upsert: 1,
+                files_queued_for_delete: 0,
+            })
+        }
+        fn changed(&self) {
+            self.calls.borrow_mut().push("changed")
+        }
+        fn scan_error(&self, _: &'static str) {
+            panic!("unexpected scan error")
+        }
+    }
+    impl Driver for Host {
+        type Session = ();
+        async fn connect(&self) -> Result<Option<()>> {
+            self.calls.borrow_mut().push("connect");
+            Ok(Some(()))
+        }
+        async fn pull(&self, _: &()) -> Result<()> {
+            self.calls.borrow_mut().push("pull");
+            std::future::poll_fn(|_| {
+                if self.pause.get() {
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+            .await;
+            Ok(())
+        }
+        async fn push(&self, _: &(), _: u64, _: Vec<String>) -> Result<Pushed> {
             self.calls.borrow_mut().push("push");
             if self.restart.get() {
-                let mut s = self.schedule.borrow_mut();
+                let mut s = self.ops.schedule.borrow_mut();
                 s.stop();
                 s.start().unwrap();
                 s.queue(Work::Pull);
@@ -192,7 +246,7 @@ mod driver {
                 }],
             })
         }
-        async fn quota(&self) -> Result<()> {
+        async fn quota(&self, _: u64) -> Result<()> {
             panic!("unexpected quota")
         }
         async fn base(&self, _: &str) -> Result<Option<u64>> {
@@ -201,7 +255,7 @@ mod driver {
         async fn deferred(&self, _: &str) -> Result<bool> {
             Ok(false)
         }
-        async fn recover(&self, ids: Vec<String>) -> Result<bool> {
+        async fn recover(&self, _: &(), ids: Vec<String>) -> Result<bool> {
             assert_eq!(ids, ["note"]);
             self.calls.borrow_mut().push("recover");
             self.resolved.set(self.can_resolve.get());
@@ -210,12 +264,8 @@ mod driver {
         fn stale(&self) -> Self::Error {
             "stale"
         }
-        fn reset(&self) -> Result<()> {
-            self.calls.borrow_mut().push("reset");
-            Ok(())
-        }
     }
-    impl Runtime for &Host {
+    impl Runtime for Host {
         fn terminal(&self, _: &&'static str) -> Result<bool> {
             Ok(false)
         }
@@ -226,24 +276,15 @@ mod driver {
             self.calls.borrow_mut().push(error);
             Ok(())
         }
-        fn retry_state(&self) -> Result<RetryState> {
-            Ok(RetryState {
-                reconnecting: false,
-                retrying: false,
-                deferred: false,
-                base_ms: 100.,
-                max_ms: 500.,
-            })
-        }
-        fn retry(&self, retry: Option<Retry>) -> Result<()> {
-            assert_eq!(retry.unwrap().delay_ms, 100.);
+        fn retry(&self, retry: Retry) -> Result<()> {
+            assert_eq!(retry.delay_ms, 100.);
             self.calls.borrow_mut().push("retry");
             Ok(())
         }
     }
     impl Host {
         fn start(&self) -> u64 {
-            let mut s = self.schedule.borrow_mut();
+            let mut s = self.ops.schedule.borrow_mut();
             s.start().unwrap();
             s.queue(Work::Push);
             s.status().generation
@@ -255,22 +296,20 @@ mod driver {
         let host = Host::default();
         host.can_resolve.set(true);
         let run = host.start();
-        let work = drain(host.schedule.clone(), run, &host);
-        host.schedule.borrow_mut().queue(Work::Pull);
-        assert!(host.schedule.borrow().should_yield_push(run));
+        let work = drain(host.ops.schedule.clone(), run, &host);
+        host.ops.schedule.borrow_mut().queue(Work::Pull);
+        assert!(host.ops.schedule.borrow().should_yield_push(run));
         assert_eq!(work.now_or_never(), Some(Ok(())));
         assert_eq!(
             *host.calls.borrow(),
-            [
-                "connect", "push", "recover", "reset", "connect", "pull", "reset"
-            ]
+            ["connect", "push", "recover", "connect", "pull"]
         );
     }
     #[test]
     fn unresolved_revision_requires_backoff() {
         let host = Host::default();
         assert_eq!(
-            drain(host.schedule.clone(), host.start(), &host).now_or_never(),
+            drain(host.ops.schedule.clone(), host.start(), &host).now_or_never(),
             Some(Ok(()))
         );
         assert_eq!(
@@ -283,10 +322,102 @@ mod driver {
         let host = Host::default();
         host.restart.set(true);
         assert_eq!(
-            drain(host.schedule.clone(), host.start(), &host).now_or_never(),
+            drain(host.ops.schedule.clone(), host.start(), &host).now_or_never(),
             Some(Ok(()))
         );
         assert_eq!(*host.calls.borrow(), ["connect", "push"]);
-        assert!(host.schedule.borrow().status().pending_pull);
+        assert!(host.ops.schedule.borrow().status().pending_pull);
+    }
+
+    #[test]
+    fn debounce_flush_and_deferral_share_one_pending_push() {
+        let h = Host::default();
+        h.ops.notify_local(&h).unwrap();
+        assert!(h.calls.borrow().is_empty());
+        h.ops.schedule.borrow_mut().start().unwrap();
+        h.can_resolve.set(true);
+        h.ops.notify_local(&h).unwrap();
+        h.ops.notify_local(&h).unwrap();
+        assert_eq!(*h.timers.borrow(), [(Timer::Push, 100.)]);
+        h.ops.flush_push(&h).unwrap();
+        assert!(!h.armed(Timer::Push));
+        h.defer.set(true);
+        h.ops.notify_local(&h).unwrap();
+        assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
+        assert_eq!(
+            *h.calls.borrow(),
+            ["scheduled", "scheduled", "scheduled", "deferred"]
+        );
+        h.defer.set(false);
+        assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
+        assert_eq!(&h.calls.borrow()[4..], ["connect", "push", "recover"]);
+    }
+
+    #[test]
+    fn manual_sync_bypasses_backoff_and_clears_retry_after_success() {
+        let h = Host::default();
+        h.start();
+        assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
+        assert_eq!(*h.timers.borrow(), [(Timer::SyncRetry, 100.)]);
+        h.calls.borrow_mut().clear();
+        assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
+        assert!(h.calls.borrow().is_empty());
+        h.can_resolve.set(true);
+        h.defer.set(true);
+        assert_eq!(h.ops.sync_now(&h).now_or_never(), Some(Ok(true)));
+        assert!(!h.armed(Timer::SyncRetry));
+        assert_eq!(
+            *h.calls.borrow(),
+            ["scheduled", "connect", "pull", "push", "recover"]
+        );
+    }
+
+    #[test]
+    fn restart_and_shutdown_wait_for_the_previous_write() {
+        let h = Host::default();
+        h.ops.schedule.borrow_mut().start().unwrap();
+        h.pause.set(true);
+        let mut old = Box::pin(h.ops.request_pull(&h));
+        assert!(old.as_mut().now_or_never().is_none());
+        h.ops.stop_sync(&h);
+        h.ops.schedule.borrow_mut().start().unwrap();
+        let mut next = Box::pin(h.ops.request_pull(&h));
+        assert!(next.as_mut().now_or_never().is_none());
+        assert_eq!(
+            *h.calls.borrow(),
+            ["scheduled", "connect", "pull", "scheduled"]
+        );
+        let mut shutdown = Box::pin(
+            h.ops
+                .shutdown(|| async { Ok::<_, ()>(()) }, async || Ok(())),
+        );
+        assert!(shutdown.as_mut().now_or_never().is_none());
+        h.pause.set(false);
+        assert_eq!(old.now_or_never(), Some(Ok(())));
+        assert_eq!(next.now_or_never(), Some(Ok(())));
+        assert_eq!(shutdown.now_or_never(), Some(Ok(())));
+        assert!(!h.ops.sync_busy());
+        assert_eq!(h.calls.borrow().len(), 4);
+    }
+
+    #[test]
+    fn polling_tracks_enabled_sources_and_stop_cancels_all_timers() {
+        let h = Host::default();
+        h.polling.set(true);
+        h.ops.refresh_polling(&h);
+        assert!(!h.armed(Timer::Poll));
+        h.ops.schedule.borrow_mut().start().unwrap();
+        h.ops.refresh_polling(&h);
+        assert_eq!(*h.timers.borrow(), [(Timer::Poll, 60000.)]);
+        assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
+        h.polling.set(false);
+        h.ops.refresh_polling(&h);
+        assert!(!h.armed(Timer::Poll));
+        h.ops.notify_local(&h).unwrap();
+        h.timer(Timer::Reconnect, Some(20.));
+        h.ops.stop_sync(&h);
+        assert!(h.timers.borrow().is_empty());
+        assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
+        assert_eq!(*h.calls.borrow(), ["changed", "scheduled"]);
     }
 }

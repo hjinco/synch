@@ -1,126 +1,299 @@
 use crate::{
+    connection::{Io, Socket, start},
     local::{decode, encode},
     operations::Operations,
 };
-use sync_runtime::scheduler::{self, Driver, Pushed};
+use js_sys::Promise;
+use std::rc::Rc;
+use sync_runtime::{
+    operations,
+    scheduler::{
+        self, Control, Driver, Pushed, Timer,
+        connection::{Connections, Host},
+    },
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./scheduler-ports').DrainIO")]
-    pub type Io;
+    #[wasm_bindgen(method,js_name=cancelReplica)]
+    fn cancel_replica(this: &Io);
+    #[wasm_bindgen(method,js_name=cancelHistory)]
+    fn cancel_history(this: &Io);
+    #[wasm_bindgen(method)]
+    fn armed(this: &Io, timer: &str) -> bool;
+    #[wasm_bindgen(method)]
+    fn timer(this: &Io, timer: &str, delay: Option<f64>);
+    #[wasm_bindgen(method, getter)]
+    fn debounce(this: &Io) -> Option<f64>;
+    #[wasm_bindgen(method,getter,js_name=retryBase)]
+    fn retry_base(this: &Io) -> Option<f64>;
+    #[wasm_bindgen(method,getter,js_name=retryMax)]
+    fn retry_max(this: &Io) -> Option<f64>;
+    #[wasm_bindgen(method)]
+    fn defer(this: &Io) -> bool;
+    #[wasm_bindgen(method, catch)]
+    fn notify(this: &Io, deferred: bool) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn idle(this: &Io) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    fn polling(this: &Io) -> bool;
+    #[wasm_bindgen(method,js_name=pollReady)]
+    fn poll_ready(this: &Io) -> bool;
+    #[wasm_bindgen(method, catch)]
+    async fn scan(this: &Io) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method)]
+    fn changed(this: &Io);
+    #[wasm_bindgen(method,js_name=scanError)]
+    fn scan_error(this: &Io, error: JsValue);
+    #[wasm_bindgen(method, catch)]
+    async fn pull(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn push(this: &Io, socket: &Socket, run: u64, ids: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn quota(this: &Io) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=stopQuota)]
+    fn stop_quota(this: &Io) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,catch,js_name=revision)]
+    async fn revision(this: &Io, id: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn deferred(this: &Io, id: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn recover(this: &Io, socket: &Socket, ids: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn reset(this: &Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn terminal(this: &Io, error: &JsValue) -> Result<bool, JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn priority(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn report(this: &Io, error: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=retryState)]
-    fn retry_state(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn retry(this: &Io, retry: JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,catch,js_name=reportSync)]
+    fn report_sync(this: &Io, error: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,catch,js_name=retryScheduled)]
+    fn retry_scheduled(this: &Io, retry: JsValue) -> Result<(), JsValue>;
 }
 
-methods!(Driver {
-    connect() -> bool;
-    pull() -> ();
-    push(priority: Vec<String>) -> Pushed;
-    quota() -> ();
-    base(id: &str) -> Option<u64>;
-    deferred(id: &str) -> bool;
-    recover(ids: Vec<String>) -> bool;
+fn name(timer: Timer) -> &'static str {
+    match timer {
+        Timer::Push => "push",
+        Timer::SyncRetry => "syncRetry",
+        Timer::Poll => "poll",
+        Timer::Reconnect => "reconnect",
+    }
 }
+
+#[derive(Clone)]
+pub(crate) struct Run {
+    pub(crate) core: Rc<operations::Operations>,
+    pub(crate) links: Rc<Connections<Socket>>,
+    pub(crate) io: Io,
+}
+
+impl Run {
+    pub(crate) fn on_connected(&self) {
+        // Initialization still owns the handshake. Start the drain now but
+        // let it join that handshake asynchronously.
+        let run = self.clone();
+        drop(start(async move {
+            run.core.connected(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        }));
+    }
+    pub(crate) fn close(&self) -> Result<(), JsValue> {
+        self.io.cancel_replica();
+        self.stop(true)
+    }
+    pub(crate) fn stop(&self, all: bool) -> Result<(), JsValue> {
+        self.core.stop_sync(self);
+        if all {
+            self.io.cancel_history();
+        }
+        self.links.stop(self)
+    }
+}
+
+impl Control for Run {
     type Error = JsValue;
+    fn armed(&self, t: Timer) -> bool {
+        self.io.armed(name(t))
+    }
+    fn timer(&self, t: Timer, delay: Option<f64>) {
+        self.io.timer(name(t), delay)
+    }
+    fn debounce(&self) -> Option<f64> {
+        self.io.debounce()
+    }
+    fn delays(&self) -> (Option<f64>, Option<f64>) {
+        (self.io.retry_base(), self.io.retry_max())
+    }
+    fn defer(&self) -> bool {
+        self.io.defer()
+    }
+    fn scheduled(&self, deferred: bool) -> Result<(), JsValue> {
+        self.io.notify(deferred)
+    }
+    fn idle(&self) -> Result<(), JsValue> {
+        self.io.idle()
+    }
+    fn polling(&self) -> bool {
+        self.io.polling()
+    }
+    fn ready_to_poll(&self) -> bool {
+        self.io.poll_ready()
+    }
+    async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
+        decode(self.io.scan().await?)
+    }
+    fn changed(&self) {
+        self.io.changed()
+    }
+    fn scan_error(&self, error: JsValue) {
+        self.io.scan_error(error)
+    }
+}
 
+impl Driver for Run {
+    type Session = Socket;
+    async fn connect(&self) -> Result<Option<Socket>, JsValue> {
+        self.links.ensure(&self.core, self).await?;
+        Ok(self.links.session())
+    }
+    async fn pull(&self, session: &Socket) -> Result<(), JsValue> {
+        self.io.pull(session).await.map(drop)
+    }
+    async fn push(
+        &self,
+        session: &Socket,
+        run: u64,
+        priority: Vec<String>,
+    ) -> Result<Pushed, JsValue> {
+        decode(self.io.push(session, run, encode(&priority)?).await?)
+    }
+    async fn quota(&self, run: u64) -> Result<(), JsValue> {
+        let result = self.io.quota().await;
+        if self.core.schedule.borrow().is_current(run) {
+            self.stop(true)?;
+            self.io.stop_quota()?;
+        }
+        result.map(drop)
+    }
+    async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
+        decode(self.io.revision(id).await?)
+    }
+    async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
+        decode(self.io.deferred(id).await?)
+    }
+    async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<bool, JsValue> {
+        decode(self.io.recover(session, encode(&ids)?).await?)
+    }
     fn stale(&self) -> JsValue {
-        self.stale()
+        self.io.stale()
     }
+}
+impl scheduler::Runtime for Run {
+    fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
+        Host::terminal(self, error)
+    }
+    fn priority(&self, error: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
+        decode(self.io.priority(error)?)
+    }
+    fn report(&self, error: &JsValue) -> Result<(), JsValue> {
+        self.io.report_sync(error)
+    }
+    fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
+        self.io.retry_scheduled(encode(&retry)?)
+    }
+}
 
-    fn reset(&self) -> Result<(), JsValue> {
-        self.reset()
+impl Operations {
+    pub(crate) fn run(&self, io: Io) -> Run {
+        Run {
+            core: self.core.clone(),
+            links: self.links.clone(),
+            io,
+        }
     }
-);
+}
 
 #[wasm_bindgen]
 impl Operations {
     pub fn active(&self) -> bool {
         self.core.schedule.borrow().active()
     }
-
-    #[wasm_bindgen(unchecked_return_type = "import('./scheduler-ports').ScheduleStatus")]
-    pub fn status(&self) -> Result<JsValue, JsValue> {
-        let status = self.core.schedule.borrow().status();
-        let value = encode(&status)?;
-        js_sys::Reflect::set(
-            &value,
-            &"generation".into(),
-            &JsValue::from(status.generation),
-        )?;
-        Ok(value)
-    }
-
-    #[wasm_bindgen(js_name=isCurrent)]
-    pub fn is_current(&self, run: u64) -> bool {
-        self.core.schedule.borrow().is_current(run)
-    }
     #[wasm_bindgen(js_name=shouldYieldPush)]
     pub fn should_yield_push(&self, run: u64) -> bool {
         self.core.schedule.borrow().should_yield_push(run)
     }
-
-    pub fn queue(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "'push' | 'pull' | 'both'")] work: JsValue,
-    ) -> Result<(), JsValue> {
-        let work = decode(work)?;
-        self.core.schedule.borrow_mut().queue(work);
-        Ok(())
+    #[wasm_bindgen(js_name=syncBusy)]
+    pub fn sync_busy(&self, io: &Io) -> bool {
+        self.core.sync_busy() || io.armed(name(Timer::Push))
     }
-    #[wasm_bindgen(js_name=localChange,unchecked_return_type="'ignore' | 'queue' | 'debounce'")]
-    pub fn local_change(&self, deferred: bool) -> String {
-        self.core
-            .schedule
-            .borrow_mut()
-            .local_change(deferred)
-            .into()
+    #[wasm_bindgen(js_name=refreshPolling)]
+    pub fn refresh_polling(&self, io: Io) {
+        self.core.refresh_polling(&self.run(io))
     }
-
-    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
-    pub fn drain(&self, run: u64, io: Io) -> js_sys::Promise {
-        let work = scheduler::drain(self.core.schedule.clone(), run, io);
-        wasm_bindgen_futures::future_to_promise(async move {
-            work.await?;
+    #[wasm_bindgen(unchecked_return_type = "Promise<boolean>")]
+    pub fn start(&self, io: Io) -> Promise {
+        let run = self.run(io);
+        start(async move {
+            let started = run
+                .core
+                .schedule
+                .borrow_mut()
+                .start()
+                .map_err(js_sys::Error::new)?;
+            if started {
+                run.links.ensure(&run.core, &run).await?;
+            }
+            run.core.refresh_polling(&run);
+            Ok(started.into())
+        })
+    }
+    pub fn stop(&self, io: Io, all: bool) -> Result<(), JsValue> {
+        self.run(io).stop(all)
+    }
+    #[wasm_bindgen(js_name=notifyLocal)]
+    pub fn notify_local(&self, io: Io) -> Result<(), JsValue> {
+        self.core.notify_local(&self.run(io))
+    }
+    #[wasm_bindgen(js_name=flushPush)]
+    pub fn flush_push(&self, io: Io) -> Result<(), JsValue> {
+        self.core.flush_push(&self.run(io))
+    }
+    #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
+    pub fn sync_now(&self, io: Io) -> Promise {
+        let r = self.run(io);
+        start(async move { Ok(r.core.sync_now(&r).await?.into()) })
+    }
+    #[wasm_bindgen(js_name=waitSync,unchecked_return_type="Promise<void>")]
+    pub fn wait_sync(&self, io: Io) -> Promise {
+        let r = self.run(io);
+        start(async move {
+            r.core.wait_sync(&r).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
-    #[wasm_bindgen(unchecked_return_type = "'continue' | 'idle' | 'done'")]
-    pub fn settle(&self, run: u64, retrying: bool, blocked: bool, debounced: bool) -> String {
-        self.core
-            .schedule
-            .borrow_mut()
-            .settle(run, retrying, blocked, debounced)
-            .into()
+    #[wasm_bindgen(js_name=requestPull,unchecked_return_type="Promise<void>")]
+    pub fn request_pull(&self, io: Io) -> Promise {
+        let r = self.run(io);
+        start(async move {
+            r.core.request_pull(&r).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
-}
-
-impl scheduler::Runtime for Io {
-    fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
-        self.terminal(error)
-    }
-    fn priority(&self, error: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
-        decode(self.priority(error)?)
-    }
-    fn report(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.report(error)
-    }
-    fn retry_state(&self) -> Result<scheduler::RetryState, JsValue> {
-        decode(self.retry_state()?)
-    }
-    fn retry(&self, retry: Option<scheduler::Retry>) -> Result<(), JsValue> {
-        self.retry(encode(&retry)?)
+    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
+    pub fn tick(
+        &self,
+        io: Io,
+        #[wasm_bindgen(unchecked_param_type = "import('./scheduler-ports').Timer")] timer: JsValue,
+    ) -> Result<Promise, JsValue> {
+        let timer = decode(timer)?;
+        let r = self.run(io);
+        Ok(start(async move {
+            match timer {
+                Timer::Push => r.core.push_due(&r).await?,
+                Timer::SyncRetry => r.core.retry_due(&r).await?,
+                Timer::Reconnect => r.links.ensure(&r.core, &r).await?,
+                Timer::Poll => r.core.track_session(r.core.poll_sources(&r)).await,
+            }
+            Ok(JsValue::UNDEFINED)
+        }))
     }
 }

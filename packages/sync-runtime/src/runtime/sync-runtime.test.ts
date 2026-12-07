@@ -28,7 +28,7 @@ import {
 } from "../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
-import { SyncAutoLoop } from "../scheduler/loop";
+import { SyncAutoLoop } from "../scheduler/adapter";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
 import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
 

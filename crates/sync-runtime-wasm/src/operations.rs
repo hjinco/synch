@@ -15,6 +15,7 @@ pub struct Operations {
     pub(crate) core: Rc<operations::Operations>,
     pub(crate) links:
         Rc<sync_runtime::scheduler::connection::Connections<crate::connection::Socket>>,
+    pub(crate) disposal: RefCell<Option<Promise>>,
     rules: RefCell<Option<(String, Rc<operations::FileSelection>)>>,
 }
 

@@ -16,7 +16,7 @@ import { bindHistory } from "../history/io";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
-import { SyncAutoLoop } from "../scheduler/loop";
+import { SyncAutoLoop } from "../scheduler/adapter";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
 import type { SyncRuntimeDeps } from "./contracts";

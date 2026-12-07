@@ -1,8 +1,17 @@
 pub mod connection;
 mod drain;
 pub mod lifecycle;
-pub use drain::{Driver, Pushed, RetryState, Runtime, drain};
+mod runner;
+pub use drain::{Driver, Pushed, Runtime, drain};
+pub use runner::{Control, Timer};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq)]
+pub enum Settled {
+    Continue,
+    Idle,
+    Done,
+}
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Connection {
@@ -24,16 +33,12 @@ enum Execution {
     RetryWait,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Event {
     Connect,
     Connected,
     Reconnect,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Work {
     Pull,
     Push,
@@ -53,8 +58,6 @@ impl Batch {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub generation: u64,
     pub active: bool,
@@ -177,17 +180,6 @@ impl Schedule {
         }
     }
 
-    pub fn local_change(&mut self, deferred: bool) -> &'static str {
-        if !self.active() {
-            return "ignore";
-        }
-        if !deferred {
-            return "debounce";
-        }
-        self.queue(Work::Push);
-        "queue"
-    }
-
     pub fn requeue(&mut self, priority: Option<Vec<String>>) {
         if let Some(entries) = priority {
             self.priority = entries;
@@ -245,19 +237,13 @@ impl Schedule {
 
     // Notifications can arrive between the last batch and the host observing
     // its completion. Check again before publishing an idle transition.
-    pub fn settle(
-        &mut self,
-        run: u64,
-        retrying: bool,
-        blocked: bool,
-        debounced: bool,
-    ) -> &'static str {
+    pub fn settle(&mut self, run: u64, retrying: bool, blocked: bool, debounced: bool) -> Settled {
         if !self.is_current(run) {
-            return "done";
+            return Settled::Done;
         }
         let pending = self.pending.pull || self.pending.push;
         if pending && !retrying && !blocked {
-            return "continue";
+            return Settled::Continue;
         }
         self.execution = if retrying {
             Execution::RetryWait
@@ -265,9 +251,9 @@ impl Schedule {
             Execution::Idle
         };
         if self.connection == Connection::Live && !pending && !retrying && !debounced {
-            "idle"
+            Settled::Idle
         } else {
-            "done"
+            Settled::Done
         }
     }
 

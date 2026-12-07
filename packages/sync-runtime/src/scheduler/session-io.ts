@@ -1,20 +1,14 @@
-import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
+import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
+import { RecoveryPendingDependenciesError } from "../errors";
+import { isSyncPausedError } from "../remote/sync-pause";
+import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../realtime-contracts";
 import type { Operations } from "../wasm/bindings.js";
 import { wasmRuntime } from "../wasm/runtime";
 import type { ConnectionIO, IsolatedIO, ReplicaIO } from "../wasm/scheduler-ports";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
-import type { AutoSyncTimers } from "./timers";
-
-interface Loop {
-  scheduled: () => void;
-  onConnected: () => void;
-  requestPull: () => void;
-  drainUnlessDeferred: () => void;
-  handleTerminalError: (error: unknown) => boolean;
-  handleError: (error: unknown) => void;
-}
+import { AutoSyncTimers } from "./timers";
 
 function mismatch(message: string) {
   return new SyncRealtimeError("cursor_ahead_of_server", message);
@@ -26,9 +20,11 @@ function requireStore(store: ReturnType<SyncAutoLoopDeps["getSyncStore"]>) {
 }
 
 export function connectionIO(
-  deps: SyncAutoLoopDeps, ops: () => Operations, timers: AutoSyncTimers, loop: Loop,
+  deps: SyncAutoLoopDeps, ops: () => Operations, lifetimes: Pick<ConnectionIO, "cancelHistory" | "cancelReplica">,
 ): ConnectionIO {
   let lifetime = new AbortController();
+
+  const timers = new AutoSyncTimers(timer => { void ops().tick(io, timer); });
 
   function callbacks(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
     const guard = <Args extends unknown[]>(callback: (...args: Args) => void) =>
@@ -36,25 +32,24 @@ export function connectionIO(
         if (!signal.aborted && ops().active()) callback(...args);
       };
     return {
-      onCursorAdvanced: guard(loop.requestPull),
+      onCursorAdvanced: guard(() => { void ops().requestPull(io); }),
       onStorageStatusUpdated: guard(status => deps.onStorageStatusChange?.(status)),
       onPolicyUpdated: guard((_policy, status) => {
         if (ops().watchingStorage) deps.onStorageStatusChange?.(status);
         if (signal.aborted) return;
-        void ops().applyPolicy(io).then(changed => {
-          if (changed) loop.drainUnlessDeferred();
-        });
+        void ops().applyPolicy(io);
       }),
       onPresenceUpdated: guard(update => deps.onPresenceUpdated?.(update)),
       onPresenceCleared: guard(id => deps.onPresenceCleared?.(id)),
       onPresenceAvailabilityChanged: guard(enabled => ops().presenceAvailable(io, enabled)),
       onClose: guard(event => {
         if (wasmRuntime().isSyncPausedClose(event.code, event.reason)) {
-          loop.handleError(new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair"));
+          ops().terminate(io, { type: "sync_paused", error: new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair") });
           return;
         }
         const unavailable = remoteVaultUnavailableFromWebSocketClose(event, vaultId);
-        if (!unavailable || !loop.handleTerminalError(unavailable)) ops().disconnected(io);
+        if (unavailable) ops().terminate(io, { type: "remote_vault_unavailable", error: unavailable });
+        else ops().disconnected(io);
       }),
       onError: guard(error => {
         if (!isCursorAheadOfServerError(error)) io.report(error);
@@ -78,16 +73,24 @@ export function connectionIO(
       previous.abort();
     },
     mismatch,
-    terminal: loop.handleTerminalError,
+    terminal(error) {
+      if (isCursorAheadOfServerError(error)) return { type: "sync_history_mismatch", error };
+      if (isRemoteVaultUnavailableError(error)) return { type: "remote_vault_unavailable", error };
+      if (isSyncPausedError(error)) return { type: "sync_paused", error };
+      return undefined;
+    },
+    stopped(reason) {
+      if (reason.type !== "remote_vault_unavailable") deps.onError?.(reason.error);
+      deps.onTerminalStop?.(reason);
+      if (reason.type === "remote_vault_unavailable") void deps.onRemoteVaultUnavailable?.(reason.error);
+    },
     report(error) {
-      if (!isRealtimeConnectionError(error)) loop.handleError(error);
+      if (isSyncPausedError(error)) ops().terminate(io, { type: "sync_paused", error });
+      else if (!isRealtimeConnectionError(error)) deps.onError?.(error);
     },
     state: name => deps.onConnectionStateChange?.(name),
     base: deps.reconnectDelayMs ?? 3_000,
     max: deps.reconnectMaxDelayMs ?? 30_000,
-    retrying: () => timers.has("reconnect"),
-    retry: delay => timers.set("reconnect", () => { void ops().connect(io); }, delay),
-    cancelRetry: () => timers.clear("reconnect"),
     storage: session => deps.onStorageStatusChange?.(session ? {
       storageUsedBytes: session.storageUsedBytes, storageLimitBytes: session.storageLimitBytes,
     } : null),
@@ -95,8 +98,45 @@ export function connectionIO(
     resetPresence: () => deps.onPresenceSessionReset?.(),
     unblock: async session => (await deps.unblockFileSizeBlockedMutations?.(session) ?? 0) > 0,
     newlyIncluded: async () => await deps.hasNewlyIncludedFiles?.() ?? false,
-    scheduled: loop.scheduled,
-    ready: loop.onConnected,
+    ...lifetimes,
+    armed: timer => timers.has(timer),
+    timer: (timer, delay) => timers.set(timer, delay),
+    debounce: deps.pushDebounceMs,
+    retryBase: deps.syncRetryBaseDelayMs,
+    retryMax: deps.syncRetryMaxDelayMs,
+    defer: () => deps.shouldDeferSyncWork?.() ?? false,
+    notify: deferred => deferred ? deps.onSyncDeferred?.() : deps.onSyncScheduled?.(),
+    idle: () => deps.onIdle?.(),
+    polling: () => deps.polling?.enabled() ?? false,
+    pollReady: () => deps.polling?.ready() ?? false,
+    scan: () => {
+      if (!deps.polling) throw new Error("Polling is not configured.");
+      return deps.polling.reconcile();
+    },
+    changed: () => deps.polling?.notify(),
+    scanError: error => deps.polling?.onError(error),
+    pull: session => deps.pullOnce(session),
+    push: (session, run, priorityEntryIds) => deps.pushPendingMutations(
+      session, () => ops().shouldYieldPush(run), { priorityEntryIds },
+    ),
+    quota: async () => { await deps.onStorageQuotaExceeded?.(); },
+    stopQuota() {
+      deps.onTerminalStop?.({ type: "storage_quota_exceeded" });
+    },
+    revision: async id => (await requireStore(deps.getSyncStore()).getDirtyEntryMutation(id))?.baseRevision ?? null,
+    deferred: async id => !!await deps.isDeferredEntry?.(id),
+    async recover(session, ids) {
+      if (!deps.recoverEntryStates) return false;
+      await deps.recoverEntryStates(session, ids);
+      return true;
+    },
+    stale: () => new SyncRealtimeError("stale_revision",
+      "Sync could not reconcile an outdated file revision. Local changes are preserved; retrying with backoff."),
+    priority: error => error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
+    reportSync(error) {
+      if (!(error instanceof DeviceFileRulesChangedError)) io.report(error);
+    },
+    retryScheduled: retry => deps.onRetryScheduled?.(retry),
   };
   return io;
 }

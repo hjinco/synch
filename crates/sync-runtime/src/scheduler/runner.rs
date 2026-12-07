@@ -1,0 +1,195 @@
+use super::{Runtime, Work, drain, lifecycle};
+use crate::operations::Operations;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Timer {
+    Push,
+    SyncRetry,
+    Reconnect,
+    Poll,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Control {
+    type Error;
+    fn armed(&self, timer: Timer) -> bool;
+    fn timer(&self, timer: Timer, delay: Option<f64>);
+    fn debounce(&self) -> Option<f64> {
+        None
+    }
+    fn delays(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
+    fn defer(&self) -> bool;
+    fn scheduled(&self, deferred: bool) -> Result<(), Self::Error>;
+    fn idle(&self) -> Result<(), Self::Error>;
+    fn polling(&self) -> bool;
+    fn ready_to_poll(&self) -> bool;
+    async fn scan(&self) -> Result<lifecycle::Changes, Self::Error>;
+    fn changed(&self);
+    fn scan_error(&self, error: Self::Error);
+}
+
+impl Operations {
+    pub fn read_only<I: lifecycle::Replica>(
+        &self,
+        busy: bool,
+        io: I,
+    ) -> Result<impl Future<Output = Result<(), I::Error>> + use<I>, I::Error> {
+        let work = lifecycle::read_only(self.schedule.clone(), busy || self.sync_busy(), io)?;
+        Ok(self.drains.submit(|| work))
+    }
+    fn current(&self, run: u64) -> bool {
+        self.schedule.borrow().is_current(run)
+    }
+    fn pending_work(&self) -> bool {
+        let s = self.schedule.borrow();
+        s.pending.pull || s.pending.push
+    }
+    pub fn sync_busy(&self) -> bool {
+        self.drains.busy()
+    }
+    pub fn refresh_polling(&self, io: &impl Control) {
+        let active = self.schedule.borrow().active();
+        let enabled = active && io.polling() && self.schedule.borrow().active();
+        if enabled != io.armed(Timer::Poll) {
+            io.timer(Timer::Poll, enabled.then_some(60_000.));
+        }
+    }
+    pub fn stop_sync(&self, io: &impl Control) {
+        self.schedule.borrow_mut().stop();
+        for timer in [Timer::Poll, Timer::Push, Timer::SyncRetry, Timer::Reconnect] {
+            io.timer(timer, None);
+        }
+    }
+    pub async fn poll_sources<I: Control>(&self, io: &I) {
+        let run = self.schedule.borrow().generation;
+        if !self.current(run) || !io.polling() || !io.ready_to_poll() {
+            return;
+        }
+        match lifecycle::poll(&self.schedule, run, async || io.scan().await).await {
+            Ok(true) => io.changed(),
+            Ok(false) => (),
+            Err(error) => io.scan_error(error),
+        }
+    }
+    pub fn notify_local<I: Control>(&self, io: &I) -> Result<(), I::Error> {
+        let run = self.schedule.borrow().generation;
+        if !self.current(run) {
+            return Ok(());
+        }
+        let deferred = io.defer();
+        if !self.current(run) {
+            return Ok(());
+        }
+        if deferred {
+            self.schedule.borrow_mut().queue(Work::Push);
+        }
+        io.scheduled(deferred)?;
+        if !deferred && self.current(run) {
+            io.timer(Timer::Push, Some(io.debounce().unwrap_or(100.)));
+        }
+        Ok(())
+    }
+    pub fn flush_push<I: Control>(&self, io: &I) -> Result<(), I::Error> {
+        if self.schedule.borrow().active() && io.armed(Timer::Push) {
+            io.timer(Timer::Push, None);
+            self.schedule.borrow_mut().queue(Work::Push);
+            io.scheduled(false)?;
+        }
+        Ok(())
+    }
+    pub async fn request_pull<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        if !self.schedule.borrow().active() {
+            return Ok(());
+        }
+        self.schedule.borrow_mut().queue(Work::Pull);
+        self.scheduled(io)?;
+        self.run_sync(io, false).await
+    }
+    pub fn scheduled<I: Control>(&self, io: &I) -> Result<(), I::Error> {
+        io.scheduled(io.defer())
+    }
+    pub async fn connected<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        if self.pending_work() {
+            self.run_sync(io, false).await
+        } else if self.schedule.borrow().status().live_and_idle && !io.armed(Timer::Push) {
+            io.idle()
+        } else {
+            Ok(())
+        }
+    }
+    pub async fn push_due<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        if !self.schedule.borrow().active() {
+            return Ok(());
+        }
+        self.schedule.borrow_mut().queue(Work::Push);
+        self.run_sync(io, false).await
+    }
+    pub async fn retry_due<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        if self.schedule.borrow().active() && self.pending_work() {
+            io.scheduled(false)?;
+            self.run_sync(io, false).await?;
+        }
+        Ok(())
+    }
+    pub async fn sync_now<I: Runtime>(&self, io: &I) -> Result<bool, I::Error> {
+        let run = self.schedule.borrow().generation;
+        if !self.current(run) {
+            return Ok(false);
+        }
+        io.timer(Timer::Push, None);
+        io.scheduled(false)?;
+        if !self.current(run) {
+            return Ok(false);
+        }
+        self.schedule.borrow_mut().queue(Work::Both);
+        self.run_sync(io, true).await?;
+        Ok(self.current(run)
+            && !self.pending_work()
+            && !io.armed(Timer::SyncRetry)
+            && !io.armed(Timer::Reconnect))
+    }
+
+    // Reserve before calling the host. A restarted generation waits for the
+    // previous socket's last write, then checks its own work and retry gates.
+    pub async fn run_sync<I: Runtime>(&self, io: &I, force: bool) -> Result<(), I::Error> {
+        let run = self.schedule.borrow().generation;
+        self.drains
+            .submit(|| async {
+                if !self.current(run)
+                    || !self.pending_work()
+                    || (!force && (io.armed(Timer::SyncRetry) || io.defer()))
+                {
+                    return Ok(());
+                }
+                loop {
+                    drain(self.schedule.clone(), run, io).await?;
+                    if !self.current(run) {
+                        return Ok(());
+                    }
+                    let retry = io.armed(Timer::SyncRetry);
+                    let blocked =
+                        io.armed(Timer::Reconnect) || (!retry && self.pending_work() && io.defer());
+                    let debounce = io.armed(Timer::Push);
+                    let next = self
+                        .schedule
+                        .borrow_mut()
+                        .settle(run, retry, blocked, debounce);
+                    match next {
+                        super::Settled::Continue => (),
+                        super::Settled::Idle => return io.idle(),
+                        super::Settled::Done => return Ok(()),
+                    }
+                }
+            })
+            .await
+    }
+    pub async fn wait_sync<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        self.run_sync(io, false).await?;
+        self.drains.reserve().wait().await;
+        Ok(())
+    }
+}

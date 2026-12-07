@@ -9,7 +9,7 @@ import type {
   SyncRealtimeSession,
 } from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
-import { SyncAutoLoop } from "../loop";
+import { SyncAutoLoop } from "../adapter";
 import type { PushPendingMutationsResult } from "../contracts";
 
 export function createPushResult(

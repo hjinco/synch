@@ -1,36 +1,29 @@
 import { hostTimers } from "@synch/sync-transport/platform";
-
-export type AutoSyncTimerType = "push" | "reconnect" | "syncRetry";
-type TimerHandle = ReturnType<typeof setTimeout>;
+import type { Timer } from "../wasm/scheduler-ports";
 
 export class AutoSyncTimers {
-  private readonly timers: Partial<Record<AutoSyncTimerType, TimerHandle>> = {};
+  private readonly cancel = new Map<Timer, () => void>();
 
-  has(type: AutoSyncTimerType): boolean {
-    return this.timers[type] !== undefined;
+  constructor(private readonly tick: (timer: Timer) => void) {}
+
+  has(timer: Timer) {
+    return this.cancel.has(timer);
   }
 
-  set(type: AutoSyncTimerType, callback: () => void, delayMs: number): void {
-    this.clear(type);
-    this.timers[type] = hostTimers().setTimeout(() => {
-      delete this.timers[type];
-      callback();
-    }, delayMs);
-  }
+  set(timer: Timer, delay?: number) {
+    this.cancel.get(timer)?.();
+    this.cancel.delete(timer);
+    if (delay === undefined) return;
 
-  clear(type: AutoSyncTimerType): void {
-    const timer = this.timers[type];
-    if (timer === undefined) {
-      return;
-    }
-
-    hostTimers().clearTimeout(timer);
-    delete this.timers[type];
-  }
-
-  clearAll(): void {
-    this.clear("push");
-    this.clear("reconnect");
-    this.clear("syncRetry");
+    const clock = hostTimers();
+    const repeat = timer === "poll";
+    const fire = () => {
+      if (this.cancel.get(timer) !== cancel) return;
+      if (!repeat) this.cancel.delete(timer);
+      this.tick(timer);
+    };
+    const handle = repeat ? clock.setInterval(fire, delay) : clock.setTimeout(fire, delay);
+    const cancel = () => repeat ? clock.clearInterval(handle) : clock.clearTimeout(handle);
+    this.cancel.set(timer, cancel);
   }
 }

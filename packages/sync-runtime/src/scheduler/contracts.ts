@@ -1,4 +1,5 @@
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
+import type { TerminalError } from "../wasm/scheduler-ports";
 import type { PullMode } from "../pull-contracts";
 import type { PushPendingMutationsResult } from "../wasm/push-ports";
 export type { PushPendingMutationsResult, StalePushMutation } from "../wasm/push-ports";
@@ -54,11 +55,7 @@ export interface SyncAutoLoopDeps {
 
 export type SyncStopScope = "auto-sync" | "all-sessions";
 
-export type SyncTerminalStopReason =
-  | { type: "sync_paused"; error: Error }
-  | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
-  | { type: "sync_history_mismatch"; error: Error }
-  | { type: "storage_quota_exceeded" };
+export type SyncTerminalStopReason = TerminalError | { type: "storage_quota_exceeded" };
 
 export interface SyncRealtimeClientLike {
   openSession: SyncRealtimeClient["openSession"];

@@ -2,7 +2,7 @@ use super::{Operations, Socket, decode, encode};
 use js_sys::{Error, Function, Promise};
 use sync_runtime::scheduler::{
     connection::{Events, Isolated, isolated},
-    lifecycle::{self, Replica},
+    lifecycle::Replica,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -92,14 +92,11 @@ impl Operations {
     #[wasm_bindgen(js_name=readOnly,unchecked_return_type="Promise<void>")]
     pub fn read_only(
         &self,
-        busy: bool,
         #[wasm_bindgen(unchecked_param_type = "import('./scheduler-ports').ReplicaIO")] io: Io,
     ) -> Result<Promise, JsValue> {
-        let work = lifecycle::read_only(
-            self.core.schedule.clone(),
-            busy || self.links.connecting() || self.core.sockets.busy(),
-            io,
-        )?;
+        let work = self
+            .core
+            .read_only(self.links.connecting() || self.core.sockets.busy(), io)?;
         Ok(future_to_promise(async move {
             work.await?;
             Ok(JsValue::UNDEFINED)
@@ -113,7 +110,7 @@ pub fn with_session(
     work: Function,
     history: Option<Function>,
 ) -> Promise {
-    let (links, core) = (ops.links.clone(), ops.core.clone());
+    let run = ops.run(io);
     super::start(ops.core.track_session(async move {
         let history = history.map(|open| {
             move || {
@@ -121,8 +118,8 @@ pub fn with_session(
                     .map(JsValue::unchecked_into::<Io>)
             }
         });
-        links
-            .with_session(&core, &io, history, async |socket| {
+        run.links
+            .with_session(&run.core, &run, history, async |socket| {
                 let result = work.call1(&JsValue::UNDEFINED, &socket)?;
                 JsFuture::from(Promise::resolve(&result)).await
             })

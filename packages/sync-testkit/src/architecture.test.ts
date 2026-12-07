@@ -205,7 +205,7 @@ it("keeps scheduler state and execution inside the scheduler", () => {
   for (const [path, deps] of runtimeGraph) {
     if (path.startsWith("scheduler/")) continue;
     expect(deps.filter(dep => dep.name.startsWith("scheduler/") &&
-      !["scheduler/loop.ts", "scheduler/contracts.ts"].includes(dep.name)), path).toEqual([]);
+      !["scheduler/adapter.ts", "scheduler/contracts.ts"].includes(dep.name)), path).toEqual([]);
   }
 });
 

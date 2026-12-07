@@ -1,30 +1,41 @@
-import type { SyncTokenResponse } from "@synch/sync-transport/access";
+import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncRealtimeSession } from "../realtime-contracts";
 import type { PushPendingMutationsResult } from "./push-ports";
 
-export interface ScheduleStatus {
-  generation: bigint;
-  active: boolean;
-  liveAndIdle: boolean;
-  pendingPull: boolean;
-  pendingPush: boolean;
-}
+export type TerminalError =
+  | { type: "sync_paused"; error: Error }
+  | { type: "remote_vault_unavailable"; error: RemoteVaultUnavailableError }
+  | { type: "sync_history_mismatch"; error: Error };
 
-export interface DrainIO {
-  connect(): Promise<boolean>;
-  pull(): Promise<void>;
-  push(priority: string[]): Promise<PushPendingMutationsResult>;
+export type Timer = "push" | "syncRetry" | "reconnect" | "poll";
+
+interface SchedulerIO {
+  cancelHistory(): void;
+  cancelReplica(): void;
+  armed(timer: Timer): boolean;
+  timer(timer: Timer, delay?: number): void;
+  debounce?: number;
+  retryBase?: number;
+  retryMax?: number;
+  defer(): boolean;
+  notify(deferred: boolean): void;
+  idle(): void;
+  polling(): boolean;
+  pollReady(): boolean;
+  scan(): Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>;
+  changed(): void;
+  scanError(error: unknown): void;
+  pull(session: SyncRealtimeSession): Promise<unknown>;
+  push(session: SyncRealtimeSession, run: bigint, priority: string[]): Promise<PushPendingMutationsResult>;
   quota(): Promise<void>;
-  base(id: string): Promise<number | null>;
+  stopQuota(): void;
+  revision(id: string): Promise<number | null>;
   deferred(id: string): Promise<boolean>;
-  recover(ids: string[]): Promise<boolean>;
+  recover(session: SyncRealtimeSession, ids: string[]): Promise<boolean>;
   stale(): Error;
-  reset(): void;
-  terminal(error: unknown): boolean;
   priority(error: unknown): readonly string[] | undefined;
-  report(error: unknown): void;
-  retryState(): { reconnecting: boolean; retrying: boolean; deferred: boolean; baseMs: number; maxMs: number };
-  retry(retry: { attempt: number; delayMs: number } | null): void;
+  reportSync(error: unknown): void;
+  retryScheduled(retry: { attempt: number; delayMs: number }): void;
 }
 
 interface Credentials {
@@ -33,27 +44,23 @@ interface Credentials {
   cursor(): Promise<number>;
 }
 
-export interface ConnectionIO {
+export interface ConnectionIO extends SchedulerIO {
   credentials(): Promise<Credentials>;
   cursor(auth: Credentials): Promise<number>;
   open(auth: Credentials, cursor: number): Promise<SyncRealtimeSession>;
   abort(): void;
   mismatch(message: string): Error;
-  terminal(error: unknown): boolean;
+  terminal(error: unknown): TerminalError | undefined;
+  stopped(reason: TerminalError): void;
   report(error: unknown): void;
   state(name: "connecting" | "live" | "reconnecting"): void;
   base: number;
   max: number;
-  retrying(): boolean;
-  retry(delay: number): void;
-  cancelRetry(): void;
   storage(session: SyncRealtimeSession | null): void;
   availability(enabled: boolean): void;
   resetPresence(): void;
   unblock(session: SyncRealtimeSession): Promise<boolean>;
   newlyIncluded(): Promise<boolean>;
-  scheduled(): void;
-  ready(): void;
 }
 
 export interface IsolatedIO {

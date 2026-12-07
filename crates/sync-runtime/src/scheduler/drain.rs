@@ -13,17 +13,22 @@ pub struct Pushed {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Driver {
-    type Error;
-    async fn connect(&self) -> Result<bool, Self::Error>;
-    async fn pull(&self) -> Result<(), Self::Error>;
-    async fn push(&self, priority: Vec<String>) -> Result<Pushed, Self::Error>;
-    async fn quota(&self) -> Result<(), Self::Error>;
+pub trait Driver: Control {
+    type Session;
+    async fn connect(&self) -> Result<Option<Self::Session>, Self::Error>;
+    async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error>;
+    async fn push(
+        &self,
+        session: &Self::Session,
+        run: u64,
+        priority: Vec<String>,
+    ) -> Result<Pushed, Self::Error>;
+    async fn quota(&self, run: u64) -> Result<(), Self::Error>;
     async fn base(&self, id: &str) -> Result<Option<u64>, Self::Error>;
     async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
-    async fn recover(&self, ids: Vec<String>) -> Result<bool, Self::Error>;
+    async fn recover(&self, session: &Self::Session, ids: Vec<String>)
+    -> Result<bool, Self::Error>;
     fn stale(&self) -> Self::Error;
-    fn reset(&self) -> Result<(), Self::Error>;
 }
 
 async fn unresolved<D: Driver>(io: &D, stale: &[Stale]) -> Result<Vec<String>, D::Error> {
@@ -43,6 +48,7 @@ async fn unresolved<D: Driver>(io: &D, stale: &[Stale]) -> Result<Vec<String>, D
 
 async fn recover<D: Driver>(
     io: &D,
+    session: &D::Session,
     current: impl Fn() -> bool,
     stale: &[Stale],
 ) -> Result<(), D::Error> {
@@ -50,7 +56,7 @@ async fn recover<D: Driver>(
     if !current() || ids.is_empty() {
         return Ok(());
     }
-    if !io.recover(ids).await? {
+    if !io.recover(session, ids).await? {
         return if current() { Err(io.stale()) } else { Ok(()) };
     }
     if !current() {
@@ -77,19 +83,19 @@ async fn batches<D: Driver>(
         if !current() {
             return Ok(true);
         }
-        if !connected {
+        let Some(session) = connected else {
             schedule.borrow_mut().requeue(None);
             return Ok(false);
-        }
+        };
         let mut stale = vec![];
         while let Some(next) = action {
             let completed = match next {
                 Action::Pull => {
-                    io.pull().await?;
+                    io.pull(&session).await?;
                     Completed::Pull
                 }
                 Action::Push { priority_entry_ids } => {
-                    let result = io.push(priority_entry_ids).await?;
+                    let result = io.push(&session, run, priority_entry_ids).await?;
                     stale = result.stale_mutations;
                     Completed::Push {
                         has_more: result.has_more,
@@ -100,7 +106,7 @@ async fn batches<D: Driver>(
                 Action::Stop {
                     reason: StopReason::StorageQuotaExceeded,
                 } => {
-                    io.quota().await?;
+                    io.quota(run).await?;
                     return Ok(true);
                 }
             };
@@ -110,46 +116,35 @@ async fn batches<D: Driver>(
             return Ok(true);
         }
         if !stale.is_empty() {
-            recover(io, current, &stale).await?;
+            recover(io, &session, current, &stale).await?;
         }
         if !current() {
             return Ok(true);
         }
         schedule.borrow_mut().reset_retry();
-        io.reset()?;
+        io.timer(Timer::SyncRetry, None);
         action = schedule.borrow_mut().begin_batch(run);
     }
     Ok(true)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RetryState {
-    pub reconnecting: bool,
-    pub retrying: bool,
-    pub deferred: bool,
-    pub base_ms: f64,
-    pub max_ms: f64,
 }
 
 pub trait Runtime: Driver {
     fn terminal(&self, error: &Self::Error) -> Result<bool, Self::Error>;
     fn priority(&self, error: &Self::Error) -> Result<Option<Vec<String>>, Self::Error>;
     fn report(&self, error: &Self::Error) -> Result<(), Self::Error>;
-    fn retry_state(&self) -> Result<RetryState, Self::Error>;
-    fn retry(&self, retry: Option<Retry>) -> Result<(), Self::Error>;
+    fn retry(&self, retry: Retry) -> Result<(), Self::Error>;
 }
 
 pub fn drain<D: Runtime>(
     schedule: Rc<RefCell<Schedule>>,
     run: u64,
-    io: D,
+    io: &D,
 ) -> impl Future<Output = Result<(), D::Error>> {
     // Claim synchronously. A pull queued before the first poll must still
     // interrupt a push and run in the next batch.
     let first = schedule.borrow_mut().begin_batch(run);
     async move {
-        let work = batches(schedule.clone(), run, &io, first);
+        let work = batches(schedule.clone(), run, io, first);
         let current = || schedule.borrow().is_current(run);
         let disconnected = match work.await {
             Ok(true) => return Ok(()),
@@ -170,15 +165,21 @@ pub fn drain<D: Runtime>(
         if !current() {
             return Ok(());
         }
-        let state = io.retry_state()?;
-        if !current() || state.retrying || (disconnected && state.reconnecting) {
+        if io.armed(Timer::SyncRetry) || (disconnected && io.armed(Timer::Reconnect)) {
             return Ok(());
         }
-        let retry = (!state.deferred).then(|| {
-            schedule
-                .borrow_mut()
-                .next_retry(state.base_ms, state.max_ms)
-        });
+        let deferred = io.defer();
+        if !current() {
+            return Ok(());
+        }
+        if deferred {
+            return io.scheduled(true);
+        }
+        let (base, max) = io.delays();
+        let retry = schedule
+            .borrow_mut()
+            .next_retry(base.unwrap_or(1_000.), max.unwrap_or(30_000.));
+        io.timer(Timer::SyncRetry, Some(retry.delay_ms));
         io.retry(retry)
     }
 }
