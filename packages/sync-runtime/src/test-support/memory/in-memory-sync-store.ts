@@ -1,4 +1,5 @@
-import { matchesEntrySnapshot, normalizePendingMutation } from "../../store/entry-record";
+import { matchesEntrySnapshot, normalizePendingMutation, toEntryRecord, toEntryStateRow } from "../../store/entry-record";
+import { applyReconcileEntryUpdates } from "../../persistence/reconcile";
 import type {
   BaseSyncEntryRow,
   CachedSyncBlobRow,
@@ -16,7 +17,7 @@ import type {
   SyncReconcileEntryUpdate,
   PullWriteIntent,
 } from "../../store/records";
-import type { PushEntryWrite, DeferredSyncFileStore, SyncStore, TextMergeJournal } from "../../store/ports";
+import type { EntryReads, PushEntryWrite, DeferredSyncFileStore, SyncStore, TextMergeJournal } from "../../store/ports";
 
 type EntryState = SyncEntryStateRow;
 
@@ -332,23 +333,17 @@ export class InMemorySyncStore implements SyncStore {
   }
 
   async applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void> {
-    // Validate the whole batch before changing state, as the DB transaction would.
-    for (const { deleteEntry, dirty, requireBaseBlob } of updates) {
-      if (!deleteEntry && dirty && requireBaseBlob) this.assertRequiredBaseBlob(normalizePendingMutation(dirty));
-    }
-    for (const update of updates) {
-      if (update.deleteEntry) {
-        this.entries.delete(update.entryId);
-        continue;
-      }
-      const state = this.getOrCreateEntry(update.entryId);
-      if (update.dirty !== undefined) {
-        state.dirty = cloneMutation(update.dirty);
-      } else if (update.clearDirty) {
-        state.dirty = null;
-      }
-      if (update.local) state.local = cloneLocal(update.local);
-    }
+    await applyReconcileEntryUpdates(this, updates);
+  }
+
+  // Records round-trip through the persisted layout, as in the database stores.
+  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<void> {
+    const { remove, put } = decide(
+      reads.entries.map((id) => this.entries.has(id) ? toEntryRecord(this.snapshot(id)!) : null),
+      reads.blobs.map((id) => this.blobs.get(id)?.hash ?? null),
+    );
+    for (const id of remove) this.entries.delete(id);
+    for (const row of put) this.entries.set(row.entryId, toEntryStateRow(row));
   }
 
   async getBlob(blobId: string): Promise<CachedSyncBlobRow | null> {

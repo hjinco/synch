@@ -35,6 +35,7 @@ mod realtime;
 mod recovery;
 mod rules;
 mod scheduler;
+mod store;
 mod transfer;
 
 use serde::{Serialize, de::DeserializeOwned};

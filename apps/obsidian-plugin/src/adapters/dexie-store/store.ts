@@ -15,7 +15,9 @@ import type {
   SyncReconcileEntryUpdate,
   SyncStore,
   TextMergeJournal,
+  EntryReads,
 } from "@synch/sync-runtime/store";
+import { applyReconcileEntryUpdates } from "@synch/sync-runtime/store";
 import {
   matchesEntrySnapshot,
   clearPendingMutation,
@@ -417,93 +419,24 @@ export class DexieSyncStore implements SyncStore {
     }));
   }
 
-  async applyReconcileEntryUpdates(
-    updates: SyncReconcileEntryUpdate[],
-  ): Promise<void> {
-    if (updates.length === 0) {
-      return;
-    }
+  async applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void> {
+    await applyReconcileEntryUpdates(this, updates);
+  }
 
-    await this.db.transaction(
-      "rw",
-      this.db.entries,
-      this.db.blobs,
-      this.db.metadata,
-      async () => {
-        const existingRows = await this.db.entries.bulkGet(
-          updates.map((update) => update.entryId),
-        );
-        const rowsToPut: EntryRecord[] = [];
-        const rowsBeforePut: Array<EntryRecord | null> = [];
-        const entriesToDelete: EntryRecord[] = [];
-
-        for (let index = 0; index < updates.length; index += 1) {
-          const update = updates[index];
-          const existingRow = existingRows[index] ?? null;
-          if (update.deleteEntry) {
-            if (existingRow) {
-              entriesToDelete.push(existingRow);
-            }
-            continue;
-          }
-
-          let row = existingRow ?? createEmptyEntryRecord(update.entryId);
-          if (update.dirty !== undefined) {
-            if (update.dirty === null) {
-              row = clearPendingMutation(row);
-            } else {
-              const mutation = normalizePendingMutation(update.dirty);
-              if (update.requireBaseBlob) {
-                await this.assertRequiredBaseBlob(mutation);
-              }
-              row = toDirtyEntryRecord(row, mutation);
-            }
-          } else if (update.clearDirty) {
-            row = clearPendingMutation(row);
-          }
-
-          if (update.local) {
-            row = {
-              ...row,
-              localKnown: true,
-              localPath: update.local.path,
-              localBlobId: update.local.blobId,
-              localHash: update.local.hash,
-              localDeleted: update.local.deleted,
-              localUpdatedAt: update.local.updatedAt,
-              localMtime: update.local.localMtime,
-              localSize: update.local.localSize,
-            };
-          }
-
-          rowsToPut.push(normalizeEntryRecord(row));
-          rowsBeforePut.push(existingRow);
-        }
-
-        const progressDelta = sumProgressDeltas([
-          ...rowsToPut.map((row, index) =>
-            getProgressDelta(rowsBeforePut[index] ?? null, row),
-          ),
-          ...entriesToDelete.map((row) => getProgressDelta(row, null)),
-        ]);
-
-        // Release an old unique local path before another row claims it. Rows
-        // that still exist are put back below in this same transaction.
-        const claimedPaths = new Set(rowsToPut.flatMap((row, i) =>
-          row.localPathKey && row.localPathKey !== rowsBeforePut[i]?.localPathKey ? [row.localPathKey] : []));
-        const releaseIds = entriesToDelete.map((row) => row.entryId);
-        for (const row of rowsBeforePut) {
-          if (row?.localPathKey && claimedPaths.has(row.localPathKey)) releaseIds.push(row.entryId);
-        }
-        if (releaseIds.length > 0) {
-          await this.db.entries.bulkDelete(releaseIds);
-        }
-        if (rowsToPut.length > 0) {
-          await this.db.entries.bulkPut(rowsToPut);
-        }
-        await this.applyProgressDelta(progressDelta);
-      },
-    );
+  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<void> {
+    await this.db.transaction("rw", this.db.entries, this.db.blobs, this.db.metadata, async () => {
+      const before = (await this.db.entries.bulkGet(reads.entries)).map((row) => row ?? null);
+      const blobs = reads.blobs.length ? await this.db.blobs.bulkGet(reads.blobs) : [];
+      const { remove, put } = decide(before, blobs.map((blob) => blob?.hash ?? null));
+      const after = new Map<string, EntryRecord | null>(reads.entries.map((id, i) => [id, before[i]]));
+      for (const id of remove) after.set(id, null);
+      for (const row of put) after.set(row.entryId, row);
+      const prior = new Map(reads.entries.map((id, i) => [id, before[i]]));
+      const delta = sumProgressDeltas([...after].map(([id, row]) => getProgressDelta(prior.get(id) ?? null, row)));
+      if (remove.length) await this.db.entries.bulkDelete(remove);
+      if (put.length) await this.db.entries.bulkPut(put);
+      await this.applyProgressDelta(delta);
+    });
   }
 
   async getBlob(blobId: string): Promise<CachedSyncBlobRow | null> {

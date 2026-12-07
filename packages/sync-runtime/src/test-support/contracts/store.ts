@@ -38,6 +38,23 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await store.getEntryStateById("other")).toBeNull();
     });
 
+    it("swaps two local paths in one batch without changing progress", async () => {
+      const store = await open();
+      const first = { ...remote, localMtime: null, localSize: null };
+      const second = { ...first, entryId: "other", path: "other.md" };
+      await store.upsertEntry(first);
+      await store.upsertEntry(second);
+      const counts = await store.countSyncProgress();
+      await store.applyReconcileEntryUpdates([
+        { entryId: first.entryId, local: { ...first, path: second.path } },
+        { entryId: second.entryId, local: { ...second, path: first.path } },
+      ]);
+      expect((await store.getLocalStateByPath(first.path))?.entryId).toBe(second.entryId);
+      expect((await store.getLocalStateByPath(second.path))?.entryId).toBe(first.entryId);
+      expect((await store.getRemoteStateByPath(first.path))?.entryId).toBe(first.entryId);
+      expect(await store.countSyncProgress()).toEqual(counts);
+    });
+
     it("clears only the requested mutation", async () => {
       const store = await open();
       await queueMutation(store, { ...file, mutationId: "old" });

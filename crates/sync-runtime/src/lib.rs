@@ -13,6 +13,7 @@ pub mod reconcile;
 pub mod recovery;
 pub mod rules;
 pub mod scheduler;
+pub mod store;
 mod text_merge;
 pub mod transfer;
 

@@ -71,24 +71,6 @@ describe("DexieSyncStore", () => {
     expect(await store.countSyncProgress()).toEqual({ completedEntries: 0, totalEntries: 1 });
   });
 
-  it("swaps local path owners in one scan while preserving their remote baselines", async () => {
-    const store = await openTestStore();
-    const baseline = { revision: 1, deleted: false, localMtime: null, localSize: null, updatedAt: 1 };
-    const first = { ...baseline, entryId: "a", path: "a.pdf", blobId: "blob-a", hash: "hash-a" };
-    const second = { ...baseline, entryId: "b", path: "b.pdf", blobId: "blob-b", hash: "hash-b" };
-    await store.upsertEntry(first);
-    await store.upsertEntry(second);
-    const counts = await store.countSyncProgress();
-    await store.applyReconcileEntryUpdates([
-      { entryId: first.entryId, local: { ...first, path: second.path } },
-      { entryId: second.entryId, local: { ...second, path: first.path } },
-    ]);
-    expect((await store.getLocalStateByPath(first.path))?.entryId).toBe(second.entryId);
-    expect((await store.getRemoteStateByPath(first.path))?.entryId).toBe(first.entryId);
-    expect((await store.getLocalStateByPath(second.path))?.entryId).toBe(first.entryId);
-    expect(await store.countSyncProgress()).toEqual(counts);
-  });
-
   it("releases a deferred move's remote path while preserving an offline local rename", async () => {
     const store = await openTestStore();
     const original = {

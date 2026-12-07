@@ -42,7 +42,9 @@ import type {
   JournalBlob,
   PullWriteIntent,
   TextMergeJournal,
+  EntryReads,
 } from "@synch/sync-runtime/store";
+import { applyReconcileEntryUpdates } from "@synch/sync-runtime/store";
 import { SQLITE_STORE_SCHEMA } from "./schema";
 
 
@@ -498,53 +500,19 @@ export class SqliteSyncStore implements SyncStore {
     }));
   }
 
-  async applyReconcileEntryUpdates(
-    updates: SyncReconcileEntryUpdate[],
-  ): Promise<void> {
-    if (updates.length === 0) {
-      return;
-    }
+  async applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void> {
+    await applyReconcileEntryUpdates(this, updates);
+  }
 
+  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<void> {
     this.inTransaction(() => {
-      for (const update of updates) {
-        if (update.deleteEntry) {
-          this.deleteEntryRecord(update.entryId);
-          continue;
-        }
-
-        let row =
-          this.getEntryRecord(update.entryId) ??
-          createEmptyEntryRecord(update.entryId);
-        if (update.dirty !== undefined) {
-          if (update.dirty === null) {
-            row = clearPendingMutation(row);
-          } else {
-            const mutation = normalizePendingMutation(update.dirty);
-            if (update.requireBaseBlob) {
-              this.assertRequiredBaseBlob(mutation);
-            }
-            row = toDirtyEntryRecord(row, mutation);
-          }
-        } else if (update.clearDirty) {
-          row = clearPendingMutation(row);
-        }
-
-        if (update.local) {
-          row = {
-            ...row,
-            localKnown: true,
-            localPath: update.local.path,
-            localBlobId: update.local.blobId,
-            localHash: update.local.hash,
-            localDeleted: update.local.deleted,
-            localUpdatedAt: update.local.updatedAt,
-            localMtime: update.local.localMtime,
-            localSize: update.local.localSize,
-          };
-        }
-
-        this.putEntry(row);
-      }
+      const hash = this.prepare("SELECT hash FROM blobs WHERE blob_id = ?");
+      const { remove, put } = decide(
+        reads.entries.map((id) => this.getEntryRecord(id)),
+        reads.blobs.map((id) => (hash.get(id) as { hash: string | null } | undefined)?.hash ?? null),
+      );
+      for (const id of remove) this.deleteEntryRecord(id);
+      for (const row of put) this.putEntry(row);
     });
   }
 

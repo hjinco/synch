@@ -14,6 +14,7 @@ import type {
   SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "./records";
+import type { EntryRecord } from "./entry-record";
 
 export interface SyncConnectionStore {
   readLocalVaultId(): Promise<string>;
@@ -77,7 +78,33 @@ export interface SyncMutationStore {
 
 export interface SyncReconcileStore {
   listReconcileEntryStates(): Promise<SyncReconcileEntryState[]>;
+  /** Implement with `applyReconcileEntryUpdates` from this module. */
   applyReconcileEntryUpdates(updates: SyncReconcileEntryUpdate[]): Promise<void>;
+}
+
+/** Records to read in one transaction. */
+export interface EntryReads {
+  entries: string[];
+  /** Blobs whose hash the transaction checks. */
+  blobs: string[];
+}
+
+/** Delete `remove`, then put `put`. A record may be in both when it releases a unique path. */
+export interface EntryWrites {
+  remove: string[];
+  put: EntryRecord[];
+}
+
+/** The store primitive behind Rust-decided transactions. */
+export interface SyncEntryTransactions {
+  /**
+   * Atomically read the records and blob hashes, call `decide` synchronously and apply its writes.
+   * Rows follow the order of `reads`. A missing record or blob is `null`. Throwing from `decide` aborts.
+   */
+  transactEntries(
+    reads: EntryReads,
+    decide: (entries: (EntryRecord | null)[], blobHashes: (string | null)[]) => EntryWrites,
+  ): Promise<void>;
 }
 
 export interface SyncBlobStore {
@@ -127,6 +154,7 @@ export interface SyncStore
     SyncMutationStore,
     SyncPushAcceptanceStore,
     SyncReconcileStore,
+    SyncEntryTransactions,
     SyncBlobStore,
     SyncStoreLifecycle {
   readonly textMerges: TextMergeJournal;
