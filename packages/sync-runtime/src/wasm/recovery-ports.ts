@@ -21,8 +21,23 @@ export interface JournalIO extends MutationIO {
   notify(): Promise<void>;
 }
 
+/** One recovery copy. Rust names it and decides whether it is already saved. */
+export interface CopyTarget {
+  readonly path: string;
+  readonly timestamp: number;
+  readonly hash: string;
+  kind(path: string): Promise<"file" | "folder" | null>;
+  /** Hosts that cannot tell folders from files report true. */
+  folder(path: string): Promise<boolean>;
+  fileHash(path: string): Promise<string | null>;
+  /** Writes the copy only if nothing exists at `path`. */
+  write(path: string): Promise<boolean>;
+  discard(): Promise<void>;
+  saved(path: string): void;
+}
+
 interface RepairIO extends JournalIO {
-  backup(path: string): Promise<void>;
+  backupCopy(path: string): Promise<CopyTarget>;
   replaceDisk(path: string): Promise<void>;
 }
 
@@ -49,7 +64,7 @@ export interface DownloadIO extends RepairIO {
 
 export interface MergeIO extends RepairIO {
   source(path: string): Promise<string | null>;
-  copy(): Promise<boolean>;
+  mergeCopy(): Promise<CopyTarget>;
   mergeBytes(checkPartial: boolean): Promise<{ disk: null } | (WriteBytes & { disk: Uint8Array })>;
   markInstalled(): Promise<void>;
   commitMerge(): Promise<void>;

@@ -29,6 +29,8 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn check(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
+    fn writable(this: &Io, path: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
     fn started(this: &Io, file: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn completed(this: &Io, file: JsValue) -> Result<(), JsValue>;
@@ -57,9 +59,11 @@ methods!(Apply {
     hidden(path: &str) -> bool;
     hash(path: &str) -> Option<String>;
     remove(path: &str) -> bool;
-    move_file => moveFile(from: &str, to: &str, alias: bool) -> String;
+    move_file => moveFile(from: &str, to: &str) -> ();
+    only_child => onlyChild(path: &str) -> bool;
+    respell(from: &str, to: &str) -> ();
     install(id: &str) -> ();
-    journal(id: &str, expected: Option<&str>, pending: Option<&str>, local_path: Option<&str>) -> ();
+    journal(id: &str, expected: Option<&str>, pending: Option<&str>, local_path: Option<&str>, text: bool) -> ();
     replace(id: &str, local: bool) -> ();
     commit_merge => commitMerge(id: &str) -> ();
     conflict_copy => conflictCopy(path: &str) -> ();
@@ -94,6 +98,7 @@ methods!(Apply {
     fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.suppress(paths.to_vec()) }
     fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
     fn check(&self) -> Result<(), JsValue> { self.check() }
+    fn writable(&self, path: &str) -> Result<(), JsValue> { self.writable(path) }
     fn started(&self, file: &FileEvent) -> Result<(), JsValue> { self.started(encode(file)?) }
     fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { self.completed(encode(file)?) }
     fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.conflict(encode(event)?) }

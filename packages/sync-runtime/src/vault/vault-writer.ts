@@ -73,38 +73,6 @@ export async function renameVaultPath(
   await writer.rename(oldPath, newPath);
 }
 
-/** Both paths already name the same physical file. Change the spelling without
- * unlinking it, or implicitly changing the paths of a directory's siblings. */
-export async function renameAliasedVaultPath(
-  vault: SyncVaultAccess, oldPath: string, newPath: string,
-): Promise<string> {
-  assertWritableVaultPath(vault, oldPath);
-  assertWritableVaultPath(vault, newPath);
-  const source = oldPath.split("/");
-  const destination = newPath.split("/");
-  if (source.length !== destination.length) return oldPath;
-  const firstDifference = source.findIndex((name, index) => name !== destination[index]);
-  if (firstDifference < 0) return oldPath;
-  let firstMovable = source.length - 1;
-  while (firstMovable > firstDifference && vault.isOnlyChild &&
-      await vault.isOnlyChild(source.slice(0, firstMovable + 1).join("/"))) {
-    firstMovable--;
-  }
-  for (let index = firstMovable; index < source.length; index++) {
-    const name = destination[index];
-    // A normalization-insensitive filesystem can expose equivalent Unicode
-    // spellings that the host's rename API nevertheless rejects as occupied.
-    if (source[index] === name || source[index].toLowerCase() !== name.toLowerCase()) continue;
-    const from = source.slice(0, index + 1).join("/");
-    source[index] = name;
-    const to = source.slice(0, index + 1).join("/");
-    assertWritableVaultPath(vault, from);
-    assertWritableVaultPath(vault, to);
-    await vault.rename(from, to);
-  }
-  return source.join("/");
-}
-
 export async function removeVaultPathIfExists(
   writer: Pick<SyncVaultWriter, "exists" | "remove" | "isProtectedVaultPath">,
   path: string | null | undefined,
@@ -117,7 +85,7 @@ export async function removeVaultPathIfExists(
   return true;
 }
 
-function assertWritableVaultPath(
+export function assertWritableVaultPath(
   writer: Pick<SyncVaultWriter, "isProtectedVaultPath">,
   path: string,
 ): void {

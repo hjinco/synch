@@ -35,7 +35,12 @@ pub trait Apply {
 
     async fn hash(&self, path: &str) -> Result<Option<String>, Self::Error>;
     async fn remove(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn move_file(&self, from: &str, to: &str, alias: bool) -> Result<String, Self::Error>;
+    async fn move_file(&self, from: &str, to: &str) -> Result<(), Self::Error>;
+    /// Fails when the host must never modify `path`.
+    fn writable(&self, path: &str) -> Result<(), Self::Error>;
+    async fn only_child(&self, path: &str) -> Result<bool, Self::Error>;
+    /// Change the spelling of one existing path in place.
+    async fn respell(&self, from: &str, to: &str) -> Result<(), Self::Error>;
     async fn install(&self, id: &str) -> Result<(), Self::Error>;
     async fn journal(
         &self,
@@ -43,6 +48,7 @@ pub trait Apply {
         expected: Option<&str>,
         pending: Option<&str>,
         local_path: Option<&str>,
+        text: bool,
     ) -> Result<(), Self::Error>;
     async fn replace(&self, id: &str, local: bool) -> Result<(), Self::Error>;
     async fn preserve(&self, id: &str) -> Result<bool, Self::Error>;
@@ -243,9 +249,19 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
                 to,
                 alias,
             } => {
-                let path = io.move_file(from, to, *alias).await?;
                 if *alias {
+                    io.writable(from)?;
+                    io.writable(to)?;
+                    let path = super::alias::respell(
+                        from,
+                        to,
+                        async |path| io.only_child(path).await,
+                        async |from, to| io.respell(from, to).await,
+                    )
+                    .await?;
                     paths.insert(entry_id.as_str(), path);
+                } else {
+                    io.move_file(from, to).await?;
                 }
             }
             Write::Verify { entry_id } => {
@@ -258,12 +274,14 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
                 entry_id,
                 expected,
                 pending,
+                text,
             } => {
                 io.journal(
                     entry_id,
                     expected.as_deref(),
                     pending.as_deref(),
                     paths.get(entry_id.as_str()).map(String::as_str),
+                    *text,
                 )
                 .await?;
             }

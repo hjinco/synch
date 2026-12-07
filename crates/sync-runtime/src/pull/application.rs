@@ -95,6 +95,8 @@ pub enum Write {
         entry_id: String,
         expected: Option<String>,
         pending: Option<String>,
+        /// Keep the replaced text so a later conditional write can compare it.
+        text: bool,
     },
     Replace {
         entry_id: String,
@@ -287,6 +289,7 @@ impl Application {
                         entry_id,
                         expected: hashes.get(path).cloned().flatten(),
                         pending: r.pending.clone(),
+                        text: crate::rules::auto_merge(path),
                     }
                 }
                 Some(Merge::RemoteText) => Write::Replace {

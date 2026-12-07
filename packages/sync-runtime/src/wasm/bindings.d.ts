@@ -143,8 +143,6 @@ export function getConflictOriginalPath(path: string): string | undefined;
 
 export function installDownload(io: import('./recovery-ports').Destination, plan: { expected: string | null; compare: boolean; create: boolean }): Promise<boolean>;
 
-export function isAutoMergeTextPath(path: string): boolean;
-
 export function isForbiddenVaultPath(path: string, dir: string): boolean;
 
 export function isImagePath(path: string): boolean;
@@ -184,7 +182,6 @@ export interface InitOutput {
     readonly classifySyncPath: (a: number, b: number, c: number, d: number) => [number, number];
     readonly getConflictOriginalPath: (a: number, b: number) => [number, number];
     readonly installDownload: (a: unknown, b: unknown) => unknown;
-    readonly isAutoMergeTextPath: (a: number, b: number) => number;
     readonly isForbiddenVaultPath: (a: number, b: number, c: number, d: number) => number;
     readonly isImagePath: (a: number, b: number) => number;
     readonly isPathUnderFolders: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -295,6 +292,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__114: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__115: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__116: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

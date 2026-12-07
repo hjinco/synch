@@ -303,6 +303,8 @@ impl Merge {
     }
 }
 
+mod copy;
+pub use copy::*;
 mod write;
 pub use write::*;
 mod journal;

@@ -46,7 +46,7 @@ export class TextMergeRecovery {
         disk = owner && owner.entryId !== entryId ? null : await this.files.readFile(path, reservation);
         return disk?.hash ?? null;
       },
-      copy: async () => this.files.saveRecoveryCopy(intent, mutation.createdAt, await readMerged(), reservation),
+      mergeCopy: async () => this.files.recoveryCopy(intent, mutation.createdAt, await readMerged(), reservation),
       mergeBytes: async check => {
         if (!staged) throw new Error("Missing staged merge");
         reservation.retain((staged.sourceCiphertext.length + staged.mergedCiphertext.length) * 4);
@@ -57,9 +57,7 @@ export class TextMergeRecovery {
         const previous = await this.files.readStaged(staged.sourceCiphertext, staged.sourceBlobId, intent.sourceHash);
         return { disk: disk.bytes, previous, received };
       },
-      backup: async () => {
-        await this.files.saveRecoveryCopy(intent, mutation.createdAt, requireDisk(disk), reservation);
-      },
+      backupCopy: () => this.files.recoveryCopy(intent, mutation.createdAt, requireDisk(disk), reservation),
       replaceDisk: async path => {
         const replacement = (await readMerged()).bytes;
         if (!await replaceVaultTextIfUnchanged(this.deps.vaultAdapter, path, requireDisk(disk).bytes, replacement)) {

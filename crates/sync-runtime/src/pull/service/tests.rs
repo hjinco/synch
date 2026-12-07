@@ -642,7 +642,8 @@ fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
     .unwrap()
     .unwrap();
     let app = &v.applied.borrow()[0];
-    assert!(matches!(app.writes[0], Write::Journal { .. }));
+    // Markdown keeps the replaced text so the install can compare it.
+    assert!(matches!(app.writes[0], Write::Journal { text: true, .. }));
     assert!(matches!(app.writes[1], Write::Upsert { .. }));
     assert_eq!(app.cleanup, ["a"]);
 }

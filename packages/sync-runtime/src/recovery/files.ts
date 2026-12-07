@@ -1,10 +1,10 @@
 import { decodeBase64 } from "@synch/vault-crypto";
-import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { readVerifiedCiphertext } from "../content-storage/read";
 import { localIO } from "../state/mutation-io";
-import type { JournalIO } from "../wasm/recovery-ports";
+import type { CopyTarget, JournalIO } from "../wasm/recovery-ports";
+import { wasmPath } from "../rules/wasm-path";
 import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/records";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
@@ -58,38 +58,25 @@ export class JournalFiles {
     }, journalBytes(ciphertext));
   }
 
-  async saveRecoveryCopy(
+  async recoveryCopy(
     intent: Pick<TextMergeIntent, "entryId" | "path">, timestamp: number,
     content: HashedBytes, reservation: ContentReservation,
-  ): Promise<boolean> {
-    const parts = intent.path.split("/");
-    const name = parts.pop()!;
-    // A parent folder may itself have been removed or replaced by a file.
+  ): Promise<CopyTarget> {
     const vault = this.deps.vaultAdapter;
-    while (parts.length && vault.statKind && await vault.statKind(parts.join("/")) !== "folder") parts.pop();
-    const copyBeside = [...parts, name].join("/");
+    // A replay after a crash must stage the same write.
     const operationId = await hashBytes(encodeUtf8(JSON.stringify([intent.entryId, intent.path, timestamp, content.hash])));
-    for (;;) {
-      let alreadySaved = false;
-      const conflictPath = await getAvailableConflictCopyPath({
-        exists: async (candidate) => {
-          const kind = await this.fileKind(candidate);
-          if (kind !== "file") return kind !== null;
-          alreadySaved = await this.readHash(candidate, reservation) === content.hash;
-          return !alreadySaved;
-        },
-      }, copyBeside, () => timestamp);
-      if (alreadySaved) {
-        await vault.discardStagedWrite?.(operationId);
-        return false;
-      }
-      if (!await writeVaultBinaryIfAbsent(vault, conflictPath, content.bytes, operationId)) continue;
-      this.deps.onConflict?.({
+    return {
+      path: wasmPath(intent.path), timestamp, hash: content.hash,
+      kind: path => this.fileKind(path),
+      folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
+      fileHash: path => this.readHash(path, reservation),
+      write: path => writeVaultBinaryIfAbsent(vault, path, content.bytes, operationId),
+      discard: async () => { await vault.discardStagedWrite?.(operationId); },
+      saved: conflictPath => this.deps.onConflict?.({
         entryId: intent.entryId, op: "upsert", reason: "local_pending_mutation",
         originalPath: intent.path, conflictPath,
-      });
-      return true;
-    }
+      }),
+    };
   }
 
   writer(store: RecoveryStore, base: RemoteSyncEntryRow): JournalIO & { dispose(): void } {

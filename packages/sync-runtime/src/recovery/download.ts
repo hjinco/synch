@@ -1,7 +1,6 @@
 import { wasmRuntime } from "../wasm/runtime";
 import type { DownloadIO, Snapshot } from "../wasm/recovery-ports";
 import type { HashedBytes } from "../content/content";
-import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { decodeUtf8 } from "../content/content";
@@ -32,18 +31,27 @@ interface DownloadWrite {
   journalCiphertext?: Uint8Array;
 }
 
+interface InstallPlan {
+  expectedHash: string | null;
+  pendingMutationId: string | null;
+  /** Rust decides whether the replaced file is auto-merge text. */
+  text: boolean;
+  mergeSource?: string;
+  localPath?: string;
+}
+
 export class DownloadRecovery {
   constructor(private readonly deps: RecoveryDeps, private readonly files: JournalFiles) {}
 
   async install(
     store: RecoveryStore, { plan, bytes, transfer, journalCiphertext }: DownloadWrite,
-    expectedHash: string | null, pendingMutationId: string | null, reservation: ContentReservation,
-    mergeSource?: string, localPath?: string,
+    { expectedHash, pendingMutationId, text: isText, mergeSource, localPath }: InstallPlan,
+    reservation: ContentReservation,
   ): Promise<void> {
     const path = plan.finalPath;
     const { entryId, revision, updatedAt, blobId } = plan.state;
     if (!path || !blobId || !plan.hash) throw new Error("Cannot stage a remote write without content.");
-    const { source, text } = await this.captureSource(store, plan, path, expectedHash, reservation);
+    const { source, text } = await this.captureSource(store, plan, path, expectedHash, isText, reservation);
     // Pull caches the authenticated remote blob for every Markdown file.
     const target: JournalBlob = { blobId, hash: plan.hash };
     if (journalCiphertext) {
@@ -83,10 +91,10 @@ export class DownloadRecovery {
   /** Only a conditional text replacement needs to keep the original plaintext alive. */
   private async captureSource(
     store: RecoveryStore, plan: DownloadWrite["plan"], path: string, expectedHash: string | null,
-    reservation: ContentReservation,
+    isText: boolean, reservation: ContentReservation,
   ): Promise<{ source: JournalBlob | null; text?: Uint8Array }> {
     if (expectedHash === null) return { source: null };
-    if (!isAutoMergeTextPath(path)) {
+    if (!isText) {
       const vault = this.deps.vaultAdapter;
       if (!await vault.exists(path)) throw new LocalFilesChangedError([path]);
       const size = await vault.getFileSize(path);
@@ -107,7 +115,7 @@ export class DownloadRecovery {
 
     const disk = await this.files.readFile(path, reservation);
     if (disk?.hash !== expectedHash) throw new LocalFilesChangedError([path]);
-    const text = isAutoMergeTextPath(path) ? disk.bytes : undefined;
+    const text = isText ? disk.bytes : undefined;
     const oldBlobId = plan.existing?.blobId;
     const cached = oldBlobId && plan.existing?.hash === disk.hash ? await store.getBlob(oldBlobId) : null;
     if (cached?.hash === disk.hash) return { source: { blobId: cached.blobId, hash: disk.hash }, text };
@@ -118,7 +126,7 @@ export class DownloadRecovery {
   }
 
   private canReplaceText(path: string, source: Uint8Array, replacement: Uint8Array): boolean {
-    return isAutoMergeTextPath(path) && decodeUtf8(replacement) !== null &&
+    return decodeUtf8(replacement) !== null &&
       this.deps.vaultAdapter.canCompareTextForWrite?.(source, path) !== false;
   }
 
@@ -169,9 +177,7 @@ export class DownloadRecovery {
         const canCompare = () => !!(current && desired && this.canReplaceText(path, current.bytes, replacement));
         return { disk: current?.bytes ?? null, previous, received, desired: !!desired, get compare() { return canCompare(); } };
       },
-      backup: async path => {
-        await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, requireDisk(disk), reservation);
-      },
+      backupCopy: path => this.files.recoveryCopy({ entryId, path }, intent.createdAt, requireDisk(disk), reservation),
       replaceDisk: async path => {
         if (!await replaceVaultTextIfUnchanged(vault, path, requireDisk(disk).bytes, replacement)) {
           throw new LocalFilesChangedError([path]);

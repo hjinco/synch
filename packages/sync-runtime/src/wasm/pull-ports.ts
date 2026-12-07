@@ -52,10 +52,16 @@ export interface ApplyIO {
   hidden(path: string): Promise<boolean>;
   hash(path: string): Promise<string | null>;
   remove(path: string): Promise<boolean>;
-  moveFile(from: string, to: string, alias: boolean): Promise<string>;
+  moveFile(from: string, to: string): Promise<void>;
+  /** Throws when the host must never modify `path`. */
+  writable(path: string): void;
+  onlyChild(path: string): Promise<boolean>;
+  /** Changes the spelling of one existing path in place. */
+  respell(from: string, to: string): Promise<void>;
   destination(id: string): { path: string; hash: string };
   conflictCopy(path: string): Promise<void>;
-  journal(id: string, expected: string | null, pending: string | null, localPath: string | null): Promise<void>;
+  /** `text` keeps the replaced text so the install can compare it before writing. */
+  journal(id: string, expected: string | null, pending: string | null, localPath: string | null, text: boolean): Promise<void>;
   replace(id: string, local: boolean): Promise<void>;
   install(id: string): Promise<void>;
   preserve(id: string): Promise<{

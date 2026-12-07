@@ -8,9 +8,12 @@ methods!(JournalWrite {
     save_update => saveUpdate(update: Update) -> ();
     installed(path: &str) -> ();
     notify() -> ();
-    backup(path: &str) -> ();
     replace_disk => replaceDisk(path: &str) -> ();
-});
+}
+    async fn backup(&self, path: &str) -> Result<(), JsValue> {
+        self.backup_copy(path).await?.save().await.map(drop)
+    }
+);
 
 methods!(DownloadIo {
     disk(path: &str) -> Option<String>;
@@ -27,7 +30,8 @@ methods!(DownloadIo {
         if check && !partial(&data) {
             return Ok(Repair::IndependentEdit);
         }
-        if data.compare()? {
+        // Only auto-merge text is compared. The getter decodes it lazily.
+        if sync_runtime::rules::auto_merge(path) && data.compare()? {
             Ok(Repair::CompareText)
         } else if data.desired() {
             Ok(Repair::Create)
@@ -39,15 +43,62 @@ methods!(DownloadIo {
 
 methods!(MergeIo {
     source(path: &str) -> Option<String>;
-    copy() -> bool;
     mark_installed => markInstalled() -> ();
     commit_merge => commitMerge() -> ();
 }
+    async fn copy(&self) -> Result<bool, JsValue> {
+        self.merge_copy().await?.save().await
+    }
     async fn partial_merge(&self, check: bool) -> Result<bool, JsValue> {
         let data = self.merge_bytes(check).await?;
         Ok(partial(&data))
     }
 );
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name=backupCopy)]
+    async fn backup_copy(this: &Io, path: &str) -> Result<copy::Io, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=mergeCopy)]
+    async fn merge_copy(this: &Io) -> Result<copy::Io, JsValue>;
+}
+
+mod copy {
+    use super::{decode, encode};
+    use sync_runtime::recovery::{CopyIo, PathKind, save_copy};
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(typescript_type = "import('./recovery-ports').CopyTarget")]
+        pub type Io;
+        #[wasm_bindgen(method, getter)]
+        fn path(this: &Io) -> String;
+        #[wasm_bindgen(method, getter)]
+        fn timestamp(this: &Io) -> f64;
+        #[wasm_bindgen(method, getter)]
+        fn hash(this: &Io) -> String;
+        #[wasm_bindgen(method, catch, js_name=saved)]
+        fn report(this: &Io, path: &str) -> Result<(), JsValue>;
+    }
+    methods!(CopyIo {
+        kind(path: &str) -> Option<PathKind>;
+        folder(path: &str) -> bool;
+        file_hash => fileHash(path: &str) -> Option<String>;
+        write_copy => write(path: &str) -> bool;
+        discard_copy => discard() -> ();
+    }
+        type Error = JsValue;
+        fn saved(&self, path: &str) -> Result<(), JsValue> {
+            self.report(path)
+        }
+    );
+    impl Io {
+        pub(super) async fn save(&self) -> Result<bool, JsValue> {
+            let at = crate::rules::local_time(self.timestamp())?;
+            save_copy(self, &self.path(), at, &self.hash()).await
+        }
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {

@@ -2,7 +2,7 @@ import { LocalFilesChangedError } from "../errors";
 import type { WriteRecovery } from "../recovery/journal";
 import { commitTextMerge } from "../recovery/text-merge";
 import {
-  removeVaultPathIfExists, renameAliasedVaultPath, renameVaultPath, replaceVaultTextIfUnchanged,
+  assertWritableVaultPath, removeVaultPathIfExists, renameVaultPath, replaceVaultTextIfUnchanged,
   writeVaultBinary, writeVaultBytes,
 } from "../vault/vault-writer";
 import type { ApplyIO } from "../wasm/pull-ports";
@@ -31,10 +31,13 @@ export function pullWriteIO(
     hidden: async path => !!await vault.isExcludedPath?.(path),
     hash: path => diskHash(deps, path, reservation),
     remove: path => removeVaultPathIfExists(vault, path),
-    async moveFile(from, to, alias) {
-      if (alias) return renameAliasedVaultPath(vault, from, to);
-      await renameVaultPath(vault, from, to);
-      return to;
+    moveFile: (from, to) => renameVaultPath(vault, from, to),
+    writable: path => assertWritableVaultPath(vault, path),
+    onlyChild: async path => !!await vault.isOnlyChild?.(path),
+    async respell(from, to) {
+      assertWritableVaultPath(vault, from);
+      assertWritableVaultPath(vault, to);
+      await vault.rename(from, to);
     },
     destination(id) {
       const { finalPath, hash } = payload.blob(id).plan;
@@ -45,10 +48,13 @@ export function pullWriteIO(
       if (!bytes) throw new Error("Missing conflict copy");
       await writeVaultBinary(vault, path, bytes);
     },
-    journal(id, expected, pending, localPath) {
+    journal(id, expected, pending, localPath, text) {
       const blob = payload.blob(id);
-      return recovery.downloads.install(store, blob, expected, pending, reservation,
-        blob.merge?.kind === "remote-text" ? blob.merge.sourceText : undefined, localPath ?? undefined);
+      return recovery.downloads.install(store, blob, {
+        expectedHash: expected, pendingMutationId: pending, text,
+        mergeSource: blob.merge?.kind === "remote-text" ? blob.merge.sourceText : undefined,
+        localPath: localPath ?? undefined,
+      }, reservation);
     },
     async replace(id, local) {
       const { plan, transfer, bytes, merge } = payload.blob(id);
