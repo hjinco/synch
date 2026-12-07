@@ -16,7 +16,7 @@ import { historyIO } from "./history-io";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
-import { SyncAutoLoop } from "../scheduler/adapter";
+import { schedulerConnection } from "../scheduler/connection";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
 import type { SyncRuntimeDeps } from "./contracts";
@@ -109,7 +109,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     begin: kind => activity.begin(kind),
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
-    requestPull: () => loop.requestPull(),
+    requestPull: () => { void ops().requestPull(scheduler.connection); },
     config: () => configIO(host.requireStore(), rules, { ...pipeline, eventGate, vaultWriter: vaultAdapter }),
   };
   const events: EventSource = {
@@ -137,7 +137,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
-  const loop = new SyncAutoLoop({
+  const scheduler = schedulerConnection({
     isDeferredEntry: async (id) => !!await host.getStore()?.deferredFiles?.get(id),
     hasNewlyIncludedFiles: async () => ops().hasPendingConfig(io) || await pull.hasNewlyIncludedFiles(),
     pipeline: {
@@ -167,14 +167,15 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     },
     ...statusCallbacks(deps),
   }, ops);
-  const history = historyIO({ ...pipeline, connection: loop.connection, getStore: host.requireStore });
+  const { connection } = scheduler;
+  const history = historyIO({ ...pipeline, connection, getStore: host.requireStore });
 
   return {
-    activity, history, loop, includes, ops, io, events,
+    activity, history, scheduler, connection, includes, ops, io, events,
     listBlocked: push.listBlockedSyncFiles,
     reconcile: () => ops().reconcile(io),
     reapplyConfig: () => ops().reapply(io),
-    dispose: () => loop.shutdown(async () => {
+    dispose: () => ops().shutdown(connection, async () => {
       try {
         await transfers.dispose();
       } finally {

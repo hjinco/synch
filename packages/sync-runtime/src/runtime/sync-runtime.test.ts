@@ -25,7 +25,7 @@ import {
 } from "../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
-import { SyncAutoLoop } from "../scheduler/adapter";
+import { wasmRuntime } from "../wasm/runtime";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 
 describe("SyncRuntime", () => {
@@ -417,8 +417,9 @@ describe("SyncRuntime", () => {
     syncRuntime.setStore(store);
     syncRuntime.registerVaultEvents();
     const context = changeSource.requireContext();
-    const flush = vi.spyOn(SyncAutoLoop.prototype, "flushDebouncedPush");
-    const waitDrain = vi.spyOn(SyncAutoLoop.prototype, "waitForInFlightDrain").mockResolvedValue();
+    const { Operations } = wasmRuntime();
+    const flush = vi.spyOn(Operations.prototype, "flushPush");
+    const waitDrain = vi.spyOn(Operations.prototype, "waitSync").mockResolvedValue();
 
     try {
       void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });

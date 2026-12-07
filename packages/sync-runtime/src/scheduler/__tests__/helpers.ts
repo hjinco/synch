@@ -9,7 +9,7 @@ import type {
   SyncRealtimeSession,
 } from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
-import { SyncAutoLoop } from "../adapter";
+import { SyncAutoLoop } from "./loop";
 import { syncStateCoordinator } from "../../state/coordination";
 import type { SyncStore } from "../../store/ports";
 import { bindScan, type ScanDeps } from "../../runtime/scan-io";

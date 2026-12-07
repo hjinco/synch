@@ -78,23 +78,24 @@ export class SyncRuntime {
   }
 
   async detachLocalVaultFromServer(): Promise<void> {
-    await this.services.loop.detachLocalVault();
+    this.services.scheduler.cancelHistory();
+    await this.services.ops().detachLocalVault(this.services.connection);
   }
 
   startAutoSync(): Promise<boolean> {
-    return this.services.loop.start();
+    return this.services.ops().start(this.services.connection);
   }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.services.loop.stop(scope);
+    this.services.ops().stop(this.services.connection, scope === "all-sessions");
   }
 
   reconnectAutoSync(): void {
-    this.services.loop.reconnectNow();
+    void this.services.ops().resumeConnection(this.services.connection, true);
   }
 
   resumeAutoSyncConnection(): Promise<void> {
-    return this.services.loop.resumeConnection();
+    return this.services.ops().resumeConnection(this.services.connection, false);
   }
 
   hasPolledReconcileSources(): boolean {
@@ -105,7 +106,7 @@ export class SyncRuntime {
   }
 
   refreshHiddenFolderReconcileTimer(): void {
-    this.services.loop.refreshPolling();
+    this.services.ops().refreshPolling(this.services.connection);
   }
 
   registerVaultEvents(): void {
@@ -125,45 +126,45 @@ export class SyncRuntime {
   notifyLocalChange(): void {
     if (this.services.ops().disposed) return;
     this.deps.onLocalChangeQueued?.();
-    this.services.loop.notifyLocalChange();
+    this.services.ops().notifyLocal(this.services.connection);
   }
 
   async syncNow(): Promise<boolean> {
-    return await this.services.loop.syncNow();
+    return await this.services.ops().syncNow(this.services.connection);
   }
 
   async pullOnlyOnce(): Promise<void> {
-    await this.services.loop.pullOnlyOnce();
+    await this.services.ops().readOnly(this.services.connection, this.services.scheduler.replica());
   }
 
   async flushDebouncedPushAndWaitForInFlight(): Promise<void> {
     await this.waitForLocalMutationWork();
-    this.services.loop.flushDebouncedPush();
-    await this.services.loop.waitForInFlightDrain();
+    this.services.ops().flushPush(this.services.connection);
+    await this.services.ops().waitSync(this.services.connection);
   }
 
   hasInFlightSyncWork(): boolean {
-    return this.services.ops().busy || this.services.loop.hasInFlightWork();
+    return this.services.ops().busy || this.services.ops().syncBusy(this.services.connection);
   }
 
   setStorageStatusWatching(enabled: boolean): void {
-    this.services.loop.setStorageStatusWatching(enabled);
+    this.services.ops().watchStorage(this.services.connection, enabled);
   }
 
   setPresenceWatching(enabled: boolean): void {
-    this.services.loop.setPresenceWatching(enabled);
+    this.services.ops().watchPresence(this.services.connection, enabled);
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.services.loop.setPresenceWatchEntryIds(entryIds);
+    this.services.ops().presenceEntries(this.services.connection, entryIds);
   }
 
   updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.services.loop.updatePresence(entryId, selection);
+    this.services.ops().publishPresence(this.services.connection, entryId, selection);
   }
 
   clearPresence(): void {
-    this.services.loop.clearPresence();
+    this.services.ops().clearPresence(this.services.connection);
   }
 
   async reconcileOnce(): Promise<ReconcileOnceResult> {
