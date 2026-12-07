@@ -12,7 +12,7 @@ import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remote
  * catch this, since the check has to hold even when the server itself is the
  * one lying.
  */
-describe("SyncPullService rollback protection", () => {
+describe("Pull rollback protection", () => {
   const path = "Folder/note.md";
   async function deliver(
     currentBody: string,

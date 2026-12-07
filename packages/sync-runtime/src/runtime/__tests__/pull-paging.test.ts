@@ -16,7 +16,7 @@ import {
   servePage,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService paging", () => {
+describe("Pull paging", () => {
   it("round-trips the largest safe cursor through the session, Wasm and store", async ({ store }) => {
     const end = Number.MAX_SAFE_INTEGER;
     await store.setCursor(end - 1);

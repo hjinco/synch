@@ -1,3 +1,4 @@
+import { testScan, testPull, type PullDeps, testPush } from "../test-support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
@@ -6,9 +7,6 @@ import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
 import { SyncEventRecorder } from "../runtime/local-events";
-import { SyncLocalReconcileService } from "../runtime/local-reconcile";
-import { SyncPullService, type SyncPullServiceDeps } from "../runtime/pull-service";
-import { SyncPushService } from "../runtime/push-service";
 import {
   createBlobClient,
   createCommit,
@@ -48,8 +46,8 @@ async function fixture(remote = "Remote title\n\noriginal line\n", path = "note.
     text: remote,
   });
   const blobClient = createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } });
-  const createPull = (overrides: Partial<SyncPullServiceDeps> = {}) =>
-    new SyncPullService({
+  const createPull = (overrides: Partial<PullDeps> = {}) =>
+    testPull({
       ...deps,
       getSyncToken: async () => createToken(),
       vaultAdapter: adapter,
@@ -110,7 +108,7 @@ describe("local edits overlapping remote sync", () => {
   it("keeps a remote case-only rename on a case-insensitive vault", async () => {
     const { adapter, deps, base, store } = await fixture();
     const aliasAdapter = caseInsensitive(adapter);
-    const service = new SyncPullService({
+    const service = testPull({
       ...deps, getSyncToken: async () => createToken(), vaultAdapter: aliasAdapter,
       blobClient: createBlobClient({ blobs: { base: await encryptTestBlob("base", encode(base)) } }),
     });
@@ -149,9 +147,9 @@ describe("local edits overlapping remote sync", () => {
       throw new Error("interrupted after write");
     });
     const session = singlePageSession(90, [commit]);
-    await expect(new SyncPullService(options).pullOnce(session)).rejects.toThrow("interrupted after write");
+    await expect(testPull(options).pullOnce(session)).rejects.toThrow("interrupted after write");
     expect(await store.textMerges.listEntryIds()).toEqual(["note"]);
-    await new SyncPullService(options).recoverPendingWrites();
+    await testPull(options).recoverPendingWrites();
     expect(await store.getLocalStateById("note")).toMatchObject({
       path: source,
       hash: await hashText(remote),
@@ -190,7 +188,7 @@ describe("local edits overlapping remote sync", () => {
           }),
         );
       }
-      const service = new SyncPullService({ ...deps, getSyncToken: async () => createToken(),
+      const service = testPull({ ...deps, getSyncToken: async () => createToken(),
         vaultAdapter: adapter, blobClient: createBlobClient({ blobs }), prepareConcurrency: concurrency });
       const session = singlePageSession(count, commits);
       const result = await service.pullOnce(session);
@@ -225,7 +223,7 @@ describe("local edits overlapping remote sync", () => {
       getRemoteVaultKey() { return this.vaultKey; },
     };
     await test.adapter.writeText("note.md", test.local);
-    await new SyncPullService(host).pullOnce(test.session());
+    await testPull(host).pullOnce(test.session());
 
     await expectMerged(test);
     expect(await test.store.getCursor()).toBe(90);
@@ -288,7 +286,7 @@ describe("local edits overlapping remote sync", () => {
       expect(test.adapter.writes).toEqual(["note.md"]);
     }
 
-    const push = new SyncPushService({
+    const push = testPush({
       ...test.deps, getSyncToken: async () => createToken(), fileReader: test.adapter,
       blobClient: { async uploadBlob() {} },
     });
@@ -627,7 +625,7 @@ describe("local edits overlapping remote sync", () => {
     const reading = createDeferred();
     const release = createDeferred();
     let reads = 0;
-    const reconcile = new SyncLocalReconcileService({
+    const reconcile = testScan({
       ...test.deps, shouldSyncPath: () => true,
       scanner: { async listFiles() { return [{
         path: "note.md", mtime: 10, size: test.adapter.bytes("note.md")!.length,
@@ -656,7 +654,7 @@ describe("local edits overlapping remote sync", () => {
       await release.promise;
       return { cursor: 90, entryId: mutation.entryId, revision: 3 };
     });
-    const push = new SyncPushService({
+    const push = testPush({
       ...test.deps, getSyncToken: async () => createToken(), fileReader: test.adapter,
       blobClient: { async uploadBlob() {} },
     });

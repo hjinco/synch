@@ -58,5 +58,4 @@ export interface ScanResult {
   filesScanned: number;
   filesQueuedForUpsert: number;
   queuedDeletes: string[];
-  canceledDeletes: [string, string][];
 }

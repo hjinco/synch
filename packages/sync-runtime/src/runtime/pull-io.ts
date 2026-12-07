@@ -1,21 +1,26 @@
+import type { RuntimeIO, OpenPull } from "../wasm/operation-ports";
+import { syncStateCoordinator } from "../state/coordination";
+import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
+import type { PullMode } from "../pull-contracts";
+import type { Operations } from "../wasm/bindings.js";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { downloadSizes } from "../content-storage/sizes";
 import { decryptSyncMetadata } from "../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
 import { SyncEventRecorder } from "./local-events";
-import type { WriteRecovery } from "../recovery/journal";
+import { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
-import type { PullIO, SelectionIO } from "../wasm/pull-ports";
+import type { PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
 import { unsigned } from "../wasm/values";
 import { diskHash, PullPayload } from "./pull-content";
-import type { SyncPullServiceDeps, SyncPullStore } from "./pull-deps";
+import type { PullDeps, SyncPullStore } from "./pull-deps";
 import { preparePendingTextMerge } from "./pull-merge";
 import { applyPull } from "./pull-storage";
 
-export function createPullIO(
-  deps: SyncPullServiceDeps, store: SyncPullStore, session: Pick<SyncRealtimeSession, "listEntryStates">,
-  recovery: WriteRecovery, selection: SelectionIO, check: () => void, progress: SyncPullServiceDeps["onProgress"],
+function createPullIO(
+  deps: PullDeps, store: SyncPullStore, session: Pick<SyncRealtimeSession, "listEntryStates">,
+  recovery: WriteRecovery, selection: SelectionIO, check: () => void, progress: PullDeps["onProgress"],
 ): PullIO {
   const vault = deps.vaultAdapter;
   const reserved = new Set<string>();
@@ -125,4 +130,85 @@ export function createPullIO(
       if (error instanceof LocalFilesChangedError) await record(slot, error.paths);
     },
   };
+}
+
+type Session = Pick<SyncRealtimeSession, "listEntryStates">;
+
+export function bindPull(ops: () => Operations, host: RuntimeIO, deps: PullDeps) {
+  let checked: { store: SyncPullStore; version: number } | undefined;
+  const recovery = new WriteRecovery(deps);
+
+  async function recoverPendingWrites() {
+    const store = deps.getSyncStore();
+    if (store) await recovery.recover(store);
+  }
+
+  async function hasNewlyIncludedFiles() {
+    const store = deps.getSyncStore();
+    const version = deps.getDeviceFileRulesVersion?.();
+    if (!store || cached(store, version)) return false;
+    return ops().hasNewlyIncludedFiles(selection(store, version));
+  }
+
+  async function recoverEntryStates(session: Session, ids: string[], progress = deps.onProgress) {
+    const { state, open } = prepare(session, progress);
+    await ops().recoverEntryStates(host, state, ids, open);
+  }
+
+  async function pullOnce(session: Session, progress = deps.onProgress, mode: PullMode | "history" = "bidirectional") {
+    const { state, open } = prepare(session, progress);
+    const kind = mode === "read-only" ? "readOnly" : mode === "history" ? "history" : "scheduled";
+    return ops().pullOnce(host, state, kind, open);
+  }
+
+  function cached(store: SyncPullStore, version?: number) {
+    return version !== undefined && checked?.store === store && checked.version === version;
+  }
+
+  function selection(store: SyncPullStore, version?: number): SelectionIO {
+    // Storage exclusions can change independently of the device rule version.
+    let storageExcluded = false;
+    return {
+      markers: async () => await store.deferredFiles?.list() ?? [],
+      excluded: async path => {
+        const decision = deps.isDeviceFileExcluded?.(path) ?? false;
+        if (typeof decision === "boolean") return decision;
+        const excluded = await decision;
+        if (excluded) {
+          storageExcluded = true;
+          checked = undefined;
+        }
+        return excluded;
+      },
+      remember: clear => {
+        checked = !clear && !storageExcluded && version !== undefined ? { store, version } : undefined;
+      },
+    };
+  }
+
+  function prepare(session: Session, progress: PullDeps["onProgress"]) {
+    const store = deps.getSyncStore();
+    if (!store) throw new Error("Sync store is not initialized.");
+    const open: OpenPull = () => {
+      if (deps.getSyncStore() !== store) throw new Error("Sync store changed during pull.");
+      const rules = captureDeviceFileRulesVersion(() => deps.getDeviceFileRulesVersion?.());
+      const options: PullOptions = {
+        atomicWrites: !!deps.vaultAdapter.atomicWrites,
+        selection: !!store.deferredFiles && !!deps.isDeviceFileExcluded,
+        scan: !cached(store, rules.version),
+        checkExclusions: !!deps.vaultAdapter.isExcludedPath,
+        concurrency: limit(deps.prepareConcurrency ?? 10, 1),
+        windowSize: limit(deps.applyWindowSize ?? 100, 100),
+      };
+      const io = createPullIO(deps, store, session, recovery, selection(store, rules.version),
+        rules.assertCurrent, progress);
+      return [io, options];
+    };
+    return { state: syncStateCoordinator(store), open };
+  }
+  return { recoverPendingWrites, hasNewlyIncludedFiles, recoverEntryStates, pullOnce };
+}
+
+function limit(value: number, fallback: number) {
+  return Number.isFinite(value) && value >= 1 ? Math.min(0xffffffff, Math.floor(value)) : fallback;
 }

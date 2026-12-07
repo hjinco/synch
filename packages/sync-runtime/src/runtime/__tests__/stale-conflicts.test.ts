@@ -1,3 +1,4 @@
+import { testPull } from "../../test-support/operations";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { it } from "../../test-support/memory/store-test";
@@ -5,7 +6,6 @@ import { queueMutation, syncedEntry, testFile } from "../../test-support/fixture
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
-import { SyncPullService } from "../../runtime/pull-service";
 import {
   arrangePendingUpsertWithCachedBase,
   createVaultAdapter,
@@ -26,7 +26,7 @@ import {
 
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
-describe("SyncPushService stale revisions", () => {
+describe("Push stale revisions", () => {
   it("keeps a pending delete when the server sends string revisions", async ({ store }) => {
     await queueMutation(store, {
       mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
@@ -263,7 +263,7 @@ describe("SyncPushService stale revisions", () => {
         committedByLocalVaultId: "remote-vault-2",
       },
     ]);
-    const pullService = new SyncPullService({
+    const pullService = testPull({
       contentRuntime: createTestContentRuntime(),
       getSyncToken: async () => createToken(),
       getSyncStore: () => store,

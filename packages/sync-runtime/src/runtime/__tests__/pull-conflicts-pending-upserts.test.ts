@@ -13,7 +13,7 @@ import {
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService pending upsert conflict resolution", () => {
+describe("Pull pending upsert conflict resolution", () => {
   it("lets the latest remote vault config replace a pending local version without a conflict copy", async ({
     store,
   }) => {

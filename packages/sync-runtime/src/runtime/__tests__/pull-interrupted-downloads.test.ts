@@ -1,3 +1,4 @@
+import { testPull } from "../../test-support/operations";
 import { withSyncState } from "../../state/coordination";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -10,7 +11,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncEventRecorder } from "../local-events";
-import { SyncPullService } from "../pull-service";
 import {
   createBlobClient,
   createToken,
@@ -66,7 +66,7 @@ async function fixture(path: string, create = false, contentRuntime = createTest
   return {
     store,
     adapter,
-    service: () => new SyncPullService(deps),
+    service: () => testPull(deps),
     recorder: new SyncEventRecorder(deps),
     session: () => singlePageSession(3, [commit]),
   };

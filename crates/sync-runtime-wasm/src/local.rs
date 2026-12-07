@@ -6,7 +6,7 @@ use sync_runtime::{
         events::{self, Events},
     },
     mutation::*,
-    reconcile::{self, Entry, Listed, Scan},
+    reconcile::{Entry, Listed, Scan},
 };
 use wasm_bindgen::prelude::*;
 
@@ -92,17 +92,8 @@ methods!(Scan {
 #[wasm_bindgen(typescript_custom_section)]
 const LOCAL: &str = r#"
 export function recordLocal(io: import('./local-ports').EventIO, path: string, event: import('./local-ports').LocalEvent): Promise<boolean>;
-export function reconcileLocal(watch: StateWatch, io: import('./local-ports').ScanIO, options: import('./local-ports').ScanOptions): Promise<import('./local-ports').ScanResult>;
 "#;
 #[wasm_bindgen(js_name=recordLocal,skip_typescript)]
 pub async fn record_local(io: Io, path: String, event: JsValue) -> Result<bool, JsValue> {
     events::record(&io, &path, decode(event)?).await
-}
-#[wasm_bindgen(js_name=reconcileLocal,skip_typescript)]
-pub async fn reconcile_local(
-    watch: &crate::coordinator::StateWatch,
-    io: Io,
-    options: JsValue,
-) -> Result<JsValue, JsValue> {
-    encode(&reconcile::reconcile(&io, decode(options)?, watch.0.clone()).await?)
 }

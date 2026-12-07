@@ -1,3 +1,4 @@
+import { testPush } from "../../test-support/operations";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createDeferred } from "../../test-support/clock/deferred";
@@ -5,7 +6,6 @@ import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-st
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncAutoLoop } from "../../scheduler/loop";
-import { SyncPushService } from "../push-service";
 import { createRealtimeClient } from "../../scheduler/__tests__/helpers";
 import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
 
@@ -52,7 +52,7 @@ describe("continuous push", () => {
       }));
       return { cursor, results: results.reverse() };
     };
-    const service = new SyncPushService({ ...deps, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } });
+    const service = testPush({ ...deps, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } });
     try {
       const result = await service.pushPendingMutations(session, ignoreProgress, () => false, {
         priorityEntryIds: ["entry-2", "entry-1", "entry-2"],
@@ -75,7 +75,7 @@ describe("continuous push", () => {
       let started = 0;
       let completed = 0;
       let pulled = false;
-      const service = new SyncPushService({
+      const service = testPush({
         ...deps,
         blobClient: {
           async uploadBlob() {

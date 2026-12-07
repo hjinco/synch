@@ -21,8 +21,10 @@ macro_rules! methods {
     };
 }
 
+mod config;
 mod coordinator;
 mod local;
+mod operations;
 mod pull;
 mod push;
 mod recovery;

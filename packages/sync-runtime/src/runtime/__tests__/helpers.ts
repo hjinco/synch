@@ -1,3 +1,4 @@
+import { testPush, type PushDeps } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { testSession } from "../../test-support/remote/realtime-session";
@@ -8,7 +9,6 @@ import {
   type SyncRealtimeSession,
 } from "../../remote/realtime/protocol";
 import type { PushPendingMutationsResult } from "../../scheduler/contracts";
-import { SyncPushService, type SyncPushServiceDeps } from "../push-service";
 
 export function createPushSession(
   commitMutation: SyncRealtimeSession["commitMutation"],
@@ -77,10 +77,10 @@ export function metadataContextFromPayload(payload: CommitMutationPayload | unde
 }
 
 export function createPushService(
-  store: NonNullable<ReturnType<SyncPushServiceDeps["getSyncStore"]>>,
-  options: Partial<SyncPushServiceDeps> = {},
+  store: NonNullable<ReturnType<PushDeps["getSyncStore"]>>,
+  options: Partial<PushDeps> = {},
 ) {
-  return new SyncPushService({
+  return testPush({
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
     getRemoteVaultKey: () => TEST_VAULT_KEY,

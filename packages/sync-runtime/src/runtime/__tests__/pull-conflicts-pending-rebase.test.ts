@@ -19,7 +19,7 @@ import {
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService pending upsert rebase conflict resolution", () => {
+describe("Pull pending upsert rebase conflict resolution", () => {
   const independentEdits = {
     baseBody: "Title\n\noriginal line\n",
     localBody: "Title\n\nlocal line\n",

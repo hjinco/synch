@@ -1,7 +1,7 @@
+import { testPush } from "../operations";
 import { hashBytes } from "../../content/content";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { encryptSyncMetadata } from "../../crypto/crypto";
-import { SyncPushService } from "../../runtime/push-service";
 import type { SyncStore } from "../../store/ports";
 import { createToken } from "./sync";
 
@@ -23,7 +23,7 @@ export async function pushWithConcurrentEdit(
   let before: Awaited<ReturnType<SyncStore["getEntryStateById"]>> = null;
   let replied = false;
   try {
-    const service = new SyncPushService({
+    const service = testPush({
       contentRuntime, getSyncStore: () => store, getSyncToken: async () => createToken(), getRemoteVaultKey: () => key,
       blobClient: { uploadBlob: async () => {} }, fileReader: { readBytes: async () => bytes },
     });

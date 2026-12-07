@@ -50,7 +50,7 @@ function failWriteAt(adapter: ReturnType<typeof createVaultAdapter>, target: str
   });
 }
 
-describe("SyncPullService failure rollback: apply", () => {
+describe("Pull failure rollback: apply", () => {
   it.each(["clean-merge", "prefer-remote"] as const)(
     "keeps the pending edit when applying %s fails",
     async (mode) => {

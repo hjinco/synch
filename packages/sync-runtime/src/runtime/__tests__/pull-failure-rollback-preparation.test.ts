@@ -13,7 +13,7 @@ import {
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService failure rollback: preparation", () => {
+describe("Pull failure rollback: preparation", () => {
   it("leaves local state untouched when blob preparation fails", async ({ store }) => {
     const adapter = createVaultAdapter({ "Folder/note.md": "local body" });
     const conflicts: PullConflictSummary[] = [];

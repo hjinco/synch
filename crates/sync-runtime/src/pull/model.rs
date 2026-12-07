@@ -164,6 +164,7 @@ pub struct Progress {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
+    #[serde(default)]
     pub read_only: bool,
     pub atomic_writes: bool,
     pub selection: bool,

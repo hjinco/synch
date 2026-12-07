@@ -46,7 +46,7 @@ async function setup() {
   return { store, adapter, session, client, service };
 }
 
-describe("SyncPullService page prefetch", () => {
+describe("Pull page prefetch", () => {
   it.each(["request", "metadata"])(
     "keeps the applied checkpoint when prefetched %s fails",
     async (failure) => {

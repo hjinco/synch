@@ -11,7 +11,7 @@ import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession, TEST_VAULT_KEY } from "./helpers";
 
-describe("SyncPushService retry uploads", () => {
+describe("Push retry uploads", () => {
   it("does not re-upload a blob after a failed commit", async () => {
     const { store, hash, blobId, bytes } = await arrangePendingUpsert();
     const uploadedBlobIds: string[] = [];

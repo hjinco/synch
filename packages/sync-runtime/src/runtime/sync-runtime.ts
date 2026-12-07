@@ -6,7 +6,7 @@ import type {
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
 } from "../history/contracts";
-import type { ReconcileOnceResult } from "./local-reconcile";
+import type { ReconcileOnceResult } from "./scan-io";
 import type { PresenceSelection } from "../remote/presence";
 import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "../remote/realtime/protocol";
 import type { SyncStopScope } from "../scheduler/contracts";
@@ -68,7 +68,7 @@ export class SyncRuntime {
   }
 
   shouldSyncPath(path: string): boolean {
-    return this.services.selection.includes(path);
+    return this.services.includes(path);
   }
 
   async getOrCreateLocalVaultId(remoteVaultId: string): Promise<string> {
@@ -119,14 +119,14 @@ export class SyncRuntime {
       handleLocalChange: (event, isCurrent) => {
         if (this.disposal) return Promise.reject(new Error("Sync runtime is disposed."));
         // A rename must claim the original entry before recovery rebases its revision.
-        return this.services.local.run(async () => {
+        return this.services.local(async () => {
           if (isCurrent && !isCurrent()) return "ignored";
           const change = await recordChange(this.services.recorder, event);
           if (typeof change === "string") return change;
           this.deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
           this.notifyLocalChange();
           return "queued";
-        }, event.operation === "rename" ? "after" : "before");
+        }, event.operation === "rename");
       },
       hasActiveRemoteVaultSession: () => !this.disposal && this.deps.hasActiveRemoteVaultSession(),
       onError: (error, event) => {
@@ -159,7 +159,7 @@ export class SyncRuntime {
   }
 
   hasInFlightSyncWork(): boolean {
-    return this.services.local.busy || this.services.loop.hasInFlightWork();
+    return this.services.ops().busy || this.services.loop.hasInFlightWork();
   }
 
   setStorageStatusWatching(enabled: boolean): void {
@@ -187,7 +187,7 @@ export class SyncRuntime {
   }
 
   invalidateDeviceFileRules(): void {
-    this.services.selection.invalidate();
+    this.services.ops().invalidate();
   }
 
   async reapplyAllowedRemoteVaultConfig(): Promise<number> {
@@ -204,7 +204,7 @@ export class SyncRuntime {
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
-    return this.services.push.listBlockedSyncFiles();
+    return this.services.listBlocked();
   }
 
   async listEntryVersionsForPath(
@@ -253,7 +253,7 @@ export class SyncRuntime {
   }
 
   async waitForLocalMutationWork(): Promise<void> {
-    await this.services.local.wait();
+    await this.services.ops().wait();
   }
 
   private requireStore(): SyncStore {

@@ -4,7 +4,7 @@ import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createReconcileService, scanFiles } from "./reconcile-helpers";
 
-describe("SyncLocalReconcileService stat cache", () => {
+describe("Reconcile stat cache", () => {
   it("maps requested hashes back to the right files across scan batches", async ({ store }) => {
     const bytes = encodeUtf8("same body");
     const hash = await hashBytes(bytes);

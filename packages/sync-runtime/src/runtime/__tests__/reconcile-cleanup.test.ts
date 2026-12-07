@@ -6,7 +6,7 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createReconcileService, scanFiles } from "./reconcile-helpers";
 
-describe("SyncLocalReconcileService cleanup", () => {
+describe("Reconcile cleanup", () => {
   it("cancels a pending config delete when config sync is disabled and keeps the remote baseline", async ({ store }) => {
     const path = ".obsidian/app.json";
     const entry = syncedEntry({ ...testFile("config", path), revision: 3, hash: "original" });

@@ -1,0 +1,336 @@
+use super::*;
+use crate::{
+    coordinator::{Resources, Store},
+    local_fixture::{Result, row},
+    mutation::Row,
+    rules::{ConfigRules, FileRules},
+};
+use futures_util::FutureExt;
+
+const PATH: &str = ".obsidian/app.json";
+
+fn rules(enabled: bool) -> PathRules {
+    PathRules {
+        config_dir: ".obsidian".into(),
+        file_rules: FileRules {
+            include_images: false,
+            include_audio: false,
+            include_videos: false,
+            include_pdf: false,
+            include_other_files: false,
+            excluded_folders: vec![],
+            included_hidden_folders: vec![],
+        },
+        vault_config_rules: ConfigRules {
+            enabled,
+            main_settings: true,
+            appearance: false,
+            themes_and_snippets: true,
+            hotkeys: false,
+            core_plugin_list: false,
+            core_plugin_data: false,
+            community_plugin_list: false,
+            community_plugin_files: false,
+            community_plugin_data: false,
+        },
+    }
+}
+
+#[derive(Default)]
+struct Host {
+    ops: Operations,
+    scans: Cell<usize>,
+    invalidate_during_scan: Cell<bool>,
+    enabled: Cell<bool>,
+    requested: Cell<bool>,
+}
+
+impl Runtime for Host {
+    type Error = &'static str;
+    fn rules(&self) -> Result<PathRules> {
+        Ok(rules(self.enabled.get()))
+    }
+    fn changed(&self) -> Self::Error {
+        "rules changed"
+    }
+    async fn scan(&self) -> Result<()> {
+        self.scans.set(self.scans.get() + 1);
+        let version = self.ops.version();
+        if self.invalidate_during_scan.replace(false) {
+            self.ops.invalidate();
+        }
+        self.ops.finish_scan(version, vec![]);
+        Ok(())
+    }
+    async fn recover(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
+        assert!(ids.is_none());
+        Err("offline")
+    }
+    fn request_pull(&self) -> Result<()> {
+        self.requested.set(true);
+        Ok(())
+    }
+}
+
+#[test]
+fn invalidated_scan_cannot_authorize_work() {
+    let host = Host::default();
+    let ensure = || host.ops.ensure_scanned(&host).now_or_never().unwrap();
+    host.ops.invalidate();
+    host.invalidate_during_scan.set(true);
+    assert_eq!(ensure(), Err("rules changed"));
+    ensure().unwrap();
+    ensure().unwrap();
+    assert_eq!(host.scans.get(), 2);
+}
+
+#[test]
+fn restore_acknowledges_only_the_scan_that_scheduled_it() {
+    let ops = Operations::default();
+    let scan = || {
+        ops.finish_scan(
+            0,
+            vec![("a".into(), PATH.into()), ("b".into(), "ignored".into())],
+        )
+    };
+    scan();
+    ops.after_pull(&rules(true), async |ids| {
+        assert_eq!(ids, ["a"]);
+        scan();
+        Ok::<_, ()>(())
+    })
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    assert!(ops.pending(&rules(true)));
+    ops.after_pull(&rules(true), async |ids| {
+        assert_eq!(ids, ["a"]);
+        Ok::<_, ()>(())
+    })
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    assert!(!ops.pending(&rules(true)));
+}
+
+#[test]
+fn failed_restore_retains_candidates_and_manual_retry_uses_live_rules() {
+    let host = Host::default();
+    host.ops.finish_scan(0, vec![("a".into(), PATH.into())]);
+    assert_eq!(
+        host.ops
+            .after_pull(&rules(true), async |_| Err("offline"))
+            .now_or_never(),
+        Some(Err("offline"))
+    );
+    host.ops
+        .after_pull(&rules(false), async |_| -> Result<()> {
+            panic!("disabled")
+        })
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    for enabled in [false, true] {
+        host.enabled.set(enabled);
+        assert_eq!(host.ops.reapply(&host).now_or_never(), Some(Err("offline")));
+        assert_eq!(host.requested.get(), enabled);
+    }
+}
+
+#[test]
+fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_failed_edit() {
+    let ops = Operations::default();
+    let events = RefCell::new(vec![]);
+    let recover = async || {
+        events.borrow_mut().push("recover");
+        Ok(())
+    };
+    let first = ops.local.reserve().run(false, recover, async || {
+        events.borrow_mut().push("edit");
+        Err::<(), _>("failed")
+    });
+    let canceled = ops.local.reserve();
+    let mut rename = Box::pin(ops.local.reserve().run(true, recover, async || {
+        events.borrow_mut().push("rename");
+        Ok(())
+    }));
+    assert!(ops.local.busy());
+    assert!(rename.as_mut().now_or_never().is_none());
+    drop(canceled);
+    assert_eq!(first.now_or_never(), Some(Err("failed")));
+    assert_eq!(rename.now_or_never(), Some(Ok(())));
+    assert!(!ops.local.busy());
+    assert_eq!(*events.borrow(), ["recover", "edit", "rename", "recover"]);
+}
+
+#[derive(Default)]
+struct Vault {
+    state: Coordinator,
+    disabled: Cell<bool>,
+    dirty: Cell<bool>,
+    deleted: Cell<bool>,
+    present: Cell<bool>,
+    downloads: Cell<usize>,
+    writes: Cell<usize>,
+    during_download: Cell<Option<fn(&Vault)>>,
+    fail_write: Cell<bool>,
+}
+
+impl Store for Vault {
+    type Error = &'static str;
+    async fn owner(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    async fn path(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn stale(&self) -> Self::Error {
+        "stale"
+    }
+    fn changed(&self, error: &&'static str) -> bool {
+        *error == "stale"
+    }
+}
+
+impl config::Vault for Vault {
+    type Owners = Self;
+    type Content = ();
+    fn owners(&self) -> &Self {
+        self
+    }
+    fn rules(&self) -> Result<Rc<PathRules>> {
+        Ok(Rc::new(rules(!self.disabled.get())))
+    }
+    async fn list(&self) -> Result<Vec<(String, Option<String>)>> {
+        Ok(vec![
+            ("a".into(), Some(PATH.into())),
+            (
+                "reserved".into(),
+                Some(".obsidian/themes/test/.git/config".into()),
+            ),
+        ])
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>> {
+        assert_eq!(id, "a");
+        Ok(Some(Row {
+            deleted: self.deleted.get(),
+            ..row(id, PATH, Some(2))
+        }))
+    }
+    async fn dirty(&self, _: &str) -> Result<bool> {
+        Ok(self.dirty.get())
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>> {
+        Ok(Some(Row {
+            deleted: !self.present.get(),
+            ..row(id, PATH, None)
+        }))
+    }
+    async fn current(&self, id: &str) -> Result<Option<Row>> {
+        Ok(Some(row(id, PATH, Some(1))))
+    }
+    async fn download(&self, _: &Row) -> Result<()> {
+        self.downloads.set(self.downloads.get() + 1);
+        if let Some(change) = self.during_download.take() {
+            change(self)
+        }
+        Ok(())
+    }
+    async fn install(&self, row: Row, content: Option<()>, absent: bool) -> Result<bool> {
+        assert_eq!(absent, !self.present.get());
+        assert_eq!(content.is_none(), self.deleted.get());
+        assert_eq!(row.blob_id.is_none(), self.deleted.get());
+        assert_eq!((row.local_mtime, row.local_size), (None, None));
+        self.writes.set(self.writes.get() + 1);
+        if self.fail_write.get() {
+            Err("stale")
+        } else {
+            Ok(true)
+        }
+    }
+}
+impl Vault {
+    fn apply(&self, automatic: bool) -> Result<usize> {
+        config::apply(&self.state, self, automatic.then(|| vec!["a".into()]))
+            .now_or_never()
+            .unwrap()
+    }
+}
+
+#[test]
+fn automatic_only_fills_missing_files_while_manual_can_update_or_delete() {
+    let v = Vault::default();
+    assert_eq!(v.apply(true), Ok(1));
+    v.present.set(true);
+    assert_eq!(v.apply(true), Ok(0));
+    assert_eq!(v.apply(false), Ok(1));
+    v.present.set(false);
+    v.deleted.set(true);
+    assert_eq!(v.apply(true), Ok(0));
+    assert_eq!(v.apply(false), Ok(1));
+    assert_eq!(v.downloads.get(), 2);
+    assert_eq!(v.writes.get(), 3);
+}
+
+#[test]
+fn rechecks_rules_after_download() {
+    let v = Vault::default();
+    v.during_download.set(Some(|v| v.disabled.set(true)));
+    assert_eq!(v.apply(false), Ok(0));
+    assert_eq!(v.downloads.get(), 1);
+    assert_eq!(v.writes.get(), 0);
+}
+
+#[test]
+fn concurrent_edit_invalidates_download_and_retry_observes_dirty_entry() {
+    let v = Vault::default();
+    v.during_download.set(Some(|v| {
+        let keys = Resources {
+            entries: vec!["a".into()],
+            paths: vec![PATH.into()],
+        };
+        let _guard = v.state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
+        v.dirty.set(true);
+    }));
+    assert_eq!(v.apply(true), Ok(0));
+    assert_eq!(v.downloads.get(), 1);
+    assert_eq!(v.writes.get(), 0);
+}
+
+#[test]
+fn never_replays_a_partial_install() {
+    let v = Vault::default();
+    v.fail_write.set(true);
+    assert_eq!(v.apply(false), Err("stale"));
+    assert_eq!(v.writes.get(), 1);
+}
+
+#[test]
+fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
+    let mut policy = rules(false);
+    policy.file_rules.excluded_folders.push("Private".into());
+    let selection = FileSelection::new(policy);
+    let fold = |s: &str| Ok::<_, ()>(s.to_lowercase());
+    assert!(selection.check_alias("private/note.md", fold).unwrap());
+    assert!(!selection.check_alias("privately/note.md", fold).unwrap());
+    assert!(selection.excludes_upload(PATH, false));
+    assert!(!selection.excludes_upload("Private/note.md", false));
+    assert!(selection.excludes_upload("Private/note.md", true));
+}
+
+#[test]
+fn waiting_covers_only_work_already_submitted() {
+    let queue = queue::LocalQueue::default();
+    let first = queue.reserve();
+    let mut wait = Box::pin(queue.reserve().wait());
+    let later = queue.reserve();
+    assert!(wait.as_mut().now_or_never().is_none());
+    drop(first);
+    assert!(wait.now_or_never().is_some());
+    assert!(queue.busy());
+    drop(later);
+    assert!(!queue.busy());
+}

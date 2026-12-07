@@ -11,7 +11,7 @@ import {
   remotePage,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService tombstones", () => {
+describe("Pull tombstones", () => {
   it("applies retained delete tombstones for old clients without a full rebuild", async ({ store }) => {
     const adapter = createVaultAdapter({
       "Folder/note.md": "local stale body",

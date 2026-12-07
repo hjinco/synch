@@ -1,6 +1,6 @@
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
 export type { NativeFileAccess } from "./content/native-files";
-export type { ReconcileOnceResult } from "./runtime/local-reconcile";
+export type { ReconcileOnceResult } from "./runtime/scan-io";
 export type { SyncStopScope, SyncTerminalStopReason } from "./scheduler/contracts";
 export type * from "./runtime/change-source";
 export * from "./runtime/sync-runtime";

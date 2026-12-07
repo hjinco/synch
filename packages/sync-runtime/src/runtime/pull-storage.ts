@@ -7,11 +7,11 @@ import {
 } from "../vault/vault-writer";
 import type { Application } from "../wasm/pull-ports";
 import { diskHash, type PullPayload } from "./pull-content";
-import type { SyncPullServiceDeps, SyncPullStore } from "./pull-deps";
+import type { PullDeps, SyncPullStore } from "./pull-deps";
 import { capturePullStoreSnapshot } from "./pull-snapshot";
 
 export async function applyPull(
-  deps: SyncPullServiceDeps, store: SyncPullStore, recovery: WriteRecovery,
+  deps: PullDeps, store: SyncPullStore, recovery: WriteRecovery,
   payload: PullPayload, app: Application, check: () => void,
 ) {
   const changed = [];
@@ -53,7 +53,7 @@ export async function applyPull(
 }
 
 async function executeWrites(
-  deps: SyncPullServiceDeps, store: SyncPullStore, recovery: WriteRecovery,
+  deps: PullDeps, store: SyncPullStore, recovery: WriteRecovery,
   payload: PullPayload, writes: Application["writes"],
 ) {
   const vault = deps.vaultAdapter;

@@ -10,7 +10,7 @@ import type { PullRollbackEvent } from "../pull-contracts";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 
-export interface SyncPullServiceDeps extends RecoveryDeps, FileSyncCallbacks {
+export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   diagnostics?: SyncDiagnostics;
   getConflictPolicy?: () => SyncConflictPolicy;
   eventGate?: SyncEventGateLike;
@@ -22,7 +22,6 @@ export interface SyncPullServiceDeps extends RecoveryDeps, FileSyncCallbacks {
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => SyncPullStore | null;
   getDeviceFileRulesVersion?: () => number | undefined;
-  assertFileRulesScanned?: () => void;
   applyWindowSize?: number;
   onProgress?: (progress: SyncOperationProgress) => Promise<void>;
   onRemoteStatesChange?: () => void;

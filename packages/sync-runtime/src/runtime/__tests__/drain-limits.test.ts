@@ -8,7 +8,7 @@ import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
 
-describe("SyncPushService drain: limits", () => {
+describe("Push drain: limits", () => {
   it("blocks upserts whose encrypted blob exceeds the server file size limit", async ({ store }) => {
     const bytes = encodeUtf8("new body");
     const hash = await queueNewFile(store, "too-large", bytes);

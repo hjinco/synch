@@ -1,3 +1,4 @@
+import { testPush } from "../../test-support/operations";
 import { describe, expect, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -5,7 +6,6 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { RecoveryPendingDependenciesError } from "../../errors";
-import { SyncPushService } from "../../runtime/push-service";
 import { createPushSession } from "../../runtime/__tests__/helpers";
 import {
   createBlobClient,
@@ -128,7 +128,7 @@ describe("stale recovery path owners", () => {
       // first. It must not prevent the dependency's local change from committing.
       const committed: string[] = [];
       let published = owner;
-      const push = new SyncPushService({
+      const push = testPush({
         contentRuntime: createTestContentRuntime(), getSyncStore: () => test.store,
         getSyncToken: async () => createToken(), getRemoteVaultKey: () => TEST_VAULT_KEY,
         fileReader: { readBytes: async (path) => test.adapter.bytes(path)! },

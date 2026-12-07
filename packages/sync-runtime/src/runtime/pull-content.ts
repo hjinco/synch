@@ -4,7 +4,7 @@ import { downloadVerifiedContent } from "../content-storage/read";
 import { createSyncCryptoContext } from "../crypto/crypto";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { Download } from "../wasm/pull-ports";
-import type { SyncPullServiceDeps, SyncPullStore } from "./pull-deps";
+import type { PullDeps, SyncPullStore } from "./pull-deps";
 import type { PreparedMerge } from "./pull-merge";
 
 interface Blob {
@@ -27,7 +27,7 @@ export class PullPayload {
     return blob;
   }
 
-  async load(deps: SyncPullServiceDeps, store: SyncPullStore, vaultId: string, plan: Download, checkSelection: () => void) {
+  async load(deps: PullDeps, store: SyncPullStore, vaultId: string, plan: Download, checkSelection: () => void) {
     const { reservation } = this;
     const { finalPath: path, state: { entryId, revision, blobId, blobSize } } = plan;
     if (plan.content === "adopt") return cacheAdopted(deps, store, plan, reservation);
@@ -47,13 +47,13 @@ export class PullPayload {
   }
 }
 
-export async function diskHash(deps: SyncPullServiceDeps, path: string, reservation: ContentReservation) {
+export async function diskHash(deps: PullDeps, path: string, reservation: ContentReservation) {
   const vault = deps.vaultAdapter;
   if (!await vault.exists(path)) return null;
   return deps.contentRuntime.hashFile(path, await vault.getFileSize(path), () => vault.readBytes(path), reservation);
 }
 
-async function cacheAdopted(deps: SyncPullServiceDeps, store: SyncPullStore, plan: Download, reservation: ContentReservation) {
+async function cacheAdopted(deps: PullDeps, store: SyncPullStore, plan: Download, reservation: ContentReservation) {
   const { finalPath: path, hash: expectedHash } = plan;
   if (!(await deps.vaultAdapter.exists(path))) {
     throw new PullLocalSnapshotChangedError(path);

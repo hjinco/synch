@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { SyncEventRecorder, SyncLocalReconcileService, SyncPullService } from "@synch/sync-runtime/testing/engine";
+import { SyncEventRecorder, testScan, testPull } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -53,11 +53,11 @@ async function prepareRename(destination: string, remote: string, source = "note
     }),
   });
   const deps = { getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime };
-  const service = new SyncPullService({
+  const service = testPull({
     ...deps, vaultAdapter: adapter, getSyncToken: async () => createToken(),
     blobClient: createBlobClient({ blobs: { new: await encryptTestBlob("new", new TextEncoder().encode(remote)) } }),
   });
-  const reconcile = new SyncLocalReconcileService({
+  const reconcile = testScan({
     ...deps, shouldSyncPath: () => true, scanner: adapter,
   });
   return {

@@ -13,7 +13,7 @@ import {
   TEST_VAULT_KEY,
 } from "./helpers";
 
-describe("SyncPushService drain: basic queue", () => {
+describe("Push drain: basic queue", () => {
   it("flushes queued mutations and updates the local store", async ({ store }) => {
     const upsertHash = await hashBytes(encodeUtf8("new body"));
     const upsertBlobId = "blob-upsert-uuid";

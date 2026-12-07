@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { type RemoteEntryState, type SyncRealtimeSession, SyncPullService, SyncLocalReconcileService, SyncPushService, SyncEventRecorder } from "@synch/sync-runtime/testing/engine";
+import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, testPush, SyncEventRecorder } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -120,7 +120,7 @@ function pull() {
     if (!blob) throw new Error(`Unexpected blob: ${blobId}`);
     return blob;
   });
-  const service = new SyncPullService({
+  const service = testPull({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getSyncToken: async () => token,
@@ -137,7 +137,7 @@ function pull() {
 }
 
 function reconcile() {
-  return new SyncLocalReconcileService({
+  return testScan({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
@@ -317,7 +317,7 @@ it.each(["upsert", "delete"] as const)(
     const commitMutations = vi.fn();
     const uploadBlob = vi.fn();
     const onFileSyncFailed = vi.fn();
-    const service = new SyncPushService({
+    const service = testPush({
       contentRuntime: runtime,
       getSyncStore: () => store,
       getSyncToken: async () => token,
@@ -398,7 +398,7 @@ it("continues uploading normal files when another queued upload becomes excluded
       }),
     ),
   }));
-  const service = new SyncPushService({
+  const service = testPush({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getSyncToken: async () => token,

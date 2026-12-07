@@ -5,7 +5,7 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePages } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService deferred path dependencies", () => {
+describe("Pull deferred path dependencies", () => {
   it.each([undefined, 1])(
     "defers cross-window path swaps and completes oversized groups (budget %s)",
     async (maxBytesInFlight) => {

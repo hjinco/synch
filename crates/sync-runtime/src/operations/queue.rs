@@ -1,0 +1,87 @@
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    future::poll_fn,
+    rc::Rc,
+    task::{Poll, Waker},
+};
+
+type Slot = Rc<RefCell<Option<Waker>>>;
+
+#[derive(Default)]
+pub struct LocalQueue(Rc<RefCell<VecDeque<Slot>>>);
+
+pub struct Ticket {
+    queue: Rc<RefCell<VecDeque<Slot>>>,
+    slot: Slot,
+}
+
+impl LocalQueue {
+    // Reserve synchronously. The JS executor can start polling later.
+    pub fn reserve(&self) -> Ticket {
+        let slot = Slot::default();
+        self.0.borrow_mut().push_back(slot.clone());
+        Ticket {
+            queue: self.0.clone(),
+            slot,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.0.borrow().is_empty()
+    }
+}
+
+impl Ticket {
+    async fn enter(&self) {
+        poll_fn(|cx| {
+            if Rc::ptr_eq(&self.queue.borrow()[0], &self.slot) {
+                Poll::Ready(())
+            } else {
+                self.slot.replace(Some(cx.waker().clone()));
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    pub async fn wait(self) {
+        self.enter().await
+    }
+
+    pub async fn run<T, E>(
+        self,
+        rename: bool,
+        recover: impl AsyncFnOnce() -> Result<(), E>,
+        work: impl AsyncFnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.enter().await;
+        if rename {
+            // Claim the original entry before recovery can rebase it.
+            let result = work().await?;
+            recover().await?;
+            Ok(result)
+        } else {
+            recover().await?;
+            work().await
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let next = {
+            let mut queue = self.queue.borrow_mut();
+            if Rc::ptr_eq(&queue[0], &self.slot) {
+                queue.pop_front();
+                queue.front().and_then(|s| s.take())
+            } else {
+                queue.retain(|s| !Rc::ptr_eq(s, &self.slot));
+                None
+            }
+        };
+        if let Some(waker) = next {
+            waker.wake()
+        }
+    }
+}

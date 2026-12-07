@@ -5,7 +5,7 @@ import { decryptSyncBlob, encryptSyncBlob, encryptSyncMetadata } from "../crypto
 import type { TextMergeIntent } from "../store/records";
 import type { HashedBytes } from "../content/content";
 import type { Base, Download, MergeBytes, Pending } from "../wasm/pull-ports";
-import type { SyncPullServiceDeps, SyncPullStore } from "./pull-deps";
+import type { PullDeps, SyncPullStore } from "./pull-deps";
 
 export type PreparedMerge =
   | { kind: "local"; sourceText: string; bytes: Uint8Array; intent: TextMergeIntent }
@@ -13,7 +13,7 @@ export type PreparedMerge =
   | { kind: "keep-source"; merged: HashedBytes; intent: TextMergeIntent };
 
 export async function preparePendingTextMerge(
-  deps: Pick<SyncPullServiceDeps, "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
+  deps: Pick<PullDeps, "vaultAdapter" | "contentRuntime" | "getRemoteVaultKey">,
   store: Pick<SyncPullStore, "getBlob">,
   plan: Download,
   dirty: Pending,

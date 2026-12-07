@@ -1,3 +1,4 @@
+import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncStateChangedError } from "../errors";
@@ -7,11 +8,11 @@ import type { SyncLocalEntryStore, SyncReconcileStore } from "../store/ports";
 import type { SyncReconcileEntryUpdate } from "../store/records";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../vault/ports";
-import { wasmRuntime } from "../wasm/runtime";
+import type { Operations } from "../wasm/bindings.js";
 
 type Store = SyncReconcileStore & Pick<SyncLocalEntryStore, "clearLocalState">;
 
-export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps {
+export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
   shouldSyncPath(path: string): boolean;
@@ -20,7 +21,6 @@ export interface SyncLocalReconcileServiceDeps extends SyncContentRuntimeDeps {
   getSyncStore: () => Store | null;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
-  onCanceledDeletes?: (entries: Map<string, string>) => void;
 }
 
 export interface ReconcileOnceResult {
@@ -29,19 +29,20 @@ export interface ReconcileOnceResult {
   filesQueuedForDelete: number;
 }
 
-export class SyncLocalReconcileService {
-  constructor(private readonly deps: SyncLocalReconcileServiceDeps) {}
-
-  async reconcileOnce(checkSelection?: () => void): Promise<ReconcileOnceResult> {
-    const store = this.deps.getSyncStore();
+export function bindScan(ops: () => Operations, deps: ScanDeps) {
+  return async function reconcileOnce(): Promise<ReconcileOnceResult> {
+    const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
-    const key = this.deps.getRemoteVaultKey();
-    return retrySyncStateWork(beginWrite => scan(this.deps, store, key, beginWrite, checkSelection));
-  }
+    const key = deps.getRemoteVaultKey();
+    const operations = ops();
+    const version = operations.version;
+    return retrySyncStateWork(beginWrite => scan(operations, version, deps, store, key, beginWrite));
+  };
 }
 
 async function scan(
-  deps: SyncLocalReconcileServiceDeps, store: Store, key: Uint8Array, beginWrite: () => void, checkSelection?: () => void,
+  ops: Operations, version: number, deps: ScanDeps,
+  store: Store, key: Uint8Array, beginWrite: () => void,
 ) {
   const { scanner, hashConcurrency = 8 } = deps;
   const watch = syncStateCoordinator(store).watch();
@@ -73,7 +74,7 @@ async function scan(
     }
     const baselines: SyncReconcileEntryUpdate[] = [];
     const batches: SyncReconcileEntryUpdate[][] = [];
-    const result = await wasmRuntime().reconcileLocal(watch, {
+    const result = await ops.reconcile(watch, {
       stale: () => new SyncStateChangedError(),
       ...io, device, fold: foldVaultPath,
       files: async (offset, count) => listing.slice(offset, offset + count),
@@ -95,7 +96,7 @@ async function scan(
         else batches.push(updates);
       },
       async commit(excludedIds) {
-        checkSelection?.();
+        if (ops.version !== version) throw new DeviceFileRulesChangedError();
         beginWrite();
         for (const id of excludedIds) await store.clearLocalState(id);
         if (baselines.length) await store.applyReconcileEntryUpdates(baselines);
@@ -104,8 +105,7 @@ async function scan(
     }, {
       lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
       concurrency: Number.isFinite(hashConcurrency) ? Math.min(0xffffffff, Math.max(1, Math.floor(hashConcurrency))) : 1,
-    });
-    deps.onCanceledDeletes?.(new Map(result.canceledDeletes));
+    }, version);
     for (const path of result.queuedDeletes) {
       deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
     }

@@ -12,7 +12,7 @@ import {
   scanFiles,
 } from "./reconcile-helpers";
 
-describe("SyncLocalReconcileService queueing", () => {
+describe("Reconcile queueing", () => {
   it.for(["event", "scan"] as const)("queues the same edited file state via %s", async (source, { store }) => {
     const path = "Notes/edited.md";
     const original = encodeUtf8("original");

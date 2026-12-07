@@ -37,7 +37,7 @@ async function seedUnpushedFile(store: SyncStore, hash: string, size?: number) {
   await queueMutation(store, { ...file, hash, mutationId: "mutation-local", createdAt: 2 });
 }
 
-describe("SyncPullService path conflicts", () => {
+describe("Pull path conflicts", () => {
   it("checks excluded paths again when a conflict name is reserved in the same window", async ({ store }) => {
     const excluded = conflictPath.replace(".md", "-2.md");
     const available = conflictPath.replace(".md", "-3.md");

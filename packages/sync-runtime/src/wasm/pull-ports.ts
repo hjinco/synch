@@ -14,7 +14,6 @@ export interface PullOnceResult {
 }
 
 export interface PullOptions {
-  readOnly: boolean;
   atomicWrites: boolean;
   selection: boolean;
   scan: boolean;

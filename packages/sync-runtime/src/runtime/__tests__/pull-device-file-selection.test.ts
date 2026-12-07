@@ -1,12 +1,10 @@
+import { testScan, testPull, testPush } from "../../test-support/operations";
 import { selectPath } from "../../rules/vault-path-policy";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncLocalReconcileService } from "../local-reconcile";
-import { SyncPullService } from "../pull-service";
-import { SyncPushService } from "../../runtime/push-service";
 import {
   createBlobClient,
   createCommit,
@@ -36,11 +34,11 @@ function setup() {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     isDeviceFileExcluded: excludes, contentRuntime: createTestContentRuntime(),
   };
-  const pull = (getDeviceFileRulesVersion?: () => number) => new SyncPullService({
+  const pull = (getDeviceFileRulesVersion?: () => number) => testPull({
     getDeviceFileRulesVersion,
     ...common, getSyncToken: async () => createToken(), vaultAdapter: vault, blobClient: client,
   });
-  const reconcile = () => new SyncLocalReconcileService({
+  const reconcile = () => testScan({
     ...common, shouldSyncPath: (path) => !excludes(path), scanner: {
       listFiles: async () => [...vault.files].filter(([path]) => !excludes(path)).map(([path, bytes]) =>
         ({ path, mtime: 1, size: bytes.length, readBytes: () => vault.readBytes(path) })),
@@ -55,7 +53,7 @@ function setup() {
     });
   }
   const uploadBlob = vi.fn(async () => {});
-  const push = (realtime = session(0), getDeviceFileRulesVersion?: () => number) => new SyncPushService({
+  const push = (realtime = session(0), getDeviceFileRulesVersion?: () => number) => testPush({
     getDeviceFileRulesVersion,
     ...common, getSyncToken: async () => createToken(), fileReader: vault, blobClient: { uploadBlob },
   }).pushPendingMutations(realtime);

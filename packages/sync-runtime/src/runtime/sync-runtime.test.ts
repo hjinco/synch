@@ -1,3 +1,4 @@
+import { testPull } from "../test-support/operations";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
 import { describe, expect, vi } from "vitest";
@@ -28,7 +29,6 @@ import {
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { SyncAutoLoop } from "../scheduler/loop";
-import { SyncPullService } from "./pull-service";
 import type { SyncChangeSource, SyncChangeSourceContext } from "./change-source";
 import { SyncRuntime, type SyncRuntimeDeps } from "./sync-runtime";
 
@@ -437,7 +437,7 @@ describe("SyncRuntime", () => {
         const commit = createCommit({ ...incoming, encryptedMetadata: await encryptRemoteMetadata({
           ...incoming, path, hash: await hashText(remote),
         }) });
-        const pull = new SyncPullService({
+        const pull = testPull({
           contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
           getSyncToken: async () => createToken(), vaultAdapter: vault,
           blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encodeUtf8(remote)) } }),
@@ -760,6 +760,36 @@ describe("SyncRuntime", () => {
     } finally {
       open.mockRestore();
       await context.syncRuntime.dispose();
+    }
+  });
+
+  it("rechecks live config rules before installing verified bytes or caching a merge base", async ({ store }) => {
+    const path = `${CONFIG_DIR}/app.json`;
+    const vault = new InMemoryVaultAdapter();
+    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
+    const bytes = encodeUtf8('{"theme":"remote"}');
+    const blobId = "config-rules-change";
+    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await store.applyRemoteState({
+      entryId: "config", path, revision: 1, blobId, hash: await hashBytes(bytes), deleted: false, updatedAt: 10,
+    });
+    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
+    syncRuntime.setStore(store);
+    let downloads = 0;
+    setHttpHandler(async () => {
+      if (++downloads === 1) rules.mainSettings = false;
+      return { status: 200, arrayBuffer: encrypted.slice().buffer };
+    });
+    try {
+      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(0);
+      expect(await vault.exists(path)).toBe(false);
+      expect(await store.getBlob(blobId)).toBeNull();
+      rules.mainSettings = true;
+      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
+      expect(await vault.readBytes(path)).toEqual(bytes);
+      expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(encrypted);
+    } finally {
+      await syncRuntime.dispose();
     }
   });
 

@@ -37,6 +37,7 @@ pub struct Summary {
     pub files_scanned: usize,
     pub files_queued_for_upsert: usize,
     pub queued_deletes: Vec<String>,
+    #[serde(skip)]
     pub canceled_deletes: Vec<(String, String)>,
 }
 

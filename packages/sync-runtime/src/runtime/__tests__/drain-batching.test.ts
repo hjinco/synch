@@ -7,7 +7,7 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
 
-describe("SyncPushService drain: batching", () => {
+describe("Push drain: batching", () => {
   it("keeps the entire batch pending after ambiguous replies and accepts a reordered replay", async ({ store }) => {
     for (const [createdAt, id] of ["first", "second"].entries()) {
       await queueMutation(store, {

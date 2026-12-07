@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { SyncLocalReconcileService } from "@synch/sync-runtime/testing/engine";
+import { testScan } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -17,7 +17,7 @@ let temporary: string;
 let vault: string;
 let store: SqliteSyncStore;
 let runtime: SyncContentRuntime;
-let reconcile: SyncLocalReconcileService;
+let reconcile: ReturnType<typeof testScan>;
 
 beforeEach(async () => {
   temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "synch-scan-safety-")));
@@ -35,7 +35,7 @@ beforeEach(async () => {
     getConfigDir: () => ".obsidian",
     getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
   });
-  reconcile = new SyncLocalReconcileService({
+  reconcile = testScan({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => new Uint8Array(32).fill(7),

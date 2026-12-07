@@ -1,6 +1,6 @@
+import { testScan } from "../test-support/operations";
 import { describe, expect } from "vitest";
 import { it } from "../test-support/memory/store-test";
-import { SyncLocalReconcileService } from "../runtime/local-reconcile";
 import { BytesInFlightBudget } from "./bytes-in-flight";
 import { encodeUtf8 } from "./content";
 import { SyncContentRuntime } from "./content-runtime";
@@ -108,7 +108,7 @@ describe("BytesInFlightBudget", () => {
     const budget = new BytesInFlightBudget(4);
     let readStartedWithReservation = false;
 
-    const service = new SyncLocalReconcileService({
+    const service = testScan({
       getSyncStore: () => store,
       getRemoteVaultKey: () => new Uint8Array(32),
       shouldSyncPath: () => true,

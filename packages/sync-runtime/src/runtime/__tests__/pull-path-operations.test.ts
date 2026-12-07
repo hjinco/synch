@@ -24,7 +24,7 @@ import {
   singlePageSession,
 } from "../../test-support/scenarios/pull";
 
-describe("SyncPullService path operations", () => {
+describe("Pull path operations", () => {
   it.each([false, true])("preserves a blocked rename's local path (paginated: %s)", async (paginated) => {
     const store = createTestSyncStore();
     const adapter = createVaultAdapter({ "a.md": "content A", "b.md": "content B" });

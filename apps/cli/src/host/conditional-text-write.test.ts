@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { SyncPullService } from "@synch/sync-runtime/testing/engine";
+import { testPull } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -168,7 +168,7 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
   const merged = "REMOTE\nbase\nLOCAL\n";
   const blobs: Record<string, Uint8Array> = {};
   function createService() {
-    return new SyncPullService({
+    return testPull({
       contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
       getSyncToken: async () => createToken(), vaultAdapter: adapter, blobClient: createBlobClient({ blobs }),
     });

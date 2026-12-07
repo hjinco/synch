@@ -201,38 +201,8 @@ methods!(Journal {
 
 #[wasm_bindgen(typescript_custom_section)]
 const PULL: &str = r#"
-export function pullOnce(state: StateCoordinator, io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions): Promise<import('./pull-ports').PullOnceResult>;
-export function recoverEntryStates(state: StateCoordinator, io: import('./pull-ports').PullIO, options: import('./pull-ports').PullOptions, ids: string[]): Promise<void>;
-export function hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
 export function recoverPendingWrites(io: {restoreFiles(): Promise<void>; intents(): Promise<string[]>; replay(id: string): Promise<void>}): Promise<void>;
 "#;
-#[wasm_bindgen(js_name=pullOnce,skip_typescript)]
-pub async fn pull_once(
-    state: &crate::coordinator::StateCoordinator,
-    io: Io,
-    options: JsValue,
-) -> Result<JsValue, JsValue> {
-    encode(
-        &PullService::new(state.0.clone(), &io, decode(options)?)
-            .pull_once()
-            .await?,
-    )
-}
-#[wasm_bindgen(js_name=recoverEntryStates,skip_typescript)]
-pub async fn recover(
-    state: &crate::coordinator::StateCoordinator,
-    io: Io,
-    options: JsValue,
-    ids: Vec<String>,
-) -> Result<(), JsValue> {
-    PullService::new(state.0.clone(), &io, decode(options)?)
-        .recover_entry_states(ids)
-        .await
-}
-#[wasm_bindgen(js_name=hasNewlyIncludedFiles,skip_typescript)]
-pub async fn included(io: Io) -> Result<bool, JsValue> {
-    has_newly_included_files(&io).await
-}
 #[wasm_bindgen(js_name=recoverPendingWrites,skip_typescript)]
 pub async fn replay(io: Io) -> Result<(), JsValue> {
     recover_pending_writes(&io).await

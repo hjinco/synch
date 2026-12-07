@@ -3,6 +3,7 @@ pub mod conflict;
 pub mod coordinator;
 pub mod local;
 pub mod mutation;
+pub mod operations;
 pub mod pull;
 pub mod push;
 pub mod reconcile;

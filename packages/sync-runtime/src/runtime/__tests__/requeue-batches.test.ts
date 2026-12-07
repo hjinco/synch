@@ -10,7 +10,7 @@ import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 
-describe("SyncPushService requeue and batches", () => {
+describe("Push requeue and batches", () => {
   it("rebases a newer local edit that lands while an older push is being accepted", async ({ store }) => {
     const path = "Folder/note.md";
     const baseHash = await hashBytes(encodeUtf8("base body"));

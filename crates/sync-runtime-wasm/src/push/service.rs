@@ -392,40 +392,42 @@ impl Commit for Adapter<'_> {
     }
 }
 
+use crate::operations::Operations;
 #[wasm_bindgen]
-#[derive(Default)]
-pub struct PushService {
-    uploads: Uploads,
-}
-
-#[wasm_bindgen]
-impl PushService {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
+impl Operations {
     #[wasm_bindgen(js_name=pushPending)]
     pub async fn push_pending(
         &self,
         state: &crate::coordinator::StateCoordinator,
-        io: Io,
-        cursor: u64,
+        host: &crate::operations::Host,
+        #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPush")]
+        open: js_sys::Function,
         limit: u64,
         priority: Vec<String>,
         concurrency: Option<f64>,
     ) -> Result<Summary, JsValue> {
         let workers = concurrency.map(|n| if n.is_finite() { n as usize } else { 1 });
-        let report = sync_runtime::push::service::PushService::new(cursor, priority, workers)
-            .push_pending(&Adapter {
-                writer: io.writer(),
-                uploads: &self.uploads,
-                vault: io.vault(),
-                state,
-                owners: io.owners(),
-                store: io.store(),
-                io,
-                limit,
+        let report = self
+            .core
+            .push(host, priority, workers, async || {
+                let pair = Array::from(
+                    &JsFuture::from(Promise::resolve(&open.call0(&JsValue::UNDEFINED)?)).await?,
+                );
+                let cursor = decode(&pair.get(0))?;
+                let io: Io = pair.get(1).unchecked_into();
+                Ok((
+                    cursor,
+                    Adapter {
+                        writer: io.writer(),
+                        uploads: &self.core.uploads,
+                        vault: io.vault(),
+                        state,
+                        owners: io.owners(),
+                        store: io.store(),
+                        io,
+                        limit,
+                    },
+                ))
             })
             .await?;
         Ok(encode(&report)?.unchecked_into())

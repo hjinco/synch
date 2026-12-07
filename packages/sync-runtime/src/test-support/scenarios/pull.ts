@@ -1,3 +1,4 @@
+import { testPull, type PullDeps } from "../operations";
 export { createVaultAdapter } from "../memory/recording-vault";
 export { createCommit, createRealtimeSession, encryptRemoteMetadata, remoteCommit, remotePage, remotePages, servePage, singlePageSession } from "../remote/entry-pages";
 import { createTestContentRuntime } from "../fixtures/content-runtime";
@@ -8,8 +9,7 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 
 
 
-import type { PullOnceResult } from "../../runtime/pull-service";
-import { SyncPullService, type SyncPullServiceDeps } from "../../runtime/pull-service";
+import type { PullOnceResult } from "../../wasm/pull-ports";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEventGateLike } from "../../vault/event-gate";
 
@@ -90,11 +90,11 @@ export function createEventGate(calls: string[][]): SyncEventGateLike {
 }
 
 export function createPullService(
-  store: NonNullable<ReturnType<SyncPullServiceDeps["getSyncStore"]>>,
-  vaultAdapter: SyncPullServiceDeps["vaultAdapter"],
-  options: Partial<Omit<SyncPullServiceDeps, "vaultAdapter">> = {},
+  store: NonNullable<ReturnType<PullDeps["getSyncStore"]>>,
+  vaultAdapter: PullDeps["vaultAdapter"],
+  options: Partial<Omit<PullDeps, "vaultAdapter">> = {},
 ) {
-  return new SyncPullService({
+  return testPull({
     vaultAdapter,
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
