@@ -12,7 +12,7 @@ use sync_runtime::{
     rules::PathRules,
 };
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, future_to_promise};
+use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 #[derive(Default)]
@@ -23,10 +23,6 @@ pub struct Operations {
     pub(crate) state: Rc<RefCell<Option<Coordinator>>>,
     pub(crate) disposal: RefCell<Option<Promise>>,
     rules: RefCell<Option<(String, Rc<operations::FileSelection>)>>,
-}
-
-async fn call(f: &Function) -> Result<JsValue, JsValue> {
-    JsFuture::from(Promise::resolve(&f.call0(&JsValue::UNDEFINED)?)).await
 }
 
 #[wasm_bindgen]
@@ -236,7 +232,7 @@ impl RuntimeContext {
     }
 
     // Reserve before returning to JS so later events and shutdown cannot overtake this work.
-    fn local<T>(
+    pub(crate) fn local<T>(
         self,
         rename: bool,
         work: impl AsyncFnOnce(&Self) -> Result<T, JsValue>,
@@ -311,19 +307,6 @@ impl Runtime for RuntimeContext {
         self.host.request_pull()
     }
 }
-
-#[wasm_bindgen(js_name=runLocal,skip_typescript)]
-pub fn run_local(ops: &Operations, host: &Host, work: Function, rename: bool) -> Promise {
-    future_to_promise(
-        ops.bind(host)
-            .local(rename, async move |_| call(&work).await),
-    )
-}
-
-#[wasm_bindgen(typescript_custom_section)]
-const TYPES: &str = r#"
-export function runLocal<T>(ops: Operations, host: import('./operation-ports').RuntimeIO, work: () => Promise<T>, rename: boolean): Promise<T>;
-"#;
 
 pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
     serde_json::from_str(&value.as_string().unwrap_or_default())

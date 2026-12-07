@@ -245,7 +245,7 @@ impl<I: Workspace> PullService<'_, I> {
         }
         let edits = self.edits(&batch.plans, &disk).await?;
         if !edits.is_empty() {
-            io.record(slot, &edits).await?;
+            io.record(&self.coordinator, slot, &edits).await?;
             return Ok(None);
         }
         for p in &batch.plans {

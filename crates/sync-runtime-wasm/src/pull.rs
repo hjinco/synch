@@ -1,6 +1,10 @@
 use js_sys::{Error, JSON, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
+use sync_runtime::{
+    coordinator::Coordinator,
+    local::events::{Change, Outcome},
+};
 use wasm_bindgen::prelude::*;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
@@ -51,8 +55,12 @@ extern "C" {
     fn claim(this: &Io, path: &str);
     #[wasm_bindgen(method, js_name=resetClaims)]
     fn reset_claims(this: &Io);
-    #[wasm_bindgen(method, catch, js_name=recordChanged)]
-    async fn record_changed(this: &Io, slot: usize, error: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=changedPaths)]
+    fn changed_paths(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=observePath)]
+    fn observe_path(this: &Io, slot: usize, path: &str) -> Result<crate::local::Io, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn queued(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn retry(this: &Io, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
@@ -137,7 +145,6 @@ methods!(Workspace {
     estimate(sizes: &[u64], paths: &[String]) -> f64;
     reserve(slot: usize, bytes: f64) -> ();
     hash(slot: usize, path: &str) -> Option<String>;
-    record(slot: usize, paths: &[String]) -> ();
     content(slot: usize, request: &Download<'_>) -> ();
     copy(slot: usize, path: &str, destination: &str) -> ();
     apply(slot: usize, application: &Application) -> AppliedFiles;
@@ -175,8 +182,19 @@ methods!(Workspace {
         self.claim(path)
     }
     fn reset_claims(&self) { self.reset_claims() }
-    async fn record_changed(&self, slot: usize, error: &JsValue) -> Result<(), JsValue> {
-        self.record_changed(slot, error).await.map(|_| ())
+    async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
+        for path in paths {
+            let io = self.observe_path(slot, path)?;
+            let outcome = crate::local::change::observe(state.clone(), io, path.clone(), Change::Pull, true).await?;
+            if matches!(outcome, Outcome::Queued { .. }) {
+                self.queued()?;
+            }
+        }
+        Ok(())
+    }
+    async fn record_changed(&self, state: &Coordinator, slot: usize, error: &JsValue) -> Result<(), JsValue> {
+        let paths: Vec<String> = decode(self.changed_paths(error)?)?;
+        self.record(state, slot, &paths).await
     }
     fn retry(&self, error: &JsValue) -> bool {
         self.retry(error)

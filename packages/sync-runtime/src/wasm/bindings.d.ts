@@ -4,10 +4,6 @@ export function preserveMerge(io: import('./recovery-ports').MergeIO, base: impo
 
 
 
-export function runLocal<T>(ops: Operations, host: import('./operation-ports').RuntimeIO, work: () => Promise<T>, rename: boolean): Promise<T>;
-
-
-
 export interface StateStore {
     owner(path: string): Promise<string | undefined>;
     path(id: string): Promise<string | undefined>;
@@ -44,6 +40,7 @@ export class Operations {
     excludedByDevice(path: string, rules: string): boolean;
     excludesUpload(path: string, rules: string, deferred: boolean): boolean;
     flushPush(io: import('./scheduler-ports').ConnectionIO): void;
+    handleLocalChange(host: import('./operation-ports').RuntimeIO, source: import('./local-ports').EventSource, event: import('./local-ports').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./local-ports').LocalChangeResult>;
     hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
     hasPendingConfig(host: import('./operation-ports').RuntimeIO): boolean;
     includes(path: string, rules: string): boolean;
@@ -162,7 +159,7 @@ export function normalizeFolders(entries: string, hidden: boolean, dir: string):
 
 export function normalizeVaultPath(path: string): string;
 
-export function observeChange(state: StateCoordinator, store: StateStore, io: import('./local-ports').EventIO, path: string, change: import('./local-ports').Change, local_only: boolean): Promise<import('./local-ports').Observed>;
+export function observeChange(state: StateCoordinator, io: import('./local-ports').EventIO, path: string, change: import('./local-ports').Change, local_only: boolean): Promise<import('./local-ports').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
@@ -199,7 +196,7 @@ export interface InitOutput {
     readonly normalizeConflictPolicy: (a: number, b: number) => [number, number];
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
-    readonly observeChange: (a: number, b: unknown, c: unknown, d: number, e: number, f: unknown, g: number) => [number, number, number];
+    readonly observeChange: (a: number, b: unknown, c: number, d: number, e: unknown, f: number) => [number, number, number];
     readonly operations_acceptRemote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly operations_active: (a: number) => number;
     readonly operations_applyPolicy: (a: number, b: unknown) => unknown;
@@ -216,6 +213,7 @@ export interface InitOutput {
     readonly operations_excludedByDevice: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly operations_excludesUpload: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly operations_flushPush: (a: number, b: unknown) => [number, number];
+    readonly operations_handleLocalChange: (a: number, b: unknown, c: unknown, d: unknown, e: number) => [number, number, number];
     readonly operations_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
     readonly operations_hasPendingConfig: (a: number, b: unknown) => [number, number, number];
     readonly operations_includes: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -289,7 +287,6 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
-    readonly runLocal: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

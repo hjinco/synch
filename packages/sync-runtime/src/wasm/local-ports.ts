@@ -22,7 +22,31 @@ export type Change =
 export type Observed = "ignored" | "untracked-delete" |
   { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
 
+export interface ChangedFile {
+  readBytes: () => Promise<Uint8Array>;
+  readonly stat?: LocalFileStat;
+  currentFile?: () => LocalFileStat & { path: string };
+}
+
+export type LocalChangeEvent =
+  | { operation: "create" | "modify"; path: string; file: ChangedFile }
+  | { operation: "delete"; path: string }
+  | { operation: "rename"; oldPath: string; path: string; fromIncluded: boolean; file: ChangedFile | null }
+  // A path watcher must inspect the filesystem in event order. Null skips the event.
+  | { operation: "watch"; path: string; inspect(): Promise<ChangedFile | "missing" | null> };
+
+export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
+
+export interface EventSource {
+  path(value: string): string;
+  open(file: ChangedFile | null): EventIO;
+  localOnly: boolean;
+  queued(event: Exclude<Observed, string>): void;
+}
+
 export interface EventIO extends PathIO {
+  owners: import("./bindings.js").StateStore;
+  dispose(): void;
   suppressed(path: string): boolean;
   reserve(): Promise<void>;
   read(): Promise<{ hash: string; stat: LocalFileStat | null } | null>;

@@ -288,7 +288,12 @@ impl Workspace for Vault {
     }
     fn claim(&self, _: &str) {}
     fn reset_claims(&self) {}
-    async fn record_changed(&self, _: usize, _: &String) -> Result<()> {
+    async fn record_changed(
+        &self,
+        _: &crate::coordinator::Coordinator,
+        _: usize,
+        _: &String,
+    ) -> Result<()> {
         Ok(())
     }
     fn retry(&self, e: &String) -> bool {
@@ -312,7 +317,12 @@ impl Workspace for Vault {
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
         Ok(self.owner(path).await?.and_then(|r| r.hash))
     }
-    async fn record(&self, _: usize, _: &[String]) -> Result<()> {
+    async fn record(
+        &self,
+        _: &crate::coordinator::Coordinator,
+        _: usize,
+        _: &[String],
+    ) -> Result<()> {
         panic!("unexpected edit")
     }
     async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {

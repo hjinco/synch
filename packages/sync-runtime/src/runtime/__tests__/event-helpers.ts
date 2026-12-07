@@ -1,7 +1,10 @@
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
-import { recordDuringPull, type LocalEventDeps } from "../local-events";
-import { testEvents } from "../../test-support/events";
+import { eventIO } from "../event-io";
+import { syncStateCoordinator } from "../../state/coordination";
+import { wasmRuntime } from "../../wasm/runtime";
+import { wasmPath } from "../../rules/wasm-path";
+import { testEvents, type LocalEventDeps } from "../../test-support/events";
 
 export function createRecorder(
   store: NonNullable<ReturnType<LocalEventDeps["getSyncStore"]>>,
@@ -32,10 +35,11 @@ export async function observePath(
 ) {
   const contentRuntime = createTestContentRuntime();
   try {
-    await recordDuringPull({
-      getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime,
+    const io = eventIO({
+      getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime,
       eventGate: { isSuppressed: () => true },
-    }, path, async () => { await read(); return null; });
+    }, store, null, async () => { await read(); return null; });
+    await wasmRuntime().observeChange(syncStateCoordinator(store), io, wasmPath(path), { operation: "pull" }, true);
   } finally {
     await contentRuntime.dispose();
   }

@@ -5,11 +5,13 @@ import { configIO } from "./config-io";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { wasmPath } from "../rules/wasm-path";
 import { foldVaultPath } from "../vault/path-aliases";
-import { lazyOperations, wasmRuntime } from "../wasm/runtime";
+import { lazyOperations } from "../wasm/runtime";
 import type { RuntimeIO } from "../wasm/operation-ports";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
+import { eventIO } from "./event-io";
+import type { EventSource } from "../wasm/local-ports";
 import { historyIO } from "./history-io";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
@@ -57,13 +59,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     getSyncStore: host.getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     contentRuntime: content,
-  };
-
-  const events = {
-    ...shared,
-    areSameFilePaths,
-    requireLocalStateForDelete: !!vaultAdapter.isExcludedPath,
-    eventGate,
   };
 
   const access = {
@@ -117,8 +112,19 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     requestPull: () => loop.requestPull(),
     config: () => configIO(host.requireStore(), rules, { ...pipeline, eventGate, vaultWriter: vaultAdapter }),
   };
-  const local = <T>(work: () => Promise<T>, rename = false) =>
-    wasmRuntime().runLocal(ops(), io, work, rename);
+  const events: EventSource = {
+    path: wasmPath,
+    localOnly: !!vaultAdapter.isExcludedPath,
+    open(file) {
+      const store = host.getStore();
+      if (!store) throw new Error("Sync store is not initialized.");
+      return eventIO({ contentRuntime: content, getRemoteVaultKey: shared.getRemoteVaultKey, areSameFilePaths, eventGate }, store, file);
+    },
+    queued(change) {
+      deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
+      host.notifyLocalChange();
+    },
+  };
 
   const push = bindPush(ops, {
     ...pipeline,
@@ -164,7 +170,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   const history = historyIO({ ...pipeline, connection: loop.connection, getStore: host.requireStore });
 
   return {
-    activity, history, local, loop, events, includes, ops,
+    activity, history, loop, includes, ops, io, events,
     listBlocked: push.listBlockedSyncFiles,
     reconcile: () => ops().reconcile(io),
     reapplyConfig: () => ops().reapply(io),

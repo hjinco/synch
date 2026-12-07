@@ -1,5 +1,6 @@
 #![allow(async_fn_in_trait)]
 use super::*;
+use crate::coordinator::Coordinator;
 
 pub trait SelectionStore {
     type Error;
@@ -23,7 +24,7 @@ pub trait Store: SelectionStore {
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
     async fn save_markers(&self, files: &[Marker]) -> Result<(), Self::Error>;
     async fn remove_markers(&self, ids: &[String]) -> Result<(), Self::Error>;
-    async fn recover(&self, state: &crate::coordinator::Coordinator) -> Result<(), Self::Error>;
+    async fn recover(&self, state: &Coordinator) -> Result<(), Self::Error>;
 }
 pub trait Listing: Store {
     async fn authorize(&self) -> Result<(), Self::Error>;
@@ -46,14 +47,24 @@ pub trait Workspace: Listing {
     async fn conflict_path(&self, path: &str, collision: bool) -> Result<String, Self::Error>;
     fn claim(&self, path: &str);
     fn reset_claims(&self);
-    async fn record_changed(&self, slot: usize, error: &Self::Error) -> Result<(), Self::Error>;
+    async fn record_changed(
+        &self,
+        state: &Coordinator,
+        slot: usize,
+        error: &Self::Error,
+    ) -> Result<(), Self::Error>;
     fn retry(&self, error: &Self::Error) -> bool;
     fn stale(&self) -> Self::Error;
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
     fn release(&self, slot: usize);
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error>;
-    async fn record(&self, slot: usize, paths: &[String]) -> Result<(), Self::Error>;
+    async fn record(
+        &self,
+        state: &Coordinator,
+        slot: usize,
+        paths: &[String],
+    ) -> Result<(), Self::Error>;
     async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), Self::Error>;
     async fn merge(
         &self,

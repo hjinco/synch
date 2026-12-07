@@ -225,7 +225,9 @@ impl<I: Workspace> PullService<'_, I> {
                 // Recording a concurrent local edit takes the same path lock.
                 drop(guard);
                 if let Err(error) = &result {
-                    self.io.record_changed(slot, error).await?;
+                    self.io
+                        .record_changed(&self.coordinator, slot, error)
+                        .await?;
                 }
                 result
             });

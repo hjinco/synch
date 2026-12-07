@@ -6,7 +6,7 @@ import { downloadSizes } from "../content-storage/sizes";
 import { decryptSyncMetadata } from "../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
-import { recordDuringPull } from "./local-events";
+import { eventIO } from "./event-io";
 import { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import type { PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
@@ -29,20 +29,16 @@ function createPullIO(
     if (!value) throw new Error("Missing pull reservation");
     return value;
   };
-  const record = async (slot: number, paths: string[]) => {
-    const events = {
-      getSyncStore: () => store, areSameFilePaths: vault.areSameFilePaths?.bind(vault),
-      requireLocalStateForDelete: true, getRemoteVaultKey: () => deps.getRemoteVaultKey(),
-      contentRuntime: deps.contentRuntime,
-    };
-    for (const path of paths) {
-      if (await recordDuringPull(events, path, () => diskHash(deps, path, payload(slot).reservation))) {
-        deps.onLocalMutationQueued?.();
-      }
-    }
+  const events = {
+    contentRuntime: deps.contentRuntime,
+    getRemoteVaultKey: () => deps.getRemoteVaultKey(),
+    areSameFilePaths: vault.areSameFilePaths?.bind(vault),
   };
   return {
-    ...selection, check, record,
+    ...selection, check,
+    observePath: (slot, path) => eventIO(events, store, null, () => diskHash(deps, path, payload(slot).reservation)),
+    queued: () => deps.onLocalMutationQueued?.(),
+    changedPaths: error => error instanceof LocalFilesChangedError ? error.paths : [],
     cursor: async () => unsigned(await store.getCursor()),
     checkpoint: cursor => store.setCursor(unsigned(cursor)),
     entry: id => store.getEntryById(id),
@@ -124,9 +120,6 @@ function createPullIO(
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
     apply: (slot, app) => applyPull(deps, store, recovery, payload(slot), app, check),
-    recordChanged: async (slot, error) => {
-      if (error instanceof LocalFilesChangedError) await record(slot, error.paths);
-    },
   };
 }
 

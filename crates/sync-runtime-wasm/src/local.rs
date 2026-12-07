@@ -1,9 +1,11 @@
+pub(crate) mod change;
+
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
     local::{
         Paths,
-        events::{self, Events},
+        events::{self, Events, Observer},
     },
     mutation::*,
     reconcile::{Entry, Listed, Scan},
@@ -31,6 +33,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 
 #[wasm_bindgen]
 extern "C" {
+    #[derive(Clone)]
     pub type Io;
     #[wasm_bindgen(method,catch,js_name=applyBatch)]
     async fn apply_batch(this: &Io, batch: JsValue) -> Result<JsValue, JsValue>;
@@ -113,26 +116,3 @@ methods!(Observer {
 }
     fn suppressed(&self, path: &str) -> Result<bool, JsValue> { self.suppressed(path) }
 );
-use events::Observer;
-
-#[wasm_bindgen(js_name=observeChange,unchecked_return_type="Promise<import('./local-ports').Observed>")]
-pub fn observe_change(
-    state: &crate::coordinator::StateCoordinator,
-    store: crate::coordinator::Io,
-    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').EventIO")] io: Io,
-    path: String,
-    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').Change")] change: JsValue,
-    local_only: bool,
-) -> Result<js_sys::Promise, JsValue> {
-    let work = events::observe(
-        state.0.clone(),
-        store,
-        io,
-        path,
-        decode(change)?,
-        local_only,
-    )?;
-    Ok(wasm_bindgen_futures::future_to_promise(async move {
-        encode(&work.await?)
-    }))
-}

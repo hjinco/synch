@@ -220,6 +220,28 @@ describe("SyncRuntime", () => {
     await syncRuntime.dispose();
   });
 
+  it("records the file returned by a watcher and ignores an empty observation", async ({ store }) => {
+    const notify = vi.fn();
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
+    syncRuntime.setStore(store);
+    syncRuntime.registerVaultEvents();
+    const events = changeSource.requireContext();
+    try {
+      await expect(events.handleLocalChange({
+        operation: "watch", path: "skipped.md", inspect: async () => null,
+      })).resolves.toBe("ignored");
+      const bytes = encodeUtf8("from watch");
+      await expect(events.handleLocalChange({
+        operation: "watch", path: "note.md",
+        inspect: async () => ({ readBytes: async () => bytes }),
+      })).resolves.toBe("queued");
+      expect(notify).toHaveBeenCalledOnce();
+      expect(await store.listDirtyEntries()).toMatchObject([{ op: "upsert", hash: await hashBytes(bytes) }]);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("rejects late watcher events after disposal", async () => {
     const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.registerVaultEvents();

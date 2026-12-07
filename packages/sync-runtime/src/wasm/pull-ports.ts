@@ -101,14 +101,15 @@ export interface PullIO extends SelectionIO {
   conflictPath(path: string, collision: boolean): Promise<string>;
   claim(path: string): void;
   resetClaims(): void;
-  recordChanged(slot: number, error: unknown): Promise<void>;
+  changedPaths(error: unknown): readonly string[];
   retry(error: unknown): boolean;
   stale(): Error;
   estimate(sizes: number[], paths: string[]): Promise<number>;
   reserve(slot: number, bytes: number): Promise<void>;
   release(slot: number): void;
   hash(slot: number, path: string): Promise<string | null>;
-  record(slot: number, paths: string[]): Promise<void>;
+  observePath(slot: number, path: string): import("./local-ports").EventIO;
+  queued(): void;
   content(slot: number, plan: Download): Promise<void>;
   merge(slot: number, id: string, pending: Pending, base: Base, merge: MergeBytes): Promise<"local" | "remote-text" | "keep-source" | null>;
   policy(): string;

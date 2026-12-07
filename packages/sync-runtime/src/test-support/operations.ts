@@ -29,10 +29,15 @@ function state(store: object | null) {
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
 export function replayJournal(store: object, journal: Journal) {
-  const { Operations, runLocal } = wasmRuntime();
+  const { Operations } = wasmRuntime();
   const ops = new Operations();
   ops.attachState(state(store));
-  return runLocal(ops, { ...isolatedHost, journal: () => journal }, async () => {}, false);
+  return ops.handleLocalChange({ ...isolatedHost, journal: () => journal }, {
+    path: value => value,
+    localOnly: false,
+    open: () => { throw new Error("Unexpected event"); },
+    queued: () => { throw new Error("Unexpected mutation"); },
+  }, { operation: "delete", path: "" }, () => false);
 }
 
 export function testPush(deps: PushDeps & { scan?: ScanDeps }) {

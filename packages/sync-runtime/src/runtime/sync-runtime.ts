@@ -1,6 +1,5 @@
 import { wasmPath } from "../rules/wasm-path";
 import { syncStateCoordinator } from "../state/coordination";
-import { recordChange } from "./local-events";
 import type {
   DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor,
   SyncDeletedEntriesPage,
@@ -111,18 +110,8 @@ export class SyncRuntime {
 
   registerVaultEvents(): void {
     this.deps.changeSource.start({
-      handleLocalChange: async (event, isCurrent) => {
-        this.services.ops().assertOpen();
-        // A rename must claim the original entry before recovery rebases its revision.
-        return this.services.local(async () => {
-          if (isCurrent && !isCurrent()) return "ignored";
-          const change = await recordChange(this.services.events, event);
-          if (typeof change === "string") return change;
-          this.deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
-          this.notifyLocalChange();
-          return "queued";
-        }, event.operation === "rename");
-      },
+      handleLocalChange: async (event, isCurrent) =>
+        this.services.ops().handleLocalChange(this.services.io, this.services.events, event, isCurrent),
       hasActiveRemoteVaultSession: () => !this.services.ops().disposed && this.deps.hasActiveRemoteVaultSession(),
       onError: (error, event) => {
         if (event) this.deps.diagnostics.record({
