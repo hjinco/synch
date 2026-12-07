@@ -1,10 +1,11 @@
 mod scan;
+use crate::rules::path as valid;
 use crate::{
     coordinator::StateCoordinator,
     local::{decode, encode},
     pull,
 };
-use js_sys::{Function, Promise};
+use js_sys::{Function, JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::{
@@ -93,50 +94,68 @@ impl Operations {
         })
     }
 
-    pub fn includes(&self, path: &str, rules: String) -> Result<bool, JsValue> {
-        Ok(self.cached(rules)?.rules.select(path, false).included)
-    }
-    #[wasm_bindgen(js_name=excludedByDevice)]
-    pub fn excluded_by_device(&self, path: &str, rules: String) -> Result<bool, JsValue> {
+    pub fn includes(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
         Ok(self
             .cached(rules)?
             .rules
-            .select(path, false)
+            .select(&valid(path)?, false)
+            .included)
+    }
+    #[wasm_bindgen(js_name=excludedByDevice)]
+    pub fn excluded_by_device(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
+        let path = valid(path)?;
+        Ok(self
+            .cached(rules)?
+            .rules
+            .select(&path, false)
             .excluded_by_device)
     }
     #[wasm_bindgen(js_name=excludesUpload)]
     pub fn excludes_upload(
         &self,
-        path: &str,
+        path: &JsString,
         rules: String,
         deferred: bool,
     ) -> Result<bool, JsValue> {
-        Ok(self.cached(rules)?.excludes_upload(path, deferred))
+        Ok(self.cached(rules)?.excludes_upload(&valid(path)?, deferred))
     }
     #[wasm_bindgen(js_name=acceptRemote)]
-    pub fn accept_remote(&self, path: &str, rules: String, deleted: bool) -> Result<bool, JsValue> {
+    pub fn accept_remote(
+        &self,
+        path: &JsString,
+        rules: String,
+        deleted: bool,
+    ) -> Result<bool, JsValue> {
+        let path = valid(path)?;
         Ok(self
             .cached(rules)?
             .rules
-            .select(path, deleted)
+            .select(&path, deleted)
             .accept_remote)
     }
     #[wasm_bindgen(js_name=preferRemote)]
-    pub fn prefer_remote(&self, path: &str, rules: String) -> Result<bool, JsValue> {
-        Ok(self.cached(rules)?.rules.select(path, false).prefer_remote)
+    pub fn prefer_remote(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
+        Ok(self
+            .cached(rules)?
+            .rules
+            .select(&valid(path)?, false)
+            .prefer_remote)
     }
+    /// Folds `path` with the host's case folding before checking its aliases.
     #[wasm_bindgen(js_name=checkAlias)]
     pub fn check_alias(
         &self,
-        folded: &str,
+        path: &JsString,
         rules: String,
         #[wasm_bindgen(unchecked_param_type = "(path: string) => string")] fold: &Function,
     ) -> Result<bool, JsValue> {
-        self.cached(rules)?.check_alias(folded, |dir| {
-            fold.call1(&JsValue::UNDEFINED, &dir.into())?
+        let fold = |value: &str| -> Result<String, JsValue> {
+            fold.call1(&JsValue::UNDEFINED, &value.into())?
                 .as_string()
                 .ok_or_else(|| js_sys::Error::new("Invalid folded path").into())
-        })
+        };
+        let folded = fold(&valid(path)?)?;
+        self.cached(rules)?.check_alias(&folded, |dir| fold(dir))
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<import('./local-ports').ScanResult>")]
     pub fn reconcile(&self, host: &Host) -> Result<Promise, JsValue> {

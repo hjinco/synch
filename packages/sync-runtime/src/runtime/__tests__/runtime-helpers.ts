@@ -1,8 +1,8 @@
 import { vi } from "vitest";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createToken, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import type { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";

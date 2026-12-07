@@ -4,8 +4,8 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createPushService } from "../../runtime/__tests__/helpers";
 import { pathRules } from "../../test-support/rules";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import {
   collectConflicts,
   createBlobClient,

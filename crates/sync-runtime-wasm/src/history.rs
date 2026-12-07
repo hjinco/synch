@@ -1,3 +1,4 @@
+use crate::rules::path as valid;
 use crate::{
     connection::{Io as Connection, Socket, start},
     crypto::SyncCipher,
@@ -5,7 +6,7 @@ use crate::{
     operations::Operations,
     scheduler::Run,
 };
-use js_sys::{Error, Promise, Reflect, Uint8Array};
+use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -250,7 +251,7 @@ impl Operations {
     pub fn list_versions_for_path(
         &self,
         io: Io,
-        path: String,
+        path: JsString,
         #[wasm_bindgen(
             unchecked_param_type = "import('../history-contracts').EntryVersionPageCursor | null"
         )]
@@ -259,6 +260,7 @@ impl Operations {
     ) -> Promise {
         let run = self.run(io.connection());
         start(async move {
+            let path = valid(&path)?;
             encode(&list_versions(&io.store()?, &run, path, decode(before)?, decode(limit)?).await?)
         })
     }
@@ -267,10 +269,11 @@ impl Operations {
     pub async fn preview_version(
         &self,
         io: Io,
-        path: String,
+        path: JsString,
         #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').EntryVersion")]
         version: JsValue,
     ) -> Result<JsValue, JsValue> {
+        let path = valid(&path)?;
         let entry = active(io.store()?.entry(&path).await?).map_err(Error::new)?;
         render(
             &io,
@@ -280,9 +283,10 @@ impl Operations {
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('../history-contracts').SyncEntryVersionPreview>")]
-    pub fn preview_deleted(&self, io: Io, id: String, fallback: String) -> Promise {
+    pub fn preview_deleted(&self, io: Io, id: String, fallback: JsString) -> Promise {
         let run = self.run(io.connection());
         start(async move {
+            let fallback = valid(&fallback)?;
             let version = run
                 .with_session(async |session| latest(&session, &id).await)
                 .await?;
@@ -318,10 +322,11 @@ impl Operations {
     pub async fn restore_version_for_path(
         &self,
         io: Io,
-        path: String,
+        path: JsString,
         #[wasm_bindgen(unchecked_param_type = "import('../history-contracts').EntryVersion")]
         version: JsValue,
     ) -> Result<(), JsValue> {
+        let path = valid(&path)?;
         let run = self.run(io.connection());
         run.runtime()
             .history_mutation(async || {

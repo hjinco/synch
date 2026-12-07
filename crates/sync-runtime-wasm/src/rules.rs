@@ -1,75 +1,119 @@
+use js_sys::{Array, JsString, Object};
 use sync_runtime::rules as core;
 use wasm_bindgen::prelude::*;
 
+use crate::local::decode;
+
+// wasm-bindgen replaces unpaired UTF-16 surrogates with U+FFFD. Never let
+// that conversion redirect a vault operation to a different file.
+pub(crate) fn path(value: &JsString) -> Result<String, JsValue> {
+    if !value.is_valid_utf16() {
+        return Err(js_sys::Error::new("Invalid Unicode in vault path").into());
+    }
+    Ok(value.into())
+}
+
 #[wasm_bindgen(js_name = shouldSyncPath)]
-pub fn should_sync_path(path: &str, rules: &str, dir: &str) -> Result<bool, JsError> {
-    Ok(serde_json::from_str::<core::FileRules>(rules)?.includes(path, dir))
+pub fn should_sync_path(
+    path: &JsString,
+    #[wasm_bindgen(unchecked_param_type = "import('./rule-ports').SyncFileRules")] rules: JsValue,
+    dir: &JsString,
+) -> Result<bool, JsValue> {
+    Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
 }
 
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
-pub fn should_sync_config(path: &str, rules: &str, dir: &str) -> Result<bool, JsError> {
-    Ok(serde_json::from_str::<core::ConfigRules>(rules)?.includes(path, dir))
+pub fn should_sync_config(
+    path: &JsString,
+    #[wasm_bindgen(unchecked_param_type = "import('./rule-ports').VaultConfigSyncRules")]
+    rules: JsValue,
+    dir: &JsString,
+) -> Result<bool, JsValue> {
+    Ok(decode::<core::ConfigRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
 }
 
-#[wasm_bindgen(js_name = classifySyncPath)]
-pub fn classify(path: &str, dir: &str) -> String {
-    match core::classify(path, dir) {
-        core::PathClass::Normal => "normal",
-        core::PathClass::ReservedNeverSync => "reserved-never-sync",
-        core::PathClass::ReservedConfigManaged => "reserved-config-managed",
-    }
-    .into()
+#[wasm_bindgen(
+    js_name = classifySyncPath,
+    unchecked_return_type = "'normal' | 'reserved-never-sync' | 'reserved-config-managed'"
+)]
+pub fn classify(path: &JsString, dir: &JsString) -> Result<String, JsValue> {
+    Ok(
+        match core::classify(&self::path(path)?, &self::path(dir)?) {
+            core::PathClass::Normal => "normal",
+            core::PathClass::ReservedNeverSync => "reserved-never-sync",
+            core::PathClass::ReservedConfigManaged => "reserved-config-managed",
+        }
+        .into(),
+    )
 }
 
 #[wasm_bindgen(js_name = isForbiddenVaultPath)]
-pub fn forbidden(path: &str, dir: &str) -> bool {
-    core::forbidden(path, dir)
+pub fn forbidden(path: &JsString, dir: &JsString) -> Result<bool, JsValue> {
+    Ok(core::forbidden(&self::path(path)?, &self::path(dir)?))
 }
 
 #[wasm_bindgen(js_name = normalizeVaultPath)]
-pub fn normalize(path: &str) -> String {
-    core::normalize(path).into()
+pub fn normalize(path: &JsString) -> Result<String, JsValue> {
+    Ok(core::normalize(&self::path(path)?).into())
 }
 
 #[wasm_bindgen(js_name = pathHasHiddenSegment)]
-pub fn hidden(path: &str) -> bool {
-    core::hidden(path)
+pub fn hidden(path: &JsString) -> Result<bool, JsValue> {
+    Ok(core::hidden(&self::path(path)?))
 }
 
 #[wasm_bindgen(js_name = isPathUnderFolders)]
-pub fn under(path: &str, folders: &str) -> Result<bool, JsError> {
-    Ok(core::under(
-        path,
-        &serde_json::from_str::<Vec<String>>(folders)?,
-    ))
+pub fn under(path: &JsString, folders: Vec<JsString>) -> Result<bool, JsValue> {
+    let folders = folders
+        .iter()
+        .map(self::path)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(core::under(&self::path(path)?, &folders))
 }
 
+/// Keeps distinct folders of the requested kind in the host locale's order,
+/// dropping any folder under another.
 #[wasm_bindgen(js_name = normalizeFolders)]
-pub fn folders(entries: &str, hidden: bool, dir: &str) -> Result<String, JsError> {
-    super::plan(entries, |paths: Vec<String>| {
-        core::normalize_folders(&paths, hidden, dir)
-    })
-}
-
-#[wasm_bindgen(js_name = pruneFolders)]
-pub fn prune(entries: &str) -> Result<String, JsError> {
-    super::plan(entries, core::prune)
+pub fn folders(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] entries: JsValue,
+    hidden: bool,
+    dir: &JsString,
+) -> Result<Vec<String>, JsValue> {
+    let entries: Vec<String> = match entries.dyn_into::<Array>() {
+        Ok(entries) => entries
+            .iter()
+            .filter_map(|entry| entry.dyn_into::<JsString>().ok())
+            .map(|entry| self::path(&entry))
+            .collect::<Result<_, _>>()?,
+        Err(_) => Vec::new(),
+    };
+    let mut paths = core::normalize_folders(&entries, hidden, &self::path(dir)?);
+    let (locales, options) = (Array::new(), Object::new());
+    paths.sort_by(|a, b| {
+        JsString::from(a.as_str())
+            .locale_compare(b, &locales, &options)
+            .cmp(&0)
+    });
+    Ok(core::prune(paths))
 }
 
 #[wasm_bindgen(js_name = isImagePath)]
-pub fn image(path: &str) -> bool {
-    core::image(path)
+pub fn image(path: &JsString) -> Result<bool, JsValue> {
+    Ok(core::image(&self::path(path)?))
 }
 
-#[wasm_bindgen(js_name = getConflictOriginalPath)]
-pub fn original(path: &str) -> Option<String> {
-    core::conflict_original(path)
+#[wasm_bindgen(js_name = getConflictOriginalPath, unchecked_return_type = "string | null")]
+pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
+    Ok(core::conflict_original(&self::path(path)?).map_or(JsValue::NULL, Into::into))
 }
 
-#[wasm_bindgen(js_name = normalizeConflictPolicy)]
-pub fn conflict_policy(value: &str) -> String {
+#[wasm_bindgen(
+    js_name = normalizeSyncConflictPolicy,
+    unchecked_return_type = "import('./rule-ports').SyncConflictPolicy"
+)]
+pub fn conflict_policy(#[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue) -> String {
     use sync_runtime::conflict::Policy;
-    match core::conflict_policy(value) {
+    match core::conflict_policy(&value.as_string().unwrap_or_default()) {
         Policy::PreferRemote => "prefer-remote",
         Policy::ConflictCopy => "conflict-copy",
     }

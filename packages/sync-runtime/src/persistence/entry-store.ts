@@ -195,5 +195,10 @@ export abstract class EntryStore implements SyncEntryTables {
 
 /** Sync progress over records, for stores that recount them. */
 export function countEntryProgress(records: EntryRecord[]): SyncProgressCounts {
-  return wasmRuntime().countEntryProgress(records);
+  const query = new (wasmRuntime().EntryQuery)("progress");
+  try {
+    return query.answer([records]) as SyncProgressCounts;
+  } finally {
+    query.free();
+  }
 }

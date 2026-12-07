@@ -1,4 +1,3 @@
-import { wasmPath } from "../rules/wasm-path";
 import type { VaultPathPolicyRules } from "../rules/types";
 import { lazyOperations } from "../wasm/runtime";
 
@@ -8,9 +7,9 @@ export function pathRules(rules: VaultPathPolicyRules) {
   const ops = lazyOperations();
   const json = () => JSON.stringify(rules);
   return {
-    includes: (path: string) => ops().includes(wasmPath(path), json()),
-    excludedByDevice: (path: string) => ops().excludedByDevice(wasmPath(path), json()),
-    acceptRemote: (path: string, deleted = false) => ops().acceptRemote(wasmPath(path), json(), deleted),
-    preferRemote: (path: string) => ops().preferRemote(wasmPath(path), json()),
+    includes: (path: string) => ops().includes(path, json()),
+    excludedByDevice: (path: string) => ops().excludedByDevice(path, json()),
+    acceptRemote: (path: string, deleted = false) => ops().acceptRemote(path, json(), deleted),
+    preferRemote: (path: string) => ops().preferRemote(path, json()),
   };
 }

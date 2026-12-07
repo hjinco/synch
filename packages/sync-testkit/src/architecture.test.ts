@@ -129,7 +129,7 @@ const runtimeGraph = packageGraph(src);
 const clientGraph = packageGraph(client);
 const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
 const decisions = new Set([
-  "wasm/runtime.ts", "wasm/values.ts", "wasm/bindings.js",
+  "wasm/runtime.ts", "wasm/values.ts", "wasm/bindings.js", "wasm/rule-ports.ts",
   "entries.ts", "rules.ts",
   ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/")),
 ]);

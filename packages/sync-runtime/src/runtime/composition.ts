@@ -36,7 +36,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
-  const includes = (path: string) => ops().includes(wasmPath(path), rules());
+  const includes = (path: string) => ops().includes(path, rules());
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
     getBaselineProgress: async () => await host.getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
@@ -49,12 +49,12 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
   const isExcludedAlias = (path: string) => {
     if (!resolvePath) return false;
-    if (!ops().checkAlias(foldVaultPath(wasmPath(path)), rules(), foldVaultPath)) return false;
+    if (!ops().checkAlias(path, rules(), foldVaultPath)) return false;
     return !includes(path) || resolvePath(path).then(stored => !includes(stored));
   };
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&
-    ops().excludedByDevice(wasmPath(path), rules());
+    ops().excludedByDevice(path, rules());
   const shared = {
     getSyncStore: host.getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
@@ -74,7 +74,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     blobClient: blobs,
     onConflict: (event: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
   };
-  const preferRemote = (path: string) => ops().preferRemote(wasmPath(path), rules());
+  const preferRemote = (path: string) => ops().preferRemote(path, rules());
   const pull = bindPull(ops, {
     ...pipeline,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
@@ -83,7 +83,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
-      ops().acceptRemote(wasmPath(path), rules(), deleted),
+      ops().acceptRemote(path, rules(), deleted),
     shouldUseLatestRemoteVersion: preferRemote,
     eventGate,
     vaultAdapter,
@@ -130,7 +130,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     ...pipeline,
     getDeviceFileRulesVersion: () => ops().version,
     fileReader: vaultAdapter,
-    isDeviceFileExcluded: path => ops().excludesUpload(wasmPath(path), rules(), !!host.getStore()?.deferredFiles),
+    isDeviceFileExcluded: path => ops().excludesUpload(path, rules(), !!host.getStore()?.deferredFiles),
     isExcludedAlias,
     lookupFile,
     conflictFileWriter: vaultAdapter,

@@ -1,6 +1,6 @@
 import { testPull } from "../test-support/operations";
-import { DEFAULT_SYNC_FILE_RULES } from "../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/vault-config-rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../rules/policy";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 import { describe, expect, vi } from "vitest";
 import { createDeferred } from "../test-support/clock/deferred";
 import { useTestTimers } from "../test-support/clock/timers";

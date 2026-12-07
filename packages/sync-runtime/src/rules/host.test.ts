@@ -72,4 +72,7 @@ it("rejects unpaired UTF-16 surrogates before Wasm can alias another vault path"
   expect(() => getConflictOriginalPath("\uD800.sync-conflict-20261207-120000.md")).toThrow(
     "Invalid Unicode in vault path",
   );
+  const selection = pathRules(rules);
+  expect(() => selection.includes("\uD800.md")).toThrow("Invalid Unicode in vault path");
+  expect(() => selection.acceptRemote("\uDC00.md")).toThrow("Invalid Unicode in vault path");
 });

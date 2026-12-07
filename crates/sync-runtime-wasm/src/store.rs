@@ -3,7 +3,7 @@
 //! transaction.
 
 use crate::local::{decode, encode};
-use sync_runtime::store::{Plan, Query, Record, count};
+use sync_runtime::store::{Plan, Query};
 use wasm_bindgen::prelude::*;
 
 fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
@@ -69,15 +69,4 @@ impl EntryQuery {
     ) -> Result<JsValue, JsValue> {
         encode(&self.0.answer(decode(rows)?).map_err(invalid)?)
     }
-}
-
-#[wasm_bindgen(
-    js_name = countEntryProgress,
-    unchecked_return_type = "import('../store/records').SyncProgressCounts"
-)]
-pub fn count_entry_progress(
-    #[wasm_bindgen(unchecked_param_type = "import('../store/entry-record').EntryRecord[]")]
-    records: JsValue,
-) -> Result<JsValue, JsValue> {
-    encode(&count(&decode::<Vec<Record>>(records)?))
 }

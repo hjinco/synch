@@ -1,4 +1,3 @@
-import { wasmPath } from "../rules/wasm-path";
 import { syncStateCoordinator } from "../state/coordination";
 import type {
   DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor,
@@ -199,18 +198,18 @@ export class SyncRuntime {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEntryVersionsPage | null> {
-    return await this.services.ops().listEntryVersionsForPath(this.services.history, wasmPath(path), before, limit);
+    return await this.services.ops().listEntryVersionsForPath(this.services.history, path, before, limit);
   }
 
   async previewEntryVersionForPath(
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.ops().previewEntryVersionForPath(this.services.history, wasmPath(path), version);
+    return await this.services.ops().previewEntryVersionForPath(this.services.history, path, version);
   }
 
   async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    await this.services.ops().restoreEntryVersionForPath(this.services.history, wasmPath(path), version);
+    await this.services.ops().restoreEntryVersionForPath(this.services.history, path, version);
   }
 
   async listDeletedEntries(
@@ -236,7 +235,7 @@ export class SyncRuntime {
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.ops().previewDeletedEntry(this.services.history, entryId, wasmPath(fallbackPath));
+    return await this.services.ops().previewDeletedEntry(this.services.history, entryId, fallbackPath);
   }
 
   async waitForLocalMutationWork(): Promise<void> {

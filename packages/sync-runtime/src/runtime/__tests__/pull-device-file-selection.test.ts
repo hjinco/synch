@@ -1,7 +1,7 @@
 import { testScan, testPull, testPush } from "../../test-support/operations";
 import { pathRules } from "../../test-support/rules";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
