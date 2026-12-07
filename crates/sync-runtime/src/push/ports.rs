@@ -51,6 +51,15 @@ pub struct MetadataContext {
 }
 
 impl MetadataContext {
+    pub fn context(&self) -> crate::mutation::Context<'_> {
+        crate::mutation::Context {
+            entry_id: &self.entry_id,
+            revision: self.revision,
+            op: self.op,
+            blob_id: self.blob_id.as_deref(),
+        }
+    }
+
     pub fn for_base(
         entry_id: &str,
         op: Operation,

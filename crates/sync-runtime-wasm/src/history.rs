@@ -1,5 +1,6 @@
 use crate::{
     connection::{Io as Connection, Socket, start},
+    crypto::SyncCipher,
     local::{decode, encode},
     operations::Operations,
     scheduler::Run,
@@ -15,8 +16,10 @@ extern "C" {
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn connection(this: &Io) -> Connection;
+    #[wasm_bindgen(method, catch, js_name=store)]
+    fn store_io(this: &Io) -> Result<store::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn store(this: &Io) -> Result<store::Io, JsValue>;
+    fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn download(this: &Io, blob: &str, hash: JsValue) -> Result<Uint8Array, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -35,33 +38,71 @@ extern "C" {
     async fn purge(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
 }
 
-methods!(Reader {
-    decrypt(cipher: &str, context: Context<'_>) -> Metadata;
-}
+impl Reader for Io {
     type Error = JsValue;
-);
+    async fn decrypt(&self, envelope: &str, context: Context<'_>) -> Result<Metadata, JsValue> {
+        let metadata = self.cipher()?.open(envelope, &context).await?;
+        Ok(Metadata {
+            path: metadata.path,
+            hash: metadata.hash,
+        })
+    }
+}
+
+impl Io {
+    fn store(&self) -> Result<store::Store, JsValue> {
+        Ok(store::Store {
+            io: self.store_io()?,
+            cipher: self.cipher()?,
+        })
+    }
+}
 
 mod store {
-    use super::{Active, Context, Errors, Local, Prepare, decode, encode};
+    use super::{Active, Context, Errors, Local, Prepare, SyncCipher, decode, encode};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
     extern "C" {
         pub type Io;
     }
-    impl Errors for Io {
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(method, catch, js_name = dirty)]
+        async fn dirty_js(this: &Io, id: JsValue) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(method, catch, js_name = entry)]
+        async fn entry_js(this: &Io, path: JsValue) -> Result<JsValue, JsValue>;
+    }
+
+    /// Restores reseal metadata with the vault cipher. The store supplies rows.
+    pub struct Store {
+        pub io: Io,
+        pub cipher: SyncCipher,
+    }
+    impl Errors for Store {
         type Error = JsValue;
         fn invalid(message: &str) -> JsValue {
             js_sys::Error::new(message).into()
         }
     }
-    methods!(Local {
-        entry(path: &str) -> Option<Active>;
-    });
-    methods!(Prepare {
-        dirty(id: &str) -> bool;
-        reseal(cipher: &str, source: Context<'_>, target: Context<'_>) -> String;
-    });
+    impl Local for Store {
+        async fn entry(&self, path: &str) -> Result<Option<Active>, JsValue> {
+            decode(self.io.entry_js(encode(&path)?).await?)
+        }
+    }
+    impl Prepare for Store {
+        async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
+            decode(self.io.dirty_js(encode(&id)?).await?)
+        }
+        async fn reseal(
+            &self,
+            envelope: &str,
+            source: Context<'_>,
+            target: Context<'_>,
+        ) -> Result<String, JsValue> {
+            self.cipher.rebind(envelope, &source, &target).await
+        }
+    }
 }
 
 pub(crate) struct Session {

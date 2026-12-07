@@ -1,9 +1,10 @@
-use super::{Reader, decode, encode, get};
+use super::{decode, encode};
+use crate::crypto::SyncCipher;
 use crate::operations::Operations;
 use js_sys::{Array, Error};
 use sync_runtime::push::{
     blocked::{self, Blocked, Reason, Remote},
-    ports::{BlockedStore, MetadataContext, MetadataReader},
+    ports::BlockedStore,
 };
 use wasm_bindgen::prelude::*;
 
@@ -54,19 +55,15 @@ impl BlockedStore for Store {
     }
 }
 
-impl MetadataReader for Reader {
-    type Error = JsValue;
-    async fn path(&self, ciphertext: &str, context: &MetadataContext) -> Result<String, JsValue> {
-        let metadata = self.decrypt(ciphertext, encode(context)?).await?;
-        decode(&get(&metadata, "path")?)
-    }
-}
-
 #[wasm_bindgen]
 impl Operations {
     #[wasm_bindgen(js_name = listBlockedFiles)]
-    pub async fn list_blocked_files(&self, store: Store, crypto: Reader) -> Result<Files, JsValue> {
-        let warnings = blocked::list(&store, &crypto)
+    pub async fn list_blocked_files(
+        &self,
+        store: Store,
+        cipher: &SyncCipher,
+    ) -> Result<Files, JsValue> {
+        let warnings = blocked::list(&store, cipher)
             .await
             .map_err(|error| match error {
                 blocked::ListError::Dependency(original) => original,

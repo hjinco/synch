@@ -23,7 +23,8 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
     "clearDirtyEntryByMutationId" | "applyReconcileEntryUpdates">;
   readonly vaultId: string;
   readonly owners: import("./bindings.js").StateStore;
-  readonly crypto: import("./crypto-ports").MetadataCrypto;
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("./bindings.js").SyncCipher;
   memoryWaiting(): boolean;
   deferred(id: string): Promise<boolean>;
   pending(id: string): Promise<F | null>;

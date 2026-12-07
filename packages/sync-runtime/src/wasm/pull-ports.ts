@@ -1,4 +1,3 @@
-import type { SyncedEntryMetadata } from "../entries";
 import type { ListEntryStatesRequest, ListEntryStatesResponse, PullConflictEvent, PullRollbackEvent, RemoteEntryState } from "../pull-contracts";
 import type {
   BaseSyncEntryRow, DeferredSyncFile, LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow,
@@ -107,9 +106,10 @@ export interface PullIO extends SelectionIO {
   saveMarkers(files: DeferredSyncFile[]): Promise<void>;
   removeMarkers(ids: string[]): Promise<void>;
   journal(): import("./recovery-ports").Journal;
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("./bindings.js").SyncCipher;
   authorize(): Promise<void>;
   list(request: ListEntryStatesRequest): Promise<ListEntryStatesResponse>;
-  decrypt(state: RemoteEntryState): Promise<SyncedEntryMetadata>;
   progress(value: { totalKnown: boolean; completedEntries: number; totalEntries: number }): Promise<void>;
   behind(): Error;
   waiting(ids: string[]): Error;
@@ -120,7 +120,6 @@ export interface PullIO extends SelectionIO {
   allowed(path: string, deleted: boolean): boolean;
   managed(path: string): boolean;
   same(a: string, b: string): Promise<boolean>;
-  pendingMetadata(pending: Pending): Promise<SyncedEntryMetadata>;
   exists(path: string): Promise<boolean>;
   conflictPath(path: string, collision: boolean): Promise<string>;
   claim(path: string): void;

@@ -27,6 +27,17 @@ pub struct Pending {
     pub encrypted_metadata: String,
 }
 
+impl Pending {
+    pub fn context(&self) -> Option<Context<'_>> {
+        Context::pending(
+            &self.entry_id,
+            self.op,
+            self.blob_id.as_deref(),
+            self.base_revision,
+        )
+    }
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Dirty {
@@ -72,6 +83,23 @@ pub struct Context<'a> {
     pub revision: u64,
     pub op: Operation,
     pub blob_id: Option<&'a str>,
+}
+
+impl<'a> Context<'a> {
+    /// The metadata of a pending mutation is sealed for the revision after its base.
+    pub fn pending(
+        entry_id: &'a str,
+        op: Operation,
+        blob_id: Option<&'a str>,
+        base_revision: u64,
+    ) -> Option<Self> {
+        Some(Self {
+            entry_id,
+            revision: base_revision.checked_add(1)?,
+            op,
+            blob_id,
+        })
+    }
 }
 
 #[allow(async_fn_in_trait)]

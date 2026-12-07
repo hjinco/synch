@@ -280,3 +280,25 @@ fn rejects_invalid_blobs() {
         assert!(block_on(cipher.decrypt_blob(&wire, &case.blob_id)).is_err());
     }
 }
+
+#[test]
+fn rebinds_metadata_to_another_context() {
+    let vectors = vectors();
+    let cipher = Cipher::new(NativeCrypto, secret(&vectors));
+    let case = &vectors.metadata[0];
+    let from = case.context.borrow();
+    let mut target = case.context.clone();
+    target.revision += 1;
+    let to = target.borrow();
+    let moved = block_on(cipher.rebind_metadata(&wire(&case.envelope), &from, &to)).unwrap();
+    let metadata = block_on(cipher.decrypt_metadata(&moved, &to)).unwrap();
+    assert_eq!(metadata.path, case.metadata.path);
+    assert!(block_on(cipher.decrypt_metadata(&moved, &from)).is_err());
+}
+
+#[test]
+fn pending_metadata_is_sealed_for_the_next_revision() {
+    let context = Context::pending("entry", Operation::Upsert, None, 4).unwrap();
+    assert_eq!(context.revision, 5);
+    assert!(Context::pending("entry", Operation::Upsert, None, u64::MAX).is_none());
+}

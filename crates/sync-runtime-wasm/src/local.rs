@@ -1,5 +1,6 @@
 pub(crate) mod change;
 
+use crate::crypto::SyncCipher;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
@@ -8,6 +9,7 @@ use sync_runtime::{
         events::{self, Events, Observer},
     },
     mutation::*,
+    pull::Metadata,
     reconcile::{Entry, Listed, Scan},
 };
 use wasm_bindgen::prelude::*;
@@ -51,20 +53,52 @@ extern "C" {
     fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn fold(this: &Io, path: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
-methods!(Writer {
-    encrypt(path: &str, hash: Option<&str>, context: Context<'_>) -> String;
-}
-    type Error = JsValue;
-    fn invalid(message: &str) -> JsValue { Error::new(message).into() }
-    fn uuid(&self) -> Result<String, JsValue> { self.uuid() }
-    fn now(&self) -> f64 { self.now() }
-);
 
-methods!(Paths {
-    same(a: &str, b: &str) -> bool;
-    decrypt(pending: &Pending) -> String;
-});
+impl Writer for Io {
+    type Error = JsValue;
+    fn invalid(message: &str) -> JsValue {
+        Error::new(message).into()
+    }
+    fn uuid(&self) -> Result<String, JsValue> {
+        self.uuid()
+    }
+    fn now(&self) -> f64 {
+        self.now()
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        hash: Option<&str>,
+        context: Context<'_>,
+    ) -> Result<String, JsValue> {
+        let metadata = Metadata {
+            path: path.into(),
+            hash: hash.map(Into::into),
+        };
+        self.cipher()?.seal(&metadata, &context).await
+    }
+}
+
+impl Paths for Io {
+    async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
+        decode(self.same(a, b).await?)
+    }
+    async fn decrypt(&self, pending: &Pending) -> Result<String, JsValue> {
+        let context = pending
+            .context()
+            .ok_or_else(|| Error::new("Invalid pending revision"))?;
+        Ok(self
+            .cipher()?
+            .open(&pending.encrypted_metadata, &context)
+            .await?
+            .path)
+    }
+}
 
 methods!(Events {
     local_at => localAt(path: &str) -> Option<Row>;

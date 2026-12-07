@@ -3,7 +3,7 @@ import { it } from "../../test-support/memory/store-test";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { queueMutation, queueNewFile, syncedEntry } from "../../test-support/fixtures/sync";
 import { observePath } from "./event-helpers";
-import * as crypto from "../../crypto/crypto";
+import { webCryptoHost } from "../../crypto/web-crypto";
 import { createPushService, createPushSession } from "./helpers";
 
 it("passes the original snapshot and cached bytes to the transaction without serializing the file", async ({ store }) => {
@@ -39,20 +39,17 @@ it("joins concurrent rebases before returning the original rejection and releasi
   const started = createDeferred();
   const events: string[] = [];
   let rebasing = false;
-  const create = crypto.createSyncCryptoContext;
-  const spy = vi.spyOn(crypto, "createSyncCryptoContext").mockImplementation(key => {
-    const context = create(key);
-    const decrypt = context.decryptMetadata.bind(context);
-    context.decryptMetadata = async (ciphertext, auth) => {
-      if (rebasing) {
-        if (auth.entryId === "a") throw failure;
-        started.resolve();
-        await gate.promise;
-        events.push("decrypted");
-      }
-      return decrypt(ciphertext, auth);
-    };
-    return context;
+  // Rust opens the metadata during the rebase. Its authenticated data names the entry.
+  const open = webCryptoHost.open.bind(webCryptoHost);
+  const spy = vi.spyOn(webCryptoHost, "open").mockImplementation(async (key, nonce, aad, sealed, start) => {
+    const [format, , entryId] = new TextDecoder().decode(aad).split("\n");
+    if (rebasing && format === "synch.sync-metadata") {
+      if (entryId === "a") throw failure;
+      started.resolve();
+      await gate.promise;
+      events.push("decrypted");
+    }
+    return open(key, nonce, aad, sealed, start);
   });
   onTestFinished(() => { gate.resolve(); spy.mockRestore(); });
   const commit = vi.spyOn(store, "commitPushEntries");

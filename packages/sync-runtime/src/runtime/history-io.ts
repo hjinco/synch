@@ -1,6 +1,6 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { downloadVerifiedContent } from "../content-storage/read";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../crypto/crypto";
+import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncStore } from "../store/ports";
 import type { HistoryIO } from "../wasm/history-ports";
@@ -12,20 +12,15 @@ export function historyIO(deps: SyncContentRuntimeDeps & {
   getSyncToken(): Promise<{ vaultId: string }>;
   blobClient: SyncBlobClient;
 }): HistoryIO {
-  const decrypt: HistoryIO["decrypt"] = (cipher, context) =>
-    decryptSyncMetadata(deps.getRemoteVaultKey(), cipher, context);
+  let crypto: SyncCryptoContext | undefined;
   return {
     connection: deps.connection,
-    decrypt,
+    cipher: () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
     store() {
       const store = deps.getStore();
       return {
         entry: path => store.getEntryByPath(path),
         dirty: async id => !!await store.getDirtyEntryMutation(id),
-        async reseal(cipher, source, target) {
-          const metadata = await decrypt(cipher, source);
-          return encryptSyncMetadata(deps.getRemoteVaultKey(), metadata, target);
-        },
       };
     },
     async download(blobId, expectedHash) {

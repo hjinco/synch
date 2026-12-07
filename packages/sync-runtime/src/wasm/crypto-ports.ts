@@ -1,5 +1,3 @@
-import type { SyncedEntryMetadata } from "../entries";
-
 /** Primitives for the Rust sync envelope formats. Payload bytes stay in JavaScript. */
 export interface CryptoHost {
   /** HKDF-SHA-256 with an empty salt, producing an AES-256-GCM key. */
@@ -18,17 +16,4 @@ export interface BlobFrame {
   aad: Uint8Array;
   /** HKDF info for the blob key. */
   info: string;
-}
-
-export type MetadataContext = {
-  entryId: string;
-  revision: number;
-  op: "upsert" | "delete";
-  blobId: string | null;
-};
-
-/** Metadata envelopes, implemented by `SyncCryptoContext`. */
-export interface MetadataCrypto {
-  encryptMetadata(metadata: SyncedEntryMetadata, context: MetadataContext): Promise<string>;
-  decryptMetadata(encryptedMetadata: string, context: MetadataContext): Promise<SyncedEntryMetadata>;
 }

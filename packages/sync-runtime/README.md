@@ -92,13 +92,16 @@ and checks that snapshots still apply before committing changes.
   Hosts implement the [platform primitives](../../crates/sync-platform/src/lib.rs):
   WebCrypto [in TypeScript](src/crypto/web-crypto.ts) and RustCrypto in
   [sync-native](../../crates/sync-native/src/crypto.rs). The vault key and
-  blob bytes stay in JavaScript. Only metadata enters Wasm. Desktop file
-  uploads stream through Node AES-GCM using the framing that Rust returns.
+  blob bytes stay in JavaScript. Only metadata enters Wasm. Pull, push,
+  local changes and history seal and open metadata in Rust. Their ports
+  return a `share()` of the host's cipher instead of encrypting in
+  TypeScript. Desktop file uploads stream through Node AES-GCM using the
+  framing that Rust returns.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to
-  hash and matches renames across batches. The host reads the requested files,
-  encrypts mutations and checks the snapshot before writing. Vault keys and
+  hash and matches renames across batches. The host reads the requested files
+  and checks the snapshot before writing. Rust encrypts the mutations. Vault keys and
   file bytes stay out of Wasm.
 - [Pull planning](../../crates/sync-runtime/src/pull/manifest.rs) selects path
   owners, rejects replayed revisions and defers dependent changes. The host
@@ -219,7 +222,7 @@ scans, recovery and transfers for the scheduler and version history.
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
 | `scheduler` | Queue and run pull and push work, manage connections and arm retry timers |
 | `local` | Reapply allowed vault configuration files |
-| `state` | Coordinate concurrent work and encrypt metadata for [Rust mutations](../../crates/sync-runtime/src/mutation.rs) |
+| `state` | Coordinate concurrent work and supply ports for [Rust mutations](../../crates/sync-runtime/src/mutation.rs) |
 | `push` | Execute Rust push requests, hold upload resources and persist acknowledged changes |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
 | `conflict` | Define conflict events, reserve copy paths and write conflict files |

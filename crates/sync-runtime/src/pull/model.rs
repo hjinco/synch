@@ -13,6 +13,21 @@ pub struct State {
     pub blob_size: Option<f64>,
     pub encrypted_metadata: String,
 }
+impl State {
+    /// The context its metadata was sealed for.
+    pub fn context(&self) -> crate::mutation::Context<'_> {
+        crate::mutation::Context {
+            entry_id: &self.entry_id,
+            revision: self.revision,
+            op: if self.deleted {
+                crate::Operation::Delete
+            } else {
+                crate::Operation::Upsert
+            },
+            blob_id: self.blob_id.as_deref(),
+        }
+    }
+}
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Metadata {
     pub path: String,
@@ -97,6 +112,16 @@ pub struct Pending {
     pub base_revision: u64,
     pub blob_id: Option<String>,
     pub encrypted_metadata: String,
+}
+impl Pending {
+    pub fn context(&self) -> Option<crate::mutation::Context<'_>> {
+        crate::mutation::Context::pending(
+            &self.entry_id,
+            self.op,
+            self.blob_id.as_deref(),
+            self.base_revision,
+        )
+    }
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]

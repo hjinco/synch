@@ -133,6 +133,17 @@ impl<C: Crypto> Cipher<C> {
         parse_metadata(&String::from_utf8_lossy(&plaintext.to_vec()))
     }
 
+    /// Moves metadata to another entry context without exposing it to the host.
+    pub async fn rebind_metadata(
+        &self,
+        envelope: &str,
+        from: &Context<'_>,
+        to: &Context<'_>,
+    ) -> Result<String, Error<C::Error>> {
+        let metadata = self.decrypt_metadata(envelope, from).await?;
+        self.encrypt_metadata(&metadata, to).await
+    }
+
     pub async fn encrypt_blob(
         &self,
         plaintext: &C::Bytes,

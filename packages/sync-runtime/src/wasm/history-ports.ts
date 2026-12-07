@@ -1,5 +1,3 @@
-import type { MetadataContext } from "./crypto-ports";
-import type { SyncedEntryMetadata } from "../entries";
 import type { RestorableEntry } from "../history-contracts";
 import type { ConnectionIO } from "./scheduler-ports";
 
@@ -8,9 +6,9 @@ export interface HistoryIO {
   store(): {
     entry(path: string): Promise<(RestorableEntry & { deleted: boolean }) | null>;
     dirty(id: string): Promise<boolean>;
-    reseal(cipher: string, source: MetadataContext, target: MetadataContext): Promise<string>;
   };
-  decrypt(cipher: string, context: MetadataContext): Promise<SyncedEntryMetadata>;
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("./bindings.js").SyncCipher;
   download(blobId: string, hash: string | null): Promise<Uint8Array>;
   text(bytes: Uint8Array): string | null;
 }

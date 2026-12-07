@@ -21,14 +21,3 @@ fn encode(value: &impl Serialize) -> Result<JsValue, JsValue> {
 fn get(row: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(row, &key.into())
 }
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(
-        typescript_type = "Pick<import('./crypto-ports').MetadataCrypto, 'decryptMetadata'>"
-    )]
-    pub type Reader;
-    #[wasm_bindgen(method,catch,js_name=decryptMetadata)]
-    async fn decrypt(this: &Reader, ciphertext: &str, context: JsValue)
-    -> Result<JsValue, JsValue>;
-}

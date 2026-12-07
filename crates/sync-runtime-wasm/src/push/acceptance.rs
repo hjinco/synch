@@ -1,10 +1,11 @@
-//! Inject the existing JS store and crypto context separately. Each invocation
+//! Inject the JS store and the vault cipher separately. Each invocation
 //! retains its own original store rows and blob references, even across retries.
-use super::{Reader, decode, encode, get};
+use super::{decode, encode, get};
+use crate::crypto::SyncCipher;
 use js_sys::{Array, Error, Object, Reflect};
 use sync_runtime::push::{
     acceptance::{self, Acknowledgement, ApplyError, Write},
-    ports::{AcceptanceStore, MetadataContext, MetadataCrypto, Snapshots},
+    ports::{AcceptanceStore, Snapshots},
 };
 use wasm_bindgen::prelude::*;
 
@@ -18,20 +19,6 @@ extern "C" {
 
     #[wasm_bindgen(method, catch, js_name = commitPushEntries)]
     async fn commit_entries(this: &Store, writes: Array) -> Result<JsValue, JsValue>;
-
-    #[wasm_bindgen(
-        extends = Reader,
-        typescript_type = "import('./crypto-ports').MetadataCrypto"
-    )]
-    pub type Crypto;
-
-    #[wasm_bindgen(method, catch, js_name = encryptMetadata)]
-    async fn encrypt(
-        this: &Crypto,
-        metadata: JsValue,
-        context: JsValue,
-    ) -> Result<JsValue, JsValue>;
-
 }
 
 pub(super) fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsValue> {
@@ -39,23 +26,6 @@ pub(super) fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsVal
         return Err(Error::new("Cannot construct push write").into());
     }
     Ok(())
-}
-
-impl MetadataCrypto for Crypto {
-    type Error = JsValue;
-
-    async fn rebind(
-        &self,
-        ciphertext: &str,
-        from: &MetadataContext,
-        to: &MetadataContext,
-    ) -> Result<String, JsValue> {
-        let metadata = self.decrypt(ciphertext, encode(from)?).await?;
-        self.encrypt(metadata, encode(to)?)
-            .await?
-            .as_string()
-            .ok_or_else(|| Error::new("Expected encrypted metadata").into())
-    }
 }
 
 struct BatchStore<'a> {
@@ -122,7 +92,7 @@ pub(super) async fn apply_accepted_push_batch(
     state: &sync_runtime::coordinator::Coordinator,
     owners: &crate::coordinator::Io,
     store: &Store,
-    crypto: &Crypto,
+    cipher: &SyncCipher,
     accepted: &[Acknowledgement],
     blobs: Vec<JsValue>,
 ) -> Result<(), JsValue> {
@@ -130,7 +100,7 @@ pub(super) async fn apply_accepted_push_batch(
         state,
         owners,
         &BatchStore { store, blobs },
-        crypto,
+        cipher,
         accepted,
     )
     .await

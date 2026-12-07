@@ -1,7 +1,6 @@
 import type { SyncedEntryMetadata } from "../entries";
 import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncCipher } from "../wasm/bindings.js";
-import type { MetadataContext, MetadataCrypto } from "../wasm/crypto-ports";
 import { wasmRuntime } from "../wasm/runtime";
 import { deriveNativeUsageKey } from "./usage-key";
 import { webCryptoHost } from "./web-crypto";
@@ -23,13 +22,26 @@ export class SyncCryptoError extends Error {
   }
 }
 
-export type SyncMetadataCryptoContext = MetadataContext;
+export type SyncMetadataCryptoContext = {
+  entryId: string;
+  revision: number;
+  op: "upsert" | "delete";
+  blobId: string | null;
+};
 
 export type SyncBlobCryptoContext = {
   blobId: string;
 };
 
-export interface SyncCryptoContext extends MetadataCrypto {
+export interface SyncCryptoContext {
+  encryptMetadata(
+    metadata: SyncedEntryMetadata,
+    context: SyncMetadataCryptoContext,
+  ): Promise<string>;
+  decryptMetadata(
+    encryptedMetadata: string,
+    context: SyncMetadataCryptoContext,
+  ): Promise<SyncedEntryMetadata>;
   encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
   encryptBlob(
     plaintext: Uint8Array,
@@ -39,6 +51,8 @@ export interface SyncCryptoContext extends MetadataCrypto {
     encryptedBlob: Uint8Array,
     context: SyncBlobCryptoContext,
   ): Promise<Uint8Array>;
+  /** Another handle to the same key, for a port that passes it to Rust. */
+  share(): SyncCipher;
   dispose(): void;
 }
 
@@ -147,6 +161,10 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     context: SyncBlobCryptoContext,
   ): Promise<Uint8Array> {
     return await this.cipher().decryptBlob(encryptedBlob, context.blobId);
+  }
+
+  share(): SyncCipher {
+    return this.cipher().share();
   }
 
   dispose(): void {

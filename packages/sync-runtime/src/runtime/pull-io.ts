@@ -3,8 +3,7 @@ import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-versio
 import type { Operations } from "../wasm/bindings.js";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { downloadSizes } from "../content-storage/sizes";
-import { decryptSyncMetadata } from "../crypto/crypto";
-import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
+import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
 import { eventIO } from "./event-io";
 import { WriteRecovery } from "../recovery/journal";
@@ -24,6 +23,7 @@ function createPullIO(
   const reserved = new Set<string>();
   const payloads = new Map<number, PullPayload>();
   let vaultId: string;
+  let crypto: SyncCryptoContext | undefined;
   const payload = (slot: number) => {
     const value = payloads.get(slot);
     if (!value) throw new Error("Missing pull reservation");
@@ -54,6 +54,7 @@ function createPullIO(
     saveMarkers: async files => { await store.deferredFiles?.put(files); },
     removeMarkers: async ids => { await store.deferredFiles?.remove(ids); },
     journal: () => recovery.journal(store),
+    cipher: () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
     authorize: async () => { vaultId = (await deps.getSyncToken()).vaultId; },
     list: async request => {
       const page = await session.listEntryStates(request);
@@ -66,9 +67,6 @@ function createPullIO(
       }
       return page;
     },
-    decrypt: state => decryptSyncMetadata(deps.getRemoteVaultKey(), state.encryptedMetadata, {
-      entryId: state.entryId, revision: state.revision, op: state.deleted ? "delete" : "upsert", blobId: state.blobId,
-    }),
     progress: async value => { await progress?.({ direction: "pull", ...value }); },
     behind: () => new SyncRealtimeError("cursor_ahead_of_server", "Recovery snapshot is behind this device's sync history."),
     waiting: ids => new RecoveryPendingDependenciesError(ids),
@@ -78,8 +76,6 @@ function createPullIO(
     allowed: (path, deleted) => deps.shouldApplyRemotePath?.(path, deleted) !== false,
     managed: path => !!deps.shouldUseLatestRemoteVersion?.(path),
     same: async (a, b) => !!await vault.areSameFilePaths?.(a, b),
-    pendingMetadata: pending => decryptSyncMetadata(deps.getRemoteVaultKey(), pending.encryptedMetadata,
-      metadataContextFromPendingMutation(pending)),
     exists: path => vault.exists(path),
     conflictPath: (path, collision) => getAvailableConflictCopyPath(collision ? {
       exists: async candidate => !!await vault.isExcludedPath?.(candidate) || await vault.exists(candidate),

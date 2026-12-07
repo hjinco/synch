@@ -30,6 +30,8 @@ extern "C" {
     fn application(this: &Io, slot: usize) -> Result<execute::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn journal(this: &Io) -> Result<crate::recovery::Journal, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method,catch,js_name=merge)]
     async fn prepare_merge(
         this: &Io,
@@ -114,11 +116,13 @@ methods!(Store {
 methods!(Listing {
     authorize() -> ();
     list(request: &Request) -> Page;
-    decrypt(state: &State) -> Metadata;
     progress(progress: &Progress) -> ();
     hidden(path: &str) -> bool;
     same(a: &str, b: &str) -> bool;
 }
+    async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
+        self.cipher()?.open(&state.encrypted_metadata, &state.context()).await
+    }
     fn behind(&self) -> JsValue {
         self.behind()
     }
@@ -143,7 +147,6 @@ methods!(Listing {
 );
 
 methods!(Workspace {
-    pending_metadata => pendingMetadata(pending: &Pending) -> Metadata;
     exists(path: &str) -> bool;
     conflict_path => conflictPath(path: &str, collision: bool) -> String;
     estimate(sizes: &[u64], paths: &[String]) -> f64;
@@ -152,6 +155,10 @@ methods!(Workspace {
     content(slot: usize, request: &Download<'_>) -> ();
     copy(slot: usize, path: &str, destination: &str) -> ();
 }
+    async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
+        let context = pending.context().ok_or_else(|| Error::new("Invalid pending revision"))?;
+        self.cipher()?.open(&pending.encrypted_metadata, &context).await
+    }
     async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
         sync_runtime::pull::execute(&self.application(slot)?, application).await
     }

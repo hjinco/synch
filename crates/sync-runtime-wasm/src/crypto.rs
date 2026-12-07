@@ -1,6 +1,8 @@
 //! Sync envelope formats on JavaScript crypto primitives. Payload bytes stay
 //! in JavaScript buffers. Only metadata and fixed-size framing enter Wasm.
 
+use std::rc::Rc;
+
 use js_sys::{Error, Object, Promise, Reflect, Uint8Array};
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
 use sync_runtime::{
@@ -8,6 +10,7 @@ use sync_runtime::{
     crypto::{self, BLOB_USAGE, Cipher},
     mutation::Context,
     pull::Metadata,
+    push::ports::{MetadataContext, MetadataCrypto, MetadataReader},
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -158,13 +161,72 @@ fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
 
 /// One vault key. Derived keys stay in the host and are cached per format.
 #[wasm_bindgen]
-pub struct SyncCipher(Cipher<Host>);
+pub struct SyncCipher(Rc<Cipher<Host>>);
+
+/// Ports that Rust drives directly. Hosts hand over a `share()` of their handle.
+impl SyncCipher {
+    pub(crate) async fn seal(
+        &self,
+        metadata: &Metadata,
+        context: &Context<'_>,
+    ) -> Result<String, JsValue> {
+        self.0
+            .encrypt_metadata(metadata, context)
+            .await
+            .map_err(error)
+    }
+    pub(crate) async fn open(
+        &self,
+        envelope: &str,
+        context: &Context<'_>,
+    ) -> Result<Metadata, JsValue> {
+        self.0
+            .decrypt_metadata(envelope, context)
+            .await
+            .map_err(error)
+    }
+    pub(crate) async fn rebind(
+        &self,
+        envelope: &str,
+        from: &Context<'_>,
+        to: &Context<'_>,
+    ) -> Result<String, JsValue> {
+        self.0
+            .rebind_metadata(envelope, from, to)
+            .await
+            .map_err(error)
+    }
+}
+
+impl MetadataReader for SyncCipher {
+    type Error = JsValue;
+    async fn path(&self, envelope: &str, context: &MetadataContext) -> Result<String, JsValue> {
+        Ok(self.open(envelope, &context.context()).await?.path)
+    }
+}
+
+impl MetadataCrypto for SyncCipher {
+    type Error = JsValue;
+    async fn rebind(
+        &self,
+        envelope: &str,
+        from: &MetadataContext,
+        to: &MetadataContext,
+    ) -> Result<String, JsValue> {
+        SyncCipher::rebind(self, envelope, &from.context(), &to.context()).await
+    }
+}
 
 #[wasm_bindgen]
 impl SyncCipher {
     #[wasm_bindgen(constructor)]
     pub fn new(host: CryptoHost, secret: Uint8Array) -> Self {
-        Self(Cipher::new(Host(host), secret.into()))
+        Self(Rc::new(Cipher::new(Host(host), secret.into())))
+    }
+
+    /// Another handle to the same key, for a port that passes it to Rust.
+    pub fn share(&self) -> SyncCipher {
+        Self(self.0.clone())
     }
 
     #[wasm_bindgen(js_name = encryptMetadata)]

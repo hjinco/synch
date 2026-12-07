@@ -40,8 +40,8 @@ extern "C" {
     fn owners(this: &Io) -> crate::coordinator::Io;
     #[wasm_bindgen(method, getter)]
     fn store(this: &Io) -> super::acceptance::Store;
-    #[wasm_bindgen(method, getter)]
-    fn crypto(this: &Io) -> super::acceptance::Crypto;
+    #[wasm_bindgen(method, catch)]
+    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
     fn pressure(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -372,7 +372,7 @@ impl Commit for Adapter<'_> {
             self.state,
             &self.owners,
             &self.store,
-            &self.io.crypto(),
+            &self.io.cipher()?,
             &rows,
             blobs,
         )

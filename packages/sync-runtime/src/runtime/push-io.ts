@@ -28,7 +28,7 @@ import { hostTimers } from "@synch/sync-transport/platform";
 import type { PushIO } from "../wasm/push-ports";
 
 export interface PushMutationDeps extends UploadDeps {
-  syncCryptoContext: UploadDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
+  syncCryptoContext: UploadDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "decryptMetadata" | "share">;
   isDeviceFileExcluded?: (path: string) => boolean;
   isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   fileReader: LocalFileReader;
@@ -113,7 +113,7 @@ function createPushIO(deps: Run): PushIO<FileHandle> {
   let aliasFor: ReturnType<typeof createAliasLookup>;
   return {
     writer: mutationIO(() => deps.syncCryptoContext),
-    vaultId: deps.vaultId, store, owners: stateStore(store), crypto: deps.syncCryptoContext,
+    vaultId: deps.vaultId, store, owners: stateStore(store), cipher: () => deps.syncCryptoContext.share(),
     checkHidden: !!fileReader.isExcludedPath,
     device: path => !!deps.isDeviceFileExcluded?.(path),
     excluded: async path => !!await deps.isExcludedAlias?.(path),
@@ -279,7 +279,7 @@ export function bindPush(ops: () => Operations, deps: PushDeps) {
     if (!store) return [];
     const crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
     try {
-      return await ops().listBlockedFiles(store, crypto);
+      return await ops().listBlockedFiles(store, crypto.share());
     } finally {
       crypto.dispose();
     }
