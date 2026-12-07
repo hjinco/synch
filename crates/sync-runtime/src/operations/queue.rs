@@ -1,3 +1,4 @@
+use futures_util::future::Either;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -8,15 +9,15 @@ use std::{
 
 type Slot = Rc<RefCell<Option<Waker>>>;
 
-#[derive(Default)]
-pub struct LocalQueue(Rc<RefCell<VecDeque<Slot>>>);
+#[derive(Clone, Default)]
+pub struct SerialQueue(Rc<RefCell<VecDeque<Slot>>>);
 
 pub struct Ticket {
     queue: Rc<RefCell<VecDeque<Slot>>>,
     slot: Slot,
 }
 
-impl LocalQueue {
+impl SerialQueue {
     // Reserve synchronously. The JS executor can start polling later.
     pub fn reserve(&self) -> Ticket {
         let slot = Slot::default();
@@ -24,6 +25,31 @@ impl LocalQueue {
         Ticket {
             queue: self.0.clone(),
             slot,
+        }
+    }
+
+    /// Start the first operation immediately, after reserving its place so
+    /// synchronous callbacks cannot overtake it. Later callers wait in order.
+    pub fn submit<F: Future, W: FnOnce() -> F>(
+        &self,
+        work: W,
+    ) -> impl Future<Output = F::Output> + use<F, W> {
+        let queued = self.busy();
+        let ticket = self.reserve();
+        if queued {
+            Either::Left(async move {
+                ticket.enter().await;
+                let result = work().await;
+                drop(ticket);
+                result
+            })
+        } else {
+            let started = work();
+            Either::Right(async move {
+                let result = started.await;
+                drop(ticket);
+                result
+            })
         }
     }
 

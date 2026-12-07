@@ -18,7 +18,10 @@ use std::{
 #[derive(Default)]
 pub struct Operations {
     pub schedule: Rc<RefCell<crate::scheduler::Schedule>>,
-    pub local: queue::LocalQueue,
+    pub local: queue::SerialQueue,
+    // A device may have only one socket per vault. History holds its place
+    // until close. Automatic sync holds it through handshake and initialization.
+    pub sockets: queue::SerialQueue,
     pub uploads: Uploads,
     version: Cell<u32>,
     scanned: Cell<u32>,
@@ -169,6 +172,32 @@ impl Operations {
             host.request_pull()?;
         }
         result
+    }
+}
+
+impl Operations {
+    /// Close admission before aborting sockets. Session work may enqueue local
+    /// writes during cancellation, so take the queue barrier after it settles.
+    pub fn shutdown<E, F, S, R>(
+        &self,
+        stop: S,
+        release: R,
+    ) -> impl Future<Output = Result<(), E>> + use<E, F, S, R>
+    where
+        F: Future<Output = Result<(), E>>,
+        S: FnOnce() -> F,
+        R: AsyncFnOnce() -> Result<(), E>,
+    {
+        self.schedule.borrow_mut().dispose();
+        let stopped = stop();
+        let sockets = self.sockets.clone();
+        let local = self.local.clone();
+        async move {
+            let result = stopped.await;
+            sockets.reserve().wait().await;
+            local.reserve().wait().await;
+            result.and(release().await)
+        }
     }
 }
 

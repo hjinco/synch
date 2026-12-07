@@ -323,7 +323,7 @@ fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
 
 #[test]
 fn waiting_covers_only_work_already_submitted() {
-    let queue = queue::LocalQueue::default();
+    let queue = queue::SerialQueue::default();
     let first = queue.reserve();
     let mut wait = Box::pin(queue.reserve().wait());
     let later = queue.reserve();

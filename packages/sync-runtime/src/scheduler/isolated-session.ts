@@ -1,29 +1,27 @@
 import type { SyncAutoLoopDeps } from "./contracts";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
+import type { ReplicaIO } from "../wasm/scheduler-ports";
+
 type SessionDeps = Pick<SyncAutoLoopDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">;
 type PullOnlySessionDeps = SessionDeps & Pick<SyncAutoLoopDeps, "getSyncStore" | "pullOnce">;
 
-/** The caller must stop automatic sync and wait for in-flight work first. */
-export async function pullWithReadOnlySession(deps: PullOnlySessionDeps, signal: AbortSignal): Promise<void> {
-  const store = deps.getSyncStore();
-  if (!store) {
-    throw new Error("Sync store is not initialized.");
+export function replicaIO(deps: PullOnlySessionDeps, signal: AbortSignal): ReplicaIO {
+  const current = deps.getSyncStore();
+  function store() {
+    if (!current) throw new Error("Sync store is not initialized.");
+    return current;
   }
-
-  const pendingMutations = await store.listDirtyEntries(1);
-  if (pendingMutations.length > 0 ||
-      (await store.listBlockedDirtyEntriesByReason("file_too_large")).length > 0 ||
-      (await store.listBlockedDirtyEntriesByReason("incompatible_path")).length > 0) {
-    throw new Error(
-      "Pull-only sync requires a read-only replica with no pending local changes. Use a fresh backup directory or resolve the pending changes with `synch sync` first.",
-    );
-  }
-
-  const cursor = await store.getCursor();
-  await withIsolatedSession(deps, cursor, session => deps.pullOnce(session, "read-only"), {
-    signal,
-    cursorMismatchMessage: "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
-  });
+  return {
+    dirty: async () => (await store().listDirtyEntries(1)).length > 0,
+    blocked: async reason => (await store().listBlockedDirtyEntriesByReason(reason)).length > 0,
+    async pull() {
+      const cursor = await store().getCursor();
+      await withIsolatedSession(deps, cursor, session => deps.pullOnce(session, "read-only"), {
+        signal,
+        cursorMismatchMessage: "This device's sync history no longer matches the remote vault. Move .synch/sync.sqlite aside, then run `synch vault connect --vault-id <id>` to rebuild this read-only replica's sync state.",
+      });
+    },
+  };
 }
 
 /** Opens a socket for one operation without subscribing the automatic sync loop. */
@@ -71,7 +69,7 @@ export async function withIsolatedSession<T>(
   signal.addEventListener("abort", close, { once: true });
   try {
     throwIfSessionFailed();
-    assertServerCursor(cursor, session.serverCursor, cursorMismatchMessage);
+    if (cursor > session.serverCursor) throw cursorMismatch(cursorMismatchMessage);
     const result = await work(session);
     throwIfSessionFailed();
     return result;
@@ -81,10 +79,8 @@ export async function withIsolatedSession<T>(
   }
 }
 
-export function assertServerCursor(
-  cursor: number,
-  serverCursor: number,
+export function cursorMismatch(
   message = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.",
-): void {
-  if (cursor > serverCursor) throw new SyncRealtimeError("cursor_ahead_of_server", message);
+) {
+  return new SyncRealtimeError("cursor_ahead_of_server", message);
 }

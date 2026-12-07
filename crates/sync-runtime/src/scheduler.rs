@@ -1,4 +1,5 @@
 mod drain;
+pub mod lifecycle;
 pub use drain::{Driver, Pushed, RetryState, Runtime, drain};
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +7,8 @@ use serde::{Deserialize, Serialize};
 enum Connection {
     #[default]
     Stopped,
+    ReadOnly,
+    Disposed,
     Starting,
     Connecting,
     Live,
@@ -23,8 +26,6 @@ enum Execution {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
-    Start,
-    Stop,
     Connect,
     Connected,
     Reconnect,
@@ -119,11 +120,15 @@ pub struct Schedule {
     priority: Vec<String>,
     sync_retry: Backoff,
     reconnect: Backoff,
+    polling: bool,
 }
 
 impl Schedule {
     pub fn active(&self) -> bool {
-        self.connection != Connection::Stopped
+        !matches!(
+            self.connection,
+            Connection::Stopped | Connection::ReadOnly | Connection::Disposed
+        )
     }
 
     pub fn status(&self) -> Status {
@@ -146,23 +151,6 @@ impl Schedule {
 
     pub fn dispatch(&mut self, event: Event) -> Option<&'static str> {
         let (connection, notification) = match event {
-            Event::Start => {
-                if !self.active() {
-                    self.generation += 1;
-                    self.connection = Connection::Starting;
-                }
-                return None;
-            }
-            Event::Stop => {
-                // Only a successful socket handshake resets the reconnect delay.
-                self.connection = Connection::Stopped;
-                self.execution = Execution::Idle;
-                self.pending = Batch::default();
-                self.running = Batch::default();
-                self.priority = Vec::new();
-                self.reset_retry();
-                return None;
-            }
             _ if !self.active() => return None,
             Event::Connect => (Connection::Connecting, "connecting"),
             Event::Connected => (Connection::Live, "live"),

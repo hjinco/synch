@@ -24,3 +24,20 @@ export interface DrainIO {
   retryState(): { reconnecting: boolean; retrying: boolean; deferred: boolean; baseMs: number; maxMs: number };
   retry(retry: { attempt: number; delayMs: number } | null): void;
 }
+
+export interface ReplicaIO {
+  dirty(): Promise<boolean>;
+  blocked(reason: "file_too_large" | "incompatible_path"): Promise<boolean>;
+  pull(): Promise<void>;
+}
+
+export interface SessionIO {
+  attached(): boolean;
+  mismatch(): Error;
+  subscribe(): void;
+  unblock(): Promise<boolean>;
+  newlyIncluded(): Promise<boolean>;
+  scheduled(): void;
+  live(): void;
+  ready(): void;
+}

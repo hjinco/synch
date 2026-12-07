@@ -1,4 +1,4 @@
-import type { SyncWork } from "./types";
+import { wasmRuntime } from "../wasm/runtime";
 import type { Operations } from "../wasm/bindings.js";
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import {
@@ -10,7 +10,8 @@ import {
 import { isSyncPausedClose } from "../remote/sync-pause";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
-import { assertServerCursor } from "./isolated-session";
+import type { SessionIO } from "../wasm/scheduler-ports";
+import { cursorMismatch } from "./isolated-session";
 import { SyncSessionSubscriptions } from "./subscriptions";
 import { AutoSyncTimers } from "./timers";
 import { pendingTask } from "./task";
@@ -19,9 +20,8 @@ const DEFAULT_RECONNECT_DELAY_MS = 3_000;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
 
 interface ConnectionHost {
-  pendingHistory(): Promise<void> | null;
   track(task: Promise<void>): Promise<void>;
-  queue(work: SyncWork): void;
+  scheduled(): void;
   onConnected(): void;
   requestPull(): void;
   drainUnlessDeferred(): void;
@@ -47,11 +47,6 @@ export class RealtimeConnection {
     private readonly host: ConnectionHost,
   ) {}
 
-  private dispatch(event: "connect" | "connected" | "reconnect") {
-    const notify = this.schedule().dispatch(event);
-    if (notify) this.deps.onConnectionStateChange?.(notify);
-  }
-
   get session() { return this.realtimeSession; }
   get connecting() { return this.connectAttempt?.promise; }
 
@@ -66,8 +61,6 @@ export class RealtimeConnection {
 
   async ensureRealtimeSession(): Promise<void> {
     const run = this.schedule().status().generation;
-    const history = this.host.pendingHistory();
-    if (history) await history;
     while (this.schedule().isCurrent(run)) {
       // The socket is assigned before initialization finishes. Every caller
       // must join that initialization before treating the session as ready.
@@ -76,7 +69,8 @@ export class RealtimeConnection {
         if (this.realtimeSession) return;
         const { promise, start } = pendingTask();
         attempt = this.connectAttempt = { signal: this.lifetime.signal, promise };
-        start(this.openRealtimeSession(attempt.signal));
+        const { signal } = attempt;
+        start(wasmRuntime().runSocket(this.schedule(), () => this.openRealtimeSession(signal)));
       }
       try {
         await attempt.promise;
@@ -152,10 +146,11 @@ export class RealtimeConnection {
   }
 
   private async openRealtimeSession(signal: AbortSignal): Promise<void> {
+    if (!this.isCurrentConnection(signal)) return;
     const run = this.schedule().status().generation;
     let session: SyncRealtimeSession | null = null;
     try {
-      this.dispatch("connect");
+      if (this.schedule().connecting()) this.deps.onConnectionStateChange?.("connecting");
       if (!this.isCurrentConnection(signal)) return;
       const store = this.deps.getSyncStore();
       if (!store) {
@@ -179,21 +174,7 @@ export class RealtimeConnection {
       }
 
       this.realtimeSession = session;
-      assertServerCursor(cursor, session.serverCursor);
-      this.schedule().resetReconnect();
-      this.timers.clear("reconnect");
-      this.subscriptions.restore(session);
-      if (!this.isCurrentConnection(signal)) return;
-      await this.unblockFileSizeBlockedMutations(session, run);
-      if (!this.isCurrentConnection(signal)) return;
-      const needsPull = session.serverCursor > cursor || await this.deps.hasNewlyIncludedFiles?.();
-      if (!this.isCurrentConnection(signal)) return;
-      if (needsPull) {
-        this.host.queue("pull");
-      }
-      if (!this.isCurrentConnection(signal)) return;
-      this.dispatch("connected");
-      if (this.isCurrentConnection(signal)) this.host.onConnected();
+      await this.schedule().initializeSession(run, cursor, session.serverCursor, this.sessionIO(session, signal));
     } catch (error) {
       if (!this.isCurrentConnection(signal)) return;
       // Invalidate callbacks before closing; close may synchronously emit events.
@@ -211,17 +192,15 @@ export class RealtimeConnection {
   }
 
   private scheduleReconnect(run: bigint): void {
-    if (!this.schedule().isCurrent(run) || this.timers.has("reconnect")) {
-      return;
-    }
-
-    const baseDelay = this.deps.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
-    const maxDelay = this.deps.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    const delay = this.schedule().nextReconnect(baseDelay, maxDelay);
-    this.timers.set("reconnect", () => {
-      void this.ensureRealtimeSession();
-    }, delay);
-    this.dispatch("reconnect");
+    if (this.timers.has("reconnect")) return;
+    const plan = this.schedule().reconnect(run,
+      this.deps.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS,
+      this.deps.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS,
+    );
+    if (!plan) return;
+    const [delay, notify] = plan;
+    this.timers.set("reconnect", () => { void this.ensureRealtimeSession(); }, delay);
+    if (notify) this.deps.onConnectionStateChange?.("reconnecting");
   }
 
   private markRealtimeDisconnected(scheduleReconnect = true): void {
@@ -248,7 +227,7 @@ export class RealtimeConnection {
 
     const run = this.schedule().status().generation;
     try {
-      if (await this.unblockFileSizeBlockedMutations(session, run)) {
+      if (await this.schedule().applyPolicy(run, this.sessionIO(session, signal))) {
         this.host.drainUnlessDeferred();
       }
     } catch (error) {
@@ -259,17 +238,19 @@ export class RealtimeConnection {
     }
   }
 
-  private async unblockFileSizeBlockedMutations(
-    session: SyncRealtimeSession,
-    run: bigint,
-  ): Promise<boolean> {
-    const unblocked = (await this.deps.unblockFileSizeBlockedMutations?.(session)) ?? 0;
-    if (!this.schedule().isCurrent(run) || unblocked === 0) return false;
-
-    // These changes are already durable. A reconnect within this run must keep
-    // their upload notification even when the originating session was replaced.
-    this.host.queue("push");
-    return true;
+  private sessionIO(session: SyncRealtimeSession, signal: AbortSignal): SessionIO {
+    return {
+      attached: () => !signal.aborted,
+      mismatch: cursorMismatch,
+      subscribe: () => {
+        this.timers.clear("reconnect");
+        this.subscriptions.restore(session);
+      },
+      unblock: async () => (await this.deps.unblockFileSizeBlockedMutations?.(session) ?? 0) > 0,
+      newlyIncluded: async () => await this.deps.hasNewlyIncludedFiles?.() ?? false,
+      scheduled: () => this.host.scheduled(),
+      live: () => this.deps.onConnectionStateChange?.("live"),
+      ready: () => this.host.onConnected(),
+    };
   }
-
 }

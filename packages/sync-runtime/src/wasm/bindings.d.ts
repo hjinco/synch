@@ -18,6 +18,10 @@ export function runLocal<T>(ops: Operations, recover: () => Promise<void>, work:
 
 
 
+export function runSocket<T>(ops: Operations, work: () => Promise<T>): Promise<T>;
+
+
+
 export interface StateStore {
     owner(path: string): Promise<string | undefined>;
     path(id: string): Promise<string | undefined>;
@@ -33,9 +37,11 @@ export class Operations {
     [Symbol.dispose](): void;
     acceptRemote(path: string, rules: string, deleted: boolean): boolean;
     active(): boolean;
+    applyPolicy(run: bigint, io: import('./scheduler-ports').SessionIO): Promise<boolean>;
+    assertOpen(): void;
     checkAlias(folded: string, rules: string, fold: (path: string) => string): boolean;
+    connecting(): boolean;
     deletedFiles(io: import('./history-ports').Reader, rows: import('../history-contracts').DeletedEntry[]): Promise<import('../history-contracts').SyncDeletedEntry[]>;
-    dispatch(event: 'start' | 'stop' | 'connect' | 'connected' | 'reconnect'): 'connecting' | 'live' | 'reconnecting' | undefined;
     drain(run: bigint, io: import('./scheduler-ports').DrainIO): Promise<void>;
     ensureScanned(host: import('./operation-ports').RuntimeIO): Promise<void>;
     excludedByDevice(path: string, rules: string): boolean;
@@ -43,6 +49,7 @@ export class Operations {
     hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
     hasPendingConfig(host: import('./operation-ports').RuntimeIO): boolean;
     includes(path: string, rules: string): boolean;
+    initializeSession(run: bigint, local: number, server: number, io: import('./scheduler-ports').SessionIO): Promise<void>;
     invalidate(): void;
     isCurrent(run: bigint): boolean;
     latestVersion(io: import('./history-ports').Versions, id: string): Promise<import('../history-contracts').EntryVersion | null>;
@@ -50,7 +57,7 @@ export class Operations {
     listedHistoryEntry(row: import('./history-ports').Active | null): import('../history-contracts').RestorableEntry | null;
     localChange(deferred: boolean): 'ignore' | 'queue' | 'debounce';
     constructor();
-    nextReconnect(base: number, max: number): number;
+    poll(run: bigint, scan: () => Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>): Promise<boolean>;
     preferRemote(path: string, rules: string): boolean;
     prepareVersion(io: import('./history-ports').Prepare, entry: import('../history-contracts').RestorableEntry, version: import('../history-contracts').EntryVersion): Promise<import('./history-ports').Prepared>;
     previewImageType(header: Uint8Array | number[]): string | undefined;
@@ -58,22 +65,28 @@ export class Operations {
     purgeResult(entries: import('../history-contracts').PurgeDeletedEntryPayload[], replies: import('../history-contracts').PurgeDeletedEntryBatchResult[]): import('../history-contracts').SyncDeletedEntriesPurgeResult;
     pushPending(state: StateCoordinator, host: import('./operation-ports').RuntimeIO, open: import('./operation-ports').OpenPush, limit: bigint, priority: string[], concurrency?: number | null): Promise<import('./push-ports').PushSummary>;
     queue(work: 'push' | 'pull' | 'both'): void;
+    readOnly(busy: boolean, io: import('./scheduler-ports').ReplicaIO): Promise<void>;
     reapply(host: import('./operation-ports').RuntimeIO): Promise<number>;
     reconcile(watch: StateWatch, io: import('./local-ports').ScanIO, options: import('./local-ports').ScanOptions, version: number): Promise<import('./local-ports').ScanResult>;
+    reconnect(run: bigint, base: number, max: number): [number, boolean] | null;
     recoverEntryStates(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, ids: string[], open: import('./operation-ports').OpenPull): Promise<void>;
     requireHistoryEntry(row: import('./history-ports').Active | null): import('../history-contracts').RestorableEntry;
-    resetReconnect(): void;
     restoreConfig(state: StateCoordinator, owners: StateStore, io: import('./operation-ports').ConfigIO, ids?: string[] | null): Promise<number>;
     restoreDeleted(io: import('./history-ports').Restore, entries: import('../history-contracts').RestorableEntry[]): Promise<import('../history-contracts').SyncDeletedEntriesRestoreResult>;
     restoreVersion(io: import('./history-ports').Restore, request: import('./history-ports').Prepared): Promise<void>;
     settle(run: bigint, retrying: boolean, blocked: boolean, debounced: boolean): 'continue' | 'idle' | 'done';
+    sharedSession(): boolean;
     shouldYieldPush(run: bigint): boolean;
+    shutdown(stop: () => Promise<void>, release: () => Promise<void>): Promise<void>;
+    start(): boolean;
     status(): import('./scheduler-ports').ScheduleStatus;
+    stop(): void;
     unblockUploads(state: StateCoordinator, owners: StateStore, store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'getDirtyEntryMutation' | 'updateDirtyEntry'>, limit: bigint): Promise<number>;
     versionPage(io: import('./history-ports').Versions, id: string, before: import('../history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('../history-contracts').EntryVersionsResponse>;
     versionPreview(io: import('./history-ports').Reader, id: string, version: import('../history-contracts').EntryVersion | null, path: string): Promise<import('./history-ports').Preview>;
     wait(): Promise<void>;
     readonly busy: boolean;
+    readonly disposed: boolean;
     readonly version: number;
 }
 
@@ -159,10 +172,13 @@ export interface InitOutput {
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
     readonly operations_acceptRemote: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly operations_active: (a: number) => number;
+    readonly operations_applyPolicy: (a: number, b: bigint, c: unknown) => unknown;
+    readonly operations_assertOpen: (a: number) => [number, number];
     readonly operations_busy: (a: number) => number;
     readonly operations_checkAlias: (a: number, b: number, c: number, d: number, e: number, f: unknown) => [number, number, number];
+    readonly operations_connecting: (a: number) => number;
     readonly operations_deletedFiles: (a: number, b: unknown, c: unknown) => unknown;
-    readonly operations_dispatch: (a: number, b: unknown) => [number, number, number, number];
+    readonly operations_disposed: (a: number) => number;
     readonly operations_drain: (a: number, b: bigint, c: unknown) => unknown;
     readonly operations_ensureScanned: (a: number, b: unknown) => unknown;
     readonly operations_excludedByDevice: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -170,6 +186,7 @@ export interface InitOutput {
     readonly operations_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
     readonly operations_hasPendingConfig: (a: number, b: unknown) => [number, number, number];
     readonly operations_includes: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly operations_initializeSession: (a: number, b: bigint, c: unknown, d: unknown, e: unknown) => unknown;
     readonly operations_invalidate: (a: number) => void;
     readonly operations_isCurrent: (a: number, b: bigint) => number;
     readonly operations_latestVersion: (a: number, b: unknown, c: number, d: number) => unknown;
@@ -177,7 +194,7 @@ export interface InitOutput {
     readonly operations_listedHistoryEntry: (a: number, b: unknown) => [number, number, number];
     readonly operations_localChange: (a: number, b: number) => [number, number];
     readonly operations_new: () => number;
-    readonly operations_nextReconnect: (a: number, b: number, c: number) => number;
+    readonly operations_poll: (a: number, b: bigint, c: unknown) => unknown;
     readonly operations_preferRemote: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly operations_prepareVersion: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly operations_previewImageType: (a: number, b: number, c: number) => [number, number];
@@ -185,17 +202,22 @@ export interface InitOutput {
     readonly operations_purgeResult: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly operations_pushPending: (a: number, b: number, c: unknown, d: unknown, e: bigint, f: number, g: number, h: number, i: number) => unknown;
     readonly operations_queue: (a: number, b: unknown) => [number, number];
+    readonly operations_readOnly: (a: number, b: number, c: unknown) => [number, number, number];
     readonly operations_reapply: (a: number, b: unknown) => unknown;
     readonly operations_reconcile: (a: number, b: number, c: unknown, d: unknown, e: number) => unknown;
+    readonly operations_reconnect: (a: number, b: bigint, c: number, d: number) => [number, number, number];
     readonly operations_recoverEntryStates: (a: number, b: unknown, c: number, d: number, e: number, f: unknown) => unknown;
     readonly operations_requireHistoryEntry: (a: number, b: unknown) => [number, number, number];
-    readonly operations_resetReconnect: (a: number) => void;
     readonly operations_restoreConfig: (a: number, b: number, c: unknown, d: unknown, e: number, f: number) => unknown;
     readonly operations_restoreDeleted: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_restoreVersion: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_settle: (a: number, b: bigint, c: number, d: number, e: number) => [number, number];
+    readonly operations_sharedSession: (a: number) => [number, number, number];
     readonly operations_shouldYieldPush: (a: number, b: bigint) => number;
+    readonly operations_shutdown: (a: number, b: unknown, c: unknown) => unknown;
+    readonly operations_start: (a: number) => [number, number, number];
     readonly operations_status: (a: number) => [number, number, number];
+    readonly operations_stop: (a: number) => void;
     readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: bigint) => unknown;
     readonly operations_version: (a: number) => number;
     readonly operations_versionPage: (a: number, b: unknown, c: number, d: number, e: unknown, f: unknown) => unknown;
@@ -210,6 +232,7 @@ export interface InitOutput {
     readonly replayMerge: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly retryState: (a: unknown, b: unknown) => unknown;
     readonly runLocal: (a: number, b: unknown, c: unknown, d: number) => unknown;
+    readonly runSocket: (a: number, b: unknown) => unknown;
     readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];

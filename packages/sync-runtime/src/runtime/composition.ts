@@ -21,7 +21,6 @@ import { SyncAutoLoop } from "../scheduler/loop";
 import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
 import type { SyncRuntimeDeps } from "./contracts";
-import { ReconcilePolling } from "./lifecycle";
 import { statusCallbacks } from "./status";
 
 export function createSyncServices(deps: SyncRuntimeDeps, host: {
@@ -170,7 +169,14 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
           : new WebSocket(url, protocols),
     }),
     shouldDeferSyncWork: () => deps.shouldDeferSyncWork(),
-    ...statusCallbacks(deps, () => polling.stop()),
+    polling: {
+      enabled: host.hasPolledSources,
+      ready: () => deps.hasActiveRemoteVaultSession() && !!host.getStore(),
+      reconcile,
+      notify: host.notifyLocalChange,
+      onError: error => { void deps.onSyncError(error, "hidden_folder_scan"); },
+    },
+    ...statusCallbacks(deps),
   }, ops);
   const pullForHistory = (session: SyncRealtimeSession) => activity.run("pull", async report => {
     await pull.pullOnce(session, report, "history");
@@ -184,7 +190,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     withRealtimeSession: (work) => loop.withHistorySession(work),
     runLocalMutationWork: async work => {
       await ops().ensureScanned(io);
-      loop.assertOpen();
+      ops().assertOpen();
       return local(work);
     },
     pullOnce: pullForHistory,
@@ -194,26 +200,18 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
       await pullForHistory(session);
     },
   });
-  const polling = new ReconcilePolling({
-    active: () => loop.isActive(),
-    enabled: host.hasPolledSources,
-    ready: () => deps.hasActiveRemoteVaultSession() && !!host.getStore(),
-    reconcile,
-    notify: host.notifyLocalChange,
-    onError: (error) => { void deps.onSyncError(error, "hidden_folder_scan"); },
-  });
 
   return {
-    activity, history, local, loop, polling, recorder, includes, ops,
+    activity, history, local, loop, recorder, includes, ops,
     listBlocked: push.listBlockedSyncFiles,
     reconcile,
     reapplyConfig: () => ops().reapply(io),
-    async dispose() {
-      polling.stop();
-      await loop.shutdown();
-      await ops().wait();
-      await transfers.dispose();
-      if (ownsContent) await content.dispose();
-    },
+    dispose: () => loop.shutdown(async () => {
+      try {
+        await transfers.dispose();
+      } finally {
+        if (ownsContent) await content.dispose();
+      }
+    }),
   };
 }

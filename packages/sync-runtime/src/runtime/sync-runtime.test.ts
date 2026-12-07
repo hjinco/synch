@@ -204,6 +204,34 @@ describe("SyncRuntime", () => {
     expect(readBytes).not.toHaveBeenCalled();
   });
 
+  it("shares disposal with reentrant callbacks and rejects new work immediately", async () => {
+    let reentrant: Promise<void> | undefined;
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      onPresenceSessionReset: () => { reentrant = syncRuntime.dispose(); },
+    });
+    const closing = syncRuntime.dispose();
+    expect(reentrant).toBe(closing);
+    await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
+    await expect(syncRuntime.pullOnlyOnce()).rejects.toThrow("disposed");
+    await expect(syncRuntime.reconcileOnce()).rejects.toThrow("disposed");
+    await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).rejects.toThrow("disposed");
+    await closing;
+  });
+
+  it("releases owned content even when a shutdown callback fails", async () => {
+    const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
+    const failure = new Error("reset failed");
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      onPresenceSessionReset: () => { throw failure; },
+    });
+    try {
+      await expect(syncRuntime.dispose()).rejects.toBe(failure);
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      dispose.mockRestore();
+    }
+  });
+
   it("disposes its owned content runtime once", async () => {
     const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());

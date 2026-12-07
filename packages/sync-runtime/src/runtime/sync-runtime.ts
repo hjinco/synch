@@ -21,7 +21,6 @@ export type { SyncRuntimeDeps } from "./contracts";
 export class SyncRuntime {
   private syncStore: SyncStore | null = null;
   private readonly services: ReturnType<typeof createSyncServices>;
-  private disposal?: Promise<void>;
 
   constructor(private readonly deps: SyncRuntimeDeps) {
     this.services = createSyncServices(deps, {
@@ -52,7 +51,7 @@ export class SyncRuntime {
   }
 
   dispose(): Promise<void> {
-    return this.disposal ??= this.services.dispose();
+    return this.services.dispose();
   }
 
   async readLocalVaultId(): Promise<string> {
@@ -82,14 +81,11 @@ export class SyncRuntime {
     });
   }
 
-  async startAutoSync(): Promise<boolean> {
-    const started = await this.services.loop.start();
-    if (!this.disposal) this.services.polling.start();
-    return started;
+  startAutoSync(): Promise<boolean> {
+    return this.services.loop.start();
   }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.services.polling.stop();
     this.services.loop.stop(scope);
   }
 
@@ -97,9 +93,8 @@ export class SyncRuntime {
     this.services.loop.reconnectNow();
   }
 
-  async resumeAutoSyncConnection(): Promise<void> {
-    await this.services.loop.resumeConnection();
-    if (!this.disposal) this.services.polling.start();
+  resumeAutoSyncConnection(): Promise<void> {
+    return this.services.loop.resumeConnection();
   }
 
   hasPolledReconcileSources(): boolean {
@@ -110,14 +105,13 @@ export class SyncRuntime {
   }
 
   refreshHiddenFolderReconcileTimer(): void {
-    if (this.hasPolledReconcileSources()) this.services.polling.start();
-    else this.services.polling.stop();
+    this.services.loop.refreshPolling();
   }
 
   registerVaultEvents(): void {
     this.deps.changeSource.start({
-      handleLocalChange: (event, isCurrent) => {
-        if (this.disposal) return Promise.reject(new Error("Sync runtime is disposed."));
+      handleLocalChange: async (event, isCurrent) => {
+        this.services.ops().assertOpen();
         // A rename must claim the original entry before recovery rebases its revision.
         return this.services.local(async () => {
           if (isCurrent && !isCurrent()) return "ignored";
@@ -128,7 +122,7 @@ export class SyncRuntime {
           return "queued";
         }, event.operation === "rename");
       },
-      hasActiveRemoteVaultSession: () => !this.disposal && this.deps.hasActiveRemoteVaultSession(),
+      hasActiveRemoteVaultSession: () => !this.services.ops().disposed && this.deps.hasActiveRemoteVaultSession(),
       onError: (error, event) => {
         if (event) this.deps.diagnostics.record({
           type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
@@ -139,7 +133,7 @@ export class SyncRuntime {
   }
 
   notifyLocalChange(): void {
-    if (this.disposal) return;
+    if (this.services.ops().disposed) return;
     this.deps.onLocalChangeQueued?.();
     this.services.loop.notifyLocalChange();
   }
@@ -182,7 +176,8 @@ export class SyncRuntime {
     this.services.loop.subscriptions.clearPresence();
   }
 
-  reconcileOnce(): Promise<ReconcileOnceResult> {
+  async reconcileOnce(): Promise<ReconcileOnceResult> {
+    this.services.ops().assertOpen();
     return this.services.reconcile();
   }
 
@@ -191,6 +186,7 @@ export class SyncRuntime {
   }
 
   async reapplyAllowedRemoteVaultConfig(): Promise<number> {
+    this.services.ops().assertOpen();
     return await this.services.reapplyConfig();
   }
 

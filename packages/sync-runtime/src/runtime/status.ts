@@ -2,7 +2,7 @@ import { isOffline as detectOffline } from "@synch/sync-transport/http";
 import type { SyncAutoLoopDeps } from "../scheduler/contracts";
 import type { SyncRuntimeDeps } from "./contracts";
 
-export function statusCallbacks(deps: SyncRuntimeDeps, stopPolling: () => void) {
+export function statusCallbacks(deps: SyncRuntimeDeps) {
   function setOnlineSyncStatus(status: "reconnecting" | "syncing") {
     deps.setSyncStatus(detectOffline(deps.isOffline) ? "offline" : status);
   }
@@ -30,10 +30,7 @@ export function statusCallbacks(deps: SyncRuntimeDeps, stopPolling: () => void) 
     onError: (error) => {
       void deps.onSyncError(error, "auto_sync");
     },
-    onTerminalStop: (reason) => {
-      stopPolling();
-      deps.onSyncTerminalStop?.(reason);
-    },
+    onTerminalStop: reason => deps.onSyncTerminalStop?.(reason),
     onRetryScheduled: ({ attempt, delayMs }) => {
       deps.diagnostics.record({
         type: "retry_scheduled",

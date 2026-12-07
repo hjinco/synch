@@ -72,22 +72,6 @@ impl Operations {
         self.core.schedule.borrow().should_yield_push(run)
     }
 
-    #[wasm_bindgen(unchecked_return_type = "'connecting' | 'live' | 'reconnecting' | undefined")]
-    pub fn dispatch(
-        &self,
-        #[wasm_bindgen(
-            unchecked_param_type = "'start' | 'stop' | 'connect' | 'connected' | 'reconnect'"
-        )]
-        event: JsValue,
-    ) -> Result<Option<String>, JsValue> {
-        let event = decode(event)?;
-        Ok(self
-            .core
-            .schedule
-            .borrow_mut()
-            .dispatch(event)
-            .map(str::to_owned))
-    }
     pub fn queue(
         &self,
         #[wasm_bindgen(unchecked_param_type = "'push' | 'pull' | 'both'")] work: JsValue,
@@ -120,14 +104,6 @@ impl Operations {
             .borrow_mut()
             .settle(run, retrying, blocked, debounced)
             .into()
-    }
-    #[wasm_bindgen(js_name=nextReconnect)]
-    pub fn next_reconnect(&self, base: f64, max: f64) -> f64 {
-        self.core.schedule.borrow_mut().next_reconnect(base, max)
-    }
-    #[wasm_bindgen(js_name=resetReconnect)]
-    pub fn reset_reconnect(&self) {
-        self.core.schedule.borrow_mut().reset_reconnect()
     }
 }
 

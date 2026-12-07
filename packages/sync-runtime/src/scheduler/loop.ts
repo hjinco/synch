@@ -1,6 +1,6 @@
-import type { SyncWork } from "./types";
+import { hostTimers } from "@synch/sync-transport/platform";
 import type { ScheduleStatus } from "../wasm/scheduler-ports";
-import { lazyOperations } from "../wasm/runtime";
+import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 import { isRemoteVaultUnavailableError } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
@@ -9,7 +9,7 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { RealtimeConnection } from "./connection";
 import type { SyncAutoLoopDeps, SyncStopScope } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
-import { pullWithReadOnlySession, withIsolatedSession } from "./isolated-session";
+import { replicaIO, withIsolatedSession } from "./isolated-session";
 import { SyncSessionSubscriptions } from "./subscriptions";
 import { pendingTask } from "./task";
 import { AutoSyncTimers } from "./timers";
@@ -21,9 +21,10 @@ const DEFAULT_SYNC_RETRY_MAX_DELAY_MS = 30_000;
 export class SyncAutoLoop {
   private readonly connection: RealtimeConnection;
   private readonly sessionTasks = new Set<Promise<unknown>>();
+  private disposal?: Promise<void>;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private readonly lifetime = new AbortController();
   private historyLifetime = new AbortController();
-  private historyQueue: Promise<void> | null = null;
   private drainPromise: Promise<void> | null = null;
   private pullOnlyPromise: Promise<void> | null = null;
   private readonly timers = new AutoSyncTimers();
@@ -36,9 +37,8 @@ export class SyncAutoLoop {
       error => this.handleError(error),
     );
     this.connection = new RealtimeConnection(deps, this.schedule, this.timers, this.subscriptions, {
-      pendingHistory: () => this.historyQueue,
       track: task => this.trackSessionTask(task),
-      queue: (work) => this.queue(work),
+      scheduled: () => this.reportScheduled(),
       onConnected: () => {
         const status = this.schedule().status();
         if (!hasPending(status)) this.reportIdle(status);
@@ -54,24 +54,40 @@ export class SyncAutoLoop {
   }
 
   async start(): Promise<boolean> {
-    this.assertOpen();
-    if (this.isActive()) {
-      return false;
-    }
+    const started = this.schedule().start();
+    if (started) await this.ensureRealtimeSession();
+    this.refreshPolling();
+    return started;
+  }
 
-    this.assertNoPullOnlySession();
-    this.schedule().dispatch("start");
-    await this.ensureRealtimeSession();
-    return true;
+  refreshPolling(): void {
+    const polling = this.deps.polling;
+    const { active, generation } = this.schedule().status();
+    if (!active || !polling?.enabled()) {
+      if (this.pollTimer !== null) hostTimers().clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    } else if (this.pollTimer === null) {
+      this.pollTimer = hostTimers().setInterval(() => {
+        if (!polling.enabled() || !polling.ready()) return;
+        const scan = this.schedule().poll(generation, () => polling.reconcile()).then(changed => {
+          if (changed && this.schedule().isCurrent(generation)) polling.notify();
+        }, error => polling.onError(error));
+        void this.trackSessionTask(scan);
+      }, 60_000);
+    }
   }
 
   stop(scope: SyncStopScope = "all-sessions"): void {
-    this.schedule().dispatch("stop");
+    this.schedule().stop();
+    this.refreshPolling();
     if (scope === "all-sessions") this.cancelIsolatedHistory();
     const session = this.connection.detach();
     this.timers.clearAll();
-    this.subscriptions.resetPresence();
-    session?.close();
+    try {
+      this.subscriptions.resetPresence();
+    } finally {
+      session?.close();
+    }
   }
 
   flushDebouncedPush(): void {
@@ -92,16 +108,24 @@ export class SyncAutoLoop {
     }
   }
 
-  assertOpen(): void {
-    if (this.lifetime.signal.aborted) throw new Error("Sync runtime is disposed.");
+  private async closeSessions(): Promise<void> {
+    this.lifetime.abort();
+    try {
+      this.stop();
+    } finally {
+      await Promise.allSettled([
+        this.pullOnlyPromise, this.drainPromise, this.connection.connecting, ...this.sessionTasks,
+      ]);
+    }
   }
 
-  async shutdown(): Promise<void> {
-    this.lifetime.abort();
-    this.stop();
-    await Promise.allSettled([
-      this.pullOnlyPromise, this.drainPromise, this.historyQueue, this.connection.connecting, ...this.sessionTasks,
-    ]);
+  shutdown(release: () => Promise<void>): Promise<void> {
+    if (this.disposal) return this.disposal;
+    const schedule = this.schedule();
+    const { promise, start } = pendingTask();
+    this.disposal = promise;
+    start(schedule.shutdown(() => this.closeSessions(), release));
+    return promise;
   }
 
   private async trackSessionTask<T>(task: Promise<T>): Promise<T> {
@@ -156,26 +180,13 @@ export class SyncAutoLoop {
    * push. It is intended for read-only replicas such as backup hosts.
    */
   async pullOnlyOnce(): Promise<void> {
-    this.assertOpen();
-    this.assertNoPullOnlySession();
-    if (this.isActive() || this.connection.connecting || this.drainPromise || this.historyQueue) {
-      throw new Error(
-        "Pull-only sync requires the auto-sync loop and all in-flight sync work to be stopped.",
-      );
-    }
-
-    const running = pullWithReadOnlySession(this.deps, this.lifetime.signal);
+    const busy = !!(this.connection.connecting || this.drainPromise);
+    const running = this.schedule().readOnly(busy, replicaIO(this.deps, this.lifetime.signal));
     this.pullOnlyPromise = running;
     try {
       await running;
     } finally {
-      this.pullOnlyPromise = null;
-    }
-  }
-
-  private assertNoPullOnlySession(): void {
-    if (this.pullOnlyPromise) {
-      throw new Error("Sync cannot open another session while a pull-only session is running.");
+      if (this.pullOnlyPromise === running) this.pullOnlyPromise = null;
     }
   }
 
@@ -184,7 +195,8 @@ export class SyncAutoLoop {
       return;
     }
 
-    if (this.queue("pull")) void this.drain();
+    this.schedule().queue("pull");
+    if (this.reportScheduled()) void this.drain();
   }
 
   ensureRealtimeSession(): Promise<void> {
@@ -192,36 +204,22 @@ export class SyncAutoLoop {
   }
 
   cancelIsolatedHistory(): void {
-    if (!this.historyQueue) return;
     this.historyLifetime.abort();
     this.historyLifetime = new AbortController();
   }
 
   async withHistorySession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
     // A history lookup can finish reading the store after shutdown.
-    this.assertOpen();
-    if (this.isActive()) return this.withRealtimeSession(work);
-    this.assertNoPullOnlySession();
+    if (this.schedule().sharedSession()) return this.withRealtimeSession(work);
     const store = this.deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
 
-    // The server allows one socket per device and vault. Also wait for any
-    // handshake that was still in flight when the previous auto loop stopped.
-    const previous = this.historyQueue ?? this.connection.connecting;
     const { signal } = this.historyLifetime;
-    const open = async () => {
+    return wasmRuntime().runSocket(this.schedule(), async () => {
       if (signal.aborted) throw new Error("Sync session was stopped.");
       const cursor = await store.getCursor();
       return withIsolatedSession(this.deps, cursor, work, { signal });
-    };
-    const request = previous ? previous.then(open, open) : open();
-    const done = request.then(() => {}, () => {});
-    this.historyQueue = done;
-    try {
-      return await request;
-    } finally {
-      if (this.historyQueue === done) this.historyQueue = null;
-    }
+    });
   }
 
   withRealtimeSession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
@@ -229,12 +227,7 @@ export class SyncAutoLoop {
   }
 
   private async runWithRealtimeSession<T>(work: (session: SyncRealtimeSession) => Promise<T>): Promise<T> {
-    this.assertOpen();
-    this.assertNoPullOnlySession();
-    if (!this.isActive()) {
-      this.schedule().dispatch("start");
-    }
-
+    this.schedule().start();
     const run = this.schedule().status().generation;
     await this.ensureRealtimeSession();
     const session = this.connection.session;
@@ -249,8 +242,9 @@ export class SyncAutoLoop {
     this.connection.reconnectNow();
   }
 
-  resumeConnection(): Promise<void> {
-    return this.connection.resumeConnection();
+  async resumeConnection(): Promise<void> {
+    await this.connection.resumeConnection();
+    this.refreshPolling();
   }
 
   private async drain(force = false): Promise<void> {
@@ -389,8 +383,7 @@ export class SyncAutoLoop {
   }
 
   /** Return whether the queued work can run immediately. */
-  private queue(work: SyncWork): boolean {
-    this.schedule().queue(work);
+  private reportScheduled(): boolean {
     if (this.shouldDeferSyncWork()) {
       this.deps.onSyncDeferred?.();
       return false;

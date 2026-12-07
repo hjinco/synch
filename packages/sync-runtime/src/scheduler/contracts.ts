@@ -1,4 +1,3 @@
-import type { SyncConnectionState } from "./types";
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
 import type { PullMode } from "../pull-contracts";
 import type { PushPendingMutationsResult } from "../wasm/push-ports";
@@ -8,6 +7,13 @@ import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
 
 export interface SyncAutoLoopDeps {
+  polling?: {
+    enabled(): boolean;
+    ready(): boolean;
+    reconcile(): Promise<{ filesQueuedForUpsert: number; filesQueuedForDelete: number }>;
+    notify(): void;
+    onError(error: unknown): void;
+  };
   getApiBaseUrl: () => string;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
@@ -30,7 +36,7 @@ export interface SyncAutoLoopDeps {
   syncRetryBaseDelayMs?: number;
   syncRetryMaxDelayMs?: number;
   shouldDeferSyncWork?: () => boolean;
-  onConnectionStateChange?: (state: SyncConnectionState) => void;
+  onConnectionStateChange?: (state: "connecting" | "live" | "reconnecting") => void;
   onStorageStatusChange?: (status: SyncStorageStatus | null) => void;
   onPresenceUpdated?: (update: PresenceUpdatedPush) => void;
   onPresenceCleared?: (presenceId: string) => void;
