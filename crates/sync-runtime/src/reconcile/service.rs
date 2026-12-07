@@ -1,0 +1,285 @@
+use super::*;
+use crate::{
+    local::{self, Paths},
+    mutation::{self, Edit, Row, Update},
+};
+use futures_util::{StreamExt, stream::FuturesUnordered};
+
+#[derive(Deserialize)]
+pub struct Listed {
+    pub handle: usize,
+    pub path: String,
+    #[serde(flatten)]
+    pub stat: Stat,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub entry_id: String,
+    pub local: Option<Row>,
+    pub remote: Option<Row>,
+    pub dirty: Option<mutation::Pending>,
+    #[serde(skip)]
+    pub(super) delete_path: Option<String>,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    pub lookup: bool,
+    pub aliases: bool,
+    pub exclusions: bool,
+    pub concurrency: usize,
+}
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub files_scanned: usize,
+    pub files_queued_for_upsert: usize,
+    pub queued_deletes: Vec<String>,
+    pub canceled_deletes: Vec<(String, String)>,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Scan: Paths {
+    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, Self::Error>;
+    async fn entries(&self, offset: usize, count: usize) -> Result<Vec<Entry>, Self::Error>;
+    fn included(&self, path: &str) -> Result<bool, Self::Error>;
+    fn device(&self, path: &str) -> Result<bool, Self::Error>;
+    fn fold(&self, path: &str) -> Result<String, Self::Error>;
+    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
+    async fn excluded_alias(&self, path: &str) -> Result<bool, Self::Error>;
+    async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
+    async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
+    async fn hash(&self, handle: usize) -> Result<String, Self::Error>;
+    async fn stage(&self, atomic: bool, updates: &[Update]) -> Result<(), Self::Error>;
+    async fn commit(&self, excluded: Vec<String>) -> Result<(), Self::Error>;
+}
+
+const BATCH: usize = 500;
+#[derive(Default)]
+pub(super) struct Changes {
+    pub updates: Vec<Update>,
+    pub excluded: Vec<String>,
+    pub canceled: Vec<(String, String)>,
+    pub baselines: Vec<Update>,
+    pub positions: HashMap<String, usize>,
+}
+impl Changes {
+    pub fn clear(&mut self, e: &Entry, forget: bool) {
+        if forget {
+            self.positions.remove(&e.entry_id);
+            self.excluded.push(e.entry_id.clone());
+        }
+        self.updates.push(Update {
+            entry_id: e.entry_id.clone(),
+            clear_dirty: true,
+            delete_entry: e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0,
+            ..Default::default()
+        });
+    }
+    async fn persist<S: Scan>(mut self, io: &S) -> Result<Vec<(String, String)>, S::Error> {
+        let mut remaining = vec![];
+        let mut queued = HashSet::new();
+        for update in self.updates {
+            if update.dirty.is_some() {
+                queued.insert(update.entry_id.clone());
+            }
+            if let Some(&index) = self.positions.get(&update.entry_id) {
+                let base = &mut self.baselines[index];
+                if update.local.is_some() {
+                    base.local = update.local;
+                }
+                if update.dirty.is_some() {
+                    base.dirty = update.dirty;
+                    base.require_base_blob = update.require_base_blob;
+                }
+                base.clear_dirty |= update.clear_dirty;
+                base.delete_entry |= update.delete_entry;
+            } else {
+                remaining.push(update)
+            }
+        }
+        self.canceled.retain(|(id, _)| !queued.contains(id));
+        self.baselines
+            .retain(|u| self.positions.contains_key(&u.entry_id));
+        if !remaining.is_empty() || !self.baselines.is_empty() {
+            // Bound serialization while keeping all displaced owners in one transaction.
+            for chunk in self.baselines.chunks(BATCH) {
+                io.stage(true, chunk).await?;
+            }
+            for chunk in remaining.chunks(BATCH) {
+                io.stage(false, chunk).await?;
+            }
+            io.commit(self.excluded).await?;
+        }
+        Ok(self.canceled)
+    }
+}
+
+async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<String>, S::Error> {
+    let mut results = vec![String::new(); files.len()];
+    let mut next = files.iter().enumerate();
+    let mut active = FuturesUnordered::new();
+    let mut failure = None;
+    loop {
+        while failure.is_none() && active.len() < limit.max(1) {
+            let Some((index, file)) = next.next() else {
+                break;
+            };
+            active.push(async move { (index, io.hash(file.handle).await) });
+        }
+        let Some((index, result)) = active.next().await else {
+            break;
+        };
+        // A failed read must not release the snapshot while sibling reads still run.
+        match result {
+            Ok(hash) => results[index] = hash,
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    failure.map_or(Ok(results), Err)
+}
+
+pub async fn reconcile<S: Scan>(io: &S, options: Options) -> Result<Summary, S::Error> {
+    let mut files = owners::Files::default();
+    let mut offset = 0;
+    loop {
+        let batch = io.files(offset, BATCH).await?;
+        if batch.is_empty() {
+            break;
+        }
+        offset += batch.len();
+        for file in batch {
+            files.insert(file);
+        }
+    }
+    let mut entries = vec![];
+    loop {
+        let batch = io.entries(entries.len(), BATCH).await?;
+        if batch.is_empty() {
+            break;
+        }
+        entries.extend(batch);
+    }
+    let mut changes = Changes::default();
+    let entries = selection::select(io, options, &files, entries, &mut changes).await?;
+    let owners = owners::index(io, options, &mut files, &entries, &mut changes).await?;
+    let mut summary = Summary::default();
+    let mut requested = vec![];
+    for file in files.ordered() {
+        summary.files_scanned += 1;
+        let (existing, _) = owners.rows(&entries, &file.path);
+        if !owners.pending_delete(&entries, &file.path)
+            && existing
+                .and_then(|r| r.cached_hash(&file.path, file.stat))
+                .is_some()
+        {
+            continue;
+        }
+        requested.push(file);
+    }
+    let hashes = hashes(io, &requested, options.concurrency).await?;
+    let now = io.now();
+    // Match missing files in scan order. An exact owner always wins.
+    let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
+    for &i in &owners.missing {
+        if let Some(hash) = entries[i]
+            .local
+            .as_ref()
+            .and_then(|r| r.hash.as_deref())
+            .filter(|h| !h.is_empty())
+        {
+            candidates.entry(hash).or_default().push_back(i);
+        }
+    }
+    let mut reused = HashSet::new();
+    for (file, hash) in requested.iter().zip(hashes) {
+        let path = &file.path;
+        let (existing, current) = owners.rows(&entries, path);
+        if let Some(row) = existing
+            && !owners.pending_delete(&entries, path)
+            && row.live_hash(path) == Some(&hash)
+        {
+            changes.updates.push(Update {
+                entry_id: row.entry_id.clone(),
+                local: Some(local::refresh(row.clone(), file.stat)),
+                ..Default::default()
+            });
+            continue;
+        }
+        let renamed = if existing.is_none() && current.is_none() {
+            candidates
+                .get_mut(hash.as_str())
+                .and_then(VecDeque::pop_front)
+                .map(|i| {
+                    reused.insert(i);
+                    &entries[i]
+                })
+        } else {
+            None
+        };
+        let previous = existing.or_else(|| renamed?.local.as_ref());
+        let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
+        let target = match local::alias(io, path, existing, base).await? {
+            Some(remote) => {
+                local::spelling(
+                    io,
+                    remote,
+                    owners
+                        .tracked(&entries, path)
+                        .and_then(|e| e.dirty.as_ref()),
+                )
+                .await?
+            }
+            None => path.clone(),
+        };
+        let id = match previous.or(base) {
+            Some(r) => r.entry_id.clone(),
+            None => io.uuid()?,
+        };
+        let edit = Edit::Upsert {
+            local_path: path,
+            hash: &hash,
+            previous,
+            stat: Some(file.stat),
+        };
+        changes.updates.push(
+            mutation::prepare(
+                io,
+                &id,
+                &target,
+                base,
+                edit,
+                Some(requires_base(path, base)),
+            )
+            .await?
+            .into(),
+        );
+        summary.files_queued_for_upsert += 1;
+    }
+    for i in owners.missing {
+        if reused.contains(&i) {
+            continue;
+        }
+        let e = &entries[i];
+        if server_backed(e.remote.as_ref()) {
+            let path = e
+                .local
+                .as_ref()
+                .and_then(|r| r.path.as_deref())
+                .ok_or_else(|| S::invalid("Missing local deletion path"))?;
+            let mut update =
+                mutation::prepare(io, &e.entry_id, path, e.remote.as_ref(), Edit::Delete, None)
+                    .await?;
+            update.local.updated_at = now;
+            changes.updates.push(update.into());
+            summary.queued_deletes.push(path.to_owned());
+        } else {
+            changes.clear(e, false);
+        }
+    }
+    summary.canceled_deletes = changes.persist(io).await?;
+    Ok(summary)
+}

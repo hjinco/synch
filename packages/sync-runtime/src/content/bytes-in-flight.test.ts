@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
 import { it } from "../test-support/memory/store-test";
-import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
+import { SyncLocalReconcileService } from "../runtime/local-reconcile";
 import { BytesInFlightBudget } from "./bytes-in-flight";
 import { encodeUtf8 } from "./content";
 import { SyncContentRuntime } from "./content-runtime";

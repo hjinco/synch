@@ -8,11 +8,11 @@ import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
-import { createToken, syncedEntry } from "../test-support/fixtures/sync";
+import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
-import { queueLocalFileUpsert } from "../state/mutation/build";
+import { createRecorder } from "./__tests__/event-helpers";
 import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import {
   arrangePendingUpsertWithCachedBase,
@@ -257,31 +257,14 @@ describe("SyncRuntime", () => {
   it("lists oversized files and incompatible paths without duplicate warnings", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");
-    const fileSizeBlocked = await queueLocalFileUpsert(store, {
-      remoteVaultKey: TEST_VAULT_KEY,
-      path: "Folder/large.md",
-      entryId: "entry-large",
-      base: null,
-      hash: "hash-large",
+    await queueMutation(store, {
+      entryId: "entry-large", path: "Folder/large.md", hash: "hash-large", blobId: "large", mutationId: "large",
+      status: "blocked", blockedReason: "file_too_large",
+      blockedEncryptedSizeBytes: 12_400_000, blockedMaxFileSizeBytes: 10_000_000,
     });
-    await store.updateDirtyEntry({
-      ...fileSizeBlocked.dirty,
-      status: "blocked",
-      blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 12_400_000,
-      blockedMaxFileSizeBytes: 10_000_000,
-    });
-    const incompatiblePath = await queueLocalFileUpsert(store, {
-      remoteVaultKey: TEST_VAULT_KEY,
-      path: "Folder/bad:name.md",
-      entryId: "entry-incompatible-path",
-      base: null,
-      hash: "hash-incompatible-path",
-    });
-    await store.updateDirtyEntry({
-      ...incompatiblePath.dirty,
-      status: "blocked",
-      blockedReason: "incompatible_path",
+    await queueMutation(store, {
+      entryId: "entry-incompatible-path", path: "Folder/bad:name.md", hash: "hash-incompatible-path",
+      blobId: "bad", mutationId: "bad", status: "blocked", blockedReason: "incompatible_path", createdAt: 2,
     });
     // A remote copy and a blocked local mutation at the same path are one warning.
     await store.applyRemoteState({
@@ -843,15 +826,10 @@ describe("SyncRuntime", () => {
         updatedAt: 10,
       }),
     );
-    const queued = await queueLocalFileUpsert(store, {
-      remoteVaultKey: TEST_VAULT_KEY,
-      path: `${CONFIG_DIR}/app.json`,
-      entryId: "entry-config",
-      base: await store.getRemoteStateById("entry-config"),
-      previousLocal: { deleted: false, blobId: "blob-config-base", hash: baseHash },
-      hash: localHash,
-    });
-    await store.applyLocalState({ ...queued.local, updatedAt: 11 });
+    await createRecorder(store).recordUpsert(`${CONFIG_DIR}/app.json`, localBytes);
+    const queued = await store.getLocalStateById("entry-config");
+    if (!queued) throw new Error("Missing local config edit");
+    await store.applyLocalState({ ...queued, updatedAt: 11 });
     await store.applyRemoteState({
       entryId: "entry-config",
       path: `${CONFIG_DIR}/app.json`,

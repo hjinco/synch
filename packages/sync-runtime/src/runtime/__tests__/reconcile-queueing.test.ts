@@ -1,16 +1,16 @@
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../../test-support/clock/deferred";
-import { it } from "../../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import { encodeUtf8, hashBytes } from "../../../content/content";
-import { createRecorder } from "../../events/__tests__/helpers";
+import { createDeferred } from "../../test-support/clock/deferred";
+import { it } from "../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../content/content";
+import { createRecorder } from "./event-helpers";
 import {
   createReconcileService,
   decryptPendingMetadata,
   localFile,
   putTestBaseBlob,
   scanFiles,
-} from "./helpers";
+} from "./reconcile-helpers";
 
 describe("SyncLocalReconcileService queueing", () => {
   it.for(["event", "scan"] as const)("queues the same edited file state via %s", async (source, { store }) => {

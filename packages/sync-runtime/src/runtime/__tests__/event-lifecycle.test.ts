@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { it } from "../../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import { encodeUtf8, hashBytes } from "../../../content/content";
-import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./helpers";
+import { it } from "../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../content/content";
+import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
 
 describe("SyncEventRecorder lifecycle", () => {
   it("coalesces create, modify, rename, and delete for an unsynced file", async ({ store }) => {
@@ -55,30 +55,6 @@ describe("SyncEventRecorder lifecycle", () => {
     await recorder.recordDelete("Folder/renamed.md");
     expect(await store.getEntryByPath("Folder/renamed.md")).toBeNull();
     expect((await store.listDirtyEntries()).length).toBe(0);
-  });
-
-  it("ignores rename events when the target path already matches the synced entry", async ({ store }) => {
-    const bytes = encodeUtf8("synced body");
-    const hash = await hashBytes(bytes);
-    await store.upsertEntry(syncedEntry({ ...testFile("synced", "Folder/file.md"), revision: 3, hash }));
-    await putTestBaseBlob(store, { blobId: "blob-synced", hash, bytes });
-    const recorder = createRecorder(store);
-
-    const changed = await recorder.recordRename("Folder/old-name-from-event.md", "Folder/file.md", bytes, {
-      mtime: 10,
-      size: bytes.byteLength,
-    });
-
-    expect(changed).toBe(false);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getEntryByPath("Folder/file.md")).toMatchObject({
-      entryId: "entry-synced",
-      revision: 3,
-      blobId: "blob-synced",
-      hash,
-      localMtime: 10,
-      localSize: bytes.byteLength,
-    });
   });
 
   it("replaces pending deletes when a stale rename event matches the synced entry", async ({ store }) => {

@@ -6,25 +6,19 @@ export function hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): P
 export function recoverPendingWrites(io: {restoreFiles(): Promise<void>; intents(): Promise<string[]>; replay(id: string): Promise<void>}): Promise<void>;
 
 
+
+export function recordLocal(io: import('./local-ports').EventIO, path: string, event: import('./local-ports').LocalEvent): Promise<boolean>;
+export function reconcileLocal(io: import('./local-ports').ScanIO, options: import('./local-ports').ScanOptions): Promise<import('./local-ports').ScanResult>;
+
+
+
+export function replayDownload(io: import('./recovery-ports').DownloadIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
+export function replayMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
+export function preserveMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, path: string, hash: string): Promise<boolean>;
+
+
 export function pushPending<F extends { mutation: import('../store/records').PendingMutationRow }>(io: import('./push-ports').PushIO<F>, cursor: bigint, priority: string[], concurrency?: number): Promise<import('./push-ports').PushSummary>;
 
-
-export class ReconcileRun {
-    free(): void;
-    [Symbol.dispose](): void;
-    addFiles(files: string): Uint32Array;
-    constructor(missing: string);
-    plan(hashes: string): string;
-}
-
-export class RecoveryRun {
-    free(): void;
-    [Symbol.dispose](): void;
-    download(disk: string | null | undefined, displaced: boolean, other_owner?: boolean | null): string;
-    merge(disk?: string | null): string;
-    constructor(snapshot: string);
-    path(): string | undefined;
-}
 
 export class Schedule {
     free(): void;
@@ -79,11 +73,7 @@ export function normalizeVaultPath(path: string): string;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
-export function planLocalChange(input: string): string;
-
 export function pruneFolders(entries: string): string;
-
-export function restoreScanBaselines(input: string): string;
 
 export function selectPath(path: string, rules: string, deleted: boolean): string;
 
@@ -97,8 +87,6 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly __wbg_reconcilerun_free: (a: number, b: number) => void;
-    readonly __wbg_recoveryrun_free: (a: number, b: number) => void;
     readonly __wbg_schedule_free: (a: number, b: number) => void;
     readonly __wbg_transferlane_free: (a: number, b: number) => void;
     readonly classifySyncPath: (a: number, b: number, c: number, d: number) => [number, number];
@@ -114,20 +102,16 @@ export interface InitOutput {
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
     readonly pathHasHiddenSegment: (a: number, b: number) => number;
-    readonly planLocalChange: (a: number, b: number) => [number, number, number, number];
+    readonly preserveMerge: (a: unknown, b: unknown, c: number, d: number, e: number, f: number) => unknown;
     readonly pruneFolders: (a: number, b: number) => [number, number, number, number];
     readonly pullOnce: (a: unknown, b: unknown) => unknown;
     readonly pushPending: (a: unknown, b: bigint, c: number, d: number, e: number, f: number) => unknown;
-    readonly reconcilerun_addFiles: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly reconcilerun_new: (a: number, b: number) => [number, number, number];
-    readonly reconcilerun_plan: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly reconcileLocal: (a: unknown, b: unknown) => unknown;
+    readonly recordLocal: (a: unknown, b: number, c: number, d: unknown) => unknown;
     readonly recoverEntryStates: (a: unknown, b: unknown, c: number, d: number) => unknown;
     readonly recoverPendingWrites: (a: unknown) => unknown;
-    readonly recoveryrun_download: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly recoveryrun_merge: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly recoveryrun_new: (a: number, b: number) => [number, number, number];
-    readonly recoveryrun_path: (a: number) => [number, number];
-    readonly restoreScanBaselines: (a: number, b: number) => [number, number, number, number];
+    readonly replayDownload: (a: unknown, b: unknown, c: unknown) => unknown;
+    readonly replayMerge: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly schedule_active: (a: number) => number;
     readonly schedule_advanceBatch: (a: number, b: bigint, c: number, d: number) => [number, number, number, number];
     readonly schedule_beginBatch: (a: number, b: bigint) => [number, number, number, number];
@@ -153,10 +137,10 @@ export interface InitOutput {
     readonly unblockUploads: (a: unknown, b: bigint, c: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___bool__bool__bool__core_d941ad8722425d2e___option__Option_alloc_98d089680bbbc9df___string__String___true_: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true__55: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true__51: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___sync_runtime_wasm_80f4faa488d2c84e___local__Io__wasm_bindgen_20a81811e322bba6___JsValue__js_sys_a5884a5034ac84d7___Promise__true_: (a: number, b: number, c: unknown, d: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown) => [number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

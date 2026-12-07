@@ -4,7 +4,7 @@ import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules"
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncLocalReconcileService } from "../../local/reconcile/reconcile";
+import { SyncLocalReconcileService } from "../local-reconcile";
 import { SyncPullService } from "../pull-service";
 import { SyncPushService } from "../../runtime/push-service";
 import {

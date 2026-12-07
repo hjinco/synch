@@ -1,167 +1,266 @@
 use super::*;
-use serde_json::{Value, json};
+use crate::{Operation, local_fixture::*, mutation::Update};
+use futures_util::FutureExt;
+use std::{
+    cell::{Cell, RefCell},
+    future::poll_fn,
+    task::Poll,
+};
 
-fn scan(files: Value, missing: Value) -> Reconcile {
-    let mut run = Reconcile::new(serde_json::from_value(missing).unwrap());
-    run.add_files(serde_json::from_value(files).unwrap());
-    run
+#[derive(Default)]
+struct Vault {
+    log: Log,
+    files: Vec<(String, f64)>,
+    entries: Vec<Entry>,
+    excluded: HashSet<String>,
+    hidden: HashSet<String>,
+    lookup: HashMap<String, String>,
+    reads: RefCell<Vec<usize>>,
+    defer_first: Cell<bool>,
+    fail_second: bool,
+    finish: Cell<bool>,
 }
-
-fn file(path: &str) -> Value {
-    json!({"path":path,"stat":{"mtime":10.25,"size":5},"pendingDelete":false})
-}
-
-fn local(path: &str) -> Value {
-    json!({"path":path,"hash":"same","deleted":false,"localMtime":10.25,"localSize":5})
-}
-
-fn missing(id: &str, revision: u64) -> Value {
-    json!({"local":{"entryId":id,"path":"old.md","hash":"same"},
-           "base":{"revision":revision,"deleted":false,"blobId":"blob"}})
-}
-
-#[test]
-fn hash_requests_keep_scan_order_and_skip_only_unchanged_live_files() {
-    let mut original = file("a.md");
-    original["existing"] = local("a.md");
-    let mut changed = original.clone();
-    changed["stat"]["mtime"] = json!(10.5);
-    let mut moved = original.clone();
-    moved["path"] = json!("b.md");
-    let mut pending = original.clone();
-    pending["pendingDelete"] = json!(true);
-    let mut deleted = original.clone();
-    deleted["existing"]["deleted"] = json!(true);
-    let mut run = Reconcile::new(vec![]);
-    assert_eq!(
-        run.add_files(serde_json::from_value(json!([original, changed])).unwrap()),
-        [1]
-    );
-    assert_eq!(
-        run.add_files(serde_json::from_value(json!([moved, pending, deleted])).unwrap()),
-        [0, 1, 2]
-    );
-    assert!(run.plan(&[]).is_err());
-    let actions = run.plan(&vec!["same".into(); 4]).unwrap();
-    assert_eq!(actions[0], Action::Refresh { file: 0 });
-    for (file, action) in actions.into_iter().enumerate().skip(1) {
-        assert_eq!(
-            action,
-            Action::Upsert {
-                file,
-                rename: None,
-                require_base_blob: false
-            }
-        );
+impl Logged for Vault {
+    fn log(&self) -> &Log {
+        &self.log
     }
 }
-
-#[test]
-fn preserves_owners_and_consumes_equal_hashes_in_scan_order() {
-    let mut owned = file("owned.md");
-    owned["base"] = json!({"revision":1,"deleted":false});
-    let mut removed = missing("removed", 1);
-    removed["local"]["hash"] = Value::Null;
-    let mut draft = missing("draft", 0);
-    draft["local"]["hash"] = Value::Null;
-    let run = scan(
-        json!([owned, file("new.md"), file("new.png"), file("other.md")]),
-        json!([missing("first", 1), missing("second", 1), removed, draft]),
-    );
-    assert_eq!(
-        run.plan(&vec!["same".into(); 4]).unwrap(),
-        [
-            Action::Upsert {
-                file: 0,
-                rename: None,
-                require_base_blob: false
+impl Scan for Vault {
+    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>> {
+        Ok(self
+            .files
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(count)
+            .map(|(handle, (path, mtime))| Listed {
+                handle,
+                path: path.clone(),
+                stat: Stat {
+                    mtime: *mtime,
+                    size: 5.,
+                },
+            })
+            .collect())
+    }
+    async fn entries(&self, offset: usize, count: usize) -> Result<Vec<Entry>> {
+        Ok(self
+            .entries
+            .iter()
+            .skip(offset)
+            .take(count)
+            .map(|e| Entry {
+                entry_id: e.entry_id.clone(),
+                local: e.local.clone(),
+                remote: e.remote.clone(),
+                dirty: e.dirty.clone(),
+                delete_path: None,
+            })
+            .collect())
+    }
+    fn included(&self, p: &str) -> Result<bool> {
+        Ok(!self.excluded.contains(p))
+    }
+    fn device(&self, p: &str) -> Result<bool> {
+        Ok(self.excluded.contains(p))
+    }
+    fn fold(&self, p: &str) -> Result<String> {
+        Ok(p.to_lowercase())
+    }
+    async fn excluded(&self, p: &str) -> Result<bool> {
+        self.device(p)
+    }
+    async fn excluded_alias(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn hidden(&self, p: &str) -> Result<bool> {
+        Ok(self.hidden.contains(p))
+    }
+    async fn lookup(&self, p: &str) -> Result<Option<Listed>> {
+        Ok(self.lookup.get(p).map(|path| Listed {
+            handle: 999,
+            path: path.clone(),
+            stat: Stat {
+                mtime: 11.,
+                size: 5.,
             },
-            Action::Upsert {
-                file: 1,
-                rename: Some(0),
-                require_base_blob: true
-            },
-            Action::Upsert {
-                file: 2,
-                rename: Some(1),
-                require_base_blob: false
-            },
-            Action::Upsert {
-                file: 3,
-                rename: None,
-                require_base_blob: false
-            },
-            Action::Delete { missing: 2 },
-            Action::Forget { missing: 3 },
-        ]
-    );
+        }))
+    }
+    async fn hash(&self, handle: usize) -> Result<String> {
+        self.reads.borrow_mut().push(handle);
+        if handle == 0 && self.defer_first.get() {
+            poll_fn(|cx| {
+                if self.finish.get() {
+                    Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await;
+            self.log.call("drained");
+        }
+        if handle == 1 && self.fail_second {
+            return Err("read failed");
+        }
+        Ok("same".into())
+    }
+    async fn stage(&self, atomic: bool, updates: &[Update]) -> Result<()> {
+        self.log.call(&format!("stage {atomic} {}", updates.len()));
+        for u in updates {
+            self.log.save(u)
+        }
+        Ok(())
+    }
+    async fn commit(&self, excluded: Vec<String>) -> Result<()> {
+        self.log.call(&format!("commit {}", excluded.join(",")));
+        Ok(())
+    }
+}
+fn entry(id: &str, path: &str, revision: u64) -> Entry {
+    Entry {
+        entry_id: id.into(),
+        local: Some(row(id, path, None)),
+        remote: Some(row(id, path, Some(revision))),
+        dirty: None,
+        delete_path: None,
+    }
+}
+fn vault(files: &[&str], entries: Vec<Entry>) -> Vault {
+    Vault {
+        files: files.iter().map(|p| (p.to_string(), 10.25)).collect(),
+        entries,
+        ..Default::default()
+    }
+}
+fn options(v: &Vault) -> Options {
+    Options {
+        lookup: !v.lookup.is_empty(),
+        aliases: true,
+        exclusions: !v.hidden.is_empty(),
+        concurrency: 2,
+    }
+}
+fn run(v: &Vault) -> Summary {
+    reconcile(v, options(v)).now_or_never().unwrap().unwrap()
 }
 
 #[test]
-fn local_only_rename_keeps_its_identity_without_a_merge_base() {
-    let run = scan(
-        json!([file("new.md")]),
-        json!([{"local":{"entryId":"a","path":"old.md","hash":"abc"}}]),
+fn skips_only_matching_live_stats_and_refreshes_fractional_changes() {
+    let mut v = vault(
+        &["a", "b", "c"],
+        vec![entry("a", "a", 1), entry("b", "b", 1), entry("c", "c", 1)],
     );
-    assert_eq!(
-        run.plan(&["abc".into()]).unwrap(),
-        [Action::Upsert {
-            file: 0,
-            rename: Some(0),
-            require_base_blob: false
-        }]
-    );
+    v.files[1].1 = 10.250000000000002;
+    v.entries[2].dirty = Some(pending(Operation::Delete, "c"));
+    assert_eq!(run(&v).files_queued_for_upsert, 1);
+    assert_eq!(*v.reads.borrow(), [1, 2]);
+    let updates = v.log.updates.borrow();
+    assert!(updates[0].get("dirty").is_none());
+    assert_eq!(updates[0]["local"]["localMtime"], v.files[1].1);
+    assert_eq!(updates[1]["dirty"]["op"], "upsert");
 }
-
-fn moved(id: &str, from: &str, to: &str, excluded: bool) -> Value {
-    json!({"entryId":id,"excluded":excluded,"local":local(to),
-           "remote":{"path":from,"revision":1,"deleted":false}})
-}
-
-fn restore(entries: Value) -> Vec<Restore> {
-    restore_baselines(&serde_json::from_value::<Vec<BaselineEntry>>(entries).unwrap())
-}
-
 #[test]
-fn restores_displaced_owners_once_even_when_paths_swap() {
-    let entries = json!([
-        moved("a", "a.md", "b.md", true),
-        moved("b", "b.md", "a.md", false),
-        moved("c", "c.md", "d.md", false)
-    ]);
-    assert_eq!(
-        restore(entries),
-        [
-            Restore {
-                index: 0,
-                delete_entry: false
-            },
-            Restore {
-                index: 1,
-                delete_entry: false
-            }
-        ]
+fn exact_owners_win_and_equal_hash_renames_follow_listing_order() {
+    let mut v = vault(
+        &["owned.md", "new.md", "new.png", "other"],
+        vec![
+            entry("owned", "owned.md", 1),
+            entry("first", "old1", 2),
+            entry("second", "old2", 3),
+            entry("removed", "gone", 2),
+            entry("draft", "draft", 0),
+        ],
     );
+    v.entries[0].local = None;
+    for e in &mut v.entries[3..] {
+        e.local.as_mut().unwrap().hash = None;
+    }
+    let result = run(&v);
+    assert_eq!(result.queued_deletes, ["gone"]);
+    assert_eq!(result.files_queued_for_upsert, 4);
+    let u = v.log.updates.borrow();
+    assert_eq!(u[0]["entryId"], "owned");
+    assert_eq!(u[1]["entryId"], "first");
+    assert_eq!(u[1]["requireBaseBlob"], true);
+    assert_eq!(u[2]["entryId"], "second");
+    assert_eq!(u[2]["requireBaseBlob"], false);
+    assert_eq!(u[2]["dirty"]["blobId"], "blob-second");
+    assert_eq!(u[4]["dirty"]["op"], "delete");
+    assert_eq!(u[5]["deleteEntry"], true);
 }
-
 #[test]
-fn forgets_local_only_owners_and_ignores_deleted_paths() {
-    let a = moved("a", "a.md", "other.md", true);
-    let mut b = moved("b", "b.md", "a.md", false);
-    b["remote"]["revision"] = json!(0);
-    let mut deleted = moved("c", "c.md", "a.md", false);
-    deleted["local"]["deleted"] = json!(true);
+fn local_only_rename_retains_identity_without_a_base() {
+    let mut e = entry("a", "old.md", 0);
+    e.remote = None;
+    let v = vault(&["new.md"], vec![e]);
+    run(&v);
+    let u = &v.log.updates.borrow()[0];
+    assert_eq!(u["entryId"], "a");
+    assert_eq!(u["requireBaseBlob"], false);
+}
+#[test]
+fn restores_swapped_owners_in_one_atomic_batch_and_forgets_local_only_owners() {
+    for revision in [0, 1] {
+        let mut a = entry("a", "b.md", 1);
+        a.remote.as_mut().unwrap().path = Some("a.md".into());
+        a.dirty = Some(pending(Operation::Upsert, "b.md"));
+        let mut b = entry("b", "a.md", revision);
+        b.remote.as_mut().unwrap().path = Some("b.md".into());
+        let mut v = vault(&["a.md"], vec![a, b]);
+        v.excluded.insert("b.md".into());
+        run(&v);
+        assert_eq!(*v.log.calls.borrow(), ["stage true 2", "commit "]);
+        let u = v.log.updates.borrow();
+        assert_eq!(u[0]["local"]["path"], "a.md");
+        assert_eq!(u[0]["clearDirty"], true);
+        if revision == 0 {
+            assert_eq!(u[1]["deleteEntry"], true)
+        } else {
+            assert_eq!(u[1]["local"]["path"], "b.md")
+        }
+    }
+}
+#[test]
+fn hidden_rows_never_supply_rename_candidates() {
+    let mut v = vault(&["new.md"], vec![entry("a", "hidden", 1)]);
+    v.hidden.insert("hidden".into());
+    run(&v);
+    assert_eq!(v.log.updates.borrow()[0]["clearDirty"], true);
+    assert_ne!(v.log.updates.borrow()[1]["entryId"], "a");
+    assert_eq!(v.log.calls.borrow().last().unwrap(), "commit a");
+}
+#[test]
+fn confirmed_alias_uses_the_lookup_handle_and_retains_the_owner() {
+    let mut v = vault(&[], vec![entry("a", "A.md", 2)]);
+    v.lookup.insert("A.md".into(), "a.md".into());
+    run(&v);
+    assert_eq!(*v.reads.borrow(), [999]);
+    assert_eq!(v.log.updates.borrow()[0]["entryId"], "a");
+    assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "a.md");
+}
+#[test]
+fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
+    let mut v = vault(&["first", "bad", "later"], vec![]);
+    v.defer_first.set(true);
+    v.fail_second = true;
+    let mut run = Box::pin(reconcile(&v, options(&v)));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(*v.reads.borrow(), [0, 1]);
+    v.finish.set(true);
+    assert_eq!(run.now_or_never().unwrap().err(), Some("read failed"));
+    assert_eq!(*v.log.calls.borrow(), ["drained"]);
+    assert_eq!(*v.reads.borrow(), [0, 1]);
+}
+#[test]
+fn ordinary_updates_are_chunked_but_committed_under_one_watch() {
+    let v = Vault {
+        files: (0..501).map(|n| (n.to_string(), 1.)).collect(),
+        ..Default::default()
+    };
+    assert_eq!(run(&v).files_queued_for_upsert, 501);
     assert_eq!(
-        restore(json!([a, a, b, deleted])),
-        [
-            Restore {
-                index: 0,
-                delete_entry: false
-            },
-            Restore {
-                index: 2,
-                delete_entry: true
-            }
-        ]
+        *v.log.calls.borrow(),
+        ["stage false 500", "stage false 1", "commit "]
     );
 }

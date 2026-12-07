@@ -5,8 +5,8 @@ import { createDeferred } from "../test-support/clock/deferred";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
-import { SyncEventRecorder } from "../local/events/recorder";
-import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
+import { SyncEventRecorder } from "../runtime/local-events";
+import { SyncLocalReconcileService } from "../runtime/local-reconcile";
 import { SyncPullService, type SyncPullServiceDeps } from "../runtime/pull-service";
 import { SyncPushService } from "../runtime/push-service";
 import {

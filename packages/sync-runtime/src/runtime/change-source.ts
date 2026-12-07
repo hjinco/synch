@@ -1,5 +1,5 @@
 import type { LocalFileStat } from "../entries";
-import type { SyncEventRecorder } from "../local/events/recorder";
+import type { SyncEventRecorder } from "./local-events";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;

@@ -92,11 +92,11 @@ impl Upload for Io {
     }
     async fn stage(&self, file: &JsValue, reuse: bool, retain: bool) -> Result<Staged, JsValue> {
         // The store must read the replacement base and write under the same watch.
-        let replace =
-            Closure::wrap(
-                Box::new(|input: JsValue| encode(&prepare::replacement(decode(&input)?)))
-                    as Box<dyn Fn(JsValue) -> Result<JsValue, JsValue>>,
-            );
+        let replace = Closure::<dyn Fn(crate::local::Io, JsValue) -> Promise>::new(|io, input| {
+            wasm_bindgen_futures::future_to_promise(async move {
+                encode(&prepare::replace_changed(&io, decode(&input)?).await?)
+            })
+        });
         decode(
             &self
                 .stage(file, reuse, retain, replace.as_ref().unchecked_ref())

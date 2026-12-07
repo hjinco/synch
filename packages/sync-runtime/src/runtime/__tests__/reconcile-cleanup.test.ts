@@ -1,10 +1,10 @@
-import { selectPath } from "../../../rules/vault-path-policy";
-import { DEFAULT_SYNC_FILE_RULES } from "../../../rules/file-rules";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../../rules/vault-config-rules";
+import { selectPath } from "../../rules/vault-path-policy";
+import { DEFAULT_SYNC_FILE_RULES } from "../../rules/file-rules";
+import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/vault-config-rules";
 import { describe, expect } from "vitest";
-import { it } from "../../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import { createReconcileService, scanFiles } from "./helpers";
+import { it } from "../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { createReconcileService, scanFiles } from "./reconcile-helpers";
 
 describe("SyncLocalReconcileService cleanup", () => {
   it("cancels a pending config delete when config sync is disabled and keeps the remote baseline", async ({ store }) => {
@@ -27,33 +27,6 @@ describe("SyncLocalReconcileService cleanup", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getRemoteStateById(entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });
     expect(await store.getLocalStateById(entry.entryId)).toMatchObject({ path: null, deleted: true });
-  });
-
-  it("drops unsynced files that disappeared before they were ever pushed", async ({ store }) => {
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-unsynced",
-        path: "Folder/draft.md",
-        revision: 0,
-        blobId: "blob-draft",
-        hash: "hash-1",
-      }),
-    );
-    await queueMutation(store, {
-      mutationId: "mutation-unsynced",
-      entryId: "entry-unsynced",
-      blobId: "blob-draft",
-      hash: "hash-1",
-      path: "Folder/draft.md",
-    });
-
-    const service = createReconcileService(store, { scanner: scanFiles() });
-
-    const result = await service.reconcileOnce();
-
-    expect(result).toEqual({ filesScanned: 0, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 });
-    expect(await store.getEntryById("entry-unsynced")).toBeNull();
-    expect(await store.listDirtyEntries()).toEqual([]);
   });
 
   it("drops pending mutations for paths that are no longer syncable", async ({ store }) => {

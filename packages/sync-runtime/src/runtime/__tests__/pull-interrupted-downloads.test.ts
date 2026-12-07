@@ -9,7 +9,7 @@ import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncEventRecorder } from "../../local/events/recorder";
+import { SyncEventRecorder } from "../local-events";
 import { SyncPullService } from "../pull-service";
 import {
   createBlobClient,

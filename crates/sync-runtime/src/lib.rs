@@ -1,6 +1,7 @@
 pub mod checkpoint;
 pub mod conflict;
 pub mod local;
+pub mod mutation;
 pub mod pull;
 pub mod push;
 pub mod reconcile;
@@ -18,3 +19,6 @@ pub enum Operation {
     Upsert,
     Delete,
 }
+
+#[cfg(test)]
+mod local_fixture;

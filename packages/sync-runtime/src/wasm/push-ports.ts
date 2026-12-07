@@ -2,15 +2,17 @@ import type { SyncCryptoContext } from "../crypto/crypto";
 import type { LocalFileStat } from "../entries";
 import type { SyncPushAcceptanceStore } from "../store/ports";
 import type {
-  AcceptedPushMutationRow, BaseSyncEntryRow, LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow,
+  AcceptedPushMutationRow, SyncReconcileEntryUpdate, LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow,
 } from "../store/records";
 
 type Header = Pick<PendingMutationRow,
   "mutationId" | "entryId" | "op" | "baseRevision" | "blobId" | "baseBlobId" | "hash" | "baseHash">;
 type Apply = (store: SyncPushAcceptanceStore, crypto: Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">,
   rows: AcceptedPushMutationRow[]) => Promise<void>;
-type Replace = (input: { mutation: Header; remote: RemoteSyncEntryRow | null; storedBytes: number; limit: number }) =>
-  { base: Omit<BaseSyncEntryRow, "entryId" | "path">; blocked: boolean };
+type Replace = (io: import("./local-ports").MutationIO, input: {
+  mutation: Header; remote: RemoteSyncEntryRow | null; storedBytes: number; limit: number;
+  entryId: string; path: string; localPath: string; previous: LocalSyncEntryRow | null; hash: string; plaintextBytes: number;
+}) => Promise<SyncReconcileEntryUpdate & { dirty: PendingMutationRow }>;
 type Verify = (current: boolean, present: boolean, differentOwner: boolean) => "restored" | "superseded" | undefined;
 export type Deferral = "restored" | "superseded" | "excluded" | null;
 

@@ -1,7 +1,7 @@
 import type { SyncConflictPolicy } from "../rules/types";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncEventRecorderStore } from "../local/events/recorder";
+import type { SyncEventRecorderStore } from "./local-events";
 import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncCursorStore, SyncEntryStore, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";

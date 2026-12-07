@@ -1,0 +1,127 @@
+use super::{owners::Files, service::Changes, *};
+use crate::{Operation, mutation::Update};
+
+fn cancel(changes: &mut Changes, e: &Entry) {
+    if let Some(path) = e
+        .remote
+        .as_ref()
+        .filter(|r| !r.deleted)
+        .and_then(|r| r.path.as_ref())
+        .filter(|p| !p.is_empty())
+    {
+        changes.canceled.push((e.entry_id.clone(), path.clone()));
+    }
+}
+pub(super) async fn select<S: Scan>(
+    io: &S,
+    options: Options,
+    files: &Files,
+    entries: Vec<Entry>,
+    changes: &mut Changes,
+) -> Result<Vec<Entry>, S::Error> {
+    let mut safe = vec![];
+    let mut excluded = HashSet::new();
+    'entry: for mut e in entries {
+        let local = e.local.as_ref().and_then(|r| r.path.as_deref());
+        if e.local.as_ref().is_some_and(|r| r.deleted) && e.dirty.is_none() {
+            cancel(changes, &e)
+        }
+        let deletion = e.dirty.as_ref().is_some_and(|p| p.op == Operation::Delete);
+        let mutation = match &e.dirty {
+            Some(p) if deletion || options.exclusions || local.is_none_or(str::is_empty) => {
+                Some(io.decrypt(p).await?)
+            }
+            _ => None,
+        };
+        if options.exclusions {
+            let mut seen = HashSet::new();
+            for path in [
+                local,
+                e.remote.as_ref().and_then(|r| r.path.as_deref()),
+                mutation.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !path.is_empty() && seen.insert(path) && io.hidden(path).await? {
+                    changes.clear(&e, true);
+                    continue 'entry;
+                }
+            }
+        }
+        let delete = if deletion { mutation.as_deref() } else { None };
+        if e.dirty.is_some()
+            && let Some(path) = delete
+                .or(local)
+                .or(mutation.as_deref())
+                .filter(|s| !s.is_empty())
+            && !files.contains(path)
+            && io.excluded(path).await?
+        {
+            excluded.insert(e.entry_id.clone());
+        } else if let Some(path) = delete.filter(|s| !s.is_empty())
+            && !io.included(path)?
+        {
+            changes.clear(&e, false);
+            cancel(changes, &e);
+            continue;
+        }
+        e.delete_path = delete.filter(|s| !s.is_empty()).map(str::to_owned);
+        safe.push(e);
+    }
+    if !excluded.is_empty() {
+        for restore in restore_baselines(&safe, &excluded) {
+            let e = &mut safe[restore.index];
+            let local = if restore.delete_entry {
+                None
+            } else {
+                let mut row = e
+                    .remote
+                    .clone()
+                    .ok_or_else(|| S::invalid("Missing remote scan baseline"))?;
+                row.revision = None;
+                row.local_mtime = None;
+                row.local_size = None;
+                Some(row)
+            };
+            e.local = local.clone();
+            e.dirty = None;
+            e.delete_path = None;
+            changes
+                .positions
+                .insert(e.entry_id.clone(), changes.baselines.len());
+            changes.baselines.push(Update {
+                entry_id: e.entry_id.clone(),
+                local,
+                delete_entry: restore.delete_entry,
+                clear_dirty: !restore.delete_entry,
+                ..Default::default()
+            });
+        }
+    }
+    let mut retained = vec![];
+    for e in safe {
+        if changes
+            .positions
+            .get(&e.entry_id)
+            .is_some_and(|&i| changes.baselines[i].delete_entry)
+        {
+            continue;
+        }
+        if let Some(path) = e
+            .local
+            .as_ref()
+            .filter(|r| !r.deleted)
+            .and_then(|r| r.path.as_deref())
+            .filter(|s| !s.is_empty())
+            && (!io.included(path)? || (!files.contains(path) && io.excluded(path).await?))
+        {
+            if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {
+                changes.clear(&e, false)
+            }
+        } else {
+            retained.push(e)
+        }
+    }
+    Ok(retained)
+}

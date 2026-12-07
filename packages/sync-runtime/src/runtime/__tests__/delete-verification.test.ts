@@ -2,7 +2,7 @@ import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { createReconcileService, localFile, scanFiles } from "../../local/reconcile/__tests__/helpers";
+import { createReconcileService, localFile, scanFiles } from "./reconcile-helpers";
 import { withSyncState, syncStateCoordinator } from "../../state/concurrency/coordinator";
 import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession } from "./helpers";

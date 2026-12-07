@@ -1,9 +1,5 @@
-use super::{Base, Mutation};
-use crate::{
-    Operation,
-    local::{Local, Stat},
-    rules,
-};
+use super::Mutation;
+use crate::{Operation, local::Stat, mutation::Row, rules};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -62,7 +58,7 @@ pub(super) fn inspect(input: &Input) -> Result<Action, String> {
 pub struct Oversized {
     path: String,
     hash: String,
-    local: Option<Local>,
+    local: Option<Row>,
     stat: Stat,
 }
 
@@ -76,30 +72,66 @@ pub fn block_oversized(input: Oversized) -> bool {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Changed {
+pub struct ChangedFile {
     mutation: Mutation,
-    remote: Option<Base>,
+    remote: Option<Row>,
     stored_bytes: u64,
     limit: u64,
+    entry_id: String,
+    path: String,
+    local_path: String,
+    previous: Option<Row>,
+    hash: String,
+    plaintext_bytes: f64,
 }
 
-#[derive(Serialize)]
-pub struct Replacement {
-    base: Base,
-    blocked: bool,
-}
-
-/// A concurrent pull may have advanced the base while staging. Without a
-/// remote snapshot retain the queued base, including older rows without base IDs.
-pub fn replacement(input: Changed) -> Replacement {
-    let m = input.mutation;
-    Replacement {
-        base: input.remote.unwrap_or(Base {
-            revision: m.base_revision,
-            deleted: false,
-            blob_id: m.base_blob_id.or(m.blob_id),
-            hash: m.base_hash.or(m.hash),
-        }),
-        blocked: input.limit != 0 && input.stored_bytes > input.limit,
+pub async fn replace_changed<W: crate::mutation::Writer>(
+    io: &W,
+    file: ChangedFile,
+) -> Result<crate::mutation::Update, W::Error> {
+    use crate::mutation::*;
+    let ChangedFile {
+        mutation,
+        remote,
+        stored_bytes,
+        limit,
+        entry_id,
+        path,
+        local_path,
+        previous,
+        hash,
+        plaintext_bytes,
+    } = file;
+    // A concurrent pull can advance the base during staging. If it is absent,
+    // retain the queued base, including older rows without explicit base IDs.
+    let row = remote.unwrap_or(Row {
+        revision: Some(mutation.base_revision),
+        blob_id: mutation.base_blob_id.or(mutation.blob_id),
+        hash: mutation.base_hash.or(mutation.hash),
+        ..Default::default()
+    });
+    let mut update = prepare(
+        io,
+        &entry_id,
+        &path,
+        Some(&row),
+        Edit::Upsert {
+            local_path: &local_path,
+            hash: &hash,
+            previous: previous.as_ref(),
+            stat: None,
+        },
+        None,
+    )
+    .await?;
+    update.local.local_size = Some(plaintext_bytes);
+    if limit != 0 && stored_bytes > limit {
+        update.dirty.blocked = Some(Blocked {
+            status: "blocked",
+            blocked_reason: "file_too_large",
+            blocked_encrypted_size_bytes: stored_bytes,
+            blocked_max_file_size_bytes: limit,
+        });
     }
+    Ok(update.into())
 }

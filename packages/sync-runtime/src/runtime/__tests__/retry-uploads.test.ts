@@ -2,7 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { SyncEventRecorder } from "../../local/events/recorder";
+import { SyncEventRecorder } from "../local-events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";

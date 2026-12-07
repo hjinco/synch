@@ -5,7 +5,7 @@ import { it } from "../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
-import { SyncEventRecorder } from "../../local/events/recorder";
+import { SyncEventRecorder } from "../local-events";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";

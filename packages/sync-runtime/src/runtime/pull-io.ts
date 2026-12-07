@@ -3,7 +3,7 @@ import { downloadSizes } from "../content-storage/sizes";
 import { decryptSyncMetadata } from "../crypto/crypto";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
-import { SyncEventRecorder } from "../local/events/recorder";
+import { SyncEventRecorder } from "./local-events";
 import type { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
 import { syncStateCoordinator, type SyncStateSnapshot } from "../state/concurrency/coordinator";

@@ -31,9 +31,3 @@ export function unsigned(value: unknown): number {
   }
   return value;
 }
-
-export function index(value: unknown, length: number): number {
-  const position = unsigned(value);
-  if (position >= length) throw new Error("Invalid Wasm snapshot index");
-  return position;
-}

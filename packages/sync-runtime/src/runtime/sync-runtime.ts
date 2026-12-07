@@ -6,7 +6,7 @@ import type {
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
 } from "../history/contracts";
-import type { ReconcileOnceResult } from "../local/reconcile/reconcile";
+import type { ReconcileOnceResult } from "./local-reconcile";
 import type { PresenceSelection } from "../remote/presence";
 import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "../remote/realtime/protocol";
 import type { SyncStopScope } from "../scheduler/contracts";

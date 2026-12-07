@@ -1,3 +1,4 @@
+import type { Snapshot } from "../wasm/recovery-ports";
 import type { ContentReservation } from "../content/content-runtime";
 import type { PullWriteIntent, SyncEntryStateRow } from "../store/records";
 import { wasmRuntime } from "../wasm/runtime";
@@ -84,27 +85,15 @@ export class WriteRecovery {
 
   private async replay(store: RecoveryStore, intent: PullWriteIntent, reservation: ContentReservation) {
     const state = await store.getEntryStateById(intent.entryId);
-    const { RecoveryRun } = wasmRuntime();
-    const run = new RecoveryRun(JSON.stringify(recoverySnapshot(intent, state)));
-    try {
-      const path = run.path();
-      if (path === undefined) return true;
-      // A watcher may have renamed the file since the journal was recorded.
-      if (path !== intent.path && await this.files.isExcluded(path)) return false;
-      if (intent.kind === "download") {
-        await this.downloads.recover(store, intent, reservation, run, path, state?.dirty?.mutationId);
-      } else {
-        await this.merges.recover(store, intent, reservation, run, path);
-      }
-      return true;
-    } finally {
-      run.free();
-    }
+    const snapshot = recoverySnapshot(intent, state);
+    return intent.kind === "download"
+      ? this.downloads.recover(store, intent, reservation, snapshot)
+      : this.merges.recover(store, intent, reservation, snapshot);
   }
 }
 
 // Explicitly project metadata. A journal can hold several complete encrypted files.
-function recoverySnapshot(intent: PullWriteIntent, state: SyncEntryStateRow | null) {
+function recoverySnapshot(intent: PullWriteIntent, state: SyncEntryStateRow | null): Snapshot {
   const dirty = state?.dirty;
   return {
     remoteRevision: state?.remote?.revision,

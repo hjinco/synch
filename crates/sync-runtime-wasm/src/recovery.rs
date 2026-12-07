@@ -1,44 +1,47 @@
-use sync_runtime::recovery::{Recovery, Snapshot};
+use crate::local::{Io, decode, encode};
+use sync_runtime::{mutation::Update, recovery::*};
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
-pub struct RecoveryRun(Recovery);
+methods!(JournalWrite {
+    journal_excluded => excluded(path: &str) -> bool;
+    save_remote => saveRemote() -> ();
+    save_update => saveUpdate(update: Update) -> ();
+    installed(path: &str) -> ();
+    notify() -> ();
+});
 
-#[wasm_bindgen]
-impl RecoveryRun {
-    #[wasm_bindgen(constructor)]
-    pub fn new(snapshot: &str) -> Result<Self, JsError> {
-        Ok(Self(serde_json::from_str::<Snapshot>(snapshot)?.start()))
-    }
+methods!(DownloadIo {
+    disk(path: &str) -> Option<String>;
+    moved() -> bool;
+    other_owner => otherOwner(path: &str) -> bool;
+    repair(path: &str, restore: bool, write: Write) -> bool;
+    cache() -> ();
+    clear() -> ();
+});
 
-    pub fn path(&self) -> Option<String> {
-        match &self.0 {
-            Recovery::Done => None,
-            Recovery::Download(download) => Some(download.path.clone()),
-            Recovery::Merge(merge) => Some(merge.path.clone()),
-        }
-    }
+methods!(MergeIo {
+    source(path: &str) -> Option<String>;
+    copy() -> bool;
+    repair_merge => repairMerge(check: bool) -> bool;
+    mark_installed => markInstalled() -> ();
+    commit_merge => commitMerge() -> ();
+});
 
-    pub fn download(
-        &self,
-        disk: Option<String>,
-        displaced: bool,
-        other_owner: Option<bool>,
-    ) -> Result<String, JsError> {
-        let Recovery::Download(download) = &self.0 else {
-            return Err(JsError::new("Expected a download journal."));
-        };
-        Ok(serde_json::to_string(&download.plan(
-            disk.as_deref(),
-            displaced,
-            other_owner,
-        ))?)
-    }
-
-    pub fn merge(&self, disk: Option<String>) -> Result<String, JsError> {
-        let Recovery::Merge(merge) = &self.0 else {
-            return Err(JsError::new("Expected a merge journal."));
-        };
-        Ok(serde_json::to_string(&merge.plan(disk.as_deref()))?)
-    }
+#[wasm_bindgen(typescript_custom_section)]
+const RECOVERY: &str = r#"
+export function replayDownload(io: import('./recovery-ports').DownloadIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
+export function replayMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
+export function preserveMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, path: string, hash: string): Promise<boolean>;
+"#;
+#[wasm_bindgen(js_name=replayDownload,skip_typescript)]
+pub async fn download(io: Io, base: JsValue, snapshot: JsValue) -> Result<bool, JsValue> {
+    replay_download(&io, &decode(base)?, decode(snapshot)?).await
+}
+#[wasm_bindgen(js_name=replayMerge,skip_typescript)]
+pub async fn merge(io: Io, base: JsValue, snapshot: JsValue) -> Result<bool, JsValue> {
+    replay_merge(&io, &decode(base)?, decode(snapshot)?).await
+}
+#[wasm_bindgen(js_name=preserveMerge,skip_typescript)]
+pub async fn keep(io: Io, base: JsValue, path: String, hash: String) -> Result<bool, JsValue> {
+    preserve(&io, &decode(base)?, &path, &hash).await
 }

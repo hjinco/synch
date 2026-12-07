@@ -1,92 +1,172 @@
-use super::*;
-use serde_json::{Value, json};
+use super::{Stat, events::*};
+use crate::{
+    Operation,
+    local_fixture::*,
+    mutation::{Pending, Row, Update},
+};
+use futures_util::FutureExt;
+use serde_json::json;
 
-fn decide(value: Value) -> Action {
-    plan_change(serde_json::from_value(value).unwrap())
+#[derive(Default)]
+struct Store {
+    log: Log,
+    local: Option<Row>,
+    remote: Option<Row>,
+    pending: Option<Pending>,
 }
-
-fn edit() -> Value {
-    json!({
-        "kind":"upsert", "source":"edit", "path":"a.md", "hash":"h",
-        "stat":{"mtime":10.25,"size":5},
-        "existing":{"path":"a.md","deleted":false,"hash":"h","localMtime":10.25,"localSize":5},
-        "base":{"revision":1,"deleted":false,"blobId":"blob"}
-    })
-}
-
-#[test]
-fn identical_edits_refresh_only_changed_stats() {
-    let mut change = edit();
-    assert_eq!(decide(change.clone()), Action::Ignore);
-    change["stat"]["mtime"] = json!(10.5);
-    assert_eq!(decide(change.clone()), Action::Refresh);
-    change["stat"] = Value::Null;
-    assert_eq!(decide(change), Action::Ignore);
-}
-
-#[test]
-fn matching_content_replaces_a_pending_delete_or_different_edit() {
-    let mut change = edit();
-    for pending in [
-        json!({"op":"delete"}),
-        json!({"op":"upsert","hash":"other"}),
-    ] {
-        change["pending"] = pending;
-        assert_eq!(
-            decide(change.clone()),
-            Action::Upsert {
-                require_base_blob: true
-            }
-        );
+impl Logged for Store {
+    fn log(&self) -> &Log {
+        &self.log
     }
-    change["pending"] = json!({"op":"upsert","hash":"h"});
-    assert_eq!(decide(change), Action::Ignore);
+}
+impl Events for Store {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
+        Ok(self
+            .local
+            .clone()
+            .filter(|r| r.path.as_deref() == Some(path)))
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>> {
+        Ok(self.local.clone().filter(|r| r.entry_id == id))
+    }
+    async fn visible(&self, path: &str) -> Result<Option<String>> {
+        Ok(self.local_at(path).await?.map(|r| r.entry_id))
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>> {
+        Ok(self.remote.clone().filter(|r| r.entry_id == id))
+    }
+    async fn identify(&self, _: &str) -> Result<String> {
+        Ok("new".into())
+    }
+    async fn dirty(&self, _: &str) -> Result<Option<Pending>> {
+        Ok(self.pending.clone())
+    }
+    async fn deletes(&self) -> Result<Vec<Pending>> {
+        Ok(self
+            .pending
+            .clone()
+            .filter(|p| p.op == Operation::Delete)
+            .into_iter()
+            .collect())
+    }
+    async fn forget(&self, id: &str) -> Result<()> {
+        self.log.call(id);
+        Ok(())
+    }
+    async fn refresh(&self, row: Row) -> Result<()> {
+        self.log
+            .call(&format!("refresh {}", row.local_mtime.unwrap()));
+        Ok(())
+    }
+    async fn apply(&self, u: Update) -> Result<()> {
+        self.log.save(&u);
+        Ok(())
+    }
+}
+fn synced() -> Store {
+    Store {
+        local: Some(row("a", "a.md", None)),
+        remote: Some(row("a", "a.md", Some(2))),
+        ..Default::default()
+    }
+}
+fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event {
+    Event::Write {
+        hash: hash.into(),
+        stat: Some(Stat { mtime, size: 5. }),
+        old_path: old.map(str::to_owned),
+        during_pull,
+    }
+}
+fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
+    record(s, path, event).now_or_never().unwrap()
 }
 
 #[test]
-fn rename_checks_the_destination_and_pull_never_requires_a_base() {
-    let mut change = edit();
-    change["source"] = json!("rename");
-    change["path"] = json!("new.md");
+fn identical_edits_only_refresh_changed_stats_even_for_delayed_renames() {
+    let s = synced();
+    assert!(!run(&s, "a.md", write("same", 10.25, None, false)).unwrap());
+    assert!(!run(&s, "a.md", write("same", 11., Some("old.md"), false)).unwrap());
+    assert_eq!(*s.log.calls.borrow(), ["refresh 11"]);
+    assert!(s.log.seals.borrow().is_empty());
+}
+#[test]
+fn matching_bytes_replace_a_pending_delete_or_different_edit() {
+    for op in [Operation::Delete, Operation::Upsert] {
+        let mut s = synced();
+        s.pending = Some(pending(op, "a.md"));
+        assert!(run(&s, "a.md", write("same", 10.25, None, false)).unwrap());
+        assert_eq!(s.log.updates.borrow()[0]["dirty"]["blobId"], "blob-a");
+    }
+}
+#[test]
+fn rename_recovers_a_tombstoned_owner_and_authenticates_the_next_revision() {
+    let mut s = synced();
+    s.local = Some(Row {
+        entry_id: "a".into(),
+        deleted: true,
+        ..Default::default()
+    });
+    s.pending = Some(pending(Operation::Delete, "a.md"));
+    assert!(run(&s, "new.md", write("edit", 11., Some("a.md"), false)).unwrap());
+    let u = &s.log.updates.borrow()[0];
+    assert_eq!(u["requireBaseBlob"], true);
+    assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
+    assert_eq!(u["dirty"]["baseHash"], "same");
+    assert_eq!(u["dirty"]["baseRevision"], 2);
+    assert_eq!(u["dirty"]["encryptedMetadata"], "sealed");
+    assert_eq!(u["local"]["blobId"], u["dirty"]["blobId"]);
+    assert_ne!(u["local"]["blobId"], "blob-a");
     assert_eq!(
-        decide(change.clone()),
-        Action::Upsert {
-            require_base_blob: true
-        }
-    );
-    change["path"] = json!("new.png");
-    assert_eq!(
-        decide(change.clone()),
-        Action::Upsert {
-            require_base_blob: false
-        }
-    );
-    change["source"] = json!("pull");
-    change["path"] = json!("a.md");
-    change["hash"] = json!("other");
-    assert_eq!(
-        decide(change.clone()),
-        Action::Upsert {
-            require_base_blob: false
-        }
-    );
-    change["source"] = json!("edit");
-    change["base"] = Value::Null;
-    assert_eq!(
-        decide(change),
-        Action::Upsert {
-            require_base_blob: false
-        }
+        s.log.seals.borrow()[0],
+        json!(["new.md","edit",{"entryId":"a","revision":3,"op":"upsert","blobId":u["local"]["blobId"]}])
     );
 }
-
 #[test]
-fn only_server_backed_deletes_are_queued() {
-    assert_eq!(decide(json!({"kind":"delete","base":null})), Action::Forget);
-    for (revision, expected) in [(0, Action::Forget), (1, Action::Delete)] {
-        assert_eq!(
-            decide(json!({"kind":"delete","base":{"revision":revision,"deleted":false}})),
-            expected
-        );
+fn edits_preserve_the_authenticated_alias_but_explicit_renames_win() {
+    for (pending_path, old, expected) in [
+        (None, None, "A.md"),
+        (Some("pending.md"), None, "pending.md"),
+        (Some("pending.md"), Some("a.md"), "a.md"),
+    ] {
+        let mut s = synced();
+        s.remote.as_mut().unwrap().path = Some("A.md".into());
+        s.pending = pending_path.map(|path| pending(Operation::Upsert, path));
+        run(&s, "a.md", write("changed", 11., old, false)).unwrap();
+        assert_eq!(s.log.seals.borrow()[0][0], expected);
+        assert_eq!(s.log.updates.borrow()[0]["local"]["path"], "a.md");
+    }
+}
+#[test]
+fn only_server_backed_deletes_are_queued_and_failed_encryption_writes_nothing() {
+    let mut s = synced();
+    let delete = || Event::Delete { local_only: true };
+    s.log.fail.set(true);
+    assert_eq!(run(&s, "a.md", delete()), Err("locked"));
+    assert!(s.log.updates.borrow().is_empty());
+    s.log.fail.set(false);
+    assert!(run(&s, "a.md", delete()).unwrap());
+    let u = &s.log.updates.borrow()[0];
+    assert_eq!(u["local"]["deleted"], true);
+    assert_eq!(u["dirty"]["op"], "delete");
+    assert_eq!(
+        s.log.seals.borrow()[0],
+        json!(["a.md",null,{"entryId":"a","revision":3,"op":"delete","blobId":null}])
+    );
+    s.remote = None;
+    assert!(!run(&s, "a.md", delete()).unwrap());
+    assert_eq!(*s.log.calls.borrow(), ["a"]);
+}
+#[test]
+fn pull_and_binary_renames_do_not_require_a_cached_base() {
+    for (path, pull) in [("a.md", true), ("new.png", false)] {
+        let s = synced();
+        run(
+            &s,
+            path,
+            write("changed", 11., (!pull).then_some("a.md"), pull),
+        )
+        .unwrap();
+        assert_eq!(s.log.updates.borrow()[0]["requireBaseBlob"], false);
     }
 }

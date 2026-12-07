@@ -11,7 +11,7 @@ import { isCurrentMutation } from "../store/mutation-version";
 import { wasmPath } from "../rules/wasm-path";
 import { SyncStateChangedError } from "../errors";
 import { syncStateCoordinator, withSyncState } from "../state/concurrency/coordinator";
-import { buildLocalFileUpsert } from "../state/mutation/build";
+import { mutationIO } from "../state/mutation-io";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import { checkStoredLimit, fileSizes } from "../content-storage/sizes";
 import { reserveContentUpload } from "../content-storage/stage";
@@ -144,17 +144,12 @@ export function uploadIO(deps: PushMutationDeps & { store: SyncPushStore; vaultI
             const localPath = local?.path && local.path !== path && await fileReader.areSameFilePaths?.(local.path, path)
               ? local.path : path;
             const { storedBytes, plaintextBytes } = staged.sizes;
-            const { base, blocked } = replace({ mutation: mutationHeader(mutation), remote, storedBytes, limit });
-            const update = await buildLocalFileUpsert({
-              metadataCrypto: syncCryptoContext, path, entryId, base, previousLocal: local ?? existing, hash: staged.hash,
-            }, localPath, null);
-            update.local.localSize = plaintextBytes;
-            if (blocked) update.dirty = {
-              ...update.dirty, status: "blocked", blockedReason: "file_too_large",
-              blockedEncryptedSizeBytes: storedBytes, blockedMaxFileSizeBytes: limit,
-            };
+            const update = await replace(mutationIO(() => syncCryptoContext), {
+              mutation: mutationHeader(mutation), remote, storedBytes, limit,
+              entryId, path, localPath, previous: local ?? existing, hash: staged.hash, plaintextBytes,
+            });
             await store.applyReconcileEntryUpdates([update]);
-            return { kind: blocked ? "blocked" : "retry" };
+            return { kind: update.dirty.status === "blocked" ? "blocked" : "retry" };
           }, watch);
         }
       } catch (error) {

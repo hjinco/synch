@@ -1,5 +1,5 @@
 import type { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
-import type { SyncLocalReconcileService } from "../local/reconcile/reconcile";
+import type { SyncLocalReconcileService } from "./local-reconcile";
 import type { SyncPullService } from "./pull-service";
 import type { SyncPushService } from "./push-service";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";

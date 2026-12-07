@@ -1,5 +1,5 @@
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { ReconcileOnceResult } from "../local/reconcile/reconcile";
+import type { ReconcileOnceResult } from "./local-reconcile";
 
 interface PollingDeps {
   active(): boolean;

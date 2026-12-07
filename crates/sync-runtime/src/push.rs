@@ -23,15 +23,6 @@ struct Mutation {
     base_hash: Option<String>,
 }
 
-#[derive(Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-struct Base {
-    revision: u64,
-    deleted: bool,
-    blob_id: Option<String>,
-    hash: Option<String>,
-}
-
 impl Mutation {
     fn references_base(&self) -> bool {
         self.op == Operation::Upsert

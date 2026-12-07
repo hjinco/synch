@@ -1,11 +1,10 @@
-import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { encodeUtf8, hashBytes, type HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { readVerifiedCiphertext } from "../content-storage/read";
-import { createSyncCryptoContext } from "../crypto/crypto";
-import { buildLocalMutation } from "../state/mutation/build";
+import { localIO } from "../state/mutation-io";
+import type { JournalIO } from "../wasm/recovery-ports";
 import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/records";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
@@ -97,25 +96,19 @@ export class JournalFiles {
     }
   }
 
-  async rebaseDisk(
-    store: RecoveryStore, base: RemoteSyncEntryRow, path: string, hash: string | null,
-  ): Promise<void> {
-    const { entryId } = base;
-    // Preserve the incoming remote base even if the application stopped before
-    // the DB commit. A later edit/delete must never conflict with this same base.
-    await store.applyRemoteState(base);
-    const metadataCrypto = createSyncCryptoContext(this.deps.getRemoteVaultKey());
+  async withJournal<T>(store: RecoveryStore, base: RemoteSyncEntryRow, work: (io: JournalIO) => Promise<T>) {
+    const io = localIO(() => this.deps.getRemoteVaultKey(), this.deps.vaultAdapter);
     try {
-      const dirty = await buildLocalMutation({ entryId, path, base, hash, metadataCrypto });
-      await store.applyReconcileEntryUpdates([{
-        entryId, dirty, requireBaseBlob: hash !== null && isAutoMergeTextPath(path),
-        local: {
-          entryId, path: hash === null ? null : path, hash, blobId: dirty.blobId,
-          deleted: hash === null, updatedAt: dirty.createdAt, localMtime: null, localSize: null,
-        },
-      }]);
+      return await work({
+        ...io,
+        excluded: path => this.isExcluded(path),
+        saveRemote: () => store.applyRemoteState(base),
+        saveUpdate: update => store.applyReconcileEntryUpdates([update]),
+        installed: path => store.upsertEntry({ ...base, localMtime: null, localSize: null }, path),
+        notify: async () => { this.deps.onLocalMutationQueued?.(); },
+      });
     } finally {
-      metadataCrypto.dispose();
+      io.dispose();
     }
   }
 }

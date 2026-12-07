@@ -79,7 +79,7 @@ install.publishIfUnchanged()
 
 | Owner | Responsibility |
 | --- | --- |
-| [Mutation builder](../packages/sync-runtime/src/state/mutation/build.ts) | Keep allocating or reusing the root before encrypting revision metadata. Persist the reference and sealed metadata together. Later, select a layout here for changed bytes and persist its write plan in the same operation. |
+| [Mutation builder](../crates/sync-runtime/src/mutation.rs) | Keep allocating or reusing the root before encrypting revision metadata. Persist the reference and sealed metadata together. Later, select a layout here for changed bytes and persist its write plan in the same operation. |
 | [Upload staging](../packages/sync-runtime/src/content-storage/stage.ts) and [payload preparation](../packages/sync-runtime/src/content-storage/payload.ts) | Reserve memory, verify the queued hash, handle retry reuse and stage the v2 object. Push owns mutation ordering and decides when to retain a Markdown base. |
 | [Verified reads](../packages/sync-runtime/src/content-storage/read.ts) | Pull, history preview and config restore share downloads. Recovery verifies local journal ciphertext offline. Callers decide when to cache or install verified bytes. |
 | [Client state](../packages/sync-runtime/src/store/records.ts) and [restore](../packages/sync-runtime/src/history/restore.ts) | Translate existing live, base, dirty and historical blob references at persistence and protocol boundaries. Keep null and deletion semantics. Restore rebinds metadata to the new revision. |

@@ -76,7 +76,7 @@ and checks that snapshots still apply before committing changes.
   text merge candidates. The TypeScript adapter reads host settings, copies
   snapshots, sorts folders with the host locale and checks rule versions.
   Keep tombstone eligibility separate from local file selection.
-- [Local change planning](../../crates/sync-runtime/src/local.rs) decides
+- [Local event handling](../../crates/sync-runtime/src/local/events.rs) decides
   whether to ignore an edit, refresh file stats, queue a mutation or forget
   a local entry. It shares hash cache checks with push and merge-base rules
   with reconciliation.
@@ -85,7 +85,7 @@ and checks that snapshots still apply before committing changes.
   reads the three byte buffers as strict UTF-8 and preserves byte order marks.
   An absent result means the host should consult the conflict policy. An empty
   buffer is a successful merge. The host encrypts the recovery journal.
-- [Reconciliation](../../crates/sync-runtime/src/reconcile.rs) follows displaced
+- [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to
   hash and matches renames across batches. The host reads the requested files,
@@ -191,9 +191,9 @@ Start at [SyncRuntime](src/runtime/sync-runtime.ts). The
 host adapters. [Runtime operations](src/runtime/operations.ts) sequence
 scans, recovery and transfers for the scheduler and version history.
 
-- [Reconcile](src/local/reconcile/reconcile.ts) collects file and store
-  evidence, drives [`ReconcileRun`](../../crates/sync-runtime-wasm/src/reconcile.rs) and applies
-  the resulting mutations under the original scan snapshot.
+- The [reconcile adapter](src/runtime/local-reconcile.ts) supplies file and store
+  operations to the [Rust scan](../../crates/sync-runtime/src/reconcile/service.rs)
+  and applies updates under the original scan snapshot.
 - [Pull](src/runtime/pull-service.ts) supplies vault, crypto, network and
   store operations. The [storage adapter](src/runtime/pull-storage.ts)
   checks the watched snapshot and applies each group under its locks.
@@ -209,8 +209,8 @@ scans, recovery and transfers for the scheduler and version history.
 | --- | --- |
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
 | `scheduler` | Queue and run pull and push work, manage connections and arm retry timers |
-| `local` | Scan the vault, reconcile changes and record local events |
-| `state` | Coordinate concurrent work and build encrypted mutations |
+| `local` | Reapply allowed vault configuration files |
+| `state` | Coordinate concurrent work and encrypt metadata for [Rust mutations](../../crates/sync-runtime/src/mutation.rs) |
 | `push` | Execute Rust push requests, hold upload resources and persist acknowledged changes |
 | `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
 | `conflict` | Define conflict events, reserve copy paths and write conflict files |

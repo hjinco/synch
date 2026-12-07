@@ -63,28 +63,6 @@ extern "C" {
     fn failed(this: &Io, error: &JsValue, files: JsValue) -> Result<(), JsValue>;
 }
 
-// Keep the imported method and its typed Rust implementation together.
-macro_rules! methods {
-    ($port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
-        #[wasm_bindgen]
-        extern "C" {
-            $(
-                #[wasm_bindgen(method, catch $(, js_name = $js)?)]
-                async fn $name(this: &Io, $($arg: JsValue),*) -> Result<JsValue, JsValue>;
-            )*
-        }
-
-        impl $port for Io {
-            $(
-                async fn $name(&self, $($arg: $ty),*) -> Result<$result, JsValue> {
-                    decode(self.$name($(encode(&$arg)?),*).await?)
-                }
-            )*
-            $($extra)*
-        }
-    };
-}
-
 methods!(SelectionStore {
     markers() -> Vec<Marker>;
     excluded(path: &str) -> bool;

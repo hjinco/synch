@@ -1,5 +1,6 @@
-import type { RecoveryRun } from "../wasm/bindings.js";
-import { choice, flag, record } from "../wasm/values";
+import { wasmRuntime } from "../wasm/runtime";
+import type { Snapshot } from "../wasm/recovery-ports";
+import type { HashedBytes } from "../content/content";
 import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { downloadSizes } from "../content-storage/sizes";
 import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
@@ -137,72 +138,66 @@ export class DownloadRecovery {
   }
 
   async recover(
-    store: RecoveryStore, intent: RemoteWriteIntent, reservation: ContentReservation,
-    run: RecoveryRun, path: string, dirtyMutationId: string | undefined,
-  ): Promise<void> {
+    store: RecoveryStore, intent: RemoteWriteIntent, reservation: ContentReservation, snapshot: Snapshot,
+  ): Promise<boolean> {
     const { entryId, target, source } = intent;
-    const disk = await this.files.readFile(path, reservation);
-    const moved = !!intent.displaced && await this.deps.vaultAdapter.exists(intent.displaced.path);
-    let plan = record(JSON.parse(run.download(disk?.hash, moved)));
-    if (plan.kind === "done") return;
-    if (plan.kind === "readOwner") {
-      const owner = await store.getLocalStateByPath(path);
-      plan = record(JSON.parse(run.download(disk?.hash, moved, !!owner && owner.entryId !== entryId)));
-    }
-    if (plan.kind !== "install") throw new Error("Invalid download recovery plan");
-    const restorePrevious = flag(plan.restorePrevious);
-    const write = choice(plan.write, "none", "verify-partial", "replace", "replace-renamed-source");
-    const after = choice(plan.after, "done", "rebase", "commit");
-    const desired = restorePrevious ? source : target;
-    if (write !== "none") {
-      const received = await this.readJournalBlob(store, target, reservation);
-      const previous = source ? await this.readJournalBlob(store, source, reservation) : new Uint8Array();
-      if (write === "verify-partial" && (!disk || !isInterruptedWrite(disk.bytes, previous, received))) {
-        // An independent save remains in place for normal reconciliation.
-        return;
-      }
-      const replacement = restorePrevious ? previous : received;
-      const vault = this.deps.vaultAdapter;
-      if (disk && desired && this.canReplaceText(path, disk.bytes, replacement)) {
-        if (write !== "replace-renamed-source") await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
-        if (!await replaceVaultTextIfUnchanged(vault, path, disk.bytes, replacement)) {
-          throw new LocalFilesChangedError([path]);
-        }
-      } else {
-        if (disk) {
-          const backup = await getAvailableConflictCopyPath(vault, path, () => intent.createdAt);
-          await store.textMerges.put({ ...intent, displaced: { path: backup, restorePrevious } });
-          // Rename preserves even a new save between inspecting the source and moving it.
-          await renameVaultPath(vault, path, backup);
-          this.deps.onConflict?.({
-            entryId, op: "upsert", reason: "local_pending_mutation", originalPath: path, conflictPath: backup,
-          });
-        }
-        if (desired && !await writeVaultBinaryIfAbsent(vault, path, replacement, intent.journalId)) {
-          throw new LocalFilesChangedError([path]);
-        }
-        await vault.discardStagedWrite?.(intent.journalId);
-      }
-    }
-    if (after === "done") return;
     const base = {
       entryId, path: intent.path, revision: intent.revision, blobId: target.blobId,
       hash: target.hash, deleted: false, updatedAt: intent.remoteUpdatedAt,
     };
-    if (after === "rebase") {
-      // The rename watcher can run before recovery. Keep this entry's identity
-      // but upload the repaired bytes at its new path, based on the incoming revision.
-      if (isAutoMergeTextPath(path) && target.ciphertext !== undefined) {
-        await store.putBlob({
+    let disk: HashedBytes | null = null;
+    return this.files.withJournal(store, base, io => wasmRuntime().replayDownload({
+      ...io,
+      disk: async path => {
+        disk = await this.files.readFile(path, reservation);
+        return disk?.hash ?? null;
+      },
+      moved: async () => !!intent.displaced && await this.deps.vaultAdapter.exists(intent.displaced.path),
+      otherOwner: async path => {
+        const owner = await store.getLocalStateByPath(path);
+        return !!owner && owner.entryId !== entryId;
+      },
+      repair: async (path, restorePrevious, write) => {
+        const desired = restorePrevious ? source : target;
+        const received = await this.readJournalBlob(store, target, reservation);
+        const previous = source ? await this.readJournalBlob(store, source, reservation) : new Uint8Array();
+        if (write === "verify-partial" && (!disk || !isInterruptedWrite(disk.bytes, previous, received))) {
+          // An independent save remains in place for normal reconciliation.
+          return false;
+        }
+        const replacement = restorePrevious ? previous : received;
+        const vault = this.deps.vaultAdapter;
+        if (disk && desired && this.canReplaceText(path, disk.bytes, replacement)) {
+          if (write !== "replace-renamed-source") await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
+          if (!await replaceVaultTextIfUnchanged(vault, path, disk.bytes, replacement)) {
+            throw new LocalFilesChangedError([path]);
+          }
+        } else {
+          if (disk) {
+            const backup = await getAvailableConflictCopyPath(vault, path, () => intent.createdAt);
+            await store.textMerges.put({ ...intent, displaced: { path: backup, restorePrevious } });
+            // Rename preserves even a new save between inspecting the source and moving it.
+            await renameVaultPath(vault, path, backup);
+            this.deps.onConflict?.({
+              entryId, op: "upsert", reason: "local_pending_mutation", originalPath: path, conflictPath: backup,
+            });
+          }
+          if (desired && !await writeVaultBinaryIfAbsent(vault, path, replacement, intent.journalId)) {
+            throw new LocalFilesChangedError([path]);
+          }
+          await vault.discardStagedWrite?.(intent.journalId);
+        }
+        return true;
+      },
+      cache: async () => {
+        if (target.ciphertext !== undefined) await store.putBlob({
           blobId: target.blobId, hash: target.hash, encryptedBytes: journalBytes(target.ciphertext),
           role: "remote", refEntryId: entryId, cachedAt: Date.now(),
         });
-      }
-      await this.files.rebaseDisk(store, base, path, target.hash);
-      this.deps.onLocalMutationQueued?.();
-      return;
-    }
-    await store.upsertEntry({ ...base, localMtime: null, localSize: null }, path);
-    if (dirtyMutationId !== undefined) await store.clearDirtyEntryByMutationId(dirtyMutationId);
+      },
+      clear: async () => {
+        if (snapshot.pending) await store.clearDirtyEntryByMutationId(snapshot.pending.mutationId);
+      },
+    }, base, snapshot));
   }
 }

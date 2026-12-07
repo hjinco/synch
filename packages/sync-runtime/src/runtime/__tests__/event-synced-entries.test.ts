@@ -2,13 +2,13 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { FILE_CHUNK_BYTES } from "../../../content/native-files";
-import { createTestContentRuntime } from "../../../test-support/fixtures/content-runtime";
+import { FILE_CHUNK_BYTES } from "../../content/native-files";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { describe, expect, onTestFinished, vi } from "vitest";
-import { it } from "../../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
-import { encodeUtf8, hashBytes } from "../../../content/content";
-import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./helpers";
+import { it } from "../../test-support/memory/store-test";
+import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { encodeUtf8, hashBytes } from "../../content/content";
+import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
 
 describe("SyncEventRecorder synced entries", () => {
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
@@ -85,26 +85,12 @@ describe("SyncEventRecorder synced entries", () => {
     await expect(decryptPendingMetadata(pending[0])).resolves.toEqual({ path: "Folder/file.md", hash: null });
   });
 
-  it("ignores unchanged upserts without queuing a mutation", async ({ store }) => {
-    const recorder = createRecorder(store);
-    const bytes = encodeUtf8("synced body");
-    const hash = await hashBytes(bytes);
-
-    await store.upsertEntry(syncedEntry({ ...testFile("1", "Folder/file.md"), revision: 7, hash }));
-
-    await expect(recorder.recordUpsert("Folder/file.md", bytes)).resolves.toBe(false);
-
-    expect(await store.getEntryById("entry-1")).toEqual({
-      entryId: "entry-1",
-      path: "Folder/file.md",
-      revision: 7,
-      blobId: "blob-1",
-      hash,
-      deleted: false,
-      updatedAt: 1,
-      localMtime: null,
-      localSize: null,
-    });
+  it("rejects malformed Unicode before a delete can target the replacement character", async ({ store }) => {
+    const path = "Folder/\uFFFD.md";
+    const entry = syncedEntry({ ...testFile("safe", path), revision: 7, hash: "original" });
+    await store.upsertEntry(entry);
+    await expect(createRecorder(store).recordDelete("Folder/\uD800.md")).rejects.toThrow("Invalid Unicode");
+    expect(await store.getEntryById(entry.entryId)).toEqual(entry);
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 

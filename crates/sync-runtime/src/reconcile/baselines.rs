@@ -1,18 +1,7 @@
-use crate::local::{Base, Local, server_backed};
-use serde::{Deserialize, Serialize};
+use super::{Entry, server_backed};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BaselineEntry {
-    entry_id: String,
-    excluded: bool,
-    local: Option<Local>,
-    remote: Option<Base>,
-}
-
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, PartialEq)]
 pub struct Restore {
     pub index: usize,
     pub delete_entry: bool,
@@ -20,11 +9,11 @@ pub struct Restore {
 
 /// Restoring a rename can displace another local path owner. Follow that chain
 /// in scan order, visiting each identity once even when two entries swapped paths.
-pub fn restore_baselines(entries: &[BaselineEntry]) -> Vec<Restore> {
+pub(super) fn restore_baselines(entries: &[Entry], excluded: &HashSet<String>) -> Vec<Restore> {
     let mut owners = HashMap::new();
     let mut queue = VecDeque::new();
     for (index, entry) in entries.iter().enumerate() {
-        if entry.excluded {
+        if excluded.contains(&entry.entry_id) {
             queue.push_back(index);
         }
         if let Some(path) = entry

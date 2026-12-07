@@ -87,19 +87,7 @@ pub struct Marker {
     pub path: String,
     pub revision: u64,
 }
-#[derive(Clone, Deserialize, Serialize, Debug, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct Row {
-    pub entry_id: String,
-    pub path: Option<String>,
-    pub revision: Option<u64>,
-    pub deleted: bool,
-    pub blob_id: Option<String>,
-    pub hash: Option<String>,
-    pub updated_at: f64,
-    pub local_mtime: Option<f64>,
-    pub local_size: Option<f64>,
-}
+pub use crate::mutation::Row;
 #[derive(Clone, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
