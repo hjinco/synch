@@ -1,7 +1,6 @@
 import { wasmRuntime } from "../wasm/runtime";
 import type { PushSummary } from "../wasm/push-ports";
 import { unsigned } from "../wasm/values";
-import { isCurrentMutation } from "../store/mutation-version";
 import { createSyncCryptoContext } from "../crypto/crypto";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
@@ -10,11 +9,10 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncVaultFile } from "../vault/ports";
-import { syncStateCoordinator, withSyncState } from "../state/coordination";
+import { stateStore, syncStateCoordinator } from "../state/coordination";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 import type { PushPendingMutationsOptions, PushPendingMutationsResult } from "../scheduler/contracts";
-import type { PushMutationDeps, SyncPushStore } from "./push-storage";
-import { createPushIO } from "./push-io";
+import { createPushIO, type PushMutationDeps, type SyncPushStore } from "./push-io";
 
 export interface SyncPushServiceDeps extends FileSyncCallbacks, Pick<PushMutationDeps,
   "contentRuntime" | "diagnostics" | "fileReader" | "conflictFileWriter" | "blobClient" |
@@ -34,11 +32,16 @@ export interface SyncPushServiceDeps extends FileSyncCallbacks, Pick<PushMutatio
 }
 
 export class SyncPushService {
-  private readonly remotelyStagedBlobIds = new Set<string>();
+  private service?: import("../wasm/bindings.js").PushService;
   private readonly blobRetryCache: PushBlobRetryCache;
 
   constructor(private readonly deps: SyncPushServiceDeps) {
     this.blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
+  }
+
+  private get push() {
+    const { PushService } = wasmRuntime();
+    return this.service ??= new PushService();
   }
 
   async pushPendingMutations(
@@ -69,9 +72,9 @@ export class SyncPushService {
       const io = createPushIO({
         ...this.deps, store, session, progress, assertUploadAllowed, shouldYield, onProgress,
         syncCryptoContext: crypto, vaultId: token.vaultId, stalled: () => new PushNoProgressError(),
-        remotelyStagedBlobIds: this.remotelyStagedBlobIds, blobRetryCache: this.blobRetryCache,
+        blobRetryCache: this.blobRetryCache,
       });
-      summary = await wasmRuntime().pushPending(syncStateCoordinator(store), io, BigInt(unsigned(startingCursor)),
+      summary = await this.push.pushPending(syncStateCoordinator(store), io, BigInt(unsigned(startingCursor)), BigInt(unsigned(session.maxFileSizeBytes)),
         [...(options.priorityEntryIds ?? [])], this.deps.prepareConcurrency);
     } finally {
       crypto.dispose();
@@ -87,7 +90,7 @@ export class SyncPushService {
     if (!store) return [];
     const crypto = createSyncCryptoContext(this.deps.getRemoteVaultKey());
     try {
-      return await wasmRuntime().listBlockedFiles(store, crypto);
+      return await this.push.listBlockedFiles(store, crypto);
     } finally {
       crypto.dispose();
     }
@@ -96,17 +99,7 @@ export class SyncPushService {
   async unblockFileSizeBlockedMutations(maxFileSizeBytes: number): Promise<number> {
     const store = this.deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
-    return wasmRuntime().unblockUploads(store, BigInt(unsigned(maxFileSizeBytes)), expected =>
-      withSyncState(store, { entryIds: [expected.entryId] }, async () => {
-        const current = await store.getDirtyEntryMutation(expected.entryId);
-        if (!current || !isCurrentMutation(current, expected) || current.blockedReason !== "file_too_large" ||
-          (current.blockedEncryptedSizeBytes ?? null) !== (expected.blockedEncryptedSizeBytes ?? null)) return false;
-        await store.updateDirtyEntry({
-          ...current, status: "pending", blockedReason: null,
-          blockedEncryptedSizeBytes: null, blockedMaxFileSizeBytes: null,
-        });
-        return true;
-      }));
+    return this.push.unblockUploads(syncStateCoordinator(store), stateStore(store), store, BigInt(unsigned(maxFileSizeBytes)));
   }
 }
 

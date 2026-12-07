@@ -15,20 +15,12 @@ use futures_util::{
 };
 use std::{cell::RefCell, collections::HashMap, future::poll_fn, task::Poll};
 
-#[derive(serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Open {
     Deferred,
     Retry,
     Inspect(prepare::Input),
 }
 
-#[derive(serde::Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
 pub enum Staged {
     Ready,
     Retry,
@@ -70,10 +62,7 @@ pub trait Upload {
     type Error;
     fn invalid(message: &str) -> Self::Error;
     async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
-    async fn size(
-        &self,
-        file: &Self::File,
-    ) -> Result<Option<(prepare::Oversized, u64)>, Self::Error>;
+    async fn size(&self, file: &Self::File) -> Result<Option<u64>, Self::Error>;
     async fn block(&self, file: &Self::File, bytes: Option<u64>) -> Result<(), Self::Error>;
     async fn stage(
         &self,
@@ -87,8 +76,16 @@ pub trait Upload {
 
 #[allow(async_fn_in_trait)]
 pub trait Commit: Upload {
-    async fn verify(&self, files: &[Self::File]) -> Result<Vec<Option<Deferral>>, Self::Error>;
-    async fn send(&self, files: &[Self::File]) -> Result<Vec<Reply>, Self::Error>;
+    type Verification;
+    async fn verify(
+        &self,
+        files: &[Self::File],
+    ) -> Result<(Vec<Option<Deferral>>, Self::Verification), Self::Error>;
+    async fn send(
+        &self,
+        files: &[Self::File],
+        verification: Self::Verification,
+    ) -> Result<Vec<Reply>, Self::Error>;
     fn forget(&self, id: &str) -> Result<(), Self::Error>;
     fn end_transfer(&self, file: &Self::File, accepted: bool) -> Result<(), Self::Error>;
     fn complete(&self, file: &Self::File, revision: Option<u64>) -> Result<(), Self::Error>;
@@ -106,12 +103,31 @@ pub trait Commit: Upload {
 pub trait QueueIo: Upload {
     fn interrupted(&self) -> Result<bool, Self::Error>;
     fn memory_waiting(&self) -> Result<bool, Self::Error>;
+    async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
+    async fn pending(&self, id: &str) -> Result<Option<(Candidate, Self::File)>, Self::Error>;
+    async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<Self::File>, Self::Error>;
     async fn read(
         &self,
         priority: bool,
         ids: Vec<String>,
         limit: usize,
-    ) -> Result<Page<Self::File>, Self::Error>;
+    ) -> Result<Page<Self::File>, Self::Error> {
+        if !priority {
+            return self.page(ids, limit).await;
+        }
+        let mut rows = vec![];
+        for id in ids {
+            if !self.deferred(&id).await?
+                && let Some(row) = self.pending(&id).await?
+            {
+                rows.push(row);
+            }
+        }
+        Ok(Page {
+            rows,
+            deferred: vec![],
+        })
+    }
     fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()>;
     async fn reconcile(&self, restored: &[Self::File]) -> Result<bool, Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;

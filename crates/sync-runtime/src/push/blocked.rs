@@ -3,22 +3,6 @@ use crate::{Operation, rules};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// The injected write checks the mutation version under the store's entry lock.
-/// Only successful writes count towards the scheduler's next push.
-pub async fn unblock<F, Fut, E>(sizes: &[Option<u64>], limit: u64, mut clear: F) -> Result<usize, E>
-where
-    F: FnMut(usize) -> Fut,
-    Fut: Future<Output = Result<bool, E>>,
-{
-    let mut count = 0;
-    for (index, size) in sizes.iter().enumerate() {
-        if (limit == 0 || size.is_some_and(|bytes| bytes <= limit)) && clear(index).await? {
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
@@ -153,25 +137,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::FutureExt;
     use serde_json::{from_value, json};
-
-    #[test]
-    fn exact_limit_unlimited_and_superseded_writes() {
-        let sizes = [None, Some(1 << 33), Some(100), Some(99)];
-        for (limit, expected, count) in [(100, vec![2, 3], 1), (0, vec![0, 1, 2, 3], 3)] {
-            let mut seen = vec![];
-            let result = unblock(&sizes, limit, |i| {
-                seen.push(i);
-                std::future::ready(Ok::<_, ()>(i != 3))
-            })
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-            assert_eq!(seen, expected);
-            assert_eq!(result, count);
-        }
-    }
 
     #[test]
     fn remote_warnings_replace_by_path_without_reordering_or_reviving_deletes() {

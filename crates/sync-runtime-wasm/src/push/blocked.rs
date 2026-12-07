@@ -1,11 +1,10 @@
-use super::{Reader, decode, encode, get};
-use js_sys::{Array, Error, Function, Promise};
+use super::{Reader, decode, encode, get, service::PushService};
+use js_sys::{Array, Error};
 use sync_runtime::push::{
     blocked::{self, Blocked, Reason, Remote},
     ports::{BlockedStore, MetadataContext, MetadataReader},
 };
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
@@ -25,8 +24,7 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "import('../store/records').SyncBlockedSyncFile[]")]
     pub type Files;
-    #[wasm_bindgen(extends = Function, typescript_type = "(expected: import('../store/records').PendingMutationRow) => Promise<boolean>")]
-    pub type Clear;
+
 }
 
 impl BlockedStore for Store {
@@ -63,36 +61,39 @@ impl MetadataReader for Reader {
     }
 }
 
-#[wasm_bindgen(js_name = listBlockedFiles)]
-pub async fn list_blocked_files(store: Store, crypto: Reader) -> Result<Files, JsValue> {
-    let warnings = blocked::list(&store, &crypto)
-        .await
-        .map_err(|error| match error {
-            blocked::ListError::Dependency(original) => original,
-            blocked::ListError::Invalid(message) => Error::new(message).into(),
-        })?;
-    Ok(encode(&warnings)?.unchecked_into())
-}
-
-#[wasm_bindgen(js_name = unblockUploads)]
-pub async fn unblock_uploads(store: Mutations, limit: u64, clear: Clear) -> Result<usize, JsValue> {
-    let rows = store
-        .read_blocked(encode(&Reason::FileTooLarge)?)
-        .await?
-        .dyn_into::<Array>()?;
-    let sizes = Array::new();
-    for row in rows.iter() {
-        sizes.push(&get(&row, "blockedEncryptedSizeBytes")?);
+#[wasm_bindgen]
+impl PushService {
+    #[wasm_bindgen(js_name = listBlockedFiles)]
+    pub async fn list_blocked_files(&self, store: Store, crypto: Reader) -> Result<Files, JsValue> {
+        let warnings = blocked::list(&store, &crypto)
+            .await
+            .map_err(|error| match error {
+                blocked::ListError::Dependency(original) => original,
+                blocked::ListError::Invalid(message) => Error::new(message).into(),
+            })?;
+        Ok(encode(&warnings)?.unchecked_into())
     }
-    let sizes: Vec<Option<u64>> = decode(&sizes)?;
-    let rows = &rows;
-    let clear = &clear;
-    blocked::unblock(&sizes, limit, |index| async move {
-        let pending = clear.call1(&JsValue::UNDEFINED, &rows.get(index as u32))?;
-        JsFuture::from(pending.dyn_into::<Promise>()?)
+
+    #[wasm_bindgen(js_name=unblockUploads)]
+    pub async fn unblock_uploads(
+        &self,
+        state: &crate::coordinator::StateCoordinator,
+        owners: crate::coordinator::Io,
+        #[wasm_bindgen(
+            unchecked_param_type = "Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'getDirtyEntryMutation' | 'updateDirtyEntry'>"
+        )]
+        store: super::acceptance::Store,
+        limit: u64,
+    ) -> Result<usize, JsValue> {
+        let reader: &Mutations = store.unchecked_ref();
+        let rows = reader
+            .read_blocked(encode(&Reason::FileTooLarge)?)
             .await?
-            .as_bool()
-            .ok_or_else(|| Error::new("Expected conditional unblock result").into())
-    })
-    .await
+            .dyn_into::<Array>()?;
+        let versions = rows
+            .iter()
+            .map(|row| decode(&row))
+            .collect::<Result<Vec<_>, _>>()?;
+        sync_runtime::push::workspace::unblock(&state.0, &owners, &store, versions, limit).await
+    }
 }

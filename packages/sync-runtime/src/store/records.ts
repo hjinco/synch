@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry, SyncedEntryMetadata } from "../entries";
+import type { LocalEntry, MutationOp, RemoteEntry } from "../entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */
@@ -152,14 +152,4 @@ export interface SyncConnection {
 export interface SyncProgressCounts {
   completedEntries: number;
   totalEntries: number;
-}
-
-export interface AcceptedPushMutationRow {
-  mutation: PendingMutationRow;
-  metadata: SyncedEntryMetadata;
-  acceptedRevision: number;
-  remoteBlobId: string | null;
-  localHash: string | null;
-  acceptedAt: number;
-  remoteCacheBlob?: CachedSyncBlobRow | null;
 }

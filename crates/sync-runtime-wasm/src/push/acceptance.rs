@@ -34,7 +34,7 @@ extern "C" {
 
 }
 
-fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsValue> {
+pub(super) fn set(row: &JsValue, key: &str, value: &JsValue) -> Result<(), JsValue> {
     if !Reflect::set(row, &key.into(), value)? {
         return Err(Error::new("Cannot construct push write").into());
     }
@@ -123,43 +123,15 @@ pub(super) async fn apply_accepted_push_batch(
     owners: &crate::coordinator::Io,
     store: &Store,
     crypto: &Crypto,
-    accepted: JsValue,
+    accepted: &[Acknowledgement],
+    blobs: Vec<JsValue>,
 ) -> Result<(), JsValue> {
-    let rows = accepted.dyn_into::<Array>()?;
-    let headers = Array::new();
-    let mut blobs = Vec::with_capacity(rows.length() as usize);
-    for row in rows.iter() {
-        // Project the small header before serialization. A cached blob can
-        // contain a whole encrypted file and must stay in the JS heap.
-        let header = Object::new();
-        let mutation = get(&row, "mutation")?;
-        for key in ["entryId", "mutationId", "op", "hash"] {
-            set(&header, key, &get(&mutation, key)?)?;
-        }
-        set(&header, "path", &get(&get(&row, "metadata")?, "path")?)?;
-        for key in [
-            "acceptedRevision",
-            "acceptedAt",
-            "remoteBlobId",
-            "localHash",
-        ] {
-            set(&header, key, &get(&row, key)?)?;
-        }
-        headers.push(&header);
-        let blob = get(&row, "remoteCacheBlob")?;
-        blobs.push(if blob.is_undefined() {
-            JsValue::NULL
-        } else {
-            blob
-        });
-    }
-    let accepted: Vec<Acknowledgement> = decode(&headers)?;
     acceptance::apply_accepted(
         state,
         owners,
         &BatchStore { store, blobs },
         crypto,
-        &accepted,
+        accepted,
     )
     .await
     .map_err(|error| match error {

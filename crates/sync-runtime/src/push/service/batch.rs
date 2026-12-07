@@ -24,9 +24,7 @@ pub(super) async fn prepare<I: Upload>(
             reuse_base,
             retain_ciphertext,
         } => {
-            if let Some((evidence, bytes)) = io.size(file).await?
-                && prepare::block_oversized(evidence)
-            {
+            if let Some(bytes) = io.size(file).await? {
                 io.block(file, Some(bytes)).await?;
                 return Ok(Outcome::FileTooLarge);
             }
@@ -76,7 +74,7 @@ pub(super) async fn commit<I: Commit>(
         return Ok(());
     }
     let send = async {
-        let checks = io.verify(&files).await?;
+        let (checks, verification) = io.verify(&files).await?;
         if checks.len() != files.len() {
             return Err(I::invalid("Missing push verification"));
         }
@@ -105,7 +103,7 @@ pub(super) async fn commit<I: Commit>(
         if files.is_empty() {
             return Ok(None);
         }
-        let replies = io.send(&files).await?;
+        let replies = io.send(&files, verification).await?;
         driver
             .borrow_mut()
             .match_results(requests, replies)

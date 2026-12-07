@@ -206,11 +206,15 @@ pub fn match_results(batch: Vec<Request>, results: Vec<Reply>) -> Result<Receipt
 
 /// A rename may reuse the deleted path. Only a different tracked owner makes
 /// it safe to send a deletion while a file is present there.
-pub fn verify_delete(current: bool, present: bool, different_owner: bool) -> Option<&'static str> {
+pub fn verify_delete(
+    current: bool,
+    present: bool,
+    different_owner: bool,
+) -> Option<super::service::Deferral> {
     if !current {
-        Some("superseded")
+        Some(super::service::Deferral::Superseded)
     } else if present && !different_owner {
-        Some("restored")
+        Some(super::service::Deferral::Restored)
     } else {
         None
     }

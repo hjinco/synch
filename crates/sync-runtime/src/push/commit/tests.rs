@@ -96,8 +96,14 @@ fn reordered_mixed_reply_forgets_consumed_blobs_and_counts_only_completed_repair
 
 #[test]
 fn delete_requires_the_current_mutation_and_an_absent_or_reowned_path() {
-    assert_eq!(verify_delete(false, true, true), Some("superseded"));
-    assert_eq!(verify_delete(true, true, false), Some("restored"));
+    assert_eq!(
+        verify_delete(false, true, true),
+        Some(crate::push::service::Deferral::Superseded)
+    );
+    assert_eq!(
+        verify_delete(true, true, false),
+        Some(crate::push::service::Deferral::Restored)
+    );
     assert_eq!(verify_delete(true, true, true), None);
     assert_eq!(verify_delete(true, false, false), None);
 }

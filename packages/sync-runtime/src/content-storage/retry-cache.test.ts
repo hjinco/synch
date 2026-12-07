@@ -61,3 +61,21 @@ describe("push retry cache memory ownership", () => {
     expect(budget.bytesInFlight).toBe(0);
   });
 });
+
+it("isolates cached ciphertext by vault and authenticated metadata and evicts to the byte limit", () => {
+  const { runtime } = fixture();
+  const cache = new PushBlobRetryCache(runtime, 1);
+  const request = mutation;
+  const bytes = new Uint8Array([1]);
+  cache.put(request, "vault", bytes);
+  expect(cache.get(request, "other")).toBeNull();
+  expect(cache.get({ ...request, encryptedMetadata: "changed" }, "vault")).toBeNull();
+  const other = { ...request, blobId: "other" };
+  cache.put(other, "vault", bytes);
+  expect(cache.get(request, "vault")).toBeNull();
+  expect(cache.get(other, "vault")).toBe(bytes);
+  cache.delete(other.blobId);
+  expect(cache.get(other, "vault")).toBeNull();
+  cache.put(request, "vault", new Uint8Array(2));
+  expect(cache.get(request, "vault")).toBeNull();
+});

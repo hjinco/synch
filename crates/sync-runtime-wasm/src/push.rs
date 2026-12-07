@@ -4,6 +4,7 @@ use js_sys::{Error, JSON, Reflect};
 use serde::{Serialize, de::DeserializeOwned};
 
 mod service;
+mod storage;
 use wasm_bindgen::prelude::*;
 
 fn decode<T: DeserializeOwned>(value: &JsValue) -> Result<T, JsValue> {

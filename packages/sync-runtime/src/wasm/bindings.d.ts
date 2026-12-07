@@ -27,8 +27,15 @@ export interface StateStore {
 export function retryState<T>(work: (beginWrite: () => void) => Promise<T>, changed: (error: unknown) => boolean): Promise<T>;
 
 
-export function pushPending<F extends { mutation: import('../store/records').PendingMutationRow }>(state: StateCoordinator, io: import('./push-ports').PushIO<F>, cursor: bigint, priority: string[], concurrency?: number): Promise<import('./push-ports').PushSummary>;
 
+export class PushService {
+    free(): void;
+    [Symbol.dispose](): void;
+    listBlockedFiles(store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'listRemoteStates'>, crypto: Pick<import('../crypto/crypto').SyncCryptoContext, 'decryptMetadata'>): Promise<import('../store/records').SyncBlockedSyncFile[]>;
+    constructor();
+    pushPending(state: StateCoordinator, io: import('./push-ports').PushIO, cursor: bigint, limit: bigint, priority: string[], concurrency?: number | null): Promise<import('./push-ports').PushSummary>;
+    unblockUploads(state: StateCoordinator, owners: StateStore, store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'getDirtyEntryMutation' | 'updateDirtyEntry'>, limit: bigint): Promise<number>;
+}
 
 export class Schedule {
     free(): void;
@@ -95,8 +102,6 @@ export function isPathUnderFolders(path: string, folders: string): boolean;
 
 export function isPortableVaultPath(path: string): boolean;
 
-export function listBlockedFiles(store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason' | 'listRemoteStates'>, crypto: Pick<import('../crypto/crypto').SyncCryptoContext, 'decryptMetadata'>): Promise<import('../store/records').SyncBlockedSyncFile[]>;
-
 export function normalizeConflictPolicy(value: string): string;
 
 export function normalizeFolders(entries: string, hidden: boolean, dir: string): string;
@@ -113,12 +118,11 @@ export function shouldSyncPath(path: string, rules: string, dir: string): boolea
 
 export function shouldSyncVaultConfigPath(path: string, rules: string, dir: string): boolean;
 
-export function unblockUploads(store: Pick<import('../store/ports').SyncStore, 'listBlockedDirtyEntriesByReason'>, limit: bigint, clear: (expected: import('../store/records').PendingMutationRow) => Promise<boolean>): Promise<number>;
-
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_pushservice_free: (a: number, b: number) => void;
     readonly __wbg_schedule_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_stateguard_free: (a: number, b: number) => void;
@@ -132,7 +136,6 @@ export interface InitOutput {
     readonly isImagePath: (a: number, b: number) => number;
     readonly isPathUnderFolders: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly isPortableVaultPath: (a: number, b: number) => number;
-    readonly listBlockedFiles: (a: unknown, b: unknown) => unknown;
     readonly normalizeConflictPolicy: (a: number, b: number) => [number, number];
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
@@ -140,7 +143,10 @@ export interface InitOutput {
     readonly preserveMerge: (a: unknown, b: unknown, c: number, d: number, e: number, f: number) => unknown;
     readonly pruneFolders: (a: number, b: number) => [number, number, number, number];
     readonly pullOnce: (a: number, b: unknown, c: unknown) => unknown;
-    readonly pushPending: (a: number, b: unknown, c: bigint, d: number, e: number, f: number, g: number) => unknown;
+    readonly pushservice_listBlockedFiles: (a: number, b: unknown, c: unknown) => unknown;
+    readonly pushservice_new: () => number;
+    readonly pushservice_pushPending: (a: number, b: number, c: unknown, d: bigint, e: bigint, f: number, g: number, h: number, i: number) => unknown;
+    readonly pushservice_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: bigint) => unknown;
     readonly reconcileLocal: (a: number, b: unknown, c: unknown) => unknown;
     readonly recordLocal: (a: unknown, b: number, c: number, d: unknown) => unknown;
     readonly recoverEntryStates: (a: number, b: unknown, c: unknown, d: number, e: number) => unknown;
@@ -175,10 +181,7 @@ export interface InitOutput {
     readonly transferlane_failed: (a: number, b: number, c: number) => void;
     readonly transferlane_new: () => number;
     readonly transferlane_succeeded: (a: number, b: number, c: number) => void;
-    readonly unblockUploads: (a: unknown, b: bigint, c: unknown) => unknown;
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___bool__bool__bool__core_d941ad8722425d2e___option__Option_alloc_98d089680bbbc9df___string__String___true_: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__js_sys_a5884a5034ac84d7___Uint8Array__wasm_bindgen_20a81811e322bba6___JsValue__true_: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___sync_runtime_wasm_80f4faa488d2c84e___local__Io__wasm_bindgen_20a81811e322bba6___JsValue__js_sys_a5884a5034ac84d7___Promise__true_: (a: number, b: number, c: unknown, d: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke_______true_: (a: number, b: number) => void;

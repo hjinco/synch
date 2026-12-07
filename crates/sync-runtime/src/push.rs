@@ -9,6 +9,8 @@ pub mod prepare;
 mod queue;
 mod run;
 pub mod service;
+pub mod uploads;
+pub mod workspace;
 pub use queue::Candidate;
 use run::Prepared;
 

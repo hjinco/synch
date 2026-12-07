@@ -2,6 +2,8 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { BytesInFlightBudget } from "../../content/bytes-in-flight";
+import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncEventRecorder } from "../local-events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -42,6 +44,55 @@ describe("SyncPushService retry uploads", () => {
     expect(await store.getEntryById("entry-note")).toMatchObject({ blobId, hash, revision: 1 });
 
     await store.close();
+  });
+
+  it("regenerates a decryptable Markdown base after eviction without uploading again", async ({ store }) => {
+    const { bytes, blobId } = await arrangePendingUpsert(store);
+    const runtime = createTestContentRuntime();
+    const uploadBlob = vi.fn(async () => {});
+    const service = createPushService(store, {
+      contentRuntime: runtime, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
+    });
+    await expect(service.pushPendingMutations(createPushSession(async () => { throw new Error("offline"); })))
+      .rejects.toThrow("offline");
+    (await runtime.reserveExclusive()).release();
+    await service.pushPendingMutations(createPushSession(accept));
+    expect(uploadBlob).toHaveBeenCalledOnce();
+    const base = await store.getBlob(blobId);
+    if (!base) throw new Error("Missing merge base");
+    const crypto = createSyncCryptoContext(TEST_VAULT_KEY);
+    try {
+      expect(await crypto.decryptBlob(base.encryptedBytes, { blobId })).toEqual(bytes);
+    } finally {
+      crypto.dispose();
+    }
+  });
+
+  it("releases failed uploads and rechecks the exact encrypted limit on a staged retry", async ({ store }) => {
+    const { bytes, blobId } = await arrangePendingUpsert(store, {
+      entryId: "binary", mutationId: "edit", blobId: "binary-blob", path: "file.bin", body: "data",
+    });
+    const budget = new BytesInFlightBudget();
+    const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(new Error("upload failed"));
+    const service = createPushService(store, {
+      contentRuntime: createTestContentRuntime({ byteBudget: budget }),
+      fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
+    });
+    const session = createPushSession(async () => {
+      expect(budget.bytesInFlight).toBeGreaterThan(0);
+      throw new Error("commit failed");
+    });
+    session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
+    await expect(service.pushPendingMutations(session)).rejects.toThrow("upload failed");
+    expect(budget.bytesInFlight).toBe(0);
+    await expect(service.pushPendingMutations(session)).rejects.toThrow("commit failed");
+    expect(budget.bytesInFlight).toBe(0);
+    session.maxFileSizeBytes--;
+    await service.pushPendingMutations(session);
+    expect(await store.getDirtyEntryMutation("binary")).toMatchObject({ status: "blocked" });
+    expect(await store.getBlob(blobId)).toBeNull();
+    expect(uploadBlob).toHaveBeenCalledTimes(2);
+    expect(budget.bytesInFlight).toBe(0);
   });
 
   it("replays the same mutation without advancing the cursor when local apply fails", async ({ store }) => {

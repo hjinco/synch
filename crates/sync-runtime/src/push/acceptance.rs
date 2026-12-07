@@ -27,6 +27,28 @@ pub struct Acknowledgement {
     pub local_hash: Option<String>,
 }
 
+impl Acknowledgement {
+    pub fn new(input: &super::prepare::Input, accepted_revision: u64, accepted_at: u64) -> Self {
+        let request = &input.request;
+        let mutation = &request.mutation;
+        Self {
+            entry_id: request.entry_id.clone(),
+            mutation_id: request.mutation_id.clone(),
+            op: mutation.op,
+            hash: mutation.hash.clone(),
+            path: input.path.clone(),
+            accepted_revision,
+            accepted_at,
+            remote_blob_id: if mutation.op == Operation::Delete {
+                None
+            } else {
+                mutation.blob_id.clone()
+            },
+            local_hash: mutation.hash.clone(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {

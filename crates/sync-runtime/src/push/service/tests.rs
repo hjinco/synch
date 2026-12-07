@@ -112,7 +112,7 @@ impl Upload for Vault {
         }
         Ok(Open::Inspect(from_value(self.header(*id)).unwrap()))
     }
-    async fn size(&self, _: &usize) -> Result<Option<(prepare::Oversized, u64)>, String> {
+    async fn size(&self, _: &usize) -> Result<Option<u64>, String> {
         Ok(None)
     }
     async fn block(&self, id: &usize, bytes: Option<u64>) -> Result<(), String> {
@@ -146,40 +146,43 @@ impl QueueIo for Vault {
     fn memory_waiting(&self) -> Result<bool, String> {
         Ok(self.pressure)
     }
-    async fn read(
-        &self,
-        priority: bool,
-        ids: Vec<String>,
-        limit: usize,
-    ) -> Result<Page<usize>, String> {
+    async fn deferred(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    async fn pending(&self, id: &str) -> Result<Option<(Candidate, usize)>, String> {
         self.read.wait().await;
-        let pending = self.pending.borrow();
-        let selected: Vec<usize> = if priority {
-            ids.iter()
-                .map(|id| id.parse().unwrap())
-                .filter(|id| pending.contains(id))
-                .collect()
-        } else {
-            pending
-                .iter()
-                .copied()
-                .filter(|id| !ids.contains(&id.to_string()))
-                .take(limit)
-                .collect()
-        };
+        let n = id.parse().unwrap();
+        Ok(self.pending.borrow().contains(&n).then(|| {
+            (
+                Candidate {
+                    entry_id: id.into(),
+                    blocked: false,
+                },
+                n,
+            )
+        }))
+    }
+    async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<usize>, String> {
+        self.read.wait().await;
+        let rows = self
+            .pending
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|id| !ids.contains(&id.to_string()))
+            .take(limit)
+            .map(|id| {
+                (
+                    Candidate {
+                        entry_id: id.to_string(),
+                        blocked: false,
+                    },
+                    id,
+                )
+            })
+            .collect();
         Ok(Page {
-            rows: selected
-                .into_iter()
-                .map(|id| {
-                    (
-                        Candidate {
-                            entry_id: id.to_string(),
-                            blocked: false,
-                        },
-                        id,
-                    )
-                })
-                .collect(),
+            rows,
             deferred: vec![],
         })
     }
@@ -202,13 +205,17 @@ impl QueueIo for Vault {
     }
 }
 impl Commit for Vault {
-    async fn verify(&self, files: &[usize]) -> Result<Vec<Option<Deferral>>, String> {
-        Ok(files
-            .iter()
-            .map(|id| (self.restored == Some(*id)).then_some(Deferral::Restored))
-            .collect())
+    type Verification = ();
+    async fn verify(&self, files: &[usize]) -> Result<(Vec<Option<Deferral>>, ()), String> {
+        Ok((
+            files
+                .iter()
+                .map(|id| (self.restored == Some(*id)).then_some(Deferral::Restored))
+                .collect(),
+            (),
+        ))
     }
-    async fn send(&self, files: &[usize]) -> Result<Vec<Reply>, String> {
+    async fn send(&self, files: &[usize], _: ()) -> Result<Vec<Reply>, String> {
         assert!(!files.is_empty() && files.len() <= 100);
         self.sent.borrow_mut().push(files.to_vec());
         self.send.wait().await;

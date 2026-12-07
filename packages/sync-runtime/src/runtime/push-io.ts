@@ -1,16 +1,69 @@
-import { SyncStateChangedError } from "../errors";
+import type { LocalFileStat, SyncedEntryMetadata } from "../entries";
+import type { ConflictFileWriter } from "../conflict/conflict-file";
+import { reserveContentUpload, type UploadDeps } from "../content-storage/stage";
+import type { SyncCryptoContext } from "../crypto/crypto";
+import type { SyncStore } from "../store/ports";
+import type { PendingMutationRow } from "../store/records";
+import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
+
 import { writeConflictCopy } from "../conflict/conflict-file";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncWorkProgress } from "../diagnostics/work-progress";
 import { SyncRealtimeError, type CommitMutationBatchResult, type SyncRealtimeSession } from "../remote/realtime/protocol";
-import { stateStore, syncStateCoordinator, withSyncState } from "../state/coordination";
-import { isCurrentMutation } from "../store/mutation-version";
+import { stateStore } from "../state/coordination";
+import { mutationIO } from "../state/mutation-io";
+import { wasmPath } from "../rules/wasm-path";
+import { fileSizes } from "../content-storage/sizes";
 import { createAliasLookup } from "../vault/path-aliases";
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { PushIO, Deferral } from "../wasm/push-ports";
-import type { SyncVaultFile } from "../vault/ports";
-import { metadata, uploadIO, type FileHandle, type PushMutationDeps, type SyncPushStore } from "./push-storage";
+import type { PushIO } from "../wasm/push-ports";
+
+export interface PushMutationDeps extends UploadDeps {
+  syncCryptoContext: UploadDeps["syncCryptoContext"] & Pick<SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
+  isDeviceFileExcluded?: (path: string) => boolean;
+  isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
+  fileReader: LocalFileReader;
+  conflictFileWriter?: ConflictFileWriter;
+  onConflict?: (event: PushConflictEvent) => void;
+  now?: () => number;
+}
+
+interface LocalFileReader extends SyncVaultPathExclusions, SyncVaultPathAliases {
+  readBytes(path: string): Promise<Uint8Array>;
+  statFile?(path: string): Promise<LocalFileStat | null>;
+  /** Optional size-only lookup used to reserve memory before readBytes starts. */
+  getFileSize?(path: string): Promise<number>;
+}
+
+interface PushConflictEvent {
+  entryId: string;
+  op: "upsert" | "delete";
+  originalPath: string;
+  conflictPath: string | null;
+}
+
+export type SyncPushStore = Pick<SyncStore,
+  "getCursor" | "setCursor" | "deferredFiles" | "getLocalStateByPath" | "listLocalStates" |
+  "listRemoteStates" | "listBlockedDirtyEntriesByReason" | "listDirtyEntries" | "readPushEntries" | "commitPushEntries"
+> & PushMutationStore;
+
+type PushMutationStore = Pick<SyncStore,
+  "getEntryById" | "getEntryByPath" | "getRemoteStateById" | "applyReconcileEntryUpdates" | "getLocalStateById" |
+  "clearLocalState" | "clearDirtyEntryByMutationId" | "getDirtyEntryMutation" | "updateDirtyEntry"
+>;
+
+interface FileHandle {
+  mutation: PendingMutationRow;
+  metadata?: SyncedEntryMetadata;
+  plaintextBytes?: number | null;
+  upload?: Awaited<ReturnType<typeof reserveContentUpload>>;
+}
+
+function metadata(file: FileHandle) {
+  if (!file.metadata) throw new Error("Missing authenticated push metadata");
+  return file.metadata;
+}
 
 type Rejected = Extract<CommitMutationBatchResult, { status: "rejected" }>;
 
@@ -50,9 +103,45 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
   const timers = hostTimers();
   let cancelTimer: (() => void) | undefined;
   let replies: CommitMutationBatchResult[] = [];
+  let aliasFor: ReturnType<typeof createAliasLookup>;
   return {
-    store, owners: stateStore(store), crypto: deps.syncCryptoContext,
-    ...uploadIO(deps, session.maxFileSizeBytes, file => deps.onFileSyncStarted?.(event(file)), id => progress.register([id])),
+    writer: mutationIO(() => deps.syncCryptoContext),
+    vaultId: deps.vaultId, store, owners: stateStore(store), crypto: deps.syncCryptoContext,
+    checkHidden: !!fileReader.isExcludedPath,
+    device: path => !!deps.isDeviceFileExcluded?.(path),
+    excluded: async path => !!await deps.isExcludedAlias?.(path),
+    hidden: async path => !!await fileReader.isExcludedPath?.(path),
+    same: async (a, b) => !!await fileReader.areSameFilePaths?.(a, b),
+    async open(file) {
+      const { mutation } = file;
+      progress.register([mutation.mutationId]);
+      file.metadata = await deps.syncCryptoContext.decryptMetadata(
+        mutation.encryptedMetadata, metadataContextFromPendingMutation(mutation),
+      );
+      deps.onFileSyncStarted?.(event(file));
+      wasmPath(file.metadata.path);
+      return file.metadata;
+    },
+    async size(file) {
+      const { path } = metadata(file);
+      const stat = await fileReader.statFile?.(path);
+      file.plaintextBytes = stat?.size ?? (fileReader.getFileSize
+        ? await fileReader.getFileSize(path) : (await store.getEntryById(file.mutation.entryId))?.localSize ?? null);
+      return stat ? [stat, fileSizes(stat.size).storedBytes] : null;
+    },
+    async reserve(file) {
+      const { blobId, hash, encryptedMetadata } = file.mutation;
+      if (!blobId || !hash) throw new Error("Missing upload identity");
+      file.upload = await reserveContentUpload(deps, {
+        vaultId: deps.vaultId, blobId, encryptedMetadata, path: metadata(file).path, plaintextBytes: file.plaintextBytes ?? null,
+        expectedHash: hash, maxStoredBytes: session.maxFileSizeBytes,
+      });
+      return file.upload;
+    },
+    release(file) {
+      file.upload?.release();
+      delete file.upload;
+    },
     interrupted: () => deps.shouldYield(),
     memoryWaiting: () => deps.contentRuntime.hasWaitingReservations,
     timer: ms => new Promise(resolve => {
@@ -63,146 +152,64 @@ export function createPushIO(deps: Run): PushIO<FileHandle> {
     checkpoint: cursor => store.setCursor(cursor),
     stalled: () => deps.stalled(),
     progress: () => deps.onProgress(progress.snapshot()),
-    async read(priority, ids, limit) {
-      if (priority) {
-        const files: FileHandle[] = [];
-        for (const id of ids) {
-          if (await store.deferredFiles?.get(id)) continue;
-          const mutation = await store.getDirtyEntryMutation(id);
-          if (mutation) files.push({ mutation });
-        }
-        return { files, deferred: [] };
-      }
+    deferred: async id => !!await store.deferredFiles?.get(id),
+    async pending(id) {
+      const mutation = await store.getDirtyEntryMutation(id);
+      return mutation ? { mutation } : null;
+    },
+    async page(ids, limit) {
       const rows = await store.listDirtyEntries(limit, new Set(ids));
       const markers = rows.length ? await store.deferredFiles?.getMany(rows.map(row => row.entryId)) : [];
       return { files: rows.map(mutation => ({ mutation })), deferred: markers?.flatMap(row => row ? [row.entryId] : []) ?? [] };
     },
-    async reconcile(restored) {
-      await deps.deleteVerification?.reconcile();
-      for (const { mutation } of restored) {
-        if (isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation)) return false;
-      }
-      return true;
-    },
+    reconcile: async () => { await deps.deleteVerification?.reconcile(); },
     failed(file, reason) { deps.onFileSyncFailed?.({ ...event(file), reason }); },
     complete(file, revision) {
       progress.complete([file.mutation.mutationId]);
       if (revision !== null) deps.onFileSyncCompleted?.({ ...event(file), revision });
     },
-    async verify(files, check) {
+    async startCommit(files) {
       const transfers = await Promise.allSettled(files.flatMap(file => file.upload ? [file.upload.transfer.start("commit")] : []));
       for (const result of transfers) if (result.status === "rejected") throw result.reason;
-      const reasons: Deferral[] = files.map(() => null);
-      if (!deps.isExcludedAlias && files.every(file => file.mutation.op !== "delete")) return reasons;
-      const watch = syncStateCoordinator(store).watch();
-      let retained = false;
-      const aliasFor = createAliasLookup(fileReader, async () =>
+      aliasFor = createAliasLookup(fileReader, async () =>
         (await store.listLocalStates()).flatMap(local => local.path && !local.deleted ? [local.path] : []));
-      const paths: string[] = [];
-      const entryIds: string[] = [];
-      try {
-        for (const [i, file] of files.entries()) {
-          const { mutation } = file;
-          if (mutation.op !== "delete") continue;
-          const present = await deps.deleteVerification?.lookupFile(metadata(file).path);
-          let owner = present ? await store.getLocalStateByPath(present.path) : null;
-          if (present && !owner) {
-            const alias = await aliasFor(present.path);
-            if (alias) owner = await store.getLocalStateByPath(alias);
-          }
-          const current = isCurrentMutation(await store.getDirtyEntryMutation(mutation.entryId), mutation);
-          reasons[i] = check(current, !!present, !!owner && owner.entryId !== mutation.entryId) ?? null;
-          if (!reasons[i] && owner?.path) paths.push(owner.path);
-        }
-        for (const [i, file] of files.entries()) {
-          if (reasons[i]) continue;
-          const { path } = metadata(file);
-          if (await deps.isExcludedAlias?.(path)) reasons[i] = "excluded";
-          else if (file.mutation.op === "delete") {
-            entryIds.push(file.mutation.entryId);
-            paths.push(path);
-          }
-        }
-        const checkCurrent = () => {
-          if (!watch.canDispatch(entryIds, paths)) throw new SyncStateChangedError();
-        };
-        checkCurrent();
-        // Callbacks and queued microtasks can change a path between verification
-        // and dispatch. Keep this batch's watch alive across the Wasm return.
-        const first = files.find((_, i) => !reasons[i]);
-        if (first && paths.length) {
-          first.verification = { check: checkCurrent, dispose: () => watch.free() };
-          retained = true;
-        }
-        return reasons;
-      } finally {
-        if (!retained) watch.free();
-      }
     },
-    async send(files) {
+    async lookup(path) {
+      const present = await deps.deleteVerification?.lookupFile(path);
+      if (!present) return { present: false, owner: null };
+      let owner = await store.getLocalStateByPath(present.path);
+      if (!owner) {
+        const alias = await aliasFor(present.path);
+        if (alias) owner = await store.getLocalStateByPath(alias);
+      }
+      return { present: true, owner };
+    },
+    authorize(files) {
       for (const file of files) deps.assertUploadAllowed(metadata(file).path);
-      const payload = files.map(({ mutation }) => {
+      return files.map(({ mutation }) => {
         const { mutationId, entryId, op, baseRevision, blobId, encryptedMetadata } = mutation;
         return { mutationId, entryId, op, baseRevision, blobId, encryptedMetadata };
       });
-      const verification = files[0].verification;
-      verification?.check();
-      verification?.dispose();
-      delete files[0].verification;
+    },
+    async send(payload) {
       const reply = await session.commitMutations(payload);
       replies = reply.results;
       return replies.map(replyHeader);
     },
-    forget(id) {
-      deps.remotelyStagedBlobIds.delete(id);
-      deps.blobRetryCache?.delete(id);
-    },
+    forget: id => deps.blobRetryCache.delete(id),
     endTransfer(file, accepted) { file.upload?.transfer.end("commit", accepted); },
-    accepted(files, revisions) {
-      return files.map((file, i) => {
-        const { mutation } = file;
-        const acceptedAt = Date.now();
-        return {
-          mutation, metadata: metadata(file), acceptedRevision: revisions[i], acceptedAt,
-          remoteBlobId: mutation.op === "delete" ? null : mutation.blobId,
-          localHash: mutation.op === "delete" ? null : mutation.hash,
-          remoteCacheBlob: file.upload?.mergeBase(mutation.entryId, acceptedAt) ?? null,
-        };
-      });
-    },
-    async repair(file, index, action) {
+    mergeBase: (file, at) => file.upload?.mergeBase(file.mutation.entryId, at) ?? null,
+    rejected(index) {
       const result = replies[index];
-      if (result.status !== "rejected") throw new Error("Invalid push repair");
-      if (action === "fail") throw new SyncRealtimeError(result.code, result.message);
-      const { mutation } = file;
-      const { path } = metadata(file);
-      const { entryId } = mutation;
-      return withSyncState(store, { entryIds: [entryId], paths: [path] }, async () => {
-        const current = isCurrentMutation(await store.getDirtyEntryMutation(entryId), mutation);
-        if (action === "replace") {
-          if (current) {
-            // History may still pin the old blob. Persist a new authenticated identity before retrying.
-            const next = { ...mutation, mutationId: crypto.randomUUID(), blobId: crypto.randomUUID() };
-            next.encryptedMetadata = await deps.syncCryptoContext.encryptMetadata(
-              { path, hash: mutation.hash }, metadataContextFromPendingMutation(next));
-            const local = await store.getLocalStateById(entryId);
-            await store.applyReconcileEntryUpdates([{
-              entryId, dirty: next, local: local && local.blobId === mutation.blobId && local.hash === mutation.hash
-                ? { ...local, blobId: next.blobId } : undefined,
-            }]);
-          }
-          return false;
-        }
-        if (!current) throw new SyncRealtimeError(result.code, result.message);
-        let conflictPath: string | null = null;
-        if (action === "copy") {
-          if (!deps.conflictFileWriter) throw new Error("Conflict file writer is not configured.");
-          conflictPath = await writeConflictCopy(deps.conflictFileWriter, path, await deps.fileReader.readBytes(path), deps.now);
-        }
-        await store.clearDirtyEntryByMutationId(mutation.mutationId);
-        deps.onConflict?.({ entryId, op: mutation.op, originalPath: path, conflictPath });
-        return !!conflictPath;
-      });
+      return result.status === "rejected"
+        ? new SyncRealtimeError(result.code, result.message) : new Error("Invalid push repair");
+    },
+    async copy(path) {
+      if (!deps.conflictFileWriter) throw new Error("Conflict file writer is not configured.");
+      return writeConflictCopy(deps.conflictFileWriter, path, await fileReader.readBytes(path), deps.now);
+    },
+    conflict(entryId, op, originalPath, conflictPath) {
+      deps.onConflict?.({ entryId, op, originalPath, conflictPath });
     },
   };
 }
