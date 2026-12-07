@@ -12,9 +12,29 @@ use sync_runtime::{
     local::events::{Change, Outcome},
 };
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
     JSON::parse(&serde_json::to_string(value).map_err(|_| Error::new("Invalid pull write"))?)
+}
+/// JSON would turn a non-finite size into an absent size hint.
+fn check_sizes(page: &JsValue) -> Result<(), JsValue> {
+    let entries = js_sys::Reflect::get(page, &"entries".into())?;
+    if !js_sys::Array::is_array(&entries) {
+        return Ok(());
+    }
+    for entry in js_sys::Array::from(&entries)
+        .iter()
+        .filter(JsValue::is_object)
+    {
+        let size = js_sys::Reflect::get(&entry, &"blobSize".into())?;
+        if size.as_f64().is_some_and(|size| !size.is_finite()) {
+            let id = js_sys::Reflect::get(&entry, &"entryId".into())?;
+            let id = id.as_string().unwrap_or_default();
+            return Err(Error::new(&format!("Entry state {id} has an invalid blob size.")).into());
+        }
+    }
+    Ok(())
 }
 fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
     let json = if value.is_undefined() {
@@ -41,6 +61,10 @@ extern "C" {
     /// A fresh handle each call. Rust takes ownership of it.
     #[wasm_bindgen(method, catch)]
     fn content(this: &Io) -> Result<content::PullContent, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = cursor)]
+    fn stored_cursor(this: &Io) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = list)]
+    fn list_page(this: &Io, request: JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method)]
     fn remember(this: &Io, clear: bool);
     #[wasm_bindgen(method)]
@@ -57,10 +81,9 @@ extern "C" {
     fn allowed(this: &Io, path: &str, deleted: bool) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn managed(this: &Io, path: &str) -> Result<bool, JsValue>;
+    /// Milliseconds since the epoch, for naming conflict copies.
     #[wasm_bindgen(method)]
-    fn claim(this: &Io, path: &str);
-    #[wasm_bindgen(method, js_name=resetClaims)]
-    fn reset_claims(this: &Io);
+    fn now(this: &Io) -> f64;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=observePath)]
@@ -88,7 +111,6 @@ methods!(SelectionStore {
 );
 
 methods!(Store {
-    cursor() -> u64;
     checkpoint(cursor: u64) -> ();
     lookup_markers => lookupMarkers(ids: &[String]) -> Vec<Option<Marker>>;
     save_markers => saveMarkers(files: &[Marker]) -> ();
@@ -121,6 +143,12 @@ methods!(Store {
     async fn mutations(&self) -> Result<Vec<Pending>, JsValue> {
         self.tables().query(Query::Pending { limit: None, exclude: Vec::new() }).await
     }
+    async fn cursor(&self) -> Result<u64, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Cursor(#[serde(deserialize_with = "sync_runtime::safe_integer")] u64);
+        let Cursor(cursor) = decode(JsFuture::from(self.stored_cursor()?).await?)?;
+        Ok(cursor)
+    }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
         self.journal()?.run(state).await
     }
@@ -131,11 +159,15 @@ methods!(Store {
 
 methods!(Listing {
     authorize() -> ();
-    list(request: &Request) -> Page;
     progress(progress: &Progress) -> ();
     hidden(path: &str) -> bool;
     same(a: &str, b: &str) -> bool;
 }
+    async fn list(&self, request: &Request) -> Result<Page, JsValue> {
+        let page = JsFuture::from(self.list_page(encode(request)?)?).await?;
+        check_sizes(&page)?;
+        decode(page)
+    }
     async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
         self.cipher()?.open(&state.encrypted_metadata, &state.context()).await
     }
@@ -164,8 +196,10 @@ methods!(Listing {
 
 methods!(Workspace {
     exists(path: &str) -> bool;
-    conflict_path => conflictPath(path: &str, collision: bool) -> String;
 }
+    fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
+        crate::rules::local_time(self.now())
+    }
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
         self.content()?.0.estimate(sizes, paths).await
     }
@@ -197,10 +231,6 @@ methods!(Workspace {
     ) -> Result<Option<Merge>, JsValue> {
         self.content()?.0.merge(slot, id, pending, base).await
     }
-    fn claim(&self, path: &str) {
-        self.claim(path)
-    }
-    fn reset_claims(&self) { self.reset_claims() }
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
             let io = self.observe_path(slot, path)?;

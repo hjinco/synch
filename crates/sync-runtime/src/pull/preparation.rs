@@ -160,7 +160,7 @@ impl<I: Workspace> PullService<'_, I> {
             .preserve_copy(m.op == Operation::Upsert)
             && io.exists(&path).await?
         {
-            let dest = io.conflict_path(&path, false).await?;
+            let dest = self.conflict_path(&path, false).await?;
             io.copy(slot, &path, &dest).await?;
             Some(dest)
         } else {

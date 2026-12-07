@@ -2,7 +2,6 @@ import type { OpenPull } from "../wasm/operation-ports";
 import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
 import type { Operations, PullContent } from "../wasm/bindings.js";
 import { wasmRuntime } from "../wasm/runtime";
-import { getAvailableConflictCopyPath } from "../conflict/conflict-file";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import {
@@ -12,7 +11,6 @@ import { eventIO } from "./event-io";
 import { WriteRecovery } from "../recovery/journal";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import type { ContentHost, PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
-import { unsigned } from "../wasm/values";
 import type { PullDeps, SyncPullStore } from "./pull-deps";
 import { pullWriteIO } from "./pull-write-io";
 
@@ -45,7 +43,6 @@ function createPullIO(
   recovery: WriteRecovery, selection: SelectionIO, check: () => void, progress: PullDeps["onProgress"],
 ): PullIO {
   const vault = deps.vaultAdapter;
-  const reserved = new Set<string>();
   let vaultId: string | undefined;
   let crypto: SyncCryptoContext | undefined;
   let pulled: PullContent | undefined;
@@ -65,8 +62,8 @@ function createPullIO(
     observePath: (slot, path) => eventIO(events, store, null, async () => (await content().diskHash(slot, path)) ?? null),
     queued: () => deps.onLocalMutationQueued?.(),
     changedPaths: error => error instanceof LocalFilesChangedError ? error.paths : [],
-    cursor: async () => unsigned(await store.getCursor()),
-    checkpoint: cursor => store.setCursor(unsigned(cursor)),
+    cursor: () => store.getCursor(),
+    checkpoint: cursor => store.setCursor(cursor),
     tables: store,
     lookupMarkers: async ids => await store.deferredFiles?.getMany(ids) ?? ids.map(() => undefined),
     saveMarkers: async files => { await store.deferredFiles?.put(files); },
@@ -74,17 +71,7 @@ function createPullIO(
     journal: () => recovery.journal(store),
     cipher,
     authorize: async () => { vaultId = (await deps.getSyncToken()).vaultId; },
-    list: async request => {
-      const page = await session.listEntryStates(request);
-      unsigned(page.targetCursor);
-      // JSON would silently turn a non-finite size into an absent size hint.
-      for (const entry of page.entries) {
-        if (entry.blobSize != null && !Number.isFinite(entry.blobSize)) {
-          throw new Error(`Entry state ${entry.entryId} has an invalid blob size.`);
-        }
-      }
-      return page;
-    },
+    list: request => session.listEntryStates(request),
     progress: async value => { await progress?.({ direction: "pull", ...value }); },
     behind: () => new SyncRealtimeError("cursor_ahead_of_server", "Recovery snapshot is behind this device's sync history."),
     waiting: ids => new RecoveryPendingDependenciesError(ids),
@@ -95,11 +82,7 @@ function createPullIO(
     managed: path => !!deps.shouldUseLatestRemoteVersion?.(path),
     same: async (a, b) => !!await vault.areSameFilePaths?.(a, b),
     exists: path => vault.exists(path),
-    conflictPath: (path, collision) => getAvailableConflictCopyPath(collision ? {
-      exists: async candidate => !!await vault.isExcludedPath?.(candidate) || await vault.exists(candidate),
-    } : vault, path, deps.now, reserved),
-    claim: path => { reserved.add(path); },
-    resetClaims: () => reserved.clear(),
+    now: () => (deps.now ?? Date.now)(),
     retry: error => error instanceof SyncStateChangedError,
     stale: () => new SyncStateChangedError(),
     policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
@@ -165,8 +148,8 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
         selection: !!store.deferredFiles && !!deps.isDeviceFileExcluded,
         scan: !cached(store, rules.version),
         checkExclusions: !!deps.vaultAdapter.isExcludedPath,
-        concurrency: limit(deps.prepareConcurrency ?? 10, 1),
-        windowSize: limit(deps.applyWindowSize ?? 100, 100),
+        concurrency: deps.prepareConcurrency,
+        windowSize: deps.applyWindowSize,
       };
       const io = createPullIO(deps, store, session, recovery, selection(store, rules.version),
         rules.assertCurrent, progress);
@@ -174,8 +157,4 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
     };
   }
   return { journal, hasNewlyIncludedFiles, preparePull };
-}
-
-function limit(value: number, fallback: number) {
-  return Number.isFinite(value) && value >= 1 ? Math.min(0xffffffff, Math.floor(value)) : fallback;
 }

@@ -15,8 +15,9 @@ export interface PullOptions {
   selection: boolean;
   scan: boolean;
   checkExclusions: boolean;
-  concurrency: number;
-  windowSize: number;
+  /** Rust defaults, floors and bounds these host settings. */
+  concurrency?: number;
+  windowSize?: number;
 }
 
 export interface Download {
@@ -116,9 +117,8 @@ export interface PullIO extends SelectionIO {
   managed(path: string): boolean;
   same(a: string, b: string): Promise<boolean>;
   exists(path: string): Promise<boolean>;
-  conflictPath(path: string, collision: boolean): Promise<string>;
-  claim(path: string): void;
-  resetClaims(): void;
+  /** Milliseconds since the epoch. Rust names conflict copies in the host's local time. */
+  now(): number;
   changedPaths(error: unknown): readonly string[];
   retry(error: unknown): boolean;
   stale(): Error;

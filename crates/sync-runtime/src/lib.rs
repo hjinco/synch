@@ -26,5 +26,20 @@ pub enum Operation {
     Delete,
 }
 
+/// The largest integer a JavaScript number holds exactly.
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// Deserializes a `u64` that JavaScript can hold exactly, such as a cursor
+/// the host stores as a number.
+pub fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D::Error> {
+    let n = <u64 as serde::Deserialize>::deserialize(value)?;
+    if n > MAX_SAFE_INTEGER {
+        return Err(serde::de::Error::custom(
+            "integer exceeds JavaScript precision",
+        ));
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod local_fixture;

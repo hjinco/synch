@@ -65,7 +65,7 @@ impl<I: Workspace> PullService<'_, I> {
                 if !self.options.read_only {
                     io.recover(&self.coordinator).await?
                 }
-                io.reset_claims();
+                self.reset_claims();
                 let watch = self.coordinator.watch();
                 let result = async {
                     let (batches, deferred) =

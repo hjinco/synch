@@ -4,7 +4,7 @@ import type { ContentReservation, SyncContentRuntimeDeps } from "../content/cont
 import { readNativeFile, FILE_CHUNK_BYTES, type NativeFileAccess } from "../content/native-files";
 import { stateStore } from "../state/coordination";
 import type { ChangedFile } from "./change-source";
-import type { SyncEntryStore, SyncEntryTables } from "../store/ports";
+import type { SyncEntryTables } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultPathAliases } from "../vault/ports";
 
@@ -14,7 +14,8 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
 }
 
 /** Rust reads and writes entries through the tables. Path owners still use the row API. */
-export interface LocalEventStore extends SyncEntryTables, Pick<SyncEntryStore, "getEntryById" | "getEntryByPath"> {}
+/** Rust reads and writes entry records directly. */
+export type LocalEventStore = SyncEntryTables;
 
 export function eventIO(
   deps: EventDeps, store: LocalEventStore, file: ChangedFile | null,

@@ -283,11 +283,16 @@ impl Workspace for Vault {
     async fn exists(&self, _: &str) -> Result<bool> {
         Ok(false)
     }
-    async fn conflict_path(&self, path: &str, _: bool) -> Result<String> {
-        Ok(format!("{path}.copy"))
+    fn local_time(&self) -> Result<crate::rules::LocalTime> {
+        Ok(crate::rules::LocalTime {
+            year: 2026,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        })
     }
-    fn claim(&self, _: &str) {}
-    fn reset_claims(&self) {}
     async fn record_changed(
         &self,
         _: &crate::coordinator::Coordinator,

@@ -126,7 +126,7 @@ and checks that snapshots still apply before committing changes.
   file bytes stay out of Wasm.
 - [Pull planning](../../crates/sync-runtime/src/pull/manifest.rs) selects path
   owners, rejects replayed revisions and defers dependent changes. The host
-  checks live paths and reserves conflict copies. Rust groups writes by
+  checks live paths. Rust names and reserves conflict copies. Rust groups writes by
   shared paths and entry IDs, keeping lock targets separate from files
   that need snapshots or removal. The same snapshot determines whether to
   reuse, adopt or download content and whether to cache a merge base.

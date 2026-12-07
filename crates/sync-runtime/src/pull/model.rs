@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     pub entry_id: String,
     pub revision: u64,
+    /// Cursors derive from sequences, so they must stay exact in JavaScript.
+    #[serde(deserialize_with = "crate::safe_integer")]
     pub updated_seq: u64,
     pub updated_at: f64,
     pub deleted: bool,
@@ -90,6 +92,7 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    #[serde(deserialize_with = "crate::safe_integer")]
     pub target_cursor: u64,
     pub has_more: bool,
     pub next_after: Option<After>,
@@ -195,8 +198,28 @@ pub struct Options {
     pub selection: bool,
     pub scan: bool,
     pub check_exclusions: bool,
+    /// Metadata decryption and preparation workers. Hosts may omit it.
+    #[serde(default = "default_concurrency", deserialize_with = "limit::<_, 1>")]
     pub concurrency: usize,
+    /// Entries applied per window. Hosts may omit it.
+    #[serde(default = "default_window", deserialize_with = "limit::<_, 100>")]
     pub window_size: usize,
+}
+fn default_concurrency() -> usize {
+    10
+}
+fn default_window() -> usize {
+    100
+}
+/// A positive count from a host setting. Non-finite or smaller values, which
+/// JSON may carry as null, fall back to `FALLBACK`.
+fn limit<'de, D: serde::Deserializer<'de>, const FALLBACK: usize>(
+    value: D,
+) -> Result<usize, D::Error> {
+    Ok(match Option::<f64>::deserialize(value)? {
+        Some(n) if n.is_finite() && n >= 1.0 => n.min(f64::from(u32::MAX)) as usize,
+        _ => FALLBACK,
+    })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,4 +245,46 @@ pub(super) fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
         .into_iter()
         .filter(|s| !s.is_empty() && seen.insert(s.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn options(extra: serde_json::Value) -> Options {
+        let mut value = json!({
+            "atomicWrites": false, "selection": false, "scan": false, "checkExclusions": false,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn host_counts_default_clamp_and_fall_back() {
+        let o = options(json!({}));
+        assert_eq!((o.concurrency, o.window_size), (10, 100));
+        let o = options(json!({"concurrency": 2.9, "windowSize": 1e12}));
+        assert_eq!((o.concurrency, o.window_size), (2, u32::MAX as usize));
+        // JSON carries NaN and infinities as null.
+        let o = options(json!({"concurrency": null, "windowSize": 0.5}));
+        assert_eq!((o.concurrency, o.window_size), (1, 100));
+    }
+
+    #[test]
+    fn cursors_must_stay_exact_in_javascript() {
+        let page = |cursor: u64| {
+            serde_json::from_value::<Page>(json!({
+                "targetCursor": cursor, "hasMore": false, "nextAfter": null, "entries": [],
+            }))
+        };
+        assert_eq!(
+            page(crate::MAX_SAFE_INTEGER).unwrap().target_cursor,
+            crate::MAX_SAFE_INTEGER
+        );
+        assert!(page(crate::MAX_SAFE_INTEGER + 1).is_err());
+    }
 }

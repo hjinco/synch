@@ -1,10 +1,9 @@
 import type { SyncConflictPolicy } from "../rules/types";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { LocalEventStore } from "./event-io";
 import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import type { SyncCursorStore, SyncEntryStore, SyncEntryTables, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
+import type { SyncCursorStore, SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { PullRollbackEvent } from "../pull-contracts";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
@@ -27,9 +26,5 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   onRemoteStatesChange?: () => void;
 }
 
-export interface SyncPullStore
-  extends RecoveryStore, LocalEventStore, SyncCursorStore, SyncEntryTables, Pick<SyncStore, "deferredFiles">,
-    Pick<SyncEntryStore, "deleteEntry">,
-    Pick<SyncRemoteEntryStore, "clearRemoteState" | "getRemoteStateById" | "listRemoteStates">,
-    Pick<SyncLocalEntryStore, "clearLocalState" | "getLocalStateById">,
-    Pick<SyncMutationStore, "listDirtyEntries" | "markEntryDirty" | "getDirtyEntryMutation"> {}
+/** Rust reads and writes entry records through the tables. Pull also needs the cursor, blobs and journals. */
+export interface SyncPullStore extends RecoveryStore, SyncCursorStore, Pick<SyncStore, "deferredFiles"> {}

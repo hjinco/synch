@@ -44,9 +44,8 @@ pub trait Listing: Store {
 pub trait Workspace: Listing {
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, Self::Error>;
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn conflict_path(&self, path: &str, collision: bool) -> Result<String, Self::Error>;
-    fn claim(&self, path: &str);
-    fn reset_claims(&self);
+    /// The host's local time, for naming conflict copies.
+    fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
     async fn record_changed(
         &self,
         state: &Coordinator,

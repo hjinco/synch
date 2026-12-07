@@ -1,7 +1,10 @@
 use super::run::{Applied, PageAction, PullRun, ResultSummary};
 use super::{selection::Selection, *};
 use futures_util::{StreamExt, future::join, stream};
-use std::collections::{HashMap, HashSet, hash_map::Entry as MapEntry};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, hash_map::Entry as MapEntry},
+};
 
 // Writes address prepared content by entry ID. A snapshot may repeat a row
 // across pages, but two revisions would share the same write payload.
@@ -31,6 +34,8 @@ pub struct PullService<'a, I> {
     pub(super) coordinator: crate::coordinator::Coordinator,
     pub(super) io: &'a I,
     pub(super) options: Options,
+    /// Paths that this planning attempt writes or names as conflict copies.
+    claims: RefCell<HashSet<String>>,
 }
 #[derive(Default)]
 pub(super) struct Work {
@@ -54,6 +59,7 @@ impl<'a, I: Listing> PullService<'a, I> {
             coordinator,
             io,
             options,
+            claims: RefCell::default(),
         }
     }
     pub(super) async fn decode(&self, states: Vec<State>) -> Result<Vec<Entry>, I::Error> {
@@ -90,6 +96,28 @@ impl<'a, I: Listing> PullService<'a, I> {
     }
 }
 impl<I: Workspace> PullService<'_, I> {
+    /// Names a free conflict copy beside `path` and claims it for this attempt.
+    /// Remote collisions also skip names the host hides from sync.
+    pub(super) async fn conflict_path(
+        &self,
+        path: &str,
+        collision: bool,
+    ) -> Result<String, I::Error> {
+        let io = self.io;
+        crate::rules::available_conflict_copy(
+            path,
+            io.local_time()?,
+            &self.claims,
+            async |name: &str| Ok(collision && io.hidden(name).await? || io.exists(name).await?),
+        )
+        .await
+    }
+    pub(super) fn claim(&self, path: &str) {
+        self.claims.borrow_mut().insert(path.to_owned());
+    }
+    pub(super) fn reset_claims(&self) {
+        self.claims.borrow_mut().clear();
+    }
     pub async fn recover_entry_states(&self, ids: Vec<String>) -> Result<(), I::Error> {
         if ids.is_empty() {
             return Ok(());

@@ -63,6 +63,32 @@ describe("Pull paging", () => {
     expect(await store.getCursor()).toBe(0);
   });
 
+  it.for(["targetCursor", "updatedSeq"] as const)(
+    "rejects a %s that a JavaScript number cannot hold exactly",
+    async (field, { store }) => {
+      const session = await remotePage(1, [{ ...testFile("note"), text: "body" }]);
+      const list = session.listEntryStates.bind(session);
+      session.listEntryStates = async request => {
+        const page = await list(request);
+        if (field === "targetCursor") page.targetCursor = 2 ** 53;
+        else page.entries[0].updatedSeq = 2 ** 53;
+        return page;
+      };
+      const vault = createVaultAdapter();
+      await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("Invalid pull data");
+      expect(vault.writes).toEqual([]);
+      expect(await store.getCursor()).toBe(0);
+    },
+  );
+
+  it("rejects a stored cursor that a JavaScript number cannot hold exactly", async ({ store }) => {
+    await store.setCursor(2 ** 53);
+    const session = await remotePage(1, [{ ...testFile("note"), text: "body" }]);
+    const vault = createVaultAdapter();
+    await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("Invalid pull data");
+    expect(vault.writes).toEqual([]);
+  });
+
   it("pulls paged changes, writes files, and updates the cursor", async ({ store }) => {
     const adapter = createVaultAdapter();
     const suppressionCalls: string[][] = [];

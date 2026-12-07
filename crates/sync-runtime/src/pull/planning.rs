@@ -172,7 +172,7 @@ impl<I: Workspace> PullService<'_, I> {
             let collision = decision == Destination::Conflict;
             let path = match decision {
                 Destination::Delete => None,
-                Destination::Conflict => Some(io.conflict_path(path, true).await?),
+                Destination::Conflict => Some(self.conflict_path(path, true).await?),
                 _ => Some(path.clone()),
             };
             if !item.state.deleted && path.as_deref().is_none_or(str::is_empty) {
@@ -190,7 +190,7 @@ impl<I: Workspace> PullService<'_, I> {
             };
             if let Some(p) = &path {
                 paths.insert(p.clone());
-                io.claim(p)
+                self.claim(p)
             }
             let displaced = if decision == Destination::Supersede {
                 owner

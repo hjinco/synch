@@ -20,6 +20,7 @@ import {
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
 import { applyRemoteState } from "../../test-support/entries";
+import { SyncStateChangedError } from "../../errors";
 
 const sharedPath = "Folder/shared.md";
 const conflictPath = "Folder/shared.sync-conflict-20260422-101112.md";
@@ -54,6 +55,40 @@ describe("Pull path conflicts", () => {
     expect(adapter.text(conflictPath)).toBe("second");
     expect(adapter.text(excluded)).toBeNull();
     expect(adapter.text(available)).toBe("third");
+  });
+
+  it("does not name a conflict copy after a path another entry writes in the same window", async ({ store }) => {
+    const adapter = createVaultAdapter();
+    const { session, blobClient } = await servePage(3, [
+      { ...testFile("d", conflictPath), cursor: 1, body: "named like a copy" },
+      { ...testFile("a", sharedPath), cursor: 2, body: "first" },
+      { ...testFile("b", sharedPath), cursor: 3, body: "second" },
+    ]);
+    await createPullService(store, adapter, { blobClient, now: conflictTimestamp }).pullOnce(session);
+    expect(adapter.text(sharedPath)).toBe("first");
+    expect(adapter.text(conflictPath)).toBe("named like a copy");
+    expect(adapter.text(conflictPath.replace(".md", "-2.md"))).toBe("second");
+  });
+
+  it("names the same conflict copy when a window is planned again", async ({ store }) => {
+    const adapter = createVaultAdapter();
+    const { session, blobClient } = await servePage(2, [
+      { ...testFile("a", sharedPath), cursor: 1, body: "first" },
+      { ...testFile("b", sharedPath), cursor: 2, body: "second" },
+    ]);
+    const download = blobClient.downloadBlob.bind(blobClient);
+    let interrupted = false;
+    blobClient.downloadBlob = async (...args) => {
+      if (!interrupted) {
+        interrupted = true;
+        throw new SyncStateChangedError();
+      }
+      return await download(...args);
+    };
+    await createPullService(store, adapter, { blobClient, now: conflictTimestamp }).pullOnce(session);
+    expect(interrupted).toBe(true);
+    expect(adapter.text(sharedPath)).toBe("first");
+    expect(adapter.text(conflictPath)).toBe("second");
   });
 
   it("keeps only the latest remote version when vault config entries share a path", async ({ store }) => {
