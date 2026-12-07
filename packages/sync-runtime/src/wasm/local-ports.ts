@@ -1,4 +1,4 @@
-import type { SyncMetadataCryptoContext } from "../crypto/crypto";
+import type { MetadataContext } from "./crypto-ports";
 import type { LocalFileStat } from "../entries";
 import type {
   LocalSyncEntryRow, PendingMutationRow, RemoteSyncEntryRow, SyncReconcileEntryState, SyncReconcileEntryUpdate,
@@ -7,7 +7,7 @@ import type {
 export interface MutationIO {
   uuid(): string;
   now(): number;
-  encrypt(path: string, hash: string | null, context: SyncMetadataCryptoContext): Promise<string>;
+  encrypt(path: string, hash: string | null, context: MetadataContext): Promise<string>;
 }
 
 export interface PathIO extends MutationIO {

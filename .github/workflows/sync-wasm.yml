@@ -10,6 +10,7 @@ on:
       - "scripts/build-sync-wasm.mjs"
       - "packages/sync-runtime/src/wasm/**"
       - "packages/sync-runtime/fixtures/decisions.json"
+      - "packages/sync-runtime/fixtures/crypto.json"
       - ".github/workflows/sync-wasm.yml"
   push:
     branches: [main]

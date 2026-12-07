@@ -87,6 +87,13 @@ and checks that snapshots still apply before committing changes.
   reads the three byte buffers as strict UTF-8 and preserves byte order marks.
   An absent result means the host should consult the conflict policy. An empty
   buffer is a successful merge. The host encrypts the recovery journal.
+- [Envelope formats](../../crates/sync-runtime/src/crypto.rs) derive one key
+  per format, bind ciphertext with authenticated data and validate envelopes.
+  Hosts implement the [platform primitives](../../crates/sync-platform/src/lib.rs):
+  WebCrypto [in TypeScript](src/crypto/web-crypto.ts) and RustCrypto in
+  [sync-native](../../crates/sync-native/src/crypto.rs). The vault key and
+  blob bytes stay in JavaScript. Only metadata enters Wasm. Desktop file
+  uploads stream through Node AES-GCM using the framing that Rust returns.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to
@@ -219,7 +226,7 @@ scans, recovery and transfers for the scheduler and version history.
 | `recovery` | Resume interrupted writes from durable journal entries |
 | `history` | List, preview and restore versions and deleted entries |
 | `rules` | Select files, validate paths and apply device settings |
-| `content`, `crypto` | Bound memory use, hash content and encrypt sync payloads |
+| `content`, `crypto` | Bound memory use, hash content and supply crypto primitives to Rust envelopes |
 | `remote` | Manage realtime sessions and transfer blobs |
 | `store`, `vault` | Define persistence records, storage operations and filesystem contracts |
 | `diagnostics` | Collect events and derive progress and user-visible status |

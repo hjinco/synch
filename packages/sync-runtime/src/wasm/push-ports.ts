@@ -23,7 +23,7 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
     "clearDirtyEntryByMutationId" | "applyReconcileEntryUpdates">;
   readonly vaultId: string;
   readonly owners: import("./bindings.js").StateStore;
-  readonly crypto: Pick<import("../crypto/crypto").SyncCryptoContext, "encryptMetadata" | "decryptMetadata">;
+  readonly crypto: import("./crypto-ports").MetadataCrypto;
   memoryWaiting(): boolean;
   deferred(id: string): Promise<boolean>;
   pending(id: string): Promise<F | null>;

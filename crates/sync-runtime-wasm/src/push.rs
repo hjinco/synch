@@ -25,7 +25,7 @@ fn get(row: &JsValue, key: &str) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(
-        typescript_type = "Pick<import('../crypto/crypto').SyncCryptoContext, 'decryptMetadata'>"
+        typescript_type = "Pick<import('./crypto-ports').MetadataCrypto, 'decryptMetadata'>"
     )]
     pub type Reader;
     #[wasm_bindgen(method,catch,js_name=decryptMetadata)]

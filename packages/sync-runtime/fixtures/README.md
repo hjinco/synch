@@ -1,7 +1,9 @@
 # Sync compatibility vectors
 
-Run `pnpm -C packages/sync-runtime test --run` and
-`pnpm -C packages/vault-crypto test --run` from the workspace root.
+Run `pnpm -C packages/sync-runtime test --run`,
+`pnpm -C packages/vault-crypto test --run` and `cargo test --workspace`
+from the workspace root. The TypeScript suite checks the Wasm build and
+the Rust suite checks the native primitives.
 Other clients can read the same UTF-8 JSON files directly.
 
 All keys, tokens, passwords, and nonces here are public test data.

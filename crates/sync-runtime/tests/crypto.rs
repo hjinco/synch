@@ -1,0 +1,282 @@
+//! Shared vectors from `packages/sync-runtime/fixtures/crypto.json`, checked
+//! with the native primitives. The TypeScript suite checks the same vectors
+//! through the Wasm build.
+
+use std::{
+    cell::RefCell,
+    future::Future,
+    pin::pin,
+    task::{Context as TaskContext, Poll, Waker},
+};
+
+use aes_gcm::KeyInit;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use sync_native::NativeCrypto;
+use sync_platform::Crypto;
+use sync_runtime::{
+    Operation,
+    crypto::{Cipher, Error},
+    mutation::Context,
+    pull::Metadata,
+};
+use zeroize::Zeroizing;
+
+const VECTORS: &str = include_str!("../../../packages/sync-runtime/fixtures/crypto.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Vectors {
+    vault_key_base64: String,
+    hkdf: Vec<Hkdf>,
+    metadata: Vec<MetadataCase>,
+    blobs: Vec<Blob>,
+    large_blob: LargeBlob,
+    invalid_blobs: Vec<Blob>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Hkdf {
+    info: String,
+    key_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataCase {
+    context: MetadataContext,
+    metadata: Metadata,
+    envelope: serde_json::Value,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MetadataContext {
+    entry_id: String,
+    revision: u64,
+    op: Operation,
+    blob_id: Option<String>,
+}
+
+impl MetadataContext {
+    fn borrow(&self) -> Context<'_> {
+        Context {
+            entry_id: &self.entry_id,
+            revision: self.revision,
+            op: self.op,
+            blob_id: self.blob_id.as_deref(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Blob {
+    blob_id: String,
+    #[serde(default)]
+    plaintext_base64: String,
+    envelope_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LargeBlob {
+    blob_id: String,
+    length: usize,
+    fill_byte: u8,
+    nonce_base64: String,
+    envelope_sha256: String,
+}
+
+/// Native primitives with recorded nonces for replay.
+#[derive(Default)]
+struct Replay {
+    nonces: RefCell<Vec<Vec<u8>>>,
+}
+
+impl Replay {
+    fn next(&self, nonce: Vec<u8>) {
+        self.nonces.borrow_mut().push(nonce);
+    }
+}
+
+impl Crypto for &Replay {
+    type Error = <NativeCrypto as Crypto>::Error;
+    type Bytes = Vec<u8>;
+    type Secret = <NativeCrypto as Crypto>::Secret;
+    type Key = <NativeCrypto as Crypto>::Key;
+
+    async fn derive_aes_key(
+        &self,
+        secret: &Self::Secret,
+        info: &str,
+    ) -> Result<Self::Key, Self::Error> {
+        NativeCrypto.derive_aes_key(secret, info).await
+    }
+    async fn seal(
+        &self,
+        key: &Self::Key,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        header: &[u8],
+        plaintext: &Vec<u8>,
+    ) -> Result<Vec<u8>, Self::Error> {
+        NativeCrypto.seal(key, nonce, aad, header, plaintext).await
+    }
+    async fn open(
+        &self,
+        key: &Self::Key,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        sealed: &Vec<u8>,
+        start: usize,
+    ) -> Result<Vec<u8>, Self::Error> {
+        NativeCrypto.open(key, nonce, aad, sealed, start).await
+    }
+    fn random(&self, out: &mut [u8]) -> Result<(), Self::Error> {
+        let nonce = self.nonces.borrow_mut().pop().expect("recorded nonce");
+        out.copy_from_slice(&nonce);
+        Ok(())
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut TaskContext::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("native crypto completes synchronously"),
+    }
+}
+
+fn vectors() -> Vectors {
+    serde_json::from_str(VECTORS).unwrap()
+}
+
+fn decode(value: &str) -> Vec<u8> {
+    STANDARD.decode(value).unwrap()
+}
+
+/// The recorded field order. `serde_json::Value` sorts keys.
+fn wire(envelope: &serde_json::Value) -> String {
+    let field = |name: &str| envelope[name].to_string();
+    format!(
+        r#"{{"version":{},"nonce":{},"ciphertext":{}}}"#,
+        field("version"),
+        field("nonce"),
+        field("ciphertext")
+    )
+}
+
+fn secret(vectors: &Vectors) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(decode(&vectors.vault_key_base64))
+}
+
+#[test]
+fn derives_each_usage_key() {
+    let vectors = vectors();
+    for case in &vectors.hkdf {
+        let derived = block_on(NativeCrypto.derive_aes_key(&secret(&vectors), &case.info)).unwrap();
+        let expected =
+            <NativeCrypto as Crypto>::Key::new_from_slice(&decode(&case.key_base64)).unwrap();
+        // Keys are opaque. Compare the tags of an empty message.
+        let tag = |key| block_on(NativeCrypto.seal(key, &[0; 12], b"", b"", &Vec::new())).unwrap();
+        assert_eq!(tag(&derived), tag(&expected), "{}", case.info);
+    }
+}
+
+#[test]
+fn reads_and_reproduces_v1_metadata() {
+    let vectors = vectors();
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors));
+    for case in &vectors.metadata {
+        let wire = wire(&case.envelope);
+        let context = case.context.borrow();
+        let decrypted = block_on(cipher.decrypt_metadata(&wire, &context)).unwrap();
+        assert_eq!(decrypted.path, case.metadata.path);
+        assert_eq!(decrypted.hash, case.metadata.hash);
+
+        replay.next(decode(case.envelope["nonce"].as_str().unwrap()));
+        assert_eq!(
+            block_on(cipher.encrypt_metadata(&case.metadata, &context)).unwrap(),
+            wire
+        );
+    }
+}
+
+#[test]
+fn rejects_changed_metadata_bindings() {
+    let vectors = vectors();
+    let cipher = Cipher::new(NativeCrypto, secret(&vectors));
+    let case = &vectors.metadata[0];
+    let wire = wire(&case.envelope);
+    let mut changes = vec![case.context.clone(); 4];
+    changes[0].revision += 1;
+    changes[1].op = Operation::Delete;
+    changes[2].blob_id = None;
+    changes[3].entry_id = "another".into();
+    for context in &changes {
+        assert!(matches!(
+            block_on(cipher.decrypt_metadata(&wire, &context.borrow())),
+            Err(Error::Host(_))
+        ));
+    }
+    let mut unsupported = case.envelope.clone();
+    unsupported["version"] = 2.into();
+    assert_eq!(
+        block_on(cipher.decrypt_metadata(&unsupported.to_string(), &case.context.borrow())).err(),
+        Some(Error::Format("Unsupported sync payload version: 2.".into()))
+    );
+}
+
+#[test]
+fn reads_and_reproduces_v2_blobs() {
+    let vectors = vectors();
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors));
+    for case in &vectors.blobs {
+        let plaintext = decode(&case.plaintext_base64);
+        let wire = decode(&case.envelope_base64);
+        assert_eq!(
+            block_on(cipher.decrypt_blob(&wire, &case.blob_id)).unwrap(),
+            plaintext
+        );
+        replay.next(wire[5..17].to_vec());
+        assert_eq!(
+            block_on(cipher.encrypt_blob(&plaintext, &case.blob_id)).unwrap(),
+            wire
+        );
+    }
+}
+
+#[test]
+fn reproduces_the_large_v2_blob() {
+    let vectors = vectors();
+    let replay = Replay::default();
+    let cipher = Cipher::new(&replay, secret(&vectors));
+    let large = &vectors.large_blob;
+    replay.next(decode(&large.nonce_base64));
+    let sealed =
+        block_on(cipher.encrypt_blob(&vec![large.fill_byte; large.length], &large.blob_id))
+            .unwrap();
+    let digest: String = Sha256::digest(&sealed)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, large.envelope_sha256);
+}
+
+#[test]
+fn rejects_invalid_blobs() {
+    let vectors = vectors();
+    let cipher = Cipher::new(NativeCrypto, secret(&vectors));
+    for case in &vectors.invalid_blobs {
+        let wire = decode(&case.envelope_base64);
+        assert!(block_on(cipher.decrypt_blob(&wire, &case.blob_id)).is_err());
+    }
+}

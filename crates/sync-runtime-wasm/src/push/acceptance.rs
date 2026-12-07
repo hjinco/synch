@@ -21,7 +21,7 @@ extern "C" {
 
     #[wasm_bindgen(
         extends = Reader,
-        typescript_type = "Pick<import('../crypto/crypto').SyncCryptoContext, 'decryptMetadata' | 'encryptMetadata'>"
+        typescript_type = "import('./crypto-ports').MetadataCrypto"
     )]
     pub type Crypto;
 

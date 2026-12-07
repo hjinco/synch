@@ -1,4 +1,4 @@
-import type { SyncMetadataCryptoContext } from "../crypto/crypto";
+import type { MetadataContext } from "./crypto-ports";
 import type { SyncedEntryMetadata } from "../entries";
 import type { RestorableEntry } from "../history-contracts";
 import type { ConnectionIO } from "./scheduler-ports";
@@ -8,9 +8,9 @@ export interface HistoryIO {
   store(): {
     entry(path: string): Promise<(RestorableEntry & { deleted: boolean }) | null>;
     dirty(id: string): Promise<boolean>;
-    reseal(cipher: string, source: SyncMetadataCryptoContext, target: SyncMetadataCryptoContext): Promise<string>;
+    reseal(cipher: string, source: MetadataContext, target: MetadataContext): Promise<string>;
   };
-  decrypt(cipher: string, context: SyncMetadataCryptoContext): Promise<SyncedEntryMetadata>;
+  decrypt(cipher: string, context: MetadataContext): Promise<SyncedEntryMetadata>;
   download(blobId: string, hash: string | null): Promise<Uint8Array>;
   text(bytes: Uint8Array): string | null;
 }
