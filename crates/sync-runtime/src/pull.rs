@@ -1,9 +1,34 @@
+mod application;
 mod content;
-pub use content::{Content, PlannedContent};
 mod groups;
 mod manifest;
-pub use groups::{Applications, Group, group_applications};
-pub use manifest::{Inspection, Item, Manifest, Target};
+mod model;
+mod planning;
+mod ports;
+mod preparation;
+mod recovery;
+mod run;
+mod selection;
+mod service;
+mod window;
+
+pub use application::{
+    Application, AppliedFiles, Conflict, Download, FileEvent, Merge, Remote, Write,
+};
+pub use content::Content;
+use model::{Adoption, Batch, Entry, Move, Plan, unique};
+pub use model::{
+    After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,
+    State, StoredEntry,
+};
+pub use ports::*;
+pub use recovery::recover_pending_writes;
+pub use run::{ResultSummary, Totals};
+pub use selection::has_newly_included_files;
+pub use service::PullService;
+
+use groups::group_applications;
+use manifest::{Inspection, Item, Manifest, Target};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -31,7 +56,7 @@ struct Candidate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Destination {
+enum Destination {
     Apply,
     Defer,
     Rollback,

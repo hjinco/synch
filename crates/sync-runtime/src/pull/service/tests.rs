@@ -1,0 +1,827 @@
+use super::*;
+use futures_util::FutureExt;
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    future::poll_fn,
+    task::{Poll, Waker},
+};
+
+type Result<T> = std::result::Result<T, String>;
+#[derive(Default)]
+struct Gate(RefCell<Option<Vec<Waker>>>);
+impl Gate {
+    fn close(&self) {
+        self.0.replace(Some(vec![]));
+    }
+    fn open(&self) {
+        for w in self.0.take().unwrap() {
+            w.wake()
+        }
+    }
+    async fn wait(&self) {
+        poll_fn(|cx| match self.0.borrow_mut().as_mut() {
+            None => Poll::Ready(()),
+            Some(ws) => {
+                ws.push(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+#[derive(Default)]
+struct Vault {
+    pages: RefCell<VecDeque<Result<Page>>>,
+    requests: RefCell<Vec<Value>>,
+    cursor: Cell<u64>,
+    checkpoints: RefCell<Vec<u64>>,
+    progress: RefCell<Vec<(bool, usize, usize)>>,
+    decoded: RefCell<Vec<String>>,
+    downloads: RefCell<Vec<String>>,
+    applied: RefCell<Vec<Value>>,
+    reserved: RefCell<HashSet<usize>>,
+    peak: Cell<usize>,
+    watches: Cell<usize>,
+    retry: Cell<usize>,
+    fail_checkpoint: Option<u64>,
+    fail_apply: bool,
+    fail_decode: bool,
+    fail_content: Option<String>,
+    first: Gate,
+    next_page: Gate,
+    decode_first: Gate,
+    write: Gate,
+    markers: RefCell<Vec<Marker>>,
+    excluded: HashSet<String>,
+    remember: Cell<Option<bool>>,
+    rows: HashMap<String, Row>,
+    pending: HashMap<String, Pending>,
+    rollbacks: RefCell<Vec<u64>>,
+    recoveries: Cell<usize>,
+}
+fn state(id: &str, seq: u64) -> State {
+    State {
+        entry_id: id.into(),
+        revision: 1,
+        updated_seq: seq,
+        updated_at: 0.,
+        deleted: false,
+        blob_id: Some(id.into()),
+        blob_size: None,
+        encrypted_metadata: format!("{id}.md"),
+    }
+}
+fn page(target: u64, more: bool, entries: Vec<State>) -> Page {
+    Page {
+        target_cursor: target,
+        has_more: more,
+        next_after: entries.last().map(|e| After {
+            entry_id: e.entry_id.clone(),
+            updated_seq: e.updated_seq,
+        }),
+        entries,
+    }
+}
+fn options() -> Options {
+    Options {
+        read_only: false,
+        atomic_writes: true,
+        selection: true,
+        scan: true,
+        check_exclusions: false,
+        concurrency: 3,
+        window_size: 1,
+    }
+}
+impl Vault {
+    fn new(pages: Vec<Page>) -> Self {
+        Self {
+            pages: RefCell::new(pages.into_iter().map(Ok).collect()),
+            ..Self::default()
+        }
+    }
+    fn service(&self) -> PullService<'_, Self> {
+        PullService::new(self, options())
+    }
+    fn pull(&self) -> Result<ResultSummary> {
+        let result = self
+            .service()
+            .pull_once()
+            .now_or_never()
+            .expect("blocked pull");
+        self.drained();
+        result
+    }
+    fn drained(&self) {
+        assert!(self.reserved.borrow().is_empty());
+        assert_eq!(self.watches.get(), 0)
+    }
+    fn recover_ids(&self, ids: &[&str]) -> Result<()> {
+        let result = self
+            .service()
+            .recover_entry_states(ids.iter().map(|s| s.to_string()).collect())
+            .now_or_never()
+            .unwrap();
+        self.drained();
+        result
+    }
+}
+impl SelectionStore for Vault {
+    type Error = String;
+    async fn markers(&self) -> Result<Vec<Marker>> {
+        Ok(self.markers.borrow().clone())
+    }
+    fn remember(&self, clear: bool) {
+        self.remember.set(Some(clear))
+    }
+    async fn excluded(&self, path: &str) -> Result<bool> {
+        Ok(self.excluded.contains(path))
+    }
+}
+impl Store for Vault {
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    async fn cursor(&self) -> Result<u64> {
+        Ok(self.cursor.get())
+    }
+    async fn checkpoint(&self, cursor: u64) -> Result<()> {
+        if Some(cursor) == self.fail_checkpoint {
+            return Err("checkpoint".into());
+        }
+        self.checkpoints.borrow_mut().push(cursor);
+        self.cursor.set(cursor);
+        Ok(())
+    }
+    async fn entry(&self, id: &str) -> Result<Option<Row>> {
+        Ok(self.rows.get(id).cloned())
+    }
+    async fn owner(&self, path: &str) -> Result<Option<Row>> {
+        Ok(self
+            .rows
+            .values()
+            .find(|r| r.path.as_deref() == Some(path))
+            .cloned())
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>> {
+        self.entry(id).await
+    }
+    async fn remotes(&self) -> Result<Vec<Row>> {
+        Ok(self.rows.values().cloned().collect())
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>> {
+        self.entry(id).await
+    }
+    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
+        self.owner(path).await
+    }
+    async fn stored(&self, _: &str) -> Result<Option<StoredEntry>> {
+        Ok(None)
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>> {
+        Ok(self.pending.get(id).cloned())
+    }
+    async fn mutations(&self) -> Result<Vec<Pending>> {
+        Ok(self.pending.values().cloned().collect())
+    }
+    async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
+        Ok(ids
+            .iter()
+            .map(|id| {
+                self.markers
+                    .borrow()
+                    .iter()
+                    .find(|m| m.entry_id == *id)
+                    .cloned()
+            })
+            .collect())
+    }
+    async fn save_markers(&self, files: &[Marker]) -> Result<()> {
+        self.markers.borrow_mut().extend_from_slice(files);
+        Ok(())
+    }
+    async fn remove_markers(&self, ids: &[String]) -> Result<()> {
+        self.markers
+            .borrow_mut()
+            .retain(|m| !ids.contains(&m.entry_id));
+        Ok(())
+    }
+    async fn recover(&self) -> Result<()> {
+        self.recoveries.set(self.recoveries.get() + 1);
+        Ok(())
+    }
+}
+impl Listing for Vault {
+    async fn authorize(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn list(&self, r: &Request) -> Result<Page> {
+        self.requests.borrow_mut().push(json!(r));
+        if r.after.is_some() {
+            self.next_page.wait().await
+        }
+        self.pages
+            .borrow_mut()
+            .pop_front()
+            .expect("unexpected page")
+    }
+    async fn decrypt(&self, s: &State) -> Result<Metadata> {
+        self.decoded.borrow_mut().push(s.entry_id.clone());
+        if s.entry_id == "a" {
+            self.decode_first.wait().await
+        }
+        if self.fail_decode || s.encrypted_metadata == "invalid" {
+            return Err(s.entry_id.clone());
+        }
+        Ok(Metadata {
+            path: s.encrypted_metadata.clone(),
+            hash: (!s.deleted).then(|| "hash".into()),
+        })
+    }
+    async fn progress(&self, p: &Progress) -> Result<()> {
+        self.progress
+            .borrow_mut()
+            .push((p.total_known, p.completed_entries, p.total_entries));
+        Ok(())
+    }
+    fn behind(&self) -> String {
+        "behind".into()
+    }
+    fn waiting(&self, ids: &[String]) -> String {
+        ids.join(",")
+    }
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+    fn changed(&self) -> Result<()> {
+        Ok(())
+    }
+    fn rollback(&self, e: Rollback<'_>) -> Result<()> {
+        self.rollbacks.borrow_mut().push(e.local_revision);
+        Ok(())
+    }
+    async fn hidden(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    fn allowed(&self, _: &str, _: bool) -> Result<bool> {
+        Ok(true)
+    }
+    fn managed(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(a == b)
+    }
+}
+impl Workspace for Vault {
+    async fn pending_metadata(&self, p: &Pending) -> Result<Metadata> {
+        Ok(Metadata {
+            path: p.encrypted_metadata.clone(),
+            hash: Some("local".into()),
+        })
+    }
+    async fn exists(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn conflict_path(&self, path: &str, _: bool) -> Result<String> {
+        Ok(format!("{path}.copy"))
+    }
+    fn claim(&self, _: &str) {}
+    fn watch(&self) {
+        assert_eq!(self.watches.replace(1), 0)
+    }
+    fn dispose(&self) {
+        assert_eq!(self.watches.replace(0), 1)
+    }
+    fn retry(&self, e: &String) -> bool {
+        e == "stale"
+    }
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    async fn estimate(&self, _: &[u64], _: &[String]) -> Result<f64> {
+        Ok(1.)
+    }
+    async fn reserve(&self, slot: usize, _: f64) -> Result<()> {
+        assert!(self.reserved.borrow_mut().insert(slot));
+        self.peak
+            .set(self.peak.get().max(self.reserved.borrow().len()));
+        Ok(())
+    }
+    fn release(&self, slot: usize) {
+        assert!(self.reserved.borrow_mut().remove(&slot))
+    }
+    async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
+        Ok(self.owner(path).await?.and_then(|r| r.hash))
+    }
+    async fn record(&self, _: usize, _: &[String]) -> Result<()> {
+        panic!("unexpected edit")
+    }
+    async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
+        assert!(self.reserved.borrow().contains(&slot));
+        let id = &r.state.entry_id;
+        self.downloads.borrow_mut().push(id.clone());
+        if id == "a" {
+            self.first.wait().await
+        }
+        if self.fail_content.as_ref() == Some(id) {
+            return Err("download".into());
+        }
+        Ok(())
+    }
+    async fn merge(&self, _: usize, _: &str, _: &Pending, _: &Base) -> Result<Option<Merge>> {
+        Ok(None)
+    }
+    fn policy(&self) -> Result<String> {
+        Ok("conflict-copy".into())
+    }
+    async fn copy(&self, _: usize, _: &str, _: &str) -> Result<()> {
+        panic!("unexpected copy")
+    }
+    fn failed(&self, _: &String, _: &[FileEvent]) -> Result<()> {
+        Ok(())
+    }
+    async fn apply(&self, slot: usize, app: &Application) -> Result<AppliedFiles> {
+        assert!(self.reserved.borrow().contains(&slot));
+        self.write.wait().await;
+        if self.fail_apply {
+            return Err("apply".into());
+        }
+        if self.retry.get() > 0 && app.locks.entry_ids == ["b"] {
+            self.retry.set(self.retry.get() - 1);
+            return Err(self.stale());
+        }
+        self.applied.borrow_mut().push(json!(app));
+        Ok(AppliedFiles::default())
+    }
+}
+
+#[test]
+fn metadata_drains_all_workers_and_reports_first_manifest_error() {
+    let mut v = Vault::new(vec![page(
+        3,
+        false,
+        vec![state("a", 1), state("b", 2), state("c", 3)],
+    )]);
+    v.fail_decode = true;
+    v.decode_first.close();
+    let service = PullService::new(
+        &v,
+        Options {
+            concurrency: 2,
+            ..options()
+        },
+    );
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
+    v.decode_first.open();
+    assert_eq!(run.now_or_never().unwrap().err().unwrap(), "a");
+    v.drained();
+}
+#[test]
+fn conflicting_revisions_abort_before_applying_the_window() {
+    let first = state("a", 1);
+    let second = State {
+        revision: 2,
+        encrypted_metadata: "renamed.md".into(),
+        ..state("a", 2)
+    };
+    for pages in [
+        vec![page(2, false, vec![first.clone(), second.clone()])],
+        vec![page(2, true, vec![first]), page(2, false, vec![second])],
+    ] {
+        let v = Vault::new(pages);
+        let service = PullService::new(
+            &v,
+            Options {
+                window_size: 2,
+                ..options()
+            },
+        );
+        let error = service.pull_once().now_or_never().unwrap().err().unwrap();
+        assert!(error.contains("conflicting revisions"), "{error}");
+        assert!(v.downloads.borrow().is_empty());
+        assert!(v.applied.borrow().is_empty());
+        assert!(v.checkpoints.borrow().is_empty());
+        v.drained();
+    }
+}
+
+#[test]
+fn conflicting_prefetch_preserves_only_the_committed_checkpoint() {
+    let v = Vault::new(vec![
+        page(2, true, vec![state("a", 1)]),
+        page(
+            2,
+            false,
+            vec![State {
+                revision: 2,
+                ..state("a", 2)
+            }],
+        ),
+    ]);
+    assert!(v.pull().err().unwrap().contains("conflicting revisions"));
+    assert_eq!(*v.checkpoints.borrow(), [1]);
+    assert_eq!(v.applied.borrow().len(), 1);
+}
+
+#[test]
+fn recovery_rejects_conflicting_revisions_for_a_requested_entry() {
+    let v = Vault::new(vec![page(
+        2,
+        false,
+        vec![
+            state("a", 1),
+            State {
+                revision: 2,
+                ..state("a", 2)
+            },
+        ],
+    )]);
+    assert!(
+        v.recover_ids(&["a"])
+            .unwrap_err()
+            .contains("conflicting revisions")
+    );
+    assert!(v.applied.borrow().is_empty());
+    assert!(v.downloads.borrow().is_empty());
+}
+
+#[test]
+fn prefetch_stays_one_page_ahead_and_deduplicates_before_decrypt() {
+    let v = Vault::new(vec![
+        page(3, true, vec![state("a", 1)]),
+        page(3, true, vec![state("a", 1), state("b", 2)]),
+        page(3, false, vec![state("c", 3)]),
+    ]);
+    v.first.close();
+    let service = v.service();
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(v.requests.borrow().len(), 2);
+    assert_eq!(
+        v.requests.borrow()[1]["after"],
+        json!({"entryId":"a","updatedSeq":1})
+    );
+    assert_eq!(v.requests.borrow()[1]["targetCursor"], 3);
+    assert_eq!(v.cursor.get(), 0);
+    v.first.open();
+    let result = run.now_or_never().unwrap().unwrap();
+    assert_eq!(result.totals.entries_applied, 3);
+    assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);
+    assert_eq!(*v.checkpoints.borrow(), [1, 2, 3]);
+    assert_eq!(v.progress.borrow().last(), Some(&(true, 3, 3)));
+    v.drained();
+}
+#[test]
+fn progress_counts_received_revisions_even_when_the_last_page_shrinks() {
+    for removed in [false, true] {
+        let end = if removed { vec![] } else { vec![state("e", 5)] };
+        let v = Vault::new(vec![
+            page(5, true, vec![state("a", 1), state("b", 2)]),
+            page(5, true, vec![state("c", 3), state("d", 4)]),
+            page(5, false, end),
+        ]);
+        let count = if removed { 4 } else { 5 };
+        let result = v.pull().unwrap();
+        assert_eq!(result.cursor, 5);
+        assert_eq!(result.totals.entries_applied, count as u64);
+        assert!(v.progress.borrow().contains(&(false, 2, 2)));
+        assert_eq!(v.progress.borrow().last(), Some(&(true, count, count)));
+        assert!(
+            v.progress
+                .borrow()
+                .iter()
+                .all(|&(sealed, done, total)| done <= total && (!sealed || total == count))
+        );
+    }
+}
+#[test]
+fn progress_never_acknowledges_a_failed_checkpoint() {
+    let mut v = Vault::new(vec![
+        page(4, true, vec![state("a", 1), state("b", 2)]),
+        page(4, false, vec![state("c", 3), state("d", 4)]),
+    ]);
+    v.fail_checkpoint = Some(4);
+    assert_eq!(v.pull().err().unwrap(), "checkpoint");
+    assert_eq!(v.cursor.get(), 2);
+    assert_eq!(v.progress.borrow().last(), Some(&(true, 2, 4)));
+}
+#[test]
+fn failed_prefetch_waits_for_the_current_checkpoint() {
+    let v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
+    v.pages.borrow_mut().push_back(Err("prefetch".into()));
+    assert_eq!(v.pull().err().unwrap(), "prefetch");
+    assert_eq!(v.cursor.get(), 1)
+}
+#[test]
+fn apply_error_wins_but_waits_for_outstanding_prefetch() {
+    let mut v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
+    v.pages.borrow_mut().push_back(Err("prefetch".into()));
+    v.fail_apply = true;
+    v.next_page.close();
+    let service = v.service();
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    v.next_page.open();
+    assert_eq!(run.now_or_never().unwrap().err().unwrap(), "apply");
+    assert_eq!(v.cursor.get(), 0);
+    v.drained()
+}
+#[test]
+fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
+    let v = Vault::new(vec![page(
+        12,
+        false,
+        (0..12)
+            .map(|i| state(&char::from(b'a' + i).to_string(), u64::from(i) + 1))
+            .collect(),
+    )]);
+    v.first.close();
+    v.write.close();
+    let service = v.service();
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(*v.downloads.borrow(), ["a", "b", "c"]);
+    assert!(v.applied.borrow().is_empty());
+    v.first.open();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(v.reserved.borrow().len(), 3);
+    v.write.open();
+    assert_eq!(
+        run.now_or_never().unwrap().unwrap().totals.files_written,
+        12
+    );
+    assert_eq!(v.peak.get(), 3);
+    for (i, app) in v.applied.borrow().iter().enumerate() {
+        assert_eq!(
+            app["files"][0]["path"],
+            format!("{}.md", char::from(b'a' + i as u8))
+        )
+    }
+    v.drained()
+}
+#[test]
+fn failed_later_worker_drains_earlier_download_without_writing() {
+    let mut v = Vault::new(vec![page(
+        3,
+        false,
+        vec![state("a", 1), state("b", 2), state("c", 3)],
+    )]);
+    v.fail_content = Some("b".into());
+    v.first.close();
+    let service = v.service();
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    v.first.open();
+    assert_eq!(run.now_or_never().unwrap().err().unwrap(), "download");
+    assert!(v.applied.borrow().is_empty());
+    v.drained()
+}
+#[test]
+fn stale_retry_preserves_completed_groups_and_totals() {
+    for retries in [1, 3] {
+        let v = Vault::new(vec![page(2, false, vec![state("a", 1), state("b", 2)])]);
+        v.retry.set(retries);
+        let result = v.pull();
+        if retries == 1 {
+            assert_eq!(result.unwrap().totals.entries_applied, 2);
+            assert_eq!(*v.downloads.borrow(), ["a", "b", "b"])
+        } else {
+            assert_eq!(result.err().unwrap(), "stale");
+            assert_eq!(v.cursor.get(), 0);
+            assert_eq!(v.applied.borrow().len(), 1)
+        }
+    }
+}
+#[test]
+fn read_only_bypasses_journals_and_local_snapshots() {
+    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    PullService::new(
+        &v,
+        Options {
+            read_only: true,
+            atomic_writes: false,
+            ..options()
+        },
+    )
+    .pull_once()
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    assert_eq!(v.recoveries.get(), 0);
+    let app = &v.applied.borrow()[0];
+    assert_eq!(app["disk"], json!([]));
+    assert_eq!(app["writes"][0]["kind"], "install");
+}
+#[test]
+fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
+    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    PullService::new(
+        &v,
+        Options {
+            atomic_writes: false,
+            ..options()
+        },
+    )
+    .pull_once()
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    let app = &v.applied.borrow()[0];
+    assert_eq!(app["writes"][0]["kind"], "journal");
+    assert_eq!(app["writes"][1]["kind"], "upsert");
+    assert_eq!(app["cleanup"], json!(["a"]));
+}
+
+fn marker() -> Marker {
+    Marker {
+        entry_id: "a".into(),
+        path: "a.md".into(),
+        revision: 1,
+    }
+}
+fn owner(id: &str, path: &str, revision: u64) -> Row {
+    Row {
+        entry_id: id.into(),
+        path: Some(path.into()),
+        revision: Some(revision),
+        ..Row::default()
+    }
+}
+#[test]
+fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
+    let v = Vault::new(vec![
+        page(8, false, vec![]),
+        page(8, false, vec![state("a", 1)]),
+    ]);
+    v.cursor.set(7);
+    v.markers.borrow_mut().push(marker());
+    assert!(
+        has_newly_included_files(&v)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(v.remember.get(), Some(true));
+    assert_eq!(v.pull().unwrap().cursor, 8);
+    assert_eq!(v.requests.borrow()[1]["entryIds"], json!(["a"]));
+    assert_eq!(v.requests.borrow()[1]["targetCursor"], 8);
+    assert!(v.markers.borrow().is_empty());
+    assert_eq!(v.remember.get(), Some(false));
+}
+#[test]
+fn excluded_files_advance_without_downloading_and_failed_replays_keep_the_marker() {
+    let mut v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    v.excluded.insert("a.md".into());
+    assert_eq!(v.pull().unwrap().cursor, 1);
+    assert!(v.downloads.borrow().is_empty());
+    assert_eq!(v.markers.borrow().len(), 1);
+    assert_eq!(v.progress.borrow().last(), Some(&(true, 1, 1)));
+    v.excluded.clear();
+    v.pages.borrow_mut().extend([
+        Ok(page(2, false, vec![])),
+        Ok(page(3, false, vec![state("a", 1)])),
+    ]);
+    assert!(v.pull().err().unwrap().contains("changed its target"));
+    assert_eq!(v.cursor.get(), 1);
+    assert_eq!(v.markers.borrow().len(), 1);
+}
+#[test]
+fn crash_after_entry_commit_clears_the_marker_without_replaying_the_write() {
+    let mut v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    v.markers.borrow_mut().push(marker());
+    v.rows.insert("a".into(), owner("a", "a.md", 1));
+    v.pull().unwrap();
+    assert!(v.applied.borrow().is_empty());
+    assert!(v.markers.borrow().is_empty());
+    assert_eq!(v.progress.borrow().last(), Some(&(true, 1, 1)));
+}
+#[test]
+fn recovery_ignores_unrequested_ciphertext_and_never_moves_the_global_cursor() {
+    let mut other = state("other", 1);
+    other.encrypted_metadata = "invalid".into();
+    let v = Vault::new(vec![
+        page(100, true, vec![other]),
+        page(100, false, vec![state("a", 2)]),
+    ]);
+    v.cursor.set(90);
+    v.recover_ids(&["a", "a"]).unwrap();
+    assert_eq!(*v.decoded.borrow(), ["a"]);
+    assert_eq!(v.requests.borrow()[1]["entryIds"], json!(["a"]));
+    assert_eq!(v.requests.borrow()[1]["targetCursor"], 100);
+    assert_eq!(v.cursor.get(), 90);
+    assert!(v.checkpoints.borrow().is_empty());
+}
+#[test]
+fn recovery_rejects_stuck_pagination_and_older_snapshots_before_writes() {
+    let v = Vault::new(vec![
+        page(9, false, vec![]),
+        page(10, true, vec![state("other", 1)]),
+        page(10, true, vec![state("other", 1)]),
+    ]);
+    v.cursor.set(10);
+    assert_eq!(v.recover_ids(&["a"]).unwrap_err(), "behind");
+    assert!(
+        v.recover_ids(&["a"])
+            .unwrap_err()
+            .contains("did not advance")
+    );
+    assert!(v.applied.borrow().is_empty());
+    assert_eq!(v.cursor.get(), 10)
+}
+#[test]
+fn recovery_requires_the_current_owner_even_across_batches() {
+    let mut v = Vault::new(vec![
+        page(120, false, vec![state("a", 1)]),
+        page(120, false, vec![]),
+    ]);
+    v.rows.insert("owner".into(), owner("owner", "a.md", 2));
+    let mut ids: Vec<_> = (0..100).map(|i| i.to_string()).collect();
+    ids.push("a".into());
+    ids.rotate_right(1);
+    let error = v
+        .service()
+        .recover_entry_states(ids)
+        .now_or_never()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("current path owner owner"));
+    assert!(v.applied.borrow().is_empty());
+    assert_eq!(
+        v.requests.borrow()[0]["entryIds"].as_array().unwrap().len(),
+        100
+    );
+    assert_eq!(v.requests.borrow()[1]["entryIds"], json!(["99", "owner"]));
+}
+#[test]
+fn pending_owner_is_requeued_before_any_writes() {
+    let mut v = Vault::new(vec![
+        page(3, false, vec![state("a", 2)]),
+        page(3, false, vec![state("owner", 1)]),
+    ]);
+    v.rows.insert("owner".into(), owner("owner", "a.md", 1));
+    v.pending.insert(
+        "owner".into(),
+        Pending {
+            entry_id: "owner".into(),
+            mutation_id: "edit".into(),
+            op: crate::Operation::Upsert,
+            base_revision: 1,
+            blob_id: Some("blob".into()),
+            encrypted_metadata: "a.md".into(),
+        },
+    );
+    assert_eq!(v.recover_ids(&["a"]).unwrap_err(), "owner");
+    assert!(v.applied.borrow().is_empty());
+    assert!(v.downloads.borrow().is_empty());
+}
+#[test]
+fn older_authenticated_revision_is_rejected_in_both_modes() {
+    for recovery in [false, true] {
+        let mut v = Vault::new(vec![page(7, false, vec![state("a", 1)])]);
+        v.rows.insert("a".into(), owner("a", "a.md", 5));
+        if recovery {
+            v.recover_ids(&["a"]).unwrap()
+        } else {
+            v.pull().unwrap();
+        }
+        assert_eq!(*v.rollbacks.borrow(), [5]);
+        assert!(v.applied.borrow().is_empty());
+        assert!(v.downloads.borrow().is_empty());
+    }
+}
+#[test]
+fn failed_journal_replay_stops_before_the_next_intent() {
+    struct Log(RefCell<Vec<String>>);
+    impl Journal for Log {
+        type Error = String;
+        async fn restore_files(&self) -> Result<()> {
+            self.0.borrow_mut().push("restore".into());
+            Ok(())
+        }
+        async fn intents(&self) -> Result<Vec<String>> {
+            Ok(vec!["a".into(), "b".into(), "c".into()])
+        }
+        async fn replay(&self, id: &str) -> Result<()> {
+            self.0.borrow_mut().push(id.into());
+            if id == "b" {
+                Err("interrupted".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let log = Log(RefCell::default());
+    assert_eq!(
+        recover_pending_writes(&log)
+            .now_or_never()
+            .unwrap()
+            .unwrap_err(),
+        "interrupted"
+    );
+    assert_eq!(*log.0.borrow(), ["restore", "a", "b"])
+}

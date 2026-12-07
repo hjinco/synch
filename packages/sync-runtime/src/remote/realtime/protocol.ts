@@ -1,8 +1,8 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type {
-  EntryStatePageCursor,
+  EntryStatePageCursor, ListEntryStatesRequest,
   ListEntryStatesResponse,
-} from "../changes";
+} from "../../pull-contracts";
 import type { PresenceSelection } from "../presence";
 
 export interface SyncRealtimeCallbacks {
@@ -100,14 +100,7 @@ export interface SyncRealtimeSession {
   unwatchPresence(): void;
   updatePresence(entryId: string, selection: PresenceSelection): void;
   clearPresence(): void;
-  listEntryStates(input: {
-    sinceCursor: number;
-    targetCursor: number | null;
-    after: EntryStatePageCursor | null;
-    limit: number;
-    /** Optional targeted recovery; older servers may return an unfiltered page. */
-    entryIds?: string[];
-  }): Promise<ListEntryStatesResponse>;
+  listEntryStates(input: ListEntryStatesRequest): Promise<ListEntryStatesResponse>;
   listEntryVersions(input: {
     entryId: string;
     before: EntryVersionPageCursor | null;

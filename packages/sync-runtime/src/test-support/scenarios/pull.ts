@@ -8,8 +8,8 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 
 
 
-import type { PullOnceResult } from "../../pull/pipeline";
-import { SyncPullService, type SyncPullServiceDeps } from "../../pull/pipeline";
+import type { PullOnceResult } from "../../runtime/pull-service";
+import { SyncPullService, type SyncPullServiceDeps } from "../../runtime/pull-service";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEventGateLike } from "../../vault/event-gate";
 

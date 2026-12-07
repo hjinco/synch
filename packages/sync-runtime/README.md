@@ -114,10 +114,9 @@ and checks that snapshots still apply before committing changes.
   entire response, matches reordered results and selects repairs. A receipt
   keeps acknowledgements pending until the local transaction succeeds.
   Only contiguous acknowledgements advance the stored cursor.
-- Each [pull](../../crates/sync-runtime/src/pull_run.rs) tracks seen revisions,
-  buffered pages and the first deferred sequence. The host can prefetch one
-  page while applying a window. It saves the proposed cursor only after
-  the window succeeds and joins the prefetch before freeing the handle.
+- The [pull service](../../crates/sync-runtime/src/pull/service.rs) prefetches
+  one page, tracks seen revisions and saves the cursor after each successful
+  window, stopping before the first deferred change.
 - [Journal recovery](../../crates/sync-runtime/src/recovery.rs) uses one
   handle per replay attempt. Rust checks revisions, pending edits, renames
   and disk hashes. TypeScript holds the locks, authenticates staged content,
@@ -195,11 +194,9 @@ scans, recovery and transfers for the scheduler and version history.
 - [Reconcile](src/local/reconcile/reconcile.ts) collects file and store
   evidence, drives [`ReconcileRun`](../../crates/sync-runtime-wasm/src/reconcile.rs) and applies
   the resulting mutations under the original scan snapshot.
-- [Pull](src/pull/manifest/targets.ts) creates one `PullManifest` per window
-  attempt. It supplies store revisions and live path owners, then resolves
-  destinations in order so earlier conflict copies can reserve a path.
-  [Application groups](src/pull/application/groups.ts) map Rust decisions
-  back to the watched store snapshot.
+- [Pull](src/runtime/pull-service.ts) supplies vault, crypto, network and
+  store operations. The [storage adapter](src/runtime/pull-storage.ts)
+  checks the watched snapshot and applies each group under its locks.
 - [Push](../../crates/sync-runtime/src/push/service.rs) runs the workers and
   commits each batch. The [runtime adapter](src/runtime/push-io.ts) supplies
   vault, crypto, network and store operations.

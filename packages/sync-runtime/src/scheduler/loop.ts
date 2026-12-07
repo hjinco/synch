@@ -1,7 +1,7 @@
 import type { ScheduleStatus, SyncWork, WorkAction } from "./types";
 import { Schedule } from "./schedule";
 import { isRemoteVaultUnavailableError } from "@synch/sync-transport/access";
-import { RecoveryPendingDependenciesError } from "../pull/manifest/recovery";
+import { RecoveryPendingDependenciesError } from "../errors";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";

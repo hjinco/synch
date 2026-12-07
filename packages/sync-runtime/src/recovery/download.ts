@@ -43,7 +43,7 @@ export class DownloadRecovery {
     const { entryId, revision, updatedAt, blobId } = plan.state;
     if (!path || !blobId || !plan.hash) throw new Error("Cannot stage a remote write without content.");
     const { source, text } = await this.captureSource(store, plan, path, expectedHash, reservation);
-    // PullBlobPreparer caches the authenticated remote blob for every Markdown file.
+    // Pull caches the authenticated remote blob for every Markdown file.
     const target: JournalBlob = { blobId, hash: plan.hash };
     if (journalCiphertext) {
       reservation.retain(journalCiphertext.byteLength * 2);

@@ -13,3 +13,10 @@ export class LocalFilesChangedError extends SyncStateChangedError {
     super();
   }
 }
+
+export class RecoveryPendingDependenciesError extends Error {
+  constructor(readonly entryIds: string[]) {
+    super("Recovery is waiting for pending local path changes to sync.");
+    this.name = "RecoveryPendingDependenciesError";
+  }
+}

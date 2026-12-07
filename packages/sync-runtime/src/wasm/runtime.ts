@@ -1,7 +1,6 @@
 import * as bindings from "./bindings.js";
 
 type PlanName =
-  | "groupPullApplications" | "pendingAttempts"
   | "planLocalChange"
   | "restoreScanBaselines";
 

@@ -2,7 +2,6 @@ pub mod checkpoint;
 pub mod conflict;
 pub mod local;
 pub mod pull;
-pub mod pull_run;
 pub mod push;
 pub mod reconcile;
 pub mod recovery;

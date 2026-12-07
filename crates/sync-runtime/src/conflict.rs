@@ -15,36 +15,36 @@ impl Policy {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Pending {
-    entry_id: String,
-    op: Operation,
-    path: String,
-    hash: Option<String>,
+pub(crate) struct Pending {
+    pub(crate) entry_id: String,
+    pub(crate) op: Operation,
+    pub(crate) path: String,
+    pub(crate) hash: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Incoming {
-    entry_id: String,
-    deleted: bool,
-    path: String,
-    final_path: Option<String>,
-    hash: Option<String>,
+pub(crate) struct Incoming {
+    pub(crate) entry_id: String,
+    pub(crate) deleted: bool,
+    pub(crate) path: String,
+    pub(crate) final_path: Option<String>,
+    pub(crate) hash: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MergeSource {
-    local_path: Option<String>,
-    base_blob_id: Option<String>,
-    base_hash: Option<String>,
+pub(crate) struct MergeSource {
+    pub(crate) local_path: Option<String>,
+    pub(crate) base_blob_id: Option<String>,
+    pub(crate) base_hash: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct PendingConflict {
-    pending: Pending,
-    incoming: Incoming,
-    source: Option<MergeSource>,
+    pub(crate) pending: Pending,
+    pub(crate) incoming: Incoming,
+    pub(crate) source: Option<MergeSource>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]

@@ -1,0 +1,236 @@
+use super::run::{Applied, PageAction, PullRun, ResultSummary};
+use super::{selection::Selection, *};
+use futures_util::{StreamExt, future::join, stream};
+use std::collections::{HashMap, HashSet, hash_map::Entry as MapEntry};
+
+// Writes address prepared content by entry ID. A snapshot may repeat a row
+// across pages, but two revisions would share the same write payload.
+#[derive(Default)]
+pub(super) struct SnapshotRevisions(HashMap<String, u64>);
+
+impl SnapshotRevisions {
+    pub fn insert(&mut self, state: &State) -> Result<bool, &'static str> {
+        match self.0.entry(state.entry_id.clone()) {
+            MapEntry::Vacant(slot) => {
+                slot.insert(state.revision);
+                Ok(true)
+            }
+            MapEntry::Occupied(slot) if *slot.get() == state.revision => Ok(false),
+            MapEntry::Occupied(_) => {
+                Err("Entry-state snapshot contains conflicting revisions for one entry.")
+            }
+        }
+    }
+
+    pub fn revision(&self, id: &str) -> Option<u64> {
+        self.0.get(id).copied()
+    }
+}
+
+pub struct PullService<'a, I> {
+    pub(super) io: &'a I,
+    pub(super) options: Options,
+}
+#[derive(Default)]
+pub(super) struct Work {
+    pub registered: HashSet<String>,
+    pub completed: HashSet<String>,
+    pub sealed: bool,
+}
+impl Work {
+    pub async fn report<I: Listing>(&self, io: &I) -> Result<(), I::Error> {
+        io.progress(&Progress {
+            total_known: self.sealed,
+            completed_entries: self.completed.len(),
+            total_entries: self.registered.len(),
+        })
+        .await
+    }
+}
+impl<'a, I: Listing> PullService<'a, I> {
+    pub fn new(io: &'a I, options: Options) -> Self {
+        Self { io, options }
+    }
+    pub(super) async fn decode(&self, states: Vec<State>) -> Result<Vec<Entry>, I::Error> {
+        // Drain even failed pages before returning the key to the caller. Preserve
+        // manifest error order without blocking later workers on an earlier result.
+        let mut results = stream::iter(states.into_iter().enumerate())
+            .map(|(i, state)| async move {
+                let result = self.io.decrypt(&state).await.map(|metadata| Entry {
+                    state,
+                    metadata,
+                    context_only: false,
+                });
+                (i, result)
+            })
+            .buffer_unordered(self.options.concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await;
+        results.sort_unstable_by_key(|r| r.0);
+        results.into_iter().map(|r| r.1).collect()
+    }
+    async fn page(
+        &self,
+        request: Request,
+        seen: &mut SnapshotRevisions,
+    ) -> Result<(Page, Vec<Entry>), I::Error> {
+        let mut page = self.io.list(&request).await?;
+        let mut states = Vec::with_capacity(page.entries.len());
+        for state in page.entries.drain(..) {
+            if seen.insert(&state).map_err(I::invalid)? {
+                states.push(state);
+            }
+        }
+        Ok((page, self.decode(states).await?))
+    }
+}
+impl<I: Workspace> PullService<'_, I> {
+    pub async fn recover_entry_states(&self, ids: Vec<String>) -> Result<(), I::Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let io = self.io;
+        io.recover().await?;
+        io.authorize().await?;
+        let mut work = Work::default();
+        work.report(io).await?;
+        let mut selection = Selection::load(io, false).await?;
+        let items = self.recovery(ids, None, &mut work, true).await?;
+        work.sealed = true;
+        work.report(io).await?;
+        let changed = !items.is_empty();
+        let result = async {
+            io.check()?;
+            self.window(&mut selection, items, true, &mut work).await?;
+            work.report(io).await
+        }
+        .await;
+        if changed {
+            io.changed()?
+        }
+        result
+    }
+    pub async fn pull_once(&self) -> Result<ResultSummary, I::Error> {
+        let io = self.io;
+        if !self.options.read_only {
+            io.recover().await?
+        }
+        io.authorize().await?;
+        let cursor = io.cursor().await?;
+        let mut selection = Selection::load(io, self.options.scan).await?;
+        let since_cursor = if self.options.check_exclusions && selection::needs_replay(io).await? {
+            0
+        } else {
+            cursor
+        };
+        let mut work = Work::default();
+        work.report(io).await?;
+        let mut run = PullRun::new(
+            cursor,
+            self.options.window_size,
+            !selection.included.is_empty(),
+        );
+        let mut seen = SnapshotRevisions::default();
+        let mut window = vec![];
+        let mut changed = false;
+        let result = async {
+            let mut current = self
+                .page(
+                    Request {
+                        since_cursor,
+                        target_cursor: None,
+                        after: None,
+                        limit: 100,
+                        entry_ids: None,
+                    },
+                    &mut seen,
+                )
+                .await?;
+            loop {
+                let (page, items) = current;
+                io.check()?;
+                work.registered.extend(items.iter().map(Entry::key));
+                window.extend(items);
+                let target = page.target_cursor;
+                let more = page.has_more;
+                let action = run.page(target, more, window.len()).map_err(I::invalid)?;
+                // Both sides settle even on failure. A prefetched error must never hide
+                // the current write error or prevent its successful checkpoint.
+                let next = async {
+                    if !more {
+                        return Ok(None);
+                    }
+                    self.page(
+                        Request {
+                            since_cursor,
+                            target_cursor: Some(target),
+                            after: page.next_after,
+                            limit: 100,
+                            entry_ids: None,
+                        },
+                        &mut seen,
+                    )
+                    .await
+                    .map(Some)
+                };
+                let apply = async {
+                    if action == PageAction::IncludeDeferred {
+                        self.include(&selection.included, &mut window, target, &mut work)
+                            .await?;
+                    }
+                    work.sealed = !more;
+                    work.report(io).await?;
+                    if matches!(action, PageAction::Apply | PageAction::IncludeDeferred) {
+                        io.check()?;
+                        changed = true;
+                        let sequences = window.iter().map(|e| e.state.updated_seq).collect();
+                        let (totals, deferred) = self
+                            .window(
+                                &mut selection,
+                                std::mem::take(&mut window),
+                                !more,
+                                &mut work,
+                            )
+                            .await?;
+                        window = deferred;
+                        let applied = Applied {
+                            window: sequences,
+                            deferred: window.iter().map(|e| e.state.updated_seq).collect(),
+                            totals,
+                        };
+                        if let Some(write) = run.applied(applied).map_err(I::invalid)? {
+                            io.checkpoint(write).await?
+                        }
+                        work.report(io).await?;
+                    }
+                    Ok::<_, I::Error>(())
+                };
+                let (next, applied) = join(next, apply).await;
+                applied?;
+                let Some(page) = next? else { break };
+                current = page;
+            }
+            Ok::<_, I::Error>(())
+        }
+        .await;
+        if changed {
+            io.changed()?
+        }
+        result?;
+        io.check()?;
+        io.remember(!selection.included.is_empty());
+        let durable = if run.needs_final_cursor() {
+            Some(io.cursor().await?)
+        } else {
+            None
+        };
+        let summary = run.finish(durable).map_err(I::invalid)?;
+        if durable.is_some_and(|c| summary.cursor > c) {
+            io.checkpoint(summary.cursor).await?
+        }
+        Ok(summary)
+    }
+}
+
+#[cfg(test)]
+mod tests;

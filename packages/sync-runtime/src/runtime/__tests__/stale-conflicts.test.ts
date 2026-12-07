@@ -5,7 +5,7 @@ import { queueMutation, syncedEntry, testFile } from "../../test-support/fixture
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
-import { SyncPullService } from "../../pull/pipeline";
+import { SyncPullService } from "../../runtime/pull-service";
 import {
   arrangePendingUpsertWithCachedBase,
   createVaultAdapter,

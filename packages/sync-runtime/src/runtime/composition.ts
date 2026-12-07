@@ -5,7 +5,7 @@ import { SyncVersionHistoryService } from "../history/service";
 import { reapplyAllowedRemoteVaultConfig } from "../local/config/reapply";
 import { SyncEventRecorder } from "../local/events/recorder";
 import { SyncLocalReconcileService } from "../local/reconcile/reconcile";
-import { SyncPullService } from "../pull/pipeline";
+import { SyncPullService } from "./pull-service";
 import { SyncPushService } from "./push-service";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";

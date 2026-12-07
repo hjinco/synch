@@ -37,17 +37,18 @@ export class WriteRecovery {
   }
 
   private async recoverAll(store: RecoveryStore): Promise<void> {
-    await this.deps.vaultAdapter.recoverInterruptedWrites?.();
-    for (const entryId of await store.textMerges.listEntryIds()) {
-      // Neither store exposes the payload size without materializing it.
-      // Admit this rare operation alone, before reading ciphertext or taking locks.
-      const reservation = await this.deps.contentRuntime.reserveExclusive();
-      try {
-        await this.recoverEntry(store, entryId, reservation);
-      } finally {
-        reservation.release();
-      }
-    }
+    await wasmRuntime().recoverPendingWrites({
+      restoreFiles: async () => { await this.deps.vaultAdapter.recoverInterruptedWrites?.(); },
+      intents: () => store.textMerges.listEntryIds(),
+      replay: async entryId => {
+        const reservation = await this.deps.contentRuntime.reserveExclusive();
+        try {
+          await this.recoverEntry(store, entryId, reservation);
+        } finally {
+          reservation.release();
+        }
+      },
+    });
   }
 
   private async recoverEntry(store: RecoveryStore, entryId: string, reservation: ContentReservation): Promise<void> {

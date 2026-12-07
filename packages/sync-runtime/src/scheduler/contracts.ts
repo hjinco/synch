@@ -1,6 +1,6 @@
 import type { SyncConnectionState } from "./types";
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
-import type { PullMode } from "../pull/types";
+import type { PullMode } from "../pull-contracts";
 import type { PushPendingMutationsResult } from "../wasm/push-ports";
 export type { PushPendingMutationsResult, StalePushMutation } from "../wasm/push-ports";
 import type { SyncRealtimeClient } from "../remote/realtime/client";

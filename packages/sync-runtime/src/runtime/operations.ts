@@ -1,6 +1,6 @@
 import type { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
 import type { SyncLocalReconcileService } from "../local/reconcile/reconcile";
-import type { SyncPullService } from "../pull/pipeline";
+import type { SyncPullService } from "./pull-service";
 import type { SyncPushService } from "./push-service";
 import type { SyncRealtimeSession } from "../remote/realtime/protocol";
 import type { SyncAutoLoopDeps } from "../scheduler/contracts";

@@ -5,23 +5,23 @@ use std::collections::HashMap;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
-    path: String,
-    entry_id: String,
-    updated_seq: u64,
-    revision: u64,
-    deleted: bool,
-    excluded: bool,
-    managed_live: bool,
-    applied: bool,
-    context_only: bool,
+    pub(super) path: String,
+    pub(super) entry_id: String,
+    pub(super) updated_seq: u64,
+    pub(super) revision: u64,
+    pub(super) deleted: bool,
+    pub(super) excluded: bool,
+    pub(super) managed_live: bool,
+    pub(super) applied: bool,
+    pub(super) context_only: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
-    index: usize,
-    owner_id: Option<String>,
-    moved: bool,
+    pub(super) index: usize,
+    pub(super) owner_id: Option<String>,
+    pub(super) moved: bool,
 }
 
 enum Selection {

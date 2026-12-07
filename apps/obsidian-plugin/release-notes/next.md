@@ -24,3 +24,4 @@
 - Sync keeps local changes queued if the server sends an invalid revision, repeats an upload confirmation, or confirms the wrong file.
 - Sync gives local and remote conflict copies distinct names when both need to be saved at the same time.
 - If Sync cannot apply downloaded changes, it restores pending edits even when it encounters an error reporting the failure.
+- Sync stops if the server returns two versions of the same file in one snapshot, preventing writes to the wrong path.

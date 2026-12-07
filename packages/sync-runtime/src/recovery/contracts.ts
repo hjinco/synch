@@ -1,4 +1,4 @@
-import type { PullConflictEvent } from "../conflict/events";
+import type { PullConflictEvent } from "../pull-contracts";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncStore } from "../store/ports";
 import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";

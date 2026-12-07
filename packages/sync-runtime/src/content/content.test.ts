@@ -11,6 +11,21 @@ describe("hashBytes", () => {
 });
 
 describe("parseSyncedEntryMetadata", () => {
+  it("parses metadata with a hash", () => {
+    expect(
+      parseSyncedEntryMetadata(JSON.stringify({ path: "Folder/file.md", hash: "hash-1" })),
+    ).toEqual({
+      path: "Folder/file.md",
+      hash: "hash-1",
+    });
+  });
+
+  it("rejects metadata without a hash", () => {
+    expect(() =>
+      parseSyncedEntryMetadata(JSON.stringify({ path: "Folder/file.md" })),
+    ).toThrow();
+  });
+
   it("preserves path whitespace for portable-path validation", () => {
     expect(parseSyncedEntryMetadata('{"path":"Notes/note.md ","hash":"hash"}')).toMatchObject({
       path: "Notes/note.md ",

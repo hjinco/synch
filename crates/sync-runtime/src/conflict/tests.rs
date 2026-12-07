@@ -75,4 +75,6 @@ fn invalid_utf8_never_reaches_even_the_exact_match_fast_path() {
         assert_eq!(merge_bytes(&[a], &[b], &[c]), None);
     }
     assert_eq!(merge_bytes(b"note", b"", b"note"), Some(vec![]));
+    let bom = b"\xef\xbb\xbf";
+    assert_eq!(merge_bytes(b"", bom, b""), Some(bom.to_vec()));
 }
