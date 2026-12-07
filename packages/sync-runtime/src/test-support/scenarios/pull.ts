@@ -82,9 +82,9 @@ export function createEventGate(calls: string[][]): SyncEventGateLike {
     isSuppressed(): boolean {
       return false;
     },
-    async suppressPaths(paths, action) {
+    holdPaths(paths) {
       calls.push(paths.filter((path): path is string => typeof path === "string"));
-      return await action();
+      return () => {};
     },
   };
 }

@@ -14,7 +14,7 @@ import { unsigned } from "../wasm/values";
 import { diskHash, PullPayload } from "./pull-content";
 import type { PullDeps, SyncPullStore } from "./pull-deps";
 import { preparePendingTextMerge } from "./pull-merge";
-import { applyPull } from "./pull-storage";
+import { pullWriteIO } from "./pull-write-io";
 
 function createPullIO(
   deps: PullDeps, store: SyncPullStore, session: Pick<SyncRealtimeSession, "listEntryStates">,
@@ -119,7 +119,7 @@ function createPullIO(
       if (error instanceof LocalFilesChangedError) return;
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
-    apply: (slot, app) => applyPull(deps, store, recovery, payload(slot), app, check),
+    application: slot => pullWriteIO(deps, store, recovery, payload(slot), check),
   };
 }
 

@@ -49,13 +49,27 @@ methods!(MergeIo {
     }
 );
 
-#[wasm_bindgen(typescript_custom_section)]
-const RECOVERY: &str = r#"
-export function preserveMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, path: string, hash: string): Promise<boolean>;
-"#;
-#[wasm_bindgen(js_name=preserveMerge,skip_typescript)]
-pub async fn keep(io: Io, base: JsValue, path: String, hash: String) -> Result<bool, JsValue> {
-    preserve(&io, &decode(base)?, &path, &hash).await
+#[wasm_bindgen]
+extern "C" {
+    pub(crate) type Preservation;
+    #[wasm_bindgen(method, getter)]
+    fn io(this: &Preservation) -> Io;
+    #[wasm_bindgen(method, getter)]
+    fn base(this: &Preservation) -> JsValue;
+    #[wasm_bindgen(method, getter)]
+    fn path(this: &Preservation) -> String;
+    #[wasm_bindgen(method, getter)]
+    fn hash(this: &Preservation) -> String;
+}
+
+impl Preservation {
+    pub(crate) async fn run(&self) -> Result<bool, JsValue> {
+        let io = self.io();
+        let result =
+            async { preserve(&io, &decode(self.base())?, &self.path(), &self.hash()).await }.await;
+        io.dispose()?;
+        result
+    }
 }
 
 mod journal {

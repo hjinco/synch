@@ -1,5 +1,6 @@
 mod application;
 mod content;
+mod execute;
 mod groups;
 mod manifest;
 mod model;
@@ -16,6 +17,7 @@ pub use application::{
     Application, AppliedFiles, Conflict, Download, FileEvent, Merge, Remote, Write,
 };
 pub use content::Content;
+pub use execute::{Apply, ExpectedFile, execute};
 use model::{Adoption, Batch, Entry, Move, Plan, unique};
 pub use model::{
     After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,

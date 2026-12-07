@@ -41,8 +41,6 @@ extern "C" {
 
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> crate::coordinator::Io;
-    #[wasm_bindgen(method, catch)]
-    fn dispose(this: &Io) -> Result<(), JsValue>;
 }
 
 pub(crate) fn observe(

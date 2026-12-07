@@ -147,8 +147,8 @@ pub(super) struct Batch {
     pub snapshot: Vec<String>,
     pub locks: Locks,
 }
-#[derive(Default, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Locks {
     pub entry_ids: Vec<String>,
     pub dirty_entry_ids: Vec<String>,

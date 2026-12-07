@@ -1,3 +1,5 @@
+mod execute;
+
 use js_sys::{Error, JSON, Uint8Array};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
@@ -24,6 +26,8 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
+    #[wasm_bindgen(method, catch)]
+    fn application(this: &Io, slot: usize) -> Result<execute::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn journal(this: &Io) -> Result<crate::recovery::Journal, JsValue>;
     #[wasm_bindgen(method,catch,js_name=merge)]
@@ -147,8 +151,10 @@ methods!(Workspace {
     hash(slot: usize, path: &str) -> Option<String>;
     content(slot: usize, request: &Download<'_>) -> ();
     copy(slot: usize, path: &str, destination: &str) -> ();
-    apply(slot: usize, application: &Application) -> AppliedFiles;
 }
+    async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
+        sync_runtime::pull::execute(&self.application(slot)?, application).await
+    }
     async fn merge(
         &self,
         slot: usize,

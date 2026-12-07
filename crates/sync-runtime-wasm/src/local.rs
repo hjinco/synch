@@ -35,6 +35,8 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 extern "C" {
     #[derive(Clone)]
     pub type Io;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn dispose(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method,catch,js_name=applyBatch)]
     async fn apply_batch(this: &Io, batch: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]

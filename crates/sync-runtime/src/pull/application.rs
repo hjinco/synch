@@ -50,6 +50,7 @@ pub(super) struct Resolution {
 }
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Clone))]
 pub struct Conflict {
     pub entry_id: String,
     pub op: Operation,
@@ -57,12 +58,8 @@ pub struct Conflict {
     pub original_path: String,
     pub conflict_path: Option<String>,
 }
-#[derive(Serialize, Debug)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub enum Write {
     Conflict {
         event: Conflict,
@@ -121,6 +118,7 @@ pub enum Write {
 }
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Clone))]
 pub struct Remote {
     pub entry_id: String,
     pub path: Option<String>,
@@ -144,8 +142,8 @@ impl Entry {
         }
     }
 }
-#[derive(Default, Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Application {
     pub locks: Locks,
     pub disk: Vec<(String, Option<String>)>,
@@ -155,21 +153,18 @@ pub struct Application {
     pub collisions: Vec<Conflict>,
     pub cleanup: Vec<String>,
     pub queued: bool,
-    #[serde(skip)]
     pub(super) written: u64,
-    #[serde(skip)]
     pub(super) conflicts: u64,
 }
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct AppliedFiles {
     pub deleted: u64,
     pub copies: u64,
 }
 
 impl Application {
-    // Resolve all write ordering before entering the JS store lock. The adapter
-    // checks the disk snapshot under that lock and rolls back the store on error.
+    // Resolve write ordering before acquiring the store locks. Execution
+    // rechecks the disk snapshot under those locks and rolls back the store on error.
     pub(super) fn build(
         batch: Batch,
         mut disk: Vec<(String, Option<String>)>,

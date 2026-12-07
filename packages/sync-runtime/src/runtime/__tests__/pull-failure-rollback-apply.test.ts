@@ -2,6 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { SyncEventGate } from "../../vault/event-gate";
 import type { SyncStore } from "../../store/ports";
 import {
   createPullService,
@@ -71,13 +72,26 @@ describe("Pull failure rollback: apply", () => {
     },
   );
 
-  it("keeps the pending edit when rebasing the merged dirty mutation fails", async ({ store }) => {
+  it("restores the full blocked mutation and releases file suppression when rebasing fails", async ({ store }) => {
     const { adapter, localHash, session, blobClient } = await pendingMerge(store, cleanMerge);
-    vi.spyOn(store, "replaceDirtyEntry").mockRejectedValue(new Error("simulated dirty rebase failure"));
-    const service = createPullService(store, adapter, { blobClient });
+    const previous = await store.getDirtyEntryMutation("entry-note");
+    if (!previous) throw new Error("Missing pending edit");
+    await store.markEntryDirty({
+      ...previous, status: "blocked", blockedReason: "file_too_large",
+      blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
+    });
+    const original = await store.getDirtyEntryMutation("entry-note");
+    const eventGate = new SyncEventGate();
+    vi.spyOn(store, "replaceDirtyEntry").mockImplementation(async () => {
+      expect(eventGate.isSuppressed(path)).toBe(true);
+      throw new Error("simulated dirty rebase failure");
+    });
+    const service = createPullService(store, adapter, { blobClient, eventGate });
 
     await expect(service.pullOnce(session)).rejects.toThrow("simulated dirty rebase failure");
+    expect(eventGate.isSuppressed(path)).toBe(false);
     expect(adapter.text(path)).toBe(mergedBody);
+    expect(await store.getDirtyEntryMutation("entry-note")).toEqual(original);
     await expectOriginalPendingEdit(store, localHash);
   });
 

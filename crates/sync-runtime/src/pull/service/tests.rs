@@ -40,7 +40,7 @@ struct Vault {
     progress: RefCell<Vec<(bool, usize, usize)>>,
     decoded: RefCell<Vec<String>>,
     downloads: RefCell<Vec<String>>,
-    applied: RefCell<Vec<Value>>,
+    applied: RefCell<Vec<Application>>,
     reserved: RefCell<HashSet<usize>>,
     peak: Cell<usize>,
     retry: Cell<usize>,
@@ -359,7 +359,7 @@ impl Workspace for Vault {
             self.retry.set(self.retry.get() - 1);
             return Err(self.stale());
         }
-        self.applied.borrow_mut().push(json!(app));
+        self.applied.borrow_mut().push(app.clone());
         Ok(AppliedFiles::default())
     }
 }
@@ -566,7 +566,7 @@ fn workers_are_bounded_and_ready_groups_wait_for_manifest_order() {
     assert_eq!(v.peak.get(), 3);
     for (i, app) in v.applied.borrow().iter().enumerate() {
         assert_eq!(
-            app["files"][0]["path"],
+            app.files[0].path,
             format!("{}.md", char::from(b'a' + i as u8))
         )
     }
@@ -623,8 +623,8 @@ fn read_only_bypasses_journals_and_local_snapshots() {
     .unwrap();
     assert_eq!(v.recoveries.get(), 0);
     let app = &v.applied.borrow()[0];
-    assert_eq!(app["disk"], json!([]));
-    assert_eq!(app["writes"][0]["kind"], "install");
+    assert!(app.disk.is_empty());
+    assert!(matches!(app.writes[0], Write::Install { .. }));
 }
 #[test]
 fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
@@ -642,9 +642,9 @@ fn journal_precedes_store_commit_and_is_cleaned_afterwards() {
     .unwrap()
     .unwrap();
     let app = &v.applied.borrow()[0];
-    assert_eq!(app["writes"][0]["kind"], "journal");
-    assert_eq!(app["writes"][1]["kind"], "upsert");
-    assert_eq!(app["cleanup"], json!(["a"]));
+    assert!(matches!(app.writes[0], Write::Journal { .. }));
+    assert!(matches!(app.writes[1], Write::Upsert { .. }));
+    assert_eq!(app.cleanup, ["a"]);
 }
 
 fn marker() -> Marker {

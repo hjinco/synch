@@ -34,29 +34,47 @@ export interface Download {
   content: "adopt" | "download";
 }
 
-type Write =
-  | { kind: "conflict"; event: PullConflictEvent; mutationId: string }
-  | { kind: "skip"; row: RemoteSyncEntryRow }
-  | { kind: "supersede"; entryId: string; incoming: RemoteSyncEntryRow | null }
-  | { kind: "remove"; path: string }
-  | { kind: "adopt"; entryId: string; mutationId: string | null }
-  | { kind: "release" | "upsert"; row: SyncEntryRow }
-  | { kind: "move"; entryId: string; from: string; to: string; alias: boolean }
-  | { kind: "verify" | "install" | "preserve" | "commitMerge"; entryId: string }
-  | { kind: "journal"; entryId: string; expected: string | null; pending: string | null }
-  | { kind: "replace"; entryId: string; local: boolean }
-  | { kind: "clear"; mutationId: string };
-
 type FileEvent = { operation: "upsert" | "delete"; path: string; revision: number };
-export interface Application {
-  locks: { entryIds: string[]; dirtyEntryIds: string[]; paths: string[] };
-  disk: [string, string | null][];
-  files: FileEvent[];
-  suppress: string[];
-  writes: Write[];
-  collisions: PullConflictEvent[];
-  cleanup: string[];
-  queued: boolean;
+
+export interface ApplyIO {
+  remote(id: string): Promise<RemoteSyncEntryRow | null>;
+  local(id: string): Promise<LocalSyncEntryRow | null>;
+  dirty(id: string): Promise<PendingMutationRow | null>;
+  saveRemote(row: RemoteSyncEntryRow): Promise<void>;
+  restoreLocal(row: LocalSyncEntryRow): Promise<void>;
+  restoreDirty(row: PendingMutationRow): Promise<void>;
+  releaseRemotePath(row: RemoteSyncEntryRow): Promise<void>;
+  clearRemote(id: string): Promise<void>;
+  clearLocal(id: string): Promise<void>;
+  clearDirty(mutationId: string): Promise<void>;
+  deleteEntry(id: string): Promise<void>;
+  upsert(row: SyncEntryRow, localPath: string | null): Promise<void>;
+  hidden(path: string): Promise<boolean>;
+  hash(path: string): Promise<string | null>;
+  remove(path: string): Promise<boolean>;
+  moveFile(from: string, to: string, alias: boolean): Promise<string>;
+  destination(id: string): { path: string; hash: string };
+  conflictCopy(path: string): Promise<void>;
+  journal(id: string, expected: string | null, pending: string | null, localPath: string | null): Promise<void>;
+  replace(id: string, local: boolean): Promise<void>;
+  install(id: string): Promise<void>;
+  preserve(id: string): Promise<{
+    io: import("./recovery-ports").MergeIO & { dispose(): void };
+    base: RemoteSyncEntryRow;
+    path: string;
+    hash: string;
+  }>;
+  commitMerge(id: string): Promise<void>;
+  suppress(paths: string[]): () => void;
+  check(): void;
+  started(file: FileEvent): void;
+  completed(file: FileEvent): void;
+  conflict(event: PullConflictEvent): void;
+  failed(file: FileEvent): void;
+  changed(paths: string[]): Error;
+  invalidate(): void;
+  cleanup(id: string): Promise<void>;
+  queued(): void;
 }
 
 export interface SelectionIO {
@@ -115,5 +133,5 @@ export interface PullIO extends SelectionIO {
   policy(): string;
   copy(slot: number, path: string, destination: string): Promise<void>;
   failed(error: unknown, files: FileEvent[]): void;
-  apply(slot: number, application: Application): Promise<{ deleted: number; copies: number }>;
+  application(slot: number): ApplyIO;
 }

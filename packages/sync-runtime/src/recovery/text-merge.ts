@@ -1,4 +1,3 @@
-import { wasmRuntime } from "../wasm/runtime";
 import type { MergeIO } from "../wasm/recovery-ports";
 import type { HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
@@ -27,17 +26,6 @@ export async function commitTextMerge(store: RecoveryStore, intent: TextMergeInt
 
 export class TextMergeRecovery {
   constructor(private readonly deps: RecoveryDeps, private readonly files: JournalFiles) {}
-
-  async preserveMergeBesideSource(
-    store: RecoveryStore, intent: TextMergeIntent, merged: HashedBytes, reservation: ContentReservation,
-  ) {
-    const { io, base } = this.open(store, intent, reservation, merged);
-    try {
-      return await wasmRuntime().preserveMerge(io, base, intent.path, merged.hash);
-    } finally {
-      io.dispose();
-    }
-  }
 
   open(store: RecoveryStore, intent: TextMergeIntent, reservation: ContentReservation, prepared?: HashedBytes) {
     const { entryId, mutation, staged } = intent;
