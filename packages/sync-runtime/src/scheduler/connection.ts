@@ -6,8 +6,7 @@ import {
   type SyncRealtimeCallbacks,
   type SyncRealtimeSession,
   type SyncStorageStatus,
-} from "../remote/realtime/protocol";
-import { isSyncPausedClose } from "../remote/sync-pause";
+} from "../realtime-contracts";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import type { SessionIO } from "../wasm/scheduler-ports";
@@ -125,7 +124,7 @@ export class RealtimeConnection {
       onPresenceCleared: guard(id => this.deps.onPresenceCleared?.(id)),
       onPresenceAvailabilityChanged: guard(enabled => this.subscriptions.setPresenceAvailability(enabled)),
       onClose: guard(event => {
-        if (isSyncPausedClose(event)) {
+        if (wasmRuntime().isSyncPausedClose(event.code, event.reason)) {
           this.host.handleError(new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair"));
           return;
         }

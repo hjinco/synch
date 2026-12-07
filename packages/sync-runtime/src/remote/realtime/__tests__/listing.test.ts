@@ -2,13 +2,26 @@ import { describe, expect, it } from "vitest";
 import { openRealtimeSession, replyToRequest } from "./helpers";
 
 describe("SyncRealtimeClient listing", () => {
-  it("rejects a reply for a different operation even when the request ID matches", async () => {
+  it("routes reversed replies and keeps local-only fields off the wire", async () => {
     const { socket, session } = await openRealtimeSession();
-    const pending = session.listEntryVersions({ entryId: "entry-1", before: null, limit: 1 });
-    await replyToRequest(socket, { type: "local_vault_detached" }, { type: "list_entry_versions" });
-    await expect(pending).rejects.toThrow(
-      "list entry versions did not produce an entry_versions_listed response",
-    );
+    const input = { entryId: "a", before: null, limit: 1, localPath: "private.md", requestId: "override" };
+    const first = session.listEntryVersions(input);
+    const second = session.listEntryVersions({ ...input, entryId: "b" });
+    const a = socket.sentMessageAt(1);
+    const b = socket.sentMessageAt(2);
+    expect(a).toEqual({
+      type: "list_entry_versions", entryId: "a", before: null, limit: 1, requestId: expect.any(String),
+    });
+    expect(a.requestId).not.toBe("override");
+    for (const request of [b, a]) {
+      socket.emitMessage({
+        type: "entry_versions_listed", requestId: request.requestId, entryId: request.entryId,
+        versions: [], hasMore: false, nextBefore: null, extra: true,
+      });
+    }
+    for (const [entryId, pending] of [["a", first], ["b", second]] as const) {
+      await expect(pending).resolves.toEqual({ entryId, versions: [], hasMore: false, nextBefore: null });
+    }
     session.close();
   });
 

@@ -6,8 +6,8 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { testEvents } from "../../test-support/events";
-import type { CommitMutationPayload } from "../../remote/realtime/protocol";
-import { SyncRealtimeError } from "../../remote/realtime/protocol";
+import type { CommitMutationPayload } from "../../realtime-contracts";
+import { SyncRealtimeError } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 
 describe("Push requeue and batches", () => {

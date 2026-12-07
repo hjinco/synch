@@ -7,7 +7,7 @@ import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
   type SyncRealtimeCallbacks,
-} from "../../remote/realtime/protocol";
+} from "../../realtime-contracts";
 import { createAutoLoop, createPushResult, createRealtimeClient, it } from "./helpers";
 
 describe("SyncAutoLoop retry flow", () => {

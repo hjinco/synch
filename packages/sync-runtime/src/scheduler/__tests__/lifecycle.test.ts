@@ -2,7 +2,7 @@ import { useTestTimers } from "../../test-support/clock/timers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../../remote/realtime/protocol";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
 import type { PushPendingMutationsResult } from "../contracts";
 import { createAutoLoop, createPushResult, createRealtimeClient, createToken, observeSessions } from "./helpers";

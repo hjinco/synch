@@ -7,6 +7,7 @@ pub mod mutation;
 pub mod operations;
 pub mod pull;
 pub mod push;
+pub mod realtime;
 pub mod reconcile;
 pub mod recovery;
 pub mod rules;

@@ -4,7 +4,7 @@ import type {
   DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor, PurgeDeletedEntryPayload,
   RestorableEntry, SyncEntryVersionPreview, SyncEntryVersionsPage,
 } from "../history-contracts";
-import type { SyncRealtimeSession } from "../remote/realtime/protocol";
+import type { SyncRealtimeSession } from "../realtime-contracts";
 import { wasmPath } from "../rules/wasm-path";
 import type { Operations } from "../wasm/bindings.js";
 import type { Prepare, Reader, Restore, Versions } from "../wasm/history-ports";

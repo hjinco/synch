@@ -7,7 +7,7 @@ import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/cry
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncRealtimeError } from "../../remote/realtime/protocol";
+import { SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession, TEST_VAULT_KEY } from "./helpers";
 

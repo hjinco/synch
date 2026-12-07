@@ -7,7 +7,7 @@ import type {
   CommitMutationPayload,
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
-} from "../../remote/realtime/protocol";
+} from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "../loop";
 import type { PushPendingMutationsResult } from "../contracts";

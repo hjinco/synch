@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import frames from "../../../../fixtures/realtime.json";
 import { SyncRealtimeClient } from "../client";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../protocol";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../realtime-contracts";
 import {
   createMutation,
   MockWebSocket,
@@ -12,6 +12,48 @@ import {
 } from "./helpers";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("settles a reply delivered synchronously by send and cancels its deadline", async () => {
+    vi.useFakeTimers();
+    const { socket, session } = await openRealtimeSession();
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
+    };
+    await expect(session.detachLocalVault()).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    session.close();
+  });
+
+  it("allows a push callback to close the session while a request is being sent", async () => {
+    vi.useFakeTimers();
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      callbacks: { onCursorAdvanced: () => session.close() },
+    });
+    socket.send = () => socket.emitMessage(frames.push);
+    await expect(session.detachLocalVault()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(session.detachLocalVault()).rejects.toThrow("not connected");
+  });
+
+  it("rejects all pending work and detaches on a mismatched heartbeat reply", async () => {
+    vi.useFakeTimers();
+    const onError = vi.fn();
+    const onClose = vi.fn();
+    const { socket, session } = await openRealtimeSession({
+      clientOptions: { heartbeatIntervalMs: 10 },
+      callbacks: { onError, onClose },
+    });
+    const pending = session.detachLocalVault();
+    await vi.advanceTimersByTimeAsync(10);
+    socket.emitMessage({ type: "local_vault_detached", requestId: "heartbeat" });
+    await expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("observes a close between the open event and sending hello", async () => {
     const socket = new MockWebSocket();
     const client = new SyncRealtimeClient({ create: () => socket });

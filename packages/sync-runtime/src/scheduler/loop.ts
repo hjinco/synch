@@ -3,7 +3,7 @@ import type { ScheduleStatus } from "../wasm/scheduler-ports";
 import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 import { isRemoteVaultUnavailableError } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { RealtimeConnection } from "./connection";

@@ -3,7 +3,7 @@ import type { PullMode } from "../pull-contracts";
 import type { PushPendingMutationsResult } from "../wasm/push-ports";
 export type { PushPendingMutationsResult, StalePushMutation } from "../wasm/push-ports";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
-import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../remote/realtime/protocol";
+import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../realtime-contracts";
 import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
 
 export interface SyncAutoLoopDeps {

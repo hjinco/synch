@@ -1,0 +1,183 @@
+use super::*;
+
+fn frames() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../packages/sync-runtime/fixtures/realtime.json"
+    ))
+    .unwrap()
+}
+
+fn receive(s: &mut Session<u32>, frame: &Value) -> Event<u32> {
+    s.receive(
+        frame["type"].as_str().unwrap(),
+        frame["requestId"].as_str(),
+        || frame.clone(),
+    )
+}
+
+fn connected() -> Session<u32> {
+    let mut s = Session::default();
+    let frames = frames();
+    let ticket = s.begin(Request::Hello, 1).unwrap();
+    assert_eq!(ticket.id, frames["hello"]["requestId"]);
+    assert_eq!(
+        receive(&mut s, &frames["helloAck"]),
+        Event::Reply(1, Ok(Request::Hello))
+    );
+    assert_eq!(s.cursor, 6);
+    assert_eq!(s.storage.storage_used_bytes, 24_300_000);
+    assert_eq!(s.policy.max_file_size_bytes, 3_000_000);
+    s
+}
+
+#[test]
+fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
+    let mut s = connected();
+    let frames = frames();
+    let commit = s.begin(Request::CommitMany, 2).unwrap();
+    let list = s.begin(Request::States, 3).unwrap();
+    assert_eq!(commit.id, frames["commit"]["requestId"]);
+    assert_eq!(receive(&mut s, &frames["push"]), Event::Cursor(7));
+    assert_eq!(
+        s.receive("entry_states_listed", Some(&list.id), || panic!(
+            "copied page"
+        )),
+        Event::Reply(3, Ok(Request::States))
+    );
+    assert!(matches!(
+        s.receive("entry_states_listed", Some(&list.id), || unreachable!()),
+        Event::Error(_)
+    ));
+    assert_eq!(
+        s.receive("commit_mutations_committed", Some(&commit.id), || panic!(
+            "copied batch"
+        )),
+        Event::Reply(2, Ok(Request::CommitMany))
+    );
+    assert!(s.drain().is_empty());
+}
+
+#[test]
+fn mismatched_reply_fails_only_its_request() {
+    let mut s = connected();
+    let ticket = s.begin(Request::Versions, 2).unwrap();
+    s.begin(Request::Deleted, 3).unwrap();
+    assert_eq!(
+        s.receive("local_vault_detached", Some(&ticket.id), || unreachable!()),
+        Event::Reply(
+            2,
+            Err(Fault::invalid(
+                "list entry versions did not produce an entry_versions_listed response"
+            ))
+        )
+    );
+    assert_eq!(s.drain(), [3]);
+}
+
+#[test]
+fn old_heartbeat_timer_cannot_expire_a_reused_wire_id() {
+    let mut s = connected();
+    let first = s.begin(Request::Heartbeat, 2).unwrap();
+    assert!(s.begin(Request::Heartbeat, 3).is_none());
+    let ack = serde_json::from_str(frames()["heartbeatAck"].as_str().unwrap()).unwrap();
+    assert_eq!(receive(&mut s, &ack), Event::Heartbeat(2, Ok(())));
+    let second = s.begin(Request::Heartbeat, 4).unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(s.expired(&first.id, first.serial), None);
+    assert_eq!(
+        s.expired(&second.id, second.serial),
+        Some(Request::Heartbeat)
+    );
+    assert!(matches!(
+        s.receive("commit_rejected", Some(&second.id), || unreachable!()),
+        Event::Heartbeat(4, Err(_))
+    ));
+}
+
+#[test]
+fn session_error_drains_in_send_order_and_only_suppresses_the_same_close_reason() {
+    let mut s = connected();
+    s.begin(Request::States, 2).unwrap();
+    s.begin(Request::Heartbeat, 3).unwrap();
+    s.begin(Request::Detach, 4).unwrap();
+    let fault = close_error(4409, "replaced").unwrap();
+    assert_eq!(
+        receive(
+            &mut s,
+            &json!({"type":"session_error","code":"local_vault_replaced","message":"replaced"})
+        ),
+        Event::SessionError(vec![2, 3, 4], fault)
+    );
+    assert!(s.drain().is_empty());
+    assert!(!s.report_close(&close_error(4409, "another message").unwrap()));
+    assert!(s.report_close(&close_error(1013, "shared sync paused").unwrap()));
+    for code in [1013, 4403] {
+        assert!(paused(code, "sync paused for vault repair"));
+        assert!(!paused(code, "unrelated"));
+    }
+    assert_eq!(close_error(1000, ""), None);
+}
+
+#[test]
+fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
+    let mut s = connected();
+    let old = (s.policy, s.storage);
+    for invalid in [
+        json!(-1),
+        json!(0.5),
+        json!("1"),
+        json!(9_007_199_254_740_992u64),
+        Value::Null,
+    ] {
+        let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60,"maxFileSizeBytes":20},"storageStatus":{"storageUsedBytes":invalid}});
+        assert!(matches!(receive(&mut s, &update), Event::Error(_)));
+        assert_eq!((s.policy, s.storage), old);
+    }
+    let update = json!({"type":"storage_status_updated","storageStatus":{"storageUsedBytes":42,"storageLimitBytes":1}});
+    assert_eq!(
+        receive(&mut s, &update),
+        Event::Storage(Storage {
+            storage_used_bytes: 42,
+            storage_limit_bytes: old.0.storage_limit_bytes
+        })
+    );
+}
+
+#[test]
+fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
+    let mut s = Session::<u32>::default();
+    assert!(s.subscription(Subscription::ClearPresence).is_none());
+    assert!(s.subscription(Subscription::WatchStorage).is_some());
+    let mut hello = frames()["helloAck"].take();
+    hello.as_object_mut().unwrap().remove("presenceSupported");
+    s.begin(Request::Hello, 1).unwrap();
+    assert_eq!(receive(&mut s, &hello), Event::Reply(1, Ok(Request::Hello)));
+    assert!(!s.presence);
+    let mut s = connected();
+    let mut ids = vec!["\u{feff}0 ".into(), " ".into()];
+    ids.extend((0..120).map(|i| i.to_string()));
+    let watch = s.subscription(Subscription::WatchPresence(ids)).unwrap();
+    assert_eq!(watch["entryIds"].as_array().unwrap().len(), 100);
+    assert_eq!(watch["entryIds"][0], "0");
+    assert_eq!(watch["entryIds"][99], "99");
+    let mut update = json!({"type":"presence_updated","presenceId":"p","entryId":"e","userId":"u","displayName":"","selection":{"anchor":{"line":0,"ch":0},"head":{"line":0,"ch":3}}});
+    assert!(matches!(receive(&mut s, &update), Event::Presence(_)));
+    update["selection"]["head"]["line"] = json!(-1);
+    assert_eq!(receive(&mut s, &update), Event::Ignore);
+}
+
+#[test]
+fn single_commit_preserves_revision_details_and_rejects_missing_results() {
+    let result = single_commit(&frames()["commitReply"]["results"][0]).unwrap();
+    assert_eq!(result, json!({"cursor":8,"entryId":"entry-1","revision":1}));
+    let rejected = json!({"status":"rejected","code":"stale_revision","message":"changed","expectedBaseRevision":3,"receivedBaseRevision":2});
+    assert!(matches!(
+        single_commit(&rejected),
+        Err(Fault::Server {
+            expected: Some(3),
+            received: Some(2),
+            ..
+        })
+    ));
+    assert!(single_commit(&Value::Null).is_err());
+}

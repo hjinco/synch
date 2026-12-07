@@ -4,7 +4,8 @@ import type { RemoteVaultUnavailableError, SyncAccess } from "@synch/sync-transp
 import type { SyncContentRuntime, SyncContentRuntimeOptions } from "../content/content-runtime";
 import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
 import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
-import type { PresenceUpdatedPush, SyncStorageStatus, WebSocketFactory } from "../remote/realtime/protocol";
+import type { PresenceUpdatedPush, SyncStorageStatus } from "../realtime-contracts";
+import type { WebSocketFactory } from "../remote/realtime/protocol";
 import type { SyncTerminalStopReason } from "../scheduler/contracts";
 import type { SyncVaultAdapter } from "../vault/ports";
 import type { SyncChangeSource } from "./change-source";

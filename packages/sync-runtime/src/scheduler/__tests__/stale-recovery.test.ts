@@ -1,7 +1,7 @@
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import type { SyncRealtimeSession } from "../../remote/realtime/protocol";
+import type { SyncRealtimeSession } from "../../realtime-contracts";
 import { RecoveryPendingDependenciesError } from "../../errors";
 import type { PushPendingMutationsOptions } from "../contracts";
 import { createAutoLoop, createPushResult, createRealtimeClient } from "./helpers";

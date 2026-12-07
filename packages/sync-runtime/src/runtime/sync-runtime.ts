@@ -1,5 +1,6 @@
 import { recordChange } from "./local-events";
 import type {
+  DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor,
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,
   SyncDeletedEntriesRestoreResult,
@@ -7,8 +8,7 @@ import type {
   SyncEntryVersionsPage,
 } from "../history-contracts";
 import type { ReconcileOnceResult } from "./scan-io";
-import type { PresenceSelection } from "../remote/presence";
-import type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "../remote/realtime/protocol";
+import type { PresenceSelection } from "../realtime-contracts";
 import type { SyncStopScope } from "../scheduler/contracts";
 import { getOrCreateStoredLocalVaultId } from "../store/connection";
 import type { SyncStore } from "../store/ports";

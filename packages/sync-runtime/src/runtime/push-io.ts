@@ -20,7 +20,7 @@ import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } fro
 import { writeConflictCopy } from "../conflict/conflict-file";
 import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
-import { SyncRealtimeError, type CommitMutationBatchResult, type SyncRealtimeSession } from "../remote/realtime/protocol";
+import { SyncRealtimeError, type CommitMutationBatchResult, type SyncRealtimeSession } from "../realtime-contracts";
 import { stateStore, syncStateCoordinator } from "../state/coordination";
 import { mutationIO } from "../state/mutation-io";
 import { wasmPath } from "../rules/wasm-path";

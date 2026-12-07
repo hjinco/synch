@@ -1,0 +1,283 @@
+mod protocol;
+pub use protocol::*;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq)]
+pub enum Fault {
+    Invalid(String),
+    Server {
+        code: String,
+        message: String,
+        expected: Option<u64>,
+        received: Option<u64>,
+    },
+}
+impl Fault {
+    fn invalid(message: &str) -> Self {
+        Self::Invalid(message.into())
+    }
+    fn server(body: &Value, revisions: bool) -> Self {
+        let (Some(code), Some(message)) = (body["code"].as_str(), body["message"].as_str()) else {
+            return Self::invalid("sync websocket returned invalid error");
+        };
+        Self::Server {
+            code: code.into(),
+            message: message.into(),
+            expected: body["expectedBaseRevision"].as_u64().filter(|_| revisions),
+            received: body["receivedBaseRevision"].as_u64().filter(|_| revisions),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Policy {
+    pub storage_limit_bytes: u64,
+    pub max_file_size_bytes: u64,
+}
+#[derive(Default, Clone, Copy, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Storage {
+    pub storage_used_bytes: u64,
+    pub storage_limit_bytes: u64,
+}
+
+fn integer(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= 9_007_199_254_740_991)
+}
+fn bytes(v: &Value) -> Result<u64, Fault> {
+    integer(v).ok_or_else(|| Fault::invalid("sync websocket returned invalid storage status"))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Event<T> {
+    Ignore,
+    Error(Fault),
+    SessionError(Vec<T>, Fault),
+    Cursor(u64),
+    Storage(Storage),
+    Policy(Policy, Storage),
+    Presence(Value),
+    Cleared(String),
+    Availability(bool),
+    Heartbeat(T, Result<(), String>),
+    Reply(T, Result<Request, Fault>),
+}
+
+struct Pending<T> {
+    serial: u64,
+    request: Request,
+    token: T,
+}
+pub struct Ticket {
+    pub id: String,
+    pub serial: u64,
+}
+
+pub struct Session<T> {
+    next: u64,
+    next_request: u64,
+    pending: HashMap<String, Pending<T>>,
+    reported: Option<String>,
+    pub cursor: u64,
+    pub presence: bool,
+    pub policy: Policy,
+    pub storage: Storage,
+}
+impl<T> Default for Session<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            next_request: 0,
+            pending: HashMap::new(),
+            reported: None,
+            cursor: 0,
+            presence: false,
+            policy: Policy::default(),
+            storage: Storage::default(),
+        }
+    }
+}
+
+impl<T> Session<T> {
+    pub fn begin(&mut self, request: Request, token: T) -> Option<Ticket> {
+        // Cloudflare auto-replies only to the exact heartbeat frame. Its wire
+        // ID is constant, so timers also carry a unique local generation.
+        if request == Request::Heartbeat && self.pending.contains_key("heartbeat") {
+            return None;
+        }
+        self.next += 1;
+        let serial = self.next;
+        let id = if request == Request::Heartbeat {
+            "heartbeat".into()
+        } else {
+            self.next_request += 1;
+            format!("sync-request-{}", self.next_request)
+        };
+        self.pending.insert(
+            id.clone(),
+            Pending {
+                serial,
+                request,
+                token,
+            },
+        );
+        Some(Ticket { id, serial })
+    }
+    pub fn token_mut(&mut self, ticket: &Ticket) -> Option<&mut T> {
+        self.pending
+            .get_mut(&ticket.id)
+            .filter(|p| p.serial == ticket.serial)
+            .map(|p| &mut p.token)
+    }
+    pub fn expired(&self, id: &str, serial: u64) -> Option<Request> {
+        self.pending
+            .get(id)
+            .filter(|p| p.serial == serial)
+            .map(|p| p.request)
+    }
+    pub fn drain(&mut self) -> Vec<T> {
+        let mut pending: Vec<_> = std::mem::take(&mut self.pending).into_values().collect();
+        pending.sort_unstable_by_key(|p| p.serial);
+        pending.into_iter().map(|p| p.token).collect()
+    }
+    pub fn subscription(&self, action: Subscription) -> Option<Value> {
+        use Subscription::*;
+        Some(match action {
+            WatchStorage => json!({"type":"watch_storage_status"}),
+            UnwatchStorage => json!({"type":"unwatch_storage_status"}),
+            _ if !self.presence => return None,
+            WatchPresence(ids) => json!({"type":"watch_presence","entryIds":presence_ids(ids)}),
+            UnwatchPresence => json!({"type":"unwatch_presence"}),
+            ClearPresence => json!({"type":"presence_clear"}),
+            UpdatePresence {
+                entry_id,
+                selection,
+            } => json!({"type":"presence_update","entryId":entry_id,"selection":selection}),
+        })
+    }
+
+    pub fn report_close(&self, error: &Fault) -> bool {
+        matches!(error, Fault::Server { code, .. } if Some(code) != self.reported.as_ref())
+    }
+    fn storage(&mut self, body: &Value, policy_changed: bool) -> Result<(), Fault> {
+        let policy = if policy_changed {
+            let p = &body["policy"];
+            if p.is_null() {
+                return Err(Fault::invalid(
+                    "sync websocket response is missing its policy",
+                ));
+            }
+            Policy {
+                storage_limit_bytes: bytes(&p["storageLimitBytes"])?,
+                max_file_size_bytes: bytes(&p["maxFileSizeBytes"])?,
+            }
+        } else {
+            self.policy
+        };
+        let used = bytes(&body["storageStatus"]["storageUsedBytes"])?;
+        self.policy = policy;
+        self.storage = Storage {
+            storage_used_bytes: used,
+            storage_limit_bytes: policy.storage_limit_bytes,
+        };
+        Ok(())
+    }
+    fn hello(&mut self, body: &Value) -> Result<(), Fault> {
+        let cursor = integer(&body["cursor"])
+            .ok_or_else(|| Fault::invalid("sync websocket returned invalid cursor"))?;
+        self.storage(body, true)?;
+        self.cursor = cursor;
+        self.presence = body["presenceSupported"] == true;
+        Ok(())
+    }
+    // Decode control bodies lazily. Ordinary replies only need the envelope:
+    // the host can hand the original encrypted page straight to the caller.
+    pub fn receive(
+        &mut self,
+        kind: &str,
+        id: Option<&str>,
+        body: impl FnOnce() -> Value,
+    ) -> Event<T> {
+        use Event::*;
+        match kind {
+            "cursor_advanced" => {
+                return integer(&body()["cursor"]).map_or_else(
+                    || Error(Fault::invalid("sync websocket returned invalid cursor")),
+                    Cursor,
+                );
+            }
+            "policy_updated" | "storage_status_updated" => {
+                let changed = kind == "policy_updated";
+                return match self.storage(&body(), changed) {
+                    Err(e) => Error(e),
+                    Ok(()) if changed => Policy(self.policy, self.storage),
+                    Ok(()) => Storage(self.storage),
+                };
+            }
+            "presence_updated" => return presence(body()).map_or(Ignore, Presence),
+            "presence_cleared" => {
+                return body()["presenceId"]
+                    .as_str()
+                    .map_or(Ignore, |s| Cleared(s.into()));
+            }
+            "presence_availability" => {
+                return body()["enabled"].as_bool().map_or(Ignore, Availability);
+            }
+            "session_error" => {
+                let error = Fault::server(&body(), false);
+                if let Fault::Server { code, .. } = &error {
+                    self.reported = Some(code.clone());
+                }
+                return SessionError(self.drain(), error);
+            }
+            _ => (),
+        }
+        let Some(p) = id.and_then(|id| self.pending.remove(id)) else {
+            return Error(Fault::Invalid(format!(
+                "sync websocket returned a response for unknown request {}",
+                id.unwrap_or("undefined")
+            )));
+        };
+        if p.request == Request::Heartbeat {
+            return Heartbeat(p.token, Request::Heartbeat.check(kind));
+        }
+        let result = match kind {
+            "commit_rejected"
+            | "commit_mutations_failed"
+            | "entry_states_list_failed"
+            | "entry_versions_list_failed"
+            | "deleted_entries_list_failed"
+            | "entry_restore_failed"
+            | "deleted_entries_purge_failed" => Err(Fault::server(&body(), false)),
+            "hello_ack" if p.request == Request::Hello => self.hello(&body()),
+            _ => p.request.check(kind).map_err(Fault::Invalid),
+        };
+        Reply(p.token, result.map(|()| p.request))
+    }
+}
+fn presence(body: Value) -> Option<Value> {
+    let selection = &body["selection"];
+    for point in ["anchor", "head"] {
+        integer(&selection[point]["line"])?;
+        integer(&selection[point]["ch"])?;
+    }
+    for id in ["presenceId", "entryId", "userId"] {
+        if body[id].as_str()?.is_empty() {
+            return None;
+        }
+    }
+    body["displayName"].as_str()?;
+    Some(json!({
+        "presenceId": body["presenceId"],
+        "entryId": body["entryId"],
+        "userId": body["userId"],
+        "displayName": body["displayName"],
+        "selection": selection,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

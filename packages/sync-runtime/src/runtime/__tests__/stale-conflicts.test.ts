@@ -4,7 +4,7 @@ import { createTestContentRuntime } from "../../test-support/fixtures/content-ru
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import type { CommitMutationPayload } from "../../remote/realtime/protocol";
+import type { CommitMutationPayload } from "../../realtime-contracts";
 import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
 import {
   arrangePendingUpsertWithCachedBase,

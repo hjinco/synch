@@ -10,7 +10,7 @@ import { metadataContextFromPendingMutation } from "../crypto/mutation-metadata"
 import { LocalFilesChangedError, RecoveryPendingDependenciesError, SyncStateChangedError } from "../errors";
 import { recordDuringPull } from "./local-events";
 import { WriteRecovery } from "../recovery/journal";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import type { PullIO, PullOptions, SelectionIO } from "../wasm/pull-ports";
 import { unsigned } from "../wasm/values";
 import { diskHash, PullPayload } from "./pull-content";

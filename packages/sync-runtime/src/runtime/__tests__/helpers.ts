@@ -7,7 +7,7 @@ import {
   type CommitMutationPayload,
   type CommitMutationsResult,
   type SyncRealtimeSession,
-} from "../../remote/realtime/protocol";
+} from "../../realtime-contracts";
 import type { PushPendingMutationsResult } from "../../scheduler/contracts";
 
 export function createPushSession(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import frames from "../../../../fixtures/realtime.json";
 import { SyncRealtimeClient } from "../client";
-import { SyncRealtimeError } from "../protocol";
+import { SyncRealtimeError } from "../../../realtime-contracts";
 import { createMutation, MockWebSocket, realtimeCallbacks, openRealtimeSession, replyToRequest, waitForSentMessage } from "./helpers";
 
 describe("SyncRealtimeClient commits", () => {

@@ -1,13 +1,7 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
-import { SyncRealtimeApiSession } from "./api-session";
-import { openSocketSession } from "./socket-session";
-import type {
-  SyncRealtimeCallbacks,
-  SyncRealtimeClientOptions,
-  SyncRealtimeSession,
-  WebSocketFactory,
-} from "./protocol";
-import { expectReply } from "./protocol";
+import { openSocketSession } from "./socket";
+import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncRealtimeClientOptions, WebSocketFactory } from "./protocol";
 import { toWebSocketUrl } from "./url";
 import {
   SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
@@ -49,14 +43,10 @@ export class SyncRealtimeClient {
     signal?.addEventListener("abort", cancel);
     try {
       if (signal?.aborted) throw new Error("Sync session was stopped.");
-      const hello = await transport.request({
-        type: "hello",
-        lastKnownCursor,
-      });
+      await transport.hello(lastKnownCursor);
       if (signal?.aborted) throw new Error("Sync session was stopped.");
-      expectReply(hello, "hello_ack", "hello");
       transport.startHeartbeat();
-      return new SyncRealtimeApiSession(transport, hello);
+      return transport;
     } catch (error) {
       transport.close();
       throw error;

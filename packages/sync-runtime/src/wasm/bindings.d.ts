@@ -20,6 +20,8 @@ export interface StateStore {
 }
 
 
+type SessionApi = import('../realtime-contracts').SyncRealtimeSession;
+
 
 export class Operations {
     free(): void;
@@ -79,6 +81,40 @@ export class Operations {
     readonly version: number;
 }
 
+export class RealtimeSession {
+    free(): void;
+    [Symbol.dispose](): void;
+    clearPresence(): void;
+    close(): void;
+    commitMutation(input: Parameters<SessionApi['commitMutation']>[0]): ReturnType<SessionApi['commitMutation']>;
+    commitMutations(input: Parameters<SessionApi['commitMutations']>[0]): ReturnType<SessionApi['commitMutations']>;
+    detachLocalVault(): Promise<void>;
+    disconnected(code: number, reason: string): void;
+    failedConnection(): void;
+    heartbeat(): void;
+    hello(cursor: number): Promise<void>;
+    listDeletedEntries(input: Parameters<SessionApi['listDeletedEntries']>[0]): ReturnType<SessionApi['listDeletedEntries']>;
+    listEntryStates(input: Parameters<SessionApi['listEntryStates']>[0]): ReturnType<SessionApi['listEntryStates']>;
+    listEntryVersions(input: Parameters<SessionApi['listEntryVersions']>[0]): ReturnType<SessionApi['listEntryVersions']>;
+    constructor(io: import('./realtime-ports').SocketIO, errors: import('./realtime-ports').SocketErrors);
+    purgeDeletedEntries(input: Parameters<SessionApi['purgeDeletedEntries']>[0]): ReturnType<SessionApi['purgeDeletedEntries']>;
+    receive(data: unknown): void;
+    restoreEntryVersion(input: Parameters<SessionApi['restoreEntryVersion']>[0]): ReturnType<SessionApi['restoreEntryVersion']>;
+    restoreEntryVersions(input: Parameters<SessionApi['restoreEntryVersions']>[0]): ReturnType<SessionApi['restoreEntryVersions']>;
+    startHeartbeat(): void;
+    timeout(id: string, serial: bigint): void;
+    unwatchPresence(): void;
+    unwatchStorageStatus(): void;
+    updatePresence(id: string, selection: import('../realtime-contracts').PresenceSelection): void;
+    watchPresence(ids: string[]): void;
+    watchStorageStatus(): void;
+    readonly maxFileSizeBytes: number;
+    readonly presenceSupported: boolean;
+    readonly serverCursor: number;
+    readonly storageLimitBytes: number;
+    readonly storageUsedBytes: number;
+}
+
 export class StateCoordinator {
     free(): void;
     [Symbol.dispose](): void;
@@ -110,6 +146,8 @@ export function isPathUnderFolders(path: string, folders: string): boolean;
 
 export function isPortableVaultPath(path: string): boolean;
 
+export function isSyncPausedClose(code: number, reason: string): boolean;
+
 export function normalizeConflictPolicy(value: string): string;
 
 export function normalizeFolders(entries: string, hidden: boolean, dir: string): string;
@@ -119,6 +157,8 @@ export function normalizeVaultPath(path: string): string;
 export function observeChange(state: StateCoordinator, store: StateStore, io: import('./local-ports').EventIO, path: string, change: import('./local-ports').Change, local_only: boolean): Promise<import('./local-ports').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
+
+export function presenceEntryIds(ids: string[]): string[];
 
 export function pruneFolders(entries: string): string;
 
@@ -130,11 +170,14 @@ export function shouldSyncPath(path: string, rules: string, dir: string): boolea
 
 export function shouldSyncVaultConfigPath(path: string, rules: string, dir: string): boolean;
 
+export function socketCloseError(code: number, reason: string, errors: import('./realtime-ports').SocketErrors): Error | undefined;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_operations_free: (a: number, b: number) => void;
+    readonly __wbg_realtimesession_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_transferlane_free: (a: number, b: number) => void;
     readonly classifySyncPath: (a: number, b: number, c: number, d: number) => [number, number];
@@ -145,6 +188,7 @@ export interface InitOutput {
     readonly isImagePath: (a: number, b: number) => number;
     readonly isPathUnderFolders: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly isPortableVaultPath: (a: number, b: number) => number;
+    readonly isSyncPausedClose: (a: number, b: number, c: number) => number;
     readonly normalizeConflictPolicy: (a: number, b: number) => [number, number];
     readonly normalizeFolders: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly normalizeVaultPath: (a: number, b: number) => [number, number];
@@ -203,14 +247,45 @@ export interface InitOutput {
     readonly operations_versionPreview: (a: number, b: unknown, c: number, d: number, e: unknown, f: number, g: number) => unknown;
     readonly operations_wait: (a: number) => unknown;
     readonly pathHasHiddenSegment: (a: number, b: number) => number;
+    readonly presenceEntryIds: (a: number, b: number) => [number, number];
     readonly preserveMerge: (a: unknown, b: unknown, c: number, d: number, e: number, f: number) => unknown;
     readonly pruneFolders: (a: number, b: number) => [number, number, number, number];
+    readonly realtimesession_clearPresence: (a: number) => [number, number];
+    readonly realtimesession_close: (a: number) => [number, number];
+    readonly realtimesession_commitMutation: (a: number, b: unknown) => unknown;
+    readonly realtimesession_commitMutations: (a: number, b: unknown) => unknown;
+    readonly realtimesession_detachLocalVault: (a: number) => unknown;
+    readonly realtimesession_disconnected: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly realtimesession_failedConnection: (a: number) => [number, number];
+    readonly realtimesession_heartbeat: (a: number) => [number, number];
+    readonly realtimesession_hello: (a: number, b: number) => unknown;
+    readonly realtimesession_listDeletedEntries: (a: number, b: unknown) => unknown;
+    readonly realtimesession_listEntryStates: (a: number, b: unknown) => unknown;
+    readonly realtimesession_listEntryVersions: (a: number, b: unknown) => unknown;
+    readonly realtimesession_maxFileSizeBytes: (a: number) => number;
+    readonly realtimesession_new: (a: unknown, b: unknown) => number;
+    readonly realtimesession_presenceSupported: (a: number) => number;
+    readonly realtimesession_purgeDeletedEntries: (a: number, b: unknown) => unknown;
+    readonly realtimesession_receive: (a: number, b: unknown) => [number, number];
+    readonly realtimesession_restoreEntryVersion: (a: number, b: unknown) => unknown;
+    readonly realtimesession_restoreEntryVersions: (a: number, b: unknown) => unknown;
+    readonly realtimesession_serverCursor: (a: number) => number;
+    readonly realtimesession_startHeartbeat: (a: number) => [number, number];
+    readonly realtimesession_storageLimitBytes: (a: number) => number;
+    readonly realtimesession_storageUsedBytes: (a: number) => number;
+    readonly realtimesession_timeout: (a: number, b: number, c: number, d: bigint) => [number, number];
+    readonly realtimesession_unwatchPresence: (a: number) => [number, number];
+    readonly realtimesession_unwatchStorageStatus: (a: number) => [number, number];
+    readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
+    readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
+    readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
     readonly recoverPendingWrites: (a: number, b: unknown, c: unknown) => unknown;
     readonly runLocal: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly runSocket: (a: number, b: unknown) => unknown;
     readonly selectPath: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly shouldSyncPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly statecoordinator_new: () => number;
     readonly transferlane_admit: (a: number, b: number, c: number, d: number) => number;
     readonly transferlane_failed: (a: number, b: number, c: number) => void;

@@ -8,8 +8,3 @@ export function isSyncPausedError(error: unknown): error is Error {
       error.message === "vault sync is temporarily paused for repair")
   );
 }
-
-export function isSyncPausedClose(event: { code: number; reason: string }): boolean {
-  return (event.code === 1013 || event.code === 4403) &&
-    event.reason === "sync paused for vault repair";
-}

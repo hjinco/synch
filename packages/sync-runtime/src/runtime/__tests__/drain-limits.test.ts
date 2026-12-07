@@ -5,7 +5,7 @@ import { decryptPendingMetadata, queueMutation, queueNewFile, testFile } from ".
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
-import type { CommitMutationPayload } from "../../remote/realtime/protocol";
+import type { CommitMutationPayload } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
 
 describe("Push drain: limits", () => {

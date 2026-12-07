@@ -1,5 +1,5 @@
 import type { SyncAutoLoopDeps } from "./contracts";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../remote/realtime/protocol";
+import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import type { ReplicaIO } from "../wasm/scheduler-ports";
 
 type SessionDeps = Pick<SyncAutoLoopDeps, "getApiBaseUrl" | "getSyncToken" | "realtimeClient">;

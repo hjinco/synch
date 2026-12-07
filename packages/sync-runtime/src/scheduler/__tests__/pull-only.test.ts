@@ -1,6 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import type { SyncRealtimeCallbacks } from "../../remote/realtime/protocol";
+import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 
 describe("SyncAutoLoop pull-only", () => {

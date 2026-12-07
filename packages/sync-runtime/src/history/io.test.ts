@@ -5,7 +5,7 @@ import { testSession } from "../test-support/remote/realtime-session";
 import { it } from "../test-support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
 import { hashBytes } from "../content/content";
-import type { EntryVersion } from "../remote/realtime/protocol";
+import type { EntryVersion } from "../history-contracts";
 import { bindHistory } from "./io";
 import { lazyOperations } from "../wasm/runtime";
 import type { HistoryDeps, SyncVersionHistoryStore } from "./contracts";

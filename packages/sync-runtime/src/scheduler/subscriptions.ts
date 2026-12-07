@@ -1,10 +1,10 @@
-import type { PresenceSelection } from "../remote/presence";
+import { wasmRuntime } from "../wasm/runtime";
 import {
-  normalizePresenceEntryIds,
+  type PresenceSelection,
   SyncRealtimeConnectionError,
   type SyncRealtimeSession,
   type SyncStorageStatus,
-} from "../remote/realtime/protocol";
+} from "../realtime-contracts";
 import type { SyncAutoLoopDeps } from "./contracts";
 
 /** Keeps watch preferences across connections; the loop owns the session itself. */
@@ -79,7 +79,7 @@ export class SyncSessionSubscriptions {
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.presenceWatchEntryIds = normalizePresenceEntryIds(entryIds);
+    this.presenceWatchEntryIds = wasmRuntime().presenceEntryIds(entryIds);
     if (this.presenceWatching) {
       this.applyPresenceWatch();
     }

@@ -4,7 +4,7 @@ import { createTestContentRuntime } from "../../test-support/fixtures/content-ru
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
-import { SyncRealtimeError } from "../../remote/realtime/protocol";
+import { SyncRealtimeError } from "../../realtime-contracts";
 import { RecoveryPendingDependenciesError } from "../../errors";
 import { createPushSession } from "../../runtime/__tests__/helpers";
 import {

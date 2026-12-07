@@ -8,7 +8,7 @@ import { foldVaultPath } from "../vault/path-aliases";
 import { lazyOperations, wasmRuntime } from "../wasm/runtime";
 import type { RuntimeIO } from "../wasm/operation-ports";
 import { stateStore, syncStateCoordinator } from "../state/coordination";
-import type { SyncRealtimeSession } from "../remote/realtime/protocol";
+import type { SyncRealtimeSession } from "../realtime-contracts";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";

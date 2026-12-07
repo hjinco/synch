@@ -2,7 +2,7 @@
 export { testEvents } from "./events";
 export { SyncBlobClient } from "../remote/transfer/blob-client";
 export { SyncRealtimeClient } from "../remote/realtime/client";
-export { type SyncRealtimeSession } from "../remote/realtime/protocol";
+export { type SyncRealtimeSession } from "../realtime-contracts";
 export type { RemoteEntryState } from "../pull-contracts";
 export { pushWithConcurrentEdit } from "./fixtures/acceptance";
 export { testScan, testPull, testPush } from "./operations";

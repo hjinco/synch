@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SyncRealtimeError } from "../protocol";
+import { SyncRealtimeError } from "../../../realtime-contracts";
 import { openRealtimeSession, replyToRequest } from "./helpers";
 
 const restoreRequest = {

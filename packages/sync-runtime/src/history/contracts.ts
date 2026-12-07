@@ -1,7 +1,7 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
-import type { SyncRealtimeSession } from "../remote/realtime/protocol";
+import type { SyncRealtimeSession } from "../realtime-contracts";
 import type { SyncEntryStore, SyncMutationStore } from "../store/ports";
 
 export interface HistoryDeps extends SyncContentRuntimeDeps {

@@ -17,13 +17,6 @@ export type {
   SyncEntryVersionPreview,
 } from "./history-contracts";
 export { isSyncPausedError } from "./remote/sync-pause";
-export type {
-  DeletedEntryPageCursor,
-  EntryVersion,
-  EntryVersionPageCursor,
-  PresenceUpdatedPush,
-  SyncStorageStatus,
-  SyncSocket,
-  SyncSocketEvents,
-  WebSocketFactory,
-} from "./remote/realtime/protocol";
+export type { DeletedEntryPageCursor, EntryVersion, EntryVersionPageCursor } from "./history-contracts";
+export type { PresenceUpdatedPush, SyncStorageStatus } from "./realtime-contracts";
+export type { SyncSocket, SyncSocketEvents, WebSocketFactory } from "./remote/realtime/protocol";

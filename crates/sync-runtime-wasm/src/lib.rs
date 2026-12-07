@@ -29,6 +29,7 @@ mod local;
 mod operations;
 mod pull;
 mod push;
+mod realtime;
 mod recovery;
 mod rules;
 mod scheduler;
