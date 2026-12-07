@@ -6,7 +6,7 @@ import { createDeferred } from "../test-support/clock/deferred";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
-import { SyncEventRecorder } from "../runtime/local-events";
+import { testEvents } from "../test-support/events";
 import {
   createBlobClient,
   createCommit,
@@ -55,12 +55,12 @@ async function fixture(remote = "Remote title\n\noriginal line\n", path = "note.
       ...overrides,
     });
   const pull = createPull();
-  const recorder = new SyncEventRecorder(deps);
+  const recorder = testEvents(deps);
   const session = () => singlePageSession(90, [commit]);
   async function recordEdit(body = local, file = path) {
     const bytes = encode(body);
     adapter.files.set(file, bytes);
-    await recorder.recordUpsert(file, bytes);
+    await recorder.edit(file, bytes);
   }
   return {
     store,
@@ -276,7 +276,7 @@ describe("local edits overlapping remote sync", () => {
 
     const expected = phase === "edited after write" ? merged + "later edit\n" : merged;
     if (phase === "edited after write") test.adapter.files.set("note.md", encode(expected));
-    if (phase === "watcher after write") await test.recorder.recordUpsert("note.md", encode(merged));
+    if (phase === "watcher after write") await test.recorder.edit("note.md", encode(merged));
     const restarted = test.createPull();
     await restarted.pullOnce(test.session());
     await expectMerged(test, expected);
@@ -470,7 +470,7 @@ describe("local edits overlapping remote sync", () => {
     await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted commit");
     await test.adapter.rename("note.md", "new-name.md");
     const bytes = await test.adapter.readBytes("new-name.md");
-    await test.recorder.recordRename("note.md", "new-name.md", bytes);
+    await test.recorder.rename("note.md", "new-name.md", bytes);
     const restarted = test.createPull({ getConflictPolicy: () => "prefer-remote" });
     await restarted.pullOnce(test.session());
     const pending = (await test.store.getDirtyEntryMutation("note"))!;
@@ -498,7 +498,7 @@ describe("local edits overlapping remote sync", () => {
           await test.adapter.mkdir("note.md");
           test.adapter.files.set("note.md/child.md", encode("child"));
         } else {
-          await test.recorder.recordDelete("note.md");
+          await test.recorder.delete("note.md");
         }
       }
       const restarted = test.createPull({ getConflictPolicy: () => "prefer-remote" });
@@ -537,14 +537,14 @@ describe("local edits overlapping remote sync", () => {
       await release.promise;
       await replace(...args);
     });
-    const edit = test.recorder.recordUpsert("note.md", encode(test.local));
+    const edit = test.recorder.edit("note.md", encode(test.local));
     await saving.promise;
     const read = vi.spyOn(test.adapter, "readBytes");
     const pull = test.pull.pullOnce(test.session());
     try {
       await vi.waitFor(() => expect(read).toHaveBeenCalled());
       // A separate file still proceeds while note.md's state is occupied.
-      await test.recorder.recordUpsert("other.txt", encode("independent"));
+      await test.recorder.edit("other.txt", encode("independent"));
       expect((await test.store.getRemoteStateById("note"))?.revision).toBe(2);
     } finally {
       release.resolve();
@@ -568,7 +568,7 @@ describe("local edits overlapping remote sync", () => {
     await downloading.promise;
     try {
       test.adapter.files.set("note.md", encode(test.local));
-      await test.recorder.recordUpsertFromFile("note.md", async () => await test.adapter.readBytes("note.md"));
+      await test.recorder.edit("note.md", async () => await test.adapter.readBytes("note.md"));
       expect((await test.store.getDirtyEntryMutation("note"))?.baseRevision).toBe(2);
     } finally { release.resolve(); }
     await pull;
@@ -584,7 +584,7 @@ describe("local edits overlapping remote sync", () => {
     vi.spyOn(test.store.textMerges, "put").mockImplementationOnce(async (intent) => {
       await put(intent);
       test.adapter.files.set("note.md", encode(latest));
-      watcher = test.recorder.recordUpsertFromFile("note.md", () => test.adapter.readBytes("note.md"));
+      watcher = test.recorder.edit("note.md", () => test.adapter.readBytes("note.md"));
     });
     await test.pull.pullOnce(test.session());
     await watcher;
@@ -686,9 +686,9 @@ describe("local edits overlapping remote sync", () => {
       await release.promise;
       await replace(...args);
     });
-    const rename = test.recorder.recordRename("note.md", "renamed.md", encode(test.base));
+    const rename = test.recorder.rename("note.md", "renamed.md", encode(test.base));
     await saving.promise;
-    const deletion = test.recorder.recordDelete("renamed.md");
+    const deletion = test.recorder.delete("renamed.md");
     release.resolve();
     await Promise.all([rename, deletion]);
     expect(await test.store.getLocalStateById("note")).toMatchObject({ path: null, deleted: true });

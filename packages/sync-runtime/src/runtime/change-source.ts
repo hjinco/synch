@@ -1,5 +1,4 @@
 import type { LocalFileStat } from "../entries";
-import type { SyncEventRecorder } from "./local-events";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
@@ -25,34 +24,4 @@ export interface SyncChangeSourceContext {
 
 export interface SyncChangeSource {
   start(context: SyncChangeSourceContext): void;
-}
-
-// Return only diagnostic fields. File readers and live handles stay with the host.
-export async function recordChange(
-  recorder: SyncEventRecorder,
-  event: LocalChangeEvent,
-): Promise<LocalFileEvent | "untracked-delete" | "ignored"> {
-  const { path } = event;
-  if (event.operation === "watch") {
-    const file = await event.inspect();
-    if (!file) return "ignored";
-    event = file === "missing" ? { operation: "delete", path } : { operation: "modify", path, file };
-  }
-  if (event.operation === "delete") {
-    return await recorder.recordDelete(path) ? { operation: "delete", path } : "untracked-delete";
-  }
-  if (event.operation === "rename") {
-    const { oldPath, file, fromIncluded } = event;
-    if (!file) {
-      if (!fromIncluded || !await recorder.recordDelete(oldPath)) return "ignored";
-      return { operation: "rename", path: oldPath, oldPath };
-    }
-    const changed = fromIncluded
-      ? await recorder.recordRenameFromFile(oldPath, path, file.readBytes, file.stat, file.currentFile)
-      : await recorder.recordUpsertFromFile(path, file.readBytes, file.stat, file.currentFile);
-    return changed ? { operation: "rename", path, oldPath } : "ignored";
-  }
-  const { file, operation } = event;
-  const changed = await recorder.recordUpsertFromFile(path, file.readBytes, file.stat, file.currentFile);
-  return changed ? { operation, path } : "ignored";
 }

@@ -22,7 +22,6 @@ pub use model::{
     State, StoredEntry,
 };
 pub use ports::*;
-pub use recovery::recover_pending_writes;
 pub use run::{ResultSummary, Totals};
 pub use selection::has_newly_included_files;
 pub use service::PullService;

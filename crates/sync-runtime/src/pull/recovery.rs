@@ -188,13 +188,3 @@ impl<I: Listing> PullService<'_, I> {
         Ok(manifest)
     }
 }
-
-/// Replay one intent at a time. The store cannot know payload sizes before
-/// reading the ciphertext, so each replay takes an exclusive reservation.
-pub async fn recover_pending_writes<J: Journal>(io: &J) -> Result<(), J::Error> {
-    io.restore_files().await?;
-    for id in io.intents().await? {
-        io.replay(&id).await?
-    }
-    Ok(())
-}

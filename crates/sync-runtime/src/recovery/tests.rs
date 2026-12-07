@@ -12,6 +12,7 @@ struct Journal {
     log: Log,
     excluded: bool,
     repair: bool,
+    binary: bool,
     hash: Cell<Option<&'static str>>,
     after_copy: Option<&'static str>,
 }
@@ -21,6 +22,14 @@ impl Logged for Journal {
     }
 }
 impl JournalWrite for Journal {
+    async fn backup(&self, _: &str) -> Result<()> {
+        self.log.call("backup");
+        Ok(())
+    }
+    async fn replace_disk(&self, _: &str) -> Result<()> {
+        self.log.call("replace");
+        Ok(())
+    }
     async fn journal_excluded(&self, _: &str) -> Result<bool> {
         Ok(self.excluded)
     }
@@ -53,9 +62,27 @@ impl DownloadIo for Journal {
     async fn other_owner(&self, _: &str) -> Result<bool> {
         Ok(false)
     }
-    async fn repair(&self, _: &str, _: bool, write: Write) -> Result<bool> {
-        self.log.call(&format!("{write:?}"));
-        Ok(self.repair)
+    async fn inspect(&self, _: &str, _: bool, check: bool) -> Result<Repair> {
+        self.log.call(if check { "check" } else { "inspect" });
+        Ok(if self.binary {
+            Repair::Create
+        } else if self.repair {
+            Repair::CompareText
+        } else {
+            Repair::IndependentEdit
+        })
+    }
+    async fn displace(&self, _: &str, _: bool) -> Result<()> {
+        self.log.call("move");
+        Ok(())
+    }
+    async fn create_disk(&self, _: &str) -> Result<()> {
+        self.log.call("create");
+        Ok(())
+    }
+    async fn discard_stage(&self) -> Result<()> {
+        self.log.call("discard");
+        Ok(())
     }
     async fn cache(&self) -> Result<()> {
         self.log.call("cache");
@@ -75,7 +102,7 @@ impl MergeIo for Journal {
         self.hash.set(self.after_copy);
         Ok(true)
     }
-    async fn repair_merge(&self, partial: bool) -> Result<bool> {
+    async fn partial_merge(&self, partial: bool) -> Result<bool> {
         assert!(partial);
         self.log.call("repair");
         Ok(self.repair)
@@ -113,12 +140,7 @@ fn renamed_download_queues_repaired_content_against_incoming_revision() {
     assert_eq!(
         *io.log.calls.borrow(),
         [
-            "disk",
-            "ReplaceRenamedSource",
-            "cache",
-            "remote",
-            "queue",
-            "notify"
+            "disk", "inspect", "replace", "cache", "remote", "queue", "notify"
         ]
     );
     let u = &io.log.updates.borrow()[0];
@@ -126,6 +148,24 @@ fn renamed_download_queues_repaired_content_against_incoming_revision() {
     assert_eq!(u["dirty"]["baseRevision"], 3);
     assert_eq!(u["dirty"]["blobId"], "blob-a");
     assert_eq!(u["requireBaseBlob"], true);
+}
+#[test]
+fn binary_repair_moves_the_live_file_before_creation_and_discards_stage_last() {
+    let io = Journal {
+        hash: Cell::new(Some("old")),
+        binary: true,
+        ..Default::default()
+    };
+    assert!(
+        replay_download(&io, &base(), download(true))
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(
+        &io.log.calls.borrow()[..5],
+        ["disk", "inspect", "move", "create", "discard"]
+    );
 }
 #[test]
 fn excluded_rename_keeps_the_journal_without_touching_disk() {
@@ -153,7 +193,7 @@ fn independent_save_stops_download_replay_before_install_or_cleanup_of_dirty_sta
             .unwrap()
             .unwrap()
     );
-    assert_eq!(*io.log.calls.borrow(), ["disk", "VerifyPartial"]);
+    assert_eq!(*io.log.calls.borrow(), ["disk", "check"]);
 }
 #[test]
 fn failed_rebase_never_clears_or_notifies() {
@@ -219,10 +259,109 @@ fn repaired_merge_is_marked_before_commit_otherwise_rebase_the_live_edit() {
                 .unwrap()
         );
         let expected = if repair {
-            ["disk", "repair", "mark", "commit", "notify"]
+            vec![
+                "disk", "repair", "backup", "replace", "mark", "commit", "notify",
+            ]
         } else {
-            ["disk", "repair", "remote", "queue", "notify"]
+            vec!["disk", "repair", "copy", "remote", "queue", "notify"]
         };
         assert_eq!(*io.log.calls.borrow(), expected);
     }
+}
+
+#[derive(Default)]
+struct Pass {
+    log: Log,
+    excluded: bool,
+    stale_header: Cell<bool>,
+    fail_cleanup: bool,
+}
+impl JournalStore for Pass {
+    type Error = &'static str;
+    type Replay = Journal;
+    async fn restore_files(&self) -> Result<()> {
+        self.log.call("restore");
+        Ok(())
+    }
+    async fn intents(&self) -> Result<Vec<String>> {
+        Ok(vec!["a".into(), "b".into(), "c".into()])
+    }
+    async fn reserve(&self) -> Result<()> {
+        self.log.call("reserve");
+        Ok(())
+    }
+    fn release(&self) {
+        self.log.call("release");
+    }
+    async fn load(&self, id: &str) -> Result<Option<Header>> {
+        self.log.call(id);
+        if self.stale_header.replace(false) {
+            return Err("stale");
+        }
+        Ok(Some(Header {
+            path: "a.md".into(),
+            local_path: Some("b.md".into()),
+            journal_id: Some("stage".into()),
+        }))
+    }
+    async fn excluded(&self, _: &str) -> Result<bool> {
+        Ok(self.excluded)
+    }
+    async fn open(&self) -> Result<Replay<Journal>> {
+        self.log.call("open");
+        Ok(Replay {
+            io: Journal::default(),
+            base: base(),
+            snapshot: download(false),
+        })
+    }
+    async fn discard(&self, id: &str) -> Result<()> {
+        self.log.call(id);
+        Ok(())
+    }
+    async fn remove(&self, id: &str) -> Result<()> {
+        self.log.call("remove");
+        if self.fail_cleanup && id == "b" {
+            Err("stale")
+        } else {
+            Ok(())
+        }
+    }
+}
+#[test]
+fn retries_stale_headers_but_never_repeats_a_partial_replay_or_starts_the_next_entry() {
+    let io = Pass {
+        stale_header: Cell::new(true),
+        fail_cleanup: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        recover(&Default::default(), &EmptyOwners, &io).now_or_never(),
+        Some(Err("stale"))
+    );
+    assert_eq!(
+        *io.log.calls.borrow(),
+        [
+            "restore", "reserve", "a", "a", "open", "stage", "remove", "release", "reserve", "b",
+            "open", "stage", "remove", "release"
+        ]
+    );
+}
+#[test]
+fn excluded_intents_remain_pending_and_release_their_memory() {
+    let io = Pass {
+        excluded: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        recover(&Default::default(), &EmptyOwners, &io).now_or_never(),
+        Some(Ok(false))
+    );
+    assert_eq!(
+        *io.log.calls.borrow(),
+        [
+            "restore", "reserve", "a", "release", "reserve", "b", "release", "reserve", "c",
+            "release"
+        ]
+    );
 }

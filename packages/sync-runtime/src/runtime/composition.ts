@@ -13,7 +13,6 @@ import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
 import { bindHistory } from "../history/io";
-import { SyncEventRecorder } from "./local-events";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
@@ -62,12 +61,12 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     contentRuntime: content,
   };
 
-  const recorder = new SyncEventRecorder({
+  const events = {
     ...shared,
     areSameFilePaths,
     requireLocalStateForDelete: !!vaultAdapter.isExcludedPath,
     eventGate,
-  });
+  };
 
   const access = {
     getApiBaseUrl: () => deps.getApiBaseUrl(),
@@ -202,7 +201,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
   });
 
   return {
-    activity, history, local, loop, recorder, includes, ops,
+    activity, history, local, loop, events, includes, ops,
     listBlocked: push.listBlockedSyncFiles,
     reconcile,
     reapplyConfig: () => ops().reapply(io),

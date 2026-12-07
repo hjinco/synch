@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { SyncEventRecorder, testScan, testPull } from "@synch/sync-runtime/testing/engine";
+import { testEvents, testScan, testPull } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -69,9 +69,9 @@ async function prepareRename(destination: string, remote: string, source = "note
       await service.pullOnce(session);
       return list.mock.calls[0]?.[0].sinceCursor;
     },
-    recordEdit: async (name: string) => new SyncEventRecorder({
+    recordEdit: async (name: string) => testEvents({
       ...deps, areSameFilePaths: adapter.areSameFilePaths.bind(adapter),
-    }).recordUpsert(name, await adapter.readBytes(name)),
+    }).edit(name, await adapter.readBytes(name)),
   };
 }
 

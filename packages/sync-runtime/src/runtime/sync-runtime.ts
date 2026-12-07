@@ -1,4 +1,4 @@
-import { recordChange } from "./change-source";
+import { recordChange } from "./local-events";
 import type {
   SyncDeletedEntriesPage,
   SyncDeletedEntriesPurgeResult,
@@ -115,7 +115,7 @@ export class SyncRuntime {
         // A rename must claim the original entry before recovery rebases its revision.
         return this.services.local(async () => {
           if (isCurrent && !isCurrent()) return "ignored";
-          const change = await recordChange(this.services.recorder, event);
+          const change = await recordChange(this.services.events, event);
           if (typeof change === "string") return change;
           this.deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
           this.notifyLocalChange();

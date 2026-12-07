@@ -22,13 +22,7 @@ pub trait Events: Paths {
     async fn refresh(&self, row: Row) -> Result<(), Self::Error>;
     async fn apply(&self, update: Update) -> Result<(), Self::Error>;
 }
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Event {
+pub(super) enum Event {
     Delete {
         local_only: bool,
     },
@@ -75,7 +69,7 @@ async fn owner<E: Events>(
 }
 
 /// The caller holds both event paths through the read and the final store write.
-pub async fn record<E: Events>(io: &E, path: &str, event: Event) -> Result<bool, E::Error> {
+pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Result<bool, E::Error> {
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
             let id = if local_only {
@@ -160,3 +154,6 @@ pub async fn record<E: Events>(io: &E, path: &str, event: Event) -> Result<bool,
     .await?;
     Ok(true)
 }
+
+mod change;
+pub use change::*;

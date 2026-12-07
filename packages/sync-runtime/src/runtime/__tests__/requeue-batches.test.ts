@@ -5,7 +5,7 @@ import { it } from "../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
-import { SyncEventRecorder } from "../local-events";
+import { testEvents } from "../../test-support/events";
 import type { CommitMutationPayload } from "../../remote/realtime/protocol";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
@@ -21,12 +21,12 @@ describe("Push requeue and batches", () => {
     );
     await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
 
-    const recorder = new SyncEventRecorder({
+    const recorder = testEvents({
       contentRuntime: createTestContentRuntime(),
       getSyncStore: () => store,
       getRemoteVaultKey: () => TEST_VAULT_KEY,
     });
-    await recorder.recordUpsert(path, encodeUtf8("pushed body"));
+    await recorder.edit(path, encodeUtf8("pushed body"));
 
     let currentBody = "pushed body";
     let firstCommitAccepted = false;
@@ -41,7 +41,7 @@ describe("Push requeue and batches", () => {
       if (!firstCommitAccepted) {
         firstCommitAccepted = true;
         currentBody = "newer body";
-        await recorder.recordUpsert(path, encodeUtf8("newer body"));
+        await recorder.edit(path, encodeUtf8("newer body"));
       }
 
       nextCursor += 1;
@@ -81,12 +81,12 @@ describe("Push requeue and batches", () => {
     );
     await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
 
-    const recorder = new SyncEventRecorder({
+    const recorder = testEvents({
       contentRuntime: createTestContentRuntime(),
       getSyncStore: () => store,
       getRemoteVaultKey: () => TEST_VAULT_KEY,
     });
-    await recorder.recordUpsert(oldPath, body);
+    await recorder.edit(oldPath, body);
 
     const uploads: string[] = [];
     let currentPath = oldPath;
@@ -98,7 +98,7 @@ describe("Push requeue and batches", () => {
       if (!firstCommitAccepted) {
         firstCommitAccepted = true;
         currentPath = nextPath;
-        await recorder.recordRename(oldPath, nextPath, body);
+        await recorder.rename(oldPath, nextPath, body);
       }
 
       nextCursor += 1;

@@ -10,4 +10,5 @@ use baselines::restore_baselines;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub(crate) use service::attempt;
 pub use service::{Entry, Listed, Options, Scan, Summary, reconcile};

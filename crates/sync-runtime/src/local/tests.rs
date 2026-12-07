@@ -170,3 +170,102 @@ fn pull_and_binary_renames_do_not_require_a_cached_base() {
         assert_eq!(s.log.updates.borrow()[0]["requireBaseBlob"], false);
     }
 }
+
+impl Observer for Store {
+    fn suppressed(&self, path: &str) -> Result<bool> {
+        Ok(path == "suppressed")
+    }
+    async fn reserve(&self) -> Result<()> {
+        self.log.call("reserve");
+        Ok(())
+    }
+    async fn read(&self) -> Result<Option<Content>> {
+        if self.log.calls.borrow().len() == 1 {
+            self.log.call("retry");
+            return Err("stale");
+        }
+        Ok(Some(Content {
+            hash: "edited".into(),
+            stat: None,
+        }))
+    }
+}
+
+#[test]
+fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
+    use crate::coordinator::{Coordinator, Resources};
+    let state = Coordinator::default();
+    let watch = state.watch();
+    let keys = Resources {
+        entries: vec![],
+        paths: vec!["a.md".into()],
+    };
+    let work = observe(
+        state,
+        EmptyOwners,
+        synced(),
+        "a.md".into(),
+        Change::Delete,
+        false,
+    )
+    .unwrap();
+    assert!(!watch.can_dispatch(&keys));
+    drop(work);
+    assert!(watch.can_dispatch(&keys));
+}
+
+#[test]
+fn file_read_retries_while_rename_keeps_its_original_identity() {
+    let change = Change::Rename {
+        old_path: "a.md".into(),
+        from_included: true,
+        has_file: true,
+    };
+    let outcome = observe(
+        Default::default(),
+        EmptyOwners,
+        synced(),
+        "b.md".into(),
+        change,
+        false,
+    )
+    .unwrap()
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        outcome,
+        Outcome::Queued {
+            operation: "rename",
+            path: "b.md".into(),
+            old_path: Some("a.md".into())
+        }
+    );
+}
+
+#[test]
+fn suppressed_rename_and_untracked_delete_have_distinct_results() {
+    let run = |change| {
+        observe(
+            Default::default(),
+            EmptyOwners,
+            Store::default(),
+            "new".into(),
+            change,
+            false,
+        )
+        .unwrap()
+        .now_or_never()
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(
+        run(Change::Rename {
+            old_path: "suppressed".into(),
+            from_included: true,
+            has_file: true
+        }),
+        Outcome::Skipped("ignored")
+    );
+    assert_eq!(run(Change::Delete), Outcome::Skipped("untracked-delete"));
+}

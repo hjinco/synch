@@ -1,5 +1,5 @@
 use crate::{
-    coordinator::{StateCoordinator, StateWatch},
+    coordinator::StateCoordinator,
     local::{decode, encode},
     pull,
 };
@@ -122,17 +122,28 @@ impl Operations {
     #[wasm_bindgen(unchecked_return_type = "import('./local-ports').ScanResult")]
     pub async fn reconcile(
         &self,
-        watch: &StateWatch,
-        #[wasm_bindgen(unchecked_param_type = "import('./local-ports').ScanIO")]
-        io: crate::local::Io,
+        state: &StateCoordinator,
+        #[wasm_bindgen(unchecked_param_type = "() => Promise<import('./local-ports').ScanIO>")]
+        open: Function,
         #[wasm_bindgen(unchecked_param_type = "import('./local-ports').ScanOptions")]
         options: JsValue,
         version: u32,
+        #[wasm_bindgen(unchecked_param_type = "(error: unknown) => boolean")] changed: Function,
     ) -> Result<JsValue, JsValue> {
         encode(
             &self
                 .core
-                .reconcile(&io, decode(options)?, watch.0.clone(), version)
+                .reconcile::<crate::local::Io>(
+                    &state.0,
+                    decode(options)?,
+                    version,
+                    async || Ok(call(&open).await?.unchecked_into()),
+                    |error| {
+                        changed
+                            .call1(&JsValue::UNDEFINED, error)
+                            .is_ok_and(|v| v.is_truthy())
+                    },
+                )
                 .await?,
         )
     }

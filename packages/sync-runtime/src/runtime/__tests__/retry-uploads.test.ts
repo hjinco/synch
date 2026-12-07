@@ -4,7 +4,7 @@ import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { BytesInFlightBudget } from "../../content/bytes-in-flight";
 import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
-import { SyncEventRecorder } from "../local-events";
+import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../remote/realtime/protocol";
@@ -160,7 +160,7 @@ describe("Push retry uploads", () => {
     const session = createPushSession(async mutation => {
       if (mutation.blobId === blobId) {
         files["moved.md"] = encodeUtf8("newer edit");
-        await recorder.recordUpsert("moved.md", files["moved.md"]);
+        await recorder.edit("moved.md", files["moved.md"]);
         editedBlobId = (await store.getDirtyEntryMutation("entry-note"))?.blobId;
         throw new SyncRealtimeError("blob_not_found", "missing original blob");
       }
@@ -248,12 +248,12 @@ async function arrangeMovedNote(store: SyncStore) {
   const uploads: string[] = [];
   const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploads);
   await service.pushPendingMutations(createPushSession(accept));
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: createTestContentRuntime(),
     getSyncStore: () => store,
     getRemoteVaultKey: () => TEST_VAULT_KEY,
   });
-  await recorder.recordRename("Folder/note.md", "moved.md", bytes);
+  await recorder.rename("Folder/note.md", "moved.md", bytes);
   return { hash, blobId, uploads, recorder, files: { "moved.md": bytes } };
 }
 

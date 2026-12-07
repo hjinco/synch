@@ -1,8 +1,9 @@
 import type { Snapshot } from "../wasm/recovery-ports";
 import type { ContentReservation } from "../content/content-runtime";
 import type { PullWriteIntent, SyncEntryStateRow } from "../store/records";
+import { wasmPath } from "../rules/wasm-path";
 import { wasmRuntime } from "../wasm/runtime";
-import { retrySyncStateWork, syncStateCoordinator, withSyncState } from "../state/coordination";
+import { stateStore, syncStateCoordinator } from "../state/coordination";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 import { DownloadRecovery } from "./download";
 import { JournalFiles } from "./files";
@@ -28,60 +29,60 @@ export class WriteRecovery {
   recover(store: RecoveryStore): Promise<void> {
     const checked = this.checked.get(store);
     if (checked) return checked;
-    const recovery = this.recoverAll(store).catch((error: unknown) => {
-      this.invalidate(store);
+    const invalidate = () => {
+      if (this.checked.get(store) === recovery) this.invalidate(store);
+    };
+    const recovery = this.recoverAll(store).then(complete => {
+      if (!complete) invalidate();
+    }, error => {
+      invalidate();
       throw error;
     });
     this.checked.set(store, recovery);
     return recovery;
   }
 
-  private async recoverAll(store: RecoveryStore): Promise<void> {
-    await wasmRuntime().recoverPendingWrites({
+  private recoverAll(store: RecoveryStore) {
+    // Only project metadata across WASM. The current intent owns the ciphertext
+    // and its exclusive reservation until Rust finishes replay and cleanup.
+    let reservation: ContentReservation | undefined;
+    let intent: PullWriteIntent | null = null;
+    let writer: { dispose(): void } | undefined;
+    return wasmRuntime().recoverPendingWrites(syncStateCoordinator(store), stateStore(store), {
       restoreFiles: async () => { await this.deps.vaultAdapter.recoverInterruptedWrites?.(); },
       intents: () => store.textMerges.listEntryIds(),
-      replay: async entryId => {
-        const reservation = await this.deps.contentRuntime.reserveExclusive();
+      reserveReplay: async () => { reservation = await this.deps.contentRuntime.reserveExclusive(); },
+      releaseReplay() {
         try {
-          await this.recoverEntry(store, entryId, reservation);
+          writer?.dispose();
         } finally {
-          reservation.release();
+          writer = undefined;
+          intent = null;
+          reservation?.release();
+          reservation = undefined;
         }
       },
+      async load(id) {
+        intent = null;
+        intent = await store.textMerges.get(id) ?? null;
+        if (!intent) return null;
+        const path = wasmPath(intent.path);
+        if (intent.kind !== "download") return { path };
+        return { path, localPath: intent.localPath && wasmPath(intent.localPath), journalId: intent.journalId };
+      },
+      skipPath: path => this.files.isExcluded(path),
+      openReplay: async () => {
+        if (!intent || !reservation) throw new Error("Missing journal reservation.");
+        const snapshot = recoverySnapshot(intent, await store.getEntryStateById(intent.entryId));
+        const replay = intent.kind === "download"
+          ? this.downloads.open(store, intent, reservation, snapshot)
+          : this.merges.open(store, intent, reservation);
+        writer = replay.io;
+        return { ...replay, snapshot };
+      },
+      discard: async id => { await this.deps.vaultAdapter.discardStagedWrite?.(id); },
+      remove: id => store.textMerges.remove(id),
     });
-  }
-
-  private async recoverEntry(store: RecoveryStore, entryId: string, reservation: ContentReservation): Promise<void> {
-    await retrySyncStateWork(async beginWrite => {
-      const snapshot = syncStateCoordinator(store).watch();
-      try {
-        const intent = await store.textMerges.get(entryId);
-        if (!intent) return;
-        const { path } = intent;
-        if (await this.files.isExcluded(path)) {
-          return this.invalidate(store);
-        }
-        const paths = intent.kind === "download" && intent.localPath ? [path, intent.localPath] : [path];
-        await withSyncState(store, { entryIds: [entryId], paths }, async () => {
-          beginWrite();
-          if (!await this.replay(store, intent, reservation)) return this.invalidate(store);
-          if (intent.kind === "download") {
-            await this.deps.vaultAdapter.discardStagedWrite?.(intent.journalId);
-          }
-          await store.textMerges.remove(entryId);
-        }, snapshot);
-      } finally {
-        snapshot.free();
-      }
-    });
-  }
-
-  private async replay(store: RecoveryStore, intent: PullWriteIntent, reservation: ContentReservation) {
-    const state = await store.getEntryStateById(intent.entryId);
-    const snapshot = recoverySnapshot(intent, state);
-    return intent.kind === "download"
-      ? this.downloads.recover(store, intent, reservation, snapshot)
-      : this.merges.recover(store, intent, reservation, snapshot);
   }
 }
 

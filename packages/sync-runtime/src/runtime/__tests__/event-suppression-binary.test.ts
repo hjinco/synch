@@ -4,13 +4,13 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncEventGate } from "../../vault/event-gate";
 import { createRecorder, decryptPendingMetadata } from "./event-helpers";
 
-describe("SyncEventRecorder suppression and binary files", () => {
+describe("local event suppression and binary files", () => {
   it("ignores suppressed paths", async ({ store }) => {
     const gate = new SyncEventGate();
     const recorder = createRecorder(store, { eventGate: gate });
 
     await gate.suppressPaths(["Folder/file.md"], async () => {
-      await recorder.recordUpsert("Folder/file.md", encodeUtf8("ignored"));
+      await recorder.edit("Folder/file.md", encodeUtf8("ignored"));
     });
 
     expect(await store.getEntryByPath("Folder/file.md")).toBeNull();
@@ -21,7 +21,7 @@ describe("SyncEventRecorder suppression and binary files", () => {
     const recorder = createRecorder(store);
     const imageBytes = new Uint8Array([0, 255, 1, 2, 3, 4]);
 
-    await recorder.recordUpsert("Attachments/image.png", imageBytes);
+    await recorder.edit("Attachments/image.png", imageBytes);
 
     const entry = await store.getEntryByPath("Attachments/image.png");
     const pending = entry ? await store.getDirtyEntryMutation(entry.entryId) : null;

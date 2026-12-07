@@ -1,7 +1,7 @@
 import type { SyncConflictPolicy } from "../rules/types";
 import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { SyncEventRecorderStore } from "./local-events";
+import type { LocalEventStore } from "./local-events";
 import type { RecoveryDeps, RecoveryStore } from "../recovery/contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncCursorStore, SyncEntryStore, SyncLocalEntryStore, SyncMutationStore, SyncRemoteEntryStore, SyncStore } from "../store/ports";
@@ -28,7 +28,7 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
 }
 
 export interface SyncPullStore
-  extends RecoveryStore, SyncEventRecorderStore, SyncCursorStore, Pick<SyncStore, "deferredFiles">,
+  extends RecoveryStore, LocalEventStore, SyncCursorStore, Pick<SyncStore, "deferredFiles">,
     Pick<SyncEntryStore, "deleteEntry">,
     Pick<SyncRemoteEntryStore, "clearRemoteState" | "getRemoteStateById" | "listRemoteStates">,
     Pick<SyncLocalEntryStore, "clearLocalState" | "getLocalStateById">,

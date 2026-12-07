@@ -1,12 +1,12 @@
 import { wasmRuntime } from "../wasm/runtime";
-import type { MergeIO, Snapshot } from "../wasm/recovery-ports";
+import type { MergeIO } from "../wasm/recovery-ports";
 import type { HashedBytes } from "../content/content";
 import type { ContentReservation } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../errors";
 import type { TextMergeIntent } from "../store/records";
 import { replaceVaultTextIfUnchanged } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
-import { isInterruptedWrite, JournalFiles } from "./files";
+import { JournalFiles, requireDisk } from "./files";
 
 function mergeRemoteState({ entryId, path, mutation, remoteUpdatedAt }: TextMergeIntent) {
   return {
@@ -28,71 +28,59 @@ export async function commitTextMerge(store: RecoveryStore, intent: TextMergeInt
 export class TextMergeRecovery {
   constructor(private readonly deps: RecoveryDeps, private readonly files: JournalFiles) {}
 
-  recover(store: RecoveryStore, intent: TextMergeIntent, reservation: ContentReservation, snapshot: Snapshot) {
-    return this.withMerge(store, intent, reservation, io =>
-      wasmRuntime().replayMerge(io, mergeRemoteState(intent), snapshot));
-  }
-
-  preserveMergeBesideSource(
+  async preserveMergeBesideSource(
     store: RecoveryStore, intent: TextMergeIntent, merged: HashedBytes, reservation: ContentReservation,
   ) {
-    return this.withMerge(store, intent, reservation, io =>
-      wasmRuntime().preserveMerge(io, mergeRemoteState(intent), intent.path, merged.hash), merged);
+    const { io, base } = this.open(store, intent, reservation, merged);
+    try {
+      return await wasmRuntime().preserveMerge(io, base, intent.path, merged.hash);
+    } finally {
+      io.dispose();
+    }
   }
 
-  private withMerge(
-    store: RecoveryStore, intent: TextMergeIntent, reservation: ContentReservation,
-    work: (io: MergeIO) => Promise<boolean>, prepared?: HashedBytes,
-  ) {
+  open(store: RecoveryStore, intent: TextMergeIntent, reservation: ContentReservation, prepared?: HashedBytes) {
     const { entryId, mutation, staged } = intent;
     let disk: HashedBytes | null = null;
-    return this.files.withJournal(store, mergeRemoteState(intent), io => work({
-      ...io,
+    let merged = prepared;
+    const readMerged = async () => {
+      if (merged) return merged;
+      if (!staged) throw new Error("Missing staged merge");
+      const bytes = await this.files.readStaged(staged.mergedCiphertext, mutation.blobId, mutation.hash);
+      merged = { bytes, hash: mutation.hash };
+      return merged;
+    };
+    const base = mergeRemoteState(intent);
+    const io: MergeIO & { dispose(): void } = {
+      ...this.files.writer(store, base),
       source: async path => {
         const owner = await store.getLocalStateByPath(path);
         disk = owner && owner.entryId !== entryId ? null : await this.files.readFile(path, reservation);
         return disk?.hash ?? null;
       },
-      copy: async () => {
-        let content = prepared;
-        if (!content) {
-          if (!staged) throw new Error("Missing staged merge");
-          const bytes = await this.files.readStaged(staged.mergedCiphertext, mutation.blobId, mutation.hash);
-          content = { bytes, hash: mutation.hash };
-        }
-        return this.files.saveRecoveryCopy(intent, mutation.createdAt, content, reservation);
-      },
-      repairMerge: async check => {
+      copy: async () => this.files.saveRecoveryCopy(intent, mutation.createdAt, await readMerged(), reservation),
+      mergeBytes: async check => {
         if (!staged) throw new Error("Missing staged merge");
-        return this.recoverInterruptedWrite(intent, staged, check ? disk : null, reservation);
+        reservation.retain((staged.sourceCiphertext.length + staged.mergedCiphertext.length) * 4);
+        const received = (await readMerged()).bytes;
+        if (!check || !disk || this.deps.vaultAdapter.canCompareTextForWrite?.(disk.bytes, intent.path) === false) {
+          return { disk: null };
+        }
+        const previous = await this.files.readStaged(staged.sourceCiphertext, staged.sourceBlobId, intent.sourceHash);
+        return { disk: disk.bytes, previous, received };
+      },
+      backup: async () => {
+        await this.files.saveRecoveryCopy(intent, mutation.createdAt, requireDisk(disk), reservation);
+      },
+      replaceDisk: async path => {
+        const replacement = (await readMerged()).bytes;
+        if (!await replaceVaultTextIfUnchanged(this.deps.vaultAdapter, path, requireDisk(disk).bytes, replacement)) {
+          throw new LocalFilesChangedError([path]);
+        }
       },
       markInstalled: () => store.textMerges.put({ ...intent, installed: true }),
       commitMerge: () => commitTextMerge(store, intent),
-    }));
-  }
-
-  private async recoverInterruptedWrite(
-    intent: TextMergeIntent, staged: NonNullable<TextMergeIntent["staged"]>,
-    disk: HashedBytes | null, reservation: ContentReservation,
-  ): Promise<boolean> {
-    const { mutation, path } = intent;
-    const { sourceBlobId, sourceCiphertext, mergedCiphertext } = staged;
-    reservation.retain((sourceCiphertext.length + mergedCiphertext.length) * 4);
-    const merged = await this.files.readStaged(mergedCiphertext, mutation.blobId, mutation.hash);
-    if (disk && this.deps.vaultAdapter.canCompareTextForWrite?.(disk.bytes, path) !== false) {
-      const source = await this.files.readStaged(sourceCiphertext, sourceBlobId, intent.sourceHash);
-      if (isInterruptedWrite(disk.bytes, source, merged)) {
-        // The prefix could itself be a user's edit. Preserve it before repairing.
-        await this.files.saveRecoveryCopy(intent, intent.mutation.createdAt, disk, reservation);
-        if (!await replaceVaultTextIfUnchanged(this.deps.vaultAdapter, path, disk.bytes, merged)) {
-          throw new LocalFilesChangedError([path]);
-        }
-        return true;
-      }
-    }
-    // The write outcome is ambiguous. Leave the current file (or deletion)
-    // in place and preserve the complete merge, including the local input.
-    await this.files.saveRecoveryCopy(intent, intent.mutation.createdAt, { bytes: merged, hash: mutation.hash }, reservation);
-    return false;
+    };
+    return { io, base };
   }
 }

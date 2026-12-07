@@ -27,7 +27,7 @@ describe("Reconcile queueing", () => {
     if (source === "event") {
       // A host can pass a file object as the stat. Only its numeric fields belong in Wasm.
       const hostFile = { ...file, toJSON() { throw new Error("Unexpected file serialization"); } };
-      await createRecorder(store).recordUpsertFromFile(path, file.readBytes, hostFile);
+      await createRecorder(store).edit(path, file.readBytes, hostFile);
     } else {
       await createReconcileService(store, { scanner: scanFiles(file) }).reconcileOnce();
     }
@@ -293,7 +293,7 @@ describe("Reconcile queueing", () => {
     await store.upsertEntry(syncedEntry({ ...testFile("renamed", oldPath), revision: 4, hash: renamedHash }));
     await putTestBaseBlob(store, { blobId: "blob-renamed", hash: renamedHash, bytes: renamedBytes });
     const recorder = createRecorder(store);
-    await recorder.recordRename(oldPath, nextPath, renamedBytes);
+    await recorder.rename(oldPath, nextPath, renamedBytes);
 
     const service = createReconcileService(store, {
       scanner: scanFiles(localFile(oldPath, newBytes), localFile(nextPath, renamedBytes)),

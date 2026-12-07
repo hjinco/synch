@@ -884,7 +884,7 @@ describe("SyncRuntime", () => {
         updatedAt: 10,
       }),
     );
-    await createRecorder(store).recordUpsert(`${CONFIG_DIR}/app.json`, localBytes);
+    await createRecorder(store).edit(`${CONFIG_DIR}/app.json`, localBytes);
     const queued = await store.getLocalStateById("entry-config");
     if (!queued) throw new Error("Missing local config edit");
     await store.applyLocalState({ ...queued, updatedAt: 11 });

@@ -15,11 +15,17 @@ export interface PathIO extends MutationIO {
   decrypt(pending: Pick<PendingMutationRow, "entryId" | "op" | "baseRevision" | "blobId" | "encryptedMetadata">): Promise<string>;
 }
 
-export type LocalEvent =
-  | { kind: "delete"; localOnly: boolean }
-  | { kind: "write"; hash: string; stat: LocalFileStat | null; oldPath?: string; duringPull: boolean };
+export type Change =
+  | { operation: "create" | "modify" | "delete" | "pull" }
+  | { operation: "rename"; oldPath: string; fromIncluded: boolean; hasFile: boolean };
+
+export type Observed = "ignored" | "untracked-delete" |
+  { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
 
 export interface EventIO extends PathIO {
+  suppressed(path: string): boolean;
+  reserve(): Promise<void>;
+  read(): Promise<{ hash: string; stat: LocalFileStat | null } | null>;
   localAt(path: string): Promise<LocalSyncEntryRow | null>;
   local(id: string): Promise<LocalSyncEntryRow | null>;
   visible(path: string): Promise<string | null>;
@@ -45,8 +51,9 @@ export interface ScanIO extends PathIO {
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
   hash(handle: number): Promise<string>;
-  stage(atomic: boolean, updates: SyncReconcileEntryUpdate[]): Promise<void>;
-  commit(excluded: string[]): Promise<void>;
+  checkRules(): void;
+  clearLocal(id: string): Promise<void>;
+  applyBatch(updates: SyncReconcileEntryUpdate[]): Promise<void>;
 }
 export interface ScanOptions {
   lookup: boolean;

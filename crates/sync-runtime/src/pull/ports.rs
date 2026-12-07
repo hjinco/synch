@@ -71,10 +71,3 @@ pub trait Workspace: Listing {
         application: &Application,
     ) -> Result<AppliedFiles, Self::Error>;
 }
-
-pub trait Journal {
-    type Error;
-    async fn restore_files(&self) -> Result<(), Self::Error>;
-    async fn intents(&self) -> Result<Vec<String>, Self::Error>;
-    async fn replay(&self, id: &str) -> Result<(), Self::Error>;
-}

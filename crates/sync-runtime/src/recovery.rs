@@ -303,6 +303,10 @@ impl Merge {
     }
 }
 
+mod write;
+pub use write::*;
+mod journal;
+pub use journal::*;
 mod replay;
 pub use replay::*;
 #[cfg(test)]

@@ -3,7 +3,7 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createReconcileService, localFile, scanFiles } from "./reconcile-helpers";
-import { withSyncState } from "../../state/coordination";
+import { observePath } from "./event-helpers";
 import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession } from "./helpers";
 
@@ -172,7 +172,7 @@ it("invalidates an earlier delete if its path changes while checking the rest of
   const push = createPushService(store, {
     deleteVerification: {
       lookupFile: async path => {
-        if (first) await withSyncState(store, { paths: [first] }, async () => {});
+        if (first) await observePath(store, first);
         else first = path;
         return null;
       },
@@ -200,7 +200,7 @@ it("keeps the delete watch across the async return from verification to dispatch
       // The last upload policy check runs after verification, immediately
       // before dispatch. The writer is still discovering the path owner.
       if (verifying && !change) {
-        change = withSyncState(store, { paths: [file.path] }, async () => {});
+        change = observePath(store, file.path);
       }
       return false;
     },

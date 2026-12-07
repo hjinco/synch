@@ -794,34 +794,3 @@ fn older_authenticated_revision_is_rejected_in_both_modes() {
         assert!(v.downloads.borrow().is_empty());
     }
 }
-#[test]
-fn failed_journal_replay_stops_before_the_next_intent() {
-    struct Log(RefCell<Vec<String>>);
-    impl Journal for Log {
-        type Error = String;
-        async fn restore_files(&self) -> Result<()> {
-            self.0.borrow_mut().push("restore".into());
-            Ok(())
-        }
-        async fn intents(&self) -> Result<Vec<String>> {
-            Ok(vec!["a".into(), "b".into(), "c".into()])
-        }
-        async fn replay(&self, id: &str) -> Result<()> {
-            self.0.borrow_mut().push(id.into());
-            if id == "b" {
-                Err("interrupted".into())
-            } else {
-                Ok(())
-            }
-        }
-    }
-    let log = Log(RefCell::default());
-    assert_eq!(
-        recover_pending_writes(&log)
-            .now_or_never()
-            .unwrap()
-            .unwrap_err(),
-        "interrupted"
-    );
-    assert_eq!(*log.0.borrow(), ["restore", "a", "b"])
-}

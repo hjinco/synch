@@ -10,7 +10,7 @@ import { queueMutation, syncedEntry, testFile } from "../../test-support/fixture
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
 
-describe("SyncEventRecorder synced entries", () => {
+describe("local event synced entries", () => {
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
     const directory = await fs.mkdtemp(join(tmpdir(), "synch-rename-"));
     onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
@@ -25,11 +25,11 @@ describe("SyncEventRecorder synced entries", () => {
     const current = () => ({ path, size, mtime: 1 });
     const read = vi.fn(() => fs.readFile(resolve(path)));
     const held = await runtime.reserve(1);
-    const first = recorder.recordRenameFromFile("a.bin", path, read, current(), current);
+    const first = recorder.rename("a.bin", path, read, current(), current);
     await fs.rename(resolve(path), resolve("c.bin"));
     path = "c.bin";
     if (edited) await fs.appendFile(resolve(path), "external edit");
-    const second = recorder.recordRenameFromFile("b.bin", path, read, current(), current);
+    const second = recorder.rename("b.bin", path, read, current(), current);
     held.release();
     await Promise.all([first, second]);
     expect(read).not.toHaveBeenCalled();
@@ -47,7 +47,7 @@ describe("SyncEventRecorder synced entries", () => {
     await queueMutation(store, { ...file, mutationId: "queued", baseRevision: 7, hash: "hash-1" });
     const before = await store.getEntryStateById(file.entryId);
     const recorder = createRecorder(store, { getRemoteVaultKey: () => { throw new Error("vault locked"); } });
-    await expect(recorder.recordDelete(file.path)).rejects.toThrow("vault locked");
+    await expect(recorder.delete(file.path)).rejects.toThrow("vault locked");
     expect(await store.getEntryStateById(file.entryId)).toEqual(before);
   });
 
@@ -56,7 +56,7 @@ describe("SyncEventRecorder synced entries", () => {
 
     await store.upsertEntry(syncedEntry({ ...testFile("1", "Folder/file.md"), revision: 7, hash: "hash-1" }));
 
-    await recorder.recordDelete("Folder/file.md");
+    await recorder.delete("Folder/file.md");
 
     expect(await store.getEntryById("entry-1")).toEqual({
       entryId: "entry-1",
@@ -89,7 +89,7 @@ describe("SyncEventRecorder synced entries", () => {
     const path = "Folder/\uFFFD.md";
     const entry = syncedEntry({ ...testFile("safe", path), revision: 7, hash: "original" });
     await store.upsertEntry(entry);
-    await expect(createRecorder(store).recordDelete("Folder/\uD800.md")).rejects.toThrow("Invalid Unicode");
+    await expect(createRecorder(store).delete("Folder/\uD800.md")).rejects.toThrow("Invalid Unicode");
     expect(await store.getEntryById(entry.entryId)).toEqual(entry);
     expect(await store.listDirtyEntries()).toEqual([]);
   });
@@ -106,8 +106,8 @@ describe("SyncEventRecorder synced entries", () => {
     await store.upsertEntry(syncedEntry({ ...testFile("renamed", oldPath), revision: 4, hash: renamedHash }));
     await putTestBaseBlob(store, { blobId: "blob-renamed", hash: renamedHash, bytes: renamedBytes });
 
-    await expect(recorder.recordRename(oldPath, nextPath, renamedBytes)).resolves.toBe(true);
-    await expect(recorder.recordUpsert(oldPath, newBytes)).resolves.toBe(true);
+    await expect(recorder.rename(oldPath, nextPath, renamedBytes)).resolves.toBe(true);
+    await expect(recorder.edit(oldPath, newBytes)).resolves.toBe(true);
 
     expect(await store.getEntryByPath(nextPath)).toMatchObject({
       entryId: "entry-renamed",
@@ -151,7 +151,7 @@ describe("SyncEventRecorder synced entries", () => {
       path: "Folder/file.md",
     });
 
-    await expect(recorder.recordUpsert("Folder/file.md", bytes)).resolves.toBe(true);
+    await expect(recorder.edit("Folder/file.md", bytes)).resolves.toBe(true);
 
     const pending = await store.getDirtyEntryMutation("entry-1");
     expect(pending).toMatchObject({
@@ -183,7 +183,7 @@ describe("SyncEventRecorder synced entries", () => {
     });
 
     await expect(
-      recorder.recordUpsert("Folder/file.md", bytes, { mtime: 10, size: bytes.byteLength }),
+      recorder.edit("Folder/file.md", bytes, { mtime: 10, size: bytes.byteLength }),
     ).resolves.toBe(true);
 
     const pending = await store.listDirtyEntries();
@@ -244,7 +244,7 @@ describe("SyncEventRecorder synced entries", () => {
       path: "Folder/late.md",
     });
 
-    await expect(recorder.recordUpsert("Folder/late.md", bytes)).resolves.toBe(true);
+    await expect(recorder.edit("Folder/late.md", bytes)).resolves.toBe(true);
 
     const pending = await store.getDirtyEntryMutation("entry-late");
     expect(pending).toMatchObject({ entryId: "entry-late", op: "upsert", baseRevision: 7, hash });

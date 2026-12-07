@@ -1,5 +1,5 @@
 // Individual operations for host adapter integration tests.
-export { SyncEventRecorder } from "../runtime/local-events";
+export { testEvents } from "./events";
 export { SyncBlobClient } from "../remote/transfer/blob-client";
 export { SyncRealtimeClient } from "../remote/realtime/client";
 export { type SyncRealtimeSession } from "../remote/realtime/protocol";

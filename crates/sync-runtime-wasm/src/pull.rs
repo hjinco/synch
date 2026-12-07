@@ -190,20 +190,3 @@ methods!(Workspace {
         self.failed(error, encode(files)?)
     }
 );
-
-methods!(Journal {
-    restore_files => restoreFiles() -> ();
-    intents() -> Vec<String>;
-    replay(id: &str) -> ();
-}
-    type Error = JsValue;
-);
-
-#[wasm_bindgen(typescript_custom_section)]
-const PULL: &str = r#"
-export function recoverPendingWrites(io: {restoreFiles(): Promise<void>; intents(): Promise<string[]>; replay(id: string): Promise<void>}): Promise<void>;
-"#;
-#[wasm_bindgen(js_name=recoverPendingWrites,skip_typescript)]
-pub async fn replay(io: Io) -> Result<(), JsValue> {
-    recover_pending_writes(&io).await
-}

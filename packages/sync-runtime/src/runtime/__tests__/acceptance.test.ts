@@ -1,8 +1,8 @@
 import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createDeferred } from "../../test-support/clock/deferred";
-import { queueMutation, queueNewFile } from "../../test-support/fixtures/sync";
-import { withSyncState } from "../../state/coordination";
+import { queueMutation, queueNewFile, syncedEntry } from "../../test-support/fixtures/sync";
+import { observePath } from "./event-helpers";
 import * as crypto from "../../crypto/crypto";
 import { createPushService, createPushSession } from "./helpers";
 
@@ -32,6 +32,7 @@ it("joins concurrent rebases before returning the original rejection and releasi
       entryId, mutationId: version + entryId, path: entryId + ".md", op: "delete", blobId: null, hash: null,
     });
   }
+  await store.upsertEntry(syncedEntry({ entryId: "a", path: "a.md", blobId: "base", hash: "base" }));
   await queue("sent");
   const failure = new Error("authentication failed");
   const gate = createDeferred();
@@ -62,7 +63,7 @@ it("joins concurrent rebases before returning the original rejection and releasi
   });
   const rejected = expect(createPushService(store).pushPendingMutations(session)).rejects.toBe(failure);
   await started.promise;
-  const next = withSyncState(store, { entryIds: ["a"] }, async () => { events.push("unlocked"); });
+  const next = observePath(store, "a.md", async () => { events.push("unlocked"); });
   gate.resolve();
   await Promise.all([rejected, next]);
   expect(events).toEqual(["decrypted", "unlocked"]);

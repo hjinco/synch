@@ -1,4 +1,4 @@
-import type { LocalSyncEntryRow, PendingMutationRow, SyncReconcileEntryUpdate } from "../store/records";
+import type { RemoteSyncEntryRow, LocalSyncEntryRow, PendingMutationRow, SyncReconcileEntryUpdate } from "../store/records";
 import type { MutationIO } from "./local-ports";
 
 export interface Snapshot {
@@ -21,19 +21,56 @@ export interface JournalIO extends MutationIO {
   notify(): Promise<void>;
 }
 
-export interface DownloadIO extends JournalIO {
+interface RepairIO extends JournalIO {
+  backup(path: string): Promise<void>;
+  replaceDisk(path: string): Promise<void>;
+}
+
+interface WriteBytes {
+  previous: Uint8Array;
+  received: Uint8Array;
+}
+
+export interface DownloadIO extends RepairIO {
   disk(path: string): Promise<string | null>;
   moved(): Promise<boolean>;
   otherOwner(path: string): Promise<boolean>;
-  repair(path: string, restorePrevious: boolean, write: "verify-partial" | "replace" | "replace-renamed-source"): Promise<boolean>;
+  downloadBytes(path: string, restorePrevious: boolean): Promise<WriteBytes & {
+    disk: Uint8Array | null;
+    readonly compare: boolean;
+    desired: boolean;
+  }>;
+  displace(path: string, restorePrevious: boolean): Promise<void>;
+  createDisk(path: string): Promise<void>;
+  discardStage(): Promise<void>;
   cache(): Promise<void>;
   clear(): Promise<void>;
 }
 
-export interface MergeIO extends JournalIO {
+export interface MergeIO extends RepairIO {
   source(path: string): Promise<string | null>;
   copy(): Promise<boolean>;
-  repairMerge(checkPartial: boolean): Promise<boolean>;
+  mergeBytes(checkPartial: boolean): Promise<{ disk: null } | (WriteBytes & { disk: Uint8Array })>;
   markInstalled(): Promise<void>;
   commitMerge(): Promise<void>;
+}
+
+export interface RecoveryIO {
+  restoreFiles(): Promise<void>;
+  intents(): Promise<string[]>;
+  reserveReplay(): Promise<void>;
+  releaseReplay(): void;
+  load(id: string): Promise<{ path: string; localPath?: string; journalId?: string } | null>;
+  skipPath(path: string): Promise<boolean>;
+  openReplay(): Promise<{ base: RemoteSyncEntryRow; snapshot: Snapshot; io: DownloadIO | MergeIO }>;
+  discard(journal: string): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
+export interface Destination {
+  replace(): Promise<boolean>;
+  create(): Promise<boolean>;
+  unchanged(expected: string | null): Promise<boolean>;
+  write(): Promise<void>;
+  cancel(): Promise<void>;
 }

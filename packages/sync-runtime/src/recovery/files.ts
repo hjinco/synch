@@ -9,17 +9,13 @@ import type { RemoteSyncEntryRow, TextMergeIntent } from "../store/records";
 import { writeVaultBinaryIfAbsent } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
 
-/** A write may truncate the destination first, or overwrite a prefix in-place. */
-export function isInterruptedWrite(disk: Uint8Array, source: Uint8Array, merged: Uint8Array): boolean {
-  let prefix = 0;
-  while (prefix < disk.length && prefix < merged.length && disk[prefix] === merged[prefix]) prefix++;
-  if (prefix === disk.length) return disk.length < merged.length;
-  if (!prefix || disk.length !== source.length) return false;
-  return disk.subarray(prefix).every((value, index) => value === source[prefix + index]);
-}
-
 export function journalBytes(value: string | Uint8Array): Uint8Array {
   return typeof value === "string" ? decodeBase64(value) : value;
+}
+
+export function requireDisk(disk: HashedBytes | null): HashedBytes {
+  if (!disk) throw new Error("Missing original file during write recovery.");
+  return disk;
 }
 
 export class JournalFiles {
@@ -96,19 +92,14 @@ export class JournalFiles {
     }
   }
 
-  async withJournal<T>(store: RecoveryStore, base: RemoteSyncEntryRow, work: (io: JournalIO) => Promise<T>) {
-    const io = localIO(() => this.deps.getRemoteVaultKey(), this.deps.vaultAdapter);
-    try {
-      return await work({
-        ...io,
-        excluded: path => this.isExcluded(path),
-        saveRemote: () => store.applyRemoteState(base),
-        saveUpdate: update => store.applyReconcileEntryUpdates([update]),
-        installed: path => store.upsertEntry({ ...base, localMtime: null, localSize: null }, path),
-        notify: async () => { this.deps.onLocalMutationQueued?.(); },
-      });
-    } finally {
-      io.dispose();
-    }
+  writer(store: RecoveryStore, base: RemoteSyncEntryRow): JournalIO & { dispose(): void } {
+    return {
+      ...localIO(() => this.deps.getRemoteVaultKey(), this.deps.vaultAdapter),
+      excluded: path => this.isExcluded(path),
+      saveRemote: () => store.applyRemoteState(base),
+      saveUpdate: update => store.applyReconcileEntryUpdates([update]),
+      installed: path => store.upsertEntry({ ...base, localMtime: null, localSize: null }, path),
+      notify: async () => { this.deps.onLocalMutationQueued?.(); },
+    };
   }
 }

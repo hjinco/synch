@@ -11,6 +11,8 @@ pub trait JournalWrite: Writer {
     async fn save_update(&self, update: Update) -> Result<(), Self::Error>;
     async fn installed(&self, path: &str) -> Result<(), Self::Error>;
     async fn notify(&self) -> Result<(), Self::Error>;
+    async fn backup(&self, path: &str) -> Result<(), Self::Error>;
+    async fn replace_disk(&self, path: &str) -> Result<(), Self::Error>;
 }
 
 #[allow(async_fn_in_trait)]
@@ -18,12 +20,15 @@ pub trait DownloadIo: JournalWrite {
     async fn disk(&self, path: &str) -> Result<Option<String>, Self::Error>;
     async fn moved(&self) -> Result<bool, Self::Error>;
     async fn other_owner(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn repair(
+    async fn inspect(
         &self,
         path: &str,
         restore_previous: bool,
-        write: Write,
-    ) -> Result<bool, Self::Error>;
+        check_partial: bool,
+    ) -> Result<Repair, Self::Error>;
+    async fn displace(&self, path: &str, restore_previous: bool) -> Result<(), Self::Error>;
+    async fn create_disk(&self, path: &str) -> Result<(), Self::Error>;
+    async fn discard_stage(&self) -> Result<(), Self::Error>;
     async fn cache(&self) -> Result<(), Self::Error>;
     async fn clear(&self) -> Result<(), Self::Error>;
 }
@@ -32,7 +37,7 @@ pub trait DownloadIo: JournalWrite {
 pub trait MergeIo: JournalWrite {
     async fn source(&self, path: &str) -> Result<Option<String>, Self::Error>;
     async fn copy(&self) -> Result<bool, Self::Error>;
-    async fn repair_merge(&self, check_partial: bool) -> Result<bool, Self::Error>;
+    async fn partial_merge(&self, check_partial: bool) -> Result<bool, Self::Error>;
     async fn mark_installed(&self) -> Result<(), Self::Error>;
     async fn commit_merge(&self) -> Result<(), Self::Error>;
 }
@@ -66,6 +71,49 @@ async fn rebase<I: JournalWrite>(
     io.save_update(update.into()).await
 }
 
+pub enum Repair {
+    IndependentEdit,
+    CompareText,
+    Create,
+    Remove,
+}
+
+async fn repair_download<I: DownloadIo>(
+    io: &I,
+    path: &str,
+    exists: bool,
+    restore: bool,
+    write: Write,
+) -> Result<bool, I::Error> {
+    if write == Write::None {
+        return Ok(true);
+    }
+    let repair = io
+        .inspect(path, restore, write == Write::VerifyPartial)
+        .await?;
+    match repair {
+        Repair::IndependentEdit => return Ok(false),
+        Repair::CompareText => {
+            if write != Write::ReplaceRenamedSource {
+                io.backup(path).await?;
+            }
+            io.replace_disk(path).await?;
+        }
+        Repair::Create | Repair::Remove => {
+            // Move the live file before replacing it. A concurrent editor may
+            // have saved a newer version since we inspected the bytes.
+            if exists {
+                io.displace(path, restore).await?;
+            }
+            if matches!(repair, Repair::Create) {
+                io.create_disk(path).await?;
+            }
+            io.discard_stage().await?;
+        }
+    }
+    Ok(true)
+}
+
 /// False leaves the journal in place when a watcher moved the file outside selection.
 pub async fn replay_download<I: DownloadIo>(
     io: &I,
@@ -95,7 +143,7 @@ pub async fn replay_download<I: DownloadIo>(
     else {
         return Ok(true);
     };
-    if write != Write::None && !io.repair(path, restore_previous, write).await? {
+    if !repair_download(io, path, disk.is_some(), restore_previous, write).await? {
         return Ok(true);
     }
     match after {
@@ -157,14 +205,23 @@ pub async fn replay_merge<I: MergeIo>(
         MergeAction::Preserve => {
             preserve(io, base, path, &run.merged_hash).await?;
         }
+        MergeAction::Rebase => rebase(io, base, path, disk.as_deref()).await?,
         MergeAction::Commit => io.commit_merge().await?,
-        MergeAction::CheckPartial | MergeAction::SaveMerged
-            if io.repair_merge(action == MergeAction::CheckPartial).await? =>
-        {
-            io.mark_installed().await?;
-            io.commit_merge().await?;
+        MergeAction::CheckPartial | MergeAction::SaveMerged => {
+            if io
+                .partial_merge(action == MergeAction::CheckPartial)
+                .await?
+            {
+                // Even a matching prefix can be an independent edit.
+                io.backup(path).await?;
+                io.replace_disk(path).await?;
+                io.mark_installed().await?;
+                io.commit_merge().await?;
+            } else {
+                io.copy().await?;
+                rebase(io, base, path, disk.as_deref()).await?;
+            }
         }
-        _ => rebase(io, base, path, disk.as_deref()).await?,
     }
     io.notify().await?;
     Ok(true)

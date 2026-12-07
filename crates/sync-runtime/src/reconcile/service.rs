@@ -54,8 +54,11 @@ pub trait Scan: Paths {
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
     async fn hash(&self, handle: usize) -> Result<String, Self::Error>;
-    async fn stage(&self, atomic: bool, updates: &[Update]) -> Result<(), Self::Error>;
-    async fn commit(&self, excluded: Vec<String>) -> Result<(), Self::Error>;
+    type Batch;
+    fn prepare(&self, updates: &[Update]) -> Result<Self::Batch, Self::Error>;
+    fn check_rules(&self) -> Result<(), Self::Error>;
+    async fn clear_local(&self, id: &str) -> Result<(), Self::Error>;
+    async fn apply_batch(&self, batch: Self::Batch) -> Result<(), Self::Error>;
 }
 
 const BATCH: usize = 500;
@@ -99,6 +102,7 @@ impl Changes {
         mut self,
         io: &S,
         watch: &Watch,
+        writing: &std::cell::Cell<bool>,
         entries: &[Entry],
     ) -> Result<Vec<(String, String)>, S::Error> {
         let mut remaining = vec![];
@@ -126,12 +130,14 @@ impl Changes {
         self.baselines
             .retain(|u| self.positions.contains_key(&u.entry_id));
         if !remaining.is_empty() || !self.baselines.is_empty() {
-            // Bound serialization while keeping all displaced owners in one transaction.
-            for chunk in self.baselines.chunks(BATCH) {
-                io.stage(true, chunk).await?;
+            // Prepare every batch before taking the lock or modifying the store.
+            // Displaced path owners must be restored in a single transaction.
+            let mut batches = vec![];
+            if !self.baselines.is_empty() {
+                batches.push(io.prepare(&self.baselines)?);
             }
             for chunk in remaining.chunks(BATCH) {
-                io.stage(false, chunk).await?;
+                batches.push(io.prepare(chunk)?);
             }
             let updates = self.baselines.iter().chain(&remaining);
             let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
@@ -145,7 +151,14 @@ impl Changes {
                 paths,
             };
             let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
-            io.commit(self.excluded).await?;
+            io.check_rules()?;
+            writing.set(true);
+            for id in self.excluded {
+                io.clear_local(&id).await?;
+            }
+            for batch in batches {
+                io.apply_batch(batch).await?;
+            }
         }
         Ok(self.canceled)
     }
@@ -181,6 +194,15 @@ pub async fn reconcile<S: Scan>(
     io: &S,
     options: Options,
     watch: Watch,
+) -> Result<Summary, S::Error> {
+    attempt(io, options, watch, &std::cell::Cell::new(false)).await
+}
+
+pub(crate) async fn attempt<S: Scan>(
+    io: &S,
+    options: Options,
+    watch: Watch,
+    writing: &std::cell::Cell<bool>,
 ) -> Result<Summary, S::Error> {
     let mut files = owners::Files::default();
     let mut offset = 0;
@@ -319,6 +341,6 @@ pub async fn reconcile<S: Scan>(
             changes.clear(e, false);
         }
     }
-    summary.canceled_deletes = changes.persist(io, &watch, &entries).await?;
+    summary.canceled_deletes = changes.persist(io, &watch, writing, &entries).await?;
     Ok(summary)
 }

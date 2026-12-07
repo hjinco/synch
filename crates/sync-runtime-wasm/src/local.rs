@@ -32,6 +32,10 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 #[wasm_bindgen]
 extern "C" {
     pub type Io;
+    #[wasm_bindgen(method,catch,js_name=checkRules)]
+    fn check_rules(this: &Io) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,catch,js_name=applyBatch)]
+    async fn apply_batch(this: &Io, batch: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -80,20 +84,58 @@ methods!(Scan {
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
     hash(handle: usize) -> String;
-    stage(atomic: bool, updates: &[Update]) -> ();
-    commit(excluded: Vec<String>) -> ();
+    clear_local => clearLocal(id: &str) -> ();
 }
+    type Batch = JsValue;
+    fn prepare(&self, updates: &[Update]) -> Result<JsValue, JsValue> {
+        // Bound each JSON conversion even when a rename cycle spans many files.
+        const LIMIT: usize = 500;
+        if updates.len() <= LIMIT { return encode(updates); }
+        let parts = js_sys::Array::new();
+        for chunk in updates.chunks(LIMIT) { parts.push(&encode(chunk)?); }
+        Ok(parts.flat(1).into())
+    }
+    fn check_rules(&self) -> Result<(), JsValue> { self.check_rules() }
+    async fn apply_batch(&self, batch: JsValue) -> Result<(), JsValue> {
+        self.apply_batch(batch).await.map(drop)
+    }
     fn stale(&self) -> JsValue { self.stale() }
     fn included(&self, path: &str) -> Result<bool, JsValue> { self.included(path) }
     fn device(&self, path: &str) -> Result<bool, JsValue> { self.device(path) }
     fn fold(&self, path: &str) -> Result<String, JsValue> { self.fold(path) }
 );
 
-#[wasm_bindgen(typescript_custom_section)]
-const LOCAL: &str = r#"
-export function recordLocal(io: import('./local-ports').EventIO, path: string, event: import('./local-ports').LocalEvent): Promise<boolean>;
-"#;
-#[wasm_bindgen(js_name=recordLocal,skip_typescript)]
-pub async fn record_local(io: Io, path: String, event: JsValue) -> Result<bool, JsValue> {
-    events::record(&io, &path, decode(event)?).await
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch)]
+    fn suppressed(this: &Io, path: &str) -> Result<bool, JsValue>;
+}
+methods!(Observer {
+    reserve() -> ();
+    read() -> Option<events::Content>;
+}
+    fn suppressed(&self, path: &str) -> Result<bool, JsValue> { self.suppressed(path) }
+);
+use events::Observer;
+
+#[wasm_bindgen(js_name=observeChange,unchecked_return_type="Promise<import('./local-ports').Observed>")]
+pub fn observe_change(
+    state: &crate::coordinator::StateCoordinator,
+    store: crate::coordinator::Io,
+    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').EventIO")] io: Io,
+    path: String,
+    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').Change")] change: JsValue,
+    local_only: bool,
+) -> Result<js_sys::Promise, JsValue> {
+    let work = events::observe(
+        state.0.clone(),
+        store,
+        io,
+        path,
+        decode(change)?,
+        local_only,
+    )?;
+    Ok(wasm_bindgen_futures::future_to_promise(async move {
+        encode(&work.await?)
+    }))
 }

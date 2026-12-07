@@ -8,40 +8,162 @@ methods!(JournalWrite {
     save_update => saveUpdate(update: Update) -> ();
     installed(path: &str) -> ();
     notify() -> ();
+    backup(path: &str) -> ();
+    replace_disk => replaceDisk(path: &str) -> ();
 });
 
 methods!(DownloadIo {
     disk(path: &str) -> Option<String>;
     moved() -> bool;
     other_owner => otherOwner(path: &str) -> bool;
-    repair(path: &str, restore: bool, write: Write) -> bool;
+    displace(path: &str, restore: bool) -> ();
+    create_disk => createDisk(path: &str) -> ();
+    discard_stage => discardStage() -> ();
     cache() -> ();
     clear() -> ();
-});
+}
+    async fn inspect(&self, path: &str, restore: bool, check: bool) -> Result<Repair, JsValue> {
+        let data = self.download_bytes(path, restore).await?;
+        if check && !partial(&data) {
+            return Ok(Repair::IndependentEdit);
+        }
+        if data.compare()? {
+            Ok(Repair::CompareText)
+        } else if data.desired() {
+            Ok(Repair::Create)
+        } else {
+            Ok(Repair::Remove)
+        }
+    }
+);
 
 methods!(MergeIo {
     source(path: &str) -> Option<String>;
     copy() -> bool;
-    repair_merge => repairMerge(check: bool) -> bool;
     mark_installed => markInstalled() -> ();
     commit_merge => commitMerge() -> ();
-});
+}
+    async fn partial_merge(&self, check: bool) -> Result<bool, JsValue> {
+        let data = self.merge_bytes(check).await?;
+        Ok(partial(&data))
+    }
+);
 
 #[wasm_bindgen(typescript_custom_section)]
 const RECOVERY: &str = r#"
-export function replayDownload(io: import('./recovery-ports').DownloadIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
-export function replayMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, snapshot: import('./recovery-ports').Snapshot): Promise<boolean>;
 export function preserveMerge(io: import('./recovery-ports').MergeIO, base: import('../store/records').RemoteSyncEntryRow, path: string, hash: string): Promise<boolean>;
 "#;
-#[wasm_bindgen(js_name=replayDownload,skip_typescript)]
-pub async fn download(io: Io, base: JsValue, snapshot: JsValue) -> Result<bool, JsValue> {
-    replay_download(&io, &decode(base)?, decode(snapshot)?).await
-}
-#[wasm_bindgen(js_name=replayMerge,skip_typescript)]
-pub async fn merge(io: Io, base: JsValue, snapshot: JsValue) -> Result<bool, JsValue> {
-    replay_merge(&io, &decode(base)?, decode(snapshot)?).await
-}
 #[wasm_bindgen(js_name=preserveMerge,skip_typescript)]
 pub async fn keep(io: Io, base: JsValue, path: String, hash: String) -> Result<bool, JsValue> {
     preserve(&io, &decode(base)?, &path, &hash).await
+}
+
+mod journal {
+    use super::{Header, JournalStore, Replay, decode, encode, recover};
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        pub type Io;
+        #[wasm_bindgen(method,catch,js_name=openReplay)]
+        async fn open_replay(this: &Io) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(method,js_name=releaseReplay)]
+        fn release_replay(this: &Io);
+    }
+
+    methods!(JournalStore {
+        restore_files => restoreFiles() -> ();
+        intents() -> Vec<String>;
+        reserve => reserveReplay() -> ();
+        load(id: &str) -> Option<Header>;
+        excluded => skipPath(path: &str) -> bool;
+        discard(journal: &str) -> ();
+        remove(id: &str) -> ();
+    }
+        type Error = JsValue;
+        type Replay = super::Io;
+        fn release(&self) { self.release_replay(); }
+        async fn open(&self) -> Result<Replay<super::Io>, JsValue> {
+            let value = self.open_replay().await?;
+            let get = |key: &str| js_sys::Reflect::get(&value, &key.into());
+            Ok(Replay {
+                io: get("io")?.unchecked_into(),
+                base: decode(get("base")?)?,
+                snapshot: decode(get("snapshot")?)?,
+            })
+        }
+    );
+
+    #[wasm_bindgen(js_name=recoverPendingWrites)]
+    pub async fn recover_pending_writes(
+        state: &crate::coordinator::StateCoordinator,
+        store: &crate::coordinator::Io,
+        #[wasm_bindgen(unchecked_param_type = "import('./recovery-ports').RecoveryIO")] io: Io,
+    ) -> Result<bool, JsValue> {
+        recover(&state.0, store, &io).await
+    }
+}
+
+struct Buffer(js_sys::Uint8Array);
+impl Bytes for Buffer {
+    fn size(&self) -> usize {
+        self.0.length() as usize
+    }
+    fn read(&self, offset: usize, dest: &mut [u8]) {
+        self.0
+            .subarray(offset as u32, (offset + dest.len()) as u32)
+            .copy_to(dest);
+    }
+}
+
+// Keep the buffers as JS references. Only the bounded comparison windows
+// cross into WASM, and only when the journal needs a partial-write check.
+#[wasm_bindgen]
+extern "C" {
+    type Buffers;
+    #[wasm_bindgen(method, getter, catch)]
+    fn compare(this: &Buffers) -> Result<bool, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn desired(this: &Buffers) -> bool;
+    #[wasm_bindgen(method, getter)]
+    fn disk(this: &Buffers) -> Option<js_sys::Uint8Array>;
+    #[wasm_bindgen(method, getter)]
+    fn previous(this: &Buffers) -> js_sys::Uint8Array;
+    #[wasm_bindgen(method, getter)]
+    fn received(this: &Buffers) -> js_sys::Uint8Array;
+    #[wasm_bindgen(method,catch,js_name=downloadBytes)]
+    async fn download_bytes(this: &Io, path: &str, restore: bool) -> Result<Buffers, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=mergeBytes)]
+    async fn merge_bytes(this: &Io, check: bool) -> Result<Buffers, JsValue>;
+}
+
+fn partial(data: &Buffers) -> bool {
+    let Some(disk) = data.disk() else {
+        return false;
+    };
+    interrupted(
+        &Buffer(disk),
+        &Buffer(data.previous()),
+        &Buffer(data.received()),
+    )
+}
+
+methods!(Destination {
+    replace() -> bool;
+    create() -> bool;
+    unchanged(expected: Option<&str>) -> bool;
+    write() -> ();
+    cancel() -> ();
+}
+    type Error = JsValue;
+);
+
+#[wasm_bindgen(js_name=installDownload)]
+pub async fn install_download(
+    #[wasm_bindgen(unchecked_param_type = "import('./recovery-ports').Destination")] io: Io,
+    #[wasm_bindgen(
+        unchecked_param_type = "{ expected: string | null; compare: boolean; create: boolean }"
+    )]
+    plan: JsValue,
+) -> Result<bool, JsValue> {
+    install(&io, decode(plan)?).await
 }

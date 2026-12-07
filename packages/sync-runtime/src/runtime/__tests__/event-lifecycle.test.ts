@@ -4,11 +4,11 @@ import { queueMutation, syncedEntry, testFile } from "../../test-support/fixture
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
 
-describe("SyncEventRecorder lifecycle", () => {
+describe("local event lifecycle", () => {
   it("coalesces create, modify, rename, and delete for an unsynced file", async ({ store }) => {
     const recorder = createRecorder(store);
 
-    await recorder.recordUpsert("Folder/file.md", encodeUtf8("draft v1"));
+    await recorder.edit("Folder/file.md", encodeUtf8("draft v1"));
     const createdEntry = await store.getEntryByPath("Folder/file.md");
     const createdPending = createdEntry ? await store.getDirtyEntryMutation(createdEntry.entryId) : null;
 
@@ -20,7 +20,7 @@ describe("SyncEventRecorder lifecycle", () => {
     expect(createdPending?.blobId).toBe(createdEntry?.blobId);
     expect(createdPending?.hash).toBe(createdEntry?.hash);
 
-    await recorder.recordUpsert("Folder/file.md", encodeUtf8("draft v2"));
+    await recorder.edit("Folder/file.md", encodeUtf8("draft v2"));
     const modifiedPending = createdEntry ? await store.getDirtyEntryMutation(createdEntry.entryId) : null;
     await expect(decryptPendingMetadata(modifiedPending)).resolves.toEqual({
       path: "Folder/file.md",
@@ -30,7 +30,7 @@ describe("SyncEventRecorder lifecycle", () => {
     expect(modifiedPending?.hash).toBe((await store.getEntryByPath("Folder/file.md"))?.hash);
     expect((await store.listDirtyEntries()).length).toBe(1);
 
-    await recorder.recordRename("Folder/file.md", "Folder/renamed.md", encodeUtf8("draft v2"));
+    await recorder.rename("Folder/file.md", "Folder/renamed.md", encodeUtf8("draft v2"));
     expect(await store.getEntryByPath("Folder/file.md")).toBeNull();
     expect(await store.getEntryByPath("Folder/renamed.md")).toEqual({
       entryId: createdEntry?.entryId,
@@ -52,7 +52,7 @@ describe("SyncEventRecorder lifecycle", () => {
     expect(renamedPending?.blobId).toBe((await store.getEntryByPath("Folder/renamed.md"))?.blobId);
     expect(renamedPending?.hash).toBe((await store.getEntryByPath("Folder/renamed.md"))?.hash);
 
-    await recorder.recordDelete("Folder/renamed.md");
+    await recorder.delete("Folder/renamed.md");
     expect(await store.getEntryByPath("Folder/renamed.md")).toBeNull();
     expect((await store.listDirtyEntries()).length).toBe(0);
   });
@@ -74,7 +74,7 @@ describe("SyncEventRecorder lifecycle", () => {
     });
     const recorder = createRecorder(store);
 
-    const changed = await recorder.recordRename("Folder/old-name-from-event.md", "Folder/file.md", bytes, {
+    const changed = await recorder.rename("Folder/old-name-from-event.md", "Folder/file.md", bytes, {
       mtime: 10,
       size: bytes.byteLength,
     });

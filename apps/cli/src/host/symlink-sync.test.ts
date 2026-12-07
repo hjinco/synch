@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, testPush, SyncEventRecorder } from "@synch/sync-runtime/testing/engine";
+import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, testPush, testEvents } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -346,25 +346,25 @@ it.each(["upsert", "delete"] as const)(
 it("does not propagate watcher deletes for remote-only excluded entries", async () => {
   await remote("linked/note.md", "excluded", 1);
   await pull().run();
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
     requireLocalStateForDelete: true,
   });
-  expect(await recorder.recordDelete("linked/note.md")).toBe(false);
+  expect(await recorder.delete("linked/note.md")).toBe(false);
   expect(await store.listDirtyEntries()).toEqual([]);
 });
 
 it("clears an already queued delete when its path becomes excluded", async () => {
   const row = await remote("linked/note.md", "excluded", 1);
   await store.upsertEntry(row);
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
   });
-  await recorder.recordDelete(row.path);
+  await recorder.delete(row.path);
   expect((await store.getLocalStateById(row.entryId))?.path).toBeNull();
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
   expect(await store.getDirtyEntryMutation(row.entryId)).toBeNull();
@@ -375,16 +375,16 @@ it("clears an already queued delete when its path becomes excluded", async () =>
 });
 
 it("continues uploading normal files when another queued upload becomes excluded", async () => {
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
   });
   const content = new TextEncoder().encode("local");
   // A mutation may have been queued before the link was installed.
-  await recorder.recordUpsert("linked/note.md", content);
+  await recorder.edit("linked/note.md", content);
   fs.writeFileSync(path.join(vault, "normal.md"), content);
-  await recorder.recordUpsert("normal.md", content);
+  await recorder.edit("normal.md", content);
   const uploadBlob = vi.fn(async () => {});
   const commitMutations = vi.fn(async (mutations) => ({
     cursor: 1,

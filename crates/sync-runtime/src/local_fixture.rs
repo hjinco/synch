@@ -86,3 +86,20 @@ impl<T: Logged> Paths for T {
         Ok(p.encrypted_metadata.clone())
     }
 }
+
+pub struct EmptyOwners;
+impl crate::coordinator::Store for EmptyOwners {
+    type Error = &'static str;
+    async fn owner(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    async fn path(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn stale(&self) -> Self::Error {
+        "stale"
+    }
+    fn changed(&self, error: &Self::Error) -> bool {
+        *error == "stale"
+    }
+}

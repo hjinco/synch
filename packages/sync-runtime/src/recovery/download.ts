@@ -1,5 +1,5 @@
 import { wasmRuntime } from "../wasm/runtime";
-import type { Snapshot } from "../wasm/recovery-ports";
+import type { DownloadIO, Snapshot } from "../wasm/recovery-ports";
 import type { HashedBytes } from "../content/content";
 import { isAutoMergeTextPath } from "../rules/text-merge-policy";
 import { downloadSizes } from "../content-storage/sizes";
@@ -18,7 +18,7 @@ import {
   writeVaultBytes,
 } from "../vault/vault-writer";
 import type { RecoveryDeps, RecoveryStore } from "./contracts";
-import { isInterruptedWrite, journalBytes, JournalFiles } from "./files";
+import { journalBytes, JournalFiles, requireDisk } from "./files";
 
 interface DownloadWrite {
   plan: {
@@ -57,27 +57,27 @@ export class DownloadRecovery {
       journalId, createdAt: Date.now(), source, target, pendingMutationId,
     });
     const vault = this.deps.vaultAdapter;
-    const installed = await transfer.run("write", async () => {
-      if (mergeSource !== undefined) return await replaceVaultTextIfUnchanged(vault, path, mergeSource, bytes);
-      if (!source && vault.writeBytesIfAbsent) return await writeVaultBinaryIfAbsent(vault, path, bytes, journalId);
-      if (text && this.canReplaceText(path, text, bytes)) {
-        return await replaceVaultTextIfUnchanged(vault, path, text, bytes);
-      }
-      // Check again after persisting the journal; editors do not hold sync's state lock.
-      try {
-        if (await this.files.readHash(path, reservation) !== expectedHash) return false;
-      } catch (error) {
-        // No write has started. Discard this intent before replanning the changed file.
-        if (error instanceof LocalFilesChangedError) return false;
-        throw error;
-      }
-      await writeVaultBytes(vault, path, bytes);
-      return true;
-    }, (written) => written);
-    if (!installed) {
-      await store.textMerges.remove(entryId);
-      throw new LocalFilesChangedError([path]);
-    }
+    const installed = await transfer.run("write", () => {
+      const compare = mergeSource ?? (text && this.canReplaceText(path, text, bytes) ? text : undefined);
+      return wasmRuntime().installDownload({
+        replace: () => {
+          if (compare === undefined) throw new Error("Missing comparison source.");
+          return replaceVaultTextIfUnchanged(vault, path, compare, bytes);
+        },
+        create: () => writeVaultBinaryIfAbsent(vault, path, bytes, journalId),
+        unchanged: async expected => {
+          try {
+            return await this.files.readHash(path, reservation) === expected;
+          } catch (error) {
+            if (error instanceof LocalFilesChangedError) return false;
+            throw error;
+          }
+        },
+        write: async () => { await writeVaultBytes(vault, path, bytes); },
+        cancel: () => store.textMerges.remove(entryId),
+      }, { expected: expectedHash, compare: compare !== undefined, create: !!vault.writeBytesIfAbsent });
+    }, written => written);
+    if (!installed) throw new LocalFilesChangedError([path]);
   }
 
   /** Only a conditional text replacement needs to keep the original plaintext alive. */
@@ -137,17 +137,19 @@ export class DownloadRecovery {
     }, cached.encryptedBytes);
   }
 
-  async recover(
+  open(
     store: RecoveryStore, intent: RemoteWriteIntent, reservation: ContentReservation, snapshot: Snapshot,
-  ): Promise<boolean> {
+  ) {
     const { entryId, target, source } = intent;
     const base = {
       entryId, path: intent.path, revision: intent.revision, blobId: target.blobId,
       hash: target.hash, deleted: false, updatedAt: intent.remoteUpdatedAt,
     };
     let disk: HashedBytes | null = null;
-    return this.files.withJournal(store, base, io => wasmRuntime().replayDownload({
-      ...io,
+    let replacement: Uint8Array;
+    const vault = this.deps.vaultAdapter;
+    const io: DownloadIO & { dispose(): void } = {
+      ...this.files.writer(store, base),
       disk: async path => {
         disk = await this.files.readFile(path, reservation);
         return disk?.hash ?? null;
@@ -157,38 +159,38 @@ export class DownloadRecovery {
         const owner = await store.getLocalStateByPath(path);
         return !!owner && owner.entryId !== entryId;
       },
-      repair: async (path, restorePrevious, write) => {
+      downloadBytes: async (path, restorePrevious) => {
         const desired = restorePrevious ? source : target;
         const received = await this.readJournalBlob(store, target, reservation);
         const previous = source ? await this.readJournalBlob(store, source, reservation) : new Uint8Array();
-        if (write === "verify-partial" && (!disk || !isInterruptedWrite(disk.bytes, previous, received))) {
-          // An independent save remains in place for normal reconciliation.
-          return false;
-        }
-        const replacement = restorePrevious ? previous : received;
-        const vault = this.deps.vaultAdapter;
-        if (disk && desired && this.canReplaceText(path, disk.bytes, replacement)) {
-          if (write !== "replace-renamed-source") await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, disk, reservation);
-          if (!await replaceVaultTextIfUnchanged(vault, path, disk.bytes, replacement)) {
-            throw new LocalFilesChangedError([path]);
-          }
-        } else {
-          if (disk) {
-            const backup = await getAvailableConflictCopyPath(vault, path, () => intent.createdAt);
-            await store.textMerges.put({ ...intent, displaced: { path: backup, restorePrevious } });
-            // Rename preserves even a new save between inspecting the source and moving it.
-            await renameVaultPath(vault, path, backup);
-            this.deps.onConflict?.({
-              entryId, op: "upsert", reason: "local_pending_mutation", originalPath: path, conflictPath: backup,
-            });
-          }
-          if (desired && !await writeVaultBinaryIfAbsent(vault, path, replacement, intent.journalId)) {
-            throw new LocalFilesChangedError([path]);
-          }
-          await vault.discardStagedWrite?.(intent.journalId);
-        }
-        return true;
+        replacement = restorePrevious ? previous : received;
+        const current = disk;
+        // Decode text only after the partial-write check has ruled out an independent edit.
+        const canCompare = () => !!(current && desired && this.canReplaceText(path, current.bytes, replacement));
+        return { disk: current?.bytes ?? null, previous, received, desired: !!desired, get compare() { return canCompare(); } };
       },
+      backup: async path => {
+        await this.files.saveRecoveryCopy({ entryId, path }, intent.createdAt, requireDisk(disk), reservation);
+      },
+      replaceDisk: async path => {
+        if (!await replaceVaultTextIfUnchanged(vault, path, requireDisk(disk).bytes, replacement)) {
+          throw new LocalFilesChangedError([path]);
+        }
+      },
+      displace: async (path, restorePrevious) => {
+        const backup = await getAvailableConflictCopyPath(vault, path, () => intent.createdAt);
+        await store.textMerges.put({ ...intent, displaced: { path: backup, restorePrevious } });
+        await renameVaultPath(vault, path, backup);
+        this.deps.onConflict?.({
+          entryId, op: "upsert", reason: "local_pending_mutation", originalPath: path, conflictPath: backup,
+        });
+      },
+      createDisk: async path => {
+        if (!await writeVaultBinaryIfAbsent(vault, path, replacement, intent.journalId)) {
+          throw new LocalFilesChangedError([path]);
+        }
+      },
+      discardStage: async () => { await vault.discardStagedWrite?.(intent.journalId); },
       cache: async () => {
         if (target.ciphertext !== undefined) await store.putBlob({
           blobId: target.blobId, hash: target.hash, encryptedBytes: journalBytes(target.ciphertext),
@@ -198,6 +200,7 @@ export class DownloadRecovery {
       clear: async () => {
         if (snapshot.pending) await store.clearDirtyEntryByMutationId(snapshot.pending.mutationId);
       },
-    }, base, snapshot));
+    };
+    return { io, base };
   }
 }

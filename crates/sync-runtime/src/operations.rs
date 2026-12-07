@@ -4,7 +4,7 @@ mod selection;
 pub use selection::FileSelection;
 
 use crate::{
-    coordinator::{Coordinator, Watch},
+    coordinator::Coordinator,
     pull,
     push::{service as push, uploads::Uploads},
     reconcile,
@@ -80,12 +80,24 @@ pub trait Runtime {
 impl Operations {
     pub async fn reconcile<I: reconcile::Scan>(
         &self,
-        io: &I,
+        state: &Coordinator,
         options: reconcile::Options,
-        watch: Watch,
         version: u32,
+        open: impl AsyncFn() -> Result<I, I::Error>,
+        changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
-        let mut summary = reconcile::reconcile(io, options, watch).await?;
+        // Watch before listing files. A failed commit may already have persisted
+        // part of the batch, so only rebuild snapshots before the first write.
+        let writing = Cell::new(false);
+        let mut summary = crate::coordinator::retry(
+            async || {
+                let watch = state.watch();
+                let io = open().await?;
+                reconcile::attempt(&io, options, watch, &writing).await
+            },
+            |error| !writing.get() && changed(error),
+        )
+        .await?;
         self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
         Ok(summary)
     }

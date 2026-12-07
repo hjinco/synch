@@ -18,6 +18,7 @@ struct Vault {
     reads: RefCell<Vec<usize>>,
     defer_first: Cell<bool>,
     fail_second: bool,
+    fail_commit: bool,
     finish: Cell<bool>,
 }
 impl Logged for Vault {
@@ -108,15 +109,25 @@ impl Scan for Vault {
         }
         Ok("same".into())
     }
-    async fn stage(&self, atomic: bool, updates: &[Update]) -> Result<()> {
-        self.log.call(&format!("stage {atomic} {}", updates.len()));
+    type Batch = usize;
+    fn prepare(&self, updates: &[Update]) -> Result<usize> {
         for u in updates {
             self.log.save(u)
         }
+        Ok(updates.len())
+    }
+    fn check_rules(&self) -> Result<()> {
         Ok(())
     }
-    async fn commit(&self, excluded: Vec<String>) -> Result<()> {
-        self.log.call(&format!("commit {}", excluded.join(",")));
+    async fn clear_local(&self, id: &str) -> Result<()> {
+        self.log.call(&format!("clear {id}"));
+        Ok(())
+    }
+    async fn apply_batch(&self, count: usize) -> Result<()> {
+        self.log.call(&format!("commit {count}"));
+        if self.fail_commit {
+            return Err("stale");
+        }
         Ok(())
     }
 }
@@ -220,7 +231,7 @@ fn restores_swapped_owners_in_one_atomic_batch_and_forgets_local_only_owners() {
         let mut v = vault(&["a.md"], vec![a, b]);
         v.excluded.insert("b.md".into());
         run(&v);
-        assert_eq!(*v.log.calls.borrow(), ["stage true 2", "commit "]);
+        assert_eq!(*v.log.calls.borrow(), ["commit 2"]);
         let u = v.log.updates.borrow();
         assert_eq!(u[0]["local"]["path"], "a.md");
         assert_eq!(u[0]["clearDirty"], true);
@@ -238,7 +249,7 @@ fn hidden_rows_never_supply_rename_candidates() {
     run(&v);
     assert_eq!(v.log.updates.borrow()[0]["clearDirty"], true);
     assert_ne!(v.log.updates.borrow()[1]["entryId"], "a");
-    assert_eq!(v.log.calls.borrow().last().unwrap(), "commit a");
+    assert_eq!(*v.log.calls.borrow(), ["clear a", "commit 2"]);
 }
 #[test]
 fn confirmed_alias_uses_the_lookup_handle_and_retains_the_owner() {
@@ -273,10 +284,7 @@ fn ordinary_updates_are_chunked_but_committed_under_one_watch() {
         ..Default::default()
     };
     assert_eq!(run(&v).files_queued_for_upsert, 501);
-    assert_eq!(
-        *v.log.calls.borrow(),
-        ["stage false 500", "stage false 1", "commit "]
-    );
+    assert_eq!(*v.log.calls.borrow(), ["commit 500", "commit 1"]);
 }
 
 #[test]
@@ -306,4 +314,39 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
             .iter()
             .any(|call| call.starts_with("commit"))
     );
+}
+
+#[test]
+fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
+    use crate::{
+        coordinator::{Coordinator, Resources},
+        operations::Operations,
+    };
+    let state = Coordinator::default();
+    let ops = Operations::default();
+    let attempts = Cell::new(0);
+    let result = ops
+        .reconcile(
+            &state,
+            options(&Vault::default()),
+            0,
+            async || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    let keys = Resources {
+                        entries: vec![],
+                        paths: vec!["a.md".into()],
+                    };
+                    drop(state.acquire(&keys, &[]).await.unwrap());
+                }
+                let mut v = vault(&["a.md"], vec![]);
+                v.fail_commit = true;
+                Ok(v)
+            },
+            |e| *e == "stale",
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result.err(), Some("stale"));
+    assert_eq!(attempts.get(), 2);
 }
