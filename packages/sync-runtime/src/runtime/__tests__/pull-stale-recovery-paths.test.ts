@@ -21,6 +21,7 @@ import {
   remoteCommit,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
+import { applyLocalState, applyRemoteState, getEntryStateById } from "../../test-support/entries";
 
 async function setup(recoveredCursor = 90) {
   const store = createTestSyncStore();
@@ -28,7 +29,7 @@ async function setup(recoveredCursor = 90) {
   const recoveredBody = '{"version":"recovered"}';
   const ownerBody = '{"version":"owner"}';
   const adapter = createVaultAdapter({ [path]: ownerBody });
-  await store.applyRemoteState({
+  await applyRemoteState(store, {
     entryId: "recovered", path: null, revision: 1, blobId: "base",
     hash: await hashText("base"), deleted: false, updatedAt: 1,
   });
@@ -84,13 +85,13 @@ describe("stale recovery path owners", () => {
       const localBody = '{"version":"local edit"}';
       const localHash = await hashText(localBody);
       const deleted = kind === "restore";
-      await test.store.applyRemoteState({
+      await applyRemoteState(test.store, {
         ...(await test.store.getRemoteStateById("owner"))!, path: remotePath,
         deleted, blobId: deleted ? null : "owner-blob", hash: deleted ? null : await hashText(test.ownerBody),
       });
       await test.adapter.writeText(test.path, localBody);
       test.adapter.writes.length = 0;
-      await test.store.applyLocalState({
+      await applyLocalState(test.store, {
         entryId: "owner", path: test.path, blobId: "local-blob", hash: localHash,
         deleted: false, updatedAt: 101, localMtime: null, localSize: null,
       });
@@ -110,7 +111,7 @@ describe("stale recovery path owners", () => {
           path: remotePath, deleted, hash: await hashText(test.ownerBody),
         }),
       });
-      const before = await test.store.getEntryStateById("owner");
+      const before = await getEntryStateById(test.store, "owner");
       const stale = await test.store.getDirtyEntryMutation("recovered");
       await expect(test.service.recoverEntryStates(createRealtimeSession({ pages: [
         { cursor: 100, hasMore: false, commits: [test.recovered] },
@@ -118,7 +119,7 @@ describe("stale recovery path owners", () => {
       ] }), ["recovered"])).rejects.toMatchObject({
         name: RecoveryPendingDependenciesError.name, entryIds: ["owner"],
       });
-      expect(await test.store.getEntryStateById("owner")).toEqual(before);
+      expect(await getEntryStateById(test.store, "owner")).toEqual(before);
       expect(await test.store.getDirtyEntryMutation("recovered")).toEqual(stale);
       expect(test.adapter.writes).toEqual([]);
       expect(test.adapter.text(test.path)).toBe(localBody);
@@ -226,7 +227,7 @@ describe("stale recovery path owners", () => {
     "reconciles a dependency on an older pending base with stored revision %s",
     async (storedRevision) => {
       const test = await setup();
-      await test.store.applyRemoteState({
+      await applyRemoteState(test.store, {
         ...(await test.store.getRemoteStateById("owner"))!, revision: storedRevision,
       });
       await test.adapter.writeText(test.path, "local edit");
@@ -326,7 +327,7 @@ describe("stale recovery path owners", () => {
   it.each(["missing", "changed snapshot", "rollback"])("preserves files and pending changes for a %s owner", async (failure) => {
     const test = await setup();
     if (failure === "rollback") {
-      await test.store.applyRemoteState({
+      await applyRemoteState(test.store, {
         ...(await test.store.getRemoteStateById("owner"))!, revision: 2,
       });
     }

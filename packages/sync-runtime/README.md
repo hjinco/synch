@@ -106,17 +106,18 @@ and checks that snapshots still apply before committing changes.
   synchronously and applies its writes in the same transaction. IndexedDB
   commits at the next unrelated await, so the decision cannot await. Blob
   bytes stay in JavaScript. Rust selects which supplied blobs to write.
-  Pull, push, local events, scans, history, vault config restores and the
-  state coordinator call these primitives from Rust directly. Their ports
-  pass the store as `tables` instead of forwarding row methods. Recovery
-  journals still use the row methods.
+  Pull, push, local events, scans, history, vault config restores, the
+  state coordinator and journal recovery call these primitives from Rust
+  directly. Their ports pass the store as `tables` instead of forwarding
+  row methods.
 - [Pull content](../../crates/sync-runtime/src/pull/payload.rs) belongs to
   each window slot. Rust downloads, decrypts and verifies remote blobs,
   adopts matching local files, caches merge bases, prepares three-way merges
   with their recovery intents and keeps conflict copy sources. The host
   supplies memory reservations, hashing, vault reads, blob transfer and the
   blob cache through the [content host](src/wasm/pull-ports.ts). Pull writes
-  call small vault and journal primitives with the bytes Rust holds.
+  journal, install and commit downloads and merges through the recovery host
+  with the bytes Rust holds.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
   path owners when restoring excluded entries. The host resolves aliases on
   disk and sends file metadata in batches. One Rust scan selects files to
@@ -151,9 +152,12 @@ and checks that snapshots still apply before committing changes.
   window, stopping before the first deferred change.
 - [Journal recovery](../../crates/sync-runtime/src/recovery.rs) uses one
   handle per replay attempt. Rust checks revisions, pending edits, renames
-  and disk hashes. TypeScript holds the locks, authenticates staged content,
-  checks partial writes byte for byte and performs conditional vault writes.
-  The recovery handle receives only metadata.
+  and disk hashes, locks the entry and its paths in the coordinator,
+  authenticates staged content, checks partial writes byte for byte, saves
+  recovery copies and commits merges. The [recovery host](src/wasm/recovery-ports.ts)
+  supplies vault reads and conditional writes, hashing, the journal table
+  and the exclusive memory reservation. Journal ciphertext stays in
+  JavaScript buffers.
 
 The CLI and Obsidian bundle the [generated bindings](src/wasm/bindings.js),
 including the module bytes. The first call initializes Wasm locally.

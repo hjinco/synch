@@ -12,8 +12,5 @@ export interface RecoveryDeps extends SyncContentRuntimeDeps {
   onConflict?: (event: PullConflictEvent) => void;
 }
 
-export type RecoveryStore = SyncEntryTables & Pick<SyncStore,
-  | "textMerges" | "getEntryById" | "getEntryByPath" | "getEntryStateById" | "getLocalStateByPath"
-  | "applyLocalState" | "applyRemoteState" | "upsertEntry" | "applyReconcileEntryUpdates"
-  | "replaceDirtyEntry" | "clearDirtyEntryByMutationId" | "getBlob" | "putBlob"
->;
+/** Rust reads and writes entries through the tables. */
+export type RecoveryStore = SyncEntryTables & Pick<SyncStore, "textMerges" | "getBlob" | "putBlob">;

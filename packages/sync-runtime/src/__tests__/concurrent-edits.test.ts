@@ -3,6 +3,8 @@ import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
 import { createDeferred } from "../test-support/clock/deferred";
+import { failEntryOp } from "../test-support/memory/entry-ops";
+import { WriteRecovery } from "../recovery/journal";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
@@ -262,11 +264,11 @@ describe("local edits overlapping remote sync", () => {
     const failure = new Error("interrupted merge");
     if (phase === "before write") vi.spyOn(test.adapter, "writeText").mockRejectedValueOnce(failure);
     else if (phase === "during DB commit") {
-      vi.spyOn(test.store, "applyLocalState").mockRejectedValueOnce(failure);
+      failEntryOp(test.store, "applyLocal", failure);
       // Leave the partially committed rows intact, as on process termination.
-      vi.spyOn(test.store, "clearRemoteState").mockRejectedValueOnce(failure);
+      failEntryOp(test.store, "clearRemote", failure);
     } else if (phase === "after commit") vi.spyOn(test.store.textMerges, "remove").mockRejectedValueOnce(failure);
-    else vi.spyOn(test.store, "replaceDirtyEntry").mockRejectedValueOnce(failure);
+    else failEntryOp(test.store, "markDirty", failure);
     await expect(test.pull.pullOnce(test.session())).rejects.toThrow(failure);
     const intent = await test.store.textMerges.get("note");
     if (intent?.kind === "download") throw new Error("Expected a text merge");
@@ -330,6 +332,83 @@ describe("local edits overlapping remote sync", () => {
       expect(await test.store.textMerges.listEntryIds()).toEqual([]);
     },
   );
+
+  async function interruptMergeWrite(test: Awaited<ReturnType<typeof fixture>>) {
+    await test.recordEdit();
+    const merged = "Remote title\n\nlocal line\n";
+    const partial = encode(merged).slice(0, 2);
+    vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {
+      test.adapter.files.set(path, partial);
+      throw new Error("interrupted write");
+    });
+    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
+    return { merged, partial };
+  }
+
+  it("discards the staged write of a recovery copy saved before an interruption", async () => {
+    const test = await fixture();
+    const { merged, partial } = await interruptMergeWrite(test);
+    const staged: string[] = [];
+    const discarded: string[] = [];
+    const service = () => test.createPull({
+      vaultAdapter: {
+        ...test.adapter,
+        async writeBytesIfAbsent(path, bytes, operationId) {
+          if (await test.adapter.exists(path)) return false;
+          await test.adapter.writeBinary(path, bytes);
+          if (!path.includes("sync-conflict")) return true;
+          staged.push(operationId);
+          throw new Error("lost power after saving the copy");
+        },
+        async discardStagedWrite(operationId) { discarded.push(operationId); },
+      },
+    });
+    await expect(service().pullOnce(test.session())).rejects.toThrow("lost power");
+    await service().pullOnce(test.session());
+    await expectMerged(test, merged);
+    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
+    expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
+    expect(staged).toHaveLength(1);
+    expect(discarded).toContain(staged[0]);
+  });
+
+  it("rebases an edit saved after a repaired merge was installed without another copy", async () => {
+    const test = await fixture();
+    const { merged, partial } = await interruptMergeWrite(test);
+    // Fail before the remote state lands, so only the journal records the install.
+    failEntryOp(test.store, "applyRemote", new Error("interrupted commit"));
+    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted commit");
+    expect(test.adapter.text("note.md")).toBe(merged);
+    const edited = merged + "later edit\n";
+    test.adapter.files.set("note.md", encode(edited));
+    await test.pull.pullOnce(test.session());
+    await expectMerged(test, edited);
+    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
+    expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
+  });
+
+  it("replans when a clean file changes while its download journal captures it", async () => {
+    const test = await fixture();
+    // The journal reads the replaced file through the recovery host, after pull prepared it.
+    const host = WriteRecovery.prototype.host;
+    let captured = false;
+    vi.spyOn(WriteRecovery.prototype, "host").mockImplementation(function (this: WriteRecovery, store) {
+      const recovery = host.call(this, store);
+      return {
+        ...recovery,
+        async read(path) {
+          if (!captured && path === "note.md") {
+            captured = true;
+            test.adapter.files.set(path, encode(test.local));
+          }
+          return await recovery.read(path);
+        },
+      };
+    });
+    await test.pull.pullOnce(test.session());
+    expect(captured).toBe(true);
+    await expectMerged(test);
+  });
 
   it.each(["prefer-remote", "conflict-copy"] as const)(
     "preserves a concurrent byte change when the host cannot compare the source (%s)",
@@ -411,7 +490,7 @@ describe("local edits overlapping remote sync", () => {
           },
         },
       });
-    vi.spyOn(test.store, "applyReconcileEntryUpdates").mockRejectedValueOnce(new Error("interrupted commit"));
+    failEntryOp(test.store, "reconcile", new Error("interrupted commit"));
     await expect(service().pullOnce(test.session())).rejects.toThrow("interrupted commit");
     await service().pullOnce(test.session());
     expect(test.adapter.bytes("note.md")).toEqual(malformed);
@@ -466,7 +545,7 @@ describe("local edits overlapping remote sync", () => {
   it("rebases a rename recorded after an interrupted merge", async () => {
     const test = await fixture();
     await test.recordEdit();
-    vi.spyOn(test.store, "replaceDirtyEntry").mockRejectedValueOnce(new Error("interrupted commit"));
+    failEntryOp(test.store, "markDirty", new Error("interrupted commit"));
     await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted commit");
     await test.adapter.rename("note.md", "new-name.md");
     const bytes = await test.adapter.readBytes("new-name.md");
@@ -487,7 +566,7 @@ describe("local edits overlapping remote sync", () => {
     async (change) => {
       const test = await fixture();
       await test.recordEdit();
-      vi.spyOn(test.store, "replaceDirtyEntry").mockRejectedValueOnce(new Error("interrupted commit"));
+      failEntryOp(test.store, "markDirty", new Error("interrupted commit"));
       await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted commit");
       const latest = "Newer title\n\nchanged again\n";
       if (change === "edited") {

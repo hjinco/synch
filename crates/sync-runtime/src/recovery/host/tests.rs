@@ -1,0 +1,593 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+};
+
+use futures_util::FutureExt;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sync_native::NativeCrypto;
+use sync_platform::{AES_GCM_NONCE_BYTES, Crypto};
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::{
+    coordinator::{self, Coordinator},
+    store::{Plan, Tables, tests::Memory},
+};
+
+#[derive(Debug, PartialEq)]
+enum Error {
+    Changed(Vec<String>),
+    Invalid(String),
+    Crypto(String),
+    Store(String),
+}
+
+/// RustCrypto with the fake host's error type.
+struct TestCrypto;
+
+fn crypto_error(error: impl ToString) -> Error {
+    Error::Crypto(error.to_string())
+}
+
+impl Crypto for TestCrypto {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Secret = Zeroizing<Vec<u8>>;
+    type Key = <NativeCrypto as Crypto>::Key;
+
+    async fn derive_aes_key(&self, secret: &Self::Secret, info: &str) -> Result<Self::Key, Error> {
+        NativeCrypto
+            .derive_aes_key(secret, info)
+            .await
+            .map_err(crypto_error)
+    }
+    async fn seal(
+        &self,
+        key: &Self::Key,
+        nonce: &[u8; AES_GCM_NONCE_BYTES],
+        aad: &[u8],
+        header: &[u8],
+        plaintext: &Vec<u8>,
+    ) -> Result<Vec<u8>, Error> {
+        NativeCrypto
+            .seal(key, nonce, aad, header, plaintext)
+            .await
+            .map_err(crypto_error)
+    }
+    async fn open(
+        &self,
+        key: &Self::Key,
+        nonce: &[u8; AES_GCM_NONCE_BYTES],
+        aad: &[u8],
+        sealed: &Vec<u8>,
+        start: usize,
+    ) -> Result<Vec<u8>, Error> {
+        NativeCrypto
+            .open(key, nonce, aad, sealed, start)
+            .await
+            .map_err(crypto_error)
+    }
+    fn random(&self, out: &mut [u8]) -> Result<(), Error> {
+        NativeCrypto.random(out).map_err(crypto_error)
+    }
+}
+
+type Journal = (Intent, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// An in-memory vault, journal table and entry store that logs each side effect.
+struct Fake {
+    cipher: crypto::Cipher<TestCrypto>,
+    tables: Memory,
+    files: RefCell<BTreeMap<String, Vec<u8>>>,
+    journals: RefCell<BTreeMap<String, Journal>>,
+    log: RefCell<Vec<String>>,
+    ids: Cell<u32>,
+    /// Bytes the next conditional replacement leaves behind before failing.
+    torn: RefCell<Option<Vec<u8>>>,
+}
+
+impl Fake {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self {
+            cipher: crypto::Cipher::new(TestCrypto, Zeroizing::new(vec![7; 32])),
+            tables: Memory::default(),
+            files: RefCell::new(
+                files
+                    .iter()
+                    .map(|(path, body)| (path.to_string(), body.as_bytes().to_vec()))
+                    .collect(),
+            ),
+            journals: RefCell::default(),
+            log: RefCell::default(),
+            ids: Cell::new(0),
+            torn: RefCell::default(),
+        }
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        let files = self.files.borrow();
+        files
+            .get(path)
+            .map(|bytes| String::from_utf8(bytes.clone()).unwrap())
+    }
+
+    fn record(&self, event: impl Into<String>) {
+        self.log.borrow_mut().push(event.into());
+    }
+
+    fn logged(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+
+    fn missing(path: &str) -> Error {
+        Error::Invalid(format!("missing {path}"))
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn run<F: std::future::Future>(future: F) -> F::Output {
+    future
+        .now_or_never()
+        .expect("the fake host completes synchronously")
+}
+
+impl Host for Fake {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Reservation = ();
+    type Transfer = ();
+    type Crypto = TestCrypto;
+
+    fn invalid(message: &str) -> Error {
+        Error::Invalid(message.into())
+    }
+    fn changed(&self, paths: Vec<String>) -> Error {
+        Error::Changed(paths)
+    }
+    fn is_changed(&self, error: &Error) -> bool {
+        matches!(error, Error::Changed(_))
+    }
+    fn cipher(&self) -> &crypto::Cipher<TestCrypto> {
+        &self.cipher
+    }
+    fn local_time(&self, _: f64) -> Result<LocalTime, Error> {
+        Ok(LocalTime {
+            year: 2026,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        })
+    }
+
+    async fn reserve_exclusive(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn retain(&self, _: &(), _: f64) -> Result<(), Error> {
+        Ok(())
+    }
+    fn release(&self, _: &()) {}
+
+    async fn kind(&self, path: &str) -> Result<Option<PathKind>, Error> {
+        Ok(self
+            .files
+            .borrow()
+            .contains_key(path)
+            .then_some(PathKind::File))
+    }
+    async fn folder(&self, path: &str) -> Result<bool, Error> {
+        Ok(path.is_empty())
+    }
+    async fn exists(&self, path: &str) -> Result<bool, Error> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+    async fn size(&self, path: &str) -> Result<f64, Error> {
+        let files = self.files.borrow();
+        let bytes = files.get(path).ok_or_else(|| Self::missing(path))?;
+        Ok(bytes.len() as f64)
+    }
+    async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let files = self.files.borrow();
+        files.get(path).cloned().ok_or_else(|| Self::missing(path))
+    }
+    async fn hash_file(&self, path: &str, _: f64, _: &()) -> Result<String, Error> {
+        Ok(sha256(&self.read(path).await?))
+    }
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), Error> {
+        Ok((sha256(&bytes), bytes))
+    }
+    async fn seal_file(
+        &self,
+        _: &str,
+        _: f64,
+        _: &str,
+        _: &(),
+    ) -> Result<Option<(String, Vec<u8>)>, Error> {
+        Ok(None)
+    }
+
+    async fn write_if_absent(
+        &self,
+        path: &str,
+        bytes: &Vec<u8>,
+        operation: &str,
+    ) -> Result<bool, Error> {
+        self.record(format!("create {path} as {operation}"));
+        let mut files = self.files.borrow_mut();
+        if files.contains_key(path) {
+            return Ok(false);
+        }
+        files.insert(path.into(), bytes.clone());
+        Ok(true)
+    }
+    fn creates_atomically(&self) -> bool {
+        true
+    }
+    async fn replace_if_unchanged(
+        &self,
+        path: &str,
+        expected: &Vec<u8>,
+        bytes: &Vec<u8>,
+    ) -> Result<bool, Error> {
+        self.record(format!("replace {path}"));
+        let mut files = self.files.borrow_mut();
+        if files.get(path) != Some(expected) {
+            return Ok(false);
+        }
+        if let Some(torn) = self.torn.borrow_mut().take() {
+            files.insert(path.into(), torn);
+            return Err(Error::Invalid("interrupted write".into()));
+        }
+        files.insert(path.into(), bytes.clone());
+        Ok(true)
+    }
+    async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<(), Error> {
+        self.record(format!("write {path}"));
+        self.files.borrow_mut().insert(path.into(), bytes.clone());
+        Ok(())
+    }
+    async fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
+        self.record(format!("rename {from} {to}"));
+        let mut files = self.files.borrow_mut();
+        let bytes = files.remove(from).ok_or_else(|| Self::missing(from))?;
+        files.insert(to.into(), bytes);
+        Ok(())
+    }
+    async fn discard_staged(&self, operation: &str) -> Result<(), Error> {
+        self.record(format!("discard {operation}"));
+        Ok(())
+    }
+    async fn restore_files(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    async fn excluded(&self, _: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, Error> {
+        Ok(true)
+    }
+
+    async fn journal_ids(&self) -> Result<Vec<String>, Error> {
+        Ok(self.journals.borrow().keys().cloned().collect())
+    }
+    async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
+        let journals = self.journals.borrow();
+        Ok(journals
+            .get(id)
+            .cloned()
+            .map(|(intent, source, target)| Stored {
+                intent,
+                source,
+                target,
+            }))
+    }
+    async fn put_journal(&self, journal: &Stored<Vec<u8>>) -> Result<(), Error> {
+        let id = journal.intent.entry_id().to_owned();
+        self.record(format!("journal {id}"));
+        let stored = (
+            journal.intent.clone(),
+            journal.source.clone(),
+            journal.target.clone(),
+        );
+        self.journals.borrow_mut().insert(id, stored);
+        Ok(())
+    }
+    async fn remove_journal(&self, id: &str) -> Result<(), Error> {
+        self.record(format!("forget {id}"));
+        self.journals.borrow_mut().remove(id);
+        Ok(())
+    }
+    async fn cached(&self, _: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
+        Ok(None)
+    }
+    async fn cache(&self, blob_id: &str, _: &str, _: &Vec<u8>, _: &str) -> Result<(), Error> {
+        self.record(format!("cache {blob_id}"));
+        Ok(())
+    }
+    async fn run(&self, op: Op) -> Result<(), Error> {
+        let plan = Plan::new(op);
+        self.record(format!("store {}", plan.reads().op));
+        self.tables.transact(plan).await.map_err(Error::Store)?;
+        Ok(())
+    }
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error> {
+        crate::store::query(&self.tables, query)
+            .await
+            .map_err(Error::Store)
+    }
+
+    async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) {}
+
+    fn conflict(&self, event: &Conflict<'_>) -> Result<(), Error> {
+        self.record(format!("conflict {}", event.conflict_path));
+        Ok(())
+    }
+    fn queued(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn uuid(&self) -> Result<String, Error> {
+        self.ids.set(self.ids.get() + 1);
+        Ok(format!("id-{}", self.ids.get()))
+    }
+    fn now(&self) -> f64 {
+        1_000.0
+    }
+}
+
+const BASE: &str = "Title\n\noriginal line\n";
+const REMOTE: &str = "Remote title\n\noriginal line\n";
+
+fn download_plan() -> Value {
+    json!({
+        "finalPath": "note.md",
+        "hash": sha256(REMOTE.as_bytes()),
+        "state": {"entryId": "note", "blobId": "remote", "revision": 3, "updatedAt": 5},
+        "existing": {},
+    })
+}
+
+/// Journals and installs the remote text over `note.md`.
+fn install_remote(host: &Fake) -> Result<(), Error> {
+    let plan = download_plan();
+    let bytes = REMOTE.as_bytes().to_vec();
+    let ciphertext = run(host.cipher.encrypt_blob(&bytes, "remote")).unwrap();
+    let expected = sha256(BASE.as_bytes());
+    run(install_download(
+        host,
+        Download {
+            plan: &plan,
+            bytes: &bytes,
+            transfer: &(),
+            ciphertext: Some(&ciphertext),
+        },
+        InstallPlan {
+            expected: Some(&expected),
+            pending: None,
+            text: true,
+            merge_source: None,
+            local_path: None,
+        },
+        &(),
+    ))
+}
+
+#[test]
+fn install_journals_the_replaced_file_before_writing() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    install_remote(&host).unwrap();
+
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    assert_eq!(host.logged(), ["journal note", "replace note.md"]);
+    let (intent, source, _) = host.journals.borrow()["note"].clone();
+    let Intent::Download(intent) = intent else {
+        panic!("expected a download journal");
+    };
+    let blob = intent.source.expect("the replaced file is kept");
+    assert_eq!(blob.hash, sha256(BASE.as_bytes()));
+    let kept = run(host.cipher.decrypt_blob(&source.unwrap(), &blob.blob_id)).unwrap();
+    assert_eq!(kept, BASE.as_bytes());
+}
+
+#[test]
+fn install_refuses_a_file_changed_since_planning() {
+    let edited = "Title\n\nedited after planning\n";
+    let host = Fake::new(&[("note.md", edited)]);
+
+    let error = install_remote(&host).unwrap_err();
+
+    assert_eq!(error, Error::Changed(vec!["note.md".into()]));
+    assert_eq!(host.text("note.md").as_deref(), Some(edited));
+    assert_eq!(host.logged(), Vec::<String>::new());
+}
+
+#[test]
+fn recovery_copies_keep_one_staged_write_identity_across_attempts() {
+    let host = Fake::new(&[]);
+    let files = Files {
+        host: &host,
+        reservation: (),
+    };
+    let bytes = b"partial".to_vec();
+    let operation = |hash: &str| {
+        let copy = run(files.copy("note", "note.md", 1_000.0, (hash, &bytes))).unwrap();
+        copy.operation
+    };
+
+    assert_eq!(operation("h1"), operation("h1"));
+    assert_ne!(operation("h1"), operation("h2"));
+    let copy = run(files.copy("note", "note.md", 1_000.0, ("h1", &bytes))).unwrap();
+    assert!(run(copy.save()).unwrap());
+    let saved = "note.sync-conflict-20260102-030405.md";
+    assert_eq!(
+        host.logged(),
+        [
+            format!("create {saved} as {}", copy.operation),
+            format!("conflict {saved}"),
+        ]
+    );
+}
+
+fn merge_intent() -> MergeIntent {
+    serde_json::from_value(json!({
+        "entryId": "note",
+        "path": "note.md",
+        "sourceHash": "local-hash",
+        "sourceMutationId": "local-edit",
+        "remoteUpdatedAt": 5,
+        "staged": {"sourceBlobId": "source", "sourceCiphertext": "", "mergedCiphertext": ""},
+        "mutation": {
+            "entryId": "note", "mutationId": "merge", "baseRevision": 3, "baseBlobId": "remote",
+            "baseHash": "remote-hash", "blobId": "merged", "hash": "merged-hash",
+            "createdAt": 9, "encryptedMetadata": "sealed",
+        },
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_merge_is_marked_installed_before_its_upload_is_committed() {
+    let mut host = Fake::new(&[]);
+    host.tables
+        .blobs
+        .insert("remote".into(), Some("remote-hash".into()));
+    let io = Replaying::Merge(MergeReplay::new(&host, (), merge_intent(), None));
+
+    run(io.mark_installed()).unwrap();
+    run(MergeIo::commit_merge(&io)).unwrap();
+
+    assert_eq!(
+        host.logged(),
+        [
+            "journal note",
+            "store applyRemote",
+            "store markDirty",
+            "store applyLocal"
+        ]
+    );
+    let (intent, _, _) = host.journals.borrow()["note"].clone();
+    let Intent::Merge(intent) = intent else {
+        panic!("expected a merge journal");
+    };
+    assert_eq!(intent.installed, Some(true));
+    assert!(
+        intent.staged.is_some(),
+        "the staged merge stays recoverable"
+    );
+    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(state["remote"]["revision"], 3);
+    assert_eq!(state["dirty"]["mutationId"], "merge");
+    assert_eq!(state["dirty"]["baseRevision"], 3);
+    assert_eq!(state["local"]["hash"], "merged-hash");
+}
+
+/// No other entry owns the journal's paths.
+struct NoOwners;
+
+impl coordinator::Store for NoOwners {
+    type Error = Error;
+    async fn owner(&self, _: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    async fn path(&self, _: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    fn stale(&self) -> Error {
+        Error::Invalid("stale".into())
+    }
+    fn changed(&self, _: &Error) -> bool {
+        false
+    }
+}
+
+/// Installs the remote text until the write tears after its first `torn` bytes.
+fn tear_download(host: &Fake, torn: usize) -> Vec<u8> {
+    let torn = REMOTE.as_bytes()[..torn].to_vec();
+    *host.torn.borrow_mut() = Some(torn.clone());
+    let interrupted = install_remote(host);
+    assert_eq!(interrupted, Err(Error::Invalid("interrupted write".into())));
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    torn
+}
+
+#[test]
+fn recovery_finishes_a_torn_download_from_its_journal() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+
+    let journals = Journals::new(host);
+    let done = run(crate::recovery::recover(
+        &Coordinator::default(),
+        &NoOwners,
+        &&journals,
+    ))
+    .unwrap();
+
+    let host = &journals.host;
+    assert!(done);
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    // Even a matching prefix can be an independent edit, so it is kept.
+    let copy = "note.sync-conflict-20260102-030405.md";
+    assert_eq!(host.files.borrow()[copy], torn);
+    let replay: Vec<String> = host.logged().into_iter().skip(2).collect();
+    assert_eq!(replay.len(), 6);
+    assert!(replay[0].starts_with(&format!("create {copy} as ")));
+    assert_eq!(
+        replay[1..],
+        [
+            format!("conflict {copy}"),
+            "replace note.md".into(),
+            "store upsert".into(),
+            "discard id-2".into(),
+            "forget note".into(),
+        ]
+    );
+    assert!(host.journals.borrow().is_empty());
+    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(state["remote"]["revision"], 3);
+    assert_eq!(state["local"]["path"], "note.md");
+    assert!(state["dirty"].is_null());
+}
+
+#[test]
+fn recovery_keeps_an_edit_saved_over_a_torn_download() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    tear_download(&host, 7);
+    let edit = "independent edit\n";
+    host.files
+        .borrow_mut()
+        .insert("note.md".into(), edit.as_bytes().to_vec());
+    host.log.borrow_mut().clear();
+
+    let journals = Journals::new(host);
+    assert!(
+        run(crate::recovery::recover(
+            &Coordinator::default(),
+            &NoOwners,
+            &&journals
+        ))
+        .unwrap()
+    );
+
+    let host = &journals.host;
+    assert_eq!(host.text("note.md").as_deref(), Some(edit));
+    assert_eq!(host.files.borrow().len(), 1, "no recovery copy");
+    assert!(host.journals.borrow().is_empty());
+    assert!(
+        !host
+            .logged()
+            .iter()
+            .any(|event| event.starts_with("replace"))
+    );
+}

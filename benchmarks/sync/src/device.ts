@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
 import * as runtime from "@synch/sync-runtime";
 import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-runtime";
-import { createTestSyncStore } from "@synch/sync-runtime/testing";
+import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
 import { SharedBandwidth } from "./bandwidth";
@@ -128,7 +128,7 @@ export class Device {
   async queue(paths: string[]) {
     this.scan.start();
     try { await this.runtime.reconcileOnce(); } finally { this.scan.stop(); }
-    const entries = new Map((await this.store.listEntries()).map(e => [e.path, e]));
+    const entries = new Map((await listEntries(this.store)).map(e => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
     if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
     const mutations = new Map(dirty.map(m => [m.entryId, m]));
@@ -136,7 +136,7 @@ export class Device {
       const id = entries.get(path)?.entryId;
       const mutation = id ? mutations.get(id) : undefined;
       if (!mutation) throw new Error(`Missing mutation: ${path}`);
-      await this.store.updateDirtyEntry({ ...mutation, createdAt: i + 1 });
+      await replaceDirtyEntry(this.store, { ...mutation, createdAt: i + 1 });
     }
   }
   async sync() {

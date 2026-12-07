@@ -9,6 +9,7 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
+import { getEntryStateById } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
@@ -45,10 +46,10 @@ describe("local event synced entries", () => {
     const file = testFile("1", "Folder/file.md");
     await store.upsertEntry(syncedEntry({ ...file, revision: 7, hash: "hash-1" }));
     await queueMutation(store, { ...file, mutationId: "queued", baseRevision: 7, hash: "hash-1" });
-    const before = await store.getEntryStateById(file.entryId);
+    const before = await getEntryStateById(store, file.entryId);
     const recorder = createRecorder(store, { getRemoteVaultKey: () => { throw new Error("vault locked"); } });
     await expect(recorder.delete(file.path)).rejects.toThrow("vault locked");
-    expect(await store.getEntryStateById(file.entryId)).toEqual(before);
+    expect(await getEntryStateById(store, file.entryId)).toEqual(before);
   });
 
   it("queues a delete mutation for a previously synced file", async ({ store }) => {

@@ -7,6 +7,7 @@ import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
+import { failEntryOp } from "../test-support/memory/entry-ops";
 import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
@@ -27,6 +28,7 @@ import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { wasmRuntime } from "../wasm/runtime";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
+import { applyLocalState, applyRemoteState } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
   it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
@@ -348,7 +350,7 @@ describe("SyncRuntime", () => {
       blobId: "bad", mutationId: "bad", status: "blocked", blockedReason: "incompatible_path", createdAt: 2,
     });
     // A remote copy and a blocked local mutation at the same path are one warning.
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-incompatible-path",
       path: "Folder/bad:name.md",
       revision: 1,
@@ -357,7 +359,7 @@ describe("SyncRuntime", () => {
       deleted: false,
       updatedAt: 1,
     });
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "remote-only",
       path: "remote:only.md",
       revision: 1,
@@ -545,7 +547,7 @@ describe("SyncRuntime", () => {
           getSyncToken: async () => createToken(), vaultAdapter: vault,
           blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encodeUtf8(remote)) } }),
         });
-        vi.spyOn(store, "replaceDirtyEntry").mockRejectedValueOnce(new Error("DB write interrupted"));
+        failEntryOp(store, "markDirty", new Error("DB write interrupted"));
         const session = singlePageSession(1, [commit]);
         await expect(pull.pullOnce(session)).rejects.toThrow("DB write interrupted");
         expect(await vault.readText(path)).toBe(merged);
@@ -555,14 +557,20 @@ describe("SyncRuntime", () => {
         syncRuntime.registerVaultEvents();
         const events = changeSource.requireContext();
         if (order === "recovery first") await pull.recoverPendingWrites();
-        const reconcileUpdates = vi.spyOn(store, "applyReconcileEntryUpdates");
+        const written: string[] = [];
+        const transact = store.transactEntries.bind(store);
+        vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
+          transact(reads, (entries, hashes) => {
+            const writes = decide(entries, hashes);
+            writes?.put.forEach((record) => { if (record.pendingOp) written.push(record.pendingOp); });
+            return writes;
+          }));
         await events.handleLocalChange({
           operation: "rename", oldPath: path, path: "renamed.md", fromIncluded: true,
           file: { readBytes: () => vault.readBytes("renamed.md") },
         });
-        const queuedDelete = reconcileUpdates.mock.calls.some(([updates]) =>
-          updates.some((update) => update.dirty?.op === "delete"));
-        expect(queuedDelete).toBe(false);
+        expect(written).toContain("upsert");
+        expect(written).not.toContain("delete");
         expect(await store.listDirtyEntries()).toEqual([
           expect.objectContaining({ entryId, op: "upsert", baseRevision: 2, hash: await hashText(merged) }),
         ]);
@@ -580,12 +588,12 @@ describe("SyncRuntime", () => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/themes/example/.git/config`;
     vault.seedText(path, "local settings");
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "reserved", path, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
     });
     const allowed = `${CONFIG_DIR}/snippets/old.css`;
     vault.seedText(allowed, "old");
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "snippet", path: allowed, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
     });
     const { syncRuntime } = createTestRuntime(vault, {
@@ -609,7 +617,7 @@ describe("SyncRuntime", () => {
     const remoteHash = await hashBytes(remoteBytes);
     const encryptedBytes = await encryptSyncBlob(TEST_VAULT_KEY, remoteBytes, { blobId: "blob-config" });
     vault.seedText(`${CONFIG_DIR}/app.json`, '{"theme":"local"}');
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-config",
       path: `${CONFIG_DIR}/app.json`,
       revision: 1,
@@ -873,7 +881,7 @@ describe("SyncRuntime", () => {
     const bytes = encodeUtf8('{"theme":"remote"}');
     const blobId = "config-rules-change";
     const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "config", path, revision: 1, blobId, hash: await hashBytes(bytes), deleted: false, updatedAt: 10,
     });
     const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
@@ -913,7 +921,7 @@ describe("SyncRuntime", () => {
         updatedAt: 10,
       }),
     );
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-config",
       path: `${CONFIG_DIR}/app.json`,
       revision: 2,
@@ -962,8 +970,8 @@ describe("SyncRuntime", () => {
     await createRecorder(store).edit(`${CONFIG_DIR}/app.json`, localBytes);
     const queued = await store.getLocalStateById("entry-config");
     if (!queued) throw new Error("Missing local config edit");
-    await store.applyLocalState({ ...queued, updatedAt: 11 });
-    await store.applyRemoteState({
+    await applyLocalState(store, { ...queued, updatedAt: 11 });
+    await applyRemoteState(store, {
       entryId: "entry-config",
       path: `${CONFIG_DIR}/app.json`,
       revision: 2,

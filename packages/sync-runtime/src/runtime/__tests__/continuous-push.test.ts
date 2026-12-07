@@ -9,6 +9,7 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import { createAutoLoop, createRealtimeClient } from "../../scheduler/__tests__/helpers";
 import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
+import { replaceDirtyEntry } from "../../test-support/entries";
 
 async function fixture(count: number) {
   const store = createTestSyncStore();
@@ -100,7 +101,7 @@ describe("continuous push", () => {
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
       const pending = await store.getDirtyEntryMutation("entry-0");
       if (!pending) throw new Error("Missing pending edit");
-      await store.replaceDirtyEntry({ ...pending, mutationId: "newer-edit" });
+      await replaceDirtyEntry(store, { ...pending, mutationId: "newer-edit" });
       await vi.advanceTimersByTimeAsync(1_000);
       await loop.waitForInFlightDrain();
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });

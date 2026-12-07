@@ -12,9 +12,10 @@ use super::*;
 
 /// A store that enforces unique path keys the way IndexedDB does.
 #[derive(Default)]
-struct Memory {
+pub(crate) struct Memory {
     entries: RefCell<BTreeMap<String, Record>>,
-    blobs: BTreeMap<String, Option<String>>,
+    /// Cached blob hashes that operations requiring a base blob check.
+    pub(crate) blobs: BTreeMap<String, Option<String>>,
     progress: RefCell<Progress>,
 }
 

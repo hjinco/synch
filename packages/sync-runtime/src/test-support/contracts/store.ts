@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RemoteWriteIntent } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
+import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, commitPushEntries, getEntryStateById, getRemoteStateByPath, readPushEntries } from "../entries";
 
 // Each host supplies a fresh store and owns its teardown.
 export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
@@ -13,20 +14,20 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
 
     it("keeps both sides of concurrent entry updates", async () => {
       const store = await open();
-      await Promise.all([store.applyRemoteState(remote), store.applyLocalState(local)]);
-      expect(await store.getEntryStateById(file.entryId)).toMatchObject({ local, remote });
+      await Promise.all([applyRemoteState(store, remote), applyLocalState(store, local)]);
+      expect(await getEntryStateById(store, file.entryId)).toMatchObject({ local, remote });
       await store.clearLocalState(file.entryId);
       expect(await store.getLocalStateById(file.entryId)).toBeNull();
       expect(await store.getLocalStateByPath(file.path)).toBeNull();
-      expect(await store.getRemoteStateByPath(file.path)).toEqual(remote);
+      expect(await getRemoteStateByPath(store, file.path)).toEqual(remote);
     });
 
     it("keeps the previous file and pending edit when a later update lacks its required base", async () => {
       const store = await open();
-      await store.applyLocalState(local);
+      await applyLocalState(store, local);
       await queueMutation(store, { ...file, mutationId: "existing" });
-      const before = await store.getEntryStateById(file.entryId);
-      await expect(store.applyReconcileEntryUpdates([
+      const before = await getEntryStateById(store, file.entryId);
+      await expect(applyReconcileEntryUpdates(store, [
         { entryId: file.entryId, local: { ...local, path: "moved.md" }, clearDirty: true },
         { entryId: "other", requireBaseBlob: true, dirty: {
           entryId: "other", mutationId: "queued", op: "upsert", baseRevision: 1,
@@ -34,8 +35,8 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
           encryptedMetadata: "opaque", createdAt: 1,
         } },
       ])).rejects.toThrow("requires cached base blob");
-      expect(await store.getEntryStateById(file.entryId)).toEqual(before);
-      expect(await store.getEntryStateById("other")).toBeNull();
+      expect(await getEntryStateById(store, file.entryId)).toEqual(before);
+      expect(await getEntryStateById(store, "other")).toBeNull();
     });
 
     it("swaps two local paths in one batch without changing progress", async () => {
@@ -45,52 +46,52 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       await store.upsertEntry(first);
       await store.upsertEntry(second);
       const counts = await store.countSyncProgress();
-      await store.applyReconcileEntryUpdates([
+      await applyReconcileEntryUpdates(store, [
         { entryId: first.entryId, local: { ...first, path: second.path } },
         { entryId: second.entryId, local: { ...second, path: first.path } },
       ]);
       expect((await store.getLocalStateByPath(first.path))?.entryId).toBe(second.entryId);
       expect((await store.getLocalStateByPath(second.path))?.entryId).toBe(first.entryId);
-      expect((await store.getRemoteStateByPath(first.path))?.entryId).toBe(first.entryId);
+      expect((await getRemoteStateByPath(store, first.path))?.entryId).toBe(first.entryId);
       expect(await store.countSyncProgress()).toEqual(counts);
     });
 
     it("keeps a record until neither side nor a pending edit remains", async () => {
       const store = await open();
-      await store.applyRemoteState(remote);
-      await store.applyLocalState(local);
+      await applyRemoteState(store, remote);
+      await applyLocalState(store, local);
       await store.clearRemoteState(file.entryId);
       expect(await store.getRemoteStateById(file.entryId)).toBeNull();
       expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: file.entryId, revision: 0 });
-      await store.applyRemoteState(remote);
-      await store.applyLocalState({ ...local, path: "moved.md" });
+      await applyRemoteState(store, remote);
+      await applyLocalState(store, { ...local, path: "moved.md" });
       // The remote path no longer resolves once a local rename displaces it.
       expect(await store.getEntryByPath(file.path)).toBeNull();
       await store.clearLocalState(file.entryId);
       await store.clearRemoteState(file.entryId);
-      expect(await store.getEntryStateById(file.entryId)).toBeNull();
+      expect(await getEntryStateById(store, file.entryId)).toBeNull();
     });
 
     it("clears only the requested mutation", async () => {
       const store = await open();
       await queueMutation(store, { ...file, mutationId: "old" });
       await queueMutation(store, { ...file, mutationId: "new" });
-      await store.clearDirtyEntryByMutationId("old");
+      await clearDirtyEntryByMutationId(store, "old");
       expect(await store.getDirtyEntryMutation(file.entryId)).toMatchObject({ mutationId: "new" });
-      await store.clearDirtyEntryByMutationId("new");
+      await clearDirtyEntryByMutationId(store, "new");
       expect(await store.getDirtyEntryMutation(file.entryId)).toBeNull();
     });
 
     it("rejects the entire batch if a local edit changes after the snapshot", async () => {
       const store = await open();
-      await store.applyLocalState(local);
-      const [expected] = await store.readPushEntries([file.entryId]);
+      await applyLocalState(store, local);
+      const [expected] = await readPushEntries(store, [file.entryId]);
       if (!expected) throw new Error("Expected local entry");
       const newer = { ...local, localMtime: local.localMtime + 1 };
-      await store.applyLocalState(newer);
+      await applyLocalState(store, newer);
       const progress = await store.countSyncProgress();
       const other = { entryId: "other", path: "other.md" };
-      const committed = await store.commitPushEntries([
+      const committed = await commitPushEntries(store, [
         {
           expected: null,
           next: {
@@ -102,9 +103,9 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         { expected, next: { ...expected, remote }, blob: null },
       ]);
       expect(committed).toBe(false);
-      expect(await store.getEntryStateById(other.entryId)).toBeNull();
+      expect(await getEntryStateById(store, other.entryId)).toBeNull();
       expect(await store.getBlob("cached")).toBeNull();
-      expect(await store.getEntryStateById(file.entryId)).toEqual({ ...expected, local: newer });
+      expect(await getEntryStateById(store, file.entryId)).toEqual({ ...expected, local: newer });
       expect(await store.countSyncProgress()).toEqual(progress);
     });
 
@@ -115,7 +116,7 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const transact = store.transactEntries.bind(store);
       const spy = vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {
         if (reads.op === "commitPush" && ++attempts === 1) {
-          await store.applyLocalState({ ...local, ...edit });
+          await applyLocalState(store, { ...local, ...edit });
           await queueMutation(store, { ...edit, mutationId: "editing" });
         }
         return transact(reads, decide);

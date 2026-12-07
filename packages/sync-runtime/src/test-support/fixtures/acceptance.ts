@@ -3,14 +3,16 @@ import { hashBytes } from "../../content/content";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { encryptSyncMetadata } from "../../crypto/crypto";
 import type { SyncStore } from "../../store/ports";
+import type { SyncEntryStateRow } from "../../store/records";
 import { createToken } from "./sync";
+import { getEntryStateById } from "../entries";
 
 // Pause after the first server reply so a concurrent edit stays observable.
 export async function pushWithConcurrentEdit(
   store: SyncStore, key: Uint8Array,
   file: { entryId: string; path: string; blobId: string; baseRevision: number },
   duringCommit: () => Promise<void>,
-): Promise<{ hash: string; before: Awaited<ReturnType<SyncStore["getEntryStateById"]>> }> {
+): Promise<{ hash: string; before: SyncEntryStateRow | null }> {
   const { entryId, path, blobId, baseRevision } = file;
   const bytes = new TextEncoder().encode("uploaded version");
   const hash = await hashBytes(bytes);
@@ -20,7 +22,7 @@ export async function pushWithConcurrentEdit(
     entryId, mutationId: "sent", op: "upsert", baseRevision, blobId, hash, encryptedMetadata, createdAt: 1,
   });
   const contentRuntime = new SyncContentRuntime();
-  let before: Awaited<ReturnType<SyncStore["getEntryStateById"]>> = null;
+  let before: SyncEntryStateRow | null = null;
   let replied = false;
   try {
     const service = testPush({
@@ -32,7 +34,7 @@ export async function pushWithConcurrentEdit(
       async commitMutations(batch) {
         if (batch.length !== 1 || batch[0].entryId !== entryId) throw new Error("Unexpected test batch");
         await duringCommit();
-        before = await store.getEntryStateById(entryId);
+        before = await getEntryStateById(store, entryId);
         replied = true;
         return { cursor: 2, results: [{ status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 }] };
       },

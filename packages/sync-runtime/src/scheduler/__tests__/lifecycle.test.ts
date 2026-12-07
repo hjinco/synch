@@ -5,6 +5,7 @@ import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-st
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
 import { createAutoLoop, createRealtimeClient, createToken, observeSessions } from "./helpers";
+import { clearDirtyEntryByMutationId, unblockDirtyEntriesByReason } from "../../test-support/entries";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -146,13 +147,13 @@ describe("SyncAutoLoop lifecycle", () => {
       unblockFileSizeBlockedMutations: async () => {
         enteredUnblock.resolve();
         await finishUnblock.promise;
-        await context.store.unblockDirtyEntriesByReason("file_too_large");
+        await unblockDirtyEntriesByReason(context.store, "file_too_large");
         return 1;
       },
       onPush: async () => {
         for (const mutation of await context.store.listDirtyEntries()) {
           uploaded.push(mutation.entryId);
-          await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
+          await clearDirtyEntryByMutationId(context.store, mutation.mutationId);
         }
       },
     });
@@ -188,7 +189,7 @@ describe("SyncAutoLoop lifecycle", () => {
         syncRetryBaseDelayMs: 10,
         unblockFileSizeBlockedMutations: async () => {
           const blocked = await context.store.listBlockedDirtyEntriesByReason("file_too_large");
-          await context.store.unblockDirtyEntriesByReason("file_too_large");
+          await unblockDirtyEntriesByReason(context.store, "file_too_large");
           if (blocked.length > 0) {
             changedStore.resolve();
             await finishUnblock.promise;
@@ -198,7 +199,7 @@ describe("SyncAutoLoop lifecycle", () => {
         onPush: async () => {
           for (const mutation of await context.store.listDirtyEntries()) {
             uploaded.push(mutation.entryId);
-            await context.store.clearDirtyEntryByMutationId(mutation.mutationId);
+            await clearDirtyEntryByMutationId(context.store, mutation.mutationId);
           }
         },
       });

@@ -13,6 +13,7 @@ import type {
   SyncStore,
 } from "@synch/sync-runtime/store";
 import { SqliteSyncStore } from "./store";
+import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, getEntryStateById, getRemoteStateByPath, listEntries, markEntryClean, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
 
 let tempDir: string;
 let store: SqliteSyncStore;
@@ -133,7 +134,7 @@ describe("SqliteSyncStore basics", () => {
   });
 
   it("round-trips remote and local entry state", async () => {
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "e1",
       path: "notes/a.md",
       revision: 3,
@@ -142,7 +143,7 @@ describe("SqliteSyncStore basics", () => {
       deleted: false,
       updatedAt: 100,
     });
-    await store.applyLocalState({
+    await applyLocalState(store, {
       entryId: "e1",
       path: "notes/a.md",
       blobId: "b1",
@@ -153,10 +154,10 @@ describe("SqliteSyncStore basics", () => {
       localSize: 10,
     });
 
-    expect((await store.getRemoteStateByPath("notes/a.md"))?.entryId).toBe("e1");
+    expect((await getRemoteStateByPath(store, "notes/a.md"))?.entryId).toBe("e1");
     expect((await store.getLocalStateByPath("notes/a.md"))?.localSize).toBe(10);
     expect((await store.getEntryByPath("notes/a.md"))?.revision).toBe(3);
-    const state = await store.getEntryStateById("e1");
+    const state = await getEntryStateById(store, "e1");
     expect(state?.base.revision).toBe(3);
     expect(state?.dirty).toBeNull();
 
@@ -169,7 +170,7 @@ describe("SqliteSyncStore basics", () => {
   });
 
   it("rejects a second entry claiming the same visible path instead of replacing it", async () => {
-    await store.applyLocalState({
+    await applyLocalState(store, {
       entryId: "e1",
       path: "notes/a.md",
       blobId: "b1",
@@ -181,7 +182,7 @@ describe("SqliteSyncStore basics", () => {
     });
 
     await expect(
-      store.applyLocalState({
+      applyLocalState(store, {
         entryId: "e2",
         path: "notes/a.md",
         blobId: "b2",
@@ -229,7 +230,7 @@ describe("SqliteSyncStore basics", () => {
     expect(blockedRows).toHaveLength(1);
     expect(blockedRows[0].blockedEncryptedSizeBytes).toBe(1234);
 
-    await store.unblockDirtyEntriesByReason("file_too_large");
+    await unblockDirtyEntriesByReason(store, "file_too_large");
     expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toEqual([]);
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
@@ -237,11 +238,11 @@ describe("SqliteSyncStore basics", () => {
   it("clears dirty state by mutation id and by entry", async () => {
     const mutation = await makePendingUpsert("e1", "a.md");
     await store.markEntryDirty(mutation);
-    await store.clearDirtyEntryByMutationId(mutation.mutationId);
+    await clearDirtyEntryByMutationId(store, mutation.mutationId);
     expect(await store.getDirtyEntryMutation("e1")).toBeNull();
 
     await store.markEntryDirty(await makePendingUpsert("e2", "b.md"));
-    await store.markEntryClean("e2");
+    await markEntryClean(store, "e2");
     expect(await store.getDirtyEntryMutation("e2")).toBeNull();
   });
 
@@ -294,7 +295,7 @@ describe("SqliteSyncStore basics", () => {
       localSize: 2,
     });
 
-    await store.applyReconcileEntryUpdates([
+    await applyReconcileEntryUpdates(store, [
       {
         entryId: "e1",
         local: {
@@ -315,7 +316,7 @@ describe("SqliteSyncStore basics", () => {
     expect((await store.getLocalStateById("e1"))?.path).toBe("a-renamed.md");
     expect(await store.getDirtyEntryMutation("e1")).not.toBeNull();
 
-    await store.applyReconcileEntryUpdates([{ entryId: "e1", clearDirty: true }]);
+    await applyReconcileEntryUpdates(store, [{ entryId: "e1", clearDirty: true }]);
     expect(await store.getDirtyEntryMutation("e1")).toBeNull();
   });
 });
@@ -338,7 +339,7 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
     expect(await store.countSyncProgress()).toEqual(
       await reference.countSyncProgress(),
     );
-    expect(await store.listEntries()).toEqual(await reference.listEntries());
+    expect(await listEntries(store)).toEqual(await listEntries(reference));
     expect(await store.listRemoteStates()).toEqual(
       await reference.listRemoteStates(),
     );
@@ -349,8 +350,8 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
       await reference.listDirtyEntries(),
     );
     for (const entryId of ["e1", "e2", "e3", "e4"]) {
-      expect(await store.getEntryStateById(entryId)).toEqual(
-        await reference.getEntryStateById(entryId),
+      expect(await getEntryStateById(store, entryId)).toEqual(
+        await getEntryStateById(reference, entryId),
       );
     }
   });
@@ -369,11 +370,11 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
     for (const target of [store, reference] as SyncStore[]) {
       await pushWithConcurrentEdit(target, remoteVaultKey, {
         entryId: "e1", path: "a.md", blobId: "remote-blob", baseRevision: 6,
-      }, () => target.replaceDirtyEntry(replacedMutation));
+      }, () => replaceDirtyEntry(target, replacedMutation));
     }
 
-    const sqliteState = await store.getEntryStateById("e1");
-    const referenceState = await reference.getEntryStateById("e1");
+    const sqliteState = await getEntryStateById(store, "e1");
+    const referenceState = await getEntryStateById(reference, "e1");
     expect(sqliteState?.remote).toEqual({ ...referenceState?.remote, updatedAt: expect.any(Number) });
     expect(sqliteState?.base).toEqual(referenceState?.base);
     expect(sqliteState?.local).toEqual({ ...referenceState?.local, updatedAt: expect.any(Number) });
@@ -399,7 +400,7 @@ async function runScenario(
   pendingMutation: PendingMutationRow,
 ): Promise<void> {
   // Remote-only entry.
-  await target.applyRemoteState({
+  await applyRemoteState(target, {
     entryId: "e1",
     path: "remote-only.md",
     revision: 2,
@@ -423,7 +424,7 @@ async function runScenario(
   });
 
   // Local entry with a pending upsert.
-  await target.applyLocalState({
+  await applyLocalState(target, {
     entryId: "e3",
     path: "pending.md",
     blobId: "b-e3",
@@ -436,7 +437,7 @@ async function runScenario(
   await target.markEntryDirty(pendingMutation);
 
   // Entry that gets deleted again.
-  await target.applyRemoteState({
+  await applyRemoteState(target, {
     entryId: "e4",
     path: "deleted.md",
     revision: 1,
@@ -445,7 +446,7 @@ async function runScenario(
     deleted: false,
     updatedAt: 40,
   });
-  await target.applyRemoteState({
+  await applyRemoteState(target, {
     entryId: "e4",
     path: null,
     revision: 2,
@@ -456,7 +457,7 @@ async function runScenario(
   });
 
   // A remote update arriving while e3 is dirty must not move its base.
-  await target.applyRemoteState({
+  await applyRemoteState(target, {
     entryId: "e3",
     path: "pending.md",
     revision: 9,

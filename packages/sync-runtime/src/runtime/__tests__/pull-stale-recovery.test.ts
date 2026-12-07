@@ -14,6 +14,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
+import { applyRemoteState } from "../../test-support/entries";
 
 async function setup(remoteBody = "Remote title\n\noriginal line\n") {
   const baseBody = "Title\n\noriginal line\n";
@@ -127,7 +128,7 @@ describe("targeted stale entry recovery", () => {
   it("keeps per-entry rollback protection during recovery", async () => {
     const test = await setup();
     const pending = await test.store.getDirtyEntryMutation("note");
-    await test.store.applyRemoteState({
+    await applyRemoteState(test.store, {
       entryId: "note", path: "note.md", revision: 4, blobId: "newer-remote",
       hash: await hashText("newer remote"), deleted: false, updatedAt: 95,
     });

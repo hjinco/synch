@@ -1,5 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
+import { failEntryOp } from "../../test-support/memory/entry-ops";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { SyncEventGate } from "../../vault/event-gate";
@@ -82,7 +83,7 @@ describe("Pull failure rollback: apply", () => {
     });
     const original = await store.getDirtyEntryMutation("entry-note");
     const eventGate = new SyncEventGate();
-    vi.spyOn(store, "replaceDirtyEntry").mockImplementation(async () => {
+    failEntryOp(store, "markDirty", () => {
       expect(eventGate.isSuppressed(path)).toBe(true);
       throw new Error("simulated dirty rebase failure");
     });
@@ -97,7 +98,7 @@ describe("Pull failure rollback: apply", () => {
 
   it("restores the original pending edit even if reporting the failure throws", async ({ store }) => {
     const { adapter, localHash, session, blobClient, replay } = await pendingMerge(store, cleanMerge);
-    vi.spyOn(store, "replaceDirtyEntry").mockRejectedValueOnce(new Error("rebase failed"));
+    failEntryOp(store, "markDirty", new Error("rebase failed"));
     const service = createPullService(store, adapter, {
       blobClient,
       onFileSyncFailed: () => { throw new Error("notification failed"); },

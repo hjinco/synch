@@ -6,6 +6,7 @@ import { createReconcileService, localFile, scanFiles } from "./reconcile-helper
 import { observePath } from "./event-helpers";
 import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession } from "./helpers";
+import { markEntryClean } from "../../test-support/entries";
 
 it("defers only the delete whose folder becomes excluded during verification", async ({ store }) => {
   const path = "private/photo.jpg";
@@ -106,7 +107,7 @@ it("never commits a delete superseded during verification, even in a delete-only
   const session = createPushSession(commit);
   const batch = vi.spyOn(session, "commitMutations");
   const push = createPushService(store, {
-    lookupFile: async () => { await store.markEntryClean("entry-photo"); return null; },
+    lookupFile: async () => { await markEntryClean(store, "entry-photo"); return null; },
   });
   expect(await push.pushPendingMutations(session)).toMatchObject({ filesDeleted: 0 });
   expect(batch).not.toHaveBeenCalled();

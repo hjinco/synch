@@ -311,5 +311,6 @@ mod journal;
 pub use journal::*;
 mod replay;
 pub use replay::*;
+pub mod host;
 #[cfg(test)]
 mod tests;

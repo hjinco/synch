@@ -7,6 +7,7 @@ import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
+import { applyLocalState, applyRemoteState, replaceDirtyEntry } from "../../test-support/entries";
 
 describe("Push drain: limits", () => {
   it("blocks upserts whose encrypted blob exceeds the server file size limit", async ({ store }) => {
@@ -48,7 +49,7 @@ describe("Push drain: limits", () => {
     await queueNewFile(store, "preflight", bytes);
     const local = await store.getLocalStateById("entry-preflight");
     if (!local) throw new Error("Missing local file");
-    await store.applyLocalState({ ...local, localMtime: 10 });
+    await applyLocalState(store, { ...local, localMtime: 10 });
     const readBytes = vi.fn(async () => bytes);
     const service = createPushService(store, {
       fileReader: { statFile: async () => ({ size: bytes.length, mtime: 10 }), readBytes },
@@ -71,7 +72,7 @@ describe("Push drain: limits", () => {
     await queueNewFile(store, "edited", encodeUtf8("old"));
     const local = await store.getLocalStateById("entry-edited");
     if (!local) throw new Error("Missing local file");
-    await store.applyLocalState({ ...local, localMtime: 10 });
+    await applyLocalState(store, { ...local, localMtime: 10 });
     const bytes = encodeUtf8("new");
     const hash = await hashBytes(bytes);
     const readBytes = vi.fn(async () => bytes.slice());
@@ -163,7 +164,7 @@ describe("Push drain: limits", () => {
     const read = store.readEntries.bind(store);
     vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
       const rows = await read(lookups);
-      await store.updateDirtyEntry({ ...mutation, blockedEncryptedSizeBytes: 150 });
+      await replaceDirtyEntry(store, { ...mutation, blockedEncryptedSizeBytes: 150 });
       return rows;
     });
     expect(await createPushService(store).unblockFileSizeBlockedMutations(100)).toBe(0);
@@ -244,7 +245,7 @@ describe("Push drain: limits", () => {
   it("allows upserts when the server reports an unlimited file size policy", async ({ store }) => {
     const bytes = encodeUtf8("body that is larger than the hosted test limit");
     const hash = await hashBytes(bytes);
-    await store.applyLocalState({
+    await applyLocalState(store, {
       entryId: "entry-unlimited-size",
       path: "Folder/unlimited-size.md",
       blobId: "blob-unlimited-size",
@@ -254,7 +255,7 @@ describe("Push drain: limits", () => {
       localMtime: 1,
       localSize: bytes.byteLength,
     });
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-unlimited-size",
       path: "Folder/unlimited-size.md",
       revision: 0,
@@ -294,7 +295,7 @@ describe("Push drain: limits", () => {
   it("commits a rename without uploading the base blob", async ({ store }) => {
     const bytes = encodeUtf8("body");
     const hash = await hashBytes(bytes);
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-rename",
       path: "Folder/old.md",
       revision: 4,
@@ -303,7 +304,7 @@ describe("Push drain: limits", () => {
       deleted: false,
       updatedAt: 1,
     });
-    await store.applyLocalState({
+    await applyLocalState(store, {
       entryId: "entry-rename",
       path: "Folder/new.md",
       blobId: "blob-rename",

@@ -19,6 +19,7 @@ import {
   TEST_VAULT_KEY,
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
+import { applyRemoteState } from "../../test-support/entries";
 
 const sharedPath = "Folder/shared.md";
 const conflictPath = "Folder/shared.sync-conflict-20260422-101112.md";
@@ -96,7 +97,7 @@ describe("Pull path conflicts", () => {
     const winnerBody = '{"version":"winner"}';
     const winnerHash = await hashText(winnerBody);
     const adapter = createVaultAdapter({ [path]: winnerBody });
-    await store.applyRemoteState({
+    await applyRemoteState(store, {
       entryId: "entry-loser",
       path: null,
       revision: 1,

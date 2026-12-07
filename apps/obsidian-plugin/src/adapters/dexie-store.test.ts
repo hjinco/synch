@@ -15,6 +15,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "./dexie-store";
+import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, getEntryStateById, getOrCreateEntryId, listEntries, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
 
 function connection(localVaultId: string, lastPulledCursor = 0) {
   return { localVaultId, remoteVaultId: "remote-vault-1", lastPulledCursor };
@@ -51,8 +52,8 @@ describe("DexieSyncStore", () => {
     const entry = { entryId: "note", path: "note.md", deleted: false, updatedAt: 1 };
     const local = { ...entry, hash: "local", blobId: "local", localMtime: 2, localSize: 5 };
     const remote = { ...entry, hash: "remote", blobId: "remote", revision: 1 };
-    await Promise.all([store.applyLocalState(local), store.applyRemoteState(remote)]);
-    expect(await store.getEntryStateById(entry.entryId)).toMatchObject({ local, remote });
+    await Promise.all([applyLocalState(store, local), applyRemoteState(store, remote)]);
+    expect(await getEntryStateById(store, entry.entryId)).toMatchObject({ local, remote });
     expect(await store.countSyncProgress()).toEqual({ completedEntries: 1, totalEntries: 1 });
   });
 
@@ -65,7 +66,7 @@ describe("DexieSyncStore", () => {
     await store.markEntryDirty(previous);
     await Promise.all([
       store.markEntryDirty({ ...previous, mutationId: "replacement", createdAt: 2 }),
-      store.clearDirtyEntryByMutationId(previous.mutationId),
+      clearDirtyEntryByMutationId(store, previous.mutationId),
     ]);
     expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "replacement" });
     expect(await store.countSyncProgress()).toEqual({ completedEntries: 0, totalEntries: 1 });
@@ -85,14 +86,14 @@ describe("DexieSyncStore", () => {
         entryId: original.entryId, revision: 2, op: "upsert", blobId: "blob",
       }),
     });
-    await store.applyLocalState({ ...original, path: "b.md" });
-    const before = await store.getEntryStateById(original.entryId);
+    await applyLocalState(store, { ...original, path: "b.md" });
+    const before = await getEntryStateById(store, original.entryId);
     const marker = { entryId: original.entryId, path: "Archive/a.md", revision: 2 };
     await store.deferredFiles?.put([marker]);
     await store.upsertEntry({ ...original, entryId: "replacement" });
     expect(await store.getEntryByPath("a.md")).toMatchObject({ entryId: "replacement" });
     expect(await store.getEntryByPath("b.md")).toMatchObject({ entryId: "original" });
-    expect(await store.getEntryStateById(original.entryId)).toMatchObject({
+    expect(await getEntryStateById(store, original.entryId)).toMatchObject({
       base: before?.base, local: before?.local, dirty: before?.dirty, remote: { revision: 1 },
     });
     expect(await store.deferredFiles?.get(original.entryId)).toEqual(marker);
@@ -121,7 +122,7 @@ describe("DexieSyncStore", () => {
     expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toMatchObject([
       { mutationId: "edit" },
     ]);
-    await store.unblockDirtyEntriesByReason("file_too_large");
+    await unblockDirtyEntriesByReason(store, "file_too_large");
     expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toEqual([]);
     expect(await store.listDirtyEntries()).toMatchObject([{ mutationId: "edit" }]);
     const file = { entryId: "pdf", path: "report.pdf", revision: 3 };
@@ -162,12 +163,12 @@ describe("DexieSyncStore", () => {
     const plugin = createPlugin();
 
     const firstStore = await createDexieSyncStore(plugin);
-    const firstEntryId = await firstStore.getOrCreateEntryId("Notes/alpha.md");
+    const firstEntryId = await getOrCreateEntryId(firstStore, "Notes/alpha.md");
     await firstStore.upsertEntry(storedEntry({
       entryId: firstEntryId, path: "Notes/alpha.md", revision: 0,
       blobId: "blob-alpha", hash: "hash-alpha",
     }));
-    const repeatedEntryId = await firstStore.getOrCreateEntryId("Notes/alpha.md");
+    const repeatedEntryId = await getOrCreateEntryId(firstStore, "Notes/alpha.md");
 
     expect(repeatedEntryId).toBe(firstEntryId);
     await firstStore.close();
@@ -245,7 +246,7 @@ describe("DexieSyncStore", () => {
     const firstStore = await createDexieSyncStore(plugin);
     const localVaultId = await firstStore.readLocalVaultId();
     await firstStore.writeSyncConnection(connection(localVaultId));
-    const entryId = await firstStore.getOrCreateEntryId("Notes/beta.md");
+    const entryId = await getOrCreateEntryId(firstStore, "Notes/beta.md");
     const entry = storedEntry({
       entryId, path: "Notes/beta.md", revision: 3,
       blobId: "blob-3", hash: "hash-3", updatedAt: 123,
@@ -283,7 +284,7 @@ describe("DexieSyncStore", () => {
     const pending = await reopenedStore.listDirtyEntries();
     expect(pending).toEqual([mutation]);
     expect(await reopenedStore.getBlob("blob-3")).toEqual(blob);
-    expect(await reopenedStore.getEntryStateById(entryId)).toMatchObject({
+    expect(await getEntryStateById(reopenedStore, entryId)).toMatchObject({
       entryId,
       remote: {
         revision: 3,
@@ -306,7 +307,7 @@ describe("DexieSyncStore", () => {
       },
     });
 
-    await reopenedStore.clearDirtyEntryByMutationId("mutation-1");
+    await clearDirtyEntryByMutationId(reopenedStore, "mutation-1");
     expect(await reopenedStore.listDirtyEntries()).toEqual([]);
     await reopenedStore.close();
   });
@@ -337,7 +338,7 @@ describe("DexieSyncStore", () => {
     expect((await store.listDirtyEntries(2, new Set(["entry-early"])))
       .map((entry) => entry.entryId)).toEqual(["entry-middle", "entry-late"]);
 
-    await store.clearDirtyEntryByMutationId("mutation-middle");
+    await clearDirtyEntryByMutationId(store, "mutation-middle");
 
     expect((await store.listDirtyEntries()).map((entry) => entry.mutationId)).toEqual([
       "mutation-early",
@@ -366,7 +367,7 @@ describe("DexieSyncStore", () => {
     });
 
     await expect(
-      store.replaceDirtyEntry({
+      replaceDirtyEntry(store, {
         mutationId: "mutation-next",
         entryId: "entry-1",
         op: "upsert",
@@ -502,7 +503,7 @@ describe("DexieSyncStore", () => {
     });
     expect(fullEntryScan).not.toHaveBeenCalled();
 
-    await store.clearDirtyEntryByMutationId("mutation-pending");
+    await clearDirtyEntryByMutationId(store, "mutation-pending");
     expect(await store.countSyncProgress()).toEqual({
       completedEntries: 2,
       totalEntries: 4,
@@ -529,7 +530,7 @@ describe("DexieSyncStore", () => {
     });
 
     expect(await store.getEntryByPath("Notes/deleted.md")).toBeNull();
-    expect(await store.getOrCreateEntryId("Notes/deleted.md")).not.toBe(
+    expect(await getOrCreateEntryId(store, "Notes/deleted.md")).not.toBe(
       "entry-deleted",
     );
   });
@@ -553,7 +554,7 @@ describe("DexieSyncStore", () => {
     await clearDexieSyncStore(plugin);
 
     const resetStore = await createDexieSyncStore(plugin);
-    expect(await resetStore.listEntries()).toEqual([]);
+    expect(await listEntries(resetStore)).toEqual([]);
     expect(await resetStore.getCursor()).toBe(0);
     expect(await resetStore.readSyncConnection()).toBeNull();
     await resetStore.close();
@@ -574,13 +575,13 @@ describe("DexieSyncStore", () => {
           entryId: "note", revision: remoteRevision + 1, op: "upsert", blobId: "new-local",
         }),
       };
-      await store.replaceDirtyEntry(pending);
-      await store.applyLocalState({
+      await replaceDirtyEntry(store, pending);
+      await applyLocalState(store, {
         entryId: "note", path, blobId: "new-local", hash: "new-hash", deleted: false,
         updatedAt: 20, localMtime: null, localSize: null,
       });
     });
-    const after = await store.getEntryStateById("note");
+    const after = await getEntryStateById(store, "note");
     expect(after?.local).toEqual(before?.local);
     expect(after?.dirty).toMatchObject({ mutationId: "newer-edit", baseRevision: remoteRevision, hash: "new-hash" });
     if (remoteRevision === 4) expect(after).toEqual(before);

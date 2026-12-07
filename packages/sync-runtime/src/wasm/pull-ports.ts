@@ -1,8 +1,6 @@
 import type { ListEntryStatesRequest, ListEntryStatesResponse, PullConflictEvent, PullRollbackEvent, RemoteEntryState } from "../pull-contracts";
 import type { SyncEntryTables } from "../store/ports";
-import type {
-  CachedSyncBlobRow, DeferredSyncFile, RemoteSyncEntryRow, SyncEntryRow, TextMergeIntent,
-} from "../store/records";
+import type { CachedSyncBlobRow, DeferredSyncFile, SyncEntryRow } from "../store/records";
 
 export interface PullOnceResult {
   cursor: number;
@@ -49,17 +47,8 @@ export interface ApplyIO {
   readonly slot: number;
   writeCopy(path: string, bytes: Uint8Array): Promise<void>;
   writeFile(path: string, bytes: Uint8Array, transfer: Transfer): Promise<void>;
-  /** `install.text` keeps the replaced text so the install can compare it before writing. */
-  journalWrite(write: JournalWrite, install: JournalInstall, reservation: Reservation): Promise<void>;
-  /** Writes `bytes` only if the file still holds `source`. A local merge records `intent` first. */
-  replaceText(path: string, source: Uint8Array, bytes: Uint8Array, intent: TextMergeIntent | null, transfer: Transfer): Promise<void>;
-  preserveMerge(intent: TextMergeIntent, merged: { hash: string; bytes: Uint8Array }, reservation: Reservation): Promise<{
-    io: import("./recovery-ports").MergeIO & { dispose(): void };
-    base: RemoteSyncEntryRow;
-    path: string;
-    hash: string;
-  }>;
-  commitMerge(intent: TextMergeIntent): Promise<void>;
+  /** Journal and vault primitives Rust uses to install files safely. */
+  recovery(): import("./recovery-ports").RecoveryHost;
   suppress(paths: string[]): () => void;
   check(): void;
   started(file: FileEvent): void;
@@ -80,22 +69,6 @@ export interface SelectionIO {
 
 type Reservation = import("../content/content-runtime").ContentReservation;
 type Transfer = import("../diagnostics/file-transfer").FileTransferLog;
-
-export interface JournalWrite {
-  plan: Download;
-  bytes: Uint8Array;
-  transfer: Transfer;
-  journalCiphertext?: Uint8Array;
-}
-
-export interface JournalInstall {
-  expectedHash: string | null;
-  pendingMutationId: string | null;
-  text: boolean;
-  /** The local text a clean merge matched. */
-  mergeSource?: Uint8Array;
-  localPath: string | null;
-}
 
 /** Primitives for pull content. Rust decides what to read, verify, cache and merge. */
 export interface ContentHost {

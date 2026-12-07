@@ -12,6 +12,7 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 import type { PullOnceResult } from "../../wasm/pull-ports";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEventGateLike } from "../../vault/event-gate";
+import { applyLocalState } from "../entries";
 
 export type PullConflictSummary = {
   entryId: string;
@@ -50,7 +51,7 @@ export async function arrangePendingUpsertWithCachedBase(
     refEntryId: entryId,
     cachedAt: 1,
   });
-  await store.applyLocalState({
+  await applyLocalState(store, {
     entryId,
     path,
     blobId: localBlobId,

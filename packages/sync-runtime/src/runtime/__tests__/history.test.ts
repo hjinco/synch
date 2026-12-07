@@ -12,6 +12,7 @@ import type { SyncRealtimeSession } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
 import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import { createTestRuntime } from "./runtime-helpers";
+import { applyLocalState } from "../../test-support/entries";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
@@ -49,7 +50,7 @@ function deletedHistory(...versions: EntryVersion[]) {
 
 describe("Version history", () => {
   it("does not request remote history for local-only entries", async ({ store }) => {
-    await store.applyLocalState({
+    await applyLocalState(store, {
       entryId: "entry-local",
       path: "local-only.md",
       blobId: "blob-local",

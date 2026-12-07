@@ -1,97 +1,58 @@
-import type { RemoteSyncEntryRow, LocalSyncEntryRow, PendingMutationRow, SyncReconcileEntryUpdate } from "../store/records";
-import type { MutationIO } from "./local-ports";
+import type { ContentReservation } from "../content/content-runtime";
+import type { PullConflictEvent } from "../pull-contracts";
+import type { SyncEntryTables } from "../store/ports";
+import type { CachedSyncBlobRow, PullWriteIntent } from "../store/records";
 
-export interface Snapshot {
-  remoteRevision?: number;
-  remoteBlobId?: string | null;
-  local?: Pick<LocalSyncEntryRow, "path" | "hash" | "deleted"> | null;
-  pending?: Pick<PendingMutationRow, "mutationId" | "op" | "baseRevision" | "baseBlobId" | "hash"> | null;
-  intent:
-    | { kind: "download"; installedPath: string; revision: number; pendingMutationId: string | null;
-        sourceHash?: string; targetHash: string; restorePrevious?: boolean }
-    | { kind: "merge"; path: string; revision: number; baseBlobId: string; sourceMutationId: string;
-        sourceHash: string; mergedHash: string; installed: boolean; keepSource: boolean; staged: boolean };
+/** A journal without its download ciphertext, which stays binary. */
+export interface StoredJournal {
+  intent: PullWriteIntent;
+  source?: Uint8Array;
+  target?: Uint8Array;
 }
 
-export interface JournalIO extends MutationIO {
-  excluded(path: string): Promise<boolean>;
-  saveRemote(): Promise<void>;
-  saveUpdate(update: SyncReconcileEntryUpdate): Promise<void>;
-  installed(path: string): Promise<void>;
-  notify(): Promise<void>;
-}
-
-/** One recovery copy. Rust names it and decides whether it is already saved. */
-export interface CopyTarget {
-  readonly path: string;
-  readonly timestamp: number;
-  readonly hash: string;
+/** Primitives for write journals. Rust decides and carries out each recovery step. */
+export interface RecoveryHost {
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("./bindings.js").SyncCipher;
+  readonly tables: SyncEntryTables;
+  reserveExclusive(): Promise<ContentReservation>;
   kind(path: string): Promise<"file" | "folder" | null>;
   /** Hosts that cannot tell folders from files report true. */
   folder(path: string): Promise<boolean>;
-  fileHash(path: string): Promise<string | null>;
-  /** Writes the copy only if nothing exists at `path`. */
-  write(path: string): Promise<boolean>;
-  discard(): Promise<void>;
-  saved(path: string): void;
-}
-
-interface RepairIO extends JournalIO {
-  backupCopy(path: string): Promise<CopyTarget>;
-  replaceDisk(path: string): Promise<void>;
-}
-
-interface WriteBytes {
-  previous: Uint8Array;
-  received: Uint8Array;
-}
-
-export interface DownloadIO extends RepairIO {
-  disk(path: string): Promise<string | null>;
-  moved(): Promise<boolean>;
-  otherOwner(path: string): Promise<boolean>;
-  downloadBytes(path: string, restorePrevious: boolean): Promise<WriteBytes & {
-    disk: Uint8Array | null;
-    readonly compare: boolean;
-    desired: boolean;
-  }>;
-  displace(path: string, restorePrevious: boolean): Promise<void>;
-  createDisk(path: string): Promise<void>;
-  discardStage(): Promise<void>;
-  cache(): Promise<void>;
-  clear(): Promise<void>;
-}
-
-export interface MergeIO extends RepairIO {
-  source(path: string): Promise<string | null>;
-  mergeCopy(): Promise<CopyTarget>;
-  mergeBytes(checkPartial: boolean): Promise<{ disk: null } | (WriteBytes & { disk: Uint8Array })>;
-  markInstalled(): Promise<void>;
-  commitMerge(): Promise<void>;
+  exists(path: string): Promise<boolean>;
+  size(path: string): Promise<number>;
+  read(path: string): Promise<Uint8Array>;
+  hashFile(path: string, size: number, reservation: ContentReservation): Promise<string>;
+  /** A worker may take `bytes`. Rust uses the returned buffer. */
+  hash(bytes: Uint8Array): Promise<{ hash: string; bytes: Uint8Array }>;
+  /** Hashes and encrypts a large file while streaming it. Null when the host cannot. */
+  sealFile(path: string, size: number, blobId: string, reservation: ContentReservation):
+    Promise<{ hash: string; encryptedBytes: Uint8Array } | null>;
+  writeIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
+  readonly createsAtomically: boolean;
+  replaceIfUnchanged(path: string, expected: Uint8Array, bytes: Uint8Array): Promise<boolean>;
+  write(path: string, bytes: Uint8Array): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  discardStaged(operationId: string): Promise<void>;
+  restoreFiles(): Promise<void>;
+  excluded(path: string): Promise<boolean>;
+  comparable(text: Uint8Array, path: string): boolean;
+  journalIds(): Promise<string[]>;
+  journal(id: string): Promise<StoredJournal | null>;
+  putJournal(intent: PullWriteIntent, source: Uint8Array | undefined, target: Uint8Array | undefined): Promise<void>;
+  removeJournal(id: string): Promise<void>;
+  cached(blobId: string): Promise<CachedSyncBlobRow | null>;
+  cache(blob: CachedSyncBlobRow): Promise<void>;
+  conflict(event: PullConflictEvent): void;
+  queued(): void;
+  uuid(): string;
+  now(): number;
+  changed(paths: string[]): Error;
+  isChanged(error: unknown): boolean;
 }
 
 export interface Journal {
   owners: import("./bindings.js").StateStore;
   pending?: Promise<void>;
-  open(): RecoveryIO;
-}
-
-export interface RecoveryIO {
-  restoreFiles(): Promise<void>;
-  intents(): Promise<string[]>;
-  reserveReplay(): Promise<void>;
-  releaseReplay(): void;
-  load(id: string): Promise<{ path: string; localPath?: string; journalId?: string } | null>;
-  skipPath(path: string): Promise<boolean>;
-  openReplay(): Promise<{ base: RemoteSyncEntryRow; snapshot: Snapshot; io: DownloadIO | MergeIO }>;
-  discard(journal: string): Promise<void>;
-  remove(id: string): Promise<void>;
-}
-
-export interface Destination {
-  replace(): Promise<boolean>;
-  create(): Promise<boolean>;
-  unchanged(expected: string | null): Promise<boolean>;
-  write(): Promise<void>;
-  cancel(): Promise<void>;
+  open(): RecoveryHost;
 }
