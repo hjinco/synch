@@ -1,7 +1,5 @@
 import type { LocalFileStat, SyncedEntryMetadata } from "../entries";
-import type {
-  CachedSyncBlobRow, LocalSyncEntryRow, PendingMutationRow,
-} from "../store/records";
+import type { CachedSyncBlobRow, DeferredSyncFile, PendingMutationRow } from "../store/records";
 import type { MutationIO } from "./local-ports";
 
 type CommitPayload = Pick<PendingMutationRow, "mutationId" | "entryId" | "op" | "baseRevision" | "blobId" | "encryptedMetadata">;
@@ -24,9 +22,7 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
   /** A fresh handle each call. Rust takes ownership of it. */
   cipher(): import("./bindings.js").SyncCipher;
   memoryWaiting(): boolean;
-  deferred(id: string): Promise<boolean>;
-  pending(id: string): Promise<F | null>;
-  page(ids: string[], limit: number): Promise<{ files: F[]; deferred: string[] }>;
+  lookupMarkers(ids: string[]): Promise<(DeferredSyncFile | undefined)[]>;
   timer(ms: number): Promise<void>;
   cancel(): void;
   checkpoint(cursor: number): Promise<void>;
@@ -43,15 +39,25 @@ export interface PushIO<F extends { mutation: PendingMutationRow } = { mutation:
   failed(file: F, reason: string): void;
   release(file: F): void;
   startCommit(files: F[]): Promise<void>;
-  lookup(path: string): Promise<{ present: boolean; owner: LocalSyncEntryRow | null }>;
+  /** The stored spelling of a file at `path`, or null when none exists. */
+  present(path: string): Promise<string | null>;
+  /** Whether `same` can tell two spellings name one file. */
+  readonly aliases: boolean;
+  /** The case and Unicode folding under which two spellings may name one file. */
+  fold(path: string): string;
   authorize(files: F[]): CommitPayload[];
-  send(payload: CommitPayload[]): Promise<{ mutationId: string; entryId: string; status: string }[]>;
+  /** The raw result rows. Rust validates them. */
+  send(payload: CommitPayload[]): Promise<unknown[]>;
   forget(id: string): void;
   endTransfer(file: F, accepted: boolean): void;
   complete(file: F, revision: number | null): void;
   mergeBase(file: F, at: number): CachedSyncBlobRow | null;
-  rejected(index: number): Error;
-  copy(path: string): Promise<string>;
+  rejection(code: string, message: string): Error;
+  exists(path: string): Promise<boolean>;
+  /** Writes the bytes of `from` to the new conflict copy `to`. */
+  writeCopy(from: string, to: string): Promise<void>;
+  /** Milliseconds since the epoch. Rust names conflict copies in the host's local time. */
+  now(): number;
   conflict(id: string, op: PendingMutationRow["op"], path: string, copy: string | null): void;
   progress(): Promise<void>;
 }

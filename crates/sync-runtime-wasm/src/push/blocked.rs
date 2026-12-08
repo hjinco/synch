@@ -62,8 +62,9 @@ impl Operations {
         state: &crate::coordinator::StateCoordinator,
         owners: crate::coordinator::Io,
         store: Tables,
-        limit: u64,
+        #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
     ) -> Result<usize, JsValue> {
+        let limit = super::exact(&limit)?;
         let rows: Vec<Value> = store
             .query(Query::Blocked(reason_name(Reason::FileTooLarge)?))
             .await?;

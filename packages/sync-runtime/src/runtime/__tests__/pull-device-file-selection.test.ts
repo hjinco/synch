@@ -51,10 +51,10 @@ function setup() {
     });
   }
   const uploadBlob = vi.fn(async () => {});
-  const push = (realtime = session(0), getDeviceFileRulesVersion?: () => number) => testPush({
+  const push = (realtime = session(0), getDeviceFileRulesVersion?: () => number, priority?: string[]) => testPush({
     getDeviceFileRulesVersion,
     ...common, getSyncToken: async () => createToken(), fileReader: vault, blobClient: { uploadBlob },
-  }).pushPendingMutations(realtime);
+  }).pushPendingMutations(realtime, undefined, undefined, { priorityEntryIds: priority });
   return { fileRules, pull, push, reconcile, commit, download, uploadBlob, store, vault };
 }
 
@@ -286,6 +286,8 @@ describe("device file selection", () => {
     const pending = await store.getDirtyEntryMutation("x");
     expect(pending).toMatchObject({ baseRevision: 1 });
     expect(await push()).toMatchObject({ mutationsPushed: 0, hasMore: false });
+    // A priority push of the entry, as after its own edit event, also waits.
+    expect(await push(undefined, undefined, ["x"])).toMatchObject({ mutationsPushed: 0 });
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(await store.getDirtyEntryMutation("x")).toEqual(pending);
     await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "desktop moved again")]));

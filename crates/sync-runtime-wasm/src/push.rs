@@ -18,6 +18,16 @@ fn encode(value: &impl Serialize) -> Result<JsValue, JsValue> {
     JSON::parse(&json)
 }
 
+/// A non-negative integer that a JavaScript number holds exactly, such as a
+/// stored cursor or a server size limit.
+fn exact(value: &JsValue) -> Result<u64, JsValue> {
+    value
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (0.0..=sync_runtime::MAX_SAFE_INTEGER as f64).contains(n))
+        .map(|n| n as u64)
+        .ok_or_else(|| Error::new("Invalid unsigned integer from the host").into())
+}
+
 fn get(row: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(row, &key.into())
 }

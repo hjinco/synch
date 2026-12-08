@@ -32,7 +32,8 @@ export type OpenPull = () => [import("./pull-ports").PullIO, import("./pull-port
 export type OpenPush = () => Promise<[number, import("./push-ports").PushIO]>;
 
 export interface PushWork {
-  limit: bigint;
+  /** The server's maximum stored file size. Rust rejects values a JavaScript number cannot hold exactly. */
+  limit: number;
   concurrency?: number;
   open: OpenPush;
   finish(blocked?: boolean): Promise<void>;

@@ -2,6 +2,7 @@ import { testPull } from "../../test-support/operations";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { it } from "../../test-support/memory/store-test";
+import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../realtime-contracts";
@@ -49,6 +50,67 @@ describe("Push stale revisions", () => {
     } finally {
       session.close();
     }
+  });
+
+  it("keeps a pending delete when the server sends revisions beyond JavaScript precision", async ({ store }) => {
+    await queueMutation(store, {
+      mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
+      baseRevision: 9, blobId: null, hash: null,
+    });
+    const session = createPushSession(async () => { throw new Error("unused"); }, async () => ({
+      cursor: 0,
+      results: [{
+        status: "rejected", mutationId: "delete-note", entryId: "note", code: "stale_revision",
+        message: "Invalid revisions", expectedBaseRevision: 2 ** 53, receivedBaseRevision: 9,
+      }],
+    }));
+    await expect(createPushService(store).pushPendingMutations(session)).rejects.toMatchObject({ code: "stale_revision" });
+    expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
+  });
+
+  it("refuses to push from a stored cursor that a JavaScript number cannot hold exactly", async ({ store }) => {
+    await store.setCursor(2 ** 53);
+    await queueMutation(store, {
+      mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
+      baseRevision: 9, blobId: null, hash: null,
+    });
+    const session = createPushSession(async () => { throw new Error("must not commit"); });
+    await expect(createPushService(store).pushPendingMutations(session)).rejects.toThrow("Invalid unsigned integer");
+  });
+
+  it.each([
+    ["top-level", { expectedBaseRevision: 0, receivedBaseRevision: 1 }],
+    ["nested", { details: { expectedBaseRevision: 0, receivedBaseRevision: 1 } }],
+  ])("creates a conflict copy beside taken names when %s revisions show the server is behind", async (_, revisions) => {
+    const store = createTestSyncStore();
+    const hash = await hashBytes(encodeUtf8("local body"));
+    await store.upsertEntry(syncedEntry({ entryId: "entry-note", path: "Welcomed.md", blobId: "blob-note-current", hash }));
+    await queueMutation(store, {
+      mutationId: "mutation-note", entryId: "entry-note", baseRevision: 1, blobId: "blob-note-next", hash,
+      createdAt: 2, path: "Welcomed.md",
+    });
+    const taken = "Welcomed.sync-conflict-20260422-101112.md";
+    const written: string[] = [];
+    const session = createPushSession(async () => { throw new Error("unused"); }, async (mutations) => ({
+      cursor: 0,
+      results: mutations.map(({ mutationId, entryId }) => ({
+        status: "rejected" as const, mutationId, entryId, code: "stale_revision", message: "stale", ...revisions,
+      })),
+    }));
+    const service = createPushService(store, {
+      fileReader: { readBytes: async () => encodeUtf8("local body") },
+      blobClient: { async uploadBlob() {} },
+      conflictFileWriter: {
+        exists: async (path) => path === taken,
+        async mkdir() {},
+        async writeBinary(path) { written.push(path); },
+      },
+      now: conflictTimestamp,
+    });
+    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ conflictsCreated: 1 });
+    expect(written).toEqual(["Welcomed.sync-conflict-20260422-101112-2.md"]);
+    expect(await store.listDirtyEntries()).toEqual([]);
+    await store.close();
   });
 
   it("creates a conflict copy when stale rejection shows the server is behind", async ({ store }) => {

@@ -93,7 +93,7 @@ export class Operations {
     syncNow(io: import('./scheduler-ports').ConnectionIO): Promise<boolean>;
     terminate(io: import('./scheduler-ports').ConnectionIO, reason: import('./scheduler-ports').TerminalError): void;
     tick(io: import('./scheduler-ports').ConnectionIO, timer: import('./scheduler-ports').Timer): Promise<void>;
-    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('../store/ports').SyncEntryTables, limit: bigint): Promise<number>;
+    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('../store/ports').SyncEntryTables, limit: number): Promise<number>;
     waitSync(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
     wait(): Promise<void>;
     watchPresence(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
@@ -320,7 +320,7 @@ export interface InitOutput {
     readonly operations_syncNow: (a: number, b: unknown) => unknown;
     readonly operations_terminate: (a: number, b: unknown, c: unknown) => [number, number];
     readonly operations_tick: (a: number, b: unknown, c: unknown) => [number, number, number];
-    readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: bigint) => unknown;
+    readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly operations_version: (a: number) => number;
     readonly operations_wait: (a: number) => unknown;
     readonly operations_waitSync: (a: number, b: unknown) => unknown;
