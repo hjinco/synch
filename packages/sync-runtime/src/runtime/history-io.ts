@@ -1,5 +1,5 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import { downloadVerifiedContent } from "../content-storage/read";
+import { blobFetch } from "./blob-fetch";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncStore } from "../store/ports";
@@ -17,14 +17,7 @@ export function historyIO(deps: SyncContentRuntimeDeps & {
     connection: deps.connection,
     cipher: () => (crypto ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
     store: () => deps.getStore(),
-    async download(blobId, expectedHash) {
-      const { vaultId } = await deps.getSyncToken();
-      const { bytes } = await downloadVerifiedContent(deps, {
-        vaultId, blobId, expectedHash, ciphertext: "discard",
-        hashError: "Version preview hash does not match metadata.",
-      });
-      return bytes;
-    },
+    blobs: blobFetch(deps),
     text(bytes) {
       try {
         return new TextDecoder("utf-8", { fatal: true }).decode(bytes);

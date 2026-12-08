@@ -13,6 +13,7 @@ import {
   seedPendingEdit,
   servePage,
 } from "../../test-support/scenarios/pull";
+import { getRemoteStateById, markEntryDirty } from "../../test-support/entries";
 
 const path = "Folder/note.md";
 const localBody = "Title\n\nlocal line\n";
@@ -30,7 +31,7 @@ async function pendingMerge(store: SyncStore, remoteBody: string) {
 }
 
 async function expectOriginalPendingEdit(store: SyncStore, localHash: string) {
-  expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+  expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
     path,
     revision: 2,
     blobId: "blob-base",
@@ -77,7 +78,7 @@ describe("Pull failure rollback: apply", () => {
     const { adapter, localHash, session, blobClient } = await pendingMerge(store, cleanMerge);
     const previous = await store.getDirtyEntryMutation("entry-note");
     if (!previous) throw new Error("Missing pending edit");
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       ...previous, status: "blocked", blockedReason: "file_too_large",
       blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
     });

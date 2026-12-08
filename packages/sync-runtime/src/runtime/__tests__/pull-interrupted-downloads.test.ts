@@ -21,6 +21,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const base = "a\nb\nc\nd\ne\n";
@@ -198,7 +199,7 @@ describe("interrupted download recovery", () => {
       const restarted = t.service();
       await restarted.recoverPendingWrites();
       expect(t.adapter.text(path)).toBe(remote);
-      expect(await t.store.getRemoteStateById("entry")).toMatchObject({
+      expect(await getRemoteStateById(t.store, "entry")).toMatchObject({
         revision: 3,
         hash: await hashText(remote),
       });
@@ -325,7 +326,7 @@ describe("interrupted download recovery", () => {
     expect(await t.store.listDirtyEntries()).toMatchObject([
       { entryId: "entry", op: "upsert", baseRevision: 3, hash: await hashText(remote) },
     ]);
-    expect(await t.store.getLocalStateById("entry")).toMatchObject({ path: renamed });
+    expect(await getLocalStateById(t.store, "entry")).toMatchObject({ path: renamed });
   });
 
   it("replans an ordinary write when an edit arrives during journal persistence", async () => {

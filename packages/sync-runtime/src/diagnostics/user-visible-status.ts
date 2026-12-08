@@ -1,3 +1,4 @@
+import type { SyncOperationProgress } from "../wasm/diagnostic-ports";
 export type UserVisibleSyncState =
   | "not_ready"
   | "paused"
@@ -20,11 +21,7 @@ export interface VaultSyncProgress extends SyncProgressCounts {
   totalKnown?: never;
 }
 
-/** Work discovered and completed during a single push or pull invocation. */
-export interface SyncOperationProgress extends SyncProgressCounts {
-  direction: "push" | "pull";
-  totalKnown: boolean;
-}
+export type { SyncOperationProgress } from "../wasm/diagnostic-ports";
 
 export type UserVisibleSyncProgress = VaultSyncProgress | SyncOperationProgress;
 

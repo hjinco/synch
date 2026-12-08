@@ -5,6 +5,7 @@ import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createReconcileService, scanFiles } from "./reconcile-helpers";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Reconcile cleanup", () => {
   it("cancels a pending config delete when config sync is disabled and keeps the remote baseline", async ({ store }) => {
@@ -26,8 +27,8 @@ describe("Reconcile cleanup", () => {
     rules.vaultConfigRules.enabled = false;
     await service.reconcileOnce();
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById(entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });
-    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({ path: null, deleted: true });
+    expect(await getRemoteStateById(store, entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });
+    expect(await getLocalStateById(store, entry.entryId)).toMatchObject({ path: null, deleted: true });
   });
 
   it("drops pending mutations for paths that are no longer syncable", async ({ store }) => {

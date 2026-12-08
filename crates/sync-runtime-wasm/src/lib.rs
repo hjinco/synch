@@ -21,10 +21,12 @@ macro_rules! methods {
     };
 }
 
+mod blob;
 mod config;
 mod connection;
 mod coordinator;
 mod crypto;
+mod diagnostics;
 mod history;
 mod lifecycle;
 mod local;

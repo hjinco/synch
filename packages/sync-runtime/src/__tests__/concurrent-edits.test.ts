@@ -22,6 +22,7 @@ import {
   TEST_VAULT_KEY,
 } from "../test-support/scenarios/pull";
 import { createPushSession } from "../runtime/__tests__/helpers";
+import { deleteEntry, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
@@ -83,7 +84,7 @@ async function fixture(remote = "Remote title\n\noriginal line\n", path = "note.
 
 async function expectMerged(test: Awaited<ReturnType<typeof fixture>>, body = "Remote title\n\nlocal line\n") {
   expect(test.adapter.text("note.md")).toBe(body);
-  expect((await test.store.getRemoteStateById("note"))?.revision).toBe(3);
+  expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(3);
   const pending = await test.store.getDirtyEntryMutation("note");
   expect(pending).toMatchObject({ baseRevision: 3, hash: await hashText(body) });
   expect(await decryptSyncMetadata(TEST_VAULT_KEY, pending!.encryptedMetadata, {
@@ -152,11 +153,11 @@ describe("local edits overlapping remote sync", () => {
     await expect(testPull(options).pullOnce(session)).rejects.toThrow("interrupted after write");
     expect(await store.textMerges.listEntryIds()).toEqual(["note"]);
     await testPull(options).recoverPendingWrites();
-    expect(await store.getLocalStateById("note")).toMatchObject({
+    expect(await getLocalStateById(store, "note")).toMatchObject({
       path: source,
       hash: await hashText(remote),
     });
-    expect(await store.getRemoteStateById("note")).toMatchObject({ path: destination, revision: 3 });
+    expect(await getRemoteStateById(store, "note")).toMatchObject({ path: destination, revision: 3 });
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.textMerges.listEntryIds()).toEqual([]);
   });
@@ -596,7 +597,7 @@ describe("local edits overlapping remote sync", () => {
       if (change === "edited") await expectMerged(test, latest);
       else {
         expect(await test.store.getDirtyEntryMutation("note")).toMatchObject({ op: "delete", baseRevision: 3 });
-        expect(await test.store.getLocalStateById("note")).toMatchObject({ path: null, deleted: true });
+        expect(await getLocalStateById(test.store, "note")).toMatchObject({ path: null, deleted: true });
         expect(await test.adapter.statKind("note.md")).toBe(change === "folder" ? "folder" : null);
         if (change === "folder") expect(test.adapter.text("note.md/child.md")).toBe("child");
       }
@@ -628,7 +629,7 @@ describe("local edits overlapping remote sync", () => {
       // Another writer on the same store still proceeds on a separate file.
       // One runtime's own vault events run in order, so use a second recorder.
       await testEvents(test.deps).edit("other.txt", encode("independent"));
-      expect((await test.store.getRemoteStateById("note"))?.revision).toBe(2);
+      expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(2);
     } finally {
       release.resolve();
     }
@@ -688,7 +689,7 @@ describe("local edits overlapping remote sync", () => {
 
   it("preserves a newly created local file at a path being downloaded for the first time", async () => {
     const test = await fixture();
-    await test.store.deleteEntry("note");
+    await deleteEntry(test.store, "note");
     test.adapter.files.delete("note.md");
     const download = test.blobClient.downloadBlob.bind(test.blobClient);
     vi.spyOn(test.blobClient, "downloadBlob").mockImplementationOnce(async (...args) => {
@@ -774,7 +775,7 @@ describe("local edits overlapping remote sync", () => {
     const deletion = test.recorder.delete("renamed.md");
     release.resolve();
     await Promise.all([rename, deletion]);
-    expect(await test.store.getLocalStateById("note")).toMatchObject({ path: null, deleted: true });
+    expect(await getLocalStateById(test.store, "note")).toMatchObject({ path: null, deleted: true });
     expect(await test.store.listDirtyEntries()).toMatchObject([
       { entryId: "note", op: "delete", baseRevision: 2 },
     ]);
@@ -801,7 +802,7 @@ describe("local edits overlapping remote sync", () => {
     expect((await test.store.getDirtyEntryMutation("note"))?.hash).toBe(
       await hashText("Title\n\nlocal edit 3\n"),
     );
-    expect((await test.store.getRemoteStateById("note"))?.revision).toBe(2);
+    expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(2);
   });
 
   it("does not replay a completed group or consume its newer edit when another group replans", async () => {

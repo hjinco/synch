@@ -11,6 +11,7 @@ import {
 } from "@synch/sync-runtime/testing/scenarios";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
+import { getLocalStateById, getRemoteStateById } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
@@ -113,8 +114,8 @@ it.each(["scan", "watcher"])("preserves a shared directory and its entry identit
   expect(await fs.readFile(path.join(vault, "folder/.private"), "utf8")).toBe("local");
   expect(await fs.readFile(path.join(vault, remote), "utf8")).toBe("edited remotely");
   const disk = (await adapter.listFiles())[0]!.path;
-  expect((await store.getLocalStateById("note"))?.path).toBe(disk);
-  expect((await store.getRemoteStateById("note"))?.path).toBe(remote);
+  expect((await getLocalStateById(store, "note"))?.path).toBe(disk);
+  expect((await getRemoteStateById(store, "note"))?.path).toBe(remote);
   expect(await poll()).toBe(2);
   await reconcile();
   expect(await store.listDirtyEntries()).toEqual([]);

@@ -69,7 +69,9 @@ and checks that snapshots still apply before committing changes.
   priority entries and separate retry counters for sync and reconnection.
   Stopping clears queued work. Restarting advances the generation so stale
   completions cannot consume new work. Disposal waits for session tasks and
-  frees the Wasm handle.
+  frees the Wasm handle. The host only classifies its error types. The
+  [error policy](../../crates/sync-runtime/src/scheduler/errors.rs) decides
+  which errors stop sync, which reach the user and which are expected.
 - [Vault path rules](../../crates/sync-runtime/src/rules) decide which files
   to sync, which remote changes to accept, and when to prefer remote config.
   Rust also checks portable names, names and identifies conflict copies and
@@ -142,7 +144,12 @@ and checks that snapshots still apply before committing changes.
   through local apply. Ready uploads can pass a slow upload while retaining
   their relative selection order. A pending pull stops admission.
 - [Upload preparation](../../crates/sync-runtime/src/push/prepare.rs) checks
-  paths, hashes, reuse and replacement bases. The
+  paths, hashes, reuse and replacement bases.
+  [Upload payloads](../../crates/sync-runtime/src/push/payload.rs) size the
+  memory reservation, choose a whole read or a streamed hash and seal, verify
+  the bytes they encrypt and reuse ciphertext a failed commit retained. The
+  [upload host](src/wasm/push-ports.ts) reads, hashes, uploads and keeps the
+  retry cache. The
   [commit code](../../crates/sync-runtime/src/push/commit.rs) validates the
   entire response, matches reordered results and selects repairs. A receipt
   keeps acknowledgements pending until the local transaction succeeds.
@@ -185,10 +192,11 @@ A host socket implements [SyncSocket](src/remote/realtime/protocol.ts).
 It carries one connection. The runtime handles request IDs, heartbeat,
 reconnection, and subscription recovery.
 
-[Upload staging](src/content-storage/stage.ts) holds the memory reservation
-through commit. The batch releases it together with any retained merge base.
-[Downloads](src/content-storage/read.ts) verify content before returning a
-merge base or recovery journal ciphertext. The caller chooses when to persist it.
+Each upload holds its memory reservation through commit. The batch releases
+it together with any retained merge base. Vault config restores and version
+previews [download blobs](../../crates/sync-runtime/src/blob.rs) through the
+same decryption and hash check. A config restore keeps the envelope as the
+next merge base.
 
 Check the port against the [shared test vectors](fixtures/README.md),
 the [planning tests](src/__tests__/planning.test.ts) and the
@@ -256,7 +264,7 @@ scans, recovery and transfers for the scheduler and version history.
 | `content`, `crypto` | Bound memory use, hash content and supply crypto primitives to Rust envelopes |
 | `remote` | Manage realtime sessions and transfer blobs |
 | `store`, `vault` | Define persistence records, storage operations and filesystem contracts |
-| `diagnostics` | Collect events and derive progress and user-visible status |
+| `diagnostics` | Collect events and derive progress and user-visible status. [Rust formats](../../crates/sync-runtime/src/diagnostics.rs) records and redacts error messages |
 
 A push acknowledgement can arrive before earlier remote changes are applied.
 For example, if the saved cursor is 10 and a push acknowledges only 12,

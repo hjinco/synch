@@ -3,11 +3,12 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import { SyncStateChangedError } from "../errors";
 import { localIO } from "../state/mutation-io";
 import type { ScanResult, ScanWork } from "../wasm/local-ports";
-import type { SyncEntryTables, SyncReconcileStore } from "../store/ports";
+import type { SyncEntryTables } from "../store/ports";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../vault/ports";
 
-type Store = SyncEntryTables & Pick<SyncReconcileStore, "listReconcileEntryStates">;
+/** Rust reads the entry records directly. */
+type Store = SyncEntryTables;
 
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
@@ -27,12 +28,12 @@ export function bindScan(deps: ScanDeps) {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
     const key = deps.getRemoteVaultKey();
-    const { scanner, hashConcurrency = 8 } = deps;
+    const { scanner } = deps;
     const io = localIO(() => key, scanner);
     return {
       options: {
         lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
-        concurrency: Number.isFinite(hashConcurrency) ? Math.min(0xffffffff, Math.max(1, Math.floor(hashConcurrency))) : 1,
+        concurrency: deps.hashConcurrency,
       },
       stale: error => error instanceof SyncStateChangedError,
       deleted(paths) {
@@ -43,7 +44,6 @@ export function bindScan(deps: ScanDeps) {
       dispose: () => io.dispose(),
       async open() {
         const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
-        const snapshot = await store.listReconcileEntryStates();
         const device = (path: string) => !!deps.isDeviceFileExcluded?.(path);
         const checked = new Map<string, Promise<boolean>>();
         const excluded = (path: string) => {
@@ -70,7 +70,6 @@ export function bindScan(deps: ScanDeps) {
           stale: () => new SyncStateChangedError(),
           ...io, device, fold: foldVaultPath,
           files: async (offset, count) => listing.slice(offset, offset + count),
-          entries: async (offset, count) => snapshot.slice(offset, offset + count),
           included: path => deps.shouldSyncPath(path),
           excluded: async path => excluded(path),
           excludedAlias: async path => !!await deps.isExcludedAlias?.(path),

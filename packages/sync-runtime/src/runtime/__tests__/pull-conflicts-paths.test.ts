@@ -19,7 +19,7 @@ import {
   TEST_VAULT_KEY,
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
-import { applyRemoteState } from "../../test-support/entries";
+import { applyRemoteState, getRemoteStateById } from "../../test-support/entries";
 import { SyncStateChangedError } from "../../errors";
 
 const sharedPath = "Folder/shared.md";
@@ -114,7 +114,7 @@ describe("Pull path conflicts", () => {
     );
     expect(adapter.text(path)).toBe('{"version":"latest"}');
     expect(adapter.text(".obsidian/graph.sync-conflict-20260422-101112.json")).toBeNull();
-    expect(await store.getRemoteStateById("entry-old")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-old")).toMatchObject({
       path: null,
       revision: 1,
       blobId: "blob-old",
@@ -170,7 +170,7 @@ describe("Pull path conflicts", () => {
     expect(await store.listDirtyEntries()).toEqual([
       expect.objectContaining({ mutationId: "mutation-winner" }),
     ]);
-    expect(await store.getRemoteStateById("entry-loser")).toMatchObject({ path, revision: 2, deleted: true });
+    expect(await getRemoteStateById(store, "entry-loser")).toMatchObject({ path, revision: 2, deleted: true });
   });
 
   it("keeps a live vault config upsert when another entry is deleted in the same window", async ({
@@ -196,7 +196,7 @@ describe("Pull path conflicts", () => {
     });
     expect(adapter.text(path)).toBe(liveBody);
     expect(await store.getEntryById("entry-live")).toMatchObject({ path, deleted: false });
-    expect(await store.getRemoteStateById("entry-deleted")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-deleted")).toMatchObject({
       path,
       revision: 2,
       deleted: true,
@@ -269,7 +269,7 @@ describe("Pull path conflicts", () => {
       const conflictPaths = adapter.conflictPaths();
       expect(conflictPaths.map((path) => adapter.text(path))).toEqual(copies ? [edit] : []);
       expect(await store.listDirtyEntries()).toEqual([]);
-      expect(await store.getRemoteStateById("entry-superseded")).toMatchObject({ path: null, revision: 2 });
+      expect(await getRemoteStateById(store, "entry-superseded")).toMatchObject({ path: null, revision: 2 });
 
       await store.close();
     },
@@ -289,7 +289,7 @@ describe("Pull path conflicts", () => {
 
     await expect(service.pullOnce(session)).rejects.toThrow();
     expect(adapter.text(path)).toBeNull();
-    expect(await store.getRemoteStateById("entry-invalid")).toBeNull();
+    expect(await getRemoteStateById(store, "entry-invalid")).toBeNull();
     expect(await store.getCursor()).toBe(0);
   });
 
@@ -312,7 +312,7 @@ describe("Pull path conflicts", () => {
       conflictsCreated: 0,
     });
     expect(adapter.text(path)).toBe(latestBody);
-    expect(await store.getRemoteStateById("entry-old")).toMatchObject({ path: null });
+    expect(await getRemoteStateById(store, "entry-old")).toMatchObject({ path: null });
     expect(await store.getEntryById("entry-latest")).toMatchObject({ path });
   });
 

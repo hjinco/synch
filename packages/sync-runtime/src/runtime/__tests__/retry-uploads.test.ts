@@ -10,6 +10,7 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession, TEST_VAULT_KEY } from "./helpers";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push retry uploads", () => {
   it("does not re-upload a blob after a failed commit", async () => {
@@ -144,8 +145,8 @@ describe("Push retry uploads", () => {
     });
     expect(uploads).toHaveLength(2);
     expect(uploads[1]).not.toBe(blobId);
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({ revision: 2, blobId: uploads[1], hash });
-    expect(await store.getLocalStateById("entry-note")).toMatchObject({ blobId: uploads[1], hash });
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ revision: 2, blobId: uploads[1], hash });
+    expect(await getLocalStateById(store, "entry-note")).toMatchObject({ blobId: uploads[1], hash });
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
@@ -156,7 +157,7 @@ describe("Push retry uploads", () => {
     await service.pushPendingMutations(createPushSession(accept));
     expect(uploads).toHaveLength(2);
     expect(uploads[1]).not.toBe(blobId);
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
       path: "moved.md", hash: await hashBytes(files["moved.md"]), blobId: uploads[1],
     });
   });
@@ -176,7 +177,7 @@ describe("Push retry uploads", () => {
     });
     await service.pushPendingMutations(session);
     expect(uploads).toEqual([blobId, editedBlobId]);
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
       hash: await hashBytes(files["moved.md"]), blobId: editedBlobId,
     });
   });

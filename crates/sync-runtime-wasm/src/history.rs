@@ -21,8 +21,8 @@ extern "C" {
     fn store_io(this: &Io) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn download(this: &Io, blob: &str, hash: JsValue) -> Result<Uint8Array, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn blobs(this: &Io) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
     fn text(this: &Io, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name=String,catch)]
@@ -214,7 +214,15 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
     else {
         return encode(&plan);
     };
-    let bytes = io.download(&blob_id, encode(&hash)?).await?;
+    let fetch = crate::blob::JsFetch {
+        js: io.blobs(),
+        cipher: io.cipher()?,
+    };
+    let mismatch = "Version preview hash does not match metadata.";
+    let bytes = sync_runtime::blob::download(&fetch, &blob_id, hash.as_deref(), mismatch, false)
+        .await?
+        .bytes
+        .0;
     // Only the signature crosses into WASM. Keep the verified buffer in JS.
     let result =
         encode(&serde_json::json!({"path": path, "reason": reason, "capturedAt": captured_at}))?;

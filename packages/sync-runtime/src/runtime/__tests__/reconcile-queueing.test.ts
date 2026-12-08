@@ -11,6 +11,7 @@ import {
   putTestBaseBlob,
   scanFiles,
 } from "./reconcile-helpers";
+import { getLocalStateById, getLocalStateByPath, getRemoteStateById } from "../../test-support/entries";
 
 describe("Reconcile queueing", () => {
   it.for(["event", "scan"] as const)("queues the same edited file state via %s", async (source, { store }) => {
@@ -35,7 +36,7 @@ describe("Reconcile queueing", () => {
     const dirty = await store.getDirtyEntryMutation(entry.entryId);
     expect(dirty).toMatchObject({ entryId: entry.entryId, op: "upsert", baseRevision: 7, baseHash, hash });
     await expect(decryptPendingMetadata(dirty)).resolves.toEqual({ path, hash });
-    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({
+    expect(await getLocalStateById(store, entry.entryId)).toMatchObject({
       path, hash, blobId: dirty?.blobId, localMtime: file.mtime, localSize: file.size,
     });
   });
@@ -77,7 +78,7 @@ describe("Reconcile queueing", () => {
       },
     });
     expect(await service.reconcileOnce()).toMatchObject({ filesQueuedForDelete: 0, filesQueuedForUpsert: 1 });
-    for (const path of photos.keys()) expect(await store.getLocalStateByPath(path)).toMatchObject({ path, hash });
+    for (const path of photos.keys()) expect(await getLocalStateByPath(store, path)).toMatchObject({ path, hash });
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 
@@ -100,8 +101,8 @@ describe("Reconcile queueing", () => {
     const pending = await store.listDirtyEntries();
     expect(pending).toMatchObject([{ entryId: "entry-photo", op: "upsert", baseRevision: 2 }]);
     expect(await decryptPendingMetadata(pending[0])).toEqual({ path: "a.jpg", hash: await hashBytes(current) });
-    expect(await store.getLocalStateByPath("a.jpg")).toMatchObject({ entryId: "entry-photo" });
-    expect(await store.getLocalStateByPath("A.jpg")).toBeNull();
+    expect(await getLocalStateByPath(store, "a.jpg")).toMatchObject({ entryId: "entry-photo" });
+    expect(await getLocalStateByPath(store, "A.jpg")).toBeNull();
   });
 
   it.for(["unchanged", "edited"])("uses the stored spelling when the listing lags a rename (%s)", async (state, { store }) => {
@@ -118,7 +119,7 @@ describe("Reconcile queueing", () => {
       },
     });
     await service.reconcileOnce();
-    expect(await store.getLocalStateById("entry-photo")).toMatchObject({ path, hash: await hashBytes(current) });
+    expect(await getLocalStateById(store, "entry-photo")).toMatchObject({ path, hash: await hashBytes(current) });
     const pending = await store.listDirtyEntries();
     expect(pending).toHaveLength(state === "edited" ? 1 : 0);
     if (state === "edited") expect(await decryptPendingMetadata(pending[0])).toMatchObject({ path });
@@ -142,7 +143,7 @@ describe("Reconcile queueing", () => {
     await service.reconcileOnce();
     expect(read).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById("entry-photo")).toMatchObject({ path, revision: 2 });
+    expect(await getRemoteStateById(store, "entry-photo")).toMatchObject({ path, revision: 2 });
 
     await createReconcileService(store, {
       scanner: { ...scanFiles(file), lookupFile: async () => file },
@@ -173,7 +174,7 @@ describe("Reconcile queueing", () => {
     });
     await service.reconcileOnce();
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getLocalStateById(entry.entryId)).toMatchObject({ path, deleted: false });
+    expect(await getLocalStateById(store, entry.entryId)).toMatchObject({ path, deleted: false });
     excluded = false;
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
     expect(await store.getDirtyEntryMutation(entry.entryId)).toMatchObject({ op: "delete", baseRevision: 2 });
@@ -194,8 +195,8 @@ describe("Reconcile queueing", () => {
       },
     }).reconcileOnce();
     expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "entry-old", op: "delete" }]);
-    expect(await store.getLocalStateByPath("Photo.jpg")).toMatchObject({ entryId: "entry-replacement" });
-    expect(await store.getLocalStateByPath("photo.jpg")).toBeNull();
+    expect(await getLocalStateByPath(store, "Photo.jpg")).toMatchObject({ entryId: "entry-replacement" });
+    expect(await getLocalStateByPath(store, "photo.jpg")).toBeNull();
   });
 
   it("leaves the scan unapplied if storage cannot confirm absence", async ({ store }) => {

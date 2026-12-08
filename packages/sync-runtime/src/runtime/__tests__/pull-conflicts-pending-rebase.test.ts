@@ -18,6 +18,7 @@ import {
   singlePageSession,
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Pull pending upsert rebase conflict resolution", () => {
   const independentEdits = {
@@ -118,12 +119,12 @@ describe("Pull pending upsert rebase conflict resolution", () => {
       if (getConflictPolicy) expect(getConflictPolicy).not.toHaveBeenCalled();
       expect(await adapter.readBytes("Folder/note.md")).toEqual(new TextEncoder().encode(mergedBody));
       expect(conflicts).toEqual([]);
-      expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+      expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
         revision: 3,
         blobId: "blob-remote",
         hash: remoteHash,
       });
-      expect(await store.getLocalStateById("entry-note")).toMatchObject({
+      expect(await getLocalStateById(store, "entry-note")).toMatchObject({
         blobId: expect.any(String),
         hash: mergedHash,
       });
@@ -179,7 +180,7 @@ describe("Pull pending upsert rebase conflict resolution", () => {
       expect(adapter.text("Folder/note.sync-conflict-20260422-101112.md")).toBe(
         policy === "prefer-remote" ? null : localBody,
       );
-      expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+      expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
         revision: 3,
         blobId: "blob-remote",
         hash: remoteHash,
@@ -241,7 +242,7 @@ describe("Pull pending upsert rebase conflict resolution", () => {
       );
       expect(adapter.bytes(path)).toEqual(remoteBytes);
       expect(adapter.bytes(conflictPath)).toEqual(policy === "prefer-remote" ? null : localBytes);
-      expect(await store.getRemoteStateById("entry-image")).toMatchObject({
+      expect(await getRemoteStateById(store, "entry-image")).toMatchObject({
         revision: 3,
         blobId: "blob-remote",
         hash: remoteHash,

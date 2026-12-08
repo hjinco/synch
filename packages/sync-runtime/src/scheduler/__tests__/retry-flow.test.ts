@@ -9,6 +9,7 @@ import {
   type SyncRealtimeCallbacks,
 } from "../../realtime-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
+import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncAutoLoop retry flow", () => {
   it("keeps an active realtime session open when resuming", async ({ sync }) => {
@@ -341,7 +342,7 @@ describe("server pause terminal handling", () => {
       : new SyncBlobDownloadError(503, "paused", "sync_paused");
     const mutation = { entryId: "note", mutationId: "local-edit", baseRevision: 3,
       op: "upsert" as const, blobId: "local-blob", hash: "local-hash", encryptedMetadata: "encrypted", createdAt: 1 };
-    await store.markEntryDirty(mutation);
+    await markEntryDirty(store, mutation);
     const onPush = vi.fn(async () => {
       if (direction === "push") throw error;
     });

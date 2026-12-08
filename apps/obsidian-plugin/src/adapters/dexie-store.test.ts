@@ -15,7 +15,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "./dexie-store";
-import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, getEntryStateById, getOrCreateEntryId, listEntries, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
+import { applyLocalState, applyRemoteState, clearDirtyEntryByMutationId, deleteEntry, getEntryStateById, getOrCreateEntryId, getRemoteStateById, listEntries, markEntryDirty, replaceDirtyEntry, unblockDirtyEntriesByReason } from "@synch/sync-runtime/testing";
 
 function connection(localVaultId: string, lastPulledCursor = 0) {
   return { localVaultId, remoteVaultId: "remote-vault-1", lastPulledCursor };
@@ -63,9 +63,9 @@ describe("DexieSyncStore", () => {
       entryId: "note", mutationId: "previous", op: "delete", baseRevision: 1,
       hash: null, blobId: null, encryptedMetadata: "ciphertext", createdAt: 1,
     };
-    await store.markEntryDirty(previous);
+    await markEntryDirty(store, previous);
     await Promise.all([
-      store.markEntryDirty({ ...previous, mutationId: "replacement", createdAt: 2 }),
+      markEntryDirty(store, { ...previous, mutationId: "replacement", createdAt: 2 }),
       clearDirtyEntryByMutationId(store, previous.mutationId),
     ]);
     expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "replacement" });
@@ -79,7 +79,7 @@ describe("DexieSyncStore", () => {
       deleted: false, updatedAt: 1, localMtime: null, localSize: null,
     };
     await store.upsertEntry(original);
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       entryId: original.entryId, mutationId: "rename", op: "upsert", baseRevision: 1,
       baseBlobId: "blob", baseHash: "hash", blobId: "blob", hash: "hash", createdAt: 2,
       encryptedMetadata: await encryptSyncMetadata(new Uint8Array(32), { path: "b.md", hash: "hash" }, {
@@ -130,7 +130,7 @@ describe("DexieSyncStore", () => {
     await store.close();
     const reopened = await createDexieSyncStore(plugin);
     expect(await reopened.deferredFiles?.list()).toEqual([file]);
-    expect(await reopened.getRemoteStateById("pdf")).toBeNull();
+    expect(await getRemoteStateById(reopened, "pdf")).toBeNull();
     await reopened.deferredFiles?.remove(["pdf"]);
     expect(await reopened.deferredFiles?.list()).toEqual([]);
     await reopened.close();
@@ -265,7 +265,7 @@ describe("DexieSyncStore", () => {
       encryptedMetadata: "ciphertext-4",
       createdAt: 500,
     };
-    await firstStore.markEntryDirty(structuredClone(mutation));
+    await markEntryDirty(firstStore, structuredClone(mutation));
     const blob = {
       blobId: "blob-3",
       hash: "hash-3",
@@ -320,7 +320,7 @@ describe("DexieSyncStore", () => {
       { mutationId: "mutation-early", entryId: "entry-early", createdAt: 10 },
       { mutationId: "mutation-middle", entryId: "entry-middle", createdAt: 20 },
     ]) {
-      await store.markEntryDirty({
+      await markEntryDirty(store, {
         ...input,
         op: "delete",
         baseRevision: 1,
@@ -353,7 +353,7 @@ describe("DexieSyncStore", () => {
       entryId: "entry-1", path: "Notes/base.md", revision: 3,
       blobId: "blob-3", hash: "hash-3",
     }));
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-existing",
       entryId: "entry-1",
       op: "upsert",
@@ -444,7 +444,7 @@ describe("DexieSyncStore", () => {
     onTestFinished(() => db.close());
     await db.metadata.update(METADATA_ID, { progressCompletedEntries: 0, progressTotalEntries: 0 });
 
-    await store.deleteEntry("a");
+    await deleteEntry(store, "a");
     expect(await db.metadata.get(METADATA_ID)).toMatchObject({
       progressCompletedEntries: 1, progressTotalEntries: 1,
     });
@@ -471,7 +471,7 @@ describe("DexieSyncStore", () => {
     await store.upsertEntry(
       storedEntry({ entryId: "entry-delete-pending", path: null, revision: 5, deleted: true, updatedAt: 5 }),
     );
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-pending",
       entryId: "entry-pending",
       op: "upsert",
@@ -481,7 +481,7 @@ describe("DexieSyncStore", () => {
       encryptedMetadata: "ciphertext-pending",
       createdAt: 10,
     });
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-delete-pending",
       entryId: "entry-delete-pending",
       op: "delete",
@@ -518,7 +518,7 @@ describe("DexieSyncStore", () => {
       entryId: "entry-deleted", path: "Notes/deleted.md", revision: 4,
       deleted: true, updatedAt: 40,
     }));
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-delete",
       entryId: "entry-deleted",
       op: "delete",

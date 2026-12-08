@@ -10,14 +10,10 @@ import type {
 import type {
   CachedSyncBlobRow,
   DeferredSyncFile,
-  LocalSyncEntryRow,
-  MarkEntryDirtyOptions,
   PendingMutationBlockedReason,
   PendingMutationRow,
-  RemoteSyncEntryRow,
   SyncEntryRow,
   SyncProgressCounts,
-  SyncReconcileEntryState,
 } from "../store/records";
 import { wasmRuntime } from "../wasm/runtime";
 
@@ -45,34 +41,6 @@ export abstract class EntryStore implements SyncEntryTables {
     await this.run({ defer: files });
   }
 
-  getRemoteStateById(entryId: string): Promise<RemoteSyncEntryRow | null> {
-    return this.query({ remote: entryId });
-  }
-
-  listRemoteStates(): Promise<RemoteSyncEntryRow[]> {
-    return this.query("remotes");
-  }
-
-  async clearRemoteState(entryId: string): Promise<void> {
-    await this.run({ clearRemote: entryId });
-  }
-
-  getLocalStateById(entryId: string): Promise<LocalSyncEntryRow | null> {
-    return this.query({ local: entryId });
-  }
-
-  getLocalStateByPath(path: string): Promise<LocalSyncEntryRow | null> {
-    return this.query({ localAt: path });
-  }
-
-  listLocalStates(): Promise<LocalSyncEntryRow[]> {
-    return this.query("locals");
-  }
-
-  async clearLocalState(entryId: string): Promise<void> {
-    await this.run({ clearLocal: entryId });
-  }
-
   getEntryById(entryId: string): Promise<SyncEntryRow | null> {
     return this.query({ entry: entryId });
   }
@@ -90,14 +58,6 @@ export abstract class EntryStore implements SyncEntryTables {
     await this.run({ upsert: { entry, localPath } });
   }
 
-  async deleteEntry(entryId: string): Promise<void> {
-    await this.run({ delete: entryId });
-  }
-
-  async markEntryDirty(mutation: PendingMutationRow, options: MarkEntryDirtyOptions = {}): Promise<void> {
-    await this.run({ markDirty: { mutation, requireBaseBlob: !!options.requireBaseBlob } });
-  }
-
   getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null> {
     return this.query({ dirty: entryId });
   }
@@ -108,10 +68,6 @@ export abstract class EntryStore implements SyncEntryTables {
 
   listBlockedDirtyEntriesByReason(reason: PendingMutationBlockedReason): Promise<PendingMutationRow[]> {
     return this.query({ blocked: reason });
-  }
-
-  listReconcileEntryStates(): Promise<SyncReconcileEntryState[]> {
-    return this.query("reconcileStates");
   }
 }
 

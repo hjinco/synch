@@ -3,7 +3,8 @@ import type { SyncMetadataCryptoContext } from "../../crypto/crypto";
 import { decryptSyncMetadata, encryptSyncMetadata } from "../../crypto/crypto";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncStore } from "../../store/ports";
-import type { PendingMutationRow, SyncEntryRow } from "../../store/records";
+import type { MarkEntryDirtyOptions, PendingMutationRow, SyncEntryRow } from "../../store/records";
+import { markEntryDirty } from "../entries";
 
 export const TEST_VAULT_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 
@@ -19,7 +20,7 @@ type TestMutation = Pick<PendingMutationRow, "mutationId" | "entryId" | "blobId"
 export async function queueMutation(
   store: SyncStore,
   { path, op = "upsert", baseRevision = 0, createdAt = 1, ...entry }: TestMutation,
-  options?: Parameters<SyncStore["markEntryDirty"]>[1],
+  options?: MarkEntryDirtyOptions,
 ): Promise<void> {
   const encryptedMetadata = await encryptTestMetadata({
     path,
@@ -29,7 +30,7 @@ export async function queueMutation(
     revision: baseRevision + 1,
     blobId: entry.blobId,
   });
-  await store.markEntryDirty({ ...entry, op, baseRevision, createdAt, encryptedMetadata }, options);
+  await markEntryDirty(store, { ...entry, op, baseRevision, createdAt, encryptedMetadata }, options);
 }
 
 export function createToken(): SyncTokenResponse {

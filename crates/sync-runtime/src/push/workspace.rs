@@ -160,7 +160,7 @@ pub struct Presence {
     pub owner: Option<Row>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Sizes {
     pub stored_bytes: u64,
@@ -176,12 +176,7 @@ pub struct Workspace<'a, S, O, V, W> {
     pub limit: u64,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[derive(Debug, PartialEq)]
 pub enum UploadResult {
     Ready,
     Quota,

@@ -25,6 +25,7 @@ import {
   servePage,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
+import { getLocalStateById, getRemoteStateById, listLocalStates, listRemoteStates } from "../../test-support/entries";
 
 // Remote paths go through the production selection, which rejects non-portable names.
 const defaultRules = pathRules({
@@ -83,8 +84,8 @@ describe("Pull path operations", () => {
     expect(adapter.files.has("bad:name.md")).toBe(false);
     expect(conflicts).toHaveLength(1);
     expect(adapter.text(conflicts[0]!.conflictPath!)).toBe("content B");
-    expect(await store.getLocalStateById("a")).toMatchObject({ path: "a.md" });
-    expect(await store.getRemoteStateById("a")).toMatchObject({ path: "bad:name.md", revision: 2 });
+    expect(await getLocalStateById(store, "a")).toMatchObject({ path: "a.md" });
+    expect(await getRemoteStateById(store, "a")).toMatchObject({ path: "bad:name.md", revision: 2 });
     expect(await store.getCursor()).toBe(3);
     await store.close();
   });
@@ -154,7 +155,7 @@ describe("Pull path operations", () => {
     await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 2 }));
     expect(adapter.text(".obsidian/app.json")).toBe('{"theme":"local"}');
     expect(adapter.writes).toEqual([]);
-    expect(await store.getRemoteStateById("entry-config")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-config")).toMatchObject({
       entryId: "entry-config",
       path: ".obsidian/app.json",
       revision: 1,
@@ -162,7 +163,7 @@ describe("Pull path operations", () => {
       hash: configHash,
       deleted: false,
     });
-    expect(await store.getLocalStateById("entry-config")).toBeNull();
+    expect(await getLocalStateById(store, "entry-config")).toBeNull();
   });
 
   it("skips multiple config entries sharing a path without exhausting retries", async ({ store }) => {
@@ -183,8 +184,8 @@ describe("Pull path operations", () => {
 
     await expect(service.pullOnce(singlePageSession(4, commits))).resolves.toEqual(pullResult({ cursor: 4 }));
     expect(await store.getCursor()).toBe(4);
-    expect(await store.listRemoteStates()).toHaveLength(4);
-    expect(await store.listLocalStates()).toEqual([]);
+    expect(await listRemoteStates(store)).toHaveLength(4);
+    expect(await listLocalStates(store)).toEqual([]);
     expect(adapter.text(path)).toBe("local config");
     expect(adapter.writes).toEqual([]);
   });
@@ -216,7 +217,7 @@ describe("Pull path operations", () => {
         filesDeleted: 0,
       });
       expect(await store.getCursor()).toBe(2);
-      expect(await store.getRemoteStateById("old-file")).toMatchObject({ revision: 2, deleted: true });
+      expect(await getRemoteStateById(store, "old-file")).toMatchObject({ revision: 2, deleted: true });
       expect(await adapter.exists("folder")).toBe(true);
       expect(adapter.text("folder/note.md")).toBe("local note");
       expect(adapter.removes).toEqual([]);
@@ -247,7 +248,7 @@ describe("Pull path operations", () => {
       filesDeleted: 1,
     });
     expect(adapter.files.has(path)).toBe(false);
-    expect(await store.getRemoteStateById("entry-incompatible")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-incompatible")).toMatchObject({
       revision: 2, deleted: true,
     });
   });

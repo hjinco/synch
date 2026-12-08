@@ -47,12 +47,10 @@ impl Scan for Vault {
             })
             .collect())
     }
-    async fn entries(&self, offset: usize, count: usize) -> Result<Vec<Entry>> {
+    async fn entries(&self) -> Result<Vec<Entry>> {
         Ok(self
             .entries
             .iter()
-            .skip(offset)
-            .take(count)
             .map(|e| Entry {
                 entry_id: e.entry_id.clone(),
                 local: e.local.clone(),
@@ -372,4 +370,22 @@ fn rejects_rules_changed_during_listing_before_writing() {
         .now_or_never()
         .unwrap();
     assert_eq!(result.err(), Some("rules changed"));
+}
+
+#[test]
+fn hash_workers_default_floor_and_fall_back_to_one() {
+    let options = |extra: serde_json::Value| {
+        let mut value = serde_json::json!({"lookup": false, "aliases": false, "exclusions": false});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value::<super::service::Options>(value)
+            .unwrap()
+            .concurrency
+    };
+    assert_eq!(options(serde_json::json!({})), 8);
+    assert_eq!(options(serde_json::json!({"concurrency": 3.7})), 3);
+    assert_eq!(options(serde_json::json!({"concurrency": null})), 1);
+    assert_eq!(options(serde_json::json!({"concurrency": 0})), 1);
 }

@@ -6,6 +6,7 @@ use crate::{
 };
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
+use sync_runtime::scheduler::errors::{self, Kind, Response, Stop};
 use sync_runtime::scheduler::{Control, Timer};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -47,12 +48,16 @@ extern "C" {
     fn abort(this: &Io);
     #[wasm_bindgen(method)]
     fn mismatch(this: &Io, message: &str) -> JsValue;
+    /// The host's classification of `error`, or undefined.
     #[wasm_bindgen(method, catch)]
-    fn terminal(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    fn classify(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    /// Shows an error to the user.
     #[wasm_bindgen(method, catch)]
-    fn stopped(this: &Io, reason: &JsValue) -> Result<(), JsValue>;
+    fn failed(this: &Io, error: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name=terminalStop)]
+    fn terminal_stop(this: &Io, reason: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn report(this: &Io, error: &JsValue) -> Result<(), JsValue>;
+    fn unavailable(this: &Io, error: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn state(this: &Io, state: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter)]
@@ -106,12 +111,58 @@ impl connection::Socket for Socket {
 
 impl Run {
     fn terminate(&self, reason: &JsValue) -> Result<(), JsValue> {
-        if self.core.schedule.borrow().active() {
-            self.stop(true)?;
-            self.io.stopped(reason)?;
+        if !self.core.schedule.borrow().active() {
+            return Ok(());
+        }
+        self.stop(true)?;
+        let kind = js_sys::Reflect::get(reason, &"type".into())?.as_string();
+        let stop = kind.as_deref().and_then(Stop::parse);
+        let error = js_sys::Reflect::get(reason, &"error".into())?;
+        if stop.is_none_or(Stop::surfaces) {
+            self.io.failed(&error)?;
+        }
+        self.io.terminal_stop(reason)?;
+        if stop == Some(Stop::Unavailable) {
+            self.io.unavailable(&error)?;
         }
         Ok(())
     }
+
+    fn kind(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
+        decode(self.io.classify(error)?)
+    }
+
+    pub(crate) fn respond(&self, error: &JsValue, response: Response) -> Result<(), JsValue> {
+        match response {
+            Response::Stop(stop) => self.terminate(&reason(stop, error)?),
+            Response::Ignore => Ok(()),
+            Response::Surface => self.io.failed(error),
+        }
+    }
+
+    pub(crate) fn stops(&self, error: &JsValue) -> Result<bool, JsValue> {
+        let Some(stop) = errors::terminal(self.kind(error)?) else {
+            return Ok(false);
+        };
+        self.terminate(&reason(stop, error)?)?;
+        Ok(true)
+    }
+
+    pub(crate) fn report_with(
+        &self,
+        error: &JsValue,
+        policy: fn(Option<Kind>) -> Response,
+    ) -> Result<(), JsValue> {
+        self.respond(error, policy(self.kind(error)?))
+    }
+}
+
+/// The terminal reason the host receives.
+fn reason(stop: Stop, error: &JsValue) -> Result<JsValue, JsValue> {
+    let reason = js_sys::Object::new();
+    js_sys::Reflect::set(&reason, &"type".into(), &stop.name().into())?;
+    js_sys::Reflect::set(&reason, &"error".into(), error)?;
+    Ok(reason.into())
 }
 
 impl connection::Host for Run {
@@ -134,15 +185,10 @@ impl connection::Host for Run {
         self.io.mismatch(message)
     }
     fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
-        let reason = self.io.terminal(error)?;
-        if reason.is_undefined() {
-            return Ok(false);
-        }
-        self.terminate(&reason)?;
-        Ok(true)
+        self.stops(error)
     }
     fn report(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.io.report(error)
+        self.report_with(error, errors::report)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
         self.io.state(name)
@@ -223,6 +269,15 @@ impl Operations {
         #[wasm_bindgen(unchecked_param_type="import('./scheduler-ports').TerminalError")]reason:JsValue,
     ) -> Result<(), JsValue> {
         self.run(io).terminate(&reason)
+    }
+    /// An error the realtime session raised.
+    #[wasm_bindgen(js_name=realtimeError)]
+    pub fn realtime_error(
+        &self,
+        io: Io,
+        #[wasm_bindgen(unchecked_param_type = "unknown")] error: JsValue,
+    ) -> Result<(), JsValue> {
+        self.run(io).report_with(&error, errors::realtime)
     }
     pub fn disconnected(&self, io: Io) -> Result<(), JsValue> {
         self.links.disconnected(&self.core, &self.run(io))

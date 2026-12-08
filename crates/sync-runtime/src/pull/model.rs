@@ -199,10 +199,16 @@ pub struct Options {
     pub scan: bool,
     pub check_exclusions: bool,
     /// Metadata decryption and preparation workers. Hosts may omit it.
-    #[serde(default = "default_concurrency", deserialize_with = "limit::<_, 1>")]
+    #[serde(
+        default = "default_concurrency",
+        deserialize_with = "crate::host_count::<_, 1>"
+    )]
     pub concurrency: usize,
     /// Entries applied per window. Hosts may omit it.
-    #[serde(default = "default_window", deserialize_with = "limit::<_, 100>")]
+    #[serde(
+        default = "default_window",
+        deserialize_with = "crate::host_count::<_, 100>"
+    )]
     pub window_size: usize,
 }
 fn default_concurrency() -> usize {
@@ -210,16 +216,6 @@ fn default_concurrency() -> usize {
 }
 fn default_window() -> usize {
     100
-}
-/// A positive count from a host setting. Non-finite or smaller values, which
-/// JSON may carry as null, fall back to `FALLBACK`.
-fn limit<'de, D: serde::Deserializer<'de>, const FALLBACK: usize>(
-    value: D,
-) -> Result<usize, D::Error> {
-    Ok(match Option::<f64>::deserialize(value)? {
-        Some(n) if n.is_finite() && n >= 1.0 => n.min(f64::from(u32::MAX)) as usize,
-        _ => FALLBACK,
-    })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

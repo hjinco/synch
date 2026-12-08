@@ -4,6 +4,7 @@ use sync_runtime::scheduler::{
     connection::{Events, Isolated, isolated},
     lifecycle::Replica,
 };
+use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -40,10 +41,9 @@ extern "C" {
     ) -> Result<Socket, JsValue>;
     #[wasm_bindgen(method)]
     fn detach(this: &Io);
+    /// The replica store's entry records.
     #[wasm_bindgen(method, catch)]
-    async fn dirty(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn blocked(this: &Io, reason: &str) -> Result<JsValue, JsValue>;
+    fn tables(this: &Io) -> Result<crate::store::Tables, JsValue>;
 }
 impl Isolated for Io {
     type Error = JsValue;
@@ -88,10 +88,17 @@ impl Replica for ReadOnly {
         Error::new(message).into()
     }
     async fn dirty(&self) -> Result<bool, JsValue> {
-        decode(self.io.dirty().await?)
+        let query = Query::Pending {
+            limit: Some(1),
+            exclude: vec![],
+        };
+        let rows: Vec<serde_json::Value> = self.io.tables()?.query(query).await?;
+        Ok(!rows.is_empty())
     }
     async fn blocked(&self, reason: &str) -> Result<bool, JsValue> {
-        decode(self.io.blocked(reason).await?)
+        let query = Query::Blocked(reason.into());
+        let rows: Vec<serde_json::Value> = self.io.tables()?.query(query).await?;
+        Ok(!rows.is_empty())
     }
     async fn pull(&self) -> Result<(), JsValue> {
         isolated(&self.io, true, async |socket| {

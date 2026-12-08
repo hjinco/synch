@@ -11,10 +11,7 @@ use js_sys::{Function, Promise};
 use std::rc::Rc;
 use sync_runtime::{
     operations,
-    scheduler::{
-        self, Control, Driver, PushResult, Timer,
-        connection::{Connections, Host},
-    },
+    scheduler::{self, Control, Driver, PushResult, Timer, connection::Connections},
 };
 use wasm_bindgen::prelude::*;
 
@@ -69,16 +66,15 @@ extern "C" {
     async fn quota(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=stopQuota)]
     fn stop_quota(this: &Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=revision)]
-    async fn revision(this: &Io, id: &str) -> Result<JsValue, JsValue>;
+    /// The current store's entry records.
+    #[wasm_bindgen(method, catch)]
+    fn tables(this: &Io) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn deferred(this: &Io, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn priority(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=reportSync)]
-    fn report_sync(this: &Io, error: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method,catch,js_name=retryScheduled)]
     fn retry_scheduled(this: &Io, retry: JsValue) -> Result<(), JsValue>;
 }
@@ -245,7 +241,12 @@ impl Driver for Run {
         result.map(drop)
     }
     async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
-        decode(self.io.revision(id).await?)
+        let pending: Option<sync_runtime::mutation::Pending> = self
+            .io
+            .tables()?
+            .query(sync_runtime::store::Query::Dirty(id.into()))
+            .await?;
+        Ok(pending.map(|pending| pending.base_revision))
     }
     async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
         decode(self.io.deferred(id).await?)
@@ -269,13 +270,13 @@ impl Driver for Run {
 }
 impl scheduler::Runtime for Run {
     fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
-        Host::terminal(self, error)
+        self.stops(error)
     }
     fn priority(&self, error: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
         decode(self.io.priority(error)?)
     }
     fn report(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.io.report_sync(error)
+        self.report_with(error, sync_runtime::scheduler::errors::report_sync)
     }
     fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
         self.io.retry_scheduled(encode(&retry)?)

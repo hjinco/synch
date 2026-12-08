@@ -78,6 +78,10 @@ export class Operations {
     purgeDeletedEntries(io: import('./history-ports').HistoryIO, entries: import('../history-contracts').PurgeDeletedEntryPayload[]): Promise<import('../history-contracts').SyncDeletedEntriesPurgeResult>;
     pushPending(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, work: import('./operation-ports').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./push-ports').PushPendingMutationsResult>;
     readOnly(connection: import('./scheduler-ports').ConnectionIO, io: import('./scheduler-ports').ReplicaIO): Promise<void>;
+    /**
+     * An error the realtime session raised.
+     */
+    realtimeError(io: import('./scheduler-ports').ConnectionIO, error: unknown): void;
     reapply(host: import('./operation-ports').RuntimeIO): Promise<number>;
     reconcile(host: import('./operation-ports').RuntimeIO): Promise<import('./local-ports').ScanResult>;
     recoverEntryStates(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, open: import('./operation-ports').OpenPull, ids: string[]): Promise<void>;
@@ -201,6 +205,12 @@ export function classifySyncPath(path: string, dir: string): 'normal' | 'reserve
  */
 export function encryptedBlobSize(plaintext: number): number;
 
+export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostic-ports').SyncDiagnosticRecord;
+
+export function formatDiagnosticEvent(event: import('./diagnostic-ports').SyncDiagnosticEvent, timestamp: string): import('./diagnostic-ports').SyncDiagnosticRecord;
+
+export function formatDiagnosticText(version: string, records: readonly import('./diagnostic-ports').SyncDiagnosticRecord[]): string;
+
 export function getConflictOriginalPath(path: string): string | null;
 
 export function isForbiddenVaultPath(path: string, dir: string): boolean;
@@ -258,6 +268,9 @@ export interface InitOutput {
     readonly entryquery_answer: (a: number, b: unknown) => [number, number, number];
     readonly entryquery_lookups: (a: number) => [number, number, number];
     readonly entryquery_new: (a: unknown) => [number, number, number];
+    readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
+    readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
+    readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
     readonly getConflictOriginalPath: (a: unknown) => [number, number, number];
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
@@ -305,6 +318,7 @@ export interface InitOutput {
     readonly operations_purgeDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly operations_pushPending: (a: number, b: unknown, c: number, d: unknown, e: number, f: number, g: number) => unknown;
     readonly operations_readOnly: (a: number, b: unknown, c: unknown) => [number, number, number];
+    readonly operations_realtimeError: (a: number, b: unknown, c: unknown) => [number, number];
     readonly operations_reapply: (a: number, b: unknown) => unknown;
     readonly operations_reconcile: (a: number, b: unknown) => [number, number, number];
     readonly operations_recoverEntryStates: (a: number, b: unknown, c: number, d: unknown, e: number, f: number) => unknown;
@@ -378,8 +392,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__129: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__130: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__133: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

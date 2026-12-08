@@ -1,7 +1,7 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import type { FileTransferLog } from "../../diagnostics/file-transfer";
+import type { TransferLog } from "../../wasm/diagnostic-ports";
 import type { TransferScheduler, TransferDirection, TransferResult } from "./transfer-scheduler";
 
 function blobPath(vaultId: string, blobId: string): string {
@@ -18,7 +18,7 @@ export class SyncBlobClient {
     vaultId: string,
     blobId: string,
     bytes: Uint8Array,
-    transfer?: FileTransferLog,
+    transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<void> {
     return await this.schedule("upload", transfer, async () => {
@@ -39,7 +39,7 @@ export class SyncBlobClient {
   async downloadBlob(
     vaultId: string,
     blobId: string,
-    transfer?: FileTransferLog,
+    transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<Uint8Array> {
     return await this.schedule("download", transfer, async () => {
@@ -54,7 +54,7 @@ export class SyncBlobClient {
 
   private schedule<T>(
     direction: TransferDirection,
-    transfer: FileTransferLog | undefined,
+    transfer: TransferLog | undefined,
     work: () => Promise<TransferResult<T>>,
   ): Promise<T> {
     return this.transfers.run(direction, () => transfer ? transfer.run(direction, work) : work());

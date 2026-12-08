@@ -12,6 +12,7 @@ import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { NodeVaultConfigSource } from "./vault-config-source";
+import { listReconcileEntryStates } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
@@ -111,7 +112,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(
   const removed = await seedSynced("removed.md");
   fs.unlinkSync(removed);
   fs.writeFileSync(path.join(vault, "new.md"), "new content");
-  const before = await store.listReconcileEntryStates();
+  const before = await listReconcileEntryStates(store);
   const folder = path.dirname(original);
   const sync = command();
   fs.chmodSync(folder, mode);
@@ -121,7 +122,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(
     expect(sync.startAutoSync).not.toHaveBeenCalled();
     expect(sync.syncNow).not.toHaveBeenCalled();
     expect(sync.log).not.toHaveBeenCalledWith(expect.stringContaining("Sync complete"));
-    expect(await store.listReconcileEntryStates()).toEqual(before);
+    expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
   } finally {
     fs.chmodSync(folder, 0o700);
@@ -150,7 +151,7 @@ it.each(paths.flatMap((filePath) => ["readdir", "stat"].map((operation) => ({ fi
   async ({ filePath, operation }) => {
     await seedSynced(filePath);
     fs.writeFileSync(path.join(vault, "new.md"), "new content");
-    const before = await store.listReconcileEntryStates();
+    const before = await listReconcileEntryStates(store);
     const error = Object.assign(new Error("filesystem I/O failure"), { code: "EIO" });
     if (operation === "readdir") {
       const readdir = fsPromises.readdir.bind(fsPromises);
@@ -169,7 +170,7 @@ it.each(paths.flatMap((filePath) => ["readdir", "stat"].map((operation) => ({ fi
     await expect(sync.run()).rejects.toBe(error);
     expect(sync.startAutoSync).not.toHaveBeenCalled();
     expect(sync.syncNow).not.toHaveBeenCalled();
-    expect(await store.listReconcileEntryStates()).toEqual(before);
+    expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
   },
 );

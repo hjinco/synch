@@ -28,6 +28,19 @@ impl Input {
     pub fn request(&self) -> &super::commit::Request {
         &self.request
     }
+    /// The authenticated vault path.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn hash(&self) -> Option<&str> {
+        self.request.mutation.hash.as_deref()
+    }
+    pub fn op(&self) -> crate::Operation {
+        self.request.mutation.op
+    }
+    pub fn entry_id(&self) -> &str {
+        &self.request.entry_id
+    }
 }
 
 #[derive(Debug, PartialEq)]

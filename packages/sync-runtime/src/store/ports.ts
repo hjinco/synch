@@ -2,7 +2,6 @@ import type {
   CachedSyncBlobRow,
   DeferredSyncFile,
   LocalSyncEntryRow,
-  MarkEntryDirtyOptions,
   PendingMutationBlockedReason,
   PendingMutationRow,
   PullWriteIntent,
@@ -11,7 +10,6 @@ import type {
   SyncEntryRow,
   SyncEntryStateRow,
   SyncProgressCounts,
-  SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "./records";
 import type { BlobRecord, EntryRecord } from "./entry-record";
@@ -22,25 +20,11 @@ export interface SyncConnectionStore {
   writeSyncConnection(connection: SyncConnection): Promise<void>;
 }
 
-export interface SyncRemoteEntryStore {
-  getRemoteStateById(entryId: string): Promise<RemoteSyncEntryRow | null>;
-  listRemoteStates(): Promise<RemoteSyncEntryRow[]>;
-  clearRemoteState(entryId: string): Promise<void>;
-}
-
-export interface SyncLocalEntryStore {
-  getLocalStateById(entryId: string): Promise<LocalSyncEntryRow | null>;
-  getLocalStateByPath(path: string): Promise<LocalSyncEntryRow | null>;
-  listLocalStates(): Promise<LocalSyncEntryRow[]>;
-  clearLocalState(entryId: string): Promise<void>;
-}
-
 export interface SyncEntryStore {
   getEntryById(entryId: string): Promise<SyncEntryRow | null>;
   getEntryByPath(path: string): Promise<SyncEntryRow | null>;
   countSyncProgress(): Promise<SyncProgressCounts>;
   upsertEntry(entry: SyncEntryRow, localPath?: string): Promise<void>;
-  deleteEntry(entryId: string): Promise<void>;
 }
 
 export interface SyncCursorStore {
@@ -49,20 +33,12 @@ export interface SyncCursorStore {
 }
 
 export interface SyncMutationStore {
-  markEntryDirty(
-    mutation: PendingMutationRow,
-    options?: MarkEntryDirtyOptions,
-  ): Promise<void>;
   getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null>;
   /** Exclude owned entries before applying the limit, preserving queue order. */
   listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]>;
   listBlockedDirtyEntriesByReason(
     reason: PendingMutationBlockedReason,
   ): Promise<PendingMutationRow[]>;
-}
-
-export interface SyncReconcileStore {
-  listReconcileEntryStates(): Promise<SyncReconcileEntryState[]>;
 }
 
 /** How a store finds records. Each lookup yields zero or more records. */
@@ -167,12 +143,9 @@ export interface TextMergeJournal {
 
 export interface SyncStore
   extends SyncConnectionStore,
-    SyncRemoteEntryStore,
-    SyncLocalEntryStore,
     SyncEntryStore,
     SyncCursorStore,
     SyncMutationStore,
-    SyncReconcileStore,
     SyncEntryTables,
     SyncBlobStore,
     SyncStoreLifecycle {

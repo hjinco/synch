@@ -5,7 +5,7 @@ import { encryptSyncMetadata } from "../../crypto/crypto";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEntryStateRow } from "../../store/records";
 import { createToken } from "./sync";
-import { getEntryStateById } from "../entries";
+import { getEntryStateById, markEntryDirty } from "../entries";
 
 // Pause after the first server reply so a concurrent edit stays observable.
 export async function pushWithConcurrentEdit(
@@ -18,7 +18,7 @@ export async function pushWithConcurrentEdit(
   const hash = await hashBytes(bytes);
   const revision = baseRevision + 1;
   const encryptedMetadata = await encryptSyncMetadata(key, { path, hash }, { entryId, revision, op: "upsert", blobId });
-  await store.markEntryDirty({
+  await markEntryDirty(store, {
     entryId, mutationId: "sent", op: "upsert", baseRevision, blobId, hash, encryptedMetadata, createdAt: 1,
   });
   const contentRuntime = new SyncContentRuntime();

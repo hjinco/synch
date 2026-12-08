@@ -1,7 +1,9 @@
+pub mod blob;
 pub mod checkpoint;
 pub mod conflict;
 pub mod coordinator;
 pub mod crypto;
+pub mod diagnostics;
 pub mod history;
 pub mod local;
 pub mod mutation;
@@ -39,6 +41,19 @@ pub fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D
         ));
     }
     Ok(n)
+}
+
+/// A positive count from a host setting. Non-finite or smaller values, which
+/// JSON may carry as null, fall back to `FALLBACK`.
+pub fn host_count<'de, D: serde::Deserializer<'de>, const FALLBACK: usize>(
+    value: D,
+) -> Result<usize, D::Error> {
+    Ok(
+        match <Option<f64> as serde::Deserialize>::deserialize(value)? {
+            Some(n) if n.is_finite() && n >= 1.0 => n.min(f64::from(u32::MAX)) as usize,
+            _ => FALLBACK,
+        },
+    )
 }
 
 #[cfg(test)]

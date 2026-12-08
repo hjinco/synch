@@ -24,6 +24,7 @@ import {
   staleRevision,
   TEST_VAULT_KEY,
 } from "./helpers";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
@@ -267,7 +268,7 @@ describe("Push stale revisions", () => {
     });
 
     await expect(service.pushPendingMutations(session)).rejects.toMatchObject({ code: "unavailable" });
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
       revision: 2,
       blobId: "blob-note-next",
       hash: noteHash,
@@ -349,12 +350,12 @@ describe("Push stale revisions", () => {
       baseHash: remoteHash,
       hash: mergedHash,
     });
-    expect(await store.getRemoteStateById(entryId)).toMatchObject({
+    expect(await getRemoteStateById(store, entryId)).toMatchObject({
       revision: 3,
       blobId: "blob-remote",
       hash: remoteHash,
     });
-    expect(await store.getLocalStateById(entryId)).toMatchObject({
+    expect(await getLocalStateById(store, entryId)).toMatchObject({
       path,
       blobId: rebased?.blobId,
       hash: mergedHash,
@@ -391,7 +392,7 @@ describe("Push stale revisions", () => {
       blobId: rebased?.blobId,
     });
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById(entryId)).toMatchObject({ revision: 4, hash: mergedHash });
+    expect(await getRemoteStateById(store, entryId)).toMatchObject({ revision: 4, hash: mergedHash });
     expect(await store.getCursor()).toBe(10);
   });
 });

@@ -1,9 +1,9 @@
-import type { CachedSyncBlobRow, RemoteSyncEntryRow, SyncEntryRow } from "../store/records";
+import type { CachedSyncBlobRow, SyncEntryRow } from "../store/records";
 
 export interface RuntimeIO {
   rules(): string;
   begin(kind: "pull" | "push" | "local"): {
-    report(progress: import("../diagnostics/user-visible-status").SyncOperationProgress): Promise<void>;
+    report(progress: import("./diagnostic-ports").SyncOperationProgress): Promise<void>;
     finish(): Promise<void>;
   };
   scanning(active: boolean): void;
@@ -19,12 +19,21 @@ interface Content {
   mergeBase?: Omit<CachedSyncBlobRow, "cachedAt">;
 }
 
+/** Remote blobs by ID. Rust decrypts and verifies them. */
+export interface BlobFetch {
+  download(blobId: string): Promise<Uint8Array>;
+  /** A worker may take `bytes`. Rust uses the returned buffer. */
+  hash(bytes: Uint8Array): Promise<{ hash: string; bytes: Uint8Array }>;
+}
+
 export interface ConfigIO {
   owners: import("./bindings.js").StateStore;
   rules(): string;
   /** Rust reads entry records here directly. */
   readonly tables: import("../store/ports").SyncEntryTables;
-  download(row: RemoteSyncEntryRow & { blobId: string }): Promise<Content>;
+  readonly blobs: BlobFetch;
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("./bindings.js").SyncCipher;
   install(row: SyncEntryRow & { path: string }, content: Content | null, onlyIfAbsent: boolean): Promise<boolean>;
 }
 
@@ -37,4 +46,6 @@ export interface PushWork {
   concurrency?: number;
   open: OpenPush;
   finish(blocked?: boolean): Promise<void>;
+  /** Push progress. Rust seals it after a successful push. */
+  report(progress: { totalKnown: boolean; completedEntries: number; totalEntries: number }): Promise<void>;
 }

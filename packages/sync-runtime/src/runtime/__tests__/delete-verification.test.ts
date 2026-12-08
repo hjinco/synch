@@ -6,7 +6,7 @@ import { createReconcileService, localFile, scanFiles } from "./reconcile-helper
 import { observePath } from "./event-helpers";
 import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession } from "./helpers";
-import { markEntryClean } from "../../test-support/entries";
+import { getLocalStateByPath, markEntryClean } from "../../test-support/entries";
 
 it("defers only the delete whose folder becomes excluded during verification", async ({ store }) => {
   const path = "private/photo.jpg";
@@ -128,7 +128,7 @@ it.for(["reused.jpg", "Reused.jpg"])("allows deleting the old entry when a diffe
   });
   expect(await push.pushPendingMutations(createPushSession(commit))).toMatchObject({ filesDeleted: 1 });
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({ op: "delete", entryId: "entry-old" }));
-  expect(await store.getLocalStateByPath(replacement)).toMatchObject({ entryId: "entry-replacement" });
+  expect(await getLocalStateByPath(store, replacement)).toMatchObject({ entryId: "entry-replacement" });
 });
 
 it("protects a restored file when a differently capitalized path belongs to a separate file", async ({ store }) => {
@@ -150,7 +150,7 @@ it("protects a restored file when a differently capitalized path belongs to a se
   const session = createPushSession(async () => { throw new Error("unexpected commit"); });
   expect(await push.pushPendingMutations(session)).toMatchObject({ filesDeleted: 0, hasMore: true });
   expect(await store.listDirtyEntries()).toMatchObject([{ entryId: "entry-old", op: "upsert" }]);
-  expect(await store.getLocalStateByPath(other)).toMatchObject({ entryId: "entry-other" });
+  expect(await getLocalStateByPath(store, other)).toMatchObject({ entryId: "entry-other" });
 });
 
 it("invalidates an earlier delete if its path changes while checking the rest of the batch", async ({ store }) => {

@@ -2,6 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
+import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncAutoLoop pull-only", () => {
   it.each(["success", "failure"])(
@@ -85,7 +86,7 @@ describe("SyncAutoLoop pull-only", () => {
     "refuses to pull with a pending local change (blocked reason %s)",
     async (blockedReason) => {
       const store = createTestSyncStore();
-      await store.markEntryDirty({
+      await markEntryDirty(store, {
         mutationId: "mutation-1",
         entryId: "entry-1",
         op: "delete",

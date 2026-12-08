@@ -69,7 +69,7 @@ export interface SelectionIO {
 }
 
 type Reservation = import("../content/content-runtime").ContentReservation;
-type Transfer = import("../diagnostics/file-transfer").FileTransferLog;
+type Transfer = import("./diagnostic-ports").TransferLog;
 
 /** Primitives for pull content. Rust decides what to read, verify, cache and merge. */
 export interface ContentHost {

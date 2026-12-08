@@ -1,4 +1,5 @@
-import { downloadVerifiedContent } from "../content-storage/read";
+import { blobFetch } from "./blob-fetch";
+import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncStore } from "../store/ports";
@@ -15,17 +16,13 @@ export function configIO(store: SyncStore, rules: ConfigIO["rules"], deps: SyncC
   getSyncToken(): Promise<{ vaultId: string }>;
   getRemoteVaultKey(): Uint8Array;
 }): ConfigIO {
-  let vaultId: string | undefined;
+  let vaultId: Promise<{ vaultId: string }> | undefined;
+  let keys: SyncCryptoContext | undefined;
   return {
     owners: stateStore(store), rules, tables: store,
-    async download(row) {
-      vaultId ??= (await deps.getSyncToken()).vaultId;
-      return downloadVerifiedContent(deps, {
-        vaultId, blobId: row.blobId, expectedHash: row.hash,
-        hashError: `Remote vault config ${row.entryId}@${row.revision} hash does not match metadata.`,
-        ciphertext: { mergeBaseFor: row.entryId },
-      });
-    },
+    // One token per restore, as before.
+    blobs: blobFetch({ ...deps, getSyncToken: () => vaultId ??= deps.getSyncToken() }),
+    cipher: () => (keys ??= createSyncCryptoContext(deps.getRemoteVaultKey())).share(),
     install: (row, content, onlyIfAbsent) => deps.eventGate.suppressPaths([row.path], async () => {
       if (!content) {
         await removeVaultPathIfExists(deps.vaultWriter, row.path);

@@ -28,7 +28,7 @@ import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { wasmRuntime } from "../wasm/runtime";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
-import { applyLocalState, applyRemoteState } from "../test-support/entries";
+import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
   it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
@@ -762,7 +762,7 @@ describe("SyncRuntime", () => {
         .mockImplementationOnce(replay.listEntryStates);
       expect(await syncRuntime.syncNow()).toBe(true);
       expect(await store.deferredFiles.list()).toEqual([]);
-      expect(await store.getRemoteStateById(entryId)).toMatchObject({ revision: 2, deleted: true });
+      expect(await getRemoteStateById(store, entryId)).toMatchObject({ revision: 2, deleted: true });
     } finally {
       open.mockRestore();
       await syncRuntime.dispose();
@@ -792,7 +792,7 @@ describe("SyncRuntime", () => {
       expect(await syncRuntime.syncNow()).toBe(true);
       expect(download).not.toHaveBeenCalled();
       expect(await store.deferredFiles.get("new")).toMatchObject({ revision: 1 });
-      expect(await store.getLocalStateById("photo")).toMatchObject({ path, deleted: false });
+      expect(await getLocalStateById(store, "photo")).toMatchObject({ path, deleted: false });
     } finally {
       open.mockRestore();
       await syncRuntime.dispose();
@@ -822,7 +822,7 @@ describe("SyncRuntime", () => {
       expect(commit).not.toHaveBeenCalled();
       await syncRuntime.reconcileOnce();
       expect(await store.listDirtyEntries()).toEqual([]);
-      expect(await store.getRemoteStateById("config")).toMatchObject({ revision: 1, deleted: false });
+      expect(await getRemoteStateById(store, "config")).toMatchObject({ revision: 1, deleted: false });
     } finally {
       open.mockRestore();
       await syncRuntime.dispose();
@@ -968,7 +968,7 @@ describe("SyncRuntime", () => {
       }),
     );
     await createRecorder(store).edit(`${CONFIG_DIR}/app.json`, localBytes);
-    const queued = await store.getLocalStateById("entry-config");
+    const queued = await getLocalStateById(store, "entry-config");
     if (!queued) throw new Error("Missing local config edit");
     await applyLocalState(store, { ...queued, updatedAt: 11 });
     await applyRemoteState(store, {

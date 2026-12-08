@@ -2,7 +2,7 @@ import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync
 import type { SyncPipeline, TerminalError } from "../wasm/scheduler-ports";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../realtime-contracts";
-import type { SyncCursorStore, SyncMutationStore } from "../store/ports";
+import type { SyncCursorStore, SyncEntryTables } from "../store/ports";
 
 export interface SyncAutoLoopDeps {
   polling?: {
@@ -13,7 +13,7 @@ export interface SyncAutoLoopDeps {
   };
   getApiBaseUrl: () => string;
   getSyncToken: () => Promise<SyncTokenResponse>;
-  getSyncStore: () => (SyncCursorStore & SyncMutationStore) | null;
+  getSyncStore: () => (SyncCursorStore & SyncEntryTables) | null;
   pipeline: SyncPipeline;
   unblockFileSizeBlockedMutations?: (
     session: SyncRealtimeSession,

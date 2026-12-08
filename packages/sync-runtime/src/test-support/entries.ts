@@ -9,6 +9,7 @@ import type {
   RemoteSyncEntryRow,
   SyncEntryRow,
   SyncEntryStateRow,
+  SyncReconcileEntryState,
   SyncReconcileEntryUpdate,
 } from "../store/records";
 
@@ -23,6 +24,48 @@ export async function applyRemoteState(tables: SyncEntryTables, entry: RemoteSyn
 
 export async function applyLocalState(tables: SyncEntryTables, entry: LocalSyncEntryRow): Promise<void> {
   await runEntryOp(tables, { applyLocal: entry });
+}
+
+export function getRemoteStateById(tables: SyncEntryTables, entryId: string): Promise<RemoteSyncEntryRow | null> {
+  return queryEntries(tables, { remote: entryId });
+}
+
+export function listRemoteStates(tables: SyncEntryTables): Promise<RemoteSyncEntryRow[]> {
+  return queryEntries(tables, "remotes");
+}
+
+export async function clearRemoteState(tables: SyncEntryTables, entryId: string): Promise<void> {
+  await runEntryOp(tables, { clearRemote: entryId });
+}
+
+export function getLocalStateById(tables: SyncEntryTables, entryId: string): Promise<LocalSyncEntryRow | null> {
+  return queryEntries(tables, { local: entryId });
+}
+
+export function getLocalStateByPath(tables: SyncEntryTables, path: string): Promise<LocalSyncEntryRow | null> {
+  return queryEntries(tables, { localAt: path });
+}
+
+export function listLocalStates(tables: SyncEntryTables): Promise<LocalSyncEntryRow[]> {
+  return queryEntries(tables, "locals");
+}
+
+export async function clearLocalState(tables: SyncEntryTables, entryId: string): Promise<void> {
+  await runEntryOp(tables, { clearLocal: entryId });
+}
+
+export async function deleteEntry(tables: SyncEntryTables, entryId: string): Promise<void> {
+  await runEntryOp(tables, { delete: entryId });
+}
+
+export async function markEntryDirty(
+  tables: SyncEntryTables, mutation: PendingMutationRow, options: MarkEntryDirtyOptions = {},
+): Promise<void> {
+  await runEntryOp(tables, { markDirty: { mutation, requireBaseBlob: !!options.requireBaseBlob } });
+}
+
+export function listReconcileEntryStates(tables: SyncEntryTables): Promise<SyncReconcileEntryState[]> {
+  return queryEntries(tables, "reconcileStates");
 }
 
 export async function ensureEntry(tables: SyncEntryTables, entryId: string): Promise<void> {
@@ -47,11 +90,7 @@ export async function getOrCreateEntryId(tables: SyncEntryTables, path: string):
 }
 
 /** Queues or replaces the entry's pending mutation. */
-export async function replaceDirtyEntry(
-  tables: SyncEntryTables, mutation: PendingMutationRow, options: MarkEntryDirtyOptions = {},
-): Promise<void> {
-  await runEntryOp(tables, { markDirty: { mutation, requireBaseBlob: !!options.requireBaseBlob } });
-}
+export const replaceDirtyEntry = markEntryDirty;
 
 export async function unblockDirtyEntriesByReason(
   tables: SyncEntryTables, reason: PendingMutationBlockedReason,

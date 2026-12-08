@@ -162,13 +162,15 @@ fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
 
 methods!(Scan {
     files(offset: usize, count: usize) -> Vec<Listed>;
-    entries(offset: usize, count: usize) -> Vec<Entry>;
     excluded(path: &str) -> bool;
     excluded_alias => excludedAlias(path: &str) -> bool;
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
     hash(handle: usize) -> String;
 }
+    async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
+        self.tables().query(Query::ReconcileStates).await
+    }
     type Batch = Vec<Reconcile>;
     fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
         updates.iter().map(reconcile).collect()

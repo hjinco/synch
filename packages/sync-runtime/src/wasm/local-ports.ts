@@ -1,5 +1,4 @@
 import type { LocalFileStat } from "../entries";
-import type { SyncReconcileEntryState } from "../store/records";
 
 export interface MutationIO {
   uuid(): string;
@@ -51,7 +50,6 @@ type Listed = LocalFileStat & { path: string; handle: number };
 export interface ScanIO extends PathIO {
   stale(): unknown;
   files(offset: number, count: number): Promise<Listed[]>;
-  entries(offset: number, count: number): Promise<SyncReconcileEntryState[]>;
   included(path: string): boolean;
   device(path: string): boolean;
   fold(path: string): string;
@@ -60,14 +58,15 @@ export interface ScanIO extends PathIO {
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
   hash(handle: number): Promise<string>;
-  /** Rust writes entry records here directly. */
+  /** Rust reads and writes entry records here directly. */
   readonly tables: import("../store/ports").SyncEntryTables;
 }
 export interface ScanOptions {
   lookup: boolean;
   aliases: boolean;
   exclusions: boolean;
-  concurrency: number;
+  /** Hash workers. Rust defaults, floors and bounds this host setting. */
+  concurrency?: number;
 }
 export interface ScanResult {
   filesScanned: number;

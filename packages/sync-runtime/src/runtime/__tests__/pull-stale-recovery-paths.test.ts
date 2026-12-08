@@ -21,7 +21,7 @@ import {
   remoteCommit,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
-import { applyLocalState, applyRemoteState, getEntryStateById } from "../../test-support/entries";
+import { applyLocalState, applyRemoteState, getEntryStateById, getRemoteStateById } from "../../test-support/entries";
 
 async function setup(recoveredCursor = 90) {
   const store = createTestSyncStore();
@@ -86,7 +86,7 @@ describe("stale recovery path owners", () => {
       const localHash = await hashText(localBody);
       const deleted = kind === "restore";
       await applyRemoteState(test.store, {
-        ...(await test.store.getRemoteStateById("owner"))!, path: remotePath,
+        ...(await getRemoteStateById(test.store, "owner"))!, path: remotePath,
         deleted, blobId: deleted ? null : "owner-blob", hash: deleted ? null : await hashText(test.ownerBody),
       });
       await test.adapter.writeText(test.path, localBody);
@@ -228,7 +228,7 @@ describe("stale recovery path owners", () => {
     async (storedRevision) => {
       const test = await setup();
       await applyRemoteState(test.store, {
-        ...(await test.store.getRemoteStateById("owner"))!, revision: storedRevision,
+        ...(await getRemoteStateById(test.store, "owner"))!, revision: storedRevision,
       });
       await test.adapter.writeText(test.path, "local edit");
       await queueMutation(test.store, {
@@ -253,7 +253,7 @@ describe("stale recovery path owners", () => {
       expect(test.adapter.text(test.path)).toBe(test.ownerBody);
       expect(await test.store.getDirtyEntryMutation("owner")).toBeNull();
       expect(await test.store.getDirtyEntryMutation("recovered")).toBeNull();
-      expect((await test.store.getRemoteStateById("owner"))?.revision).toBe(2);
+      expect((await getRemoteStateById(test.store, "owner"))?.revision).toBe(2);
       expect(await test.store.getCursor()).toBe(100);
       await test.store.close();
     },
@@ -328,7 +328,7 @@ describe("stale recovery path owners", () => {
     const test = await setup();
     if (failure === "rollback") {
       await applyRemoteState(test.store, {
-        ...(await test.store.getRemoteStateById("owner"))!, revision: 2,
+        ...(await getRemoteStateById(test.store, "owner"))!, revision: 2,
       });
     }
     const pending = await test.store.getDirtyEntryMutation("recovered");

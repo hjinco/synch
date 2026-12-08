@@ -7,6 +7,7 @@ import { CliCredentialsStore } from "../host/secrets";
 import { SqliteSyncStore } from "../host/sqlite-store";
 import { SyncContentRuntime } from "@synch/sync-runtime/core";
 import { CliAppContext } from "./context";
+import { getLocalStateByPath } from "@synch/sync-runtime/testing";
 
 let tempDir: string;
 beforeEach(() => {
@@ -106,7 +107,7 @@ it("finishes queued local writes before closing the store and disposes the conte
   const reopened = SqliteSyncStore.open(dbPath);
   try {
     expect(await reopened.listDirtyEntries()).toMatchObject([{ op: "upsert" }]);
-    expect(await reopened.getLocalStateByPath("note.md")).toMatchObject({ deleted: false });
+    expect(await getLocalStateByPath(reopened, "note.md")).toMatchObject({ deleted: false });
   } finally {
     await reopened.close();
   }

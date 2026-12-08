@@ -1,22 +1,29 @@
-use super::{decode, encode, get};
+use super::{
+    decode, encode,
+    files::Vault,
+    upload::{JsUploads, UploadHost},
+};
 use js_sys::{Array, Error, Promise};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
     rc::Rc,
 };
-use sync_runtime::push::uploads::Transfer;
+use sync_runtime::push::payload::{self, Upload as Content};
+use sync_runtime::push::progress::Progress;
 use sync_runtime::push::{Candidate, commit, prepare, service::*};
 use sync_runtime::{
-    Operation, coordinator::Store as _, local::Stat, mutation::Writer, push::workspace::*,
+    coordinator::Store as _,
+    local::Stat,
+    mutation::{Row, Writer},
+    push::workspace::*,
+    store::Query,
 };
-use sync_runtime::{mutation::Row, store::Query};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-// Each file is an opaque JS reference. Its bytes and reservation stay
-// with the injected adapter. Only decisions and small headers cross as data.
+// Rust holds each file's mutation and upload. The host supplies vault,
+// session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./push-ports').PushIO")]
@@ -26,38 +33,45 @@ extern "C" {
     #[wasm_bindgen(method,getter,js_name=checkHidden)]
     fn check_hidden(this: &Io) -> bool;
     #[wasm_bindgen(method, catch)]
-    fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
+    pub(super) fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn excluded(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    pub(super) async fn excluded(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn hidden(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    pub(super) async fn hidden(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
+    pub(super) async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
     /// The stored spelling of a file at `path`, or null.
     #[wasm_bindgen(method, catch)]
-    async fn present(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    pub(super) async fn present(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     /// Whether the host can tell two spellings name one file.
     #[wasm_bindgen(method, getter)]
-    fn aliases(this: &Io) -> bool;
+    pub(super) fn aliases(this: &Io) -> bool;
     #[wasm_bindgen(method)]
-    fn fold(this: &Io, path: &str) -> String;
+    pub(super) fn fold(this: &Io, path: &str) -> String;
     #[wasm_bindgen(method, catch)]
-    async fn exists(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    pub(super) async fn exists(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=writeCopy)]
-    async fn write_copy(this: &Io, from: &str, to: &str) -> Result<(), JsValue>;
+    pub(super) async fn write_copy(this: &Io, from: &str, to: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
-    fn now(this: &Io) -> f64;
+    pub(super) fn now(this: &Io) -> f64;
     #[wasm_bindgen(method, catch)]
-    fn conflict(this: &Io, id: &str, op: JsValue, path: &str, copy: JsValue)
-    -> Result<(), JsValue>;
+    pub(super) fn conflict(
+        this: &Io,
+        id: &str,
+        op: JsValue,
+        path: &str,
+        copy: JsValue,
+    ) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
-    fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
+    pub(super) fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> crate::coordinator::Io;
     #[wasm_bindgen(method, getter)]
-    fn tables(this: &Io) -> crate::store::Tables;
+    pub(super) fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn uploads(this: &Io) -> UploadHost;
     #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
     fn pressure(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch, js_name=lookupMarkers)]
@@ -70,241 +84,53 @@ extern "C" {
     async fn checkpoint(this: &Io, cursor: f64) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn stalled(this: &Io) -> JsValue;
+    /// The file's stat, or null when the host cannot stat files.
     #[wasm_bindgen(method, catch)]
-    fn open(this: &Io, file: &JsValue, metadata: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn size(this: &Io, file: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn reserve(this: &Io, file: &JsValue) -> Result<JsValue, JsValue>;
+    async fn stat(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    /// The file's size, or null when the host cannot read sizes alone.
+    #[wasm_bindgen(method, catch, js_name=fileSize)]
+    async fn file_size(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,getter,js_name=vaultId)]
     fn vault(this: &Io) -> String;
-    type Slot;
     #[wasm_bindgen(method, catch)]
-    fn cached(this: &Slot) -> Result<bool, JsValue>;
+    fn started(this: &Io, op: JsValue, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn verify(this: &Slot, encrypt: bool) -> Result<JsValue, JsValue>;
+    fn failed(this: &Io, op: JsValue, path: &str, reason: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn upload(this: &Slot) -> Result<JsValue, JsValue>;
+    fn completed(this: &Io, op: JsValue, path: &str, revision: f64) -> Result<(), JsValue>;
+    /// Throws when the device file selection no longer allows `path`.
     #[wasm_bindgen(method, catch)]
-    fn finish(this: &Slot, retain: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn failed(this: &Io, file: &JsValue, reason: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    fn release(this: &Io, file: &JsValue);
-    #[wasm_bindgen(method, catch, js_name=startCommit)]
-    async fn start_commit(this: &Io, files: Array) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn authorize(this: &Io, files: &Array) -> Result<Array, JsValue>;
+    fn allowed(this: &Io, path: &str) -> Result<(), JsValue>;
     /// The raw result rows of a commit request.
     #[wasm_bindgen(method, catch)]
-    async fn send(this: &Io, files: Array) -> Result<JsValue, JsValue>;
+    async fn send(this: &Io, files: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn forget(this: &Io, id: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=endTransfer)]
-    fn end(this: &Io, file: &JsValue, accepted: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn complete(this: &Io, file: &JsValue, revision: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=mergeBase)]
-    fn merge_base(this: &Io, file: &JsValue, at: f64) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn progress(this: &Io) -> Result<(), JsValue>;
 }
 
-impl Transfer for Slot {
-    type Error = JsValue;
-    fn cached(&self) -> Result<bool, JsValue> {
-        self.cached()
-    }
-    async fn verify(&self, encrypt: bool) -> Result<UploadResult, JsValue> {
-        decode(&self.verify(encrypt).await?)
-    }
-    async fn upload(&self) -> Result<UploadResult, JsValue> {
-        decode(&self.upload().await?)
-    }
-    fn finish(&self, retain: bool) -> Result<(), JsValue> {
-        self.finish(retain)
-    }
-}
-
-/// Host files plus the state of one push: the last commit's raw replies and
-/// the alias spellings of local paths, read once per commit batch.
-struct Vault {
-    io: Io,
-    tables: crate::store::Tables,
-    replies: RefCell<Vec<Value>>,
-    spellings: RefCell<Option<HashMap<String, Vec<String>>>>,
-}
-
-impl Vault {
-    fn new(io: Io) -> Self {
-        Self {
-            tables: io.tables(),
-            io,
-            replies: RefCell::default(),
-            spellings: RefCell::default(),
-        }
-    }
-
-    /// The stored spelling of a local entry that names the same file as `path`.
-    async fn alias(&self, path: &str) -> Result<Option<String>, JsValue> {
-        if !self.io.aliases() {
-            return Ok(None);
-        }
-        if self.spellings.borrow().is_none() {
-            let locals: Vec<Row> = self.tables.query(Query::Locals).await?;
-            let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
-            for path in locals
-                .into_iter()
-                .filter(|r| !r.deleted)
-                .filter_map(|r| r.path)
-            {
-                spellings.entry(self.io.fold(&path)).or_default().push(path);
-            }
-            *self.spellings.borrow_mut() = Some(spellings);
-        }
-        let candidates = self
-            .spellings
-            .borrow()
-            .as_ref()
-            .and_then(|s| s.get(&self.io.fold(path)).cloned())
-            .unwrap_or_default();
-        for candidate in candidates {
-            if decode::<bool>(&self.io.same(path, &candidate).await?)? {
-                return Ok(Some(candidate));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Validates the header of every reply without coercing network values.
-    /// A string revision must never clear a pending mutation or create a copy.
-    fn headers(&self, results: Vec<Value>) -> Result<Vec<commit::Reply>, JsValue> {
-        let headers = results.iter().map(reply_header).collect::<Vec<_>>();
-        *self.replies.borrow_mut() = results;
-        serde_json::from_value(Value::Array(headers))
-            .map_err(|_| Error::new("Invalid push entry data").into())
-    }
-}
-
-fn exact(value: &Value) -> Value {
-    value
-        .as_u64()
-        .filter(|n| *n <= sync_runtime::MAX_SAFE_INTEGER)
-        .map_or(Value::Null, Value::from)
-}
-
-fn reply_header(result: &Value) -> Value {
-    let field = |name: &str| result.get(name).cloned().unwrap_or(Value::Null);
-    let detail = |name: &str| match result.get(name) {
-        Some(value) if !value.is_null() => value.clone(),
-        _ => result
-            .get("details")
-            .and_then(|d| d.get(name))
-            .cloned()
-            .unwrap_or(Value::Null),
-    };
-    let mut header = json!({
-        "mutationId": field("mutationId"),
-        "entryId": field("entryId"),
-        "status": field("status"),
-    });
-    if result.get("status").and_then(Value::as_str) == Some("accepted") {
-        header["revision"] = exact(&field("revision"));
-        header["cursor"] = exact(&field("cursor"));
-    } else {
-        header["code"] = field("code");
-        header["expected"] = exact(&detail("expectedBaseRevision"));
-        header["received"] = exact(&detail("receivedBaseRevision"));
-    }
-    header
-}
-
-impl Files for Vault {
-    type Error = JsValue;
-    fn device(&self, path: &str) -> Result<bool, JsValue> {
-        self.io.device(path)
-    }
-    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        decode(&self.io.excluded(path).await?)
-    }
-    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        decode(&self.io.hidden(path).await?)
-    }
-    async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        decode(&self.io.same(a, b).await?)
-    }
-    async fn lookup(&self, path: &str) -> Result<Presence, JsValue> {
-        let Some(found) = decode::<Option<String>>(&self.io.present(path).await?)? else {
-            return Ok(Presence {
-                present: false,
-                owner: None,
-            });
-        };
-        let mut owner: Option<Row> = self.tables.query(Query::LocalAt(found.clone())).await?;
-        if owner.is_none()
-            && let Some(alias) = self.alias(&found).await?
-        {
-            owner = self.tables.query(Query::LocalAt(alias)).await?;
-        }
-        Ok(Presence {
-            present: true,
-            owner,
-        })
-    }
-    async fn copy(&self, path: &str) -> Result<String, JsValue> {
-        let at = crate::rules::local_time(self.io.now())?;
-        let copy =
-            sync_runtime::rules::available_conflict_copy(path, at, &(), async |name: &str| {
-                decode::<bool>(&self.io.exists(name).await?)
-            })
-            .await?;
-        self.io.write_copy(path, &copy).await?;
-        Ok(copy)
-    }
-    fn conflict(
-        &self,
-        id: &str,
-        op: Operation,
-        path: &str,
-        copy: Option<&str>,
-    ) -> Result<(), JsValue> {
-        self.io.conflict(id, encode(&op)?, path, encode(&copy)?)
-    }
-    fn rejected(&self, index: usize) -> JsValue {
-        let replies = self.replies.borrow();
-        match replies.get(index) {
-            Some(reply) if reply.get("status").and_then(Value::as_str) == Some("rejected") => {
-                let text = |name: &str| reply.get(name).and_then(Value::as_str).unwrap_or_default();
-                self.io.rejection(text("code"), text("message"))
-            }
-            _ => Error::new("Invalid push repair").into(),
-        }
-    }
-}
+type FileUpload = Content<JsUploads>;
 
 struct File {
-    handle: JsValue,
+    /// The stored mutation. The commit payload copies its exact values.
+    row: Value,
     input: OnceCell<prepare::Input>,
+    /// The plaintext size known before reading, from a stat or the entry.
+    plaintext_bytes: RefCell<Option<f64>>,
+    upload: RefCell<Option<Rc<FileUpload>>>,
 }
 impl File {
-    fn candidate(handle: JsValue) -> Result<(Candidate, Rc<Self>), JsValue> {
-        let mutation = get(&handle, "mutation")?;
-        let entry_id = decode(&get(&mutation, "entryId")?)?;
-        let blocked = get(&mutation, "status")?.as_string().as_deref() == Some("blocked");
+    fn candidate(row: Value) -> Result<(Candidate, Rc<Self>), JsValue> {
+        let entry_id = from_value(&row["entryId"])?;
+        let blocked = row["status"].as_str() == Some("blocked");
         Ok((
             Candidate { entry_id, blocked },
             Rc::new(Self {
-                handle,
+                row,
                 input: OnceCell::new(),
+                plaintext_bytes: RefCell::default(),
+                upload: RefCell::default(),
             }),
         ))
-    }
-
-    /// A host handle for a stored mutation. The host attaches upload state to it.
-    fn handle(row: &Value) -> Result<JsValue, JsValue> {
-        let handle = js_sys::Object::new();
-        js_sys::Reflect::set(&handle, &"mutation".into(), &encode(row)?)?;
-        Ok(handle.into())
     }
 
     fn input(&self) -> Result<&prepare::Input, JsValue> {
@@ -312,9 +138,43 @@ impl File {
             .get()
             .ok_or_else(|| Error::new("Missing authenticated push metadata").into())
     }
-}
-fn array(files: &[Rc<File>]) -> Array {
-    files.iter().map(|f| &f.handle).collect()
+
+    fn mutation_id(&self) -> Result<String, JsValue> {
+        from_value(&self.row["mutationId"])
+    }
+
+    fn op(&self) -> Result<JsValue, JsValue> {
+        encode(&self.row["op"])
+    }
+
+    /// Diagnostics name the file only after its metadata is authenticated.
+    fn path(&self) -> &str {
+        self.input
+            .get()
+            .map_or("<unavailable>", |input| input.path())
+    }
+
+    fn upload(&self) -> Option<Rc<FileUpload>> {
+        self.upload.borrow().clone()
+    }
+
+    fn payload(&self) -> Value {
+        let mut payload = serde_json::Map::new();
+        for key in [
+            "mutationId",
+            "entryId",
+            "op",
+            "baseRevision",
+            "blobId",
+            "encryptedMetadata",
+        ] {
+            payload.insert(
+                key.into(),
+                self.row.get(key).cloned().unwrap_or(Value::Null),
+            );
+        }
+        Value::Object(payload)
+    }
 }
 
 struct Adapter<'a> {
@@ -326,6 +186,9 @@ struct Adapter<'a> {
     owners: crate::coordinator::Io,
     store: crate::store::Tables,
     files: Vault,
+    uploads: JsUploads,
+    work: &'a PushWork,
+    progress: &'a Progress,
     limit: u64,
 }
 impl Adapter<'_> {
@@ -341,6 +204,17 @@ impl Adapter<'_> {
             limit: self.limit,
         }
     }
+
+    fn io(&self) -> &Io {
+        &self.files.io
+    }
+
+    /// Whether each entry has a deferred-file marker.
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
+        let ids = ids.iter().map(JsValue::from).collect();
+        let found: Vec<Option<Value>> = decode(&self.io().markers(ids).await?)?;
+        Ok(found.into_iter().map(|marker| marker.is_some()).collect())
+    }
 }
 
 impl Upload for Adapter<'_> {
@@ -350,66 +224,86 @@ impl Upload for Adapter<'_> {
         Error::new(message).into()
     }
     async fn open(&self, file: &Rc<File>) -> Result<Open, JsValue> {
-        let mutation = get(&file.handle, "mutation")?;
-        let pending: sync_runtime::mutation::Pending = decode(&mutation)?;
+        let pending: sync_runtime::mutation::Pending = from_value(&file.row)?;
         let context = pending
             .context()
             .ok_or_else(|| Error::new("Invalid pending revision"))?;
         let metadata = self
-            .files
-            .io
+            .io()
             .cipher()?
             .open(&pending.encrypted_metadata, &context)
             .await?;
-        self.files.io.open(&file.handle, encode(&metadata)?)?;
-        let input = prepare::Input::new(decode(&mutation)?, metadata.path, metadata.hash);
+        self.progress
+            .register(file.mutation_id()?)
+            .map_err(Error::new)?;
+        self.io().started(file.op()?, &metadata.path)?;
+        let input = prepare::Input::new(from_value(&file.row)?, metadata.path, metadata.hash);
         file.input
             .set(input)
             .map_err(|_| Error::new("Push file opened twice"))?;
         self.workspace()
-            .open(file.input()?, self.files.io.check_hidden())
+            .open(file.input()?, self.io().check_hidden())
             .await
     }
     async fn size(&self, file: &Rc<File>) -> Result<Option<u64>, JsValue> {
-        let Some((stat, bytes)) =
-            decode::<Option<(Stat, u64)>>(&self.files.io.size(&file.handle).await?)?
-        else {
+        let input = file.input()?;
+        let path = input.path();
+        let stat: Option<Stat> = decode(&self.io().stat(path).await?)?;
+        let plaintext = match &stat {
+            Some(stat) => Some(stat.size),
+            None => match decode::<Option<f64>>(&self.io().file_size(path).await?)? {
+                Some(size) => Some(size),
+                None => self
+                    .store
+                    .query::<Option<Row>>(Query::Entry(input.entry_id().into()))
+                    .await?
+                    .and_then(|row| row.local_size),
+            },
+        };
+        *file.plaintext_bytes.borrow_mut() = plaintext;
+        let Some(stat) = stat else {
             return Ok(None);
         };
-        self.workspace().oversized(file.input()?, stat, bytes).await
+        let stored = payload::sizes(stat.size).stored_bytes;
+        self.workspace().oversized(input, stat, stored).await
     }
     async fn block(&self, file: &Rc<File>, bytes: Option<u64>) -> Result<(), JsValue> {
         self.workspace().block(file.input()?.request(), bytes).await
     }
     async fn stage(&self, file: &Rc<File>, reuse: bool, retain: bool) -> Result<Staged, JsValue> {
         let input = file.input()?;
-        let blob = input
-            .blob_id()
-            .ok_or_else(|| Error::new("Missing upload identity"))?;
-        let slot: Slot = self.files.io.reserve(&file.handle).await?.unchecked_into();
-        let upload = self
-            .runtime
-            .core
-            .uploads
-            .stage(&slot, &self.vault, blob, reuse, retain);
+        let missing = || Error::new("Missing upload identity");
+        let blob = input.blob_id().ok_or_else(missing)?;
+        let hash = input.hash().ok_or_else(missing)?;
+        let metadata: String = from_value(&file.row["encryptedMetadata"])?;
+        let plaintext_bytes = *file.plaintext_bytes.borrow();
+        let transfer = self.uploads.js.transfer(input.path(), plaintext_bytes)?;
+        let request = payload::Request {
+            path: input.path(),
+            blob_id: blob,
+            hash,
+            metadata: &metadata,
+            plaintext_bytes,
+            limit: self.limit,
+        };
+        let upload = Rc::new(Content::reserve(self.uploads.clone(), request, transfer).await?);
+        *file.upload.borrow_mut() = Some(upload.clone());
+        let staged =
+            self.runtime
+                .core
+                .uploads
+                .stage(upload.as_ref(), &self.vault, blob, reuse, retain);
         self.workspace()
-            .stage(input, upload, || self.files.io.release(&file.handle))
+            .stage(input, staged, || self.release(file))
             .await
     }
     fn failed(&self, file: &Rc<File>, reason: &str) -> Result<(), JsValue> {
-        self.files.io.failed(&file.handle, reason)
+        self.io().failed(file.op()?, file.path(), reason)
     }
     fn release(&self, file: &Rc<File>) {
-        self.files.io.release(&file.handle)
-    }
-}
-
-impl Adapter<'_> {
-    /// Whether each entry has a deferred-file marker.
-    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
-        let ids = ids.iter().map(JsValue::from).collect();
-        let found: Vec<Option<Value>> = decode(&self.files.io.markers(ids).await?)?;
-        Ok(found.into_iter().map(|marker| marker.is_some()).collect())
+        if let Some(upload) = file.upload.borrow_mut().take() {
+            upload.release();
+        }
     }
 }
 
@@ -418,15 +312,14 @@ impl QueueIo for Adapter<'_> {
         (self.interrupt)()
     }
     fn memory_waiting(&self) -> Result<bool, JsValue> {
-        self.files.io.pressure()
+        self.io().pressure()
     }
     async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
         Ok(self.markers(&[id.to_owned()]).await?.first() == Some(&true))
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Rc<File>)>, JsValue> {
         let row: Option<Value> = self.store.query(Query::Dirty(id.into())).await?;
-        row.map(|row| File::candidate(File::handle(&row)?))
-            .transpose()
+        row.map(File::candidate).transpose()
     }
     async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<Rc<File>>, JsValue> {
         let limit = Some(u32::try_from(limit).unwrap_or(u32::MAX));
@@ -448,8 +341,8 @@ impl QueueIo for Adapter<'_> {
         };
         Ok(Page {
             rows: rows
-                .iter()
-                .map(|row| File::candidate(File::handle(row)?))
+                .into_iter()
+                .map(File::candidate)
                 .collect::<Result<_, _>>()?,
             deferred: entries
                 .into_iter()
@@ -465,8 +358,8 @@ impl QueueIo for Adapter<'_> {
                 self.0.cancel()
             }
         }
-        let guard = Timer(&self.files.io);
-        let timer = JsFuture::from(self.files.io.timer(ms));
+        let guard = Timer(self.io());
+        let timer = JsFuture::from(self.io().timer(ms));
         Box::pin(async move {
             let _ = timer.await;
             drop(guard)
@@ -482,10 +375,10 @@ impl QueueIo for Adapter<'_> {
         Ok(true)
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.files.io.checkpoint(cursor as f64).await
+        self.io().checkpoint(cursor as f64).await
     }
     fn stalled(&self) -> JsValue {
-        self.files.io.stalled()
+        self.io().stalled()
     }
 }
 
@@ -495,8 +388,13 @@ impl Commit for Adapter<'_> {
         &self,
         files: &[Rc<File>],
     ) -> Result<(Vec<Option<Deferral>>, Dispatch), JsValue> {
-        self.files.io.start_commit(array(files)).await?;
-        self.files.spellings.borrow_mut().take();
+        let transfers: Vec<_> = files
+            .iter()
+            .filter_map(|file| file.upload())
+            .map(|upload| upload.transfer.clone())
+            .collect();
+        super::upload::start_all(&transfers, "commit").await?;
+        self.files.reset_aliases();
         let inputs = files
             .iter()
             .map(|f| f.input())
@@ -508,43 +406,56 @@ impl Commit for Adapter<'_> {
         files: &[Rc<File>],
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, JsValue> {
-        let handles = array(files);
-        let payload = self.files.io.authorize(&handles)?;
+        for file in files {
+            self.io().allowed(file.input()?.path())?;
+        }
+        let payload = encode(&files.iter().map(|file| file.payload()).collect::<Vec<_>>())?;
         // No await between the last watch check and starting the wire request.
         if !dispatch.current() {
             return Err(self.owners.stale());
         }
         drop(dispatch);
-        let results: Vec<Value> = decode(&self.files.io.send(payload).await?)?;
+        let results: Vec<Value> = decode(&self.io().send(payload).await?)?;
         self.files.headers(results)
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
         self.runtime.core.uploads.forget(&self.vault, id);
-        self.files.io.forget(id)
+        self.io().forget(id)
     }
     fn end_transfer(&self, file: &Rc<File>, accepted: bool) -> Result<(), JsValue> {
-        self.files.io.end(&file.handle, accepted)
+        use sync_runtime::push::payload::Host as _;
+        if let Some(upload) = file.upload() {
+            self.uploads.end(&upload.transfer, "commit", accepted);
+        }
+        Ok(())
     }
     fn complete(&self, file: &Rc<File>, revision: Option<u64>) -> Result<(), JsValue> {
-        self.files.io.complete(&file.handle, encode(&revision)?)
+        self.progress
+            .complete(file.mutation_id()?)
+            .map_err(Error::new)?;
+        match revision {
+            Some(revision) => self
+                .io()
+                .completed(file.op()?, file.path(), revision as f64),
+            None => Ok(()),
+        }
     }
     async fn persist(&self, accepted: &[(Rc<File>, u64)]) -> Result<(), JsValue> {
         let mut rows = Vec::with_capacity(accepted.len());
         let mut blobs = Vec::with_capacity(accepted.len());
         for (file, revision) in accepted {
             let now = self.writer.now();
+            let input = file.input()?;
             rows.push(sync_runtime::push::acceptance::Acknowledgement::new(
-                file.input()?,
-                *revision,
-                now as u64,
+                input, *revision, now as u64,
             ));
-            blobs.push(self.files.io.merge_base(&file.handle, now)?);
+            blobs.push(merge_base(file, now)?);
         }
         super::acceptance::apply_accepted_push_batch(
             self.state,
             &self.owners,
             &self.store,
-            &self.files.io.cipher()?,
+            &self.io().cipher()?,
             &rows,
             blobs,
         )
@@ -559,8 +470,29 @@ impl Commit for Adapter<'_> {
         self.workspace().repair(file.input()?, reply, action).await
     }
     async fn progress(&self) -> Result<(), JsValue> {
-        self.files.io.progress().await
+        self.work.report(&self.progress.snapshot()).await
     }
+}
+
+/// The uploaded ciphertext, kept as the next merge base.
+fn merge_base(file: &File, cached_at: f64) -> Result<JsValue, JsValue> {
+    let (Some(upload), Ok(input)) = (file.upload(), file.input()) else {
+        return Ok(JsValue::NULL);
+    };
+    let (Some(bytes), Some(blob), Some(hash)) =
+        (upload.ciphertext(), input.blob_id(), input.hash())
+    else {
+        return Ok(JsValue::NULL);
+    };
+    let row = js_sys::Object::new();
+    let set = |key: &str, value: &JsValue| js_sys::Reflect::set(&row, &key.into(), value);
+    set("blobId", &blob.into())?;
+    set("hash", &hash.into())?;
+    set("encryptedBytes", &bytes.0)?;
+    set("role", &"remote".into())?;
+    set("refEntryId", &input.entry_id().into())?;
+    set("cachedAt", &cached_at.into())?;
+    Ok(row.into())
 }
 
 use crate::operations::{Host, Operations, RuntimeContext};
@@ -579,9 +511,15 @@ extern "C" {
     async fn open(this: &PushWork) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn finish(this: &PushWork, blocked: Option<bool>) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name=report)]
+    async fn report_js(this: &PushWork, progress: JsValue) -> Result<(), JsValue>;
 }
 
 impl PushWork {
+    async fn report(&self, progress: &sync_runtime::pull::Progress) -> Result<(), JsValue> {
+        self.report_js(encode(progress)?).await
+    }
+
     pub(crate) async fn execute(
         &self,
         runtime: &RuntimeContext,
@@ -592,12 +530,15 @@ impl PushWork {
         let workers = self
             .concurrency()
             .map(|n| if n.is_finite() { n as usize } else { 1 });
+        let progress = Progress::default();
         let result = runtime
             .core
             .push(runtime, priority, workers, async || {
+                self.report(&progress.snapshot()).await?;
                 let pair = Array::from(&self.open().await?);
                 let cursor = super::exact(&pair.get(0))?;
                 let io: Io = pair.get(1).unchecked_into();
+                let uploads = JsUploads::new(io.uploads(), io.cipher()?);
                 Ok((
                     cursor,
                     Adapter {
@@ -609,14 +550,22 @@ impl PushWork {
                         owners: io.owners(),
                         store: io.tables(),
                         files: Vault::new(io),
+                        uploads,
+                        work: self,
+                        progress: &progress,
                         limit: super::exact(&self.limit())?,
                     },
                 ))
             })
             .await;
         // Always release the per-push key. Only successful pushes seal progress.
-        self.finish(result.as_ref().ok().map(|report| report.blocked))
-            .await?;
+        if let Ok(report) = &result {
+            progress.seal();
+            self.report(&progress.snapshot()).await?;
+            self.finish(Some(report.blocked)).await?;
+        } else {
+            self.finish(None).await?;
+        }
         Ok(result?.result)
     }
 }

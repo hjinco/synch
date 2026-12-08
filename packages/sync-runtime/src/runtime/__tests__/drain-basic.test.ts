@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { queueMutation } from "../../test-support/fixtures/sync";
+import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
@@ -14,6 +14,25 @@ import {
 } from "./helpers";
 
 describe("Push drain: basic queue", () => {
+  it("sizes an upload from the stored entry when the vault cannot stat files", async ({ store }) => {
+    const body = encodeUtf8("stored size");
+    const hash = await hashBytes(body);
+    await store.upsertEntry(syncedEntry({
+      entryId: "entry-sized", path: "sized.md", blobId: null, revision: 0, hash, localMtime: 1, localSize: body.byteLength,
+    }));
+    await queueMutation(store, { mutationId: "m", entryId: "entry-sized", blobId: "blob-sized", hash, path: "sized.md" });
+    const diagnostics = new InMemorySyncDiagnostics("test");
+    const session = createPushSession(async (mutation) => ({ cursor: 1, entryId: mutation.entryId, revision: 1 }));
+    await createPushService(store, {
+      diagnostics,
+      fileReader: { readBytes: async () => body },
+      blobClient: { async uploadBlob() {} },
+    }).pushPendingMutations(session);
+    const read = diagnostics.getSnapshot().text.split("\n")
+      .find((line) => line.includes('stage="read" status="started"'));
+    expect(read).toContain(`sizeBytes=${body.byteLength}`);
+  });
+
   it("flushes queued mutations and updates the local store", async ({ store }) => {
     const upsertHash = await hashBytes(encodeUtf8("new body"));
     const upsertBlobId = "blob-upsert-uuid";

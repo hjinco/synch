@@ -1,4 +1,4 @@
-import type { SyncDiagnostics, SyncDiagnosticFileDirection, TransferStage } from "./types";
+import type { SyncDiagnostics, SyncDiagnosticFileDirection, TransferLog, TransferStage } from "./types";
 
 type FileSyncEvent = { operation: "upsert" | "delete"; path: string };
 
@@ -22,7 +22,7 @@ let nextOperation = 0;
 const CHECKPOINT_BYTES = 8 * 1024 ** 2;
 
 /** A transfer keeps the same local ID across preparation, network and vault writes. */
-export class FileTransferLog {
+export class FileTransferLog implements TransferLog {
   private readonly operationId = ++nextOperation;
   private sizeChanged = false;
 

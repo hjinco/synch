@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { InMemorySyncStore } from "@synch/sync-runtime/testing";
+import { InMemorySyncStore, clearLocalState, clearRemoteState, getLocalStateById, getLocalStateByPath, getRemoteStateById, listLocalStates, listRemoteStates, markEntryDirty } from "@synch/sync-runtime/testing";
 import { encryptSyncMetadata } from "@synch/sync-runtime/core";
 import type {
   PendingMutationRow,
@@ -155,17 +155,17 @@ describe("SqliteSyncStore basics", () => {
     });
 
     expect((await getRemoteStateByPath(store, "notes/a.md"))?.entryId).toBe("e1");
-    expect((await store.getLocalStateByPath("notes/a.md"))?.localSize).toBe(10);
+    expect((await getLocalStateByPath(store, "notes/a.md"))?.localSize).toBe(10);
     expect((await store.getEntryByPath("notes/a.md"))?.revision).toBe(3);
     const state = await getEntryStateById(store, "e1");
     expect(state?.base.revision).toBe(3);
     expect(state?.dirty).toBeNull();
 
-    await store.clearLocalState("e1");
-    expect(await store.getLocalStateById("e1")).toBeNull();
-    expect((await store.getRemoteStateById("e1"))?.revision).toBe(3);
+    await clearLocalState(store, "e1");
+    expect(await getLocalStateById(store, "e1")).toBeNull();
+    expect((await getRemoteStateById(store, "e1"))?.revision).toBe(3);
 
-    await store.clearRemoteState("e1");
+    await clearRemoteState(store, "e1");
     expect(await store.getEntryById("e1")).toBeNull();
   });
 
@@ -195,13 +195,13 @@ describe("SqliteSyncStore basics", () => {
     ).rejects.toThrow();
 
     // The original entry must survive the failed write.
-    expect((await store.getLocalStateById("e1"))?.path).toBe("notes/a.md");
+    expect((await getLocalStateById(store, "e1"))?.path).toBe("notes/a.md");
     expect(await store.getEntryById("e2")).toBeNull();
   });
 
   it("lists dirty entries in creation order and honors limits", async () => {
     for (const [index, entryId] of ["e1", "e2", "e3"].entries()) {
-      await store.markEntryDirty(
+      await markEntryDirty(store, 
         await makePendingUpsert(entryId, `${entryId}.md`, {
           createdAt: 1000 + index,
         }),
@@ -223,7 +223,7 @@ describe("SqliteSyncStore basics", () => {
       blockedEncryptedSizeBytes: 1234,
       blockedMaxFileSizeBytes: 1000,
     });
-    await store.markEntryDirty(blocked);
+    await markEntryDirty(store, blocked);
 
     expect(await store.listDirtyEntries()).toEqual([]);
     const blockedRows = await store.listBlockedDirtyEntriesByReason("file_too_large");
@@ -237,11 +237,11 @@ describe("SqliteSyncStore basics", () => {
 
   it("clears dirty state by mutation id and by entry", async () => {
     const mutation = await makePendingUpsert("e1", "a.md");
-    await store.markEntryDirty(mutation);
+    await markEntryDirty(store, mutation);
     await clearDirtyEntryByMutationId(store, mutation.mutationId);
     expect(await store.getDirtyEntryMutation("e1")).toBeNull();
 
-    await store.markEntryDirty(await makePendingUpsert("e2", "b.md"));
+    await markEntryDirty(store, await makePendingUpsert("e2", "b.md"));
     await markEntryClean(store, "e2");
     expect(await store.getDirtyEntryMutation("e2")).toBeNull();
   });
@@ -252,7 +252,7 @@ describe("SqliteSyncStore basics", () => {
       baseHash: "base-hash",
     });
     await expect(
-      store.markEntryDirty(mutation, { requireBaseBlob: true }),
+      markEntryDirty(store, mutation, { requireBaseBlob: true }),
     ).rejects.toThrow();
     expect(await store.getDirtyEntryMutation("e1")).toBeNull();
 
@@ -262,7 +262,7 @@ describe("SqliteSyncStore basics", () => {
       encryptedBytes: new Uint8Array([1, 2, 3]),
       cachedAt: Date.now(),
     });
-    await store.markEntryDirty(mutation, { requireBaseBlob: true });
+    await markEntryDirty(store, mutation, { requireBaseBlob: true });
     expect(await store.getDirtyEntryMutation("e1")).not.toBeNull();
   });
 
@@ -313,7 +313,7 @@ describe("SqliteSyncStore basics", () => {
       { entryId: "e2", deleteEntry: true },
     ]);
 
-    expect((await store.getLocalStateById("e1"))?.path).toBe("a-renamed.md");
+    expect((await getLocalStateById(store, "e1"))?.path).toBe("a-renamed.md");
     expect(await store.getDirtyEntryMutation("e1")).not.toBeNull();
 
     await applyReconcileEntryUpdates(store, [{ entryId: "e1", clearDirty: true }]);
@@ -340,11 +340,11 @@ describe("SqliteSyncStore parity with InMemorySyncStore", () => {
       await reference.countSyncProgress(),
     );
     expect(await listEntries(store)).toEqual(await listEntries(reference));
-    expect(await store.listRemoteStates()).toEqual(
-      await reference.listRemoteStates(),
+    expect(await listRemoteStates(store)).toEqual(
+      await listRemoteStates(reference),
     );
-    expect(await store.listLocalStates()).toEqual(
-      await reference.listLocalStates(),
+    expect(await listLocalStates(store)).toEqual(
+      await listLocalStates(reference),
     );
     expect(await store.listDirtyEntries()).toEqual(
       await reference.listDirtyEntries(),
@@ -434,7 +434,7 @@ async function runScenario(
     localMtime: 29,
     localSize: 5,
   });
-  await target.markEntryDirty(pendingMutation);
+  await markEntryDirty(target, pendingMutation);
 
   // Entry that gets deleted again.
   await applyRemoteState(target, {

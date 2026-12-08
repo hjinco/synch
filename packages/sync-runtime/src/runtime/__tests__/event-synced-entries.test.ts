@@ -9,7 +9,7 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event-helpers";
-import { getEntryStateById } from "../../test-support/entries";
+import { getEntryStateById, getLocalStateByPath } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
@@ -35,7 +35,7 @@ describe("local event synced entries", () => {
     await Promise.all([first, second]);
     expect(read).not.toHaveBeenCalled();
     const disk = await fs.stat(resolve(path));
-    expect(await store.getLocalStateByPath(path)).toMatchObject({
+    expect(await getLocalStateByPath(store, path)).toMatchObject({
       entryId: "entry-1", hash: await hashBytes(await fs.readFile(resolve(path))),
       localSize: disk.size, localMtime: Math.floor(disk.mtimeMs),
     });

@@ -29,7 +29,15 @@ pub struct Options {
     pub lookup: bool,
     pub aliases: bool,
     pub exclusions: bool,
+    /// Hash workers. Hosts may omit it.
+    #[serde(
+        default = "default_concurrency",
+        deserialize_with = "crate::host_count::<_, 1>"
+    )]
     pub concurrency: usize,
+}
+fn default_concurrency() -> usize {
+    8
 }
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +53,8 @@ pub struct Summary {
 pub trait Scan: Paths {
     fn stale(&self) -> Self::Error;
     async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, Self::Error>;
-    async fn entries(&self, offset: usize, count: usize) -> Result<Vec<Entry>, Self::Error>;
+    /// Every stored entry, read once after the vault listing.
+    async fn entries(&self) -> Result<Vec<Entry>, Self::Error>;
     fn included(&self, path: &str) -> Result<bool, Self::Error>;
     fn device(&self, path: &str) -> Result<bool, Self::Error>;
     fn fold(&self, path: &str) -> Result<String, Self::Error>;
@@ -206,14 +215,7 @@ pub(crate) async fn attempt<S: Scan>(
             files.insert(file);
         }
     }
-    let mut entries = vec![];
-    loop {
-        let batch = io.entries(entries.len(), BATCH).await?;
-        if batch.is_empty() {
-            break;
-        }
-        entries.extend(batch);
-    }
+    let entries = io.entries().await?;
     let mut changes = Changes::default();
     let entries = selection::select(io, options, &files, entries, &mut changes).await?;
     let owners = owners::index(io, options, &mut files, &entries, &mut changes).await?;

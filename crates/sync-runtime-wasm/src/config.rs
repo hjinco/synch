@@ -21,8 +21,10 @@ extern "C" {
     fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn blobs(this: &Io) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
-    async fn download(this: &Io, row: JsValue) -> Result<JsValue, JsValue>;
+    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn install(
         this: &Io,
@@ -66,8 +68,39 @@ impl Vault for Adapter {
     async fn current(&self, id: &str) -> Result<Option<Row>, JsValue> {
         self.io.tables().query(Query::Entry(id.into())).await
     }
+    /// The verified bytes and the envelope, which becomes the merge base.
     async fn download(&self, row: &Row) -> Result<JsValue, JsValue> {
-        self.io.download(encode(row)?).await
+        let blob = row
+            .blob_id
+            .as_deref()
+            .ok_or_else(|| js_sys::Error::new("Missing vault config blob"))?;
+        let mismatch = format!(
+            "Remote vault config {}@{} hash does not match metadata.",
+            row.entry_id,
+            row.revision.unwrap_or_default()
+        );
+        let fetch = crate::blob::JsFetch {
+            js: self.io.blobs(),
+            cipher: self.io.cipher()?,
+        };
+        let verified =
+            sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true)
+                .await?;
+        let content = js_sys::Object::new();
+        let set = |target: &js_sys::Object, key: &str, value: &JsValue| {
+            js_sys::Reflect::set(target, &key.into(), value).map(drop)
+        };
+        set(&content, "bytes", &verified.bytes.0)?;
+        if let Some(ciphertext) = verified.ciphertext {
+            let base = js_sys::Object::new();
+            set(&base, "blobId", &blob.into())?;
+            set(&base, "hash", &verified.hash.into())?;
+            set(&base, "encryptedBytes", &ciphertext.0)?;
+            set(&base, "role", &"remote".into())?;
+            set(&base, "refEntryId", &row.entry_id.as_str().into())?;
+            set(&content, "mergeBase", &base)?;
+        }
+        Ok(content.into())
     }
     async fn install(
         &self,

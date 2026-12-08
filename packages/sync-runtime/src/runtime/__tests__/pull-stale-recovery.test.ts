@@ -14,7 +14,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
-import { applyRemoteState } from "../../test-support/entries";
+import { applyRemoteState, getRemoteStateById } from "../../test-support/entries";
 
 async function setup(remoteBody = "Remote title\n\noriginal line\n") {
   const baseBody = "Title\n\noriginal line\n";
@@ -134,7 +134,7 @@ describe("targeted stale entry recovery", () => {
     });
     const session = singlePageSession(100, [test.commit]);
     await test.service.recoverEntryStates(session, ["note"]);
-    expect((await test.store.getRemoteStateById("note"))?.revision).toBe(4);
+    expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(4);
     expect(await test.store.getDirtyEntryMutation("note")).toEqual(pending);
     expect(test.adapter.writes).toEqual([]);
     expect(test.adapter.text("note.md")).toBe(test.localBody);

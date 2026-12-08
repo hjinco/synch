@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RemoteWriteIntent } from "../../store/records";
 import type { SyncStore } from "../../store/ports";
 import { decryptPendingMetadata, queueMutation, TEST_VAULT_KEY } from "../fixtures/sync";
-import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, commitPushEntries, getEntryStateById, getRemoteStateByPath, readPushEntries } from "../entries";
+import { applyLocalState, applyReconcileEntryUpdates, applyRemoteState, clearDirtyEntryByMutationId, clearLocalState, clearRemoteState, commitPushEntries, getEntryStateById, getLocalStateById, getLocalStateByPath, getRemoteStateById, getRemoteStateByPath, readPushEntries } from "../entries";
 
 // Each host supplies a fresh store and owns its teardown.
 export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
@@ -16,9 +16,9 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const store = await open();
       await Promise.all([applyRemoteState(store, remote), applyLocalState(store, local)]);
       expect(await getEntryStateById(store, file.entryId)).toMatchObject({ local, remote });
-      await store.clearLocalState(file.entryId);
-      expect(await store.getLocalStateById(file.entryId)).toBeNull();
-      expect(await store.getLocalStateByPath(file.path)).toBeNull();
+      await clearLocalState(store, file.entryId);
+      expect(await getLocalStateById(store, file.entryId)).toBeNull();
+      expect(await getLocalStateByPath(store, file.path)).toBeNull();
       expect(await getRemoteStateByPath(store, file.path)).toEqual(remote);
     });
 
@@ -50,8 +50,8 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
         { entryId: first.entryId, local: { ...first, path: second.path } },
         { entryId: second.entryId, local: { ...second, path: first.path } },
       ]);
-      expect((await store.getLocalStateByPath(first.path))?.entryId).toBe(second.entryId);
-      expect((await store.getLocalStateByPath(second.path))?.entryId).toBe(first.entryId);
+      expect((await getLocalStateByPath(store, first.path))?.entryId).toBe(second.entryId);
+      expect((await getLocalStateByPath(store, second.path))?.entryId).toBe(first.entryId);
       expect((await getRemoteStateByPath(store, first.path))?.entryId).toBe(first.entryId);
       expect(await store.countSyncProgress()).toEqual(counts);
     });
@@ -60,15 +60,15 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const store = await open();
       await applyRemoteState(store, remote);
       await applyLocalState(store, local);
-      await store.clearRemoteState(file.entryId);
-      expect(await store.getRemoteStateById(file.entryId)).toBeNull();
+      await clearRemoteState(store, file.entryId);
+      expect(await getRemoteStateById(store, file.entryId)).toBeNull();
       expect(await store.getEntryByPath(file.path)).toMatchObject({ entryId: file.entryId, revision: 0 });
       await applyRemoteState(store, remote);
       await applyLocalState(store, { ...local, path: "moved.md" });
       // The remote path no longer resolves once a local rename displaces it.
       expect(await store.getEntryByPath(file.path)).toBeNull();
-      await store.clearLocalState(file.entryId);
-      await store.clearRemoteState(file.entryId);
+      await clearLocalState(store, file.entryId);
+      await clearRemoteState(store, file.entryId);
       expect(await getEntryStateById(store, file.entryId)).toBeNull();
     });
 
@@ -127,8 +127,8 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       const pending = await store.getDirtyEntryMutation(file.entryId);
       expect(pending).toMatchObject({ baseRevision: 1, mutationId: "editing", hash: edit.hash });
       expect(await decryptPendingMetadata(pending)).toEqual({ path: edit.path, hash: edit.hash });
-      expect(await store.getLocalStateById(file.entryId)).toMatchObject(edit);
-      expect(await store.getRemoteStateById(file.entryId)).toMatchObject({ ...remote, hash, updatedAt: expect.any(Number) });
+      expect(await getLocalStateById(store, file.entryId)).toMatchObject(edit);
+      expect(await getRemoteStateById(store, file.entryId)).toMatchObject({ ...remote, hash, updatedAt: expect.any(Number) });
     });
 
     it("persists a checkpoint on the active connection", async () => {

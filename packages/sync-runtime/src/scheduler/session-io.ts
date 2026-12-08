@@ -51,9 +51,7 @@ export function connectionIO(
         if (unavailable) ops().terminate(io, { type: "remote_vault_unavailable", error: unavailable });
         else ops().disconnected(io);
       }),
-      onError: guard(error => {
-        if (!isCursorAheadOfServerError(error)) io.report(error);
-      }),
+      onError: guard(error => ops().realtimeError(io, error)),
     };
   }
 
@@ -73,21 +71,17 @@ export function connectionIO(
       previous.abort();
     },
     mismatch,
-    terminal(error) {
-      if (isCursorAheadOfServerError(error)) return { type: "sync_history_mismatch", error };
-      if (isRemoteVaultUnavailableError(error)) return { type: "remote_vault_unavailable", error };
-      if (isSyncPausedError(error)) return { type: "sync_paused", error };
+    classify(error) {
+      if (isCursorAheadOfServerError(error)) return "history";
+      if (isRemoteVaultUnavailableError(error)) return "unavailable";
+      if (isSyncPausedError(error)) return "paused";
+      if (isRealtimeConnectionError(error)) return "connection";
+      if (error instanceof DeviceFileRulesChangedError) return "rules";
       return undefined;
     },
-    stopped(reason) {
-      if (reason.type !== "remote_vault_unavailable") deps.onError?.(reason.error);
-      deps.onTerminalStop?.(reason);
-      if (reason.type === "remote_vault_unavailable") void deps.onRemoteVaultUnavailable?.(reason.error);
-    },
-    report(error) {
-      if (isSyncPausedError(error)) ops().terminate(io, { type: "sync_paused", error });
-      else if (!isRealtimeConnectionError(error)) deps.onError?.(error);
-    },
+    failed: error => deps.onError?.(error),
+    terminalStop: reason => deps.onTerminalStop?.(reason),
+    unavailable: error => { void deps.onRemoteVaultUnavailable?.(error); },
     state: name => deps.onConnectionStateChange?.(name),
     base: deps.reconnectDelayMs ?? 3_000,
     max: deps.reconnectMaxDelayMs ?? 30_000,
@@ -116,14 +110,11 @@ export function connectionIO(
     stopQuota() {
       deps.onTerminalStop?.({ type: "storage_quota_exceeded" });
     },
-    revision: async id => (await requireStore(deps.getSyncStore()).getDirtyEntryMutation(id))?.baseRevision ?? null,
+    tables: () => requireStore(deps.getSyncStore()),
     deferred: async id => !!await deps.isDeferredEntry?.(id),
     stale: () => new SyncRealtimeError("stale_revision",
       "Sync could not reconcile an outdated file revision. Local changes are preserved; retrying with backoff."),
     priority: error => error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
-    reportSync(error) {
-      if (!(error instanceof DeviceFileRulesChangedError)) io.report(error);
-    },
     retryScheduled: retry => deps.onRetryScheduled?.(retry),
   };
   return io;
@@ -160,7 +151,6 @@ export function replicaIO(deps: SyncAutoLoopDeps, signal: AbortSignal): ReplicaI
   const store = deps.getSyncStore();
   return {
     ...isolatedIO(deps, signal, store),
-    dirty: async () => (await requireStore(store).listDirtyEntries(1)).length > 0,
-    blocked: async reason => (await requireStore(store).listBlockedDirtyEntriesByReason(reason)).length > 0,
+    tables: () => requireStore(store),
   };
 }

@@ -7,7 +7,7 @@ import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
-import { applyLocalState, applyRemoteState, replaceDirtyEntry } from "../../test-support/entries";
+import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById, markEntryDirty, replaceDirtyEntry } from "../../test-support/entries";
 
 describe("Push drain: limits", () => {
   it("blocks upserts whose encrypted blob exceeds the server file size limit", async ({ store }) => {
@@ -47,7 +47,7 @@ describe("Push drain: limits", () => {
   it("blocks a known oversized file before reading and retries it after a plan change", async ({ store }) => {
     const bytes = encodeUtf8("payload");
     await queueNewFile(store, "preflight", bytes);
-    const local = await store.getLocalStateById("entry-preflight");
+    const local = await getLocalStateById(store, "entry-preflight");
     if (!local) throw new Error("Missing local file");
     await applyLocalState(store, { ...local, localMtime: 10 });
     const readBytes = vi.fn(async () => bytes);
@@ -70,7 +70,7 @@ describe("Push drain: limits", () => {
 
   it.for(["new mtime", "size only"] as const)("refreshes a same-size edit before blocking (%s)", async (mode, { store }) => {
     await queueNewFile(store, "edited", encodeUtf8("old"));
-    const local = await store.getLocalStateById("entry-edited");
+    const local = await getLocalStateById(store, "entry-edited");
     if (!local) throw new Error("Missing local file");
     await applyLocalState(store, { ...local, localMtime: 10 });
     const bytes = encodeUtf8("new");
@@ -90,7 +90,7 @@ describe("Push drain: limits", () => {
     const blocked = await store.getDirtyEntryMutation("entry-edited");
     expect(blocked).toMatchObject({ hash, status: "blocked", blockedReason: "file_too_large" });
     expect(await decryptPendingMetadata(blocked)).toEqual({ path: "Folder/edited.md", hash });
-    expect(await store.getLocalStateById("entry-edited")).toMatchObject({ hash, localSize: bytes.length, localMtime: null });
+    expect(await getLocalStateById(store, "entry-edited")).toMatchObject({ hash, localSize: bytes.length, localMtime: null });
     expect(readBytes).toHaveBeenCalledOnce();
     expect(uploadBlob).not.toHaveBeenCalled();
   });
@@ -159,7 +159,7 @@ describe("Push drain: limits", () => {
       status: "blocked" as const, blockedReason: "file_too_large" as const,
       blockedEncryptedSizeBytes: 50, blockedMaxFileSizeBytes: 10,
     };
-    await store.markEntryDirty(mutation);
+    await markEntryDirty(store, mutation);
     // Grow the file after the blocked list is read, before Rust checks it under the entry lock.
     const read = store.readEntries.bind(store);
     vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
@@ -174,7 +174,7 @@ describe("Push drain: limits", () => {
   });
 
   it("unblocks file-size blocked mutations when the server limit increases", async ({ store }) => {
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-newly-allowed",
       entryId: "entry-newly-allowed",
       op: "upsert",
@@ -188,7 +188,7 @@ describe("Push drain: limits", () => {
       encryptedMetadata: "metadata-newly-allowed",
       createdAt: 1,
     });
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-still-too-large",
       entryId: "entry-still-too-large",
       op: "upsert",
@@ -219,7 +219,7 @@ describe("Push drain: limits", () => {
   });
 
   it("unblocks file-size blocked mutations when file size policy is unlimited", async ({ store }) => {
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-unblocked-unlimited",
       entryId: "entry-unblocked-unlimited",
       op: "upsert",
@@ -342,7 +342,7 @@ describe("Push drain: limits", () => {
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(committed).toHaveLength(1);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById("entry-rename")).toMatchObject({
+    expect(await getRemoteStateById(store, "entry-rename")).toMatchObject({
       path: "Folder/new.md",
       revision: 5,
       blobId: "blob-rename",

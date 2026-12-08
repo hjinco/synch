@@ -1,9 +1,11 @@
 mod acceptance;
 mod blocked;
-use js_sys::{Error, JSON, Reflect};
+use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 
+mod files;
 mod service;
+mod upload;
 pub(crate) use service::PushWork;
 mod storage;
 use wasm_bindgen::prelude::*;
@@ -26,8 +28,4 @@ fn exact(value: &JsValue) -> Result<u64, JsValue> {
         .filter(|n| n.fract() == 0.0 && (0.0..=sync_runtime::MAX_SAFE_INTEGER as f64).contains(n))
         .map(|n| n as u64)
         .ok_or_else(|| Error::new("Invalid unsigned integer from the host").into())
-}
-
-fn get(row: &JsValue, key: &str) -> Result<JsValue, JsValue> {
-    Reflect::get(row, &key.into())
 }

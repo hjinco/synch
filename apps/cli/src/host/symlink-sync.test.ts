@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SyncContentRuntime, encryptSyncBlob, encryptSyncMetadata, hashBytes } from "@synch/sync-runtime/core";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
+import { getLocalStateById, getRemoteStateById, markEntryDirty } from "@synch/sync-runtime/testing";
 
 const key = new Uint8Array(32).fill(7);
 const token = {
@@ -156,10 +157,10 @@ it("skips linked downloads while applying other files and advancing the cursor",
   });
   expect(fs.readFileSync(path.join(vault, "normal.md"), "utf8")).toBe("remote");
   expect(sync.downloadBlob).toHaveBeenCalledTimes(1);
-  expect(await store.getRemoteStateById("excluded")).toMatchObject({
+  expect(await getRemoteStateById(store, "excluded")).toMatchObject({
     revision: 1,
   });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
 });
 
@@ -181,8 +182,8 @@ it.skipIf(process.platform === "win32")("reconciles normal files alongside exclu
     filesQueuedForUpsert: 1,
     filesQueuedForDelete: 0,
   });
-  expect(await store.getLocalStateById("excluded-name")).toBeNull();
-  expect(await store.getRemoteStateById("excluded-name")).toMatchObject({ deleted: false });
+  expect(await getLocalStateById(store, "excluded-name")).toBeNull();
+  expect(await getRemoteStateById(store, "excluded-name")).toMatchObject({ deleted: false });
   expect(fs.readFileSync(path.join(vault, "bad:name.md"), "utf8")).toBe("excluded local content");
 });
 
@@ -207,8 +208,8 @@ it("does not turn previously synced excluded files into deletes or rename candid
     filesQueuedForDelete: 0,
     filesQueuedForUpsert: 1,
   });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
-  expect(await store.getRemoteStateById("excluded")).toMatchObject({
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
+  expect(await getRemoteStateById(store, "excluded")).toMatchObject({
     deleted: false,
   });
   const pending = await store.listDirtyEntries();
@@ -265,7 +266,7 @@ it("skips tombstones under a link without blocking unrelated downloads", async (
     filesDeleted: 0,
     filesWritten: 1,
   });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
   fs.unlinkSync(path.join(vault, "linked"));
   const sync = pull();
   await sync.run();
@@ -292,7 +293,7 @@ it.each(["upsert", "delete"] as const)(
   async (op) => {
     const row = await remote("linked/note.md", "excluded", 1);
     await store.upsertEntry(row);
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "pending",
       entryId: row.entryId,
       op,
@@ -336,8 +337,8 @@ it.each(["upsert", "delete"] as const)(
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(commitMutations).not.toHaveBeenCalled();
     expect(onFileSyncFailed).not.toHaveBeenCalled();
-    expect(await store.getLocalStateById("excluded")).toBeNull();
-    expect(await store.getRemoteStateById("excluded")).toMatchObject({
+    expect(await getLocalStateById(store, "excluded")).toBeNull();
+    expect(await getRemoteStateById(store, "excluded")).toMatchObject({
       deleted: false,
     });
   },
@@ -365,11 +366,11 @@ it("clears an already queued delete when its path becomes excluded", async () =>
     getRemoteVaultKey: () => key,
   });
   await recorder.delete(row.path);
-  expect((await store.getLocalStateById(row.entryId))?.path).toBeNull();
+  expect((await getLocalStateById(store, row.entryId))?.path).toBeNull();
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
   expect(await store.getDirtyEntryMutation(row.entryId)).toBeNull();
-  expect(await store.getLocalStateById(row.entryId)).toBeNull();
-  expect(await store.getRemoteStateById(row.entryId)).toMatchObject({
+  expect(await getLocalStateById(store, row.entryId)).toBeNull();
+  expect(await getRemoteStateById(store, row.entryId)).toMatchObject({
     deleted: false,
   });
 });

@@ -12,7 +12,7 @@ import type { SyncRealtimeSession } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
 import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import { createTestRuntime } from "./runtime-helpers";
-import { applyLocalState } from "../../test-support/entries";
+import { applyLocalState, markEntryDirty } from "../../test-support/entries";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
@@ -330,7 +330,7 @@ describe("Version history", () => {
 
   it("blocks active file version restore while the entry has local changes", async ({ store }) => {
     await store.upsertEntry(activeEntry);
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "mutation-active",
       entryId: "entry-active",
       op: "upsert",

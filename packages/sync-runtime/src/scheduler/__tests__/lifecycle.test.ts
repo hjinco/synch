@@ -5,7 +5,7 @@ import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-st
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
 import { createAutoLoop, createRealtimeClient, createToken, observeSessions } from "./helpers";
-import { clearDirtyEntryByMutationId, unblockDirtyEntriesByReason } from "../../test-support/entries";
+import { clearDirtyEntryByMutationId, markEntryDirty, unblockDirtyEntriesByReason } from "../../test-support/entries";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -49,7 +49,7 @@ function createLoop(overrides: LoopOptions = {}) {
 }
 
 async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>) {
-  await store.markEntryDirty({
+  await markEntryDirty(store, {
     entryId: "entry-blocked",
     mutationId: "mutation-blocked",
     op: "upsert",

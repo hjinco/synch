@@ -3,6 +3,7 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createReconcileService, scanFiles } from "./reconcile-helpers";
+import { getLocalStateByPath } from "../../test-support/entries";
 
 describe("Reconcile stat cache", () => {
   it("maps requested hashes back to the right files across scan batches", async ({ store }) => {
@@ -24,7 +25,7 @@ describe("Reconcile stat cache", () => {
     await expect(service.reconcileOnce()).resolves.toMatchObject({ filesQueuedForUpsert: 0 });
     expect(reads.sort()).toEqual(["Notes/1.md", "Notes/500.md"]);
     for (const path of reads) {
-      expect(await store.getLocalStateByPath(path)).toMatchObject({ localMtime: 10.000000000000002 });
+      expect(await getLocalStateByPath(store, path)).toMatchObject({ localMtime: 10.000000000000002 });
     }
   });
 });

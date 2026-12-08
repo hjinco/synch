@@ -9,6 +9,7 @@ import { testEvents } from "../../test-support/events";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
+import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push requeue and batches", () => {
   it("rebases a newer local edit that lands while an older push is being accepted", async ({ store }) => {
@@ -64,8 +65,8 @@ describe("Push requeue and batches", () => {
     expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
     expect(committed[0]?.blobId).not.toBe(committed[1]?.blobId);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({ revision: 3, hash: newerHash });
-    expect(await store.getLocalStateById("entry-note")).toMatchObject({ path, hash: newerHash });
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ revision: 3, hash: newerHash });
+    expect(await getLocalStateById(store, "entry-note")).toMatchObject({ path, hash: newerHash });
     expect(await store.getEntryById("entry-note")).toMatchObject({ revision: 3, hash: newerHash });
     expect(pushedHash).not.toBe(newerHash);
   });
@@ -122,8 +123,8 @@ describe("Push requeue and batches", () => {
     expect(committed[1]?.blobId).toBe(committed[0]?.blobId);
     expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getRemoteStateById("entry-note")).toMatchObject({ path: nextPath, revision: 3, hash });
-    expect(await store.getLocalStateById("entry-note")).toMatchObject({ path: nextPath, hash });
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ path: nextPath, revision: 3, hash });
+    expect(await getLocalStateById(store, "entry-note")).toMatchObject({ path: nextPath, hash });
   });
 
   it("pushes a changed upsert after requeueing it in the same drain", async ({ store }) => {

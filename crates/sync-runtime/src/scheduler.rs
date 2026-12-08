@@ -1,5 +1,6 @@
 pub mod connection;
 mod drain;
+pub mod errors;
 pub mod lifecycle;
 mod runner;
 pub use crate::push::service::{PushResult, StopReason};
