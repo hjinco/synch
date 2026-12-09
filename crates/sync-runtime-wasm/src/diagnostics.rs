@@ -58,9 +58,9 @@ fn from_js(row: &JsValue) -> Result<Record, JsValue> {
     })
 }
 
-#[wasm_bindgen(js_name = formatDiagnosticEvent, unchecked_return_type = "import('./diagnostic-ports').SyncDiagnosticRecord")]
+#[wasm_bindgen(js_name = formatDiagnosticEvent, unchecked_return_type = "import('./diagnostics/types').SyncDiagnosticRecord")]
 pub fn format_event(
-    #[wasm_bindgen(unchecked_param_type = "import('./diagnostic-ports').SyncDiagnosticEvent")]
+    #[wasm_bindgen(unchecked_param_type = "import('./diagnostics/types').SyncDiagnosticEvent")]
     event: JsValue,
     timestamp: &str,
 ) -> Result<JsValue, JsValue> {
@@ -70,7 +70,7 @@ pub fn format_event(
     to_js(&record)
 }
 
-#[wasm_bindgen(js_name = formatDiagnosticError, unchecked_return_type = "import('./diagnostic-ports').SyncDiagnosticRecord")]
+#[wasm_bindgen(js_name = formatDiagnosticError, unchecked_return_type = "import('./diagnostics/types').SyncDiagnosticRecord")]
 #[allow(clippy::too_many_arguments)]
 pub fn format_error(
     phase: &str,
@@ -99,7 +99,7 @@ pub fn format_error(
 pub fn format_text(
     version: &str,
     #[wasm_bindgen(
-        unchecked_param_type = "readonly import('./diagnostic-ports').SyncDiagnosticRecord[]"
+        unchecked_param_type = "readonly import('./diagnostics/types').SyncDiagnosticRecord[]"
     )]
     records: Array,
 ) -> Result<String, JsValue> {
@@ -108,4 +108,44 @@ pub fn format_text(
         .map(|row| from_js(&row))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(diagnostics::text(version, &records))
+}
+
+#[wasm_bindgen(js_name = syncPercent)]
+pub fn sync_percent(completed: f64, total: f64, known: bool) -> Option<f64> {
+    diagnostics::activity::percent(completed, total, known)
+}
+
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Activities(diagnostics::activity::Activities<JsValue>);
+
+#[wasm_bindgen]
+impl Activities {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn begin(&mut self, remote: bool) -> u32 {
+        self.0.begin(remote)
+    }
+    #[wasm_bindgen(getter)]
+    pub fn idle(&self) -> bool {
+        self.0.idle()
+    }
+    pub fn report(
+        &mut self,
+        id: u32,
+        #[wasm_bindgen(
+            unchecked_param_type = "import('./diagnostics/types').SyncOperationProgress"
+        )]
+        progress: JsValue,
+    ) -> bool {
+        self.0.report(id, progress)
+    }
+    #[wasm_bindgen(
+        unchecked_return_type = "import('./diagnostics/types').SyncOperationProgress | undefined"
+    )]
+    pub fn finish(&mut self, id: u32) -> JsValue {
+        self.0.finish(id).cloned().unwrap_or(JsValue::UNDEFINED)
+    }
 }

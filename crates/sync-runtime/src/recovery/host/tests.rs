@@ -31,6 +31,7 @@ fn crypto_error(error: impl ToString) -> Error {
     Error::Crypto(error.to_string())
 }
 
+use sync_platform::Content as _;
 impl Crypto for TestCrypto {
     type Error = Error;
     type Bytes = Vec<u8>;
@@ -139,11 +140,44 @@ fn run<F: std::future::Future>(future: F) -> F::Output {
         .expect("the fake host completes synchronously")
 }
 
-impl Host for Fake {
+impl sync_platform::Content for Fake {
     type Error = Error;
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
+    fn retain(&self, _: &(), _: f64) -> Result<(), Error> {
+        Ok(())
+    }
+    fn release(&self, _: &()) {}
+    async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let files = self.files.borrow();
+        files.get(path).cloned().ok_or_else(|| Self::missing(path))
+    }
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), Error> {
+        Ok((sha256(&bytes), bytes))
+    }
+    async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) {}
+}
+impl sync_platform::VaultContent for Fake {
+    async fn exists(&self, path: &str) -> Result<bool, Error> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+    async fn size(&self, path: &str) -> Result<f64, Error> {
+        let files = self.files.borrow();
+        let bytes = files.get(path).ok_or_else(|| Self::missing(path))?;
+        Ok(bytes.len() as f64)
+    }
+    async fn hash_file(&self, path: &str, _: f64, _: &()) -> Result<String, Error> {
+        Ok(sha256(&self.read(path).await?))
+    }
+    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, Error> {
+        Ok(true)
+    }
+}
+impl Host for Fake {
     type Crypto = TestCrypto;
 
     fn invalid(message: &str) -> Error {
@@ -172,10 +206,6 @@ impl Host for Fake {
     async fn reserve_exclusive(&self) -> Result<(), Error> {
         Ok(())
     }
-    fn retain(&self, _: &(), _: f64) -> Result<(), Error> {
-        Ok(())
-    }
-    fn release(&self, _: &()) {}
 
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, Error> {
         Ok(self
@@ -186,24 +216,6 @@ impl Host for Fake {
     }
     async fn folder(&self, path: &str) -> Result<bool, Error> {
         Ok(path.is_empty())
-    }
-    async fn exists(&self, path: &str) -> Result<bool, Error> {
-        Ok(self.files.borrow().contains_key(path))
-    }
-    async fn size(&self, path: &str) -> Result<f64, Error> {
-        let files = self.files.borrow();
-        let bytes = files.get(path).ok_or_else(|| Self::missing(path))?;
-        Ok(bytes.len() as f64)
-    }
-    async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
-        let files = self.files.borrow();
-        files.get(path).cloned().ok_or_else(|| Self::missing(path))
-    }
-    async fn hash_file(&self, path: &str, _: f64, _: &()) -> Result<String, Error> {
-        Ok(sha256(&self.read(path).await?))
-    }
-    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), Error> {
-        Ok((sha256(&bytes), bytes))
     }
     async fn seal_file(
         &self,
@@ -272,9 +284,6 @@ impl Host for Fake {
     async fn excluded(&self, _: &str) -> Result<bool, Error> {
         Ok(false)
     }
-    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, Error> {
-        Ok(true)
-    }
 
     async fn journal_ids(&self) -> Result<Vec<String>, Error> {
         Ok(self.journals.borrow().keys().cloned().collect())
@@ -324,11 +333,6 @@ impl Host for Fake {
             .await
             .map_err(Error::Store)
     }
-
-    async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
-        Ok(())
-    }
-    fn end(&self, _: &(), _: &str, _: bool) {}
 
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), Error> {
         self.record(format!("conflict {}", event.conflict_path));

@@ -6,6 +6,19 @@ import { encodeUtf8 } from "./content";
 import { SyncContentRuntime } from "./content-runtime";
 
 describe("BytesInFlightBudget", () => {
+  it("keeps the reservation and waiting order intact after an invalid release", async () => {
+    const budget = new BytesInFlightBudget(10);
+    await budget.acquire(10);
+    const waiting = budget.acquire(3);
+    expect(() => budget.release(11)).toThrow("Released more bytes");
+    expect(budget.bytesInFlight).toBe(10);
+    expect(budget.pendingReservations).toBe(1);
+    budget.release(10);
+    await waiting;
+    budget.release(3);
+    expect(budget.bytesInFlight).toBe(0);
+  });
+
   it("allows multiple smaller files without exceeding the budget", async () => {
     const budget = new BytesInFlightBudget(10);
 

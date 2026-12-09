@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./operation-ports').ConfigIO")]
+    #[wasm_bindgen(typescript_type = "import('./host/remote').ConfigIO")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> Owners;

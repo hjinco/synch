@@ -1,0 +1,136 @@
+//! Shared JavaScript file, byte reservation and transfer primitives.
+use crate::crypto::JsBytes;
+use js_sys::{Error, Promise, Reflect, Uint8Array};
+use wasm_bindgen::{JsCast, prelude::*};
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen]
+extern "C" {
+    #[derive(Clone)]
+    pub type Files;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn read(this: &Files, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn hash(this: &Files, bytes: &Uint8Array) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(extends = Files)]
+    #[derive(Clone)]
+    pub type VaultFiles;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn exists(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hashFile)]
+    pub(crate) fn hash_file(
+        this: &VaultFiles,
+        path: &str,
+        size: f64,
+        reservation: &JsValue,
+    ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn comparable(
+        this: &VaultFiles,
+        text: &Uint8Array,
+        path: &str,
+    ) -> Result<bool, JsValue>;
+    pub(crate) type Reservation;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn retain(this: &Reservation, bytes: f64) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    pub(crate) fn release(this: &Reservation);
+
+    pub(crate) type Transfer;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method)]
+    pub(crate) fn end(this: &Transfer, stage: &str, ok: bool);
+    #[wasm_bindgen(method, js_name = observeFileSize)]
+    pub(crate) fn observe_file_size(this: &Transfer, bytes: f64);
+}
+
+pub(crate) async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
+    JsFuture::from(promise?).await
+}
+
+pub(crate) fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
+    value
+        .dyn_into::<Uint8Array>()
+        .map(JsBytes)
+        .map_err(|_| Error::new("Expected file bytes").into())
+}
+
+pub(crate) fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
+    Reflect::get(value, &key.into())
+}
+
+pub(crate) fn hashed(result: JsValue) -> Result<(String, JsBytes), JsValue> {
+    let hash = get(&result, "hash")?
+        .as_string()
+        .ok_or_else(|| Error::new("Expected a content hash"))?;
+    Ok((hash, bytes(get(&result, "bytes")?)?))
+}
+
+pub struct Platform<J, T = ()> {
+    pub(crate) js: J,
+    pub(crate) cipher: crate::crypto::SyncCipher,
+    pub(crate) tables: T,
+}
+
+impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
+    type Error = JsValue;
+    type Bytes = JsBytes;
+    type Reservation = JsValue;
+    type Transfer = JsValue;
+    fn retain(&self, reservation: &JsValue, bytes: f64) -> Result<(), JsValue> {
+        reservation.unchecked_ref::<Reservation>().retain(bytes)
+    }
+    fn release(&self, reservation: &JsValue) {
+        reservation.unchecked_ref::<Reservation>().release()
+    }
+    async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
+        bytes(wait(self.js.as_ref().read(path)).await?)
+    }
+    async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
+        hashed(wait(self.js.as_ref().hash(&input.0)).await?)
+    }
+    async fn begin(&self, transfer: &JsValue, stage: &str) -> Result<(), JsValue> {
+        if transfer.is_undefined() {
+            return Ok(());
+        }
+        wait(transfer.unchecked_ref::<Transfer>().start(stage))
+            .await
+            .map(drop)
+    }
+    fn end(&self, transfer: &JsValue, stage: &str, ok: bool) {
+        if !transfer.is_undefined() {
+            transfer.unchecked_ref::<Transfer>().end(stage, ok)
+        }
+    }
+}
+
+impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files>, T> sync_platform::VaultContent
+    for Platform<J, T>
+{
+    async fn exists(&self, path: &str) -> Result<bool, JsValue> {
+        Ok(wait(self.js.exists(path)).await?.is_truthy())
+    }
+    async fn size(&self, path: &str) -> Result<f64, JsValue> {
+        wait(self.js.size(path))
+            .await?
+            .as_f64()
+            .ok_or_else(|| Error::new("Expected a file size").into())
+    }
+    async fn hash_file(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &JsValue,
+    ) -> Result<String, JsValue> {
+        wait(self.js.hash_file(path, size, reservation))
+            .await?
+            .as_string()
+            .ok_or_else(|| Error::new("Expected a file hash").into())
+    }
+    fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
+        self.js.comparable(&text.0, path)
+    }
+}

@@ -26,7 +26,7 @@ use wasm_bindgen_futures::JsFuture;
 // session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./push-ports').PushIO")]
+    #[wasm_bindgen(typescript_type = "import('./host/uploads').PushIO")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn writer(this: &Io) -> crate::local::Io;
@@ -423,7 +423,7 @@ impl Commit for Adapter<'_> {
         self.io().forget(id)
     }
     fn end_transfer(&self, file: &Rc<File>, accepted: bool) -> Result<(), JsValue> {
-        use sync_runtime::push::payload::Host as _;
+        use sync_platform::Content as _;
         if let Some(upload) = file.upload() {
             self.uploads.end(&upload.transfer, "commit", accepted);
         }
@@ -500,7 +500,7 @@ use js_sys::Function;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./operation-ports').PushWork")]
+    #[wasm_bindgen(typescript_type = "import('./host/uploads').PushWork")]
     pub type PushWork;
     /// The server's maximum stored file size in bytes.
     #[wasm_bindgen(method, getter)]
@@ -572,7 +572,7 @@ impl PushWork {
 
 #[wasm_bindgen]
 impl Operations {
-    #[wasm_bindgen(js_name=pushPending,unchecked_return_type="import('./push-ports').PushPendingMutationsResult")]
+    #[wasm_bindgen(js_name=pushPending,unchecked_return_type="import('./host/uploads').PushPendingMutationsResult")]
     pub async fn push_pending(
         &self,
         host: &Host,

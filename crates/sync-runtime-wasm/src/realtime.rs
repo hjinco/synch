@@ -259,8 +259,9 @@ impl RealtimeSession {
 impl RealtimeSession {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('./realtime-ports').SocketIO")] io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./realtime-ports').SocketErrors")]
+        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketIO")]
+        io: Io,
+        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketErrors")]
         errors: Errors,
     ) -> Self {
         Self {
@@ -385,7 +386,7 @@ pub fn paused(code: u16, reason: &str) -> bool {
 pub fn close_error(
     code: u16,
     reason: &str,
-    #[wasm_bindgen(unchecked_param_type = "import('./realtime-ports').SocketErrors")]
+    #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketErrors")]
     errors: &Errors,
 ) -> Option<JsValue> {
     realtime::close_error(code, reason).map(|e| errors.fault(e))

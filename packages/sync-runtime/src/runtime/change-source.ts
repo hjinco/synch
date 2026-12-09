@@ -1,6 +1,6 @@
-import type { LocalChangeEvent, LocalChangeResult } from "../wasm/local-ports";
+import type { LocalChangeEvent, LocalChangeResult } from "../host/local";
 
-export type { ChangedFile, LocalChangeEvent } from "../wasm/local-ports";
+export type { ChangedFile, LocalChangeEvent } from "../host/local";
 
 export type LocalFileEvent = { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
 

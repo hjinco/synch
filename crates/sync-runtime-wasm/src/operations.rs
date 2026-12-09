@@ -29,7 +29,7 @@ pub struct Operations {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./operation-ports').RuntimeIO")]
+    #[wasm_bindgen(typescript_type = "import('./host/remote').RuntimeIO")]
     #[derive(Clone)]
     pub type Host;
     #[wasm_bindgen(method, catch)]
@@ -157,18 +157,18 @@ impl Operations {
         };
         self.cached(rules)?.alias_exclusion(&valid(path)?, fold)
     }
-    #[wasm_bindgen(unchecked_return_type = "Promise<import('./local-ports').ScanResult>")]
+    #[wasm_bindgen(unchecked_return_type = "Promise<import('./host/local').ScanResult>")]
     pub fn reconcile(&self, host: &Host) -> Result<Promise, JsValue> {
         let scan = self.bind(host).reconcile()?;
         Ok(future_to_promise(async move { encode(&scan.await?) }))
     }
 
-    #[wasm_bindgen(js_name=pullOnce,unchecked_return_type="import('./pull-ports').PullOnceResult")]
+    #[wasm_bindgen(js_name=pullOnce,unchecked_return_type="import('./host/downloads').PullOnceResult")]
     pub async fn pull_once(
         &self,
         host: &Host,
         state: &StateCoordinator,
-        #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPull")]
+        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').OpenPull")]
         open: Function,
         #[wasm_bindgen(unchecked_param_type = "'scheduled' | 'readOnly' | 'history'")]
         mode: JsValue,
@@ -187,7 +187,7 @@ impl Operations {
         &self,
         host: &Host,
         state: &StateCoordinator,
-        #[wasm_bindgen(unchecked_param_type = "import('./operation-ports').OpenPull")]
+        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').OpenPull")]
         open: Function,
         ids: Vec<String>,
     ) -> Result<(), JsValue> {
@@ -201,7 +201,8 @@ impl Operations {
     #[wasm_bindgen(js_name=hasNewlyIncludedFiles)]
     pub async fn included(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./pull-ports').SelectionIO")] io: pull::Host,
+        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').SelectionIO")]
+        io: pull::Host,
     ) -> Result<bool, JsValue> {
         has_newly_included_files(&pull::Io::new(io, &self.selection)).await
     }

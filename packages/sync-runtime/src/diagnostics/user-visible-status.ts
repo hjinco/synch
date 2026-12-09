@@ -1,4 +1,5 @@
-import type { SyncOperationProgress } from "../wasm/diagnostic-ports";
+import { wasmRuntime } from "../wasm";
+import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
   | "not_ready"
   | "paused"
@@ -21,18 +22,15 @@ export interface VaultSyncProgress extends SyncProgressCounts {
   totalKnown?: never;
 }
 
-export type { SyncOperationProgress } from "../wasm/diagnostic-ports";
+export type { SyncOperationProgress } from "./types";
 
 export type UserVisibleSyncProgress = VaultSyncProgress | SyncOperationProgress;
 
 export function getUserVisibleSyncPercent(
   progress: UserVisibleSyncProgress | null,
 ): number | null {
-  if (!progress || progress.totalKnown === false || progress.totalEntries <= 0) {
-    return null;
-  }
-
-  return Math.floor((progress.completedEntries / progress.totalEntries) * 100);
+  if (!progress) return null;
+  return wasmRuntime().syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
 }
 
 export function getUserVisibleSyncDisplayPercent(

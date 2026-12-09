@@ -24,9 +24,7 @@ impl Exclusion {
 }
 
 pub fn normalize(path: &str) -> &str {
-    // Match ECMAScript trim, including BOM but excluding NEXT LINE.
-    path.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
-        .trim_matches('/')
+    crate::trim_js(path).trim_matches('/')
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

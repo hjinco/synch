@@ -1,7 +1,11 @@
-import type { Operations } from "../wasm/bindings.js";
-import type { ConnectionIO, ReplicaIO } from "../wasm/scheduler-ports";
-import { connectionIO, replicaIO, isolatedIO } from "./session-io";
-import type { SyncAutoLoopDeps } from "./contracts";
+import type { Operations } from "../bindings.js";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
+import { operationKeys } from "../host/keys";
+import { blobFetch } from "../host/remote";
+import type { SyncBlobClient } from "../remote/transfer/blob-client";
+import type { SyncStore } from "../store/ports";
+import type { ConnectionIO, ReplicaIO, SyncAutoLoopDeps } from "./contracts";
+import { connectionIO, isolatedIO, replicaIO } from "./session";
 
 export interface SchedulerConnection {
   /** Pass to every scheduling method on `Operations`. */
@@ -26,4 +30,28 @@ export function schedulerConnection(deps: SyncAutoLoopDeps, ops: () => Operation
     cancelReplica: () => lifetime.abort(),
   });
   return { connection, replica: () => replicaIO(deps, lifetime.signal), cancelHistory };
+}
+
+export type HistoryIO = ReturnType<typeof historyIO>;
+
+export function historyIO(deps: SyncContentRuntimeDeps & {
+  connection: ConnectionIO;
+  getStore(): SyncStore;
+  getRemoteVaultKey(): Uint8Array;
+  getSyncToken(): Promise<{ vaultId: string }>;
+  blobClient: SyncBlobClient;
+}) {
+  return {
+    connection: deps.connection,
+    cipher: operationKeys(() => deps.getRemoteVaultKey()).cipher,
+    store: () => deps.getStore(),
+    blobs: blobFetch(deps),
+    text(bytes: Uint8Array) {
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        return null;
+      }
+    },
+  };
 }

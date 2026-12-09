@@ -1,5 +1,5 @@
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { Timer } from "../wasm/scheduler-ports";
+import type { Timer } from "./contracts";
 
 export class AutoSyncTimers {
   private readonly cancel = new Map<Timer, () => void>();

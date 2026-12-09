@@ -15,7 +15,7 @@ import type {
   SyncEntryRow,
   SyncProgressCounts,
 } from "../store/records";
-import { wasmRuntime } from "../wasm/runtime";
+import { wasmRuntime } from "../wasm";
 
 /**
  * Every entry operation of a sync store, decided in Rust. A store supplies

@@ -14,7 +14,7 @@ use wasm_bindgen_futures::future_to_promise;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('../realtime-contracts').SyncRealtimeSession")]
+    #[wasm_bindgen(typescript_type = "import('./realtime-contracts').SyncRealtimeSession")]
     pub type Socket;
     #[wasm_bindgen(method,getter,js_name=serverCursor)]
     fn cursor(this: &Socket) -> JsValue;
@@ -36,7 +36,7 @@ extern "C" {
     fn clear_presence(this: &Socket) -> Result<(), JsValue>;
 
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./scheduler-ports').ConnectionIO")]
+    #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').ConnectionIO")]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
@@ -266,7 +266,8 @@ impl Operations {
     pub fn terminate(
         &self,
         io: Io,
-        #[wasm_bindgen(unchecked_param_type="import('./scheduler-ports').TerminalError")]reason:JsValue,
+        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').TerminalError")]
+        reason: JsValue,
     ) -> Result<(), JsValue> {
         self.run(io).terminate(&reason)
     }
@@ -318,7 +319,7 @@ impl Operations {
         &self,
         io: Io,
         id: String,
-        #[wasm_bindgen(unchecked_param_type = "import('../realtime-contracts').PresenceSelection")]
+        #[wasm_bindgen(unchecked_param_type = "import('./realtime-contracts').PresenceSelection")]
         selection: JsValue,
     ) -> Result<(), JsValue> {
         self.links

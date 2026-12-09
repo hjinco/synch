@@ -1,7 +1,7 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import type { TransferLog } from "../../wasm/diagnostic-ports";
+import type { TransferLog } from "../../diagnostics/types";
 import type { TransferScheduler, TransferDirection, TransferResult } from "./transfer-scheduler";
 
 function blobPath(vaultId: string, blobId: string): string {

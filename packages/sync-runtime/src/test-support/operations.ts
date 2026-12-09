@@ -1,12 +1,12 @@
 import { syncStateCoordinator } from "../state/coordination";
 import type { PullMode } from "../pull-contracts";
-import { bindPush, type PushDeps } from "../runtime/push-io";
-import { bindPull } from "../runtime/pull-io";
-import type { PullDeps } from "../runtime/pull-deps";
-import { bindScan, type ScanDeps } from "../runtime/scan-io";
-import type { Journal } from "../wasm/recovery-ports";
-import type { RuntimeIO } from "../wasm/operation-ports";
-import { lazyOperations, wasmRuntime } from "../wasm/runtime";
+import { bindPush, type PushDeps } from "../host/uploads";
+import { bindPull } from "../host/downloads";
+import type { PullDeps } from "../host/downloads";
+import { bindScan, type ScanDeps } from "../host/local";
+import type { Journal } from "../host/journal";
+import type { RuntimeIO } from "../host/remote";
+import { lazyOperations, wasmRuntime } from "../wasm";
 
 export type { PushDeps, PullDeps, ScanDeps };
 

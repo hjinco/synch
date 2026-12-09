@@ -5,6 +5,7 @@
 use crate::local::{decode, encode};
 use js_sys::{Array, Promise};
 use serde::de::DeserializeOwned;
+use sync_runtime::store::connection::{self, Connection};
 use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -12,7 +13,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 extern "C" {
     /// A host store. Rust reads and writes its records directly.
-    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncEntryTables")]
+    #[wasm_bindgen(typescript_type = "import('./store/ports').SyncEntryTables")]
     #[derive(Clone)]
     pub type Tables;
     #[wasm_bindgen(method, catch, js_name = readEntries)]
@@ -128,21 +129,21 @@ pub struct EntryPlan(Plan);
 impl EntryPlan {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('../store/ports').EntryOp")] op: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryOp")] op: JsValue,
     ) -> Result<EntryPlan, JsValue> {
         Ok(Self(Plan::new(decode(op)?)))
     }
 
-    #[wasm_bindgen(unchecked_return_type = "import('../store/ports').EntryReads")]
+    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').EntryReads")]
     pub fn reads(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.reads())
     }
 
     /// `null` means write nothing.
-    #[wasm_bindgen(unchecked_return_type = "import('../store/ports').PlannedEntryWrites | null")]
+    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').PlannedEntryWrites | null")]
     pub fn decide(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('../store/entry-record').EntryRecord[][]")]
+        #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[][]")]
         entries: JsValue,
         #[wasm_bindgen(unchecked_param_type = "(string | null)[]")] blob_hashes: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -161,13 +162,13 @@ pub struct EntryQuery(Query);
 impl EntryQuery {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('../store/ports').EntryQueryInput")]
+        #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryQueryInput")]
         query: JsValue,
     ) -> Result<EntryQuery, JsValue> {
         Ok(Self(decode(query)?))
     }
 
-    #[wasm_bindgen(unchecked_return_type = "import('../store/ports').EntryLookup[]")]
+    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').EntryLookup[]")]
     pub fn lookups(&self) -> Result<JsValue, JsValue> {
         encode(&self.0.lookups())
     }
@@ -175,9 +176,51 @@ impl EntryQuery {
     #[wasm_bindgen(unchecked_return_type = "unknown")]
     pub fn answer(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('../store/entry-record').EntryRecord[][]")]
+        #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[][]")]
         rows: JsValue,
     ) -> Result<JsValue, JsValue> {
         encode(&self.0.answer(decode(rows)?).map_err(invalid)?)
     }
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "import('./store/ports').SyncConnectionStore")]
+    pub type ConnectionStore;
+    #[wasm_bindgen(method, catch, js_name = readSyncConnection)]
+    async fn read_connection(this: &ConnectionStore) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = readLocalVaultId)]
+    async fn read_id(this: &ConnectionStore) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = writeSyncConnection)]
+    async fn write_connection(
+        this: &ConnectionStore,
+        connection: JsValue,
+    ) -> Result<JsValue, JsValue>;
+}
+
+impl connection::Store for ConnectionStore {
+    type Error = JsValue;
+    fn invalid(message: &str) -> JsValue {
+        js_sys::Error::new(message).into()
+    }
+    async fn read(&self) -> Result<Option<Connection>, JsValue> {
+        decode(self.read_connection().await?)
+    }
+    async fn local_id(&self) -> Result<String, JsValue> {
+        decode(self.read_id().await?)
+    }
+    async fn write(&self, connection: &Connection) -> Result<(), JsValue> {
+        self.write_connection(encode(connection)?).await.map(drop)
+    }
+}
+
+#[wasm_bindgen(js_name = connectVault)]
+pub async fn connect_vault(
+    store: ConnectionStore,
+    remote: js_sys::JsString,
+) -> Result<String, JsValue> {
+    if !remote.is_valid_utf16() {
+        return Err(js_sys::Error::new("Invalid Unicode in remote vault ID").into());
+    }
+    connection::connect(&store, &String::from(remote)).await
 }

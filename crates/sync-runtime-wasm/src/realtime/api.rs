@@ -50,7 +50,7 @@ impl RealtimeSession {
     pub fn update_presence(
         &self,
         id: &str,
-        #[wasm_bindgen(unchecked_param_type = "import('../realtime-contracts').PresenceSelection")]
+        #[wasm_bindgen(unchecked_param_type = "import('./realtime-contracts').PresenceSelection")]
         selection: JsValue,
     ) -> Result<(), JsValue> {
         self.subscribe(Subscription::UpdatePresence {
@@ -128,4 +128,4 @@ impl RealtimeSession {
 }
 
 #[wasm_bindgen(typescript_custom_section)]
-const API: &str = "type SessionApi = import('../realtime-contracts').SyncRealtimeSession;";
+const API: &str = "type SessionApi = import('./realtime-contracts').SyncRealtimeSession;";

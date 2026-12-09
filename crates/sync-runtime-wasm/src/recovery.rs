@@ -1,7 +1,8 @@
 //! Write journals on JavaScript primitives. Rust decides and carries out each
 //! recovery step. File bytes stay in `Uint8Array`s.
 
-use js_sys::{Error, Object, Promise, Reflect, Uint8Array};
+use crate::platform::*;
+use js_sys::{Error, Promise, Uint8Array};
 use serde::de::DeserializeOwned;
 use sync_runtime::{
     crypto::Cipher,
@@ -12,8 +13,7 @@ use sync_runtime::{
     rules::LocalTime,
     store::{Op, Query},
 };
-use wasm_bindgen::{JsCast, prelude::*};
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen::prelude::*;
 
 use crate::{
     crypto::{self, JsBytes, SyncCipher},
@@ -23,7 +23,7 @@ use crate::{
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./recovery-ports').RecoveryHost")]
+    #[wasm_bindgen(extends = VaultFiles, extends = Files, typescript_type = "import('./host/journal').RecoveryHost")]
     #[derive(Clone)]
     pub type RecoveryHost;
     #[wasm_bindgen(method, catch)]
@@ -36,21 +36,6 @@ extern "C" {
     fn kind(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn folder(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn exists(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn size(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn read(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = hashFile)]
-    fn hash_file(
-        this: &RecoveryHost,
-        path: &str,
-        size: f64,
-        reservation: &JsValue,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn hash(this: &RecoveryHost, bytes: &Uint8Array) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = sealFile)]
     fn seal_file(
         this: &RecoveryHost,
@@ -85,8 +70,6 @@ extern "C" {
     fn restore_files(this: &RecoveryHost) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn excluded(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn comparable(this: &RecoveryHost, text: &Uint8Array, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch, js_name = journalIds)]
     fn journal_ids(this: &RecoveryHost) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -117,28 +100,6 @@ extern "C" {
     #[wasm_bindgen(method, js_name = isChanged)]
     fn is_changed(this: &RecoveryHost, error: &JsValue) -> bool;
 
-    type Reservation;
-    #[wasm_bindgen(method, catch)]
-    fn retain(this: &Reservation, bytes: f64) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    fn release(this: &Reservation);
-
-    type Transfer;
-    #[wasm_bindgen(method, catch)]
-    fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method)]
-    fn end(this: &Transfer, stage: &str, ok: bool);
-}
-
-async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
-    JsFuture::from(promise?).await
-}
-
-fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
-    value
-        .dyn_into::<Uint8Array>()
-        .map(JsBytes)
-        .map_err(|_| Error::new("Expected file bytes").into())
 }
 
 fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
@@ -149,10 +110,6 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
     }
 }
 
-fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
-    Reflect::get(value, &key.into())
-}
-
 fn string(value: JsValue, what: &str) -> Result<String, JsValue> {
     value
         .as_string()
@@ -160,11 +117,7 @@ fn string(value: JsValue, what: &str) -> Result<String, JsValue> {
 }
 
 /// One recovery host with its cipher and tables resolved.
-pub struct JsRecovery {
-    js: RecoveryHost,
-    cipher: SyncCipher,
-    tables: Tables,
-}
+pub type JsRecovery = Platform<RecoveryHost, Tables>;
 
 impl JsRecovery {
     pub fn new(js: RecoveryHost) -> Result<Self, JsValue> {
@@ -177,10 +130,6 @@ impl JsRecovery {
 }
 
 impl Host for JsRecovery {
-    type Error = JsValue;
-    type Bytes = JsBytes;
-    type Reservation = JsValue;
-    type Transfer = JsValue;
     type Crypto = crypto::Host;
 
     fn invalid(message: &str) -> JsValue {
@@ -201,47 +150,11 @@ impl Host for JsRecovery {
     async fn reserve_exclusive(&self) -> Result<JsValue, JsValue> {
         wait(self.js.reserve_exclusive()).await
     }
-    fn retain(&self, reservation: &JsValue, bytes: f64) -> Result<(), JsValue> {
-        reservation.unchecked_ref::<Reservation>().retain(bytes)
-    }
-    fn release(&self, reservation: &JsValue) {
-        reservation.unchecked_ref::<Reservation>().release()
-    }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, JsValue> {
         decode(wait(self.js.kind(path)).await?)
     }
     async fn folder(&self, path: &str) -> Result<bool, JsValue> {
         Ok(wait(self.js.folder(path)).await?.is_truthy())
-    }
-    async fn exists(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(wait(self.js.exists(path)).await?.is_truthy())
-    }
-    async fn size(&self, path: &str) -> Result<f64, JsValue> {
-        wait(self.js.size(path))
-            .await?
-            .as_f64()
-            .ok_or_else(|| Error::new("Expected a file size").into())
-    }
-    async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
-        bytes(wait(self.js.read(path)).await?)
-    }
-    async fn hash_file(
-        &self,
-        path: &str,
-        size: f64,
-        reservation: &JsValue,
-    ) -> Result<String, JsValue> {
-        string(
-            wait(self.js.hash_file(path, size, reservation)).await?,
-            "a file hash",
-        )
-    }
-    async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        let result = wait(self.js.hash(&input.0)).await?;
-        Ok((
-            string(get(&result, "hash")?, "a content hash")?,
-            bytes(get(&result, "bytes")?)?,
-        ))
     }
     async fn seal_file(
         &self,
@@ -299,9 +212,6 @@ impl Host for JsRecovery {
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
         Ok(wait(self.js.excluded(path)).await?.is_truthy())
     }
-    fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
-        self.js.comparable(&text.0, path)
-    }
     async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
         decode(wait(self.js.journal_ids()).await?)
     }
@@ -351,34 +261,14 @@ impl Host for JsRecovery {
         bytes: &JsBytes,
         entry_id: &str,
     ) -> Result<(), JsValue> {
-        let row = Object::new();
-        let set = |key: &str, value: &JsValue| Reflect::set(&row, &key.into(), value);
-        set("blobId", &blob_id.into())?;
-        set("hash", &hash.into())?;
-        set("encryptedBytes", &bytes.0)?;
-        set("role", &"remote".into())?;
-        set("refEntryId", &entry_id.into())?;
-        set("cachedAt", &self.now().into())?;
-        wait(self.js.cache(row.into())).await.map(drop)
+        let row = crate::blob::remote_blob(blob_id, hash, entry_id, bytes, self.now())?;
+        wait(self.js.cache(row)).await.map(drop)
     }
     async fn run(&self, op: Op) -> Result<(), JsValue> {
         self.tables.run(op).await.map(drop)
     }
     async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         self.tables.query(query).await
-    }
-    async fn begin(&self, transfer: &JsValue, stage: &str) -> Result<(), JsValue> {
-        if transfer.is_undefined() {
-            return Ok(());
-        }
-        wait(transfer.unchecked_ref::<Transfer>().start(stage))
-            .await
-            .map(drop)
-    }
-    fn end(&self, transfer: &JsValue, stage: &str, ok: bool) {
-        if !transfer.is_undefined() {
-            transfer.unchecked_ref::<Transfer>().end(stage, ok)
-        }
     }
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
         self.js.conflict(encode(event)?)
@@ -407,7 +297,7 @@ mod journal {
 
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(typescript_type = "import('./recovery-ports').Journal")]
+        #[wasm_bindgen(typescript_type = "import('./host/journal').Journal")]
         #[derive(Clone)]
         pub type Journal;
         #[wasm_bindgen(method, getter)]

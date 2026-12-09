@@ -17,6 +17,17 @@ function fixture() {
 }
 
 describe("push retry cache memory ownership", () => {
+  it("does not let invalid UTF-16 evict a different blob across Wasm", () => {
+    const { budget, cache } = fixture();
+    const valid = { ...mutation, blobId: "\uFFFD" };
+    const bytes = new Uint8Array(10);
+    cache.put(valid, "vault", bytes);
+    cache.put({ ...mutation, blobId: "\uD800" }, "vault", new Uint8Array(20));
+    expect(cache.get(valid, "vault")).toBe(bytes);
+    expect(budget.bytesInFlight).toBe(10);
+    cache.delete(valid.blobId);
+  });
+
   it("charges retained ciphertext to the shared budget and reclaims it for active work", async () => {
     const { budget, runtime, cache } = fixture();
     const bytes = new Uint8Array(60);

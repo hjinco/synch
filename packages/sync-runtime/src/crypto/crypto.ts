@@ -1,7 +1,7 @@
 import type { SyncedEntryMetadata } from "../entries";
 import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
-import type { SyncCipher } from "../wasm/bindings.js";
-import { wasmRuntime } from "../wasm/runtime";
+import type { SyncCipher } from "../bindings.js";
+import { wasmRuntime } from "../wasm";
 import { deriveNativeUsageKey } from "./usage-key";
 import { webCryptoHost } from "./web-crypto";
 

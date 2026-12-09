@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const target = join(root, "target");
 const out = join(target, "sync-runtime-bindings");
-const dest = join(root, "packages/sync-runtime/src/wasm");
+const dest = join(root, "packages/sync-runtime/src");
 const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
 const sysroot = execFileSync("rustc", ["--print", "sysroot"], { cwd: root, encoding: "utf8" }).trim();
 const run = (command, args, env = process.env) =>

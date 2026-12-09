@@ -1,6 +1,7 @@
 //! Diagnostic records: what each sync event and error shows, how error
 //! messages are redacted, and the text a user can share.
 
+pub mod activity;
 use serde_json::Value;
 
 /// A detail value. Text is quoted in the shared text.

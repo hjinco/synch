@@ -7,7 +7,7 @@ import type {
   SyncEntryVersionPreview,
   SyncEntryVersionsPage,
 } from "../history-contracts";
-import type { ReconcileOnceResult } from "./scan-io";
+import type { ReconcileOnceResult } from "../host/local";
 import type { PresenceSelection } from "../realtime-contracts";
 import type { SyncStopScope } from "../scheduler/contracts";
 import { getOrCreateStoredLocalVaultId } from "../store/connection";
@@ -23,16 +23,11 @@ export class SyncRuntime {
   private readonly services: ReturnType<typeof createSyncServices>;
 
   constructor(private readonly deps: SyncRuntimeDeps) {
-    this.services = createSyncServices(deps, {
-      getStore: () => this.syncStore,
-      requireStore: () => this.requireStore(),
-      notifyLocalChange: () => this.notifyLocalChange(),
-      hasPolledSources: () => this.hasPolledReconcileSources(),
-    });
+    this.services = createSyncServices(deps, () => this.syncStore);
   }
 
   setStore(store: SyncStore): void {
-    this.services.ops().attachState(syncStateCoordinator(store));
+    this.services.ops.attachState(syncStateCoordinator(store));
     this.syncStore = store;
   }
 
@@ -42,7 +37,7 @@ export class SyncRuntime {
 
   detachStore(): SyncStore | null {
     const store = this.syncStore;
-    if (store) this.services.ops().detachState();
+    if (store) this.services.ops.detachState();
     this.syncStore = null;
     return store;
   }
@@ -57,7 +52,7 @@ export class SyncRuntime {
   }
 
   async readLocalVaultId(): Promise<string> {
-    return (await this.requireStore().readSyncConnection())?.localVaultId ?? "";
+    return (await this.services.requireStore().readSyncConnection())?.localVaultId ?? "";
   }
 
   async getEntryIdForPath(path: string): Promise<string | null> {
@@ -73,46 +68,43 @@ export class SyncRuntime {
   }
 
   async getOrCreateLocalVaultId(remoteVaultId: string): Promise<string> {
-    return await getOrCreateStoredLocalVaultId(this.requireStore(), remoteVaultId);
+    return await getOrCreateStoredLocalVaultId(this.services.requireStore(), remoteVaultId);
   }
 
   async detachLocalVaultFromServer(): Promise<void> {
     this.services.scheduler.cancelHistory();
-    await this.services.ops().detachLocalVault(this.services.connection);
+    await this.services.ops.detachLocalVault(this.services.connection);
   }
 
   startAutoSync(): Promise<boolean> {
-    return this.services.ops().start(this.services.connection);
+    return this.services.ops.start(this.services.connection);
   }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.services.ops().stop(this.services.connection, scope === "all-sessions");
+    this.services.ops.stop(this.services.connection, scope === "all-sessions");
   }
 
   reconnectAutoSync(): void {
-    void this.services.ops().resumeConnection(this.services.connection, true);
+    void this.services.ops.resumeConnection(this.services.connection, true);
   }
 
   resumeAutoSyncConnection(): Promise<void> {
-    return this.services.ops().resumeConnection(this.services.connection, false);
+    return this.services.ops.resumeConnection(this.services.connection, false);
   }
 
   hasPolledReconcileSources(): boolean {
-    return (
-      this.deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
-      this.deps.getVaultConfigSyncRules().enabled
-    );
+    return this.services.hasPolledSources();
   }
 
   refreshHiddenFolderReconcileTimer(): void {
-    this.services.ops().refreshPolling(this.services.connection);
+    this.services.ops.refreshPolling(this.services.connection);
   }
 
   registerVaultEvents(): void {
     this.deps.changeSource.start({
       handleLocalChange: async (event, isCurrent) =>
-        this.services.ops().handleLocalChange(this.services.io, this.services.events, event, isCurrent),
-      hasActiveRemoteVaultSession: () => !this.services.ops().disposed && this.deps.hasActiveRemoteVaultSession(),
+        this.services.ops.handleLocalChange(this.services.io, this.services.events, event, isCurrent),
+      hasActiveRemoteVaultSession: () => !this.services.ops.disposed && this.deps.hasActiveRemoteVaultSession(),
       onError: (error, event) => {
         if (event) this.deps.diagnostics.record({
           type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
@@ -123,61 +115,59 @@ export class SyncRuntime {
   }
 
   notifyLocalChange(): void {
-    if (this.services.ops().disposed) return;
-    this.deps.onLocalChangeQueued?.();
-    this.services.ops().notifyLocal(this.services.connection);
+    this.services.notifyLocalChange();
   }
 
   async syncNow(): Promise<boolean> {
-    return await this.services.ops().syncNow(this.services.connection);
+    return await this.services.ops.syncNow(this.services.connection);
   }
 
   async pullOnlyOnce(): Promise<void> {
-    await this.services.ops().readOnly(this.services.connection, this.services.scheduler.replica());
+    await this.services.ops.readOnly(this.services.connection, this.services.scheduler.replica());
   }
 
   async flushDebouncedPushAndWaitForInFlight(): Promise<void> {
     await this.waitForLocalMutationWork();
-    this.services.ops().flushPush(this.services.connection);
-    await this.services.ops().waitSync(this.services.connection);
+    this.services.ops.flushPush(this.services.connection);
+    await this.services.ops.waitSync(this.services.connection);
   }
 
   hasInFlightSyncWork(): boolean {
-    return this.services.ops().busy || this.services.ops().syncBusy(this.services.connection);
+    return this.services.ops.busy || this.services.ops.syncBusy(this.services.connection);
   }
 
   setStorageStatusWatching(enabled: boolean): void {
-    this.services.ops().watchStorage(this.services.connection, enabled);
+    this.services.ops.watchStorage(this.services.connection, enabled);
   }
 
   setPresenceWatching(enabled: boolean): void {
-    this.services.ops().watchPresence(this.services.connection, enabled);
+    this.services.ops.watchPresence(this.services.connection, enabled);
   }
 
   setPresenceWatchEntryIds(entryIds: string[]): void {
-    this.services.ops().presenceEntries(this.services.connection, entryIds);
+    this.services.ops.presenceEntries(this.services.connection, entryIds);
   }
 
   updatePresence(entryId: string, selection: PresenceSelection): void {
-    this.services.ops().publishPresence(this.services.connection, entryId, selection);
+    this.services.ops.publishPresence(this.services.connection, entryId, selection);
   }
 
   clearPresence(): void {
-    this.services.ops().clearPresence(this.services.connection);
+    this.services.ops.clearPresence(this.services.connection);
   }
 
   async reconcileOnce(): Promise<ReconcileOnceResult> {
-    this.services.ops().assertOpen();
-    return this.services.reconcile();
+    this.services.ops.assertOpen();
+    return this.services.ops.reconcile(this.services.io);
   }
 
   invalidateDeviceFileRules(): void {
-    this.services.ops().invalidate();
+    this.services.ops.invalidate();
   }
 
   async reapplyAllowedRemoteVaultConfig(): Promise<number> {
-    this.services.ops().assertOpen();
-    return await this.services.reapplyConfig();
+    this.services.ops.assertOpen();
+    return await this.services.ops.reapply(this.services.io);
   }
 
   async refreshSyncProgress(): Promise<void> {
@@ -190,7 +180,7 @@ export class SyncRuntime {
   }
 
   async listBlockedSyncFiles(): Promise<SyncBlockedSyncFile[]> {
-    return this.services.listBlocked();
+    return this.services.listBlockedSyncFiles();
   }
 
   async listEntryVersionsForPath(
@@ -198,55 +188,47 @@ export class SyncRuntime {
     before: EntryVersionPageCursor | null,
     limit: number,
   ): Promise<SyncEntryVersionsPage | null> {
-    return await this.services.ops().listEntryVersionsForPath(this.services.history, path, before, limit);
+    return await this.services.ops.listEntryVersionsForPath(this.services.history, path, before, limit);
   }
 
   async previewEntryVersionForPath(
     path: string,
     version: EntryVersion,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.ops().previewEntryVersionForPath(this.services.history, path, version);
+    return await this.services.ops.previewEntryVersionForPath(this.services.history, path, version);
   }
 
   async restoreEntryVersionForPath(path: string, version: EntryVersion): Promise<void> {
-    await this.services.ops().restoreEntryVersionForPath(this.services.history, path, version);
+    await this.services.ops.restoreEntryVersionForPath(this.services.history, path, version);
   }
 
   async listDeletedEntries(
     before: DeletedEntryPageCursor | null,
     limit: number,
   ): Promise<SyncDeletedEntriesPage> {
-    return await this.services.ops().listDeletedEntries(this.services.history, before, limit);
+    return await this.services.ops.listDeletedEntries(this.services.history, before, limit);
   }
 
   async restoreDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesRestoreResult> {
-    return await this.services.ops().restoreDeletedEntries(this.services.history, entries);
+    return await this.services.ops.restoreDeletedEntries(this.services.history, entries);
   }
 
   async purgeDeletedEntries(
     entries: Array<{ entryId: string; revision: number }>,
   ): Promise<SyncDeletedEntriesPurgeResult> {
-    return await this.services.ops().purgeDeletedEntries(this.services.history, entries);
+    return await this.services.ops.purgeDeletedEntries(this.services.history, entries);
   }
 
   async previewDeletedEntry(
     entryId: string,
     fallbackPath: string,
   ): Promise<SyncEntryVersionPreview> {
-    return await this.services.ops().previewDeletedEntry(this.services.history, entryId, fallbackPath);
+    return await this.services.ops.previewDeletedEntry(this.services.history, entryId, fallbackPath);
   }
 
   async waitForLocalMutationWork(): Promise<void> {
-    await this.services.ops().wait();
-  }
-
-  private requireStore(): SyncStore {
-    if (!this.syncStore) {
-      throw new Error("Local sync store is not initialized.");
-    }
-
-    return this.syncStore;
+    await this.services.ops.wait();
   }
 }

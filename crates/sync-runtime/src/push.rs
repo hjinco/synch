@@ -9,6 +9,7 @@ pub mod ports;
 pub mod prepare;
 pub mod progress;
 mod queue;
+pub mod retry_cache;
 mod run;
 pub mod service;
 pub mod uploads;

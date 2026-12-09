@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../wasm/runtime";
+import { wasmRuntime } from "../wasm";
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "./types";
 
 // Rust decides every path rule and rejects paths that are not valid UTF-16.

@@ -1,3 +1,5 @@
+import { wasmRuntime } from "../wasm";
+
 export const MAX_BYTES_IN_FLIGHT = 512 * 1024 * 1024;
 
 export interface BytesInFlightBudgetLike {
@@ -12,7 +14,6 @@ export interface BytesInFlightBudgetLike {
 }
 
 interface WaitingReservation {
-  bytes: number;
   resolve: () => void;
   reject: (reason?: unknown) => void;
 }
@@ -22,62 +23,38 @@ interface WaitingReservation {
  * normal budget are admitted exclusively when no other reservation is active.
  */
 export class BytesInFlightBudget implements BytesInFlightBudgetLike {
-  private reservedBytes = 0;
-  private activeReservations = 0;
+  private readonly budget;
   private readonly waiting: WaitingReservation[] = [];
   private disposedError: Error | null = null;
 
   constructor(readonly maxBytes = MAX_BYTES_IN_FLIGHT) {
-    validateByteCount(maxBytes);
+    this.budget = new (wasmRuntime().ByteBudget)(maxBytes);
   }
 
-  get bytesInFlight(): number {
-    return this.reservedBytes;
-  }
-
-  get pendingReservations(): number {
-    return this.waiting.length;
-  }
+  get bytesInFlight(): number { return this.budget.reserved; }
+  get pendingReservations(): number { return this.waiting.length; }
 
   tryAcquire(bytes: number): boolean {
-    const normalizedBytes = validateByteCount(bytes);
     if (this.disposedError) throw this.disposedError;
-    if (this.waiting.length > 0 || !this.canAcquire(normalizedBytes)) return false;
-    this.reserve(normalizedBytes);
-    return true;
+    return this.budget.acquire(bytes, false);
   }
 
   async acquire(bytes: number): Promise<void> {
-    const normalizedBytes = validateByteCount(bytes);
-    if (this.tryAcquire(normalizedBytes)) return;
-
-    await new Promise<void>((resolve, reject) => {
-      this.waiting.push({
-        bytes: normalizedBytes,
-        resolve,
-        reject,
-      });
-      this.drain();
-    });
+    if (this.disposedError) throw this.disposedError;
+    if (this.budget.acquire(bytes, true)) return;
+    await new Promise<void>((resolve, reject) => this.waiting.push({ resolve, reject }));
   }
 
-  /** Account for already admitted work without waiting while it holds buffers.
-   * Unknown sizes and growing local files may exceed the budget; new admission
-   * remains blocked until their owner releases the reservation.
-   */
   resizeReservation(previous: number, next: number): void {
-    this.reservedBytes += validateByteCount(next) - validateByteCount(previous);
-    this.drain();
+    this.wake(this.budget.resize(previous, next));
   }
 
   release(bytes: number): void {
-    const normalizedBytes = validateByteCount(bytes);
-    this.activeReservations -= 1;
-    this.reservedBytes -= normalizedBytes;
-    if (this.reservedBytes < 0 || this.activeReservations < 0) {
-      throw new Error("Released more bytes than were reserved.");
-    }
-    this.drain();
+    this.wake(this.budget.release(bytes));
+  }
+
+  private wake(count: number): void {
+    for (const waiter of this.waiting.splice(0, count)) waiter.resolve();
   }
 
   async withReservation<T>(bytes: number, work: () => Promise<T>): Promise<T> {
@@ -95,46 +72,9 @@ export class BytesInFlightBudget implements BytesInFlightBudgetLike {
     }
 
     this.disposedError = toError(reason);
-    while (this.waiting.length > 0) {
-      this.waiting.shift()?.reject(this.disposedError);
-    }
+    this.budget.cancelWaiters();
+    for (const waiter of this.waiting.splice(0)) waiter.reject(this.disposedError);
   }
-
-  private canAcquire(bytes: number): boolean {
-    if (bytes > this.maxBytes) {
-      return this.activeReservations === 0;
-    }
-
-    return this.reservedBytes + bytes <= this.maxBytes;
-  }
-
-  private reserve(bytes: number): void {
-    this.activeReservations += 1;
-    this.reservedBytes += bytes;
-  }
-
-  private drain(): void {
-    if (this.disposedError) {
-      return;
-    }
-
-    // FIFO admission prevents a stream of small files starving an oversized file.
-    while (this.waiting.length > 0) {
-      const reservation = this.waiting[0];
-      if (!this.canAcquire(reservation.bytes)) return;
-      this.waiting.shift();
-      this.reserve(reservation.bytes);
-      reservation.resolve();
-    }
-  }
-}
-
-function validateByteCount(bytes: number): number {
-  if (!Number.isFinite(bytes) || bytes < 0) {
-    throw new TypeError("Byte reservations must be finite and non-negative.");
-  }
-
-  return Math.floor(bytes);
 }
 
 function toError(reason: unknown): Error {

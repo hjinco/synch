@@ -116,7 +116,7 @@ impl Operations {
     pub fn read_only(
         &self,
         connection: super::Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./scheduler-ports').ReplicaIO")] io: Io,
+        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').ReplicaIO")] io: Io,
     ) -> Result<Promise, JsValue> {
         let work = self.core.read_only(
             self.links.connecting() || self.core.sockets.busy(),

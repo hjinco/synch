@@ -1,5 +1,5 @@
-import type { ConnectionIO } from "../../wasm/scheduler-ports";
-import { lazyOperations } from "../../wasm/runtime";
+import type { ConnectionIO } from "../contracts";
+import { lazyOperations } from "../../wasm";
 import type { PresenceSelection } from "../../realtime-contracts";
 import { schedulerConnection, type SchedulerConnection } from "../connection";
 import type { SyncAutoLoopDeps, SyncStopScope } from "../contracts";

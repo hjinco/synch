@@ -1,8 +1,8 @@
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
-import { eventIO } from "../event-io";
+import { eventIO } from "../../host/local";
 import { syncStateCoordinator } from "../../state/coordination";
-import { wasmRuntime } from "../../wasm/runtime";
+import { wasmRuntime } from "../../wasm";
 import { wasmPath } from "../../rules/wasm-path";
 import { testEvents, type LocalEventDeps } from "../../test-support/events";
 

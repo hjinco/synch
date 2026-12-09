@@ -1,5 +1,5 @@
 import type { SyncVaultWriter } from "../vault/ports";
-import { wasmRuntime } from "../wasm/runtime";
+import { wasmRuntime } from "../wasm";
 
 export type ConflictFileWriter = Pick<SyncVaultWriter, "exists" | "mkdir" | "writeBinary">;
 

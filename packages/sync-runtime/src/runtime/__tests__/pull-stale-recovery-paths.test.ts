@@ -6,7 +6,7 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import { RecoveryPendingDependenciesError } from "../../errors";
-import { createPushSession } from "../../runtime/__tests__/helpers";
+import { createPushSession } from "./helpers";
 import {
   createBlobClient,
   createCommit,

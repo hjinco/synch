@@ -28,11 +28,7 @@ pub struct Cached<'a, B> {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Host {
-    type Error;
-    type Bytes: Bytes + Clone;
-    type Reservation;
-    type Transfer: Clone;
+pub trait Host: sync_platform::VaultContent {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn invalid(message: &str) -> Self::Error;
@@ -41,26 +37,8 @@ pub trait Host {
     fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
-    /// Charges more bytes to a reservation without waiting.
-    fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
-    fn release(&self, reservation: &Self::Reservation);
-
-    async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn size(&self, path: &str) -> Result<f64, Self::Error>;
-    async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
-    /// Hashes a vault file, streaming large files where the host can.
-    async fn hash_file(
-        &self,
-        path: &str,
-        size: f64,
-        reservation: &Self::Reservation,
-    ) -> Result<String, Self::Error>;
-    /// A worker may take the buffer. Use the returned one afterwards.
-    async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
 
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Self::Transfer, Self::Error>;
-    async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
-    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool);
     fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
     /// Downloads a blob. Selection changes may cancel the transfer.
     async fn download(
@@ -77,8 +55,6 @@ pub trait Host {
     ) -> Result<Option<(Option<String>, Self::Bytes)>, Self::Error>;
     async fn cache(&self, blob: Cached<'_, Self::Bytes>) -> Result<(), Self::Error>;
 
-    /// Whether the host can compare `text` before replacing the file.
-    fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
     /// Atomic vault writes need no journal ciphertext.
     fn atomic_writes(&self) -> bool;
     fn uuid(&self) -> Result<String, Self::Error>;

@@ -26,6 +26,8 @@ macro_rules! host_methods {
     };
 }
 
+#[macro_use]
+mod platform;
 mod blob;
 mod config;
 mod connection;
@@ -35,6 +37,7 @@ mod diagnostics;
 mod history;
 mod lifecycle;
 mod local;
+mod memory;
 mod operations;
 mod pull;
 mod push;

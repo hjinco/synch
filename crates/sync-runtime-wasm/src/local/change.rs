@@ -13,7 +13,7 @@ use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./local-ports').EventSource")]
+    #[wasm_bindgen(typescript_type = "import('./host/local').EventSource")]
     pub type Source;
     #[wasm_bindgen(method, catch)]
     fn path(this: &Source, value: JsValue) -> Result<String, JsValue>;
@@ -24,7 +24,7 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=localOnly)]
     fn local_only(this: &Source) -> bool;
 
-    #[wasm_bindgen(typescript_type = "import('./local-ports').LocalChangeEvent")]
+    #[wasm_bindgen(typescript_type = "import('./host/local').LocalChangeEvent")]
     pub type Event;
     #[wasm_bindgen(method, getter)]
     fn operation(this: &Event) -> String;
@@ -65,7 +65,7 @@ pub(crate) fn observe(
 
 #[wasm_bindgen]
 impl Operations {
-    #[wasm_bindgen(js_name=handleLocalChange,unchecked_return_type="Promise<import('./local-ports').LocalChangeResult>")]
+    #[wasm_bindgen(js_name=handleLocalChange,unchecked_return_type="Promise<import('./host/local').LocalChangeResult>")]
     pub fn handle_local_change(
         &self,
         host: &Host,
@@ -132,10 +132,10 @@ impl Operations {
 /// Pull observes paths outside the local event queue and claims them
 /// synchronously. Tests use this to reproduce that timing against push and
 /// scans. Vault events must go through `Operations.handleLocalChange`.
-#[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./local-ports').Observed>")]
+#[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./host/local').Observed>")]
 pub fn observe_pull(
     state: &StateCoordinator,
-    #[wasm_bindgen(unchecked_param_type = "import('./local-ports').EventIO")] io: Io,
+    #[wasm_bindgen(unchecked_param_type = "import('./host/local').EventIO")] io: Io,
     path: String,
 ) -> Promise {
     let work = observe(state.0.clone(), io, path, Change::Pull, true);

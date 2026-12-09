@@ -358,7 +358,8 @@ impl Operations {
     pub fn tick(
         &self,
         io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./scheduler-ports').Timer")] timer: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').Timer")]
+        timer: JsValue,
     ) -> Result<Promise, JsValue> {
         let timer = decode(timer)?;
         let r = self.run(io);

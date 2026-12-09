@@ -51,7 +51,7 @@ impl StateCoordinator {
 const TYPES: &str = r#"
 export interface StateStore {
     /** Rust resolves path owners from these records. */
-    readonly tables: import('../store/ports').SyncEntryTables;
+    readonly tables: import('./store/ports').SyncEntryTables;
     stale(): unknown;
     changed(error: unknown): boolean;
 }

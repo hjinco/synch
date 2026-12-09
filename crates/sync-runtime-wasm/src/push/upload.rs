@@ -1,28 +1,24 @@
 //! Push uploads on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
-use js_sys::{Error, Promise, Reflect, Uint8Array};
+use crate::platform::*;
+use js_sys::{Error, Promise, Uint8Array};
 use sync_runtime::{
     crypto::Cipher,
     push::payload::{Host, Uploaded},
 };
 use wasm_bindgen::{JsCast, prelude::*};
-use wasm_bindgen_futures::JsFuture;
 
 use crate::crypto::{self, JsBytes, SyncCipher};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./push-ports').UploadHost")]
+    #[wasm_bindgen(extends = Files, typescript_type = "import('./host/uploads').UploadHost")]
     #[derive(Clone)]
     pub type UploadHost;
     #[wasm_bindgen(method, catch)]
     fn reserve(this: &UploadHost, bytes: f64) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn chunked(this: &UploadHost, size: f64) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn read(this: &UploadHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn hash(this: &UploadHost, bytes: &Uint8Array) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashStream)]
     fn hash_stream(this: &UploadHost, path: &str, size: f64) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = sealStream)]
@@ -51,30 +47,6 @@ extern "C" {
     #[wasm_bindgen(method, js_name = retainBlob)]
     fn retain_blob(this: &UploadHost, blob_id: &str, metadata: &str, bytes: &Uint8Array);
 
-    type Reservation;
-    #[wasm_bindgen(method, catch)]
-    fn retain(this: &Reservation, bytes: f64) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    fn release(this: &Reservation);
-
-    type Transfer;
-    #[wasm_bindgen(method, catch)]
-    fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method)]
-    fn end(this: &Transfer, stage: &str, ok: bool);
-    #[wasm_bindgen(method, js_name = observeFileSize)]
-    fn observe_file_size(this: &Transfer, bytes: f64);
-}
-
-async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
-    JsFuture::from(promise?).await
-}
-
-fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
-    value
-        .dyn_into::<Uint8Array>()
-        .map(JsBytes)
-        .map_err(|_| Error::new("Expected file bytes").into())
 }
 
 fn text(value: JsValue, what: &str) -> Result<String, JsValue> {
@@ -83,18 +55,15 @@ fn text(value: JsValue, what: &str) -> Result<String, JsValue> {
         .ok_or_else(|| Error::new(&format!("Expected {what}")).into())
 }
 
-fn get(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
-    Reflect::get(value, &key.into())
-}
-
-pub(super) struct JsUploads {
-    pub(super) js: UploadHost,
-    cipher: SyncCipher,
-}
+pub(super) type JsUploads = Platform<UploadHost>;
 
 impl JsUploads {
     pub(super) fn new(js: UploadHost, cipher: SyncCipher) -> Self {
-        Self { js, cipher }
+        Self {
+            js,
+            cipher,
+            tables: (),
+        }
     }
 }
 
@@ -103,15 +72,12 @@ impl Clone for JsUploads {
         Self {
             js: self.js.clone(),
             cipher: self.cipher.share(),
+            tables: (),
         }
     }
 }
 
 impl Host for JsUploads {
-    type Error = JsValue;
-    type Bytes = JsBytes;
-    type Reservation = JsValue;
-    type Transfer = JsValue;
     type Crypto = crypto::Host;
 
     fn invalid(message: &str) -> JsValue {
@@ -123,24 +89,8 @@ impl Host for JsUploads {
     async fn reserve(&self, bytes: f64) -> Result<JsValue, JsValue> {
         wait(self.js.reserve(bytes)).await
     }
-    fn retain(&self, reservation: &JsValue, bytes: f64) -> Result<(), JsValue> {
-        reservation.unchecked_ref::<Reservation>().retain(bytes)
-    }
-    fn release(&self, reservation: &JsValue) {
-        reservation.unchecked_ref::<Reservation>().release()
-    }
     async fn chunked(&self, size: f64) -> Result<Option<f64>, JsValue> {
         Ok(wait(self.js.chunked(size)).await?.as_f64())
-    }
-    async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
-        bytes(wait(self.js.read(path)).await?)
-    }
-    async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        let result = wait(self.js.hash(&input.0)).await?;
-        Ok((
-            text(get(&result, "hash")?, "a content hash")?,
-            bytes(get(&result, "bytes")?)?,
-        ))
     }
     async fn hash_stream(&self, path: &str, size: f64) -> Result<String, JsValue> {
         text(wait(self.js.hash_stream(path, size)).await?, "a file hash")
@@ -156,14 +106,6 @@ impl Host for JsUploads {
             text(get(&sealed, "hash")?, "a file hash")?,
             bytes(get(&sealed, "encryptedBytes")?)?,
         ))
-    }
-    async fn begin(&self, transfer: &JsValue, stage: &str) -> Result<(), JsValue> {
-        wait(transfer.unchecked_ref::<Transfer>().start(stage))
-            .await
-            .map(drop)
-    }
-    fn end(&self, transfer: &JsValue, stage: &str, ok: bool) {
-        transfer.unchecked_ref::<Transfer>().end(stage, ok)
     }
     fn observe(&self, transfer: &JsValue, plaintext_bytes: f64) {
         transfer
@@ -201,4 +143,36 @@ pub(super) async fn start_all(transfers: &[JsValue], stage: &str) -> Result<(), 
         }
     }
     first.map_or(Ok(()), Err)
+}
+
+/// Keep metadata and vault identity as exact JS strings. The host owns the
+/// ciphertext buffers and their releasable memory reservations.
+#[wasm_bindgen]
+pub struct RetryCache(
+    sync_runtime::push::retry_cache::RetryCache<(js_sys::JsString, js_sys::JsString)>,
+);
+
+#[wasm_bindgen]
+impl RetryCache {
+    #[wasm_bindgen(constructor)]
+    pub fn new(limit: Option<f64>) -> Self {
+        Self(sync_runtime::push::retry_cache::RetryCache::new(
+            limit.unwrap_or(8.0 * 1024.0 * 1024.0) as u64,
+        ))
+    }
+    pub fn matches(&self, id: &str, vault: js_sys::JsString, metadata: js_sys::JsString) -> bool {
+        self.0.matches(id, &(vault, metadata))
+    }
+    pub fn insert(
+        &mut self,
+        id: String,
+        vault: js_sys::JsString,
+        metadata: js_sys::JsString,
+        size: f64,
+    ) -> Option<Vec<String>> {
+        self.0.insert(id, (vault, metadata), size as u64)
+    }
+    pub fn remove(&mut self, id: &str) {
+        self.0.remove(id);
+    }
 }

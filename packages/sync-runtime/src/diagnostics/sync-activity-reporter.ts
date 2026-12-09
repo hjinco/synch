@@ -1,3 +1,4 @@
+import { wasmRuntime } from "../wasm";
 import type {
   SyncOperationProgress,
   UserVisibleSyncProgress,
@@ -7,11 +8,6 @@ import type {
 export type SyncActivityKind = "push" | "pull" | "local";
 type ProgressReporter = (progress: SyncOperationProgress) => Promise<void>;
 
-interface SyncActivity {
-  kind: SyncActivityKind;
-  progress?: SyncOperationProgress;
-}
-
 interface SyncActivityReporterDeps {
   setProgress: (progress: UserVisibleSyncProgress) => void;
   getBaselineProgress: () => Promise<VaultSyncProgress>;
@@ -19,7 +15,7 @@ interface SyncActivityReporterDeps {
 
 /** Owns both activity lifetimes and their reports, including overlapping work. */
 export class SyncActivityReporter {
-  private readonly activities = new Set<SyncActivity>();
+  private readonly activities = new (wasmRuntime().Activities)();
 
   constructor(private readonly deps: SyncActivityReporterDeps) {}
 
@@ -36,19 +32,14 @@ export class SyncActivityReporter {
   }
 
   begin(kind: SyncActivityKind) {
-    const activity: SyncActivity = { kind };
-    this.activities.add(activity);
+    const id = this.activities.begin(kind !== "local");
     return {
       report: async (progress: SyncOperationProgress) => {
-        if (!this.activities.has(activity)) return;
-        activity.progress = progress;
-        if (this.visibleRemoteActivity() === activity) this.deps.setProgress(progress);
+        if (this.activities.report(id, progress)) this.deps.setProgress(progress);
       },
       finish: async () => {
-        const wasVisible = this.visibleRemoteActivity() === activity;
-        this.activities.delete(activity);
-        const visible = this.visibleRemoteActivity();
-        if (wasVisible && visible?.progress) this.deps.setProgress(visible.progress);
+        const next = this.activities.finish(id);
+        if (next) this.deps.setProgress(next);
         await this.refreshBaseline();
       },
     };
@@ -57,15 +48,8 @@ export class SyncActivityReporter {
   async refreshBaseline(): Promise<void> {
     const progress = await this.deps.getBaselineProgress();
     // Check after the asynchronous read: another operation may have started.
-    if (this.activities.size === 0) {
+    if (this.activities.idle) {
       this.deps.setProgress(progress);
     }
-  }
-
-  private visibleRemoteActivity(): SyncActivity | undefined {
-    for (const activity of this.activities) {
-      if (activity.kind !== "local") return activity;
-    }
-    return undefined;
   }
 }

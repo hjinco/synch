@@ -4,6 +4,9 @@
 //! Native hosts run it on a current-thread executor. The Wasm host forwards
 //! each call to JavaScript.
 
+mod content;
+pub use content::{Content, VaultContent};
+
 /// Byte buffer owned by the host.
 ///
 /// Native hosts use `Vec<u8>`. The Wasm host keeps file contents in a

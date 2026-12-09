@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../wasm/runtime";
+import { wasmRuntime } from "../wasm";
 import type { SyncDiagnosticError, SyncDiagnosticEvent, SyncDiagnosticRecord } from "./types";
 
 export type { SyncDiagnosticLevel, SyncDiagnosticRecord } from "./types";

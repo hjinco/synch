@@ -12,26 +12,17 @@ use super::{
 use crate::crypto::{self, Cipher, encrypted_blob_size};
 
 #[allow(async_fn_in_trait)]
-pub trait Host {
-    type Error;
-    type Bytes: Bytes + Clone;
-    type Reservation;
-    type Transfer;
+pub trait Host: sync_platform::Content {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn invalid(message: &str) -> Self::Error;
     fn cipher(&self) -> &Cipher<Self::Crypto>;
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
-    fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
-    fn release(&self, reservation: &Self::Reservation);
 
     /// The chunk size when the host streams a file of `size` bytes, or `None`
     /// when it reads the whole file.
     async fn chunked(&self, size: f64) -> Result<Option<f64>, Self::Error>;
-    async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
-    /// A worker may take the buffer. Use the returned one afterwards.
-    async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
     /// Hashes a streamed file.
     async fn hash_stream(&self, path: &str, size: f64) -> Result<String, Self::Error>;
     /// Hashes and encrypts a streamed file in one pass.
@@ -42,8 +33,6 @@ pub trait Host {
         blob_id: &str,
     ) -> Result<(String, Self::Bytes), Self::Error>;
 
-    async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
-    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool);
     fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
     /// Uploads the ciphertext of the file at `path`.
     async fn upload(

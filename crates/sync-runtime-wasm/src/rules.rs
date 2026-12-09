@@ -28,7 +28,7 @@ pub(crate) fn path(value: &JsString) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = shouldSyncPath)]
 pub fn should_sync_path(
     path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "import('./rule-ports').SyncFileRules")] rules: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "import('./rules/types').SyncFileRules")] rules: JsValue,
     dir: &JsString,
 ) -> Result<bool, JsValue> {
     Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
@@ -37,7 +37,7 @@ pub fn should_sync_path(
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
 pub fn should_sync_config(
     path: &JsString,
-    #[wasm_bindgen(unchecked_param_type = "import('./rule-ports').VaultConfigSyncRules")]
+    #[wasm_bindgen(unchecked_param_type = "import('./rules/types').VaultConfigSyncRules")]
     rules: JsValue,
     dir: &JsString,
 ) -> Result<bool, JsValue> {
@@ -121,7 +121,7 @@ pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen(
     js_name = normalizeSyncConflictPolicy,
-    unchecked_return_type = "import('./rule-ports').SyncConflictPolicy"
+    unchecked_return_type = "import('./rules/types').SyncConflictPolicy"
 )]
 pub fn conflict_policy(#[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue) -> String {
     use sync_runtime::conflict::Policy;

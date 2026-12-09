@@ -9,7 +9,7 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 
 
 
-import type { PullOnceResult } from "../../wasm/pull-ports";
+import type { PullOnceResult } from "../../host/downloads";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEventGateLike } from "../../vault/event-gate";
 import { applyLocalState } from "../entries";

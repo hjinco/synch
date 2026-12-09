@@ -263,7 +263,7 @@ describe("Pull pending upsert rebase conflict resolution", () => {
 });
 
 it("falls back on dense edits without retaining large line buffers in Wasm", async () => {
-  const { initSync, wasmBase64 } = await import("../../wasm/bindings.js");
+  const { initSync, wasmBase64 } = await import("../../bindings.js");
   const { memory } = initSync({ module: Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0)) });
   const store = createTestSyncStore();
   try {

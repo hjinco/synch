@@ -200,6 +200,7 @@ methods!(Apply {
         if let Some(journal) = stored(false) {
             recovery.put_journal(&journal).await?;
         }
+        use sync_platform::Content as _;
         recovery.begin(&transfer, "write").await?;
         let installed = recovery.replace_if_unchanged(&path, &source, &bytes).await;
         recovery.end(&transfer, "write", matches!(installed, Ok(true)));

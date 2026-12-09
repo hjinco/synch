@@ -47,11 +47,34 @@ impl Fake {
     }
 }
 
-impl Host for &Fake {
+impl sync_platform::Content for &Fake {
     type Error = String;
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
+    fn retain(&self, _: &(), bytes: f64) -> Result<(), String> {
+        self.retained.borrow_mut().push(bytes);
+        Ok(())
+    }
+    fn release(&self, _: &()) {
+        self.record("release");
+    }
+    async fn read(&self, _: &str) -> Result<Vec<u8>, String> {
+        self.record("read");
+        Ok(self.file.borrow().clone())
+    }
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+        Ok((sha(&bytes), bytes))
+    }
+    async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
+        self.record(format!("begin {stage}"));
+        Ok(())
+    }
+    fn end(&self, _: &(), stage: &str, ok: bool) {
+        self.record(format!("end {stage} {ok}"));
+    }
+}
+impl Host for &Fake {
     type Crypto = Mapped;
 
     fn invalid(message: &str) -> String {
@@ -64,22 +87,8 @@ impl Host for &Fake {
         self.reserved.borrow_mut().push(bytes);
         Ok(())
     }
-    fn retain(&self, _: &(), bytes: f64) -> Result<(), String> {
-        self.retained.borrow_mut().push(bytes);
-        Ok(())
-    }
-    fn release(&self, _: &()) {
-        self.record("release");
-    }
     async fn chunked(&self, size: f64) -> Result<Option<f64>, String> {
         Ok((self.streams && size > CHUNK).then_some(CHUNK))
-    }
-    async fn read(&self, _: &str) -> Result<Vec<u8>, String> {
-        self.record("read");
-        Ok(self.file.borrow().clone())
-    }
-    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
-        Ok((sha(&bytes), bytes))
     }
     async fn hash_stream(&self, _: &str, _: f64) -> Result<String, String> {
         self.record("hash stream");
@@ -94,13 +103,6 @@ impl Host for &Fake {
             .await
             .map_err(|_| "seal")?;
         Ok((sha(&bytes), sealed))
-    }
-    async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
-        self.record(format!("begin {stage}"));
-        Ok(())
-    }
-    fn end(&self, _: &(), stage: &str, ok: bool) {
-        self.record(format!("end {stage} {ok}"));
     }
     fn observe(&self, _: &(), bytes: f64) {
         self.record(format!("observe {bytes}"));

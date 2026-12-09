@@ -64,6 +64,15 @@ vault session and makes sync decisions from snapshots.
 to TypeScript. The host runs asynchronous work, manages timers and sockets,
 and checks that snapshots still apply before committing changes.
 
+- [Memory admission](../../crates/sync-runtime/src/memory.rs) orders reservations
+  and limits concurrent bytes. JavaScript wakes the admitted callers and owns
+  their buffers. The [retry cache](../../crates/sync-runtime/src/push/retry_cache.rs)
+  chooses which encrypted uploads to retain within that budget.
+- [Activity tracking](../../crates/sync-runtime/src/diagnostics/activity.rs)
+  selects the visible progress report when operations overlap.
+- [Vault connection](../../crates/sync-runtime/src/store/connection.rs) checks
+  the remote ID before reusing a local store. The host serializes first opens
+  on the same store instance.
 - Each auto-sync loop lazily creates one [Rust schedule](../../crates/sync-runtime/src/scheduler.rs).
   It tracks connection state, session generation, pending and active work,
   priority entries and separate retry counters for sync and reconnection.
@@ -122,7 +131,7 @@ and checks that snapshots still apply before committing changes.
   adopts matching local files, caches merge bases, prepares three-way merges
   with their recovery intents and keeps conflict copy sources. The host
   supplies memory reservations, hashing, vault reads, blob transfer and the
-  blob cache through the [content host](src/wasm/pull-ports.ts). Pull writes
+  blob cache through the [content host](src/host/downloads.ts). Pull writes
   journal, install and commit downloads and merges through the recovery host
   with the bytes Rust holds.
 - [Reconciliation](../../crates/sync-runtime/src/reconcile/service.rs) follows displaced
@@ -153,7 +162,7 @@ and checks that snapshots still apply before committing changes.
   [Upload payloads](../../crates/sync-runtime/src/push/payload.rs) size the
   memory reservation, choose a whole read or a streamed hash and seal, verify
   the bytes they encrypt and reuse ciphertext a failed commit retained. The
-  [upload host](src/wasm/push-ports.ts) reads, hashes, uploads and keeps the
+  [upload host](src/host/uploads.ts) reads, hashes, uploads and keeps the
   retry cache. The
   [commit code](../../crates/sync-runtime/src/push/commit.rs) validates the
   entire response, matches reordered results and selects repairs. A receipt
@@ -166,12 +175,12 @@ and checks that snapshots still apply before committing changes.
   handle per replay attempt. Rust checks revisions, pending edits, renames
   and disk hashes, locks the entry and its paths in the coordinator,
   authenticates staged content, checks partial writes byte for byte, saves
-  recovery copies and commits merges. The [recovery host](src/wasm/recovery-ports.ts)
+  recovery copies and commits merges. The [recovery host](src/host/journal.ts)
   supplies vault reads and conditional writes, hashing, the journal table
   and the exclusive memory reservation. Journal ciphertext stays in
   JavaScript buffers.
 
-The CLI and Obsidian bundle the [generated bindings](src/wasm/bindings.js),
+The CLI and Obsidian bundle the [generated bindings](src/bindings.js),
 including the module bytes. The first call initializes Wasm locally.
 Normal TypeScript builds and tests use these checked-in files without Rust.
 
@@ -243,14 +252,14 @@ Start at [SyncRuntime](src/runtime/sync-runtime.ts). The
 host adapters. [Runtime operations](../../crates/sync-runtime/src/operations.rs) sequence
 scans, recovery and transfers for the scheduler and version history.
 
-- The [scan adapter](src/runtime/scan-io.ts) supplies file handles and store
+- The [scan adapter](src/host/local.ts) supplies file handles and store
   access. The [Rust scan](../../crates/sync-runtime/src/reconcile/service.rs)
   applies updates under the original scan snapshot.
 - [Pull](../../crates/sync-runtime/src/pull/service.rs) plans and applies
-  remote changes. The [pull adapter](src/runtime/pull-io.ts) supplies vault,
-  crypto, network and store access, including [file writes](src/runtime/pull-write-io.ts).
+  remote changes. The [pull adapter](src/host/downloads.ts) supplies vault,
+  crypto, network and store access, including [file writes](src/host/files.ts).
 - [Push](../../crates/sync-runtime/src/push/service.rs) runs the workers and
-  commits each batch. The [runtime adapter](src/runtime/push-io.ts) supplies
+  commits each batch. The [runtime adapter](src/host/uploads.ts) supplies
   vault, crypto, network and store operations.
 - The [scheduler](../../crates/sync-runtime/src/scheduler/runner.rs) runs
   queued work and asks the host to arm timers. A generation check prevents
@@ -260,10 +269,9 @@ scans, recovery and transfers for the scheduler and version history.
 | --- | --- |
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
 | `scheduler` | Supply connections, timers and cancellation to the Rust scheduler |
-| `wasm` | Bind the Rust runtime to host operations, including vault configuration restores |
+| `host` | Supply file access, store handles, crypto and network operations to Rust. The [loader](src/wasm.ts) initializes the generated module |
 | `state` | Coordinate concurrent work and supply ports for [Rust mutations](../../crates/sync-runtime/src/mutation.rs) |
 | `conflict` | Define conflict events, reserve copy paths and write conflict files |
-| `recovery` | Supply journal records and file operations to Rust during write recovery |
 | `rules` | Pass device settings and paths to Rust and detect rule changes |
 | `content`, `crypto` | Bound memory use, hash content and supply crypto primitives to Rust envelopes |
 | `remote` | Manage realtime sessions and transfer blobs |

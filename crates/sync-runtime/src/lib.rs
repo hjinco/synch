@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod diagnostics;
 pub mod history;
 pub mod local;
+pub mod memory;
 pub mod mutation;
 pub mod operations;
 pub mod pull;
@@ -26,6 +27,11 @@ pub use text_merge::merge_text3;
 pub enum Operation {
     Upsert,
     Delete,
+}
+
+fn trim_js(value: &str) -> &str {
+    // Match ECMAScript trim, including BOM but excluding NEXT LINE.
+    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 /// The largest integer a JavaScript number holds exactly.

@@ -2,14 +2,35 @@
 
 export interface StateStore {
     /** Rust resolves path owners from these records. */
-    readonly tables: import('../store/ports').SyncEntryTables;
+    readonly tables: import('./store/ports').SyncEntryTables;
     stale(): unknown;
     changed(error: unknown): boolean;
 }
 
 
-type SessionApi = import('../realtime-contracts').SyncRealtimeSession;
+type SessionApi = import('./realtime-contracts').SyncRealtimeSession;
 
+
+export class Activities {
+    free(): void;
+    [Symbol.dispose](): void;
+    begin(remote: boolean): number;
+    finish(id: number): import('./diagnostics/types').SyncOperationProgress | undefined;
+    constructor();
+    report(id: number, progress: import('./diagnostics/types').SyncOperationProgress): boolean;
+    readonly idle: boolean;
+}
+
+export class ByteBudget {
+    free(): void;
+    [Symbol.dispose](): void;
+    acquire(bytes: number, wait: boolean): boolean;
+    cancelWaiters(): void;
+    constructor(limit: number);
+    release(bytes: number): number;
+    resize(previous: number, next: number): number;
+    readonly reserved: number;
+}
 
 export class EntryPlan {
     free(): void;
@@ -17,17 +38,17 @@ export class EntryPlan {
     /**
      * `null` means write nothing.
      */
-    decide(entries: import('../store/entry-record').EntryRecord[][], blob_hashes: (string | null)[]): import('../store/ports').PlannedEntryWrites | null;
-    constructor(op: import('../store/ports').EntryOp);
-    reads(): import('../store/ports').EntryReads;
+    decide(entries: import('./store/entry-record').EntryRecord[][], blob_hashes: (string | null)[]): import('./store/ports').PlannedEntryWrites | null;
+    constructor(op: import('./store/ports').EntryOp);
+    reads(): import('./store/ports').EntryReads;
 }
 
 export class EntryQuery {
     free(): void;
     [Symbol.dispose](): void;
-    answer(rows: import('../store/entry-record').EntryRecord[][]): unknown;
-    lookups(): import('../store/ports').EntryLookup[];
-    constructor(query: import('../store/ports').EntryQueryInput);
+    answer(rows: import('./store/entry-record').EntryRecord[][]): unknown;
+    lookups(): import('./store/ports').EntryLookup[];
+    constructor(query: import('./store/ports').EntryQueryInput);
 }
 
 export class IsolatedEvents {
@@ -47,61 +68,61 @@ export class Operations {
      * Undefined asks the host to resolve the stored spelling.
      */
     aliasExclusion(path: string, rules: string, fold: (path: string) => string): boolean | undefined;
-    applyPolicy(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
+    applyPolicy(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
     assertOpen(): void;
     attachState(state: StateCoordinator): void;
-    clearPresence(io: import('./scheduler-ports').ConnectionIO): void;
-    connect(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
-    detachLocalVault(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
+    clearPresence(io: import('./scheduler/contracts').ConnectionIO): void;
+    connect(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
+    detachLocalVault(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
     detachState(): void;
-    disconnected(io: import('./scheduler-ports').ConnectionIO): void;
+    disconnected(io: import('./scheduler/contracts').ConnectionIO): void;
     excludedByDevice(path: string, rules: string): boolean;
     excludesUpload(path: string, rules: string, deferred: boolean): boolean;
-    flushPush(io: import('./scheduler-ports').ConnectionIO): void;
-    handleLocalChange(host: import('./operation-ports').RuntimeIO, source: import('./local-ports').EventSource, event: import('./local-ports').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./local-ports').LocalChangeResult>;
-    hasNewlyIncludedFiles(io: import('./pull-ports').SelectionIO): Promise<boolean>;
-    hasPendingConfig(host: import('./operation-ports').RuntimeIO): boolean;
+    flushPush(io: import('./scheduler/contracts').ConnectionIO): void;
+    handleLocalChange(host: import('./host/remote').RuntimeIO, source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
+    hasNewlyIncludedFiles(io: import('./host/downloads').SelectionIO): Promise<boolean>;
+    hasPendingConfig(host: import('./host/remote').RuntimeIO): boolean;
     includes(path: string, rules: string): boolean;
     invalidate(): void;
-    listBlockedFiles(store: import('../store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('../store/records').SyncBlockedSyncFile[]>;
-    listDeletedEntries(io: import('./history-ports').HistoryIO, before: import('../history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('../history-contracts').SyncDeletedEntriesPage>;
-    listEntryVersionsForPath(io: import('./history-ports').HistoryIO, path: string, before: import('../history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('../history-contracts').SyncEntryVersionsPage | null>;
+    listBlockedFiles(store: import('./store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('./store/records').SyncBlockedSyncFile[]>;
+    listDeletedEntries(io: import('./scheduler/connection').HistoryIO, before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
+    listEntryVersionsForPath(io: import('./scheduler/connection').HistoryIO, path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
     constructor();
-    notifyLocal(io: import('./scheduler-ports').ConnectionIO): void;
+    notifyLocal(io: import('./scheduler/contracts').ConnectionIO): void;
     preferRemote(path: string, rules: string): boolean;
-    presenceAvailable(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
-    presenceEntries(io: import('./scheduler-ports').ConnectionIO, ids: string[]): void;
-    previewDeletedEntry(io: import('./history-ports').HistoryIO, id: string, fallback: string): Promise<import('../history-contracts').SyncEntryVersionPreview>;
-    previewEntryVersionForPath(io: import('./history-ports').HistoryIO, path: string, version: import('../history-contracts').EntryVersion): Promise<import('../history-contracts').SyncEntryVersionPreview>;
-    publishPresence(io: import('./scheduler-ports').ConnectionIO, id: string, selection: import('../realtime-contracts').PresenceSelection): void;
-    pullOnce(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, open: import('./operation-ports').OpenPull, mode: 'scheduled' | 'readOnly' | 'history'): Promise<import('./pull-ports').PullOnceResult>;
-    purgeDeletedEntries(io: import('./history-ports').HistoryIO, entries: import('../history-contracts').PurgeDeletedEntryPayload[]): Promise<import('../history-contracts').SyncDeletedEntriesPurgeResult>;
-    pushPending(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, work: import('./operation-ports').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./push-ports').PushPendingMutationsResult>;
-    readOnly(connection: import('./scheduler-ports').ConnectionIO, io: import('./scheduler-ports').ReplicaIO): Promise<void>;
+    presenceAvailable(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
+    presenceEntries(io: import('./scheduler/contracts').ConnectionIO, ids: string[]): void;
+    previewDeletedEntry(io: import('./scheduler/connection').HistoryIO, id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
+    previewEntryVersionForPath(io: import('./scheduler/connection').HistoryIO, path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
+    publishPresence(io: import('./scheduler/contracts').ConnectionIO, id: string, selection: import('./realtime-contracts').PresenceSelection): void;
+    pullOnce(host: import('./host/remote').RuntimeIO, state: StateCoordinator, open: import('./host/downloads').OpenPull, mode: 'scheduled' | 'readOnly' | 'history'): Promise<import('./host/downloads').PullOnceResult>;
+    purgeDeletedEntries(io: import('./scheduler/connection').HistoryIO, entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
+    pushPending(host: import('./host/remote').RuntimeIO, state: StateCoordinator, work: import('./host/uploads').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./host/uploads').PushPendingMutationsResult>;
+    readOnly(connection: import('./scheduler/contracts').ConnectionIO, io: import('./scheduler/contracts').ReplicaIO): Promise<void>;
     /**
      * An error the realtime session raised.
      */
-    realtimeError(io: import('./scheduler-ports').ConnectionIO, error: unknown): void;
-    reapply(host: import('./operation-ports').RuntimeIO): Promise<number>;
-    reconcile(host: import('./operation-ports').RuntimeIO): Promise<import('./local-ports').ScanResult>;
-    recoverEntryStates(host: import('./operation-ports').RuntimeIO, state: StateCoordinator, open: import('./operation-ports').OpenPull, ids: string[]): Promise<void>;
-    refreshPolling(io: import('./scheduler-ports').ConnectionIO): void;
-    requestPull(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
-    restoreDeletedEntries(io: import('./history-ports').HistoryIO, entries: import('../history-contracts').RestorableEntry[]): Promise<import('../history-contracts').SyncDeletedEntriesRestoreResult>;
-    restoreEntryVersionForPath(io: import('./history-ports').HistoryIO, path: string, version: import('../history-contracts').EntryVersion): Promise<void>;
-    resumeConnection(io: import('./scheduler-ports').ConnectionIO, replace: boolean): Promise<void>;
-    shutdown(io: import('./scheduler-ports').ConnectionIO, release: () => Promise<void>): Promise<void>;
-    start(io: import('./scheduler-ports').ConnectionIO): Promise<boolean>;
-    stop(io: import('./scheduler-ports').ConnectionIO, all: boolean): void;
-    syncBusy(io: import('./scheduler-ports').ConnectionIO): boolean;
-    syncNow(io: import('./scheduler-ports').ConnectionIO): Promise<boolean>;
-    terminate(io: import('./scheduler-ports').ConnectionIO, reason: import('./scheduler-ports').TerminalError): void;
-    tick(io: import('./scheduler-ports').ConnectionIO, timer: import('./scheduler-ports').Timer): Promise<void>;
-    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('../store/ports').SyncEntryTables, limit: number): Promise<number>;
-    waitSync(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
+    realtimeError(io: import('./scheduler/contracts').ConnectionIO, error: unknown): void;
+    reapply(host: import('./host/remote').RuntimeIO): Promise<number>;
+    reconcile(host: import('./host/remote').RuntimeIO): Promise<import('./host/local').ScanResult>;
+    recoverEntryStates(host: import('./host/remote').RuntimeIO, state: StateCoordinator, open: import('./host/downloads').OpenPull, ids: string[]): Promise<void>;
+    refreshPolling(io: import('./scheduler/contracts').ConnectionIO): void;
+    requestPull(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
+    restoreDeletedEntries(io: import('./scheduler/connection').HistoryIO, entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
+    restoreEntryVersionForPath(io: import('./scheduler/connection').HistoryIO, path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
+    resumeConnection(io: import('./scheduler/contracts').ConnectionIO, replace: boolean): Promise<void>;
+    shutdown(io: import('./scheduler/contracts').ConnectionIO, release: () => Promise<void>): Promise<void>;
+    start(io: import('./scheduler/contracts').ConnectionIO): Promise<boolean>;
+    stop(io: import('./scheduler/contracts').ConnectionIO, all: boolean): void;
+    syncBusy(io: import('./scheduler/contracts').ConnectionIO): boolean;
+    syncNow(io: import('./scheduler/contracts').ConnectionIO): Promise<boolean>;
+    terminate(io: import('./scheduler/contracts').ConnectionIO, reason: import('./scheduler/contracts').TerminalError): void;
+    tick(io: import('./scheduler/contracts').ConnectionIO, timer: import('./scheduler/contracts').Timer): Promise<void>;
+    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('./store/ports').SyncEntryTables, limit: number): Promise<number>;
+    waitSync(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
     wait(): Promise<void>;
-    watchPresence(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
-    watchStorage(io: import('./scheduler-ports').ConnectionIO, enabled: boolean): void;
+    watchPresence(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
+    watchStorage(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
     readonly busy: boolean;
     readonly disposed: boolean;
     readonly version: number;
@@ -118,7 +139,7 @@ export class PullContent {
      * The disk hash of `path` within a slot's reservation.
      */
     diskHash(slot: number, path: string): Promise<string | undefined>;
-    constructor(host: import('./pull-ports').ContentHost, cipher: SyncCipher);
+    constructor(host: import('./host/downloads').ContentHost, cipher: SyncCipher);
     share(): PullContent;
 }
 
@@ -137,7 +158,7 @@ export class RealtimeSession {
     listDeletedEntries(input: Parameters<SessionApi['listDeletedEntries']>[0]): ReturnType<SessionApi['listDeletedEntries']>;
     listEntryStates(input: Parameters<SessionApi['listEntryStates']>[0]): ReturnType<SessionApi['listEntryStates']>;
     listEntryVersions(input: Parameters<SessionApi['listEntryVersions']>[0]): ReturnType<SessionApi['listEntryVersions']>;
-    constructor(io: import('./realtime-ports').SocketIO, errors: import('./realtime-ports').SocketErrors);
+    constructor(io: import('./remote/realtime/socket').SocketIO, errors: import('./remote/realtime/socket').SocketErrors);
     purgeDeletedEntries(input: Parameters<SessionApi['purgeDeletedEntries']>[0]): ReturnType<SessionApi['purgeDeletedEntries']>;
     receive(data: unknown): void;
     restoreEntryVersion(input: Parameters<SessionApi['restoreEntryVersion']>[0]): ReturnType<SessionApi['restoreEntryVersion']>;
@@ -146,7 +167,7 @@ export class RealtimeSession {
     timeout(id: string, serial: bigint): void;
     unwatchPresence(): void;
     unwatchStorageStatus(): void;
-    updatePresence(id: string, selection: import('../realtime-contracts').PresenceSelection): void;
+    updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     watchPresence(ids: string[]): void;
     watchStorageStatus(): void;
     readonly maxFileSizeBytes: number;
@@ -154,6 +175,19 @@ export class RealtimeSession {
     readonly serverCursor: number;
     readonly storageLimitBytes: number;
     readonly storageUsedBytes: number;
+}
+
+/**
+ * Keep metadata and vault identity as exact JS strings. The host owns the
+ * ciphertext buffers and their releasable memory reservations.
+ */
+export class RetryCache {
+    free(): void;
+    [Symbol.dispose](): void;
+    insert(id: string, vault: string, metadata: string, size: number): string[] | undefined;
+    matches(id: string, vault: string, metadata: string): boolean;
+    constructor(limit?: number | null);
+    remove(id: string): void;
 }
 
 export class StateCoordinator {
@@ -171,12 +205,12 @@ export class SyncCipher {
     /**
      * Framing for a host that streams the blob encryption itself.
      */
-    blobFrame(blob_id: string): import('./crypto-ports').BlobFrame;
+    blobFrame(blob_id: string): import('./crypto/web-crypto').BlobFrame;
     decryptBlob(envelope: Uint8Array, blob_id: string): Promise<Uint8Array>;
-    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('../entries').SyncedEntryMetadata>;
+    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('./entries').SyncedEntryMetadata>;
     encryptBlob(plaintext: Uint8Array, blob_id: string): Promise<Uint8Array>;
     encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;
-    constructor(host: import('./crypto-ports').CryptoHost, secret: Uint8Array);
+    constructor(host: import('./crypto/web-crypto').CryptoHost, secret: Uint8Array);
     /**
      * Another handle to the same key, for a port that passes it to Rust.
      */
@@ -200,16 +234,18 @@ export function availableConflictCopyPath(path: string, timestamp: number, taken
 
 export function classifySyncPath(path: string, dir: string): 'normal' | 'reserved-never-sync' | 'reserved-config-managed';
 
+export function connectVault(store: import('./store/ports').SyncConnectionStore, remote: string): Promise<string>;
+
 /**
  * Exact v2 envelope size. Sizes are JavaScript numbers, which exceed `usize` here.
  */
 export function encryptedBlobSize(plaintext: number): number;
 
-export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostic-ports').SyncDiagnosticRecord;
+export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostics/types').SyncDiagnosticRecord;
 
-export function formatDiagnosticEvent(event: import('./diagnostic-ports').SyncDiagnosticEvent, timestamp: string): import('./diagnostic-ports').SyncDiagnosticRecord;
+export function formatDiagnosticEvent(event: import('./diagnostics/types').SyncDiagnosticEvent, timestamp: string): import('./diagnostics/types').SyncDiagnosticRecord;
 
-export function formatDiagnosticText(version: string, records: readonly import('./diagnostic-ports').SyncDiagnosticRecord[]): string;
+export function formatDiagnosticText(version: string, records: readonly import('./diagnostics/types').SyncDiagnosticRecord[]): string;
 
 export function getConflictOriginalPath(path: string): string | null;
 
@@ -221,13 +257,15 @@ export function isPathUnderFolders(path: string, folders: string[]): boolean;
 
 export function isSyncPausedClose(code: number, reason: string): boolean;
 
+export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
+
 /**
  * Keeps distinct folders of the requested kind in the host locale's order,
  * dropping any folder under another.
  */
 export function normalizeFolders(entries: unknown, hidden: boolean, dir: string): string[];
 
-export function normalizeSyncConflictPolicy(value: unknown): import('./rule-ports').SyncConflictPolicy;
+export function normalizeSyncConflictPolicy(value: unknown): import('./rules/types').SyncConflictPolicy;
 
 export function normalizeVaultPath(path: string): string;
 
@@ -236,31 +274,48 @@ export function normalizeVaultPath(path: string): string;
  * synchronously. Tests use this to reproduce that timing against push and
  * scans. Vault events must go through `Operations.handleLocalChange`.
  */
-export function observePull(state: StateCoordinator, io: import('./local-ports').EventIO, path: string): Promise<import('./local-ports').Observed>;
+export function observePull(state: StateCoordinator, io: import('./host/local').EventIO, path: string): Promise<import('./host/local').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
-export function shouldSyncPath(path: string, rules: import('./rule-ports').SyncFileRules, dir: string): boolean;
+export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir: string): boolean;
 
-export function shouldSyncVaultConfigPath(path: string, rules: import('./rule-ports').VaultConfigSyncRules, dir: string): boolean;
+export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/types').VaultConfigSyncRules, dir: string): boolean;
 
-export function socketCloseError(code: number, reason: string, errors: import('./realtime-ports').SocketErrors): Error | undefined;
+export function socketCloseError(code: number, reason: string, errors: import('./remote/realtime/socket').SocketErrors): Error | undefined;
+
+export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_activities_free: (a: number, b: number) => void;
+    readonly __wbg_bytebudget_free: (a: number, b: number) => void;
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
     readonly __wbg_operations_free: (a: number, b: number) => void;
     readonly __wbg_pullcontent_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
+    readonly __wbg_retrycache_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_transferlane_free: (a: number, b: number) => void;
+    readonly activities_begin: (a: number, b: number) => number;
+    readonly activities_finish: (a: number, b: number) => unknown;
+    readonly activities_idle: (a: number) => number;
+    readonly activities_new: () => number;
+    readonly activities_report: (a: number, b: number, c: unknown) => number;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
+    readonly bytebudget_acquire: (a: number, b: number, c: number) => [number, number, number];
+    readonly bytebudget_cancelWaiters: (a: number) => void;
+    readonly bytebudget_new: (a: number) => [number, number, number];
+    readonly bytebudget_release: (a: number, b: number) => [number, number, number];
+    readonly bytebudget_reserved: (a: number) => number;
+    readonly bytebudget_resize: (a: number, b: number, c: number) => [number, number, number];
     readonly classifySyncPath: (a: unknown, b: unknown) => [number, number, number, number];
+    readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly encryptedBlobSize: (a: number) => number;
     readonly entryplan_decide: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly entryplan_new: (a: unknown) => [number, number, number];
@@ -278,6 +333,7 @@ export interface InitOutput {
     readonly isSyncPausedClose: (a: number, b: number, c: number) => number;
     readonly isolatedevents_close: (a: number) => [number, number];
     readonly isolatedevents_fail: (a: number, b: unknown) => void;
+    readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
@@ -374,10 +430,15 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
+    readonly retrycache_insert: (a: number, b: number, c: number, d: unknown, e: unknown, f: number) => [number, number];
+    readonly retrycache_matches: (a: number, b: number, c: number, d: unknown, e: unknown) => number;
+    readonly retrycache_new: (a: number, b: number) => number;
+    readonly retrycache_remove: (a: number, b: number, c: number) => void;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly statecoordinator_new: () => number;
+    readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly synccipher_blobFrame: (a: number, b: number, c: number) => [number, number, number];
     readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
@@ -392,7 +453,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__133: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__151: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

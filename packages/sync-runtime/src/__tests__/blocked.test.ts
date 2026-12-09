@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createEmptyEntryRecord, type EntryRecord } from "../store/entry-record";
 import type { SyncEntryTables } from "../store/ports";
-import { wasmRuntime } from "./runtime";
+import { wasmRuntime } from "../wasm";
 
 // Records any use of the key. These cases must not decrypt metadata.
 function cipher() {

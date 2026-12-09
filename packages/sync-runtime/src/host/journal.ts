@@ -1,13 +1,28 @@
 import { decodeBase64 } from "@synch/vault-crypto";
-import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
+import type { ContentReservation, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../errors";
+import type { PullConflictEvent } from "../pull-contracts";
 import { stateStore } from "../state/coordination";
-import type { JournalBlob } from "../store/records";
+import type { SyncEntryTables, SyncStore } from "../store/ports";
+import type { JournalBlob, PullWriteIntent } from "../store/records";
+import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";
 import {
-  renameVaultPath, replaceVaultTextIfUnchanged, writeVaultBinaryIfAbsent, writeVaultBytes,
+  replaceVaultTextIfUnchanged
 } from "../vault/vault-writer";
-import type { Journal, RecoveryHost } from "../wasm/recovery-ports";
-import type { RecoveryDeps, RecoveryStore } from "./contracts";
+import { vaultContent, vaultWrites } from "./files";
+import { operationKeys } from "./keys";
+
+export interface RecoveryDeps extends SyncContentRuntimeDeps {
+  vaultAdapter: SyncVaultAccess;
+  getRemoteVaultKey: () => Uint8Array;
+  isDeviceFileExcluded?: DeviceFileExclusion;
+  shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
+  onLocalMutationQueued?: () => void;
+  onConflict?: (event: PullConflictEvent) => void;
+}
+
+/** Rust reads and writes entries through the tables. */
+export type RecoveryStore = SyncEntryTables & Pick<SyncStore, "textMerges" | "getBlob" | "putBlob">;
 
 /** Older journals and JSON stores hold Base64. Structured stores hold binary. */
 function binary(value: string | Uint8Array | undefined): Uint8Array | undefined {
@@ -41,36 +56,31 @@ export class WriteRecovery {
     const { deps } = this;
     const vault = deps.vaultAdapter;
     const runtime = deps.contentRuntime;
-    let keys: SyncCryptoContext | undefined;
-    const context = () => keys ??= createSyncCryptoContext(deps.getRemoteVaultKey());
+    const { context, cipher } = operationKeys(() => deps.getRemoteVaultKey());
+    const writes = vaultWrites(vault);
     const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" : null;
     return {
-      cipher: () => context().share(),
+      cipher,
       tables: store,
       reserveExclusive: () => runtime.reserveExclusive(),
       kind,
       folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
-      exists: path => vault.exists(path),
-      size: path => vault.getFileSize(path),
-      read: path => vault.readBytes(path),
-      hashFile: (path, size, reservation) => runtime.hashFile(path, size, () => vault.readBytes(path), reservation),
-      hash: bytes => runtime.hashAndReturnBytes(bytes),
+      ...vaultContent(runtime, vault, store),
       async sealFile(path, size, blobId, reservation) {
         const native = await runtime.nativeReader(size);
         if (!native) return null;
         reservation.retain(size * 2);
         return await context().encryptFile(native, path, size, { blobId });
       },
-      writeIfAbsent: (path, bytes, operationId) => writeVaultBinaryIfAbsent(vault, path, bytes, operationId),
+      writeIfAbsent: writes.create,
       createsAtomically: !!vault.writeBytesIfAbsent,
       replaceIfUnchanged: (path, expected, bytes) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),
-      write: (path, bytes) => writeVaultBytes(vault, path, bytes),
-      rename: (from, to) => renameVaultPath(vault, from, to),
+      write: writes.write,
+      rename: writes.rename,
       discardStaged: async operationId => { await vault.discardStagedWrite?.(operationId); },
       restoreFiles: async () => { await vault.recoverInterruptedWrites?.(); },
       excluded: async path => !!(await deps.isDeviceFileExcluded?.(path) ||
         deps.shouldApplyRemotePath?.(path, false) === false || await vault.isExcludedPath?.(path)),
-      comparable: (text, path) => vault.canCompareTextForWrite?.(text, path) !== false,
       journalIds: () => store.textMerges.listEntryIds(),
       async journal(id) {
         const intent = await store.textMerges.get(id);
@@ -91,14 +101,53 @@ export class WriteRecovery {
         });
       },
       removeJournal: id => store.textMerges.remove(id),
-      cached: blobId => store.getBlob(blobId),
-      cache: blob => store.putBlob(blob),
       conflict: event => deps.onConflict?.(event),
       queued: () => deps.onLocalMutationQueued?.(),
-      uuid: () => crypto.randomUUID(),
-      now: () => Date.now(),
       changed: paths => new LocalFilesChangedError(paths),
       isChanged: error => error instanceof LocalFilesChangedError,
     };
   }
+}
+
+/** A journal without its download ciphertext, which stays binary. */
+export interface StoredJournal {
+  intent: PullWriteIntent;
+  source?: Uint8Array;
+  target?: Uint8Array;
+}
+
+/** Primitives for write journals. Rust decides and carries out each recovery step. */
+export interface RecoveryHost extends ReturnType<typeof vaultContent> {
+  /** A fresh handle each call. Rust takes ownership of it. */
+  cipher(): import("../bindings.js").SyncCipher;
+  readonly tables: SyncEntryTables;
+  reserveExclusive(): Promise<ContentReservation>;
+  kind(path: string): Promise<"file" | "folder" | null>;
+  /** Hosts that cannot tell folders from files report true. */
+  folder(path: string): Promise<boolean>;
+  /** Hashes and encrypts a large file while streaming it. Null when the host cannot. */
+  sealFile(path: string, size: number, blobId: string, reservation: ContentReservation):
+    Promise<{ hash: string; encryptedBytes: Uint8Array } | null>;
+  writeIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
+  readonly createsAtomically: boolean;
+  replaceIfUnchanged(path: string, expected: Uint8Array, bytes: Uint8Array): Promise<boolean>;
+  write(path: string, bytes: Uint8Array): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  discardStaged(operationId: string): Promise<void>;
+  restoreFiles(): Promise<void>;
+  excluded(path: string): Promise<boolean>;
+  journalIds(): Promise<string[]>;
+  journal(id: string): Promise<StoredJournal | null>;
+  putJournal(intent: PullWriteIntent, source: Uint8Array | undefined, target: Uint8Array | undefined): Promise<void>;
+  removeJournal(id: string): Promise<void>;
+  conflict(event: PullConflictEvent): void;
+  queued(): void;
+  changed(paths: string[]): Error;
+  isChanged(error: unknown): boolean;
+}
+
+export interface Journal {
+  owners: import("../bindings.js").StateStore;
+  pending?: Promise<void>;
+  open(): RecoveryHost;
 }

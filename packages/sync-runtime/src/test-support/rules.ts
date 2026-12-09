@@ -1,5 +1,5 @@
 import type { VaultPathPolicyRules } from "../rules/types";
-import { lazyOperations } from "../wasm/runtime";
+import { lazyOperations } from "../wasm";
 
 // Evaluate paths through the same cached Rust selection that SyncRuntime uses.
 // Rules are serialized on every call, so tests may mutate them between checks.

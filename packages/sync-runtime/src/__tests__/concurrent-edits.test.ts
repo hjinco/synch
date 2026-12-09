@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
 import { createDeferred } from "../test-support/clock/deferred";
 import { failEntryOp } from "../test-support/memory/entry-ops";
-import { WriteRecovery } from "../recovery/journal";
+import { WriteRecovery } from "../host/journal";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";

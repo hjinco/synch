@@ -23,11 +23,7 @@ use crate::{
 
 /// Host primitives for journals, vault writes and the entry store.
 #[allow(async_fn_in_trait)]
-pub trait Host {
-    type Error;
-    type Bytes: Bytes + Clone;
-    type Reservation: Clone;
-    type Transfer;
+pub trait Host: sync_platform::VaultContent {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn invalid(message: &str) -> Self::Error;
@@ -38,23 +34,11 @@ pub trait Host {
     fn local_time(&self, timestamp: f64) -> Result<LocalTime, Self::Error>;
 
     async fn reserve_exclusive(&self) -> Result<Self::Reservation, Self::Error>;
-    fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
-    fn release(&self, reservation: &Self::Reservation);
 
     /// `None` when nothing exists at `path`. Hosts without folders report files.
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, Self::Error>;
     /// Hosts that cannot tell folders from files report `true`.
     async fn folder(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn size(&self, path: &str) -> Result<f64, Self::Error>;
-    async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
-    async fn hash_file(
-        &self,
-        path: &str,
-        size: f64,
-        reservation: &Self::Reservation,
-    ) -> Result<String, Self::Error>;
-    async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
     /// Hashes and encrypts a large file while streaming it, where the host can.
     async fn seal_file(
         &self,
@@ -85,7 +69,6 @@ pub trait Host {
     async fn restore_files(&self) -> Result<(), Self::Error>;
     /// Selection, remote path rules and host exclusions.
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
-    fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
 
     async fn journal_ids(&self) -> Result<Vec<String>, Self::Error>;
     async fn journal(&self, id: &str) -> Result<Option<Stored<Self::Bytes>>, Self::Error>;
@@ -104,9 +87,6 @@ pub trait Host {
     ) -> Result<(), Self::Error>;
     async fn run(&self, op: Op) -> Result<(), Self::Error>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
-
-    async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
-    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool);
 
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), Self::Error>;
     fn queued(&self) -> Result<(), Self::Error>;

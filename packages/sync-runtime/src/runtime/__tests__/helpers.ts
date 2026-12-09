@@ -8,7 +8,7 @@ import {
   type CommitMutationsResult,
   type SyncRealtimeSession,
 } from "../../realtime-contracts";
-import type { PushPendingMutationsResult } from "../../wasm/push-ports";
+import type { PushPendingMutationsResult } from "../../host/uploads";
 
 export function createPushSession(
   commitMutation: SyncRealtimeSession["commitMutation"],

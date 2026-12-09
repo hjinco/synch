@@ -10,6 +10,7 @@
 
 ## Fixed
 
+- If two connections try to link the same local vault to different remote vaults at once, Synch keeps the first link.
 - Synch now queues sync requests that arrive during reconnection so two updates cannot apply to the same vault at once.
 - Synch now detects connections that close during setup and keeps storage limit changes that arrive immediately after connecting.
 - A pending connection check no longer hides the server’s reason for ending a sync session.

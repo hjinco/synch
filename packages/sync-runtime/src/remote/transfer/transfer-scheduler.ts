@@ -1,5 +1,5 @@
-import type { TransferLane } from "../../wasm/bindings.js";
-import { wasmRuntime } from "../../wasm/runtime";
+import type { TransferLane } from "../../bindings.js";
+import { wasmRuntime } from "../../wasm";
 
 export type TransferDirection = "upload" | "download";
 export interface TransferResult<T> { value: T; bytes: number }

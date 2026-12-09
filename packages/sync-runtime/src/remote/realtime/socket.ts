@@ -1,12 +1,23 @@
-import { hostTimers } from "@synch/sync-transport/platform";
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
-import type { RealtimeSession } from "../../wasm/bindings.js";
-import { wasmRuntime } from "../../wasm/runtime";
-import {
-  SyncRealtimeConnectionError, SyncRealtimeError,
-  type SyncRealtimeCallbacks,
-} from "../../realtime-contracts";
+import { hostTimers } from "@synch/sync-transport/platform";
+import type { RealtimeSession } from "../../bindings.js";
+import { type SyncRealtimeCallbacks, SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
+import { wasmRuntime } from "../../wasm";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./protocol";
+
+export interface SocketErrors {
+  connection(message: string): SyncRealtimeConnectionError;
+  server(code: string, message: string, expected?: number, received?: number): SyncRealtimeError;
+}
+
+export interface SocketIO {
+  callbacks: SyncRealtimeCallbacks;
+  send(frame: object): void;
+  start(): void;
+  deadline(id: string, serial: bigint, heartbeat: boolean): (() => void) | undefined;
+  detach(): void;
+  disconnect(): void;
+}
 
 const errors = {
   connection: (message: string) => new SyncRealtimeConnectionError(message),

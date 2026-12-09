@@ -17,7 +17,7 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./crypto-ports').CryptoHost")]
+    #[wasm_bindgen(typescript_type = "import('./crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
     fn derive_aes_key(this: &CryptoHost, secret: &JsValue, info: &str) -> Result<Promise, JsValue>;
@@ -257,7 +257,7 @@ impl SyncCipher {
 
     #[wasm_bindgen(
         js_name = decryptMetadata,
-        unchecked_return_type = "import('../entries').SyncedEntryMetadata"
+        unchecked_return_type = "import('./entries').SyncedEntryMetadata"
     )]
     pub async fn decrypt_metadata(
         &self,
@@ -315,7 +315,7 @@ impl SyncCipher {
     /// Framing for a host that streams the blob encryption itself.
     #[wasm_bindgen(
         js_name = blobFrame,
-        unchecked_return_type = "import('./crypto-ports').BlobFrame"
+        unchecked_return_type = "import('./crypto/web-crypto').BlobFrame"
     )]
     pub fn blob_frame(&self, blob_id: &str) -> Result<JsValue, JsValue> {
         let frame = self.0.blob_frame(blob_id).map_err(error)?;

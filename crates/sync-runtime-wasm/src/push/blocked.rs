@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('../store/records').SyncBlockedSyncFile[]")]
+    #[wasm_bindgen(typescript_type = "import('./store/records').SyncBlockedSyncFile[]")]
     pub type Files;
 }
 

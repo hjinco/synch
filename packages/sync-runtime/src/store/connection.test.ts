@@ -5,6 +5,15 @@ import type { SyncConnection } from "./records";
 import type { SyncConnectionStore } from "./ports";
 
 describe("local vault id storage", () => {
+  it("keeps the first binding when two remote vaults open the same store", async () => {
+    const store = createStore();
+    const first = getOrCreateStoredLocalVaultId(store, "  remote-a  ");
+    const competing = getOrCreateStoredLocalVaultId(store, "remote-b");
+    await expect(competing).rejects.toThrow("different remote vault");
+    await expect(getOrCreateStoredLocalVaultId(store, "remote-a")).resolves.toBe(await first);
+    expect((await store.readSyncConnection())?.remoteVaultId).toBe("remote-a");
+  });
+
   it("creates and persists a local vault id once", async () => {
     const store = createStore();
 

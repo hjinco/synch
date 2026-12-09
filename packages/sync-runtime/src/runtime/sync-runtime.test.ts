@@ -26,7 +26,7 @@ import {
 } from "../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
-import { wasmRuntime } from "../wasm/runtime";
+import { wasmRuntime } from "../wasm";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 

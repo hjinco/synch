@@ -1,9 +1,9 @@
 import type { LocalFileStat } from "../entries";
-import { eventIO, type EventDeps, type LocalEventStore } from "../runtime/event-io";
+import { eventIO, type EventDeps, type LocalEventStore } from "../host/local";
 import { syncStateCoordinator } from "../state/coordination";
-import { lazyOperations } from "../wasm/runtime";
+import { lazyOperations } from "../wasm";
 import { wasmPath } from "../rules/wasm-path";
-import type { EventSource, LocalChangeEvent } from "../wasm/local-ports";
+import type { EventSource, LocalChangeEvent } from "../host/local";
 import type { ChangedFile } from "../runtime/change-source";
 import { isolatedHost } from "./operations";
 

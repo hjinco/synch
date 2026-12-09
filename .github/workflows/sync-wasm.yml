@@ -8,7 +8,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "scripts/build-sync-wasm.mjs"
-      - "packages/sync-runtime/src/wasm/**"
+      - "packages/sync-runtime/src/**"
       - "packages/sync-runtime/fixtures/decisions.json"
       - "packages/sync-runtime/fixtures/crypto.json"
       - ".github/workflows/sync-wasm.yml"
@@ -29,4 +29,4 @@ jobs:
       - name: Verify the bundled module matches the Rust sources
         run: |
           node scripts/build-sync-wasm.mjs
-          git diff --exit-code -- packages/sync-runtime/src/wasm
+          git diff --exit-code -- packages/sync-runtime/src/bindings.js packages/sync-runtime/src/bindings.d.ts
