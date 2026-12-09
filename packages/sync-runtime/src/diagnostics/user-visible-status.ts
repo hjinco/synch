@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../wasm";
+import { syncPercent } from "../bindings.js";
 import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
   | "not_ready"
@@ -30,7 +30,7 @@ export function getUserVisibleSyncPercent(
   progress: UserVisibleSyncProgress | null,
 ): number | null {
   if (!progress) return null;
-  return wasmRuntime().syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
+  return syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
 }
 
 export function getUserVisibleSyncDisplayPercent(

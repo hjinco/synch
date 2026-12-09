@@ -15,7 +15,7 @@ import type {
   SyncEntryRow,
   SyncProgressCounts,
 } from "../store/records";
-import { wasmRuntime } from "../wasm";
+import { queryEntries as wasmQueryEntries, runEntryOp as wasmRunEntryOp } from "../bindings.js";
 
 /**
  * Every entry operation of a sync store, decided in Rust. A store supplies
@@ -73,21 +73,18 @@ export abstract class EntryStore implements SyncEntryTables {
 
 /** Answers `input` from a store's records. */
 export async function queryEntries<T>(tables: SyncEntryTables, input: EntryQueryInput): Promise<T> {
-  return wasmRuntime().queryEntries(tables, input) as Promise<T>;
+  return wasmQueryEntries(tables, input) as Promise<T>;
 }
 
 /** Runs one entry operation in a store transaction. The host keeps blob bytes. Rust selects which ones to write. */
 export async function runEntryOp(
   tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = [],
 ): Promise<boolean> {
-  return wasmRuntime().runEntryOp(tables, op, index => {
+  return wasmRunEntryOp(tables, op, index => {
     const blob = blobs[index];
     if (!blob) throw new Error("Missing transaction blob");
     return toBlobRecord(blob);
   });
 }
 
-/** Sync progress over records, for stores that recount them. */
-export function countEntryProgress(records: EntryRecord[]): SyncProgressCounts {
-  return wasmRuntime().countEntryProgress(records);
-}
+export { countEntryProgress } from "../bindings.js";

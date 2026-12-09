@@ -1,5 +1,5 @@
 import type { SyncVaultWriter } from "../vault/ports";
-import { wasmRuntime } from "../wasm";
+import { availableConflictCopyPath } from "../bindings.js";
 
 export type ConflictFileWriter = Pick<SyncVaultWriter, "exists" | "mkdir" | "writeBinary">;
 
@@ -10,5 +10,5 @@ export async function getAvailableConflictCopyPath(
   now = Date.now,
   reservedPaths?: Set<string>,
 ): Promise<string> {
-  return await wasmRuntime().availableConflictCopyPath(path, now(), candidate => writer.exists(candidate), reservedPaths);
+  return await availableConflictCopyPath(path, now(), candidate => writer.exists(candidate), reservedPaths);
 }

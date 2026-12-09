@@ -1,5 +1,4 @@
 import { localStateErrors } from "../errors";
-import type { SyncRuntime as WasmSyncRuntime } from "../bindings.js";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { pullHost } from "../host/downloads";
@@ -13,7 +12,7 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { wasmPath } from "../rules/wasm-path";
 import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
-import { wasmRuntime } from "../wasm";
+import { SyncRuntime } from "../bindings.js";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
@@ -38,7 +37,7 @@ export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typ
 }
 
 // Callbacks capture the generated instance. Construction never calls the host.
-export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
+export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
   const notifyLocalChange = () => runtime.notifyLocalChange();
 
   const blobClient = new SyncBlobClient(deps.authorizedRequests);
@@ -135,7 +134,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
       if (ownsContent) await content.dispose();
     },
   };
-  const { SyncRuntime } = wasmRuntime();
-  const runtime: WasmSyncRuntime = new SyncRuntime(io);
+  const runtime: SyncRuntime = new SyncRuntime(io);
   return runtime;
 }

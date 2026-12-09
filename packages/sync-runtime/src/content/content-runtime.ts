@@ -1,15 +1,14 @@
 import { wasmPath } from "../rules/wasm-path";
-import { wasmRuntime } from "../wasm";
+import { ByteBudget, hashLocalFile } from "../bindings.js";
 import { hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
   type SyncContentHasher,
 } from "./content";
-import type { ByteBudget } from "../bindings.js";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./sha256-worker-pool";
 
 export function createBytesInFlightBudget(limit?: number): ByteBudget {
-  return new (wasmRuntime().ByteBudget)(limit);
+  return new ByteBudget(limit);
 }
 
 export interface LocalReader extends ReturnType<SyncContentRuntime["fileAccess"]> {
@@ -82,7 +81,7 @@ export class SyncContentRuntime {
   }
 
   async hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
-    return wasmRuntime().hashLocalFile(this.localReader(readBytes), wasmPath(path), size);
+    return hashLocalFile(this.localReader(readBytes), wasmPath(path), size);
   }
 
   async dispose(): Promise<void> {

@@ -104,7 +104,10 @@ pub fn hidden(path: &JsString) -> Result<bool, JsValue> {
 }
 
 #[wasm_bindgen(js_name = isPathUnderFolders)]
-pub fn under(path: &JsString, folders: Vec<JsString>) -> Result<bool, JsValue> {
+pub fn under(
+    path: &JsString,
+    #[wasm_bindgen(unchecked_param_type = "readonly string[]")] folders: Vec<JsString>,
+) -> Result<bool, JsValue> {
     let folders = folders
         .iter()
         .map(self::path)

@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../../wasm";
+import { fileChunkBytes } from "../../bindings.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ describe("local event synced entries", () => {
     const resolve = (name: string) => join(directory, name);
     const runtime = createTestContentRuntime({ nativeFiles: { fs, crypto, resolve }, maxBytesInFlight: 1 });
     const recorder = createRecorder(store, { contentRuntime: runtime });
-    const size = wasmRuntime().fileChunkBytes() + 1;
+    const size = fileChunkBytes() + 1;
     const bytes = new Uint8Array(size);
     await fs.writeFile(resolve("b.bin"), bytes);
     await store.upsertEntry(syncedEntry({ ...testFile("1", "a.bin"), revision: 2, hash: await hashBytes(bytes) }));

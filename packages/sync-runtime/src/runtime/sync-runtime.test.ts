@@ -25,7 +25,7 @@ import {
 } from "../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
-import { wasmRuntime } from "../wasm";
+import { SyncRuntime } from "../bindings.js";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 import { applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
@@ -606,7 +606,7 @@ describe("SyncRuntime", () => {
     syncRuntime.setStore(store);
     syncRuntime.registerVaultEvents();
     const context = changeSource.requireContext();
-    expect(syncRuntime).toBeInstanceOf(wasmRuntime().SyncRuntime);
+    expect(syncRuntime).toBeInstanceOf(SyncRuntime);
     try {
       const edit = context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
       const finished = vi.fn();

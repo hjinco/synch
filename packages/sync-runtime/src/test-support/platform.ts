@@ -1,7 +1,6 @@
 import { localStateErrors } from "../errors";
 import type { SyncStore } from "../store/ports";
-import { wasmRuntime } from "../wasm";
-import type { SyncRuntime } from "../bindings.js";
+import { SyncRuntime } from "../bindings.js";
 import { socketIO } from "../scheduler/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
@@ -84,7 +83,7 @@ export function testSessionRuntime(
   app = testPlatform(),
   client: Parameters<typeof socketIO>[2] = { openSession: unexpected },
 ): SyncRuntime {
-  const runtime: SyncRuntime = new (wasmRuntime().SyncRuntime)({
+  const runtime: SyncRuntime = new SyncRuntime({
     app,
     ...localStateErrors,
     ...socketIO(app, () => runtime, client),

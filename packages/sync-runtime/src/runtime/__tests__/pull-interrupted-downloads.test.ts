@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../../wasm";
+import { fileChunkBytes } from "../../bindings.js";
 import { testPull } from "../../test-support/operations";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -22,7 +22,7 @@ import {
 } from "../../test-support/scenarios/pull";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
-const chunkBytes = wasmRuntime().fileChunkBytes();
+const chunkBytes = fileChunkBytes();
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const base = "a\nb\nc\nd\ne\n";

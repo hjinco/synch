@@ -2,7 +2,7 @@ import { testScan } from "../test-support/operations";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { queueMutation, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
 import { createPushService, createPushSession, pushAcrossReconnects } from "../runtime/__tests__/helpers";
-import { wasmRuntime } from "../wasm";
+import { fileChunkBytes } from "../bindings.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from 
 import { SyncContentRuntime } from "./content-runtime";
 import { hashNativeFile } from "./native-files";
 
-const chunkBytes = wasmRuntime().fileChunkBytes();
+const chunkBytes = fileChunkBytes();
 
 async function fixture(size = chunkBytes + 17) {
   const directory = await fs.mkdtemp(join(tmpdir(), "synch-chunks-"));

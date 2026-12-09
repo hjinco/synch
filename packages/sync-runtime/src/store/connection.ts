@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../wasm";
+import { connectVault } from "../bindings.js";
 import type { SyncConnectionStore } from "./ports";
 
 // Two callers opening the same store must see the first completed binding.
@@ -8,7 +8,7 @@ export async function getOrCreateStoredLocalVaultId(
   store: SyncConnectionStore,
   remoteVaultId: string,
 ): Promise<string> {
-  const connect = () => wasmRuntime().connectVault(store, remoteVaultId);
+  const connect = () => connectVault(store, remoteVaultId);
   const previous = opening.get(store);
   const current = previous ? previous.then(connect, connect) : connect();
   opening.set(store, current);

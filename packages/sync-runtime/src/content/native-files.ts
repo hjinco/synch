@@ -1,4 +1,4 @@
-import { wasmRuntime } from "../wasm";
+import { fileChunkBytes } from "../bindings.js";
 import { LocalFilesChangedError } from "../errors";
 
 interface FileIdentity {
@@ -60,7 +60,7 @@ export async function readNativeFile(
       throw new LocalFilesChangedError([path]);
     }
     const hash = host.crypto.createHash("sha256");
-    const buffer = new Uint8Array(Math.min(size, wasmRuntime().fileChunkBytes()));
+    const buffer = new Uint8Array(Math.min(size, fileChunkBytes()));
     let offset = 0;
     while (offset < size) {
       const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset);

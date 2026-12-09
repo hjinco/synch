@@ -1,13 +1,9 @@
 import type { SyncedEntryMetadata } from "../entries";
 import type { NativeFileAccess } from "../content/native-files";
-import type { SyncCipher } from "../bindings.js";
-import { wasmRuntime } from "../wasm";
+import { SyncCipher } from "../bindings.js";
 import { webCryptoHost } from "./web-crypto";
 
-/** Exact size of the current binary envelope, including its authentication tag. */
-export function encryptedSyncBlobSize(plaintextBytes: number): number {
-  return wasmRuntime().encryptedBlobSize(plaintextBytes);
-}
+export { encryptedBlobSize as encryptedSyncBlobSize } from "../bindings.js";
 
 export type SyncCryptoErrorCode = "disposed";
 
@@ -148,6 +144,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     if (this.disposed) {
       throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
     }
-    return this.handle ??= new (wasmRuntime().SyncCipher)(webCryptoHost, this.remoteVaultKey);
+    return this.handle ??= new SyncCipher(webCryptoHost, this.remoteVaultKey);
   }
 }
