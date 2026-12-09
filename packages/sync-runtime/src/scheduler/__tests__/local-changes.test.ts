@@ -1,3 +1,4 @@
+import { wireRuntime } from "../../remote/realtime/__tests__/helpers";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
@@ -59,27 +60,36 @@ describe("SyncRuntime local changes", () => {
     expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
 
-  it.for(["initialization", "policy update"])("pushes newly eligible files on %s", async (phase, { sync, store }) => {
+  it("pushes newly eligible files on initialization", async ({ sync, store }) => {
     const onBlockedSyncFilesChange = vi.fn();
     const onPush = vi.fn(async () => {
       await clearDirtyEntryByMutationId(store, "mutation-blocked");
     });
     const autoLoop = sync.create({ onPush, onBlockedSyncFilesChange });
-    await seedSizeBlockedMutation(store, phase === "initialization" ? 200 : 4_000_000);
+    await seedSizeBlockedMutation(store);
     await autoLoop.startAutoSync();
-    if (phase === "policy update") {
-      expect(onBlockedSyncFilesChange).not.toHaveBeenCalled();
-      expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(1);
-      // The realtime client updates the session before dispatching the policy event.
-      Object.assign(sync.sessions[0]!, { maxFileSizeBytes: 5_000_000 });
-      sync.callbacks[0]!.onPolicyUpdated(
-        { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 },
-        { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
-      );
-    }
     await vi.waitFor(() => expect(onPush).toHaveBeenCalledWith(sync.sessions[0]));
     expect(onBlockedSyncFilesChange).toHaveBeenCalledOnce();
     expect(sync.onPull).not.toHaveBeenCalled();
+  });
+
+  it("unblocks files using the new limit on the live socket", async ({ store }) => {
+    const changed = vi.fn();
+    const { runtime, sockets } = wireRuntime(store, {
+      onBlockedSyncFilesChange: changed,
+      shouldDeferSyncWork: () => true,
+    });
+    await seedSizeBlockedMutation(store, 4_000_000);
+    await runtime.startAutoSync();
+    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(1);
+    sockets[0]!.emitMessage({
+      type: "policy_updated",
+      policy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 },
+      storageStatus: { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
+    });
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(0);
+    expect(await store.getDirtyEntryMutation("entry-blocked")).toMatchObject({ mutationId: "mutation-blocked" });
   });
 
   it("reopens the realtime session after file-size unblock initialization fails", async ({ sync, store }) => {

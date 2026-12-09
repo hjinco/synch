@@ -14,6 +14,7 @@ use std::{
 use sync_runtime::push::payload::{self, Upload as Content};
 use sync_runtime::push::progress::Progress;
 use sync_runtime::push::{Candidate, commit, prepare, service::*};
+use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{
     local::Stat,
     mutation::{Row, Writer},
@@ -75,9 +76,7 @@ extern "C" {
     /// The file's size, or null when the host cannot read sizes alone.
     #[wasm_bindgen(method, catch, js_name=fileSize)]
     async fn file_size(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    /// The raw result rows of a commit request.
-    #[wasm_bindgen(method, catch, js_name=commitMutations)]
-    async fn commit(this: &Socket, files: JsValue) -> Result<JsValue, JsValue>;
+
 }
 
 type FileUpload = Content<JsUploads>;
@@ -358,7 +357,11 @@ impl Commit for Adapter<'_> {
         let payload = encode(&files.iter().map(|file| file.payload()).collect::<Vec<_>>())?;
         self.uploads.context.policy.check("push")?;
         let reply = dispatch
-            .send(&self.owners, async || self.socket.commit(payload).await)
+            .send(&self.owners, async || {
+                self.socket
+                    .request(SocketRequest::CommitMany, payload)
+                    .await
+            })
             .await?;
         let results: Vec<Value> = decode(&crate::platform::get(&reply, "results")?)?;
         self.files.headers(results)
@@ -445,7 +448,7 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn concurrency(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    async fn authorize(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
+    async fn authorize(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn blocked(this: &Io) -> Result<(), JsValue>;
 }
@@ -468,7 +471,7 @@ impl Io {
     ) -> Result<PushResult, JsValue> {
         let store = runtime.store()?;
         let state = runtime.state()?;
-        let limit = super::exact(&socket.file_limit())?;
+        let limit = socket.file_limit();
         let workers = self
             .concurrency()
             .map(|n| if n.is_finite() { n as usize } else { 1 });
@@ -485,12 +488,12 @@ impl Io {
                     let (vault, cursor) = policy
                         .prepare_push(
                             async || {
-                                self.authorize(socket)
+                                self.authorize()
                                     .await?
                                     .as_string()
                                     .ok_or_else(|| Error::new("Missing upload vault").into())
                             },
-                            async || super::exact(&store.cursor().await?),
+                            async || store.cursor().await,
                         )
                         .await?;
                     let writer = local::Io::new(self.writer(), store.clone().into());

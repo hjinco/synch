@@ -4,7 +4,7 @@ import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
-import type { CommitMutationPayload } from "../../realtime-contracts";
+import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
 import {
   createPushService,
   createPushSession,

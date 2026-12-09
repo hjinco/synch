@@ -190,8 +190,10 @@ describe("continuous push", () => {
         uploads.resolve();
         await drain;
         expect(pulled).toBe(action === "pull");
-        expect(completed).toBe(action === "pull" ? 125 : 12);
-        expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 113);
+        // Stopping closes the socket before the staged uploads can be committed.
+        expect(completed).toBe(action === "pull" ? 125 : 0);
+        expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 125);
+        expect(await store.getCursor()).toBe(action === "pull" ? 125 : 0);
       } finally {
         uploads.resolve();
         loop.stopAutoSync();

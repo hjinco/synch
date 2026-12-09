@@ -2,7 +2,7 @@ import type { TestCommit } from "./helpers";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
-import type { SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";

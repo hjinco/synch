@@ -3,7 +3,7 @@ import { isRemoteVaultUnavailableError, type SyncTokenResponse } from "@synch/sy
 import { RecoveryPendingDependenciesError } from "../errors";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeError, type SyncRealtimeCallbacks, type SyncRealtimeSession } from "../realtime-contracts";
+import { SyncRealtimeError, type SyncRealtimeCallbacks, type SyncStorageStatus } from "../realtime-contracts";
 import type { IsolatedEvents, SyncRuntime } from "../bindings.js";
 import { socketCloseError } from "../remote/realtime/socket";
 import type { ErrorKind, Timer } from "./contracts";
@@ -47,7 +47,7 @@ export function socketIO(
   }
 
   return {
-    open(token: SyncTokenResponse, cursor: number, signal: AbortSignal, events?: IsolatedEvents) {
+    async open(token: SyncTokenResponse, cursor: number, signal: AbortSignal, events?: IsolatedEvents) {
       const callbacks: SyncRealtimeCallbacks = events ? {
         onCursorAdvanced() {},
         onStorageStatusUpdated() {},
@@ -58,7 +58,8 @@ export function socketIO(
         onClose() {},
         onError: error => events.fail(error),
       } : socketCallbacks(signal, token.vaultId);
-      return client.openSession(deps.getApiBaseUrl(), token, cursor, callbacks, signal);
+      const session = await client.openSession(deps.getApiBaseUrl(), token, cursor, callbacks, signal);
+      return session.share();
     },
     mismatch,
     classify(error: unknown): ErrorKind | undefined {
@@ -69,9 +70,7 @@ export function socketIO(
       if (error instanceof DeviceFileRulesChangedError) return "rules";
       return undefined;
     },
-    storage: (session: SyncRealtimeSession | null) => deps.setStorageStatus(session ? {
-      storageUsedBytes: session.storageUsedBytes, storageLimitBytes: session.storageLimitBytes,
-    } : null),
+    storage: (status: SyncStorageStatus | null) => deps.setStorageStatus(status),
     offline: () => isOffline(deps.isOffline),
     armed: (timer: Timer) => timers.has(timer),
     timer: (timer: Timer, delay?: number) => timers.set(timer, delay),

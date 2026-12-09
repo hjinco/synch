@@ -1,5 +1,5 @@
 import type { SyncRuntime } from "../bindings.js";
-import type { SyncRealtimeSession } from "../realtime-contracts";
+import type { SyncRealtimeSession } from "./remote/session-contracts";
 import { createVaultAdapter } from "./memory/recording-vault";
 import { testSession } from "./remote/realtime-session";
 import { pushHost, type PushDeps as Uploads } from "../host/uploads";

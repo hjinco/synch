@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeConnectionError, type SyncRealtimeSession } from "../../realtime-contracts";
+import { SyncRealtimeConnectionError } from "../../realtime-contracts";
+import { type SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import { createAutoLoop, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -107,29 +108,15 @@ describe("SyncRuntime subscriptions", () => {
     expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(2);
   });
 
-  it("retries failed presence requests without reporting a connection error", async () => {
-    const watchPresence = vi.fn()
-      .mockImplementationOnce(() => { throw new SyncRealtimeConnectionError("closed"); })
-      .mockImplementation(() => {});
-    const clearPresence = vi.fn().mockImplementationOnce(() => {
-      throw new SyncRealtimeConnectionError("closed");
-    });
-    const { autoLoop, callbacks, onError } = createSubscriptionsTest((session) => {
-      session.clearPresence = clearPresence;
-      session.watchPresence = watchPresence;
+  it("restores a failed presence watch on a new socket without surfacing a connection error", async () => {
+    const { autoLoop, callbacks, sessions, onError } = createSubscriptionsTest((session, index) => {
+      if (!index) session.watchPresence = vi.fn(() => { throw new SyncRealtimeConnectionError("closed"); });
     });
     autoLoop.setPresenceWatching(true);
     await autoLoop.startAutoSync();
-
-    autoLoop.setPresenceWatching(true);
-    autoLoop.setPresenceWatching(true);
-
-    callbacks[0]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    expect(clearPresence).toHaveBeenCalledTimes(2);
-    expect(watchPresence).toHaveBeenCalledTimes(2);
+    callbacks[0]!.onClose({ code: 1006, reason: "closed" });
+    await autoLoop.resumeAutoSyncConnection();
+    expect(sessions[1]!.watchPresence).toHaveBeenCalledOnce();
     expect(onError).not.toHaveBeenCalled();
   });
 

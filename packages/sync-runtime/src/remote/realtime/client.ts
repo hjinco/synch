@@ -1,6 +1,6 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { openSocketSession } from "./socket";
-import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
 import type { SyncRealtimeClientOptions, WebSocketFactory } from "./protocol";
 import { toWebSocketUrl } from "./url";
 import {
@@ -11,6 +11,13 @@ import {
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
+
+type Session = import("../../bindings.js").RealtimeSession;
+
+/** Rust consumes the returned handle. Socket listeners retain their own handle. */
+export interface SessionHandle {
+  share(): Session | Promise<Session>;
+}
 
 export class SyncRealtimeClient {
   private readonly options: SyncRealtimeClientOptions;
@@ -32,7 +39,7 @@ export class SyncRealtimeClient {
     lastKnownCursor: number,
     callbacks: SyncRealtimeCallbacks,
     signal?: AbortSignal,
-  ): Promise<SyncRealtimeSession> {
+  ): Promise<SessionHandle> {
     const socket = this.webSocketFactory.create(
       toWebSocketUrl(apiBaseUrl, token.vaultId),
       [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],

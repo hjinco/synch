@@ -8,7 +8,7 @@ import { hashBytes } from "../../content/content";
 import type { EntryVersion } from "../../history-contracts";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { SyncBlobClient } from "../../remote/transfer/blob-client";
-import type { SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import type { SyncStore } from "../../store/ports";
 import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import { createTestRuntime } from "./runtime-helpers";
@@ -500,7 +500,10 @@ describe("History sessions", () => {
     const first = list();
     await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
     const queued = list();
-    const canceled = [first, queued].map(request => expect(request).rejects.toThrow("Sync session was stopped."));
+    const canceled = [
+      expect(first).rejects.toThrow("websocket closed"),
+      expect(queued).rejects.toThrow("Sync session was stopped."),
+    ];
     runtime.stopAutoSync();
     expect(sessions[0].close).toHaveBeenCalledOnce();
     const next = list();

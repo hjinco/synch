@@ -48,8 +48,6 @@ export async function pushWithConcurrentEdit(
           if (batch.length !== 1 || batch[0].entryId !== entryId) throw new Error("Unexpected test batch");
           await duringCommit();
           before = await getEntryStateById(store, entryId);
-          // Drain the acknowledgement but leave the newer edit queued.
-          loop.stopAutoSync();
           return {
             cursor: 2,
             results: [{ status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 }],
@@ -66,6 +64,7 @@ export async function pushWithConcurrentEdit(
       fileReader: { readBytes: async () => bytes },
       onFileSyncCompleted: () => {
         completed++;
+        loop.stopAutoSync();
       },
     },
   });

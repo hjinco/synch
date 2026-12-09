@@ -8,6 +8,7 @@ use crate::{
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::{Deserialize, Serialize};
+use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
 
@@ -23,16 +24,7 @@ extern "C" {
     fn text(this: &Host, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name=String,catch)]
     fn describe(error: JsValue) -> Result<String, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=listEntryVersions)]
-    async fn versions(this: &Socket, request: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=listDeletedEntries)]
-    async fn deleted_page(this: &Socket, request: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=restoreEntryVersion)]
-    async fn one(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=restoreEntryVersions)]
-    async fn batch(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=purgeDeletedEntries)]
-    async fn purge(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
+
 }
 
 pub(crate) struct Io {
@@ -144,7 +136,11 @@ impl Errors for Session {
 impl Versions for Session {
     async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, JsValue> {
         let request = serde_json::json!({"entryId": id, "before": before, "limit": limit});
-        decode(self.socket.versions(encode(&request)?).await?)
+        decode(
+            self.socket
+                .request(SocketRequest::Versions, encode(&request)?)
+                .await?,
+        )
     }
 }
 
@@ -157,12 +153,18 @@ impl Restore for Session {
     // A malformed acknowledgement may follow a committed write. Transport
     // failures still propagate without resubmitting or requesting a pull.
     async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, JsValue> {
-        let reply = self.socket.one(encode(payload)?).await?;
+        let reply = self
+            .socket
+            .request(SocketRequest::Restore, encode(payload)?)
+            .await?;
         Ok(decode(reply).ok())
     }
 
     async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, JsValue> {
-        let reply = self.socket.batch(encode(&payloads)?).await?;
+        let reply = self
+            .socket
+            .request(SocketRequest::RestoreMany, encode(&payloads)?)
+            .await?;
         Ok(decode::<Batch<Reply>>(reply)
             .ok()
             .map(|batch| batch.results))
@@ -330,7 +332,7 @@ impl SyncRuntime {
             let io = run.io.history();
             run.session(true, async |socket| {
                 let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
-                let page: DeletedPage<Deleted> = decode(socket.deleted_page(encode(&request)?).await?)?;
+                let page: DeletedPage<Deleted> = decode(socket.request(SocketRequest::Deleted, encode(&request)?).await?)?;
                 encode(&DeletedPage {
                     entries: deleted(&io, page.entries).await?,
                     has_more: page.has_more,
@@ -383,7 +385,7 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             run.session(true, async |socket| {
                 let requested = decode::<Vec<Entry>>(entries.clone())?;
-                let reply = socket.purge(entries).await?;
+                let reply = socket.request(SocketRequest::Purge, entries).await?;
                 let replies = decode::<Batch<PurgeReply>>(reply)
                     .ok()
                     .map(|batch| batch.results);

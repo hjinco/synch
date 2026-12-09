@@ -5,7 +5,7 @@ import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
+import { SyncRealtimeError } from "../realtime-contracts";
 import { SyncBlobUploadError, type SyncBlobClient } from "../remote/transfer/blob-client";
 import type { PendingMutationRow } from "../store/records";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
@@ -75,7 +75,7 @@ export function pushHost(deps: PushDeps) {
       deps.onConflict?.({ entryId, op, originalPath, conflictPath });
     },
     concurrency: deps.prepareConcurrency,
-    authorize: async (_session: SyncRealtimeSession) => (await deps.getSyncToken()).vaultId,
+    authorize: async () => (await deps.getSyncToken()).vaultId,
     blocked: () => deps.onBlockedSyncFilesChange?.(),
     writer: mutationIO(deps),
     timer(ms: number) {

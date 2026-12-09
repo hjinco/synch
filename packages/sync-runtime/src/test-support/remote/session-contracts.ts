@@ -1,0 +1,86 @@
+import type { SessionHandle } from "../../remote/realtime/client";
+import type {
+  RestoreEntryVersionPayload,
+  PurgeDeletedEntryPayload,
+  EntryVersionPageCursor,
+  DeletedEntryPageCursor,
+  EntryVersionsResponse,
+  DeletedEntriesResponse,
+  EntryVersionRestoredResponse,
+  EntryVersionsRestoredResponse,
+  DeletedEntriesPurgedResponse,
+} from "../../history-contracts";
+import type { ListEntryStatesRequest, ListEntryStatesResponse } from "../../pull-contracts";
+import type { PresenceSelection } from "../../realtime-contracts";
+
+export interface CommitMutationPayload {
+  mutationId: string;
+  entryId: string;
+  op: "upsert" | "delete";
+  baseRevision: number;
+  blobId: string | null;
+  encryptedMetadata: string;
+}
+
+export interface CommitAcceptedResult {
+  cursor: number;
+  entryId: string;
+  revision: number;
+}
+
+export type CommitMutationBatchResult =
+  | ({
+      status: "accepted";
+      mutationId: string;
+    } & CommitAcceptedResult)
+  | {
+      status: "rejected";
+      mutationId: string;
+      entryId: string;
+      code: string;
+      message: string;
+      expectedBaseRevision?: number;
+      receivedBaseRevision?: number;
+    };
+
+export interface CommitMutationsResult {
+  cursor: number;
+  results: CommitMutationBatchResult[];
+}
+
+export interface SyncRealtimeSession extends SessionHandle {
+  serverCursor: number;
+  storageUsedBytes: number;
+  storageLimitBytes: number;
+  maxFileSizeBytes: number;
+  /** Whether the server advertised support for ephemeral presence messages. */
+  presenceSupported?: boolean;
+  watchStorageStatus(): void;
+  unwatchStorageStatus(): void;
+  watchPresence(entryIds: string[]): void;
+  unwatchPresence(): void;
+  updatePresence(entryId: string, selection: PresenceSelection): void;
+  clearPresence(): void;
+  listEntryStates(input: ListEntryStatesRequest): Promise<ListEntryStatesResponse>;
+  listEntryVersions(input: {
+    entryId: string;
+    before: EntryVersionPageCursor | null;
+    limit: number;
+  }): Promise<EntryVersionsResponse>;
+  listDeletedEntries(input: {
+    before: DeletedEntryPageCursor | null;
+    limit: number;
+  }): Promise<DeletedEntriesResponse>;
+  restoreEntryVersion(
+    input: RestoreEntryVersionPayload,
+  ): Promise<EntryVersionRestoredResponse>;
+  restoreEntryVersions(
+    input: RestoreEntryVersionPayload[],
+  ): Promise<EntryVersionsRestoredResponse>;
+  purgeDeletedEntries(
+    input: PurgeDeletedEntryPayload[],
+  ): Promise<DeletedEntriesPurgedResponse>;
+  detachLocalVault(): Promise<void>;
+  commitMutations(mutations: CommitMutationPayload[]): Promise<CommitMutationsResult>;
+  close(): void;
+}

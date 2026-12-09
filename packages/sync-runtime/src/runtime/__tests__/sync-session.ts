@@ -2,7 +2,7 @@ import type { TestCommit } from "./helpers";
 import { onTestFinished, vi } from "vitest";
 import type { SyncConflictPolicy } from "../../rules/types";
 import { encryptedBlobs, remotePages, type createVaultAdapter } from "../../test-support/scenarios/pull";
-import type { SyncRealtimeSession } from "../../realtime-contracts";
+import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";

@@ -7,7 +7,7 @@ import { decryptSyncBlob } from "../../crypto/crypto";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
 import { testEvents } from "../../test-support/events";
-import type { CommitMutationPayload } from "../../realtime-contracts";
+import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
 import { createPushSession, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 

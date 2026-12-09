@@ -294,7 +294,7 @@ use sync_runtime::pull::Marker;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch, js_name = getCursor)]
-    pub(crate) async fn cursor(this: &Store) -> Result<JsValue, JsValue>;
+    async fn read_cursor(this: &Store) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = setCursor)]
     pub(crate) async fn checkpoint(this: &Store, cursor: f64) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name = deferredFiles)]
@@ -313,6 +313,18 @@ extern "C" {
 }
 
 impl Store {
+    // Check the stored cursor before it enters a handshake or a sync request.
+    pub(crate) async fn cursor(&self) -> Result<u64, JsValue> {
+        self.read_cursor()
+            .await?
+            .as_f64()
+            .filter(|n| {
+                n.fract() == 0.0 && (0.0..=sync_runtime::MAX_SAFE_INTEGER as f64).contains(n)
+            })
+            .map(|n| n as u64)
+            .ok_or_else(|| js_sys::Error::new("Invalid unsigned integer from the host").into())
+    }
+
     pub(crate) async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
         match self.deferred_files() {
             Some(files) => decode(files.list().await?),

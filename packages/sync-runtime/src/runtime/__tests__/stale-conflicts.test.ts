@@ -3,8 +3,8 @@ import { it } from "../../test-support/memory/store-test";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import type { CommitMutationPayload } from "../../realtime-contracts";
-import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
+import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
+import { wireRuntime, replyToRequest } from "../../remote/realtime/__tests__/helpers";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
 import { getRemoteStateById } from "../../test-support/entries";
@@ -17,9 +17,13 @@ describe("Push stale revisions", () => {
       mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
       baseRevision: 9, blobId: null, hash: null,
     });
-    const { socket, session } = await openRealtimeSession();
+    const errors: unknown[] = [];
+    const { runtime, sockets } = wireRuntime(store, { onSyncError: error => { errors.push(error); } });
     try {
-      const push = createPushService(store).pushNow(session);
+      await runtime.startAutoSync();
+      runtime.notifyLocalChange();
+      const push = runtime.flushDebouncedPushAndWaitForInFlight();
+      const socket = sockets[0]!;
       await expect.poll(() => socket.sent.length).toBe(2);
       await replyToRequest(socket, {
         type: "commit_mutations_committed", cursor: 0,
@@ -29,10 +33,11 @@ describe("Push stale revisions", () => {
           expectedBaseRevision: "10", receivedBaseRevision: "9",
         }],
       });
-      await expect(push).rejects.toMatchObject({ code: "stale_revision" });
+      await push;
+      expect(errors).toContainEqual(expect.objectContaining({ code: "stale_revision" }));
       expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
     } finally {
-      session.close();
+      await runtime.dispose();
     }
   });
 

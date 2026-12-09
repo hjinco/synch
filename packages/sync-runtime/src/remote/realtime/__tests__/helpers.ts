@@ -1,18 +1,11 @@
-import { expect } from "vitest";
+import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
+import { testPlatform, testSessionRuntime } from "../../../test-support/platform";
+import { createSyncRuntime } from "../../../runtime/host";
+import type { SyncStore } from "../../../store/ports";
+import { expect, onTestFinished } from "vitest";
 import { SyncRealtimeClient } from "../client";
-import type { CommitMutationPayload, SyncRealtimeCallbacks, SyncRealtimeSession } from "../../../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../../../realtime-contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "../protocol";
-
-export function createMutation(): CommitMutationPayload {
-  return {
-    mutationId: "mutation-1",
-    entryId: "entry-1",
-    op: "upsert",
-    baseRevision: 0,
-    blobId: "blob-1",
-    encryptedMetadata: "metadata",
-  };
-}
 
 export function realtimeCallbacks(overrides: Partial<SyncRealtimeCallbacks> = {}): SyncRealtimeCallbacks {
   return {
@@ -37,7 +30,7 @@ export async function openRealtimeSession(
     helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
     helloPresenceSupported?: boolean | "omitted";
   } = {},
-): Promise<{ socket: MockWebSocket; session: SyncRealtimeSession }> {
+) {
   const socket = input.socket ?? new MockWebSocket();
   const client = new SyncRealtimeClient(
     { create: () => socket },
@@ -72,11 +65,20 @@ export async function openRealtimeSession(
   });
 
   input.afterHello?.(socket);
-  return { socket, session: await openPromise };
+  const transport = await openPromise;
+  const store = createTestSyncStore();
+  let status: { storageUsedBytes: number; storageLimitBytes: number } | null = null;
+  const session = testSessionRuntime({}, testPlatform({ setStorageStatus: value => { status = value; } }), {
+    openSession: async () => transport,
+  });
+  session.setStore(store);
+  onTestFinished(async () => { await session.dispose(); await store.close(); });
+  await session.startAutoSync();
+  return { socket, session, storage() { session.setStorageStatusWatching(true); return status; } };
 }
 
 export async function waitForSentMessage(socket: MockWebSocket, index: number): Promise<void> {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     if (socket.sent.length > index) {
       return;
     }
@@ -91,6 +93,8 @@ type Listener<K extends keyof SyncSocketEvents> = (event: SyncSocketEvents[K]) =
 
 export class MockWebSocket implements SyncSocket {
   readonly sent: string[] = [];
+  closed = false;
+  onSend?: (frame: Record<string, unknown>) => void;
   failNextSend = false;
   private readonly listeners: { [K in keyof SyncSocketEvents]: Set<Listener<K>> } = {
     open: new Set(), message: new Set(), error: new Set(), close: new Set(),
@@ -111,9 +115,11 @@ export class MockWebSocket implements SyncSocket {
     }
 
     this.sent.push(data);
+    this.onSend?.(JSON.parse(data));
   }
 
   close(): void {
+    this.closed = true;
     this.emit("close", { code: 1000, reason: "" });
   }
 
@@ -147,4 +153,29 @@ export async function replyToRequest(
   const sent = socket.sentMessageAt(1);
   if (expectedRequest) expect(sent).toMatchObject(expectedRequest);
   socket.emitMessage({ ...response, requestId: sent.requestId });
+}
+
+/** Exercise the production client, including isolated history sessions. */
+export function wireRuntime(store: SyncStore, overrides: Parameters<typeof testPlatform>[0] = {}) {
+  const sockets: MockWebSocket[] = [];
+  const runtime = createSyncRuntime(testPlatform({
+    ...overrides,
+    createWebSocket() {
+      const socket = new MockWebSocket();
+      sockets.push(socket);
+      socket.onSend = frame => {
+        if (frame.type === "hello") socket.emitMessage({
+          type: "hello_ack", requestId: frame.requestId, cursor: frame.lastKnownCursor,
+          policy: { storageLimitBytes: 1000000, maxFileSizeBytes: 300000 },
+          storageStatus: { storageUsedBytes: 0, storageLimitBytes: 1000000 },
+          presenceSupported: true,
+        });
+      };
+      queueMicrotask(() => socket.emit("open", undefined));
+      return socket;
+    },
+  }));
+  runtime.setStore(store);
+  onTestFinished(() => runtime.dispose());
+  return { runtime, sockets };
 }

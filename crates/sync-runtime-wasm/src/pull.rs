@@ -1,3 +1,4 @@
+use sync_runtime::realtime::Request as SocketRequest;
 mod content;
 mod execute;
 
@@ -11,7 +12,6 @@ use sync_runtime::pull::*;
 use sync_runtime::store::Query;
 use sync_runtime::{coordinator::Coordinator, local::events::Outcome};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
     JSON::parse(&serde_json::to_string(value).map_err(|_| Error::new("Invalid pull write"))?)
@@ -60,8 +60,6 @@ extern "C" {
     pub(crate) fn recovery(this: &Host) -> crate::recovery::RecoveryHost;
     #[wasm_bindgen(method, getter)]
     fn files(this: &Host) -> content::ContentHost;
-    #[wasm_bindgen(method, catch, js_name = listEntryStates)]
-    fn list_page(this: &Socket, request: JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method)]
     fn behind(this: &Host) -> JsValue;
     #[wasm_bindgen(method)]
@@ -237,10 +235,7 @@ impl Store for Io {
             .await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
-        #[derive(serde::Deserialize)]
-        struct Cursor(#[serde(deserialize_with = "sync_runtime::safe_integer")] u64);
-        let Cursor(cursor) = decode(self.store.cursor().await?)?;
-        Ok(cursor)
+        self.store.cursor().await
     }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
         self.policy.check("pull")?;
@@ -273,7 +268,7 @@ host_methods!(Host, Io::host, Listing {
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
         let page = self.policy.checked("pull", async || {
-            JsFuture::from(self.session.socket.list_page(encode(request)?)?).await
+            self.session.socket.request(SocketRequest::States, encode(request)?).await
         }).await?;
         check_sizes(&page)?;
         decode(page)

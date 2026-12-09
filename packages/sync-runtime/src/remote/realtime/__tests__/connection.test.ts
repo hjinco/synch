@@ -3,7 +3,6 @@ import frames from "../../../../fixtures/realtime.json";
 import { SyncRealtimeClient } from "../client";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../realtime-contracts";
 import {
-  createMutation,
   MockWebSocket,
   openRealtimeSession,
   realtimeCallbacks,
@@ -12,6 +11,23 @@ import {
 } from "./helpers";
 
 describe("SyncRealtimeClient connection health", () => {
+  it("uses the negotiated URL, protocols and stored cursor and aborts a pending hello", async () => {
+    const socket = new MockWebSocket();
+    const create = vi.fn(() => socket);
+    const controller = new AbortController();
+    const opening = new SyncRealtimeClient({ create }).openSession(
+      frames.apiBaseUrl,
+      { vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" },
+      frames.hello.lastKnownCursor, realtimeCallbacks(), controller.signal,
+    );
+    expect(create).toHaveBeenCalledWith(frames.url, frames.protocols);
+    socket.emit("open", undefined);
+    await waitForSentMessage(socket, 0);
+    expect(socket.sentMessageAt(0)).toEqual(frames.hello);
+    controller.abort();
+    await expect(opening).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+  });
+
   it("settles a reply delivered synchronously by send and cancels its deadline", async () => {
     vi.useFakeTimers();
     const { socket, session } = await openRealtimeSession();
@@ -20,21 +36,21 @@ describe("SyncRealtimeClient connection health", () => {
       send(data);
       socket.emitMessage({ type: "local_vault_detached", requestId: socket.sentMessageAt(1).requestId });
     };
-    await expect(session.detachLocalVault()).resolves.toBeUndefined();
+    await expect(session.detachLocalVaultFromServer()).resolves.toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
-    session.close();
+    session.stopAutoSync();
   });
 
   it("allows a push callback to close the session while a request is being sent", async () => {
     vi.useFakeTimers();
     const { socket, session } = await openRealtimeSession({
       clientOptions: { heartbeatIntervalMs: 10 },
-      callbacks: { onCursorAdvanced: () => session.close() },
+      callbacks: { onCursorAdvanced: () => session.stopAutoSync() },
     });
     socket.send = () => socket.emitMessage(frames.push);
-    await expect(session.detachLocalVault()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
     expect(vi.getTimerCount()).toBe(0);
-    await expect(session.detachLocalVault()).rejects.toThrow("not connected");
+    expect(session.active()).toBe(false);
   });
 
   it("rejects all pending work and detaches on a mismatched heartbeat reply", async () => {
@@ -45,7 +61,7 @@ describe("SyncRealtimeClient connection health", () => {
       clientOptions: { heartbeatIntervalMs: 10 },
       callbacks: { onError, onClose },
     });
-    const pending = session.detachLocalVault();
+    const pending = session.detachLocalVaultFromServer();
     await vi.advanceTimersByTimeAsync(10);
     socket.emitMessage({ type: "local_vault_detached", requestId: "heartbeat" });
     await expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
@@ -87,7 +103,8 @@ describe("SyncRealtimeClient connection health", () => {
       callbacks: { onClose, onError },
     });
     await vi.advanceTimersByTimeAsync(10);
-    const failed = expect(session.detachLocalVault()).rejects.toMatchObject({ code: "local_vault_replaced" });
+    const failed = expect(session.detachLocalVaultFromServer()).rejects.toMatchObject({ code: "local_vault_replaced" });
+    await waitForSentMessage(socket, 2);
     socket.emitMessage({ type: "session_error", code: "local_vault_replaced", message: "replaced" });
     await failed;
     socket.emit("close", { code: 4409, reason: "replaced" });
@@ -97,31 +114,28 @@ describe("SyncRealtimeClient connection health", () => {
   });
 
   it("keeps a policy push delivered immediately after hello", async () => {
-    const { session } = await openRealtimeSession({
+    const { session, storage } = await openRealtimeSession({
       afterHello: socket => socket.emitMessage({
         type: "policy_updated",
         policy: { storageLimitBytes: 60, maxFileSizeBytes: 20 },
         storageStatus: { storageUsedBytes: 10, storageLimitBytes: 50 },
       }),
     });
-    expect(session.storageUsedBytes).toBe(10);
-    expect(session.storageLimitBytes).toBe(60);
-    expect(session.maxFileSizeBytes).toBe(20);
-    session.close();
+    expect(storage()).toEqual({ storageUsedBytes: 10, storageLimitBytes: 60 });
+    session.stopAutoSync();
   });
 
   it("rejects malformed policy pushes without replacing the current limits", async () => {
     const onError = vi.fn();
-    const { socket, session } = await openRealtimeSession({ callbacks: { onError } });
+    const { socket, session, storage } = await openRealtimeSession({ callbacks: { onError } });
     socket.emitMessage({
       type: "policy_updated", policy: { storageLimitBytes: 1 },
       storageStatus: { storageUsedBytes: 0 },
     });
     socket.emitMessage({ type: "storage_status_updated", storageStatus: { storageUsedBytes: 42 } });
     expect(onError).toHaveBeenCalledOnce();
-    expect(session.storageUsedBytes).toBe(42);
-    expect(session.storageLimitBytes).toBe(100_000_000);
-    session.close();
+    expect(storage()).toEqual({ storageUsedBytes: 42, storageLimitBytes: 100000000 });
+    session.stopAutoSync();
   });
 
   it.each([1013, 4403])("reports repair pauses over websocket (%i)", async (code) => {
@@ -129,7 +143,7 @@ describe("SyncRealtimeClient connection health", () => {
     const { socket, session } = await openRealtimeSession({ callbacks: { onError } });
     socket.emit("close", { code, reason: "sync paused for vault repair" });
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "sync_paused" }));
-    session.close();
+    session.stopAutoSync();
   });
 
   it("ignores non-text frames and detaches listeners on close", async () => {
@@ -140,18 +154,16 @@ describe("SyncRealtimeClient connection health", () => {
     expect(onError).toHaveBeenCalledOnce();
     socket.emitMessage(frames.push);
     expect(onCursorAdvanced).toHaveBeenCalledWith(frames.push.cursor);
-    session.close();
+    session.stopAutoSync();
     socket.emitMessage(frames.push);
     expect(onCursorAdvanced).toHaveBeenCalledOnce();
   });
 
-  it("exposes the server storage and file size policy from hello acknowledgement", async () => {
-    const { session } = await openRealtimeSession();
+  it("uses the server storage policy from hello acknowledgement", async () => {
+    const { session, storage } = await openRealtimeSession();
 
-    expect(session.maxFileSizeBytes).toBe(3_000_000);
-    expect(session.storageUsedBytes).toBe(24_300_000);
-    expect(session.storageLimitBytes).toBe(100_000_000);
-    session.close();
+    expect(storage()).toEqual({ storageUsedBytes: 24300000, storageLimitBytes: 100000000 });
+    session.stopAutoSync();
   });
 
   it("rejects the handshake and closes the socket when hello_ack omits the policy", async () => {
@@ -165,7 +177,7 @@ describe("SyncRealtimeClient connection health", () => {
   it("updates the active session policy from realtime policy updates", async () => {
     const policies: unknown[] = [];
     const storageStatuses: unknown[] = [];
-    const { socket, session } = await openRealtimeSession({
+    const { socket, session, storage } = await openRealtimeSession({
       callbacks: {
         onPolicyUpdated(policy, storageStatus) {
           policies.push(policy);
@@ -180,12 +192,10 @@ describe("SyncRealtimeClient connection health", () => {
       storageStatus: { storageUsedBytes: 25_000_000, storageLimitBytes: 50_000_000 },
     });
 
-    expect(session.maxFileSizeBytes).toBe(5_000_000);
-    expect(session.storageUsedBytes).toBe(25_000_000);
-    expect(session.storageLimitBytes).toBe(1_000_000_000);
+    expect(storage()).toEqual({ storageUsedBytes: 25000000, storageLimitBytes: 1000000000 });
     expect(policies).toEqual([{ storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 }]);
     expect(storageStatuses).toEqual([{ storageUsedBytes: 25_000_000, storageLimitBytes: 1_000_000_000 }]);
-    session.close();
+    session.stopAutoSync();
   });
 
   it("rejects pending requests and closes the session when a request times out", async () => {
@@ -203,11 +213,11 @@ describe("SyncRealtimeClient connection health", () => {
       },
     });
 
-    const commitPromise = session.commitMutations([createMutation()]);
-    const commitExpectation = expect(commitPromise).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
+    const pending = session.detachLocalVaultFromServer();
+    const failure = expect(pending).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
     await vi.advanceTimersByTimeAsync(100);
 
-    await commitExpectation;
+    await failure;
     expect(errors).toEqual([]);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -225,9 +235,9 @@ describe("SyncRealtimeClient connection health", () => {
     });
 
     socket.failNextSend = true;
-    const commitPromise = session.commitMutations([createMutation()]);
+    const pending = session.detachLocalVaultFromServer();
 
-    await expect(commitPromise).rejects.toThrow("send failed");
+    await expect(pending).rejects.toThrow("send failed");
     expect(errors).toEqual([]);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -244,10 +254,11 @@ describe("SyncRealtimeClient connection health", () => {
       },
     });
 
-    const commitPromise = session.commitMutations([createMutation()]);
+    const pending = session.detachLocalVaultFromServer();
+    await waitForSentMessage(socket, 1);
     socket.emit("close", { code: 4409, reason: "superseded by newer connection" });
 
-    await expect(commitPromise).rejects.toMatchObject({
+    await expect(pending).rejects.toMatchObject({
       code: "local_vault_replaced",
       message: "superseded by newer connection",
     });
@@ -310,7 +321,7 @@ describe("SyncRealtimeClient connection health", () => {
 
     expect(errors).toEqual([]);
     expect(onClose).not.toHaveBeenCalled();
-    session.close();
+    session.stopAutoSync();
   });
 
   it("does not replace an outstanding heartbeat or extend its deadline", async () => {
@@ -331,10 +342,10 @@ describe("SyncRealtimeClient connection health", () => {
   it("detaches the local vault over the realtime control channel", async () => {
     const { socket, session } = await openRealtimeSession();
 
-    const detachPromise = session.detachLocalVault();
+    const detachPromise = session.detachLocalVaultFromServer();
     await replyToRequest(socket, { type: "local_vault_detached" }, { type: "detach_local_vault" });
 
     await expect(detachPromise).resolves.toBeUndefined();
-    session.close();
+    session.stopAutoSync();
   });
 });

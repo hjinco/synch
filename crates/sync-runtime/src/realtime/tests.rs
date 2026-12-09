@@ -179,3 +179,20 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
     update["selection"]["head"]["line"] = json!(-1);
     assert_eq!(receive(&mut s, &update), Event::Ignore);
 }
+
+#[test]
+fn failed_restore_leaves_concurrent_batch_pending() {
+    let mut s = connected();
+    let single = s.begin(Request::Restore, 2).unwrap();
+    let batch = s.begin(Request::RestoreMany, 3).unwrap();
+    assert!(matches!(
+        s.receive("entry_restore_failed", Some(&single.id), || json!({"code":"not_found","message":"missing"})),
+        Event::Reply(2, Err(Fault::Server { code, .. })) if code == "not_found"
+    ));
+    assert_eq!(
+        s.receive("entry_versions_restored", Some(&batch.id), || panic!(
+            "copied batch"
+        )),
+        Event::Reply(3, Ok(Request::RestoreMany))
+    );
+}

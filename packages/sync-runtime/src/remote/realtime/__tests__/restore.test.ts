@@ -1,109 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { expect } from "vitest";
+import { it } from "../../../test-support/memory/store-test";
 import { SyncRealtimeError } from "../../../realtime-contracts";
-import { openRealtimeSession, replyToRequest } from "./helpers";
+import { wireRuntime } from "./helpers";
 
-const restoreRequest = {
-  entryId: "entry-1",
-  versionId: "version-1",
-  baseRevision: 2,
-  op: "upsert",
-  blobId: "blob-1",
-  encryptedMetadata: "ciphertext",
-} as const;
-
-describe("SyncRealtimeClient restore", () => {
-  it("routes restore failures to the pending request", async () => {
-    const errors: Error[] = [];
-    const { socket, session } = await openRealtimeSession({
-      callbacks: {
-        onError(error) {
-          errors.push(error);
-        },
-      },
+it.for([true, false])("routes a purge reply to its caller (accepted=%s)", async (accepted, { store }) => {
+  const errors: unknown[] = [];
+  const { runtime, sockets } = wireRuntime(store, { onSyncError: error => { errors.push(error); } });
+  const entries = [{ entryId: "entry-1", revision: 3 }];
+  const pending = runtime.purgeDeletedEntries(entries);
+  await expect.poll(() => sockets[0]?.sent.length).toBe(2);
+  const socket = sockets[0]!;
+  const request = socket.sentMessageAt(1);
+  expect(request).toMatchObject({ type: "purge_deleted_entries", entries });
+  if (accepted) {
+    socket.emitMessage({
+      type: "deleted_entries_purged", requestId: request.requestId,
+      results: [{ status: "accepted", entryId: "entry-1" }],
     });
-
-    const restorePromise = session.restoreEntryVersion(restoreRequest);
-    await replyToRequest(
-      socket,
-      { type: "entry_restore_failed", code: "not_found", message: "requested revision was not found" },
-      { ...restoreRequest, type: "restore_entry_version" },
-    );
-
-    await expect(restorePromise).rejects.toBeInstanceOf(SyncRealtimeError);
-    await expect(restorePromise).rejects.toMatchObject({ code: "not_found" });
-    expect(errors).toEqual([]);
-  });
-
-  it("sends restore batches and returns per-entry results", async () => {
-    const { socket, session } = await openRealtimeSession();
-
-    const restorePromise = session.restoreEntryVersions([restoreRequest]);
-    await replyToRequest(
-      socket,
-      {
-        type: "entry_versions_restored",
-        cursor: 4,
-        results: [
-          {
-            status: "accepted",
-            entryId: "entry-1",
-            restoredFromVersionId: "version-1",
-            restoredFromRevision: 1,
-            cursor: 4,
-            revision: 3,
-          },
-        ],
-      },
-      { type: "restore_entry_versions", restores: [restoreRequest] },
-    );
-
-    await expect(restorePromise).resolves.toEqual({
-      cursor: 4,
-      results: [
-        {
-          status: "accepted",
-          entryId: "entry-1",
-          restoredFromVersionId: "version-1",
-          restoredFromRevision: 1,
-          cursor: 4,
-          revision: 3,
-        },
-      ],
+    await expect(pending).resolves.toEqual({ purged: 1, failures: [] });
+  } else {
+    socket.emitMessage({
+      type: "deleted_entries_purge_failed", requestId: request.requestId,
+      code: "purge_failed", message: "purge failed",
     });
-  });
-
-  it("sends deleted entry purge batches and returns per-entry results", async () => {
-    const { socket, session } = await openRealtimeSession();
-
-    const purgePromise = session.purgeDeletedEntries([{ entryId: "entry-1", revision: 3 }]);
-    await replyToRequest(
-      socket,
-      { type: "deleted_entries_purged", results: [{ status: "accepted", entryId: "entry-1" }] },
-      { type: "purge_deleted_entries", entries: [{ entryId: "entry-1", revision: 3 }] },
-    );
-
-    await expect(purgePromise).resolves.toEqual({ results: [{ status: "accepted", entryId: "entry-1" }] });
-  });
-
-  it("routes deleted entry purge failures to the pending request", async () => {
-    const errors: Error[] = [];
-    const { socket, session } = await openRealtimeSession({
-      callbacks: {
-        onError(error) {
-          errors.push(error);
-        },
-      },
-    });
-
-    const purgePromise = session.purgeDeletedEntries([{ entryId: "entry-1", revision: 3 }]);
-    await replyToRequest(socket, {
-      type: "deleted_entries_purge_failed",
-      code: "purge_failed",
-      message: "purge failed",
-    });
-
-    await expect(purgePromise).rejects.toBeInstanceOf(SyncRealtimeError);
-    await expect(purgePromise).rejects.toMatchObject({ code: "purge_failed" });
-    expect(errors).toEqual([]);
-  });
+    await expect(pending).rejects.toBeInstanceOf(SyncRealtimeError);
+    await expect(pending).rejects.toMatchObject({ code: "purge_failed" });
+  }
+  expect(errors).toEqual([]);
 });

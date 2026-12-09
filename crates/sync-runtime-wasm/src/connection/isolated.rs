@@ -1,6 +1,7 @@
-use super::{AbortController, Run, Signal, Socket, SyncRuntime, decode};
+use super::{AbortController, Run, Signal, Socket, SyncRuntime};
 use js_sys::{Error, Promise};
 use std::{cell::RefCell, rc::Rc};
+use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::scheduler::{
     connection::{Events, Isolated, IsolatedSessions, isolated},
     lifecycle::Replica,
@@ -107,7 +108,7 @@ impl Isolated for Session {
         self.run.app.token().await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
-        decode(self.run.store()?.cursor().await?)
+        self.run.store()?.cursor().await
     }
     async fn open(
         &self,
@@ -176,12 +177,6 @@ impl SyncRuntime {
         }))
     }
 }
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(method, catch, js_name=detachLocalVault)]
-    async fn detach_local_vault(this: &Socket) -> Result<(), JsValue>;
-}
-
 impl Run {
     pub(crate) async fn session<T>(
         &self,
@@ -200,8 +195,13 @@ impl SyncRuntime {
     pub fn detach_local_vault(&self) -> Promise {
         self.session_promise(async |run| {
             sync_runtime::SessionHost::cancel_history(&run);
-            run.session(false, async |socket| socket.detach_local_vault().await)
-                .await?;
+            run.session(false, async |socket| {
+                socket
+                    .request(SocketRequest::Detach, JsValue::UNDEFINED)
+                    .await
+                    .map(drop)
+            })
+            .await?;
             Ok(JsValue::UNDEFINED)
         })
     }

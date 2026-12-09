@@ -53,7 +53,7 @@ describe("Pull paging", () => {
   });
 
   it.for([
-    ["blobSize", Number.NaN, "invalid blob size"],
+    ["blobSize", -1, "invalid blob size"],
     ["targetCursor", 2 ** 53, "Invalid pull data"],
     ["updatedSeq", 2 ** 53, "Invalid pull data"],
   ] as const)("reports invalid %s without writing files or advancing the cursor", async ([field, value, message], { store }) => {
@@ -74,7 +74,7 @@ describe("Pull paging", () => {
     await store.setCursor(2 ** 53);
     const session = await remotePage(1, [{ ...testFile("note"), text: "body" }]);
     const vault = createVaultAdapter();
-    await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("Invalid pull data");
+    await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("Invalid unsigned integer");
     expect(vault.writes).toEqual([]);
   });
 

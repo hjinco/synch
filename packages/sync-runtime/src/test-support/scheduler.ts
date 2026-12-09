@@ -1,9 +1,7 @@
 import { testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
-import type {
-  SyncRealtimeCallbacks,
-  SyncRealtimeSession,
-} from "../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../realtime-contracts";
+import type { SyncRealtimeSession } from "./remote/session-contracts";
 import type { SyncStore } from "../store/ports";
 import { scanHost, type ScanDeps } from "../host/local";
 import { pullHost } from "../host/downloads";
@@ -21,7 +19,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
   getApiBaseUrl?: SyncRuntimeDeps["getApiBaseUrl"];
   getSyncToken?: SyncRuntimeDeps["getSyncToken"];
-  realtimeClient: Pick<SyncRealtimeClient, "openSession">;
+  realtimeClient: { openSession(...args: Parameters<SyncRealtimeClient["openSession"]>): Promise<SyncRealtimeSession> };
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
   reconnectMaxDelayMs?: number;
@@ -127,13 +125,13 @@ export function createAutoLoop(
     blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
   });
   const client = overrides.realtimeClient ?? createRealtimeClient();
-  // Instrument only the test socket. Preserve the original session for hook assertions.
-  const originals = new WeakMap<SyncRealtimeSession, SyncRealtimeSession>();
+  let current: SyncRealtimeSession | undefined;
   const loop = scheduledRuntime({
     ...overrides,
     realtimeClient: {
       async openSession(...args) {
         const session = await client.openSession(...args);
+        current = session;
         if (!onPull) return session;
         const socket = new Proxy(session, {
           get(target, key) {
@@ -144,7 +142,6 @@ export function createAutoLoop(
             };
           },
         });
-        originals.set(socket, session);
         return socket;
       },
     },
@@ -155,9 +152,9 @@ export function createAutoLoop(
     pull,
     push: pushDeps ? push : {
       ...push,
-      async authorize(session) {
-        await onPush?.(originals.get(session) ?? session);
-        return push.authorize(session);
+      async authorize() {
+        if (current) await onPush?.(current);
+        return push.authorize();
       },
     },
   });

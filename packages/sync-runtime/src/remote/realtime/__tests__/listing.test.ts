@@ -1,150 +1,78 @@
-import { describe, expect, it } from "vitest";
-import { openRealtimeSession, replyToRequest } from "./helpers";
+import { expect } from "vitest";
+import { it } from "../../../test-support/memory/store-test";
+import { syncedEntry, testFile } from "../../../test-support/fixtures/sync";
+import { waitForSentMessage, wireRuntime } from "./helpers";
 
-describe("SyncRealtimeClient listing", () => {
-  it("routes reversed replies and keeps local-only fields off the wire", async () => {
-    const { socket, session } = await openRealtimeSession();
-    const input = { entryId: "a", before: null, limit: 1, localPath: "private.md", requestId: "override" };
-    const first = session.listEntryVersions(input);
-    const second = session.listEntryVersions({ ...input, entryId: "b" });
-    const a = socket.sentMessageAt(1);
-    const b = socket.sentMessageAt(2);
-    expect(a).toEqual({
-      type: "list_entry_versions", entryId: "a", before: null, limit: 1, requestId: expect.any(String),
+it("routes reversed history replies on the live socket and keeps vault paths off the wire", async ({ store }) => {
+  const { runtime, sockets } = wireRuntime(store);
+  for (const name of ["a", "b"]) {
+    await store.upsertEntry(syncedEntry({ ...testFile(name), revision: 3, hash: "hash" }));
+  }
+  await runtime.startAutoSync();
+  const pages = ["a", "b"].map(name => runtime.listEntryVersionsForPath(testFile(name).path, null, 1));
+  const socket = sockets[0]!;
+  await waitForSentMessage(socket, 2);
+  const requests = [socket.sentMessageAt(1), socket.sentMessageAt(2)];
+  expect(new Set(requests.map(r => r.requestId)).size).toBe(2);
+  for (const request of requests.reverse()) {
+    expect(request).toEqual({
+      type: "list_entry_versions", entryId: expect.stringMatching(/^entry-[ab]$/),
+      before: null, limit: 1, requestId: expect.any(String),
     });
-    expect(a.requestId).not.toBe("override");
-    for (const request of [b, a]) {
-      socket.emitMessage({
-        type: "entry_versions_listed", requestId: request.requestId, entryId: request.entryId,
-        versions: [], hasMore: false, nextBefore: null, extra: true,
-      });
-    }
-    for (const [entryId, pending] of [["a", first], ["b", second]] as const) {
-      await expect(pending).resolves.toEqual({ entryId, versions: [], hasMore: false, nextBefore: null });
-    }
-    session.close();
+    socket.emitMessage({
+      type: "entry_versions_listed", requestId: request.requestId, entryId: request.entryId,
+      versions: [], hasMore: false, nextBefore: null, extra: true,
+    });
+  }
+  expect(await Promise.all(pages)).toMatchObject([{ path: "Folder/a.md" }, { path: "Folder/b.md" }]);
+  expect(sockets).toHaveLength(1);
+});
+
+it("opens and closes an isolated socket for deleted history", async ({ store }) => {
+  const { runtime, sockets } = wireRuntime(store);
+  const before = { deletedAt: 10, entryId: "older" };
+  const page = runtime.listDeletedEntries(before, 25);
+  await expect.poll(() => sockets[0]?.sent.length).toBe(2);
+  const socket = sockets[0]!;
+  const request = socket.sentMessageAt(1);
+  expect(request).toMatchObject({ type: "list_deleted_entries", before, limit: 25 });
+  socket.emitMessage({ type: "deleted_entries_listed", requestId: request.requestId, entries: [], hasMore: false, nextBefore: null });
+  await expect(page).resolves.toMatchObject({ entries: [], hasMore: false });
+  expect(socket.closed).toBe(true);
+  expect(runtime.active()).toBe(false);
+});
+
+it("pulls a delta page over the live socket", async ({ store }) => {
+  const { runtime, sockets } = wireRuntime(store);
+  await runtime.startAutoSync();
+  const socket = sockets[0]!;
+  const pull = runtime.requestPull();
+  await expect.poll(() => socket.sent.length).toBe(2);
+  const request = socket.sentMessageAt(1);
+  expect(request).toMatchObject({ type: "list_entry_states", sinceCursor: 0 });
+  socket.emitMessage({
+    type: "entry_states_listed", requestId: request.requestId, targetCursor: 10,
+    totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
   });
+  await pull;
+  expect(await store.getCursor()).toBe(10);
+});
 
-  it("sends entry IDs when recovering old states", async () => {
-    const { socket, session } = await openRealtimeSession();
-    const pending = session.listEntryStates({
-      sinceCursor: 0, targetCursor: null, after: null, limit: 100, entryIds: ["old-entry"],
-    });
-    await replyToRequest(
-      socket,
-      {
-        type: "entry_states_listed",
-        targetCursor: 100,
-        totalEntries: 0,
-        entries: [],
-        hasMore: false,
-        nextAfter: null,
-      },
-      { entryIds: ["old-entry"], sinceCursor: 0 },
-    );
-    await pending;
-    session.close();
+it("rejects an overflowing blob size before advancing the cursor", async ({ store }) => {
+  const errors: unknown[] = [];
+  const { runtime, sockets } = wireRuntime(store, {
+    onSyncError: error => { errors.push(error); },
   });
-
-  it("lists entry-state delta pages over the realtime session", async () => {
-    const { socket, session } = await openRealtimeSession();
-
-    const statesPromise = session.listEntryStates({
-      sinceCursor: 3,
-      targetCursor: null,
-      after: null,
-      limit: 100,
-    });
-    await replyToRequest(
-      socket,
-      {
-        type: "entry_states_listed",
-        targetCursor: 10,
-        totalEntries: 1,
-        hasMore: false,
-        nextAfter: null,
-        entries: [
-          {
-            entryId: "entry-1",
-            revision: 2,
-            blobId: "blob-1",
-            encryptedMetadata: "metadata",
-            deleted: false,
-            updatedSeq: 10,
-            updatedAt: 10,
-          },
-        ],
-      },
-      { type: "list_entry_states", sinceCursor: 3, targetCursor: null, after: null, limit: 100 },
-    );
-
-    await expect(statesPromise).resolves.toMatchObject({
-      targetCursor: 10,
-      totalEntries: 1,
-      hasMore: false,
-      entries: [{ entryId: "entry-1", updatedSeq: 10 }],
-    });
+  await runtime.startAutoSync();
+  const socket = sockets[0]!;
+  const pull = runtime.requestPull();
+  await waitForSentMessage(socket, 1);
+  const { requestId } = socket.sentMessageAt(1);
+  // JSON.stringify would replace Infinity with null.
+  socket.emit("message", {
+    data: `{"type":"entry_states_listed","requestId":${JSON.stringify(requestId)},"targetCursor":10,"totalEntries":1,"entries":[{"entryId":"bad","blobSize":1e400}],"hasMore":false,"nextAfter":null}`,
   });
-
-  it("lists entry history over the realtime session", async () => {
-    const { socket, session } = await openRealtimeSession();
-
-    const historyPromise = session.listEntryVersions({ entryId: "entry-1", before: null, limit: 100 });
-    await replyToRequest(
-      socket,
-      {
-        type: "entry_versions_listed",
-        entryId: "entry-1",
-        versions: [
-          {
-            versionId: "version-1",
-            sourceRevision: 2,
-            op: "upsert",
-            blobId: "blob-1",
-            encryptedMetadata: "metadata",
-            reason: "auto",
-            capturedAt: 4,
-          },
-        ],
-        hasMore: false,
-        nextBefore: null,
-      },
-      { type: "list_entry_versions", entryId: "entry-1", before: null, limit: 100 },
-    );
-
-    await expect(historyPromise).resolves.toMatchObject({
-      entryId: "entry-1",
-      hasMore: false,
-      versions: [{ sourceRevision: 2 }],
-    });
-  });
-
-  it("lists deleted entries over the realtime session", async () => {
-    const { socket, session } = await openRealtimeSession();
-
-    const deletedPromise = session.listDeletedEntries({
-      before: { deletedAt: 10, entryId: "entry-older-than" },
-      limit: 25,
-    });
-    await replyToRequest(
-      socket,
-      {
-        type: "deleted_entries_listed",
-        entries: [
-          { entryId: "entry-deleted", revision: 3, encryptedMetadata: "delete-metadata", deletedAt: 9 },
-        ],
-        hasMore: false,
-        nextBefore: null,
-      },
-      { type: "list_deleted_entries", before: { deletedAt: 10, entryId: "entry-older-than" }, limit: 25 },
-    );
-
-    await expect(deletedPromise).resolves.toEqual({
-      entries: [
-        { entryId: "entry-deleted", revision: 3, encryptedMetadata: "delete-metadata", deletedAt: 9 },
-      ],
-      hasMore: false,
-      nextBefore: null,
-    });
-  });
+  await pull;
+  expect(errors).toContainEqual(expect.objectContaining({ message: expect.stringContaining("invalid blob size") }));
+  expect(await store.getCursor()).toBe(0);
 });

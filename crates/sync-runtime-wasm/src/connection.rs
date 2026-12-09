@@ -1,10 +1,7 @@
 use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
-use crate::{
-    local::{decode, encode},
-    operations::SyncRuntime,
-};
+use crate::{local::decode, operations::SyncRuntime};
 use isolated::IsolatedEvents;
 pub(crate) use isolated::Lifetimes;
 use js_sys::Promise;
@@ -17,40 +14,18 @@ use wasm_bindgen_futures::future_to_promise;
 #[wasm_bindgen]
 extern "C" {
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./realtime-contracts').SyncRealtimeSession")]
-    pub type Socket;
-    #[wasm_bindgen(method,getter,js_name=serverCursor)]
-    fn cursor(this: &Socket) -> JsValue;
-    #[wasm_bindgen(method,getter,js_name=presenceSupported)]
-    fn supported(this: &Socket) -> Option<bool>;
-    #[wasm_bindgen(method, catch)]
-    fn close(this: &Socket) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=watchStorageStatus)]
-    fn watch_storage(this: &Socket) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=unwatchStorageStatus)]
-    fn unwatch_storage(this: &Socket) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=watchPresence)]
-    fn watch_presence(this: &Socket, ids: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=unwatchPresence)]
-    fn unwatch_presence(this: &Socket) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=updatePresence)]
-    fn update_presence(this: &Socket, id: &str, selection: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=clearPresence)]
-    fn clear_presence(this: &Socket) -> Result<(), JsValue>;
-
-    #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('./runtime/host').RuntimeHost")]
     pub type Io;
     #[wasm_bindgen(method, catch, js_name=getSyncToken)]
     async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn open(
+    #[wasm_bindgen(method,catch,js_name=open)]
+    async fn open_session(
         this: &Io,
         token: JsValue,
         cursor: f64,
         signal: &Signal,
         events: Option<IsolatedEvents>,
-    ) -> Result<Socket, JsValue>;
+    ) -> Result<JsValue, JsValue>;
     type AbortController;
     #[wasm_bindgen(constructor)]
     fn new() -> AbortController;
@@ -70,41 +45,21 @@ extern "C" {
     fn max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, getter, js_name=maxFileSizeBytes)]
-    pub(crate) fn file_limit(this: &Socket) -> JsValue;
-
 }
 
-impl connection::Socket for Socket {
-    type Error = JsValue;
-    type Selection = JsValue;
-    fn cursor(&self) -> Result<u64, JsValue> {
-        decode(self.cursor())
-    }
-    fn supports_presence(&self) -> bool {
-        self.supported() != Some(false)
-    }
-    fn close(&self) -> Result<(), JsValue> {
-        self.close()
-    }
-    fn storage(&self, watch: bool) -> Result<(), JsValue> {
-        if watch {
-            self.watch_storage()
-        } else {
-            self.unwatch_storage()
-        }
-    }
-    fn watch(&self, ids: Option<&[String]>) -> Result<(), JsValue> {
-        match ids {
-            Some(ids) => self.watch_presence(encode(ids)?),
-            None => self.unwatch_presence(),
-        }
-    }
-    fn publish(&self, update: Option<(&str, &JsValue)>) -> Result<(), JsValue> {
-        match update {
-            Some((id, selection)) => self.update_presence(id, selection),
-            None => self.clear_presence(),
-        }
+pub(crate) use crate::realtime::RealtimeSession as Socket;
+
+impl Io {
+    async fn open(
+        &self,
+        token: JsValue,
+        cursor: f64,
+        signal: &Signal,
+        events: Option<IsolatedEvents>,
+    ) -> Result<Socket, JsValue> {
+        use wasm_bindgen::convert::TryFromJsValue;
+        Socket::try_from_js_value(self.open_session(token, cursor, signal, events).await?)
+            .map_err(|_| js_sys::Error::new("Expected a realtime session").into())
     }
 }
 
@@ -156,7 +111,7 @@ impl connection::Host for Run {
     }
     async fn cursor(&self, auth: &Credentials) -> Result<u64, JsValue> {
         self.check_store_for(auth.epoch, "connection")?;
-        decode(auth.store.cursor().await?)
+        auth.store.cursor().await
     }
     async fn open(&self, auth: Credentials, cursor: u64) -> Result<Socket, JsValue> {
         self.check_store_for(auth.epoch, "connection")?;
@@ -197,8 +152,12 @@ impl connection::Host for Run {
         self.timer(Timer::Reconnect, None)
     }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
-        self.io
-            .storage(socket.map(AsRef::as_ref).unwrap_or(&JsValue::NULL))
+        self.io.storage(
+            &socket
+                .map(Socket::status)
+                .transpose()?
+                .unwrap_or(JsValue::NULL),
+        )
     }
     fn availability(&self, enabled: bool) -> Result<(), JsValue> {
         self.app.send(self.app.availability(), &enabled.into())
@@ -215,7 +174,7 @@ impl connection::Host for Run {
                 &state,
                 &owners,
                 store.unchecked_ref::<crate::store::Tables>(),
-                crate::push::exact(&socket.file_limit())?,
+                socket.file_limit(),
             )
             .await
             .map_err(|error| error.0)?;

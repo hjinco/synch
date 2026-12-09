@@ -4,13 +4,8 @@ import { testPush, testScan, type PushDeps, type ScanDeps } from "../../test-sup
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { testSession } from "../../test-support/remote/realtime-session";
-import {
-  SyncRealtimeError,
-  type CommitAcceptedResult,
-  type CommitMutationPayload,
-  type CommitMutationsResult,
-  type SyncRealtimeSession,
-} from "../../realtime-contracts";
+import { SyncRealtimeError } from "../../realtime-contracts";
+import { type CommitAcceptedResult, type CommitMutationPayload, type CommitMutationsResult, type SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 
 export function localFile(path: string, bytes: Uint8Array) {
   return { path, mtime: 10, size: bytes.byteLength, readBytes: async () => bytes };

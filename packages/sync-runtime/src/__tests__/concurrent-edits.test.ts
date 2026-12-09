@@ -684,6 +684,7 @@ describe("local edits overlapping remote sync", () => {
     });
     const push = testPush({
       ...test.deps, getSyncToken: async () => createToken(), fileReader: test.adapter,
+      onFileSyncCompleted: () => loop.stopAutoSync(),
       blobClient: { async uploadBlob() {} },
     });
     const onError = vi.fn();
@@ -695,7 +696,6 @@ describe("local edits overlapping remote sync", () => {
       try {
         await sent.promise;
         await test.recordEdit(newer);
-        loop.stopAutoSync();
       } finally {
         release.resolve();
         await pushing;

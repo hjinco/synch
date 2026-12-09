@@ -67,15 +67,15 @@ describe("SyncRuntime lifecycle", () => {
     const finish = createDeferred<void>();
     const release = vi.fn(async () => {});
     let closing: Promise<void> | undefined;
-    const { autoLoop } = createLoop({
-      release,
-      onPull: async () => {
-        closing = autoLoop.dispose();
-        entered.resolve();
-        await finish.promise;
-      },
-    });
+    const { autoLoop, store } = createLoop({ release });
     await autoLoop.startAutoSync();
+    const cursor = store.getCursor.bind(store);
+    vi.spyOn(store, "getCursor").mockImplementationOnce(async () => {
+      closing = autoLoop.dispose();
+      entered.resolve();
+      await finish.promise;
+      return cursor();
+    });
     const syncing = autoLoop.syncNow();
     await entered.promise;
     const waits = [autoLoop.flushDebouncedPushAndWaitForInFlight(), autoLoop.flushDebouncedPushAndWaitForInFlight()];
@@ -92,28 +92,16 @@ describe("SyncRuntime lifecycle", () => {
     expect(autoLoop.hasInFlightSyncWork()).toBe(false);
   });
 
-  it("waits for shared session work that starts shutdown from its own callback", async () => {
+  it("rejects a pending detach when its peer triggers shutdown", async () => {
     const release = vi.fn(async () => {});
     const { autoLoop, sessions } = createLoop({ release });
     await autoLoop.startAutoSync();
-    const entered = createDeferred<void>();
-    const finish = createDeferred<void>();
     let shutdown: Promise<void> | undefined;
     sessions[0].detachLocalVault = async () => {
       shutdown = autoLoop.dispose();
-      entered.resolve();
-      await finish.promise;
     };
-    const work = autoLoop.detachLocalVaultFromServer();
-    await entered.promise;
-    try {
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      expect(release).not.toHaveBeenCalled();
-    } finally {
-      finish.resolve();
-      await work;
-      await shutdown;
-    }
+    await expect(autoLoop.detachLocalVaultFromServer()).rejects.toThrow("websocket closed");
+    await shutdown;
     expect(release).toHaveBeenCalledOnce();
   });
 
