@@ -73,3 +73,64 @@ pub async fn restore_entries<L: Local>(
         .with_session(async |session| restore_deleted(local, &session, entries).await)
         .await
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedCursor {
+    pub deleted_at: f64,
+    pub entry_id: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedPage<T> {
+    pub entries: Vec<T>,
+    pub has_more: bool,
+    pub next_before: Option<DeletedCursor>,
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Trash: Errors {
+    async fn list_deleted(
+        &self,
+        before: Option<&DeletedCursor>,
+        limit: u32,
+    ) -> Result<DeletedPage<Deleted>, Self::Error>;
+    async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, Self::Error>;
+}
+
+pub async fn list_deleted<S: Sessions>(
+    reader: &impl Reader<Error = S::Error>,
+    sessions: &S,
+    before: Option<DeletedCursor>,
+    limit: u32,
+) -> Result<DeletedPage<DeletedFile>, S::Error>
+where
+    S::Session: Trash,
+{
+    sessions
+        .with_session(async |session| {
+            let page = session.list_deleted(before.as_ref(), limit).await?;
+            Ok(DeletedPage {
+                entries: deleted(reader, page.entries).await?,
+                has_more: page.has_more,
+                next_before: page.next_before,
+            })
+        })
+        .await
+}
+
+pub async fn purge_entries<S: Sessions>(
+    sessions: &S,
+    entries: Vec<Entry>,
+) -> Result<Purged, S::Error>
+where
+    S::Session: Trash,
+{
+    sessions
+        .with_session(async |session| {
+            let replies = session.purge(&entries).await?;
+            purged(&entries, replies).map_err(S::Session::invalid)
+        })
+        .await
+}

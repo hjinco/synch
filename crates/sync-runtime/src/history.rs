@@ -1,3 +1,5 @@
+mod preview;
+pub use preview::*;
 mod restore;
 mod service;
 use crate::{Operation, mutation::Context};
@@ -196,54 +198,6 @@ pub async fn deleted<I: Reader>(io: &I, rows: Vec<Deleted>) -> Result<Vec<Delete
         });
     }
     Ok(files)
-}
-
-#[derive(Serialize)]
-#[serde(
-    tag = "status",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Preview {
-    Unavailable {
-        path: String,
-        reason: Option<String>,
-        captured_at: Option<f64>,
-        message: &'static str,
-    },
-    Download {
-        path: String,
-        reason: String,
-        captured_at: f64,
-        blob_id: String,
-        hash: Option<String>,
-    },
-}
-
-pub async fn preview<I: Reader>(
-    io: &I,
-    id: &str,
-    version: Option<Version>,
-    fallback: String,
-) -> Result<Preview, I::Error> {
-    if let Some(v) = &version
-        && let Some(blob_id) = v.content_blob()
-    {
-        let metadata = io.decrypt(&v.encrypted_metadata, v.context(id)).await?;
-        return Ok(Preview::Download {
-            path: metadata.path,
-            reason: v.reason.clone(),
-            captured_at: v.captured_at,
-            blob_id: blob_id.to_owned(),
-            hash: metadata.hash,
-        });
-    }
-    Ok(Preview::Unavailable {
-        path: fallback,
-        captured_at: version.as_ref().map(|v| v.captured_at),
-        reason: version.map(|v| v.reason),
-        message: "This version has no previewable content.",
-    })
 }
 
 #[cfg(test)]

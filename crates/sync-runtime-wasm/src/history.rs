@@ -7,7 +7,7 @@ use crate::{
     scheduler::Run,
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -26,6 +26,7 @@ extern "C" {
 
 pub(crate) struct Io {
     host: Host,
+    transfers: crate::transfer::BlobTransfers,
     cipher: crate::crypto::OperationCipher,
 }
 
@@ -33,6 +34,7 @@ impl Run {
     pub(crate) fn history(&self) -> Io {
         Io {
             host: self.vault.clone().into(),
+            transfers: self.transfers.clone(),
             cipher: Default::default(),
         }
     }
@@ -171,15 +173,12 @@ impl Restore for Session {
         self.run.pull_session(&self.socket, PullMode::History).await
     }
 
-    async fn recover(&self) -> Result<(), JsValue> {
-        if self.run.engine.core.schedule.borrow().active() {
-            // The scheduled pull may itself need the local queue held by this restore.
-            drop(self.run.request_pull());
-            Ok(())
-        } else {
-            // The isolated socket closes as soon as this operation returns.
-            self.pull().await
-        }
+    fn sync_active(&self) -> bool {
+        self.run.engine.core.schedule.borrow().active()
+    }
+
+    fn schedule_pull(&self) {
+        drop(self.run.request_pull());
     }
 
     fn message(error: JsValue) -> String {
@@ -200,60 +199,68 @@ impl Restore for Session {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DeletedCursor {
-    deleted_at: f64,
-    entry_id: String,
+impl Trash for Session {
+    async fn list_deleted(
+        &self,
+        before: Option<&DeletedCursor>,
+        limit: u32,
+    ) -> Result<DeletedPage<Deleted>, JsValue> {
+        let request = serde_json::json!({"before": before, "limit": limit});
+        decode(
+            self.socket
+                .request(SocketRequest::Deleted, encode(&request)?)
+                .await?,
+        )
+    }
+
+    async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, JsValue> {
+        let reply = self
+            .socket
+            .request(SocketRequest::Purge, encode(&entries)?)
+            .await?;
+        Ok(decode::<Batch<PurgeReply>>(reply)
+            .ok()
+            .map(|batch| batch.results))
+    }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DeletedPage<T> {
-    entries: Vec<T>,
-    has_more: bool,
-    next_before: Option<DeletedCursor>,
+impl PreviewHost for Io {
+    type Fetch = crate::blob::JsFetch;
+    type Text = JsValue;
+
+    fn fetch(&self) -> Result<Self::Fetch, JsValue> {
+        let js = crate::blob::BlobFetch::from(self.host.clone());
+        Ok(crate::blob::JsFetch {
+            transfers: self.transfers.clone(),
+            cipher: self.cipher()?,
+            authorization: js.authorize("download")?,
+            js,
+        })
+    }
+    fn text(&self, bytes: &crate::crypto::JsBytes) -> Result<Option<JsValue>, JsValue> {
+        let text = self.host.text(&bytes.0)?;
+        Ok((!text.is_null()).then_some(text))
+    }
 }
 
-async fn render(run: &Run, io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
-    let Preview::Download {
-        path,
-        reason,
-        captured_at,
-        blob_id,
-        hash,
-    } = plan
-    else {
-        return encode(&plan);
-    };
-    let js = crate::blob::BlobFetch::from(io.host.clone());
-    let fetch = crate::blob::JsFetch {
-        transfers: run.transfers.clone(),
-        cipher: io.cipher()?,
-        authorization: js.authorize("download")?,
-        js,
-    };
-    let mismatch = "Version preview hash does not match metadata.";
-    let bytes = sync_runtime::blob::download(&fetch, &blob_id, hash.as_deref(), mismatch, false)
-        .await?
-        .bytes
-        .0;
-    // Only the signature crosses into WASM. Keep the verified buffer in JS.
-    let result =
-        encode(&serde_json::json!({"path": path, "reason": reason, "capturedAt": captured_at}))?;
+fn render(preview: Rendered<crate::crypto::JsBytes, JsValue>) -> Result<JsValue, JsValue> {
+    let result = encode(&serde_json::json!({
+        "path": preview.path, "reason": preview.reason, "capturedAt": preview.captured_at
+    }))?;
     let set = |key: &str, value: &JsValue| Reflect::set(&result, &key.into(), value);
-    if let Some(mime) = image_type(&bytes.subarray(0, 12).to_vec()) {
-        set("status", &"image".into())?;
-        set("mimeType", &mime.into())?;
-        set("bytes", &bytes)?;
-    } else {
-        let text = io.host.text(&bytes)?;
-        if text.is_null() {
-            set("status", &"unavailable".into())?;
-            set("message", &"This version is not a UTF-8 text file.".into())?;
-        } else {
+    match preview.content {
+        Content::Image { mime, bytes } => {
+            set("status", &"image".into())?;
+            set("mimeType", &mime.into())?;
+            set("bytes", &bytes.0)?;
+        }
+        Content::Text(text) => {
             set("status", &"text".into())?;
             set("text", &text)?;
+        }
+        Content::Unavailable(message) => {
+            set("status", &"unavailable".into())?;
+            set("message", &message.into())?;
         }
     }
     Ok(result)
@@ -297,13 +304,7 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        let entry = active(io.store(&run)?.entry(&path).await?).map_err(Error::new)?;
-        render(
-            &run,
-            &io,
-            preview(&io, &entry.entry_id, Some(decode(version)?), path).await?,
-        )
-        .await
+        render(preview_version(&io.store(&run)?, &io, path, decode(version)?).await?)
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
@@ -311,10 +312,7 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.history();
             let fallback = valid(&fallback)?;
-            let version = run
-                .with_session(async |session| latest(&session, &id).await)
-                .await?;
-            render(&run, &io, preview(&io, &id, version, fallback).await?).await
+            render(preview_deleted(&run, &io, &id, fallback).await?)
         })
     }
 
@@ -329,15 +327,7 @@ impl SyncRuntime {
     ) -> Promise {
         self.session_promise(async move |run| {
             let io = run.history();
-            run.session(true, async |socket| {
-                let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
-                let page: DeletedPage<Deleted> = decode(socket.request(SocketRequest::Deleted, encode(&request)?).await?)?;
-                encode(&DeletedPage {
-                    entries: deleted(&io, page.entries).await?,
-                    has_more: page.has_more,
-                    next_before: page.next_before,
-                })
-            }).await
+            encode(&list_deleted(&io, &run, decode(before)?, decode(limit)?).await?)
         })
     }
 
@@ -381,16 +371,6 @@ impl SyncRuntime {
         )]
         entries: JsValue,
     ) -> Promise {
-        self.session_promise(async move |run| {
-            run.session(true, async |socket| {
-                let requested = decode::<Vec<Entry>>(entries.clone())?;
-                let reply = socket.request(SocketRequest::Purge, entries).await?;
-                let replies = decode::<Batch<PurgeReply>>(reply)
-                    .ok()
-                    .map(|batch| batch.results);
-                encode(&purged(&requested, replies).map_err(Error::new)?)
-            })
-            .await
-        })
+        self.session_promise(async move |run| encode(&purge_entries(&run, decode(entries)?).await?))
     }
 }

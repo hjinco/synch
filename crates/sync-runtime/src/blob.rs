@@ -57,87 +57,12 @@ pub async fn download<F: Fetch>(
 }
 
 #[cfg(test)]
+pub(crate) mod test_support;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{test_support::remote, *};
     use futures_util::FutureExt;
-    use sha2::{Digest, Sha256};
-    use sync_native::NativeCrypto;
-    use zeroize::Zeroizing;
-
-    struct Remote {
-        cipher: Cipher<Plain>,
-        blob: Vec<u8>,
-    }
-
-    struct Plain(NativeCrypto);
-
-    impl Crypto for Plain {
-        type Error = String;
-        type Bytes = Vec<u8>;
-        type Secret = <NativeCrypto as Crypto>::Secret;
-        type Key = <NativeCrypto as Crypto>::Key;
-        async fn derive_aes_key(&self, s: &Self::Secret, i: &str) -> Result<Self::Key, String> {
-            self.0.derive_aes_key(s, i).await.map_err(|e| e.to_string())
-        }
-        async fn seal(
-            &self,
-            k: &Self::Key,
-            n: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
-            a: &[u8],
-            h: &[u8],
-            p: &Vec<u8>,
-        ) -> Result<Vec<u8>, String> {
-            self.0.seal(k, n, a, h, p).await.map_err(|e| e.to_string())
-        }
-        async fn open(
-            &self,
-            k: &Self::Key,
-            n: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
-            a: &[u8],
-            s: &Vec<u8>,
-            start: usize,
-        ) -> Result<Vec<u8>, String> {
-            self.0
-                .open(k, n, a, s, start)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        fn random(&self, out: &mut [u8]) -> Result<(), String> {
-            self.0.random(out).map_err(|e| e.to_string())
-        }
-    }
-
-    impl Fetch for Remote {
-        type Error = String;
-        type Bytes = Vec<u8>;
-        type Crypto = Plain;
-        fn invalid(message: &str) -> String {
-            message.into()
-        }
-        fn cipher(&self) -> &Cipher<Plain> {
-            &self.cipher
-        }
-        async fn download(&self, _: &str) -> Result<Vec<u8>, String> {
-            Ok(self.blob.clone())
-        }
-        async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
-            let hash = Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            Ok((hash, bytes))
-        }
-    }
-
-    fn remote(body: &[u8]) -> Remote {
-        let cipher = Cipher::new(Plain(NativeCrypto), Zeroizing::new(vec![9; 32]));
-        let blob = cipher
-            .encrypt_blob(&body.to_vec(), "b")
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-        Remote { cipher, blob }
-    }
 
     fn run<F: std::future::Future>(f: F) -> F::Output {
         f.now_or_never().unwrap()
@@ -145,7 +70,7 @@ mod tests {
 
     #[test]
     fn returns_verified_plaintext_and_keeps_the_envelope_only_on_request() {
-        let remote = remote(b"config");
+        let remote = remote("b", b"config");
         let hash = remote
             .hash(b"config".to_vec())
             .now_or_never()
@@ -161,7 +86,7 @@ mod tests {
 
     #[test]
     fn rejects_a_hash_mismatch_a_missing_hash_and_another_blob_identity() {
-        let remote = remote(b"config");
+        let remote = remote("b", b"config");
         assert_eq!(
             run(download(&remote, "b", Some("other"), "bad hash", false)).err(),
             Some("bad hash".into())

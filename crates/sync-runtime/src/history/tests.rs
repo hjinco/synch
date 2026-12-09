@@ -53,6 +53,8 @@ struct Host {
     replies: RefCell<Option<Vec<Reply>>>,
     pulls: Cell<usize>,
     recoveries: Cell<usize>,
+    isolated: Cell<bool>,
+    fail_pull: Cell<bool>,
     submissions: Cell<usize>,
 }
 impl Errors for Host {
@@ -109,11 +111,16 @@ impl Restore for Host {
     }
     async fn pull(&self) -> Result<(), String> {
         self.pulls.set(self.pulls.get() + 1);
+        if self.fail_pull.get() {
+            return Err("pull failed".into());
+        }
         Ok(())
     }
-    async fn recover(&self) -> Result<(), String> {
+    fn sync_active(&self) -> bool {
+        !self.isolated.get()
+    }
+    fn schedule_pull(&self) {
         self.recoveries.set(self.recoveries.get() + 1);
-        Ok(())
     }
     fn recovery_error(message: &str, error: String) -> String {
         format!("{message} {error}")
@@ -362,4 +369,102 @@ fn validates_active_restores_before_opening_a_session() {
     assert_eq!(sessions.opened.get(), 0);
     restore("a").unwrap();
     assert_eq!(sessions.opened.get(), 1);
+}
+
+#[test]
+fn ambiguous_isolated_restore_pulls_before_close_and_never_resubmits() {
+    for fail in [false, true] {
+        let host = Host::default();
+        host.isolated.set(true);
+        host.fail_pull.set(fail);
+        let prepared = prepare_active(&host, entry("a"), version())
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        let error = restore_active(&host, prepared)
+            .now_or_never()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("Restore confirmation"));
+        assert_eq!(error.contains("pull failed"), fail);
+        assert_eq!(
+            (
+                host.submissions.get(),
+                host.pulls.get(),
+                host.recoveries.get()
+            ),
+            (1, 1, 0)
+        );
+    }
+}
+
+impl Trash for Host {
+    async fn list_deleted(
+        &self,
+        before: Option<&DeletedCursor>,
+        limit: u32,
+    ) -> Result<DeletedPage<Deleted>, String> {
+        assert_eq!(before.unwrap().entry_id, "previous");
+        assert_eq!(limit, 1);
+        serde_json::from_value(serde_json::json!({
+            "entries":[{"entryId":"a","revision":3,"deletedAt":10,"encryptedMetadata":"sealed"}],
+            "hasMore":true,"nextBefore":{"deletedAt":10,"entryId":"a"}
+        }))
+        .map_err(|e| e.to_string())
+    }
+    async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, String> {
+        assert_eq!(entries[0].revision, 3);
+        Ok(Some(vec![PurgeReply::Accepted {
+            entry_id: "a".into(),
+        }]))
+    }
+}
+
+impl Reader for Host {
+    type Error = String;
+    async fn decrypt(&self, cipher: &str, context: Context<'_>) -> Result<Metadata, String> {
+        assert_eq!(cipher, "sealed");
+        assert_eq!(context.entry_id, "a");
+        assert_eq!(context.revision, 3);
+        assert_eq!(context.op, Operation::Delete);
+        assert!(context.blob_id.is_none());
+        Ok(Metadata {
+            path: "note.md".into(),
+            hash: None,
+        })
+    }
+}
+
+#[test]
+fn deleted_page_preserves_cursor_and_only_returns_decrypted_fields() {
+    let sessions = TestSessions::default();
+    let before = DeletedCursor {
+        deleted_at: 11.,
+        entry_id: "previous".into(),
+    };
+    let page = list_deleted(&Host::default(), &sessions, Some(before), 1)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(page).unwrap(),
+        serde_json::json!({
+            "entries":[{"entryId":"a","revision":3,"deletedAt":10.0,"path":"note.md"}],
+            "hasMore":true,"nextBefore":{"deletedAt":10.0,"entryId":"a"}
+        })
+    );
+    assert_eq!(sessions.opened.get(), 1);
+}
+
+#[test]
+fn purge_checks_the_reply_in_the_history_session() {
+    let sessions = TestSessions::default();
+    let purge = |id| {
+        purge_entries(&sessions, vec![entry(id)])
+            .now_or_never()
+            .unwrap()
+    };
+    assert_eq!(purge("a").unwrap().purged, 1);
+    assert!(purge("b").is_err());
+    assert_eq!(sessions.opened.get(), 2);
 }

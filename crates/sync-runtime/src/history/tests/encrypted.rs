@@ -1,5 +1,11 @@
 use super::*;
-use crate::crypto::Cipher;
+use crate::{
+    blob::{
+        Fetch,
+        test_support::{Remote, remote},
+    },
+    crypto::Cipher,
+};
 use serde_json::json;
 use sync_native::NativeCrypto;
 use zeroize::Zeroizing;
@@ -53,11 +59,15 @@ impl Reader for Vault {
 }
 
 fn sealed(vault: &Vault, id: &str) -> Version {
+    sealed_with_hash(vault, id, "original")
+}
+
+fn sealed_with_hash(vault: &Vault, id: &str, hash: &str) -> Version {
     let mut v = version();
     v.encrypted_metadata = run(vault.encrypt_metadata(
         &crate::pull::Metadata {
             path: "기록/note.md".into(),
-            hash: Some("original".into()),
+            hash: Some(hash.into()),
         },
         &v.context(id),
     ))
@@ -127,9 +137,67 @@ fn restore_submits_only_authenticated_versions_bound_to_the_next_revision() {
     assert!(run(vault.decrypt_metadata(envelope, &old)).is_err());
 }
 
+struct PreviewVault {
+    vault: Vault,
+    body: &'static [u8],
+}
+impl Reader for PreviewVault {
+    type Error = String;
+    async fn decrypt(&self, cipher: &str, context: Context<'_>) -> Result<Metadata, String> {
+        self.vault.decrypt(cipher, context).await
+    }
+}
+impl PreviewHost for PreviewVault {
+    type Fetch = Remote;
+    type Text = String;
+    fn fetch(&self) -> Result<Remote, String> {
+        Ok(remote("blob", self.body))
+    }
+    fn text(&self, bytes: &Vec<u8>) -> Result<Option<String>, String> {
+        Ok(std::str::from_utf8(bytes).ok().map(str::to_owned))
+    }
+}
+impl PreviewVault {
+    fn version(&self) -> Version {
+        let hash = run(self.fetch().unwrap().hash(self.body.to_vec()))
+            .unwrap()
+            .0;
+        sealed_with_hash(&self.vault, "a", &hash)
+    }
+}
+
+#[test]
+fn preview_verifies_content_before_returning_images_or_binary_fallbacks() {
+    let local = Host::default();
+    let mut io = PreviewVault {
+        vault: vault(),
+        body: b"GIF89a\xff",
+    };
+    let result = run(preview_version(&local, &io, "a".into(), io.version())).unwrap();
+    assert!(
+        matches!(result.content, Content::Image { mime:"image/gif", bytes } if bytes == io.body)
+    );
+    let old = io.version();
+    io.body = b"\xff";
+    assert_eq!(
+        run(preview_version(&local, &io, "a".into(), old))
+            .err()
+            .as_deref(),
+        Some("Version preview hash does not match metadata.")
+    );
+    let result = run(preview_version(&local, &io, "a".into(), io.version())).unwrap();
+    assert!(matches!(
+        result.content,
+        Content::Unavailable("This version is not a UTF-8 text file.")
+    ));
+}
+
 #[test]
 fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
-    let vault = vault();
+    let vault = PreviewVault {
+        vault: vault(),
+        body: b"hello",
+    };
     let host = Host::default();
     host.pages.borrow_mut().extend([
         Page {
@@ -138,7 +206,7 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
         },
         history("a", Some(cursor("y"))),
         Page {
-            versions: vec![sealed(&vault, "a")],
+            versions: vec![vault.version()],
             ..history("a", None)
         },
     ]);
@@ -147,19 +215,19 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
         *host.cursors.borrow(),
         [None, Some("z".into()), Some("y".into())]
     );
-    let result = run(preview(&vault, "a", found, "fallback".into())).unwrap();
-    assert_eq!(
-        serde_json::to_value(result).unwrap(),
-        json!({
-            "status":"download","path":"기록/note.md","reason":"manual","capturedAt":10.0,
-            "blobId":"blob","hash":"original"
-        })
-    );
+    let result = run(preview::preview(&vault, "a", found, "fallback".into())).unwrap();
+    assert_eq!(result.path, "기록/note.md");
+    assert_eq!(result.reason.as_deref(), Some("manual"));
+    assert_eq!(result.captured_at, Some(10.));
+    assert!(matches!(result.content,Content::Text(text) if text=="hello"));
 }
 
 #[test]
 fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
-    let vault = vault();
+    let vault = PreviewVault {
+        vault: vault(),
+        body: b"",
+    };
     let host = Host::default();
     host.pages.borrow_mut().extend([
         Page {
@@ -183,13 +251,11 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         }),
     ] {
         let known = v.is_some();
-        let result = run(preview(&vault, "a", v, "fallback.md".into())).unwrap();
-        let row = serde_json::to_value(result).unwrap();
-        assert_eq!(row["status"], "unavailable");
-        assert_eq!(row["path"], "fallback.md");
-        assert_eq!(row.get("reason"), Some(&json!(known.then_some("manual"))));
-        assert_eq!(row.get("capturedAt"), Some(&json!(known.then_some(10.0))));
-        assert!(!row["message"].as_str().unwrap().is_empty());
+        let result = run(preview::preview(&vault, "a", v, "fallback.md".into())).unwrap();
+        assert_eq!(result.path, "fallback.md");
+        assert_eq!(result.reason.as_deref(), known.then_some("manual"));
+        assert_eq!(result.captured_at, known.then_some(10.));
+        assert!(matches!(result.content,Content::Unavailable(message) if !message.is_empty()));
     }
 }
 

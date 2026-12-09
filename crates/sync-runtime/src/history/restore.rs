@@ -103,7 +103,8 @@ pub trait Restore: Versions {
     async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, Self::Error>;
     async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, Self::Error>;
     async fn pull(&self) -> Result<(), Self::Error>;
-    async fn recover(&self) -> Result<(), Self::Error>;
+    fn sync_active(&self) -> bool;
+    fn schedule_pull(&self);
     fn recovery_error(message: &str, error: Self::Error) -> Self::Error;
     fn message(error: Self::Error) -> String;
 }
@@ -177,7 +178,11 @@ async fn finish<I: Restore>(
         }
         Err(message) => {
             // The server does not broadcast the change to the requesting socket.
-            if let Err(error) = io.recover().await {
+            if io.sync_active() {
+                // The scheduled pull may need the local queue held by this restore.
+                io.schedule_pull();
+            } else if let Err(error) = io.pull().await {
+                // An isolated socket closes when this operation returns.
                 return Err(I::recovery_error(message, error));
             }
             Err(I::invalid(message))
