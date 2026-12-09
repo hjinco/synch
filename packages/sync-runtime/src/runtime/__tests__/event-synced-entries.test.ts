@@ -1,3 +1,4 @@
+import { createBytesInFlightBudget } from "../../content/content-runtime";
 import { wasmRuntime } from "../../wasm";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -12,6 +13,23 @@ import { createRecorder, decryptPendingMetadata, putTestBaseBlob } from "./event
 import { getEntryStateById, getLocalStateByPath } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
+  it("returns a failed event read's reservation before processing the next edit", async ({ store }) => {
+    const budget = createBytesInFlightBudget(4);
+    const runtime = createTestContentRuntime({ byteBudget: budget });
+    const recorder = createRecorder(store, { contentRuntime: runtime });
+    const stat = { size: 4, mtime: 1 };
+    const error = new Error("read failed");
+    const failed = recorder.edit("note.md", async () => {
+      expect(budget.bytesInFlight).toBe(4);
+      throw error;
+    }, stat);
+    const next = recorder.edit("note.md", encodeUtf8("next"), stat);
+    await expect(failed).rejects.toBe(error);
+    await expect(next).resolves.toBe(true);
+    expect(budget.bytesInFlight).toBe(0);
+    expect(budget.pendingReservations).toBe(0);
+  });
+
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
     const directory = await fs.mkdtemp(join(tmpdir(), "synch-rename-"));
     onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));

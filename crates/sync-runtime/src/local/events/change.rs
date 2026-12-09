@@ -29,8 +29,11 @@ pub struct Content {
 #[allow(async_fn_in_trait)]
 pub trait Observer: Events {
     fn suppressed(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn reserve(&self) -> Result<(), Self::Error>;
-    async fn read(&self) -> Result<Option<Content>, Self::Error>;
+    /// Held across path admission, retries and the final entry update.
+    type FileRead;
+    async fn reserve(&self) -> Result<Self::FileRead, Self::Error>;
+    async fn read_file(&self, read: &Self::FileRead) -> Result<Content, Self::Error>;
+    async fn read_pull(&self) -> Result<Option<Content>, Self::Error>;
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -149,32 +152,24 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         }
     };
     Ok(async move {
-        let (p, request) = match admission {
+        let (p, request, file) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
-            Admission::Ready(p, request) => (p, request),
+            Admission::Ready(p, request) => (p, request, None),
             Admission::Reserve(p, keys) => {
-                io.reserve().await?;
-                (p, state.request(keys, None))
+                let file = io.reserve().await?;
+                (p, state.request(keys, None), Some(file))
             }
         };
         let _guard = request.resolve(&store).await?;
         if p.input != Input::Pull && p.suppressed(&io)? {
             return Ok(p.skipped());
         }
-        let content = match p.input {
-            Input::Pull => io.read().await?,
-            Input::File => Some(
-                retry(
-                    async || {
-                        io.read()
-                            .await?
-                            .ok_or_else(|| I::invalid("Missing local content."))
-                    },
-                    |e| store.changed(e),
-                )
-                .await?,
-            ),
-            Input::Delete => None,
+        let content = match &file {
+            Some(file) => {
+                Some(retry(async || io.read_file(file).await, |e| store.changed(e)).await?)
+            }
+            None if p.input == Input::Pull => io.read_pull().await?,
+            None => None,
         };
         if p.input != Input::Delete && p.suppressed(&io)? {
             return Ok(p.skipped());

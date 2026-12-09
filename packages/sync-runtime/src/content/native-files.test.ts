@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../crypto/crypto";
-import { SyncContentRuntime } from "./content-runtime";
+import { createBytesInFlightBudget, SyncContentRuntime } from "./content-runtime";
 import { hashNativeFile } from "./native-files";
 
 const chunkBytes = wasmRuntime().fileChunkBytes();
@@ -30,13 +30,22 @@ it("hashes a large file with one reusable input buffer and never requests a whol
   })).toBe(hash);
   expect(lengths).toEqual([chunkBytes, 17]);
   expect(buffers.size).toBe(1);
-  const load = vi.fn(async () => host);
-  const runtime = new SyncContentRuntime({ nativeFiles: load });
+  const budget = createBytesInFlightBudget(chunkBytes);
+  const load = vi.fn(async () => ({
+    ...host,
+    resolve(name: string) {
+      expect(budget.bytesInFlight).toBe(chunkBytes);
+      return host.resolve(name);
+    },
+  }));
+  const runtime = new SyncContentRuntime({ nativeFiles: load, byteBudget: budget });
   onTestFinished(() => runtime.dispose());
   expect(await runtime.nativeReader(chunkBytes)).toBeUndefined();
   expect(load).not.toHaveBeenCalled();
   const whole = vi.fn(async () => new Uint8Array());
   expect(await runtime.hashFile(path, size, whole)).toBe(hash);
+  expect(load).toHaveBeenCalledOnce();
+  expect(budget.bytesInFlight).toBe(0);
   expect(whole).not.toHaveBeenCalled();
 });
 

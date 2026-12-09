@@ -85,7 +85,10 @@ impl Scan for Vault {
             },
         }))
     }
-    async fn hash(&self, handle: usize) -> Result<String> {
+    type Budget = ();
+    fn budget(&self) {}
+    async fn hash(&self, _: &(), file: &Listed) -> Result<String> {
+        let handle = file.handle;
         self.reads.borrow_mut().push(handle);
         if handle == 0 && self.defer_first.get() {
             poll_fn(|cx| {

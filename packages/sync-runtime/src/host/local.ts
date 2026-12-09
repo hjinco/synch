@@ -1,5 +1,5 @@
-import { wasmRuntime } from "../wasm";
-import type { ContentReservation, SyncContentRuntimeDeps } from "../content/content-runtime";
+import type { ByteBudget } from "../bindings.js";
+import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncCryptoContext } from "../crypto/crypto";
 import type { SyncDiagnostics } from "../diagnostics/types";
@@ -51,17 +51,20 @@ export interface EventSource {
 }
 
 export interface EventIO extends PathIO {
+  memory(): ByteBudget;
+  native(): Promise<NativeFileAccess | undefined>;
   owners: import("../bindings.js").StateStore;
   dispose(): void;
   suppressed(path: string): boolean;
-  reserve(): Promise<void>;
-  read(): Promise<{ hash: string; stat: LocalFileStat | null } | null>;
+  initialSize: number;
+  readFile(native?: NativeFileAccess): Promise<{ hash: string; stat: LocalFileStat | null }>;
+  readPull(): Promise<string | null>;
   /** Rust reads and writes entry records here directly. */
   readonly tables: import("../store/ports").SyncEntryTables;
 }
 
 type Listed = LocalFileStat & { path: string; handle: number };
-export interface ScanIO extends PathIO {
+export interface ScanIO extends PathIO, LocalReader {
   stale(): unknown;
   files(offset: number, count: number): Promise<Listed[]>;
   included(path: string): boolean;
@@ -71,7 +74,6 @@ export interface ScanIO extends PathIO {
   excludedAlias(path: string): boolean | Promise<boolean> | undefined;
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
-  hash(handle: number): Promise<string>;
   /** Rust reads and writes entry records here directly. */
   readonly tables: import("../store/ports").SyncEntryTables;
 }
@@ -153,10 +155,7 @@ export function bindScan(deps: ScanDeps) {
             const file = await scanner.lookupFile?.(path);
             return file ? describe(file) : null;
           },
-          hash(handle) {
-            const file = handles[handle];
-            return deps.contentRuntime.hashFile(file.path, file.size, () => file.readBytes());
-          },
+          ...deps.contentRuntime.localReader(handle => handles[handle]),
           tables: store,
         };
       },
@@ -175,32 +174,22 @@ export function eventIO(
 ): EventIO {
   const runtime = deps.contentRuntime;
   const io = localIO(() => deps.getRemoteVaultKey(), deps);
-  const held: { reservation?: ContentReservation; native?: NativeFileAccess } = {};
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
     ...io,
     ...entryStore(store),
-    dispose() {
-      held.reservation?.release();
-      io.dispose();
-    },
     suppressed: path => !!deps.eventGate?.isSuppressed(path),
-    async reserve() {
-      const size = initial?.size ?? 0;
-      if (currentFile) held.native = await runtime.nativeReader(size);
-      held.reservation = await runtime.reserve(held.native ? wasmRuntime().fileChunkBytes() : size);
-    },
-    async read() {
-      if (readHash) {
-        const hash = await readHash();
-        return hash === null ? null : { hash, stat: null };
-      }
+    memory: () => runtime.shareBudget(),
+    initialSize: initial?.size ?? 0,
+    native: async () => currentFile ? runtime.openNativeReader() : undefined,
+    readPull: readHash ?? (async () => { throw new Error("Missing pull reader."); }),
+    async readFile(native) {
       // Keep the event paths for identity. A queued rename can move the live file.
       const current = currentFile?.();
-      if (held.native && current) {
-        const { hash, stat } = await readNativeFile(held.native, current.path);
+      if (native && current) {
+        const { hash, stat } = await readNativeFile(native, current.path);
         return { hash, stat };
       }
       if (!readBytes) throw new Error("Missing local file reader.");

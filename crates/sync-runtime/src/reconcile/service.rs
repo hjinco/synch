@@ -62,7 +62,9 @@ pub trait Scan: Paths {
     async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
-    async fn hash(&self, handle: usize) -> Result<String, Self::Error>;
+    type Budget;
+    fn budget(&self) -> Self::Budget;
+    async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
     type Batch;
     fn prepare(&self, updates: &[Update]) -> Result<Self::Batch, Self::Error>;
     async fn clear_local(&self, id: &str) -> Result<(), Self::Error>;
@@ -172,6 +174,7 @@ impl Changes {
 }
 
 async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<String>, S::Error> {
+    let budget = &io.budget();
     let mut results = vec![String::new(); files.len()];
     let mut next = files.iter().enumerate();
     let mut active = FuturesUnordered::new();
@@ -181,7 +184,7 @@ async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<S
             let Some((index, file)) = next.next() else {
                 break;
             };
-            active.push(async move { (index, io.hash(file.handle).await) });
+            active.push(async move { (index, io.hash(budget, file).await) });
         }
         let Some((index, result)) = active.next().await else {
             break;

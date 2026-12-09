@@ -13,6 +13,12 @@ export function createBytesInFlightBudget(limit?: number): ByteBudget {
   return new (wasmRuntime().ByteBudget)(limit);
 }
 
+export interface LocalReader {
+  memory(): ByteBudget;
+  native(): Promise<NativeFileAccess | undefined>;
+  hashListed(handle: number, native?: NativeFileAccess): Promise<string>;
+}
+
 export interface SyncContentRuntimeDeps {
   /** Shared runtime borrowed from SyncRuntime or a standalone service's caller. */
   contentRuntime: SyncContentRuntime;
@@ -99,12 +105,25 @@ export class SyncContentRuntime {
     return wasmRuntime().shouldStream(size) ? this.openNativeReader() : undefined;
   }
 
-  async hashFile(path: string, size: number, read: () => Promise<Uint8Array>) {
-    const native = await this.nativeReader(size);
-    if (native) {
-      return this.withReservation(wasmRuntime().fileChunkBytes(), () => hashNativeFile(native, path, size));
-    }
-    return this.withReservation(size, async () => (await this.hashAndReturnBytes(await read())).hash);
+  localReader(lookup: (handle: number) => {
+    path: string;
+    size: number;
+    readBytes(): Promise<Uint8Array>;
+  }): LocalReader {
+    return {
+      memory: () => this.shareBudget(),
+      native: () => this.openNativeReader(),
+      hashListed: async (handle, native) => {
+        const file = lookup(handle);
+        if (native) return hashNativeFile(native, file.path, file.size);
+        return (await this.hashAndReturnBytes(await file.readBytes())).hash;
+      },
+    };
+  }
+
+  hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
+    const reader = this.localReader(() => ({ path, size, readBytes }));
+    return wasmRuntime().hashLocalFile(reader, size);
   }
 
   async dispose(): Promise<void> {

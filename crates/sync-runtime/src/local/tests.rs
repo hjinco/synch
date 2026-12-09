@@ -175,19 +175,23 @@ impl Observer for Store {
     fn suppressed(&self, path: &str) -> Result<bool> {
         Ok(path == "suppressed")
     }
+    type FileRead = ();
     async fn reserve(&self) -> Result<()> {
         self.log.call("reserve");
         Ok(())
     }
-    async fn read(&self) -> Result<Option<Content>> {
+    async fn read_pull(&self) -> Result<Option<Content>> {
+        self.read_file(&()).await.map(Some)
+    }
+    async fn read_file(&self, _: &()) -> Result<Content> {
         if self.log.calls.borrow().len() == 1 {
             self.log.call("retry");
             return Err("stale");
         }
-        Ok(Some(Content {
+        Ok(Content {
             hash: "edited".into(),
             stat: None,
-        }))
+        })
     }
 }
 

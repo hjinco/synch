@@ -16,18 +16,20 @@ flowchart TD
     engine --> push[Push preparation]
     engine --> pull[Pull preparation and local merge]
     engine --> recorder[Event recording and version history]
-    reconcile --> runtime
+    reconcile --> budget
+    reconcile --> pool
     push --> budget
     pull --> budget
     recovery[Journal recovery] --> budget
     push --> pool
     pull --> pool
-    recorder --> runtime
+    recorder --> budget
+    recorder --> pool
 ~~~
 
-Push, pull and journal recovery use the same [Rust reservation queue](../crates/sync-runtime/src/memory/admission.rs).
-They acquire, grow and release reservations directly. JavaScript callers
-such as local reconciliation join the same queue through Wasm. Dropping a
+Push, pull, journal recovery, local scans and vault events use the same
+[Rust reservation queue](../crates/sync-runtime/src/memory/admission.rs).
+JavaScript callers can join the queue through Wasm. Dropping a
 pending Rust request removes it from the queue and lets the next file proceed.
 
 The runtime is defined in
@@ -45,9 +47,10 @@ WebCrypto implementation otherwise.
 | `withReservation(size, work)` | Run host work under the shared budget. | Releases the reservation when the callback finishes or throws. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
-Local reconciliation uses `hashFile` when only the digest is needed. Event
-recording reserves the estimated input before locking paths and starts the
-read inside the lock. Pull and recovery use
+Local scans and single-file hashing share the same Rust reader selection.
+Each scan keeps the exact file handle returned by listing or lookup. Event
+recording reserves memory before locking paths, then resolves the live file
+path on each read so queued renames can follow the file. Pull and recovery use
 [`read_for_merge`](../crates/sync-platform/src/content.rs) to charge whole-file
 reads against an existing reservation, including growth since the last stat.
 
