@@ -18,7 +18,6 @@ import {
   createPushService,
   createPushSession,
   createToken,
-  ignoreProgress,
   staleRevision,
   TEST_VAULT_KEY,
 } from "./helpers";
@@ -324,7 +323,6 @@ describe("Push stale revisions", () => {
       getRemoteVaultKey: () => TEST_VAULT_KEY,
       vaultAdapter: adapter,
       blobClient: await encryptedBlobs({ "blob-remote": remoteText }),
-      onProgress: ignoreProgress,
     });
 
     await pullService.pullOnce(pullSession);

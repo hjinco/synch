@@ -1,3 +1,4 @@
+use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod scan;
 use crate::rules::path as valid;
 use crate::{connection::Io, coordinator::StateCoordinator, local::encode, scheduler::Run};
@@ -41,13 +42,6 @@ extern "C" {
     fn app(this: &Io) -> crate::app::App;
     #[wasm_bindgen(method, catch)]
     fn scanning(this: &Io, active: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn begin(this: &Io, kind: &str) -> Result<Activity, JsValue>;
-    pub type Activity;
-    #[wasm_bindgen(method, getter)]
-    fn report(this: &Activity) -> Function;
-    #[wasm_bindgen(method, catch)]
-    async fn finish(this: &Activity) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Io) -> JsValue;
     #[wasm_bindgen(method, getter)]
@@ -61,6 +55,7 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
+            activities: Default::default(),
             retry_cache: Default::default(),
             connections: Default::default(),
             replay: Default::default(),
@@ -228,17 +223,6 @@ impl Run {
             .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
     }
 
-    pub async fn activity<T>(
-        &self,
-        kind: &str,
-        work: impl AsyncFnOnce(Function) -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        let activity = self.io.begin(kind)?;
-        let result = work(activity.report()).await;
-        activity.finish().await?;
-        result
-    }
-
     // Reserve before returning to JS so later events and shutdown cannot overtake this work.
     pub(crate) fn local<T>(
         self,
@@ -256,7 +240,7 @@ impl Run {
                         self.recover().await
                     },
                     async || {
-                        self.activity("local", async |_| {
+                        self.activity(ActivityKind::Local, async |_| {
                             self.check_store(epoch)?;
                             work(&self).await
                         })
@@ -325,19 +309,6 @@ impl Runtime for Run {
 pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
     serde_json::from_str(&value.as_string().unwrap_or_default())
         .map_err(|_| js_sys::Error::new("Invalid path rules").into())
-}
-
-pub(crate) async fn report(
-    callback: &Function,
-    direction: &str,
-    progress: &sync_runtime::pull::Progress,
-) -> Result<(), JsValue> {
-    let value = encode(progress)?;
-    js_sys::Reflect::set(&value, &"direction".into(), &direction.into())?;
-    let result = callback.call1(&JsValue::UNDEFINED, &value)?;
-    wasm_bindgen_futures::JsFuture::from(Promise::resolve(&result))
-        .await
-        .map(drop)
 }
 
 impl SyncRuntime {

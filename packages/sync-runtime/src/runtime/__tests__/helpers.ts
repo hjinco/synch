@@ -51,7 +51,6 @@ export function createPushSession(
   });
 }
 
-export async function ignoreProgress(): Promise<void> {}
 
 export const unusedBlobClient = {
   async uploadBlob(): Promise<void> {
@@ -90,7 +89,6 @@ export function createPushService(
     getSyncToken: async () => createToken(),
     blobClient: unusedBlobClient,
     fileReader: unusedFileReader,
-    onProgress: ignoreProgress,
     ...options,
   });
 }

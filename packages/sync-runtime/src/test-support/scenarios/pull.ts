@@ -20,7 +20,6 @@ export type PullConflictSummary = {
   conflictPath: string | null;
 };
 
-export async function ignoreProgress(): Promise<void> {}
 
 export async function arrangePendingUpsertWithCachedBase(
   store: SyncStore,
@@ -101,7 +100,6 @@ export function createPullService(
     getRemoteVaultKey: () => TEST_VAULT_KEY,
     getSyncToken: async () => createToken(),
     blobClient: createBlobClient({}),
-    onProgress: ignoreProgress,
     ...options,
   });
 }

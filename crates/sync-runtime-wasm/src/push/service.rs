@@ -4,12 +4,8 @@ use super::{
     upload::{JsUploads, Uploads},
 };
 use crate::platform::FileEvents;
-use crate::{
-    connection::Socket,
-    local,
-    operations::{Store, report},
-};
-use js_sys::{Error, Function, Promise};
+use crate::{connection::Socket, local, operations::Store};
+use js_sys::{Error, Promise};
 use serde_json::Value;
 use std::{
     cell::{OnceCell, RefCell},
@@ -170,7 +166,7 @@ struct Adapter<'a> {
     files: Vault,
     uploads: JsUploads,
     socket: &'a Socket,
-    report: &'a Function,
+    activity: u64,
     limit: u64,
 }
 impl Adapter<'_> {
@@ -454,7 +450,7 @@ impl Commit for Adapter<'_> {
         self.workspace().repair(file.input()?, reply, action).await
     }
     async fn progress(&self, snapshot: sync_runtime::pull::Progress) -> Result<(), JsValue> {
-        report(self.report, "push", &snapshot).await
+        self.runtime.progress(self.activity, &snapshot)
     }
 }
 
@@ -505,7 +501,7 @@ impl Io {
         &self,
         runtime: &Run,
         socket: &Socket,
-        callback: &Function,
+        activity: u64,
         priority: Vec<String>,
         generation: u64,
     ) -> Result<PushResult, JsValue> {
@@ -520,7 +516,7 @@ impl Io {
             .engine
             .core
             .push(runtime, priority, workers, async || {
-                report(callback, "push", &Progress::default().snapshot()).await?;
+                runtime.progress(activity, &Progress::default().snapshot())?;
                 runtime.check_store_for(epoch, "push")?;
                 let version = self.version()?;
                 let vault = self.authorize(socket).await?;
@@ -560,7 +556,7 @@ impl Io {
                         store: store.clone(),
                         uploads,
                         socket,
-                        report: callback,
+                        activity,
                         limit,
                     },
                 ))

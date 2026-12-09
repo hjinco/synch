@@ -95,8 +95,8 @@ describe("Pull paging", () => {
       diagnostics,
       eventGate: createEventGate(suppressionCalls),
       blobClient: client,
-      onProgress: async (progress) => {
-        progressUpdates.push(progress);
+      setSyncProgress: progress => {
+        if (progress?.direction === "pull") progressUpdates.push(progress);
       },
       onFileSyncStarted: ({ operation, path }) => {
         fileSyncEvents.push(`started:${operation}:${path}`);

@@ -182,7 +182,7 @@ pub struct Locks {
     pub dirty_entry_ids: Vec<String>,
     pub paths: Vec<String>,
 }
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub total_known: bool,

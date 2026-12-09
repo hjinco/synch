@@ -177,7 +177,6 @@ describe("Pull path operations", () => {
     );
     const service = createPullService(store, adapter, {
       shouldApplyRemotePath: () => false,
-      onProgress: undefined,
     });
 
     await service.pullOnce(singlePageSession(4, commits));
@@ -207,7 +206,7 @@ describe("Pull path operations", () => {
         op: "delete",
         path: "folder",
       });
-      const service = createPullService(store, adapter, { onProgress: undefined });
+      const service = createPullService(store, adapter);
 
       await service.pullOnce(singlePageSession(2, [commit]));
       expect(await store.getCursor()).toBe(2);

@@ -86,6 +86,22 @@ describe("SyncBlobClient", () => {
     }
   });
 
+  it("marks invalid download bodies as failed and continues serving the queue", async () => {
+    const detached = new ArrayBuffer(1);
+    structuredClone(detached, { transfer: [detached] });
+    const request = vi.fn<AuthorizedRequests["request"]>()
+      .mockResolvedValueOnce({ status: 200 })
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: detached })
+      .mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(2) });
+    const client = trackedClient({ request });
+    const log = new FileTransferLog(new InMemorySyncDiagnostics("test"), "download", "note.md", 2);
+    const end = vi.spyOn(log, "end");
+    await expect(client.downloadBlob("v", "missing", log)).rejects.toThrow("ArrayBuffer body");
+    await expect(client.downloadBlob("v", "detached", log)).rejects.toBeInstanceOf(TypeError);
+    await expect(client.downloadBlob("v", "valid", log)).resolves.toHaveLength(2);
+    expect(end.mock.calls).toEqual([["download", false], ["download", false], ["download", true]]);
+  });
+
   it("accepts duplicate uploads but rejects that status for downloads", async () => {
     const client = createBlobClient([], { status: 409 });
     await expect(client.uploadBlob("v", "b", new Uint8Array(1))).resolves.toBeUndefined();

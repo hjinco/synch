@@ -166,7 +166,6 @@ describe("Push drain: batching", () => {
         onFileSyncCompleted: () => {
           completed = true;
         },
-        onProgress: undefined,
       });
       // Attach the rejection handler before releasing either operation.
       const attempt = pushAcrossReconnects(service, session);

@@ -1,3 +1,4 @@
+use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
 use crate::{
@@ -246,7 +247,7 @@ impl connection::Host for Run {
         self.app.signal(self.app.reset_presence())
     }
     async fn unblock(&self, socket: &Socket) -> Result<bool, JsValue> {
-        self.activity("local", async |_| {
+        self.activity(ActivityKind::Local, async |_| {
             let store = self.store()?;
             let state = self.state()?;
             let owners = self.io.owners(&store)?;

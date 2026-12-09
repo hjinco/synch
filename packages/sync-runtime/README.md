@@ -25,7 +25,14 @@ interrupted writes and decides when to advance the
 
 TypeScript supplies vault access, storage, cryptography, networking and UI
 callbacks. Rust queues uploads and downloads independently and adjusts
-concurrency from completed requests. On shutdown it rejects queued transfers
+concurrency from completed requests. The Wasm adapter checks HTTP status and
+download bodies before recording success. TypeScript builds the HTTP request
+and maps server errors to the existing JavaScript error types.
+
+Rust publishes progress for the first active push or pull. Once all work
+finishes, it publishes counts from the attached store and ignores stale reads.
+
+On shutdown the runtime rejects queued transfers
 and waits for admitted requests to settle. Call `dispose()` to stop the session and drain pending work.
 The caller can then close the store with `closeStore()` or take it back with
 `detachStore()`.

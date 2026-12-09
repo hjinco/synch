@@ -12,17 +12,8 @@ import { createToken } from "./fixtures/sync";
 import { testSessionRuntime } from "./platform";
 
 type WithStore<T> = T & { getSyncStore(): SyncStore | null };
-type Progress = { onProgress?: (value: import("../diagnostics/types").SyncOperationProgress) => Promise<void> };
-
-function activity(deps: Progress, direction: "push" | "pull") {
-  return (kind: "push" | "pull" | "local") => ({
-    report: kind === direction && deps.onProgress ? deps.onProgress : async () => {},
-    finish: async () => {},
-  });
-}
-
-export type PushDeps = WithStore<Uploads> & Progress;
-export type PullDeps = WithStore<Downloads> & Progress;
+export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress">;
+export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">;
 export type ScanDeps = WithStore<Scan>;
 
 function attach(runtime: SyncRuntime, store: SyncStore | null) {
@@ -50,12 +41,13 @@ function sessionLoop(
   store: SyncStore | null,
   session: () => Partial<SyncRealtimeSession>,
   pipeline: ConstructorParameters<typeof SyncAutoLoop>[1],
-  hooks: Hooks,
+  hooks: Hooks & Pick<LoopHooks, "setSyncProgress">,
 ) {
   const loop = new SyncAutoLoop({
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
     ...hooks,
+    setSyncProgress: hooks.setSyncProgress ?? (() => {}),
     realtimeClient: {
       async openSession(_url, _token, cursor) {
         return testSession({ ...session(), serverCursor: cursor });
@@ -102,8 +94,8 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       listEntryStates: request => session.listEntryStates(request),
     }), {
       ...(deps.scan && { scan: scanHost(deps.scan) }),
-      push, pull, begin: activity(deps, "push"),
-    }, hooks);
+      push, pull,
+    }, { ...hooks, setSyncProgress: deps.setSyncProgress });
   }
   return {
     openLoop,
@@ -119,7 +111,9 @@ export function testPull(deps: PullDeps) {
   type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
   function openLoop(session: Session, hooks: Hooks) {
-    return sessionLoop(deps.getSyncStore(), () => session, { pull, begin: activity(deps, "pull") }, hooks);
+    return sessionLoop(deps.getSyncStore(), () => session, { pull }, {
+      ...hooks, setSyncProgress: deps.setSyncProgress,
+    });
   }
 
   return {

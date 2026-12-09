@@ -66,7 +66,6 @@ export function testSessionRuntime(
     owners: stateStore,
     selection: () => undefined,
     rules: unexpected,
-    begin: () => ({ report: async () => {}, finish: async () => {} }),
     scanning() {},
     get scan(): never { return unexpected(); },
     get push(): never { return unexpected(); },
@@ -75,7 +74,6 @@ export function testSessionRuntime(
     get config(): never { return unexpected(); },
     get history(): never { return unexpected(); },
     registerVaultEvents() {},
-    async refreshSyncProgress() {},
     async release() {},
     ...io,
   });

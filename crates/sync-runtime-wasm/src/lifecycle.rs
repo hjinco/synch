@@ -9,8 +9,6 @@ extern "C" {
     async fn release(this: &crate::connection::Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=registerVaultEvents)]
     fn register_events(this: &crate::connection::Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=refreshSyncProgress)]
-    async fn refresh_progress(this: &crate::connection::Io) -> Result<(), JsValue>;
 }
 
 pub(crate) fn check_open(core: &sync_runtime::operations::Operations) -> Result<(), JsValue> {
@@ -38,7 +36,7 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=refreshSyncProgress)]
     pub async fn refresh_progress(&self) -> Result<(), JsValue> {
-        self.run()?.io.refresh_progress().await
+        self.run()?.refresh_progress().await
     }
 
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]

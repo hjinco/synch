@@ -11,23 +11,13 @@ export interface StateStore {
 type SessionApi = import('./realtime-contracts').SyncRealtimeSession;
 
 
-export class Activities {
-    free(): void;
-    [Symbol.dispose](): void;
-    begin(remote: boolean): number;
-    finish(id: number): import('./diagnostics/types').SyncOperationProgress | undefined;
-    constructor();
-    report(id: number, progress: import('./diagnostics/types').SyncOperationProgress): boolean;
-    readonly idle: boolean;
-}
-
 export class BlobTransfers {
     free(): void;
     [Symbol.dispose](): void;
     dispose(): Promise<void>;
-    download(work: () => Promise<Uint8Array>): Promise<Uint8Array>;
-    constructor();
-    upload(work: () => Promise<number>): Promise<void>;
+    download(work: () => Promise<import('@synch/sync-transport/http').HttpResponseLike>, log?: import('./diagnostics/types').TransferLog | null): Promise<Uint8Array>;
+    constructor(failure: (direction: 'upload' | 'download', response: import('@synch/sync-transport/http').HttpResponseLike) => Error);
+    upload(size: number, work: () => Promise<import('@synch/sync-transport/http').HttpResponseLike>, log?: import('./diagnostics/types').TransferLog | null): Promise<void>;
 }
 
 export class ByteBudget {
@@ -214,8 +204,6 @@ export function classifySyncPath(path: string, dir: string): 'normal' | 'reserve
 
 export function connectVault(store: import('./store/ports').SyncConnectionStore, remote: string): Promise<string>;
 
-export function downloadSucceeded(status: number): boolean;
-
 /**
  * Exact v2 envelope size. Sizes are JavaScript numbers, which exceed `usize` here.
  */
@@ -268,13 +256,10 @@ export function socketCloseError(code: number, reason: string, errors: import('.
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
-export function uploadedBytes(status: number, size: number): number | undefined;
-
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly __wbg_activities_free: (a: number, b: number) => void;
     readonly __wbg_blobtransfers_free: (a: number, b: number) => void;
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
     readonly __wbg_contentreservation_free: (a: number, b: number) => void;
@@ -285,16 +270,11 @@ export interface InitOutput {
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
-    readonly activities_begin: (a: number, b: number) => number;
-    readonly activities_finish: (a: number, b: number) => unknown;
-    readonly activities_idle: (a: number) => number;
-    readonly activities_new: () => number;
-    readonly activities_report: (a: number, b: number, c: unknown) => number;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly blobtransfers_dispose: (a: number) => unknown;
-    readonly blobtransfers_download: (a: number, b: unknown) => unknown;
-    readonly blobtransfers_new: () => number;
-    readonly blobtransfers_upload: (a: number, b: unknown) => unknown;
+    readonly blobtransfers_download: (a: number, b: unknown, c: number) => unknown;
+    readonly blobtransfers_new: (a: unknown) => number;
+    readonly blobtransfers_upload: (a: number, b: number, c: unknown, d: number) => unknown;
     readonly bytebudget_bytesInFlight: (a: number) => number;
     readonly bytebudget_dispose: (a: number, b: number) => void;
     readonly bytebudget_new: (a: number, b: number) => [number, number, number];
@@ -306,7 +286,6 @@ export interface InitOutput {
     readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly contentreservation_release: (a: number) => void;
     readonly contentreservation_retain: (a: number, b: number) => [number, number];
-    readonly downloadSucceeded: (a: number) => number;
     readonly encryptedBlobSize: (a: number) => number;
     readonly entryplan_decide: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly entryplan_new: (a: unknown) => [number, number, number];
@@ -433,11 +412,10 @@ export interface InitOutput {
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitSync: (a: number) => [number, number, number];
     readonly syncruntime_watchingStorage: (a: number) => number;
-    readonly uploadedBytes: (a: number, b: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__152: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__145: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

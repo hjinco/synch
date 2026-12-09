@@ -9,7 +9,7 @@ function blobPath(vaultId: string, blobId: string): string {
 }
 
 export class SyncBlobClient {
-  private readonly transfers = new (wasmRuntime().BlobTransfers)();
+  private readonly transfers = new (wasmRuntime().BlobTransfers)(transferError);
 
   constructor(private readonly requestClient: AuthorizedRequests) {}
 
@@ -24,27 +24,13 @@ export class SyncBlobClient {
     transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<void> {
-    const upload = async () => {
-      const response = await this.requestClient.request({
-        beforeRequest,
-        path: blobPath(vaultId, blobId),
-        method: "PUT",
-        body: toArrayBuffer(bytes),
-        headers: {
-          "x-blob-size": String(bytes.byteLength),
-        },
-      });
-      const transferred = wasmRuntime().uploadedBytes(response.status, bytes.byteLength);
-      if (transferred === undefined) {
-        throw new SyncBlobUploadError(
-          response.status,
-          extractErrorCode(response.json),
-          extractErrorMessage(response.json) || `blob upload failed with status ${response.status}`,
-        );
-      }
-      return transferred;
-    };
-    return this.transfers.upload(transfer ? () => transfer.run("upload", upload) : upload);
+    return this.transfers.upload(bytes.byteLength, () => this.requestClient.request({
+      beforeRequest,
+      path: blobPath(vaultId, blobId),
+      method: "PUT",
+      body: toArrayBuffer(bytes),
+      headers: { "x-blob-size": String(bytes.byteLength) },
+    }), transfer);
   }
 
   downloadBlob(
@@ -53,33 +39,19 @@ export class SyncBlobClient {
     transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<Uint8Array> {
-    const download = async () => {
-      const response = await this.requestClient.request({
-        beforeRequest,
-        path: blobPath(vaultId, blobId),
-      });
-      return this.readDownloadResponse(response);
-    };
-    return this.transfers.download(transfer ? () => transfer.run("download", download) : download);
+    return this.transfers.download(() => this.requestClient.request({
+      beforeRequest,
+      path: blobPath(vaultId, blobId),
+    }), transfer);
   }
+}
 
-  private readDownloadResponse(response: HttpResponseLike): Uint8Array {
-    if (!wasmRuntime().downloadSucceeded(response.status)) {
-      const message = extractErrorMessage(response.json);
-      throw new SyncBlobDownloadError(
-        response.status,
-        message || `blob download failed with status ${response.status}`,
-        extractErrorCode(response.json),
-      );
-    }
-
-    const buffer = response.arrayBuffer;
-    if (buffer instanceof ArrayBuffer) {
-      return new Uint8Array(buffer);
-    }
-
-    throw new Error("blob download response did not include an ArrayBuffer body");
-  }
+function transferError(direction: "upload" | "download", { status, json }: HttpResponseLike) {
+  const code = extractErrorCode(json);
+  const message = extractErrorMessage(json) || `blob ${direction} failed with status ${status}`;
+  return direction === "upload"
+    ? new SyncBlobUploadError(status, code, message)
+    : new SyncBlobDownloadError(status, message, code);
 }
 
 export class SyncBlobUploadError extends Error {

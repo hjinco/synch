@@ -69,7 +69,6 @@ async function fixture(
         downloads.push(blobId);
         return blobs[Number(blobId.split("-")[1])]!;
       } },
-      onProgress: undefined,
     },
   );
   return {

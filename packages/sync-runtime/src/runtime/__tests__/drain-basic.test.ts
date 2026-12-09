@@ -80,8 +80,8 @@ describe("Push drain: basic queue", () => {
           await transfer?.run("upload", async () => { uploaded.push({ blobId, bytes }); });
         },
       },
-      onProgress: async (progress) => {
-        progressUpdates.push(progress);
+      setSyncProgress: progress => {
+        if (progress?.direction === "push") progressUpdates.push(progress);
       },
       onFileSyncStarted: ({ operation, path }) => {
         fileSyncEvents.push(`started:${operation}:${path}`);

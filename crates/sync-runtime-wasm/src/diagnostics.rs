@@ -116,36 +116,57 @@ pub fn sync_percent(completed: f64, total: f64, known: bool) -> Option<f64> {
 }
 
 #[wasm_bindgen]
-#[derive(Default)]
-pub struct Activities(diagnostics::activity::Activities<JsValue>);
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name=countSyncProgress)]
+    async fn counts(this: &crate::operations::Store) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=setSyncProgress)]
+    fn publish_progress(this: &crate::app::App, progress: &JsValue) -> Result<(), JsValue>;
+}
 
-#[wasm_bindgen]
-impl Activities {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+impl crate::scheduler::Run {
+    pub(crate) async fn refresh_progress(&self) -> Result<(), JsValue> {
+        let epoch = self.engine.core.store_epoch();
+        let read = self.activities.borrow_mut().refresh();
+        let progress = match self.engine.store() {
+            Some(store) => store.counts().await,
+            None => crate::local::encode(&sync_runtime::store::Progress::default()),
+        };
+        if self.engine.core.store_epoch() == epoch && self.activities.borrow().can_publish(read) {
+            self.app.publish_progress(&progress?)?;
+        }
+        Ok(())
     }
-    pub fn begin(&mut self, remote: bool) -> u32 {
-        self.0.begin(remote)
+
+    fn publish_update(&self, update: Option<diagnostics::activity::Update>) -> Result<(), JsValue> {
+        if let Some(update) = update {
+            self.app.publish_progress(&crate::local::encode(&update)?)?;
+        }
+        Ok(())
     }
-    #[wasm_bindgen(getter)]
-    pub fn idle(&self) -> bool {
-        self.0.idle()
+
+    pub(crate) fn progress(
+        &self,
+        id: u64,
+        progress: &sync_runtime::pull::Progress,
+    ) -> Result<(), JsValue> {
+        let update = self.activities.borrow_mut().report(id, *progress);
+        self.publish_update(update)
     }
-    pub fn report(
-        &mut self,
-        id: u32,
-        #[wasm_bindgen(
-            unchecked_param_type = "import('./diagnostics/types').SyncOperationProgress"
-        )]
-        progress: JsValue,
-    ) -> bool {
-        self.0.report(id, progress)
-    }
-    #[wasm_bindgen(
-        unchecked_return_type = "import('./diagnostics/types').SyncOperationProgress | undefined"
-    )]
-    pub fn finish(&mut self, id: u32) -> JsValue {
-        self.0.finish(id).cloned().unwrap_or(JsValue::UNDEFINED)
+
+    pub(crate) async fn activity<T>(
+        &self,
+        kind: diagnostics::activity::Kind,
+        work: impl AsyncFnOnce(u64) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        let id = self.activities.borrow_mut().begin(kind);
+        let result = work(id).await;
+        let next = self.activities.borrow_mut().finish(id);
+        let handoff = self.publish_update(next);
+        let refresh = self.refresh_progress().await;
+        // Always finish reporting, but preserve the operation error for retry classification.
+        let value = result?;
+        handoff?;
+        refresh?;
+        Ok(value)
     }
 }

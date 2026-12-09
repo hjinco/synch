@@ -16,6 +16,7 @@
 - Synch now queues sync requests that arrive during reconnection so two updates cannot apply to the same vault at once.
 - Synch now detects connections that close during setup and keeps storage limit changes that arrive immediately after connecting.
 - A pending connection check no longer hides the server’s reason for ending a sync session.
+- Delayed progress updates can no longer replace newer counts or show counts from a disconnected vault.
 - Synch now recalculates sync progress if saved counts are invalid, such as when the completed count exceeds the total.
 - If Synch cannot save a local edit or deletion, it keeps the previous file record and pending edit together.
 - Version history now reports incomplete or mismatched restore and permanent deletion results as errors. If Synch cannot confirm a restore, it checks for files the server already restored.

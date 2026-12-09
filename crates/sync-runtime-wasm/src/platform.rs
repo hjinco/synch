@@ -61,7 +61,9 @@ extern "C" {
         text: &Uint8Array,
         path: &str,
     ) -> Result<bool, JsValue>;
-    pub(crate) type Transfer;
+    #[wasm_bindgen(typescript_type = "import('./diagnostics/types').TransferLog")]
+    #[derive(Clone)]
+    pub type Transfer;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method)]

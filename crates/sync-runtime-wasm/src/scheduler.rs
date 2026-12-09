@@ -5,6 +5,7 @@ use crate::{
 };
 use js_sys::Promise;
 use std::rc::Rc;
+use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 use sync_runtime::{
     operations,
     scheduler::{
@@ -49,6 +50,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) activities: Rc<std::cell::RefCell<sync_runtime::diagnostics::activity::Activities>>,
     pub(crate) retry_cache: Rc<std::cell::OnceCell<Rc<crate::memory::RetryCache>>>,
     pub(crate) connections: Rc<crate::connection::Lifetimes>,
     pub(crate) replay: Rc<sync_runtime::recovery::ReplayGate<Promise>>,
@@ -161,13 +163,13 @@ impl Run {
         session: &Socket,
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
-        self.activity("pull", async |report| {
+        self.activity(ActivityKind::Pull, async |activity| {
             let state = self.state()?;
             let epoch = self.engine.core.store_epoch();
             self.engine
                 .core
                 .pull(self, state, mode, || {
-                    self.io.pull_host().start(self, epoch, session, report)
+                    self.io.pull_host().start(self, epoch, session, activity)
                 })
                 .await
                 .map(drop)
@@ -192,10 +194,10 @@ impl Driver for Run {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
-        self.activity("push", async |report| {
+        self.activity(ActivityKind::Push, async |activity| {
             self.io
                 .push_host()
-                .execute(self, session, &report, priority, run)
+                .execute(self, session, activity, priority, run)
                 .await
         })
         .await
@@ -223,13 +225,13 @@ impl Driver for Run {
         Ok(markers.get(id).await?.is_truthy())
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        self.activity("pull", async |report| {
+        self.activity(ActivityKind::Pull, async |activity| {
             let state = self.state()?;
             let epoch = self.engine.core.store_epoch();
             self.engine
                 .core
                 .recover_entries(self, state, ids, || {
-                    self.io.pull_host().start(self, epoch, session, report)
+                    self.io.pull_host().start(self, epoch, session, activity)
                 })
                 .await
         })

@@ -5,7 +5,7 @@ use crate::operations::Store as SyncStore;
 use std::cell::OnceCell;
 
 use crate::connection::Socket;
-use js_sys::{Error, Function, JSON};
+use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
 use sync_runtime::store::Query;
@@ -117,7 +117,7 @@ pub(crate) struct Session {
     cipher: crate::crypto::OperationCipher,
     content: OnceCell<content::Content>,
     socket: Socket,
-    report: Function,
+    activity: u64,
 }
 
 impl Session {
@@ -160,7 +160,7 @@ impl Host {
         runtime: &crate::scheduler::Run,
         epoch: u64,
         socket: &Socket,
-        report: Function,
+        activity: u64,
     ) -> Result<(Io, Options), JsValue> {
         runtime.check_store_for(epoch, "pull")?;
         let store = runtime.store()?;
@@ -172,7 +172,7 @@ impl Host {
             cipher: Default::default(),
             content: OnceCell::new(),
             socket: socket.clone(),
-            report,
+            activity,
         };
         Ok((
             Selection::new(self, store, &runtime.engine.selection, session)?,
@@ -294,7 +294,7 @@ host_methods!(Host, Io::host, Listing {
         self.session.check_store()
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
-        crate::operations::report(&self.session.report, "pull", progress).await
+        self.session.runtime.progress(self.session.activity, progress)
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
         self.session.check_store()?;

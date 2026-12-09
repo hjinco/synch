@@ -31,6 +31,63 @@ import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
+  it.for(["newer refresh", "reattachment"] as const)("discards a late progress count after %s", async (change, { store }) => {
+    const pending = createDeferred<{ completedEntries: number; totalEntries: number }>();
+    const started = createDeferred();
+    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const setSyncProgress = vi.fn();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { setSyncProgress });
+    syncRuntime.setStore(store);
+    try {
+      const first = syncRuntime.refreshSyncProgress();
+      await started.promise;
+      if (change === "reattachment") {
+        syncRuntime.detachStore();
+        syncRuntime.setStore(store);
+      } else {
+        await syncRuntime.refreshSyncProgress();
+      }
+      pending.resolve({ completedEntries: 9, totalEntries: 10 });
+      await first;
+      expect(setSyncProgress.mock.calls).toEqual(change === "reattachment" ? [] : [[await store.countSyncProgress()]]);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("restores vault progress after a failed scan and preserves the original error", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const error = new Error("scan failed");
+    vi.spyOn(vault, "listFiles").mockRejectedValueOnce(error);
+    const setSyncProgress = vi.fn();
+    const { syncRuntime } = createTestRuntime(vault, { setSyncProgress });
+    syncRuntime.setStore(store);
+    try {
+      await expect(syncRuntime.reconcileOnce()).rejects.toBe(error);
+      expect(setSyncProgress).toHaveBeenLastCalledWith(await store.countSyncProgress());
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("preserves the sync error when refreshing progress also fails", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const error = new Error("scan failed");
+    vi.spyOn(vault, "listFiles").mockRejectedValueOnce(error);
+    vi.spyOn(store, "countSyncProgress").mockRejectedValueOnce(new Error("counts unavailable"));
+    const { syncRuntime } = createTestRuntime(vault);
+    syncRuntime.setStore(store);
+    try {
+      await expect(syncRuntime.reconcileOnce()).rejects.toBe(error);
+      await expect(syncRuntime.reconcileOnce()).resolves.toMatchObject({ filesScanned: 0 });
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("calls the current callback on the original application object", async () => {
     const app = testPlatform();
     const runtime = createSyncRuntime(app);

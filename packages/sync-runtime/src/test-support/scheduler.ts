@@ -21,7 +21,7 @@ import type { SyncRuntimeDeps } from "../host/platform";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 
 export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
-  "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
+  "setSyncProgress" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
   "onPresenceCleared" | "onPresenceAvailabilityChanged" | "onPresenceSessionReset" |
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
   getApiBaseUrl: SyncRuntimeDeps["getApiBaseUrl"];
@@ -43,7 +43,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
 }
 
 type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[0],
-  "selection" | "scan" | "pull" | "push" | "begin">>;
+  "selection" | "scan" | "pull" | "push">>;
 
 export class SyncAutoLoop {
   readonly schedule: SyncRuntime;

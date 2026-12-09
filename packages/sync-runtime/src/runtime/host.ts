@@ -1,7 +1,6 @@
 import type { SyncRuntime as WasmSyncRuntime } from "../bindings.js";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
-import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
 import { pullHost } from "../host/downloads";
 import { scanHost, eventIO, type EventSource } from "../host/local";
 import { configIO } from "../host/remote";
@@ -25,7 +24,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   pull: ReturnType<typeof pullHost>;
   selection(): Pick<RuntimeHost["pull"], "version" | "excluded"> | undefined;
   rules(): string;
-  begin(kind: "pull" | "push" | "local"): ReturnType<SyncActivityReporter["begin"]>;
   scanning(active: boolean): void;
   recovery?: import("../host/journal").RecoveryHost;
   changed(): Error;
@@ -33,7 +31,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   owners: typeof stateStore;
   history: HistoryIO;
   registerVaultEvents(): void;
-  refreshSyncProgress(): Promise<void>;
   release(): Promise<void>;
   debounce?: number;
   retryBase?: number;
@@ -55,10 +52,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     configDir: deps.getConfigDir(),
   });
   const includes = (path: string) => runtime.shouldSyncPath(path);
-  const activity = new SyncActivityReporter({
-    setProgress: (progress) => deps.setSyncProgress(progress),
-    getBaselineProgress: async () => await getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
-  });
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
   const { vaultAdapter, vaultConfigSource } = deps;
@@ -143,13 +136,11 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     selection: () => pull,
     recovery: pull.recovery,
     rules,
-    begin: kind => activity.begin(kind),
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
     config: configIO(shared),
     owners: stateStore,
     history: historyIO(shared),
-    refreshSyncProgress: () => activity.refreshBaseline(),
     registerVaultEvents() {
       deps.changeSource.start({
         handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(events, event, isCurrent),
