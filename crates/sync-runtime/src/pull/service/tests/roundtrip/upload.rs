@@ -133,12 +133,8 @@ impl workspace::Files for Disk {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(a == b)
     }
-    async fn lookup(&self, p: &str) -> Result<workspace::Presence> {
-        let present = self.files.borrow().contains_key(p);
-        Ok(workspace::Presence {
-            present,
-            owner: store::query(&self.tables, Query::LocalAt(p.into())).await?,
-        })
+    async fn lookup(&self, p: &str) -> Result<Option<String>> {
+        Ok(self.files.borrow().contains_key(p).then(|| p.into()))
     }
     async fn copy(&self, _: &str) -> Result<String> {
         unreachable!()
@@ -218,9 +214,6 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn stalled(&self) -> String {
         "stalled".into()
-    }
-    async fn start_commit(&self, _: &[()]) -> Result<()> {
-        Ok(())
     }
     fn check_upload(&self, p: &str) -> Result<()> {
         self.policy.upload(p)

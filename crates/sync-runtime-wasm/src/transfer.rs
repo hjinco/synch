@@ -1,221 +1,74 @@
-//! One pair of upload/download lanes per runtime. A queued job owns its
-//! request and selection guard until completion, even if its caller goes away.
+//! Browser clock, task scheduling and JavaScript exception identity.
 use crate::{
-    crypto::JsBytes,
-    platform::{Transfer, bytes},
-    reply::Reply,
+    platform::{Transfer, get},
+    push::PushHost,
 };
 use js_sys::Error;
-use std::{cell::RefCell, pin::Pin, rc::Rc};
-use sync_runtime::transfer::{self, Direction, Transfers};
+use sync_runtime::transfer::{self, UploadFailure};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::spawn_local;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace=performance)]
+    #[wasm_bindgen(js_namespace = performance)]
     fn now() -> f64;
-
+    #[wasm_bindgen(method, js_name = isUploadError)]
+    fn is_upload_error(this: &PushHost, error: &JsValue) -> bool;
 }
 
-fn status_code(value: f64) -> Option<u16> {
+fn status(error: &JsValue) -> Option<u16> {
+    let value = get(error, "status").ok()?.as_f64()?;
     let code = value as u16;
     (f64::from(code) == value).then_some(code)
 }
-pub(crate) fn status(error: &JsValue) -> Option<u16> {
-    crate::platform::get(error, "status")
-        .ok()?
-        .as_f64()
-        .and_then(status_code)
-}
-fn congested(error: &JsValue) -> bool {
-    // A rejected request can carry any JS value. Never mask the original failure.
-    let field = |key| crate::platform::get(error, key).ok();
-    let status = status(error);
-    let name = field("name").and_then(|value| value.as_string());
-    let code = field("code").and_then(|value| value.as_string());
-    transfer::congested(status, name.as_deref(), code.as_deref())
-}
 
-// Only HTTP upload rejections can become quota or size decisions. A thrown
-// host error with a similar status must retain its original identity.
-pub(crate) enum Failure {
-    Upload(JsValue),
-    Host(JsValue),
-}
-impl From<JsValue> for Failure {
-    fn from(value: JsValue) -> Self {
-        Self::Host(value)
-    }
-}
-impl Failure {
-    fn value(&self) -> &JsValue {
-        match self {
-            Self::Upload(e) | Self::Host(e) => e,
+impl PushHost {
+    pub(crate) fn upload_failure(&self, error: JsValue) -> UploadFailure<JsValue> {
+        if self.is_upload_error(&error)
+            && let Some(status) = status(&error)
+        {
+            let code = get(&error, "code")
+                .ok()
+                .and_then(|value| value.as_string())
+                .unwrap_or_default();
+            return UploadFailure::Rejected {
+                error,
+                status,
+                code,
+            };
         }
-    }
-}
-type ResultBytes = Result<(JsValue, f64), Failure>;
-struct Job {
-    work: Pin<Box<dyn Future<Output = ResultBytes>>>,
-    reply: Rc<Reply<Result<JsValue, Failure>>>,
-}
-impl Job {
-    fn cancel(self) {
-        self.reply.settle(Err(Failure::Host(
-            Error::new("Transfer scheduler is closed.").into(),
-        )));
+        UploadFailure::Host(error)
     }
 }
 
-#[derive(Default)]
-struct State {
-    queue: Transfers<Job>,
-    drained: Option<Rc<Reply<()>>>,
-}
-#[derive(Clone, Default)]
-pub(crate) struct BlobTransfers(Rc<RefCell<State>>);
+#[derive(Clone)]
+pub(crate) struct Browser;
+pub(crate) type BlobTransfers = transfer::Driver<Browser>;
 
-impl BlobTransfers {
-    fn start(&self, direction: Direction, jobs: Vec<Job>) {
-        for job in jobs {
-            let transfers = self.clone();
-            let started = now();
-            spawn_local(async move {
-                let result = job.work.await;
-                let time = now();
-                match &result {
-                    Ok((_, size)) => {
-                        transfers
-                            .0
-                            .borrow_mut()
-                            .queue
-                            .succeeded(direction, *size, time - started)
-                    }
-                    Err(error) => {
-                        let overloaded = congested(error.value());
-                        transfers
-                            .0
-                            .borrow_mut()
-                            .queue
-                            .failed(direction, time, overloaded);
-                    }
-                }
-                job.reply.settle(result.map(|(value, _)| value));
-                // Let the caller react to completion before admitting another job.
-                spawn_local(async move {
-                    let time = now();
-                    let ready = transfers.0.borrow_mut().queue.release(direction, time);
-                    transfers.start(direction, ready);
-                    let done = {
-                        let mut state = transfers.0.borrow_mut();
-                        if state.queue.drained() {
-                            state.drained.take()
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(done) = done {
-                        done.settle(())
-                    }
-                });
-            });
-        }
+impl transfer::Host for Browser {
+    type Error = JsValue;
+    type Log = Transfer;
+    fn now(&self) -> f64 {
+        now()
     }
-
-    async fn submit(
-        &self,
-        direction: Direction,
-        log: Option<Transfer>,
-        work: impl Future<Output = ResultBytes> + 'static,
-    ) -> Result<JsValue, Failure> {
-        let reply = Rc::new(Reply::default());
-        let job = Job {
-            reply: reply.clone(),
-            work: Box::pin(async move {
-                let stage = match direction {
-                    Direction::Upload => "upload",
-                    Direction::Download => "download",
-                };
-                if let Some(log) = &log {
-                    log.begin(stage).await?;
-                }
-                let result = work.await;
-                let recorded = log.map(|log| log.end(stage, result.is_ok())).transpose();
-                let value = result?;
-                recorded?;
-                Ok(value)
-            }),
-        };
-        let time = now();
-        let ready = self.0.borrow_mut().queue.submit(direction, job, time);
-        match ready {
-            Ok(jobs) => self.start(direction, jobs),
-            Err(job) => job.cancel(),
-        }
-        reply.wait().await
+    fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+        wasm_bindgen_futures::spawn_local(task);
     }
-
-    pub(crate) async fn download(
-        &self,
-        log: Option<Transfer>,
-        work: impl Future<Output = Result<JsValue, JsValue>> + 'static,
-    ) -> Result<JsBytes, JsValue> {
-        let value = self
-            .submit(Direction::Download, log, async move {
-                let bytes = bytes(work.await?)?.0;
-                let size = f64::from(bytes.byte_length());
-                Ok((bytes.into(), size))
-            })
-            .await
-            .map_err(|e| e.value().clone())?;
-        Ok(JsBytes(value.unchecked_into()))
+    fn closed() -> JsValue {
+        Error::new("Transfer scheduler is closed.").into()
     }
-
-    pub(crate) async fn upload(
-        &self,
-        log: Transfer,
-        size: f64,
-        work: impl Future<Output = Result<(), Failure>> + 'static,
-    ) -> Result<Option<JsValue>, JsValue> {
-        let result = self
-            .submit(Direction::Upload, Some(log), async move {
-                let transferred = match work.await {
-                    Ok(()) => size,
-                    Err(Failure::Upload(error)) => status(&error)
-                        .and_then(transfer::rejected_upload_bytes)
-                        .ok_or(Failure::Upload(error))?,
-                    Err(error) => return Err(error),
-                };
-                Ok((JsValue::UNDEFINED, transferred))
-            })
-            .await;
-        match result {
-            Ok(_) => Ok(None),
-            Err(Failure::Upload(error)) => Ok(Some(error)),
-            Err(Failure::Host(error)) => Err(error),
-        }
+    fn congested(error: &JsValue) -> bool {
+        // A rejected request may carry any JS value, including throwing getters.
+        let field = |key| get(error, key).ok().and_then(|value| value.as_string());
+        transfer::congested(
+            status(error),
+            field("name").as_deref(),
+            field("code").as_deref(),
+        )
     }
-
-    // SyncRuntime publishes one disposal promise before calling this once.
-    pub(crate) fn close(&self) -> impl Future<Output = ()> + use<> {
-        let done = Rc::new(Reply::default());
-        let (queued, waiting) = {
-            let mut state = self.0.borrow_mut();
-            let queued = state.queue.close();
-            let waiting = !state.queue.drained();
-            if waiting {
-                state.drained = Some(done.clone());
-            }
-            (queued, waiting)
-        };
-        for job in queued {
-            job.cancel();
-        }
-        async move {
-            if waiting {
-                done.wait().await;
-            }
-        }
+    async fn begin(log: &Transfer, stage: &str) -> Result<(), JsValue> {
+        log.begin(stage).await
+    }
+    fn end(log: &Transfer, stage: &str, success: bool) -> Result<(), JsValue> {
+        log.end(stage, success)
     }
 }

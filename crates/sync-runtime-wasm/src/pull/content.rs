@@ -65,11 +65,11 @@ impl Host for JsHost {
         let id = blob_id.to_owned();
         let log = transfer.clone();
         transfers
-            .download(Some(log), async move {
+            .download(log, async move {
                 let check =
                     Closure::wrap(Box::new(move || policy.check("pull"))
                         as Box<dyn Fn() -> Result<(), JsValue>>);
-                wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await
+                bytes(wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await?)
             })
             .await
     }

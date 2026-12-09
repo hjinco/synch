@@ -30,6 +30,7 @@ struct Vault {
     local: Option<Row>,
     remote: Option<Row>,
     owner: Option<Row>,
+    listings: Cell<usize>,
     hidden: Option<String>,
     writes: RefCell<Vec<Value>>,
     fail_copy: bool,
@@ -97,6 +98,16 @@ impl Storage for Vault {
     }
 }
 impl Entries for Vault {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
+        Ok(self
+            .owner
+            .clone()
+            .filter(|row| row.path.as_deref() == Some(path)))
+    }
+    async fn locals(&self) -> Result<Vec<Row>> {
+        self.listings.set(self.listings.get() + 1);
+        Ok(self.owner.clone().into_iter().collect())
+    }
     async fn local(&self, _: &str) -> Result<Option<Row>> {
         Ok(self.local.clone())
     }
@@ -141,14 +152,14 @@ impl Files for Vault {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(a.eq_ignore_ascii_case(b))
     }
-    async fn lookup(&self, path: &str) -> Result<Presence> {
+    async fn lookup(&self, path: &str) -> Result<Option<String>> {
         if let Some(check) = self.on_lookup {
             check(self, path)?;
         }
-        Ok(Presence {
-            present: self.owner.is_some(),
-            owner: self.owner.clone(),
-        })
+        Ok(self.owner.as_ref().map(|_| path.into()))
+    }
+    fn alias_fold(&self) -> Option<fn(&str) -> String> {
+        Some(str::to_lowercase)
     }
     async fn copy(&self, _: &str) -> Result<String> {
         self.assert_locked();
@@ -362,6 +373,29 @@ fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change
         Ok(())
     });
     assert_eq!(run(v.work(0).verify(&[&a, &b])).err(), Some("stale"));
+}
+
+#[test]
+fn delete_aliases_are_loaded_only_on_an_exact_miss_and_only_for_one_batch() {
+    let mut v = Vault {
+        owner: Some(row("other", "a.md", None)),
+        ..Vault::pending()
+    };
+    let file = input(Operation::Delete);
+    assert_eq!(
+        run(v.work(0).verify(&[&file, &file])).unwrap().0,
+        [None, None]
+    );
+    assert_eq!(v.listings.get(), 1);
+    v.owner = Some(row("other", "b.md", None));
+    assert_eq!(
+        run(v.work(0).verify(&[&file])).unwrap().0,
+        [Some(Deferral::Restored)]
+    );
+    assert_eq!(v.listings.get(), 2);
+    v.owner = Some(row("other", "A.md", None));
+    assert_eq!(run(v.work(0).verify(&[&file])).unwrap().0, [None]);
+    assert_eq!(v.listings.get(), 2);
 }
 
 #[test]

@@ -115,10 +115,9 @@ impl Fetch for JsFetch {
         let js = self.js.blobs();
         let id = blob_id.to_owned();
         self.transfers
-            .download(
-                None,
-                async move { wait(js.download(&vault, &id, None)).await },
-            )
+            .download(Default::default(), async move {
+                bytes(wait(js.download(&vault, &id, None)).await?)
+            })
             .await
     }
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {

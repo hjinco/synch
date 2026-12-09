@@ -15,6 +15,36 @@ import {
 } from "./helpers";
 
 describe("Push drain: basic queue", () => {
+  it("starts every commit log before returning the first recording error", async ({ store }) => {
+    const files: Record<string, Uint8Array> = {};
+    for (const id of ["a", "b"]) {
+      const path = `${id}.md`;
+      const bytes = encodeUtf8(id);
+      files[path] = bytes;
+      await queueMutation(store, {
+        mutationId: `mutation-${id}`, entryId: id, blobId: `blob-${id}`, path, hash: await hashBytes(bytes),
+      });
+    }
+    const diagnostics = new InMemorySyncDiagnostics("test");
+    const errors: Error[] = [];
+    vi.spyOn(diagnostics, "record").mockImplementation(event => {
+      if (event.type === "file_transfer_stage" && event.stage === "commit" && event.status === "started") {
+        const error = new Error(event.path);
+        errors.push(error);
+        throw error;
+      }
+    });
+    const commit = vi.fn(async () => { throw new Error("unexpected commit"); });
+    const service = createPushService(store, {
+      diagnostics, fileReader: readFiles(files), blobClient: { async uploadBlob() {} },
+    });
+    const failure = await service.pushNow(createPushSession(commit)).catch(error => error);
+    expect(errors).toHaveLength(2);
+    expect(failure).toBe(errors[0]);
+    expect(commit).not.toHaveBeenCalled();
+    expect(await store.listDirtyEntries()).toHaveLength(2);
+  });
+
   it("sizes an upload from the stored entry when the vault cannot stat files", async ({ store }) => {
     const body = encodeUtf8("stored size");
     const hash = await hashBytes(body);

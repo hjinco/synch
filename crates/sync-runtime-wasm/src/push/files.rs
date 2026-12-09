@@ -1,76 +1,28 @@
-//! Vault files and commit replies for one push. Rust looks up delete targets
-//! and their aliases, names conflict copies and validates server replies.
+//! Vault filesystem primitives and raw server replies for one push.
 
 use super::{decode, encode, service::Io};
 use js_sys::Error;
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 use sync_runtime::{
     Operation,
-    mutation::Row,
     push::{commit, workspace::*},
-    store::Query,
 };
 use wasm_bindgen::prelude::*;
 
-/// Host files plus the state of one push: the last commit's raw replies and
-/// the alias spellings of local paths, read once per commit batch.
 pub(super) struct Vault {
     pub(super) io: Io,
     policy: crate::rules::Policy,
-    tables: crate::store::Tables,
     replies: RefCell<Vec<Value>>,
-    spellings: RefCell<Option<HashMap<String, Vec<String>>>>,
 }
 
 impl Vault {
-    pub(super) fn new(io: Io, tables: crate::store::Tables, policy: crate::rules::Policy) -> Self {
+    pub(super) fn new(io: Io, policy: crate::rules::Policy) -> Self {
         Self {
             policy,
-            tables,
             io,
             replies: RefCell::default(),
-            spellings: RefCell::default(),
         }
-    }
-
-    /// A commit batch reads the local spellings again.
-    pub(super) fn reset_aliases(&self) {
-        self.spellings.borrow_mut().take();
-    }
-
-    /// The stored spelling of a local entry that names the same file as `path`.
-    async fn alias(&self, path: &str) -> Result<Option<String>, JsValue> {
-        if !self.io.aliases() {
-            return Ok(None);
-        }
-        if self.spellings.borrow().is_none() {
-            let locals: Vec<Row> = self.tables.query(Query::Locals).await?;
-            let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
-            for path in locals
-                .into_iter()
-                .filter(|r| !r.deleted)
-                .filter_map(|r| r.path)
-            {
-                spellings
-                    .entry(crate::rules::fold(&path))
-                    .or_default()
-                    .push(path);
-            }
-            *self.spellings.borrow_mut() = Some(spellings);
-        }
-        let candidates = self
-            .spellings
-            .borrow()
-            .as_ref()
-            .and_then(|s| s.get(&crate::rules::fold(path)).cloned())
-            .unwrap_or_default();
-        for candidate in candidates {
-            if self.io.same(path, &candidate).await? {
-                return Ok(Some(candidate));
-            }
-        }
-        Ok(None)
     }
 
     /// Validates the header of every reply without coercing network values.
@@ -130,23 +82,11 @@ impl Files for Vault {
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
         self.io.same(a, b).await
     }
-    async fn lookup(&self, path: &str) -> Result<Presence, JsValue> {
-        let Some(found) = decode::<Option<String>>(&self.io.present(path).await?)? else {
-            return Ok(Presence {
-                present: false,
-                owner: None,
-            });
-        };
-        let mut owner: Option<Row> = self.tables.query(Query::LocalAt(found.clone())).await?;
-        if owner.is_none()
-            && let Some(alias) = self.alias(&found).await?
-        {
-            owner = self.tables.query(Query::LocalAt(alias)).await?;
-        }
-        Ok(Presence {
-            present: true,
-            owner,
-        })
+    async fn lookup(&self, path: &str) -> Result<Option<String>, JsValue> {
+        decode(&self.io.present(path).await?)
+    }
+    fn alias_fold(&self) -> Option<fn(&str) -> String> {
+        self.io.aliases().then_some(crate::rules::fold)
     }
     async fn copy(&self, path: &str) -> Result<String, JsValue> {
         let at = crate::rules::local_time(self.io.now())?;

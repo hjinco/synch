@@ -14,6 +14,7 @@ pub mod push;
 pub mod realtime;
 pub mod reconcile;
 pub mod recovery;
+pub mod reply;
 pub mod rules;
 mod runtime;
 pub use runtime::{Replica, SessionHost, SessionStore, SyncRuntime};

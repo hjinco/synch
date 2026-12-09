@@ -1,8 +1,11 @@
 //! Uploads and downloads have independent FIFO queues and adaptive limits.
 //! Hosts provide monotonic milliseconds and execute admitted jobs outside the queue.
 
+mod driver;
 mod queue;
-pub use queue::{Direction, Transfers};
+pub use driver::{Driver, Host, UploadFailure};
+pub use queue::Direction;
+use queue::Transfers;
 
 /// A duplicate upload needs no retry and contributes no new bytes to throughput.
 pub fn rejected_upload_bytes(status: u16) -> Option<f64> {

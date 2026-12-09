@@ -66,6 +66,12 @@ impl<B: Backend> Storage for B {
 }
 
 impl<B: Backend> Entries for B {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, B::Error> {
+        self.query(Query::LocalAt(path.into())).await
+    }
+    async fn locals(&self) -> Result<Vec<Row>, B::Error> {
+        self.query(Query::Locals).await
+    }
     async fn local(&self, id: &str) -> Result<Option<Row>, B::Error> {
         self.query(Query::Local(id.into())).await
     }

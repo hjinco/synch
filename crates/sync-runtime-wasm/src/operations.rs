@@ -52,7 +52,7 @@ impl SyncRuntime {
         let run = Run {
             session: Rc::downgrade(&session),
             budget,
-            transfers: Default::default(),
+            transfers: crate::transfer::BlobTransfers::new(crate::transfer::Browser),
             resources: Default::default(),
             connections: Default::default(),
             engine: engine.clone(),
@@ -209,20 +209,23 @@ impl Run {
         self.local(false, async |_| work().await).await
     }
 
-    pub fn reconcile(self) -> Result<impl Future<Output = Result<ScanResult, JsValue>>, JsValue> {
+    // Keep the scan state machine out of every enclosing Wasm session future.
+    pub fn reconcile(self) -> Result<ScanTask, JsValue> {
         self.io.scanning(true)?;
         let host = self.io.clone();
         let work = self.local(false, async |runtime| {
             let state = runtime.state()?;
             Scan::from(runtime.vault.clone()).run(runtime, &state).await
         });
-        Ok(async move {
+        Ok(Box::pin(async move {
             let result = work.await;
             host.scanning(false)?;
             result
-        })
+        }))
     }
 }
+
+type ScanTask = std::pin::Pin<Box<dyn Future<Output = Result<ScanResult, JsValue>>>>;
 
 impl Runtime for Run {
     type Error = JsValue;

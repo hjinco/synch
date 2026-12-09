@@ -50,7 +50,6 @@ pub trait Host: Sized {
     async fn reconcile(&self) -> Result<(), Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
     fn stalled(&self) -> Self::Error;
-    async fn start_commit(&self, transfers: &[Transfer<Self>]) -> Result<(), Self::Error>;
     fn check_upload(&self, path: &str) -> Result<(), Self::Error>;
     async fn send(
         &self,
@@ -295,12 +294,16 @@ impl<H: Host> Commit for Drain<H> {
         &self,
         files: &[Item<H>],
     ) -> Result<(Vec<Option<Deferral>>, Dispatch), H::Error> {
-        let transfers: Vec<_> = files
+        // Start every checkpoint together and drain them all before returning
+        // the first error in manifest order.
+        let uploads = self.0.uploads();
+        let starts = files
             .iter()
             .filter_map(|file| file.upload())
-            .map(|upload| upload.transfer.clone())
-            .collect();
-        self.0.start_commit(&transfers).await?;
+            .map(|upload| async move { uploads.begin(&upload.transfer, "commit").await });
+        for result in futures_util::future::join_all(starts).await {
+            result?;
+        }
         let inputs = files
             .iter()
             .map(|f| f.input())

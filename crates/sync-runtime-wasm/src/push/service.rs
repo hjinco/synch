@@ -160,14 +160,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     fn stalled(&self) -> JsValue {
         self.io().stalled()
     }
-    async fn start_commit(
-        &self,
-        transfers: &[<JsUploads as sync_platform::Content>::Transfer],
-    ) -> Result<(), JsValue> {
-        super::upload::start_all(transfers, "commit").await?;
-        self.files.reset_aliases();
-        Ok(())
-    }
     fn check_upload(&self, path: &str) -> Result<(), JsValue> {
         self.uploads.context.policy.upload(path)
     }
@@ -256,7 +248,7 @@ impl Io {
                         state,
                         generation,
                         owners: runtime.io.owners(&store),
-                        files: Vault::new(self.clone(), store.clone().into(), policy),
+                        files: Vault::new(self.clone(), policy),
                         store,
                         uploads,
                         socket,

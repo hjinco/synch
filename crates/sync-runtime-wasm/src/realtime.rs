@@ -85,7 +85,7 @@ fn request_frame(request: Request, id: &str, input: &JsValue) -> Result<Object, 
     Ok(obj)
 }
 
-use crate::reply::Reply;
+use sync_runtime::reply::Reply;
 struct Pending {
     reply: Option<Rc<Reply<Result<JsValue, JsValue>>>>,
     cancel: Option<Function>,

@@ -79,18 +79,12 @@ impl Transfer {
             active.log.observe(bytes)
         }
     }
-    // Start every checkpoint in a commit batch before awaiting any of them.
-    pub(crate) fn start(&self, stage: &str) -> Result<Option<Promise>, JsValue> {
-        let Some(active) = &self.0 else {
-            return Ok(None);
-        };
+    pub(crate) async fn begin(&self, stage: &str) -> Result<(), JsValue> {
+        let Some(active) = &self.0 else { return Ok(()) };
         let event = active.log.start(stage);
         active.sink.record(encode(&event)?)?;
-        event.checkpoint().then(|| active.sink.flush()).transpose()
-    }
-    pub(crate) async fn begin(&self, stage: &str) -> Result<(), JsValue> {
-        if let Some(promise) = self.start(stage)? {
-            JsFuture::from(promise).await?;
+        if event.checkpoint() {
+            JsFuture::from(active.sink.flush()?).await?;
         }
         Ok(())
     }

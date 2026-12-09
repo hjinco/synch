@@ -16,7 +16,6 @@ mod pull;
 mod push;
 mod realtime;
 mod recovery;
-mod reply;
 mod rules;
 mod scheduler;
 mod store;

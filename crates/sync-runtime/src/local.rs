@@ -87,3 +87,28 @@ pub(crate) async fn spelling<P: Paths>(
         None => Ok(remote.to_owned()),
     }
 }
+
+// Folding only narrows the candidates. The filesystem must confirm identity.
+#[derive(Default)]
+pub(crate) struct Spellings(std::collections::HashMap<String, Vec<String>>);
+
+impl Spellings {
+    pub fn insert(&mut self, key: String, path: String) {
+        self.0.entry(key).or_default().push(path);
+    }
+
+    pub async fn find<E>(
+        &self,
+        key: &str,
+        same: impl AsyncFn(&str) -> Result<bool, E>,
+    ) -> Result<Option<&str>, E> {
+        if let Some(paths) = self.0.get(key) {
+            for path in paths {
+                if same(path).await? {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    }
+}

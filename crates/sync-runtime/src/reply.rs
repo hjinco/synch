@@ -5,7 +5,7 @@ use std::{
     task::{Poll, Waker},
 };
 
-pub(crate) struct Reply<T> {
+pub struct Reply<T> {
     value: Cell<Option<T>>,
     waiter: Cell<Option<Waker>>,
 }
@@ -18,13 +18,13 @@ impl<T> Default for Reply<T> {
     }
 }
 impl<T> Reply<T> {
-    pub(crate) fn settle(&self, value: T) {
+    pub fn settle(&self, value: T) {
         self.value.set(Some(value));
         if let Some(w) = self.waiter.take() {
             w.wake();
         }
     }
-    pub(crate) async fn wait(&self) -> T {
+    pub async fn wait(&self) -> T {
         std::future::poll_fn(|cx| match self.value.take() {
             Some(value) => Poll::Ready(value),
             None => {

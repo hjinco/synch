@@ -1,5 +1,5 @@
 use super::{service::Changes, *};
-use crate::mutation::Row;
+use crate::{local::Spellings, mutation::Row};
 
 // Preserve listing order when stale spellings are removed and reinserted.
 #[derive(Default)]
@@ -90,30 +90,29 @@ struct Lookup<'a, S> {
     files: &'a mut Files,
     owners: Owners,
     changes: &'a mut Changes,
-    aliases: Option<HashMap<String, Vec<String>>>,
+    aliases: Option<Spellings>,
 }
 impl<S: Scan> Lookup<'_, S> {
     async fn alias(&mut self, path: &str) -> Result<Option<String>, S::Error> {
         if !self.options.aliases {
             return Ok(None);
         }
-        if self.aliases.is_none() {
-            let mut map = HashMap::<String, Vec<String>>::new();
+        let index = if let Some(index) = &self.aliases {
+            index
+        } else {
+            let mut map = Spellings::default();
             for f in self.files.order.iter().flatten() {
-                map.entry(self.io.fold(&f.path)?)
-                    .or_default()
-                    .push(f.path.clone());
+                map.insert(self.io.fold(&f.path)?, f.path.clone());
             }
-            self.aliases = Some(map);
-        }
-        if let Some(candidates) = self.aliases.as_ref().unwrap().get(&self.io.fold(path)?) {
-            for candidate in candidates {
-                if self.io.same(path, candidate).await? {
-                    return Ok(Some(candidate.clone()));
-                }
-            }
-        }
-        Ok(None)
+            self.aliases.insert(map)
+        };
+        let io = self.io;
+        Ok(index
+            .find(&io.fold(path)?, async |candidate| {
+                io.same(path, candidate).await
+            })
+            .await?
+            .map(str::to_owned))
     }
     async fn resolve(&mut self, e: &Entry, path: &str) -> Result<Resolution, S::Error> {
         use Resolution::*;

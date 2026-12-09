@@ -21,8 +21,7 @@ extern "C" {
         bytes: &Uint8Array,
         check: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, js_name=isUploadError)]
-    fn is_upload_error(this: &Io, error: &JsValue) -> bool;
+
 }
 
 #[derive(Clone)]
@@ -99,7 +98,7 @@ impl Host for JsUploads {
         let size = f64::from(bytes.0.byte_length());
         let bytes = bytes.0.clone();
         let log = transfer.clone();
-        let result = transfers
+        transfers
             .upload(log, size, async move {
                 let check =
                     Closure::wrap(Box::new(move || policy.upload(&path))
@@ -112,23 +111,9 @@ impl Host for JsUploads {
                 ))
                 .await
                 .map(drop)
-                .map_err(|error| {
-                    if js.is_upload_error(&error) {
-                        crate::transfer::Failure::Upload(error)
-                    } else {
-                        crate::transfer::Failure::Host(error)
-                    }
-                })
+                .map_err(|error| js.upload_failure(error))
             })
-            .await;
-        let Some(failure) = result? else {
-            return Ok(Uploaded::Ready);
-        };
-        let Some(status) = crate::transfer::status(&failure) else {
-            return Err(failure);
-        };
-        let code = get(&failure, "code")?.as_string().unwrap_or_default();
-        Uploaded::rejection(status, &code).ok_or(failure)
+            .await
     }
     fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
         self.context
@@ -141,20 +126,4 @@ impl Host for JsUploads {
             .cache
             .put(&self.context.vault, blob_id, metadata, &bytes.0)
     }
-}
-
-/// Starts a stage on every transfer, then reports the first failure once all
-/// of them have settled.
-pub(super) async fn start_all(transfers: &[Transfer], stage: &str) -> Result<(), JsValue> {
-    let started: Vec<_> = transfers
-        .iter()
-        .filter_map(|transfer| transfer.start(stage).transpose())
-        .collect();
-    let mut first = None;
-    for promise in started {
-        if let Err(error) = wait(promise).await {
-            first.get_or_insert(error);
-        }
-    }
-    first.map_or(Ok(()), Err)
 }

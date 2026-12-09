@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Operation,
     coordinator::{self, Coordinator, Resources, Watch},
-    local::Stat,
+    local::{Spellings, Stat},
     mutation::{self, Context, Row, Update, Writer},
 };
 use serde::{Deserialize, Serialize};
@@ -71,6 +71,8 @@ fn resources(id: &str, path: Option<&str>) -> Resources {
 
 #[allow(async_fn_in_trait)]
 pub trait Entries: Storage {
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
+    async fn locals(&self) -> Result<Vec<Row>, Self::Error>;
     async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error>;
     async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error>;
     async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error>;
@@ -93,7 +95,10 @@ pub trait Files {
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
-    async fn lookup(&self, path: &str) -> Result<Presence, Self::Error>;
+    async fn lookup(&self, path: &str) -> Result<Option<String>, Self::Error>;
+    fn alias_fold(&self) -> Option<fn(&str) -> String> {
+        None
+    }
     async fn copy(&self, path: &str) -> Result<String, Self::Error>;
     fn conflict(
         &self,
@@ -103,12 +108,6 @@ pub trait Files {
         copy: Option<&str>,
     ) -> Result<(), Self::Error>;
     fn rejected(&self, index: usize) -> Self::Error;
-}
-
-#[derive(Deserialize)]
-pub struct Presence {
-    pub present: bool,
-    pub owner: Option<Row>,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -332,6 +331,45 @@ impl<
         })
     }
 
+    async fn delete_owner(
+        &self,
+        path: &str,
+        aliases: &mut Option<Spellings>,
+    ) -> Result<Option<Row>, S::Error> {
+        if let Some(owner) = self.store.local_at(path).await? {
+            return Ok(Some(owner));
+        }
+        let Some(fold) = self.files.alias_fold() else {
+            return Ok(None);
+        };
+        let index = if let Some(index) = aliases {
+            index
+        } else {
+            let mut index = Spellings::default();
+            for path in self
+                .store
+                .locals()
+                .await?
+                .into_iter()
+                .filter(|row| !row.deleted)
+                .filter_map(|row| row.path)
+            {
+                index.insert(fold(&path), path);
+            }
+            aliases.insert(index)
+        };
+        // Cache spellings only. Ownership may change during filesystem checks.
+        match index
+            .find(&fold(path), async |candidate| {
+                self.files.same(path, candidate).await
+            })
+            .await?
+        {
+            Some(alias) => self.store.local_at(alias).await,
+            None => Ok(None),
+        }
+    }
+
     pub async fn verify(
         &self,
         files: &[&Input],
@@ -339,6 +377,7 @@ impl<
         let watch = self.state.watch();
         let mut keys = Resources::default();
         let mut reasons = vec![None; files.len()];
+        let mut aliases = None;
         // Check exclusions again after all disk lookups. Selection may change
         // while a later file in this batch is being inspected.
         for (file, reason) in files.iter().zip(&mut reasons) {
@@ -346,14 +385,17 @@ impl<
                 continue;
             }
             let found = self.files.lookup(&file.path).await?;
+            let owner = match &found {
+                Some(path) => self.delete_owner(path, &mut aliases).await?,
+                None => None,
+            };
             let current = self.store.current(&file.request).await?.is_some();
-            let other = found
-                .owner
+            let other = owner
                 .as_ref()
                 .is_some_and(|row| row.entry_id != file.request.entry_id);
-            *reason = super::commit::verify_delete(current, found.present, other);
+            *reason = super::commit::verify_delete(current, found.is_some(), other);
             if reason.is_none() {
-                keys.paths.extend(found.owner.and_then(|r| r.path));
+                keys.paths.extend(owner.and_then(|r| r.path));
             }
         }
         for (file, reason) in files.iter().zip(&mut reasons) {
