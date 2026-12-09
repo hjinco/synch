@@ -130,7 +130,7 @@ impl host::Host for encrypted::Host<&Disk> {
         )
     }
     fn queued(&self) -> Result<()> {
-        Ok(())
+        self.context.queued()
     }
     fn uuid(&self) -> Result<String> {
         crate::mutation::Writer::uuid(&self.context)

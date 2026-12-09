@@ -1,9 +1,8 @@
 import type { TestCommit } from "./helpers";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { decryptSyncBlob, decryptSyncMetadata } from "../../test-support/crypto";
 import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
-import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../../test-support/entries";
+import { applyLocalState, applyRemoteState } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";
 import type { SyncStore } from "../../store/ports";
@@ -16,7 +15,6 @@ import {
   remoteCommit,
   seedPendingEdit,
   singlePageSession,
-  TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 
 async function pendingNote(store: SyncStore, base: string, local: string) {
@@ -68,85 +66,10 @@ it("reports an authenticated rollback without overwriting the current file", asy
 });
 
 describe("stale revisions through the live sync session", () => {
-  it.for(["merge", "conflict"] as const)("preserves encrypted edits on %s", async (kind, { store }) => {
-    const base = "Title\n\noriginal line\n";
-    const local = "Title\n\nlocal line\n";
-    const remote =
-      kind === "merge" ? "Remote title\n\noriginal line\n" : "Title\n\nconflicting remote line\n";
-    const vault = await pendingNote(store, base, local);
-    const change = await remoteCommit({
-      cursor: 90,
-      entryId: "note",
-      revision: 3,
-      blobId: "remote",
-      path: "note.md",
-      text: remote,
-    });
-    const merged = "Remote title\n\nlocal line\n";
-    const mergedHash = await hashText(merged);
-    const remoteHash = await hashText(remote);
-    const commit = vi.fn<TestCommit>(async (mutation) => {
-      if (mutation.baseRevision === 2) throw staleRevision(3, 2);
-      expect(await store.getDirtyEntryMutation("note")).toMatchObject({
-        mutationId: mutation.mutationId, op: "upsert", baseRevision: 3,
-        baseBlobId: "remote", baseHash: remoteHash, hash: mergedHash, blobId: mutation.blobId,
-      });
-      expect(await getRemoteStateById(store, "note")).toMatchObject({
-        revision: 3, blobId: "remote", hash: remoteHash,
-      });
-      expect(await getLocalStateById(store, "note")).toMatchObject({
-        path: "note.md", blobId: mutation.blobId, hash: mergedHash,
-      });
-      return { cursor: 102, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const { requests, errors, upload } = await syncStale(
-      store,
-      vault,
-      { remote },
-      commit,
-      singlePageSession(101, [change]).listEntryStates,
-    );
-    expect(errors).toEqual([]);
-    expect(requests).toHaveBeenCalledExactlyOnceWith({
-      sinceCursor: 0,
-      targetCursor: null,
-      after: null,
-      limit: 100,
-      entryIds: ["note"],
-    });
-    expect(await store.getDirtyEntryMutation("note")).toBeNull();
-    if (kind === "merge") {
-      expect(await getRemoteStateById(store, "note")).toMatchObject({ revision: 4, hash: mergedHash });
-      expect(vault.text("note.md")).toBe(merged);
-      expect(commit).toHaveBeenCalledTimes(2);
-      const pending = commit.mock.calls[1]![0];
-      const [, blobId, ciphertext] = upload.mock.lastCall!;
-      expect(blobId).toBe(pending.blobId);
-      const plaintext = await decryptSyncBlob(TEST_VAULT_KEY, ciphertext, { blobId });
-      expect(new TextDecoder().decode(plaintext)).toBe(merged);
-      expect(pending).toMatchObject({ baseRevision: 3, entryId: "note" });
-      expect(
-        await decryptSyncMetadata(TEST_VAULT_KEY, pending.encryptedMetadata, {
-          entryId: "note",
-          revision: 4,
-          op: "upsert",
-          blobId: pending.blobId,
-        }),
-      ).toMatchObject({ path: "note.md", hash: mergedHash });
-    } else {
-      expect(vault.text("note.md")).toBe(remote);
-      expect(vault.conflictPaths()).toHaveLength(1);
-      expect(vault.text(vault.conflictPaths()[0]!)).toBe(local);
-      expect(commit).toHaveBeenCalledOnce();
-    }
-    expect(await store.getCursor()).toBe(100);
-    expect(vault.text("other.md")).toBe("keep me");
-  });
-
   it("reports an older recovery snapshot and keeps the local edit queued", async ({ store }) => {
     const vault = await pendingNote(store, "base", "local");
     const pending = await store.getDirtyEntryMutation("note");
-    const { errors } = await syncStale(
+    const { errors, requests } = await syncStale(
       store,
       vault,
       {},
@@ -160,6 +83,7 @@ describe("stale revisions through the live sync session", () => {
     expect(await store.getCursor()).toBe(100);
     expect(vault.writes).toEqual([]);
     expect(vault.text("note.md")).toBe("local");
+    expect(vault.text("other.md")).toBe("keep me");
   });
 
   it.for(["rename", "restore"] as const)(

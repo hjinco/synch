@@ -40,8 +40,10 @@ impl Prepared {
 pub(super) struct Disk {
     pub tables: Rc<Memory>,
     pub identity: Option<roundtrip::Identity>,
+    pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
     pub next: Rc<Cell<usize>>,
     pub fail_rebase: Cell<bool>,
+    pub save_on_start: RefCell<Option<String>>,
     pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
@@ -234,7 +236,10 @@ impl Apply for Disk {
     fn check(&self) -> Result<()> {
         Ok(())
     }
-    fn started(&self, _: &FileEvent) -> Result<()> {
+    fn started(&self, file: &FileEvent) -> Result<()> {
+        if let Some(body) = self.save_on_start.take() {
+            self.put(&file.path, &body);
+        }
         Ok(())
     }
     fn completed(&self, _: &FileEvent) -> Result<()> {
@@ -273,6 +278,12 @@ impl Apply for Disk {
         }
     }
     fn queued(&self) -> Result<()> {
+        if let Some(schedule) = &self.schedule {
+            let mut schedule = schedule.borrow_mut();
+            if schedule.active() {
+                schedule.queue(crate::scheduler::Work::Push);
+            }
+        }
         Ok(())
     }
 }

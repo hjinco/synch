@@ -1,61 +1,10 @@
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { decryptSyncBlob } from "../../test-support/crypto";
 import { hashBytes } from "../../content/content";
-import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createVaultAdapter, hashText, seedPendingEdit } from "../../test-support/scenarios/pull";
 import { syncPage } from "./sync-session";
-
-it.for(["identical", "included by remote"] as const)(
-  "preserves a later save when the pending edit is %s",
-  async (initial, { store }) => {
-    const path = "note.md";
-    const base = "one\ntwo\nthree\nfour\nfive\n";
-    const remote = "ONE\ntwo\nTHREE\nfour\nfive\n";
-    const local = initial === "identical" ? remote : "ONE\ntwo\nthree\nfour\nfive\n";
-    const final = remote.replace("five", "FIVE");
-    const vault = createVaultAdapter({ [path]: local });
-    await seedPendingEdit(store, base, await hashText(local), {
-      entryId: "note",
-      path,
-      baseBlobId: "base",
-      localBlobId: "local",
-    });
-
-    // The editor saves after planning, before the vault write.
-    const diagnostics = new InMemorySyncDiagnostics("test");
-    let saved = false;
-    vi.spyOn(diagnostics, "record").mockImplementation((event) => {
-      if (!saved && event.type === "file_sync_started" && event.direction === "download") {
-        saved = true;
-        vault.files.set(path, new TextEncoder().encode(local.replace("five", "FIVE")));
-      }
-    });
-    const commit = vi.fn(async () => {
-      expect(await store.getDirtyEntryMutation("note")).toMatchObject({
-        baseRevision: 3,
-        baseHash: await hashText(remote),
-        hash: await hashText(final),
-      });
-      return { entryId: "note", cursor: 4, revision: 4 };
-    });
-    const { errors, conflict } = await syncPage(
-      store,
-      vault,
-      3,
-      [{ entryId: "note", revision: 3, blobId: "remote", path, text: remote }],
-      { diagnostics, commit },
-    );
-    expect(errors).toEqual([]);
-    expect(saved).toBe(true);
-    expect(conflict).not.toHaveBeenCalled();
-    expect(commit).toHaveBeenCalledOnce();
-    expect(vault.text(path)).toBe(final);
-    expect(await store.getDirtyEntryMutation("note")).toBeNull();
-    expect(await store.getCursor()).toBe(4);
-  },
-);
 
 it("merges under a one-byte budget without calling the host conflict policy", async ({ store }) => {
   const file = testFile("note");

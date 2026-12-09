@@ -160,3 +160,127 @@ fn interrupted_remote_text_preserves_partial_bytes_and_clears_the_included_edit(
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn a_save_after_planning_survives_revalidation_and_reaches_the_other_device() {
+    async {
+        let base = "one\ntwo\nthree\nfour\nfive\n";
+        let remote = "ONE\ntwo\nTHREE\nfour\nfive\n";
+        let merged = remote.replace("five", "FIVE");
+        for local in [remote, "ONE\ntwo\nthree\nfour\nfive\n"] {
+            let (a, b, id) = divergent(base, local, remote).await;
+            b.disk()
+                .save_on_start
+                .replace(Some(local.replace("five", "FIVE")));
+            a.remote
+                .expected_bases
+                .borrow_mut()
+                .insert(id.clone(), [2].into());
+            a.remote.reply.close();
+            let mut sync = Box::pin(b.sync());
+            assert!(sync.as_mut().now_or_never().is_none());
+            assert!(b.disk().save_on_start.borrow().is_none());
+            let pending = b.disk().state(&id)["dirty"].clone();
+            assert_eq!(pending["baseRevision"], 2);
+            assert_eq!(pending["baseHash"], disk::hash(remote.as_bytes()));
+            assert_eq!(pending["hash"], disk::hash(merged.as_bytes()));
+            a.remote.reply.open();
+            sync.await.unwrap();
+            assert!(b.disk().conflicts.borrow().is_empty());
+            assert_eq!(b.disk().text(NOTE).as_deref(), Some(merged.as_str()));
+            assert!(b.disk().state(&id)["dirty"].is_null());
+            assert!(a.remote.expected_bases.borrow()[&id].is_empty());
+            assert_eq!(b.vault.cursor.get(), 3);
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(a.disk().text(NOTE).as_deref(), Some(merged.as_str()));
+        }
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+// The global cursor covers the revision missing from this entry. A regular pull
+// cannot repair it. Pause the targeted write so another device can commit.
+async fn recover_stale(remote: &str, merge: bool) {
+    let (a, b, id) = divergent(BASE, LOCAL, remote).await;
+    let bases = if merge {
+        VecDeque::from([1, 2])
+    } else {
+        VecDeque::from([1])
+    };
+    a.remote
+        .expected_bases
+        .borrow_mut()
+        .insert(id.clone(), bases);
+    b.vault.cursor.set(2);
+    b.vault.requests.borrow_mut().clear();
+    b.vault.write.close();
+    let mut sync = Box::pin(b.sync());
+    assert!(sync.as_mut().now_or_never().is_none());
+    let requests = b.vault.requests.borrow().clone();
+    let targeted: Vec<_> = requests
+        .iter()
+        .filter(|r| r["entryIds"].is_array())
+        .collect();
+    let expected = json!({
+        "sinceCursor": 0, "targetCursor": null, "after": null, "limit": 100, "entryIds": [id]
+    });
+    assert_eq!(targeted, [&expected]);
+    a.edit("other.md", "unseen").await;
+    a.push().await.unwrap();
+    b.vault.write.open();
+    if merge {
+        a.remote.reply.close();
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert_eq!(b.vault.cursor.get(), 2);
+        let state = b.disk().state(&id);
+        let dirty = &state["dirty"];
+        assert_eq!(dirty["baseRevision"], 2);
+        assert_eq!(dirty["baseBlobId"], state["remote"]["blobId"]);
+        assert_eq!(dirty["baseHash"], disk::hash(remote.as_bytes()));
+        assert_eq!(dirty["hash"], disk::hash(MERGED.as_bytes()));
+        assert_eq!(state["local"]["blobId"], dirty["blobId"]);
+        let receipt = a.remote.receipts.borrow()[dirty["mutationId"].as_str().unwrap()]
+            .0
+            .clone();
+        assert_eq!(receipt["entryId"], id);
+        assert_eq!(receipt["baseRevision"], 2);
+        assert_eq!(receipt["blobId"], dirty["blobId"]);
+        a.remote.reply.open();
+    }
+    sync.await.unwrap();
+    assert!(a.remote.expected_bases.borrow()[&id].is_empty());
+    assert!(b.disk().state(&id)["dirty"].is_null());
+    if merge {
+        // The acknowledgement skips a cursor, so the scheduler must pull the gap.
+        assert_eq!(b.vault.cursor.get(), 4);
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(MERGED));
+        assert_eq!(b.disk().state(&id)["remote"]["revision"], 3);
+        assert!(b.disk().conflicts.borrow().is_empty());
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.disk().text(NOTE).as_deref(), Some(MERGED));
+    } else {
+        assert_eq!(b.vault.cursor.get(), 2);
+        assert_eq!(b.disk().text(NOTE).as_deref(), Some(remote));
+        let copy = {
+            let conflicts = b.disk().conflicts.borrow();
+            assert_eq!(conflicts.len(), 1);
+            conflicts[0].conflict_path.clone().unwrap()
+        };
+        assert_eq!(b.disk().text(&copy).as_deref(), Some(LOCAL));
+        b.pull(PullMode::Scheduled).await.unwrap();
+    }
+    assert_eq!(b.disk().text("other.md").as_deref(), Some("unseen"));
+}
+
+#[test]
+fn targeted_merge_retries_the_rebased_edit_and_pulls_the_cursor_gap() {
+    recover_stale(REMOTE, true).now_or_never().unwrap()
+}
+
+#[test]
+fn targeted_conflict_preserves_both_edits_and_leaves_the_cursor_for_regular_pull() {
+    recover_stale("Title\n\nconflicting remote line\n", false)
+        .now_or_never()
+        .unwrap()
+}

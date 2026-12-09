@@ -1,4 +1,5 @@
 //! Two independent vaults share only the server's encrypted protocol state.
+mod live;
 mod merge;
 mod scan;
 mod upload;
@@ -26,6 +27,8 @@ pub(super) struct Remote {
     blobs: Rc<RefCell<HashMap<String, Vec<u8>>>>,
     entries: RefCell<HashMap<String, State>>,
     receipts: RefCell<HashMap<String, (Value, Value)>>,
+    // Check each attempted base, including rejected requests and duplicate sends.
+    expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
     cursor: Cell<u64>,
     reply: Gate,
     lose_reply: Cell<bool>,
@@ -52,12 +55,19 @@ impl Remote {
     fn commit(&self, row: Value) -> Value {
         let id = row["entryId"].as_str().unwrap();
         let mutation = row["mutationId"].as_str().unwrap();
+        let received = row["baseRevision"].as_u64().unwrap();
+        if let Some(expected) = self.expected_bases.borrow_mut().get_mut(id) {
+            assert_eq!(
+                expected.pop_front(),
+                Some(received),
+                "unexpected commit for {id}"
+            );
+        }
         if let Some((original, reply)) = self.receipts.borrow().get(mutation) {
             assert_eq!(original, &row);
             return reply.clone();
         }
         let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
-        let received = row["baseRevision"].as_u64().unwrap();
         if expected != received {
             return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
         }
@@ -108,7 +118,9 @@ struct Device {
 impl Device {
     fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
+        let engine = SyncRuntime::default();
         let mut vault = Vault::live(vec![], &[]);
+        vault.disk.schedule = Some(engine.core.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
             name,
@@ -122,7 +134,6 @@ impl Device {
             },
         )));
         let vault = Rc::new(vault);
-        let engine = SyncRuntime::default();
         engine.set_store(vault.clone(), Default::default());
         let mut rules = crate::test_support::rules(false);
         rules.file_rules.include_other_files = true;
@@ -144,10 +155,13 @@ impl Device {
         self.scan().await.unwrap()
     }
     async fn push(&self) -> Result<push::service::PushResult> {
+        self.push_priority(vec![]).await
+    }
+    async fn push_priority(&self, priority: Vec<String>) -> Result<push::service::PushResult> {
         self.engine
             .push(
                 &self,
-                vec![],
+                priority,
                 None,
                 || Ok(()),
                 async || Ok("vault".into()),
