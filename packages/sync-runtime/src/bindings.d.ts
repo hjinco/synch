@@ -194,10 +194,8 @@ export class SyncRuntime {
     presenceAvailable(enabled: boolean): void;
     previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
-    pullOnce(open: import('./host/downloads').OpenPull, mode: 'scheduled' | 'readOnly' | 'history'): Promise<import('./host/downloads').PullOnceResult>;
     pullOnlyOnce(): Promise<void>;
     purgeDeletedEntries(entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
-    pushPending(work: import('./host/uploads').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./host/uploads').PushPendingMutationsResult>;
     readLocalVaultId(): Promise<string>;
     /**
      * An error the realtime session raised.
@@ -305,6 +303,10 @@ export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/t
 export function socketCloseError(code: number, reason: string, errors: import('./remote/realtime/socket').SocketErrors): Error | undefined;
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
+
+export function testPull(runtime: SyncRuntime, open: import('./host/downloads').OpenPull, read_only: boolean): Promise<import('./host/downloads').PullOnceResult>;
+
+export function testPush(runtime: SyncRuntime, work: import('./host/uploads').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./host/uploads').PushPendingMutationsResult>;
 
 export function uploadedBytes(status: number, size: number): number | undefined;
 
@@ -450,10 +452,8 @@ export interface InitOutput {
     readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
-    readonly syncruntime_pullOnce: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_pullOnlyOnce: (a: number) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
-    readonly syncruntime_pushPending: (a: number, b: unknown, c: number, d: number, e: number) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
     readonly syncruntime_realtimeError: (a: number, b: unknown) => [number, number];
     readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
@@ -481,6 +481,8 @@ export interface InitOutput {
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitSync: (a: number) => [number, number, number];
     readonly syncruntime_watchingStorage: (a: number) => number;
+    readonly testPull: (a: number, b: unknown, c: number) => unknown;
+    readonly testPush: (a: number, b: unknown, c: number, d: number, e: number) => unknown;
     readonly transferlane_admit: (a: number, b: number, c: number, d: number) => number;
     readonly transferlane_failed: (a: number, b: number, c: unknown) => void;
     readonly transferlane_new: () => number;

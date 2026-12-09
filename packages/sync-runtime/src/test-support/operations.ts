@@ -1,3 +1,4 @@
+import { testPull as runPull, testPush as runPush, type SyncRuntime } from "../bindings.js";
 import type { PullMode } from "../pull-contracts";
 import { bindPush, type PushDeps as Uploads } from "../host/uploads";
 import { bindPull, type PullDeps as Downloads } from "../host/downloads";
@@ -11,7 +12,7 @@ export type PushDeps = WithStore<Uploads>;
 export type PullDeps = WithStore<Downloads>;
 export type ScanDeps = WithStore<Scan>;
 
-function attach(runtime: import("../bindings.js").SyncRuntime, store: SyncStore | null) {
+function attach(runtime: SyncRuntime, store: SyncStore | null) {
   if (!store) throw new Error("Sync store is not initialized.");
   runtime.setStore(store);
 }
@@ -37,8 +38,8 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
     ) {
       attach(ops, deps.getSyncStore());
-      return ops.pushPending(
-        preparePush(session, progress),
+      return runPush(
+        ops, preparePush(session, progress),
         [...(options?.priorityEntryIds ?? [])], shouldYield,
       );
     },
@@ -57,7 +58,7 @@ export function testPull(deps: PullDeps) {
     },
     async pullOnce(session: Session, progress = deps.onProgress, mode: PullMode = "bidirectional") {
       attach(ops, deps.getSyncStore());
-      return ops.pullOnce(preparePull(session, progress), mode === "read-only" ? "readOnly" : "scheduled");
+      return runPull(ops, preparePull(session, progress), mode === "read-only");
     },
   };
 }

@@ -171,13 +171,7 @@ impl Run {
         self.activity("pull", async |report| {
             let state = self.state()?;
             let open = self.io.prepare_pull(session, report)?;
-            self.engine
-                .core
-                .pull(self, state, mode, || {
-                    open_pull(&open, &self.engine.selection)
-                })
-                .await
-                .map(drop)
+            self.apply_pull(state, open, mode).await.map(drop)
         })
         .await
     }

@@ -1,3 +1,5 @@
+import { syncOnce } from "./sync-session";
+import { testSession } from "../../test-support/remote/realtime-session";
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
@@ -20,14 +22,16 @@ describe("Pull paging", () => {
   it("round-trips the largest safe cursor through the session, Wasm and store", async ({ store }) => {
     const end = Number.MAX_SAFE_INTEGER;
     await store.setCursor(end - 1);
-    const service = createPullService(store, createVaultAdapter());
-    const result = await service.pullOnce({
+    const cursors: number[] = [];
+    const { errors } = await syncOnce(store, createVaultAdapter(), {}, testSession({
+      serverCursor: end,
       async listEntryStates(request) {
-        expect(request.sinceCursor).toBe(end - 1);
+        cursors.push(request.sinceCursor);
         return { targetCursor: end, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
       },
-    });
-    expect(result.cursor).toBe(end);
+    }));
+    expect(errors).toEqual([]);
+    expect(cursors[0]).toBe(end - 1);
     expect(await store.getCursor()).toBe(end);
   });
 
@@ -50,37 +54,23 @@ describe("Pull paging", () => {
     })).rejects.toBe(failure);
   });
 
-  it("rejects a non-finite size before JSON can erase the hint", async ({ store }) => {
+  it.for([
+    ["blobSize", Number.NaN, "invalid blob size"],
+    ["targetCursor", 2 ** 53, "Invalid pull data"],
+    ["updatedSeq", 2 ** 53, "Invalid pull data"],
+  ] as const)("reports invalid %s without writing files or advancing the cursor", async ([field, value, message], { store }) => {
     const session = await remotePage(1, [{ ...testFile("note"), text: "body" }]);
-    const list = session.listEntryStates.bind(session);
-    session.listEntryStates = async request => {
-      const page = await list(request);
-      page.entries[0].blobSize = Number.NaN;
-      return page;
-    };
+    const page = await session.listEntryStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 100 });
+    if (field === "targetCursor") page.targetCursor = value;
+    else page.entries[0][field] = value;
     const vault = createVaultAdapter();
-    await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("invalid blob size");
+    const { errors } = await syncOnce(store, vault, {}, {
+      ...session, serverCursor: 1, listEntryStates: async () => page,
+    });
+    expect(errors[0]).toMatchObject({ message: expect.stringContaining(message) });
     expect(vault.writes).toEqual([]);
     expect(await store.getCursor()).toBe(0);
   });
-
-  it.for(["targetCursor", "updatedSeq"] as const)(
-    "rejects a %s that a JavaScript number cannot hold exactly",
-    async (field, { store }) => {
-      const session = await remotePage(1, [{ ...testFile("note"), text: "body" }]);
-      const list = session.listEntryStates.bind(session);
-      session.listEntryStates = async request => {
-        const page = await list(request);
-        if (field === "targetCursor") page.targetCursor = 2 ** 53;
-        else page.entries[0].updatedSeq = 2 ** 53;
-        return page;
-      };
-      const vault = createVaultAdapter();
-      await expect(createPullService(store, vault).pullOnce(session)).rejects.toThrow("Invalid pull data");
-      expect(vault.writes).toEqual([]);
-      expect(await store.getCursor()).toBe(0);
-    },
-  );
 
   it("rejects a stored cursor that a JavaScript number cannot hold exactly", async ({ store }) => {
     await store.setCursor(2 ** 53);

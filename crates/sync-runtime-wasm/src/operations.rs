@@ -198,26 +198,6 @@ impl SyncRuntime {
         future_to_promise(async move { encode(&scan?.await?) })
     }
 
-    #[wasm_bindgen(js_name=pullOnce,unchecked_return_type="import('./host/downloads').PullOnceResult")]
-    pub async fn pull_once(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').OpenPull")]
-        open: Function,
-        #[wasm_bindgen(unchecked_param_type = "'scheduled' | 'readOnly' | 'history'")]
-        mode: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        let runtime = self.run()?;
-        encode(
-            &self
-                .engine
-                .core
-                .pull(&runtime, runtime.state()?, decode(mode)?, || {
-                    open_pull(&open, &self.engine.selection)
-                })
-                .await?,
-        )
-    }
-
     #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
     pub async fn reapply(&self) -> Result<usize, JsValue> {
         self.assert_open()?;
@@ -234,6 +214,20 @@ impl Run {
             return Err(js_sys::Error::new("Sync store changed during local work.").into());
         }
         Ok(())
+    }
+
+    pub(crate) async fn apply_pull(
+        &self,
+        state: Coordinator,
+        open: Function,
+        mode: operations::PullMode,
+    ) -> Result<sync_runtime::pull::ResultSummary, JsValue> {
+        self.engine
+            .core
+            .pull(self, state, mode, || {
+                open_pull(&open, &self.engine.selection)
+            })
+            .await
     }
 
     pub fn state(&self) -> Result<Coordinator, JsValue> {

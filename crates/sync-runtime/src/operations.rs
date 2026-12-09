@@ -71,8 +71,7 @@ impl Operations {
     }
 }
 
-#[derive(serde::Deserialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PullMode {
     Scheduled,
     ReadOnly,

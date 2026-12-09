@@ -44,6 +44,7 @@ struct Vault {
     released: RefCell<Vec<usize>>,
     sent: RefCell<Vec<Vec<usize>>>,
     persisted: RefCell<Vec<usize>>,
+    completed: RefCell<Vec<usize>>,
     forgotten: RefCell<Vec<String>>,
     errors: RefCell<Vec<(usize, String)>>,
     cursor: Cell<u64>,
@@ -262,7 +263,8 @@ impl Commit for Vault {
     }
     fn complete(&self, id: &usize, revision: Option<u64>) -> Result<(), String> {
         if revision.is_some() {
-            assert!(self.persisted.borrow().contains(id))
+            assert!(self.persisted.borrow().contains(id));
+            self.completed.borrow_mut().push(*id);
         }
         Ok(())
     }
@@ -419,11 +421,14 @@ fn ambiguous_replies_leave_the_whole_batch_available_for_replay() {
         assert_eq!(v.run().now_or_never().unwrap().err().unwrap(), message);
         assert!(v.forgotten.borrow().is_empty());
         assert!(v.persisted.borrow().is_empty());
+        assert!(v.completed.borrow().is_empty());
         assert_eq!(v.pending.borrow().len(), 2);
         assert_eq!(v.cursor.get(), 0);
         assert!(v.owned.borrow().is_empty());
     }
     assert_eq!(v.finish().result.mutations_pushed, 2);
+    v.completed.borrow_mut().sort_unstable();
+    assert_eq!(*v.completed.borrow(), [0, 1]);
     assert!(v.pending.borrow().is_empty());
     assert_eq!(v.cursor.get(), 2);
 }

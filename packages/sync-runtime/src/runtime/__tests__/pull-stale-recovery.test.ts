@@ -1,73 +1,23 @@
-import { describe, expect, onTestFinished, vi } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
 import type { SyncRealtimeSession } from "../../realtime-contracts";
-import { SyncBlobClient } from "../../remote/transfer/blob-client";
-import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { applyLocalState, applyRemoteState } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import type { SyncStore } from "../../store/ports";
 import { testSession } from "../../test-support/remote/realtime-session";
-import { testPlatform } from "../../test-support/platform";
-import { createSyncRuntime } from "../host";
+import { syncOnce } from "./sync-session";
 import { createPushSession, staleRevision } from "./helpers";
 import {
   createCommit,
   createVaultAdapter,
-  encryptedBlobs,
   hashText,
   remoteCommit,
   seedPendingEdit,
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
-
-async function syncOnce(
-  store: SyncStore,
-  vault: ReturnType<typeof createVaultAdapter>,
-  blobs: Record<string, string>,
-  session: SyncRealtimeSession,
-) {
-  const downloads = await encryptedBlobs(blobs);
-  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-  const upload = vi.spyOn(SyncBlobClient.prototype, "uploadBlob").mockResolvedValue(undefined);
-  const download = vi
-    .spyOn(SyncBlobClient.prototype, "downloadBlob")
-    .mockImplementation(downloads.downloadBlob);
-  onTestFinished(() => {
-    open.mockRestore();
-    upload.mockRestore();
-    download.mockRestore();
-  });
-  const errors: unknown[] = [];
-  const rollback = vi.fn();
-  const runtime = createSyncRuntime(
-    testPlatform({
-      vaultAdapter: {
-        ...vault,
-        listFiles: async () =>
-          Array.from(vault.files, ([path, bytes]) => ({
-            path,
-            size: bytes.byteLength,
-            mtime: 1,
-            readBytes: () => vault.readBytes(path),
-          })),
-      },
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
-      onSyncError: (error) => {
-        errors.push(error);
-      },
-      notifyRollbackDetected: rollback,
-    }),
-  );
-  onTestFinished(() => runtime.dispose());
-  runtime.setStore(store);
-  await runtime.startAutoSync();
-  await runtime.syncNow();
-  return { runtime, errors, rollback, download, upload };
-}
 
 // The ordinary pull is already caught up. Only a targeted request can see
 // the revision that the server rejected the local edit against.

@@ -47,4 +47,5 @@ mod recovery;
 mod rules;
 mod scheduler;
 mod store;
+mod testing;
 mod transfer;

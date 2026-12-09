@@ -492,8 +492,7 @@ fn merge_base(file: &File, cached_at: f64) -> Result<JsValue, JsValue> {
     Ok(row.into())
 }
 
-use crate::{operations::SyncRuntime, scheduler::Run};
-use js_sys::Function;
+use crate::scheduler::Run;
 
 #[wasm_bindgen]
 extern "C" {
@@ -565,29 +564,6 @@ impl PushWork {
             self.finish(None).await?;
         }
         Ok(result?.result)
-    }
-}
-
-#[wasm_bindgen]
-impl SyncRuntime {
-    #[wasm_bindgen(js_name=pushPending,unchecked_return_type="import('./host/uploads').PushPendingMutationsResult")]
-    pub async fn push_pending(
-        &self,
-        work: PushWork,
-        priority: Vec<String>,
-        #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] interrupt: Option<
-            Function,
-        >,
-    ) -> Result<JsValue, JsValue> {
-        let runtime = self.run()?;
-        encode(
-            &work
-                .execute(&runtime, &runtime.state()?, priority, || match &interrupt {
-                    Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
-                    None => Ok(false),
-                })
-                .await?,
-        )
     }
 }
 
