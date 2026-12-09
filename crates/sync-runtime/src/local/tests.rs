@@ -335,9 +335,6 @@ fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
 }
 
 impl Observer for Store {
-    fn suppressed(&self, path: &str) -> Result<bool> {
-        Ok(path == "suppressed")
-    }
     type FileRead = ();
     async fn reserve(&self) -> Result<()> {
         Ok(())
@@ -393,6 +390,7 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
         entries: vec![],
         paths: vec!["a.md".into()],
     };
+    let gate = EventGate::default();
     let work = observe(
         state,
         EmptyOwners,
@@ -400,8 +398,8 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
         "a.md".into(),
         Change::Delete,
         false,
-    )
-    .unwrap();
+        &gate,
+    );
     assert!(!watch.can_dispatch(&keys));
     drop(work);
     assert!(watch.can_dispatch(&keys));
@@ -421,8 +419,8 @@ fn file_read_retries_while_rename_keeps_its_original_identity() {
         "b.md".into(),
         change,
         false,
+        &EventGate::default(),
     )
-    .unwrap()
     .now_or_never()
     .unwrap()
     .unwrap();
@@ -438,6 +436,8 @@ fn file_read_retries_while_rename_keeps_its_original_identity() {
 
 #[test]
 fn suppressed_rename_and_untracked_delete_have_distinct_results() {
+    let gate = EventGate::default();
+    let _held = gate.hold(["suppressed"]);
     let run = |change| {
         observe(
             Default::default(),
@@ -446,8 +446,8 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
             "new".into(),
             change,
             false,
+            &gate,
         )
-        .unwrap()
         .now_or_never()
         .unwrap()
         .unwrap()

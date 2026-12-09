@@ -1,7 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { failEntryOp } from "../../test-support/memory/entry-ops";
 import { it } from "../../test-support/memory/store-test";
-import { SyncEventGate } from "../../vault/event-gate";
 import type { SyncStore } from "../../store/ports";
 import {
   createPullService,
@@ -54,7 +53,7 @@ describe("Pull failure rollback: apply", () => {
     await expectOriginalPendingEdit(store, localHash);
   });
 
-  it("restores the full blocked mutation and releases file suppression when rebasing fails", async ({ store }) => {
+  it("restores the full blocked mutation when rebasing fails", async ({ store }) => {
     const { adapter, localHash, session, blobClient } = await pendingMerge(store);
     const previous = await store.getDirtyEntryMutation("entry-note");
     if (!previous) throw new Error("Missing pending edit");
@@ -65,15 +64,12 @@ describe("Pull failure rollback: apply", () => {
     // Keep the mutation blocked when the scheduler negotiates the file limit.
     session.maxFileSizeBytes = 512;
     const original = await store.getDirtyEntryMutation("entry-note");
-    const eventGate = new SyncEventGate();
     failEntryOp(store, "markDirty", () => {
-      expect(eventGate.isSuppressed(path)).toBe(true);
       throw new Error("simulated dirty rebase failure");
     });
-    const service = createPullService(store, adapter, { blobClient, eventGate });
+    const service = createPullService(store, adapter, { blobClient });
 
     await expect(service.pullOnce(session)).rejects.toThrow("simulated dirty rebase failure");
-    expect(eventGate.isSuppressed(path)).toBe(false);
     expect(adapter.text(path)).toBe(mergedBody);
     expect(await store.getDirtyEntryMutation("entry-note")).toEqual(original);
     await expectOriginalPendingEdit(store, localHash);

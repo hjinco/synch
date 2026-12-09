@@ -7,7 +7,6 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
 import { SyncRealtimeError } from "../realtime-contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../remote/transfer/blob-client";
-import type { SyncEventGate } from "../vault/event-gate";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
 import { openEvent, listing, type ChangedFile } from "./local";
@@ -43,22 +42,21 @@ class PushNoProgressError extends Error {
 
 // The same vault supplies all operations. Rust owns operation lifetimes, store
 // selection and authorization timing. Never capture a token, key or file here.
-export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContentRuntime, eventGate: SyncEventGate) {
+export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContentRuntime) {
   const vault = deps.vaultAdapter;
   const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
   const lookupFile = vault.lookupFile?.bind(vault);
-  const local = { contentRuntime, eventGate };
   return {
     ...webCryptoHost,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     uuid: () => crypto.randomUUID(),
     now: () => Date.now(),
     ...fileReads(vault, contentRuntime, vault, lookupFile),
-    ...vaultFiles(vault, eventGate),
+    ...vaultFiles(vault),
     splitJournal,
-    ...listing({ ...local, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
-    openEvent: (file: ChangedFile | null) => openEvent(local, file),
+    ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
+    openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime }, file),
     ...uploadLog(fileSyncDiagnostics(deps.diagnostics, "upload"), deps.diagnostics),
     ...downloadLog(fileSyncDiagnostics(deps.diagnostics, "download"), deps.diagnostics),
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,

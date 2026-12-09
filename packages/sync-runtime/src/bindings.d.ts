@@ -58,6 +58,8 @@ export function connectVault(store: import('./store/ports').SyncConnectionStore,
 
 export function countEntryProgress(rows: import('./store/entry-record').EntryRecord[]): import('./store/records').SyncProgressCounts;
 
+export function createEmptyEntryRecord(entry_id: string): import('./store/entry-record').EntryRecord;
+
 export function fileChunkBytes(): number;
 
 export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostics/types').SyncDiagnosticRecord;
@@ -82,7 +84,9 @@ export function memoryBudget(total: number | null | undefined, mobile: boolean):
 
 export function normalizeSyncConflictPolicy(value: unknown): import('./rules/types').SyncConflictPolicy;
 
-export function normalizeSyncFolders(excluded: unknown, hidden: unknown, dir: string): Pick<import('./rules/types').SyncFileRules, 'excludedFolders' | 'includedHiddenFolders'>;
+export function normalizeSyncFileRules(value: unknown, dir?: string | null): import('./rules/types').SyncFileRules;
+
+export function normalizeVaultConfigSyncRules(value: unknown): import('./rules/types').VaultConfigSyncRules;
 
 export function normalizeVaultPath(path: string): string;
 
@@ -107,6 +111,7 @@ export interface InitOutput {
     readonly cancelSharedReads: (a: unknown) => void;
     readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
+    readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
     readonly fileChunkBytes: () => number;
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
@@ -119,7 +124,8 @@ export interface InitOutput {
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
-    readonly normalizeSyncFolders: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
+    readonly normalizeVaultConfigSyncRules: (a: unknown) => [number, number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly queryEntries: (a: unknown, b: unknown) => [number, number, number];

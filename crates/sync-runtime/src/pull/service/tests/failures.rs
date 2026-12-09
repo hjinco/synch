@@ -25,7 +25,7 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
         assert_eq!(err.contains("notification failed"), notify);
         assert_eq!(v.disk.state("a"), before);
         assert_eq!(v.disk.text("note.md").as_deref(), Some("local"));
-        assert!(!v.disk.suppressed.get());
+        assert!(v.disk.gate.is_empty());
         assert!(v.disk.invalidated.get());
         assert_eq!(v.cursor.get(), 0);
 
@@ -35,7 +35,7 @@ fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
         let after = v.disk.state("a");
         assert_eq!(after["remote"]["revision"], 2);
         assert!(after["dirty"].is_null());
-        assert!(!v.disk.suppressed.get());
+        assert!(v.disk.gate.is_empty());
     }
 }
 
@@ -94,7 +94,7 @@ fn a_later_failure_preserves_the_completed_group_and_its_conflict_copy() {
         assert!(v.disk.state("a")["dirty"].is_null());
         assert_eq!(v.disk.state("b")["remote"]["revision"], 1);
         assert_eq!(v.disk.text("b.md").as_deref(), Some("original"));
-        assert!(!v.disk.suppressed.get());
+        assert!(v.disk.gate.is_empty());
         v.fail_content = None;
         assert_eq!(v.pull().unwrap().cursor, 3);
         assert_eq!(v.disk.text("b.md").as_deref(), Some("second"));
@@ -134,6 +134,6 @@ fn failure_after_install_restores_store_state_and_releases_suppression() {
     assert_eq!(v.pull().err().unwrap(), "completion failed");
     assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
     assert_eq!(v.disk.state("a"), before);
-    assert!(!v.disk.suppressed.get());
+    assert!(v.disk.gate.is_empty());
     assert_eq!(v.cursor.get(), 0);
 }

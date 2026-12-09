@@ -365,6 +365,41 @@ describe("SyncRuntime", () => {
     await syncRuntime.dispose();
   });
 
+  it("ignores the watcher echo during a remote write and records the next edit", async ({ store }) => {
+    const path = "note.md";
+    const vault = new InMemoryVaultAdapter();
+    const { syncRuntime, changeSource } = createTestRuntime(vault);
+    const session = await remotePage(1, [{ entryId: "note", revision: 1, blobId: "blob", path, text: "remote" }]);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob")
+      .mockResolvedValue(await encryptTestBlob("blob", encodeUtf8("remote")));
+    syncRuntime.setStore(store);
+    syncRuntime.registerVaultEvents();
+    const events = changeSource.requireContext();
+    const readBytes = vi.fn(() => vault.readBytes(path));
+    const notify = () => events.handleLocalChange({ operation: "modify", path, file: { readBytes } });
+    const write = vault.writeText.bind(vault);
+    const echoes: string[] = [];
+    vault.writeText = async (name, body) => {
+      await write(name, body);
+      echoes.push(await notify());
+    };
+    try {
+      await syncRuntime.startAutoSync();
+      await syncRuntime.syncNow();
+      expect(echoes).toEqual(["ignored"]);
+      expect(readBytes).not.toHaveBeenCalled();
+      syncRuntime.stopAutoSync();
+      await write(path, "local");
+      expect(await notify()).toBe("queued");
+      expect(readBytes).toHaveBeenCalledOnce();
+    } finally {
+      await syncRuntime.dispose();
+      open.mockRestore();
+      download.mockRestore();
+    }
+  });
+
   it("records the file returned by a watcher and ignores an empty observation", async ({ store }) => {
     const notify = vi.fn();
     const diagnostics = testPlatform().diagnostics;

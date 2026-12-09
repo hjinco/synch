@@ -10,7 +10,6 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 
 
 import type { SyncStore } from "../../store/ports";
-import type { SyncEventGateLike } from "../../vault/event-gate";
 import { applyLocalState } from "../entries";
 
 export type PullConflictSummary = {
@@ -74,18 +73,6 @@ export async function arrangePendingUpsertWithCachedBase(
     },
     { requireBaseBlob: true },
   );
-}
-
-export function createEventGate(calls: string[][]): SyncEventGateLike {
-  return {
-    isSuppressed(): boolean {
-      return false;
-    },
-    holdPaths(paths) {
-      calls.push(paths.filter((path): path is string => typeof path === "string"));
-      return () => {};
-    },
-  };
 }
 
 export function createPullService(

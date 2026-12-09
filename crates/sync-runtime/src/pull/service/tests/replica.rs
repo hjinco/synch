@@ -269,7 +269,7 @@ fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
     assert!(d.run().unwrap_err().contains("write failed"));
     assert_eq!(d.vault.cursor.get(), 4);
     assert!(d.vault.disk.state("note").is_null());
-    assert!(!d.vault.disk.suppressed.get());
+    assert!(d.vault.disk.gate.is_empty());
     d.run().unwrap();
     assert_eq!(*d.server.opened.borrow(), [4, 4]);
     assert_eq!(d.server.closed.get(), 2);

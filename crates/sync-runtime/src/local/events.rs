@@ -1,7 +1,9 @@
+mod gate;
 use super::*;
 use crate::Operation;
 use crate::mutation::{Edit, Update};
 use crate::store::{EntryRow, Op, Query, Reconcile};
+pub use gate::EventGate;
 use mutation::Pending;
 
 enum Source {

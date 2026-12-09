@@ -67,49 +67,7 @@ export interface BlobRecord extends CachedSyncBlobRow {
   refEntryId: string | null;
 }
 
-const NO_PENDING_MUTATION = {
-  dirty: false,
-  pendingMutationId: null,
-  pendingOp: null,
-  pendingStatus: null,
-  pendingBlockedReason: null,
-  pendingBlockedEncryptedSizeBytes: null,
-  pendingBlockedMaxFileSizeBytes: null,
-  pendingBaseRevision: null,
-  pendingBaseBlobId: null,
-  pendingBaseHash: null,
-  pendingBlobId: null,
-  pendingHash: null,
-  pendingEncryptedMetadata: null,
-  pendingCreatedAt: null,
-};
-
-export function createEmptyEntryRecord(entryId: string): EntryRecord {
-  return {
-    entryId,
-    remoteKnown: false,
-    remotePath: null,
-    remoteRevision: 0,
-    remoteBlobId: null,
-    remoteHash: null,
-    remoteDeleted: true,
-    remoteUpdatedAt: 0,
-    basePath: null,
-    baseRevision: 0,
-    baseBlobId: null,
-    baseHash: null,
-    baseDeleted: true,
-    localKnown: false,
-    localPath: null,
-    localBlobId: null,
-    localHash: null,
-    localDeleted: true,
-    localUpdatedAt: 0,
-    localMtime: null,
-    localSize: null,
-    ...NO_PENDING_MUTATION,
-  };
-}
+export { createEmptyEntryRecord } from "../bindings.js";
 
 export function toBlobRecord(blob: CachedSyncBlobRow): BlobRecord {
   return {

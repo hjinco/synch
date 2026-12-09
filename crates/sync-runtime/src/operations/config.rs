@@ -53,8 +53,6 @@ impl Candidates {
 pub trait Vault {
     type Owners: Store;
     type Bytes;
-    /// Dropping this guard resumes local events, including on failure.
-    type Suppression;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
@@ -63,7 +61,7 @@ pub trait Vault {
         row: &EntryRow,
         blob: &str,
     ) -> Result<Verified<Self::Bytes>, Error<Self>>;
-    fn suppress(&self, path: &str) -> Result<Self::Suppression, Error<Self>>;
+    fn event_gate(&self) -> Result<&crate::local::events::EventGate, Error<Self>>;
     async fn remove(&self, path: &str) -> Result<(), Error<Self>>;
     async fn create(&self, path: &str, bytes: &Self::Bytes) -> Result<bool, Error<Self>>;
     async fn write(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Error<Self>>;
@@ -179,7 +177,9 @@ async fn restore<V: Vault>(
     remote.local_mtime = None;
     remote.local_size = None;
     writing.set(true);
-    let _events = vault.suppress(path)?;
+    // Keep suppression through the commit, which takes ownership of the remote row.
+    let held_path = path.to_owned();
+    let _events = vault.event_gate()?.hold([held_path.as_str()]);
     let ciphertext = match content {
         None => {
             vault.remove(path).await?;

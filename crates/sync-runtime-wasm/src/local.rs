@@ -226,8 +226,6 @@ impl Scan for Scanner {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, catch)]
-    fn suppressed(this: &EventFile, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
@@ -301,8 +299,5 @@ impl Observer for Io<EventFile> {
                 .event_file(read.native.as_ref().unwrap_or(&JsValue::UNDEFINED))
                 .await?,
         )
-    }
-    fn suppressed(&self, path: &str) -> Result<bool, JsValue> {
-        self.source.suppressed(path)
     }
 }

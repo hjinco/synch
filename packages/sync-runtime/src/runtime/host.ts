@@ -4,7 +4,6 @@ import { runtimeBudget, SyncContentRuntime } from "../content/content-runtime";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { socketIO } from "../scheduler/connection";
-import { SyncEventGate } from "../vault/event-gate";
 import { SyncRuntime as WasmRuntime } from "../bindings.js";
 import type { SyncChangeSourceContext, SyncRuntimeDeps } from "../host/platform";
 
@@ -45,7 +44,6 @@ export type SyncRuntime = Pick<WasmRuntime,
 >;
 
 export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
-  const eventGate = new SyncEventGate();
   const rules = () => JSON.stringify({
     fileRules: deps.getSyncFileRules(),
     vaultConfigRules: deps.getVaultConfigSyncRules(),
@@ -57,7 +55,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
   const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
   const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
-  const vault = vaultPlatform(deps, content, eventGate);
+  const vault = vaultPlatform(deps, content);
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)

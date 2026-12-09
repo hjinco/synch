@@ -13,7 +13,6 @@ pub trait Apply {
     type Remote;
     type Local;
     type Dirty;
-    type Suppression;
 
     async fn remote(&self, id: &str) -> Result<Option<Self::Remote>, Self::Error>;
     async fn local(&self, id: &str) -> Result<Option<Self::Local>, Self::Error>;
@@ -56,8 +55,7 @@ pub trait Apply {
     async fn conflict_copy(&self, path: &str) -> Result<(), Self::Error>;
     fn destination(&self, id: &str) -> Result<ExpectedFile, Self::Error>;
 
-    fn suppress(&self, paths: &[String]) -> Result<Self::Suppression, Self::Error>;
-    fn release(&self, scope: Self::Suppression) -> Result<(), Self::Error>;
+    fn event_gate(&self) -> &crate::local::events::EventGate;
     fn check(&self) -> Result<(), Self::Error>;
     fn started(&self, file: &FileEvent) -> Result<(), Self::Error>;
     fn completed(&self, file: &FileEvent) -> Result<(), Self::Error>;
@@ -157,10 +155,12 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
     }
 
     let result = async {
-        let scope = io.suppress(&app.suppress)?;
-        let result = writes(io, &app.writes).await;
-        io.release(scope)?;
-        let applied = result?;
+        let applied = {
+            let _hold = io
+                .event_gate()
+                .hold(app.suppress.iter().map(String::as_str));
+            writes(io, &app.writes).await?
+        };
         for conflict in &app.collisions {
             io.conflict(conflict)?;
         }

@@ -1,5 +1,4 @@
 import { vaultPlatform, type VaultPlatform } from "../host/vault";
-import { SyncEventGate } from "../vault/event-gate";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { localStateErrors } from "../errors";
 import type { SyncStore } from "../store/ports";
@@ -97,7 +96,7 @@ export function testSessionRuntime(
 ): SyncRuntime {
   const socket = socketIO(app, client);
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
-  const platform = vaultPlatform(app, content, new SyncEventGate());
+  const platform = vaultPlatform(app, content);
   const blobs = vault?.blobs;
   const runtime: SyncRuntime = new SyncRuntime({
     app,

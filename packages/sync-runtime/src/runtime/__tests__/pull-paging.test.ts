@@ -7,7 +7,6 @@ import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import type { UserVisibleSyncProgress } from "../../diagnostics/user-visible-status";
 import {
-  createEventGate,
   createPullService,
   createVaultAdapter,
   encryptedBlobs,
@@ -80,7 +79,6 @@ describe("Pull paging", () => {
 
   it("pulls paged changes, writes files, and updates the cursor", async ({ store }) => {
     const adapter = createVaultAdapter();
-    const suppressionCalls: string[][] = [];
     const progressUpdates: UserVisibleSyncProgress[] = [];
     const fileSyncEvents: string[] = [];
     const session = await remotePages([
@@ -92,7 +90,6 @@ describe("Pull paging", () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     const service = createPullService(store, adapter, {
       diagnostics,
-      eventGate: createEventGate(suppressionCalls),
       blobClient: client,
       setSyncProgress: progress => {
         if (progress?.direction === "pull") progressUpdates.push(progress);
@@ -135,7 +132,6 @@ describe("Pull paging", () => {
       "started:upsert:Folder/note-b.md",
       "completed:upsert:Folder/note-b.md:1",
     ]);
-    expect(suppressionCalls).toEqual([["Folder/note-a.md"], ["Folder/note-b.md"]]);
   });
 
   it("writes binary attachments without decoding them as text first", async ({ store }) => {

@@ -112,40 +112,56 @@ pub fn under(
     Ok(core::under(&self::path(path)?, &folders))
 }
 
-/// Keeps distinct folders of the requested kind in the host locale's order,
-/// dropping any folder under another.
-fn folders(entries: JsValue, hidden: bool, dir: &str) -> Result<Array, JsValue> {
-    let entries: Vec<String> = match entries.dyn_into::<Array>() {
-        Ok(entries) => entries
-            .iter()
-            .filter_map(|entry| entry.dyn_into::<JsString>().ok())
-            .map(|entry| self::path(&entry))
-            .collect::<Result<_, _>>()?,
-        Err(_) => Vec::new(),
+// Read only recognized properties. Serializing the whole settings object would
+// invoke unrelated getters and lose invalid UTF-16 before path validation.
+fn property(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
+    if !value.is_object() {
+        return Ok(JsValue::UNDEFINED);
+    }
+    js_sys::Reflect::get(value, &key.into())
+}
+fn flag(value: &JsValue, key: &str) -> Result<Option<bool>, JsValue> {
+    if Array::is_array(value) {
+        return Ok(None);
+    }
+    Ok(property(value, key)?.as_bool())
+}
+fn folders(entries: JsValue) -> Result<Vec<String>, JsValue> {
+    let Ok(entries) = entries.dyn_into::<Array>() else {
+        return Ok(vec![]);
     };
-    let mut paths = core::normalize_folders(&entries, hidden, dir);
-    let (locales, options) = (Array::new(), Object::new());
-    paths.sort_by(|a, b| {
-        JsString::from(a.as_str())
-            .locale_compare(b, &locales, &options)
-            .cmp(&0)
-    });
-    Ok(core::prune(paths).into_iter().map(JsValue::from).collect())
+    entries
+        .iter()
+        .filter_map(|entry| entry.dyn_into::<JsString>().ok())
+        .map(|entry| path(&entry))
+        .collect()
 }
 
-#[wasm_bindgen(js_name = normalizeSyncFolders,
-    unchecked_return_type = "Pick<import('./rules/types').SyncFileRules, 'excludedFolders' | 'includedHiddenFolders'>")]
-pub fn normalize_sync_folders(
-    #[wasm_bindgen(unchecked_param_type = "unknown")] excluded: JsValue,
-    #[wasm_bindgen(unchecked_param_type = "unknown")] hidden: JsValue,
-    dir: &JsString,
-) -> Result<Object, JsValue> {
-    let result = Object::new();
-    let excluded = folders(excluded, false, "")?;
-    let hidden = folders(hidden, true, &path(dir)?)?;
-    js_sys::Reflect::set(&result, &"excludedFolders".into(), &excluded)?;
-    js_sys::Reflect::set(&result, &"includedHiddenFolders".into(), &hidden)?;
-    Ok(result)
+#[wasm_bindgen(js_name=normalizeSyncFileRules,unchecked_return_type="import('./rules/types').SyncFileRules")]
+pub fn normalize_file_rules(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+    dir: Option<JsString>,
+) -> Result<JsValue, JsValue> {
+    let (locales, options) = (Array::new(), Object::new());
+    let rules = core::FileRules::from_settings(
+        |key| flag(&value, key),
+        &folders(property(&value, "excludedFolders")?)?,
+        &folders(property(&value, "includedHiddenFolders")?)?,
+        &config_dir(dir)?,
+        |a, b| {
+            JsString::from(a)
+                .locale_compare(b, &locales, &options)
+                .cmp(&0)
+        },
+    )?;
+    crate::local::encode(&rules)
+}
+
+#[wasm_bindgen(js_name=normalizeVaultConfigSyncRules,unchecked_return_type="import('./rules/types').VaultConfigSyncRules")]
+pub fn normalize_config_rules(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue,
+) -> Result<JsValue, JsValue> {
+    crate::local::encode(&core::ConfigRules::from_settings(|key| flag(&value, key))?)
 }
 
 #[wasm_bindgen(js_name = isImagePath)]

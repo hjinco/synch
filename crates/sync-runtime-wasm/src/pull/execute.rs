@@ -7,7 +7,7 @@ use sync_runtime::recovery::host::{
 
 use super::encode;
 use crate::platform::{FileEvents, Primitives, boolean};
-use js_sys::{Error, Function, Reflect, Uint8Array};
+use js_sys::{Error, Reflect, Uint8Array};
 use sync_runtime::{
     pull::{
         Apply, Conflict, ExpectedFile, FileEvent, Remote, Row,
@@ -37,8 +37,6 @@ extern "C" {
         bytes: &Uint8Array,
         transfer: &JsValue,
     ) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn suppress(this: &Host, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn writable(this: &Host, path: &str) -> Result<(), JsValue>;
 }
@@ -104,7 +102,6 @@ impl Apply for Io {
     type Remote = RemoteRow;
     type Local = Row;
     type Dirty = Mutation;
-    type Suppression = Function;
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
         let (intent, merged, reservation) =
             self.with_blob(id, |payload, blob| match &blob.merge {
@@ -310,11 +307,8 @@ impl Apply for Io {
             })
         })
     }
-    fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> {
-        self.host.suppress(paths.to_vec())
-    }
-    fn release(&self, scope: Function) -> Result<(), JsValue> {
-        scope.call0(&JsValue::UNDEFINED).map(drop)
+    fn event_gate(&self) -> &sync_runtime::local::events::EventGate {
+        &self.policy.host.engine.core.event_gate
     }
     fn check(&self) -> Result<(), JsValue> {
         self.policy.check("pull")

@@ -6,7 +6,6 @@ import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
 import {
   createCommit,
-  createEventGate,
   createPullService,
   createVaultAdapter,
   encryptedBlobs,
@@ -104,7 +103,6 @@ describe("Pull path operations", () => {
 
   it("applies remote path changes using a vault rename", async ({ store }) => {
     const adapter = createVaultAdapter({ "Old/path.md": "old content" });
-    const suppressionCalls: string[][] = [];
     await store.upsertEntry(
       syncedEntry({
         entryId: "entry-rename",
@@ -125,7 +123,6 @@ describe("Pull path operations", () => {
     ]);
 
     const service = createPullService(store, adapter, {
-      eventGate: createEventGate(suppressionCalls),
       blobClient,
     });
 
@@ -147,6 +144,5 @@ describe("Pull path operations", () => {
       localMtime: null,
       localSize: null,
     });
-    expect(suppressionCalls).toEqual([["Old/path.md", "New/path.md"]]);
   });
 });

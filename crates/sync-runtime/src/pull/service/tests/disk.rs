@@ -23,7 +23,7 @@ pub(super) struct Disk {
     prepared: RefCell<HashMap<String, (String, Vec<u8>)>>,
     copies: RefCell<HashMap<String, Vec<u8>>>,
     pub conflicts: RefCell<Vec<Conflict>>,
-    pub suppressed: Cell<bool>,
+    pub gate: crate::local::events::EventGate,
     pub fail_write: Cell<Option<&'static str>>,
     pub fail_complete: Cell<bool>,
     pub fail_notify: Cell<bool>,
@@ -97,7 +97,6 @@ impl Disk {
         store::run(&self.tables, op).await.map(drop)
     }
     fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
-        assert!(self.suppressed.get());
         if self.fail_write.get() == Some(path.as_str()) {
             self.fail_write.set(None);
             return Err("write failed".into());
@@ -112,7 +111,6 @@ impl Apply for Disk {
     type Remote = RemoteRow;
     type Local = Row;
     type Dirty = Mutation;
-    type Suppression = ();
     async fn remote(&self, id: &str) -> Result<Option<RemoteRow>> {
         store::query(&self.tables, Query::Remote(id.into())).await
     }
@@ -180,6 +178,7 @@ impl Apply for Disk {
         Ok(self.files.borrow_mut().remove(path).is_some())
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        assert!(self.gate.contains(from) && self.gate.contains(to));
         let mut files = self.files.borrow_mut();
         assert!(!files.contains_key(to), "would overwrite {to}");
         let body = files.remove(from).expect("move source");
@@ -198,6 +197,7 @@ impl Apply for Disk {
     }
     async fn install(&self, id: &str) -> Result<()> {
         let (path, bytes) = self.prepared.borrow()[id].clone();
+        assert!(self.gate.contains(&path), "unsuppressed download to {path}");
         self.write(path, bytes)
     }
     async fn journal(
@@ -222,6 +222,8 @@ impl Apply for Disk {
         unreachable!("no text merge prepared")
     }
     async fn conflict_copy(&self, path: &str) -> Result<()> {
+        // Local conflict copies must reach the watcher so they can be uploaded.
+        assert!(!self.gate.contains(path));
         let bytes = self.copies.borrow_mut().remove(path).unwrap();
         assert!(!self.files.borrow().contains_key(path));
         self.write(path.into(), bytes)
@@ -234,13 +236,8 @@ impl Apply for Disk {
             hash: Some(hash(bytes)),
         })
     }
-    fn suppress(&self, _: &[String]) -> Result<()> {
-        assert!(!self.suppressed.replace(true));
-        Ok(())
-    }
-    fn release(&self, _: ()) -> Result<()> {
-        assert!(self.suppressed.replace(false));
-        Ok(())
+    fn event_gate(&self) -> &crate::local::events::EventGate {
+        &self.gate
     }
     fn check(&self) -> Result<()> {
         Ok(())
@@ -352,9 +349,6 @@ impl crate::local::events::Events for &Disk {
 }
 impl crate::local::events::Observer for &Disk {
     type FileRead = ();
-    fn suppressed(&self, _: &str) -> Result<bool> {
-        Ok(self.suppressed.get())
-    }
     async fn reserve(&self) -> Result<()> {
         unreachable!("pull already reserved the file")
     }

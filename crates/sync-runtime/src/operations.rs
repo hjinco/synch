@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
+    pub event_gate: crate::local::events::EventGate,
     pub schedule: Rc<RefCell<crate::scheduler::Schedule>>,
     pub local: queue::SerialQueue,
     // A device may have only one socket per vault. History holds its place

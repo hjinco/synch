@@ -7,7 +7,6 @@ import {
   collectConflicts,
   conflictTimestamp,
   createBlobClient,
-  createEventGate,
   createPullService,
   createVaultAdapter,
   hashText,
@@ -116,7 +115,6 @@ describe("Pull path conflicts", () => {
 
   it("materializes same-path remote entries as conflict copies", async ({ store }) => {
     const adapter = createVaultAdapter();
-    const suppressionCalls: string[][] = [];
     const conflicts: PullConflictSummary[] = [];
     const { session, blobClient } = await servePage(2, [
       { ...testFile("a", sharedPath), cursor: 1, body: "first body" },
@@ -124,7 +122,6 @@ describe("Pull path conflicts", () => {
     ]);
 
     const service = createPullService(store, adapter, {
-      eventGate: createEventGate(suppressionCalls),
       blobClient,
       onConflict: collectConflicts(conflicts),
       now: conflictTimestamp,
@@ -144,6 +141,5 @@ describe("Pull path conflicts", () => {
         conflictPath: conflictPath,
       },
     ]);
-    expect(suppressionCalls).toEqual([[sharedPath, conflictPath]]);
   });
 });

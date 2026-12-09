@@ -2,7 +2,6 @@ import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntime } from "../content/content-runtime";
 import type { LocalFileStat } from "../entries";
 import type { TransferLog } from "../diagnostics/types";
-import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess, SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 import {
   assertWritableVaultPath, ensureParentDirectories, removeVaultPathIfExists, renameVaultPath,
@@ -42,7 +41,7 @@ export function fileReads(
   };
 }
 
-export function vaultFiles(vault: SyncVaultAccess, gate?: Pick<SyncEventGateLike, "holdPaths">) {
+export function vaultFiles(vault: SyncVaultAccess) {
   const write = (path: string, bytes: Uint8Array) => writeVaultBytes(vault, path, bytes);
   const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" as const : null;
   return {
@@ -53,7 +52,6 @@ export function vaultFiles(vault: SyncVaultAccess, gate?: Pick<SyncEventGateLike
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     atomicWrites: !!vault.atomicWrites,
     createsAtomically: !!vault.writeBytesIfAbsent,
-    suppress: (paths: string[]) => gate?.holdPaths(paths) ?? (() => {}),
     remove: (path: string) => removeVaultPathIfExists(vault, path),
     rename: (from: string, to: string) => renameVaultPath(vault, from, to),
     write,

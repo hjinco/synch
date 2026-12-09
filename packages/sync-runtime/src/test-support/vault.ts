@@ -6,7 +6,6 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncConflictPolicy } from "../rules/types";
-import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess, SyncVaultFile } from "../vault/ports";
 import { fileReads, pathAccess, vaultFiles } from "../host/files";
 import { downloadLog, uploadLog } from "../host/vault";
@@ -32,7 +31,6 @@ export interface PullDeps extends Dependencies {
   vaultAdapter: SyncVaultAccess;
   onConflict?: (event: PullConflictEvent) => void;
   getConflictPolicy?: () => SyncConflictPolicy;
-  eventGate?: SyncEventGateLike;
   blobClient: Pick<SyncBlobClient, "downloadBlob">;
   onRollbackDetected?: (event: PullRollbackEvent) => void;
   applyWindowSize?: number;
@@ -60,7 +58,7 @@ export function downloadFixture(deps: PullDeps) {
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     ...pathAccess(vault),
     ...fileReads(vault, deps.contentRuntime, vault),
-    ...vaultFiles(vault, deps.eventGate),
+    ...vaultFiles(vault),
     ...downloadLog(deps, deps.diagnostics),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     blobs: deps.blobClient,

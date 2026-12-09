@@ -34,6 +34,13 @@ it("reads untyped host settings without coercing values or sharing default array
   expect(normalizeSyncConflictPolicy("prefer-remote")).toBe("prefer-remote");
 });
 
+it("reads only known settings and validates folder paths before converting UTF-16", () => {
+  const settings = { includePdf: false, get unrelated() { throw new Error("unrelated setting"); } };
+  expect(normalizeSyncFileRules(settings).includePdf).toBe(false);
+  expect(() => normalizeSyncFileRules({ excludedFolders: ["bad\uD800"] }))
+    .toThrow("Invalid Unicode in vault path");
+});
+
 it("sorts normalized folders in the host locale before Rust prunes descendants", () => {
   const files = normalizeSyncFileRules({
     excludedFolders: ["Foo/Bar", null, " Foo ", 42, "Äpfel", "Bar", "가나다"],

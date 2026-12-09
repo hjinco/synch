@@ -3,7 +3,6 @@ import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
 import { wasmPath } from "../rules/wasm-path";
-import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultFile, SyncVaultScanner } from "../vault/ports";
 import { pathAccess } from "./files";
 
@@ -24,7 +23,6 @@ export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
 interface EventIO {
   native(): Promise<NativeFileAccess | undefined>;
-  suppressed(path: string): boolean;
   initialSize: number;
   readFile(native?: NativeFileAccess): Promise<{ hash: string; stat: LocalFileStat | null }>;
 }
@@ -81,17 +79,12 @@ export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile
   };
 }
 
-export interface EventDeps extends SyncContentRuntimeDeps {
-  eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
-}
-
-export function openEvent(deps: EventDeps, file: ChangedFile | null): EventIO {
+export function openEvent(deps: SyncContentRuntimeDeps, file: ChangedFile | null): EventIO {
   const runtime = deps.contentRuntime;
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
-    suppressed: path => !!deps.eventGate?.isSuppressed(path),
     initialSize: initial?.size ?? 0,
     native: async () => currentFile ? runtime.openNativeReader() : undefined,
     async readFile(native) {

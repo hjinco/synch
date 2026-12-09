@@ -3,6 +3,7 @@
 mod config;
 mod files;
 mod portable;
+mod settings;
 
 pub use config::{ConfigRules, denied};
 pub use files::*;

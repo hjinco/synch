@@ -92,7 +92,8 @@ impl Run {
                 path,
                 change,
                 source.check_hidden(),
-            )?
+                &runtime.engine.core.event_gate,
+            )
             .await?;
             match result {
                 Outcome::Skipped(reason) => Ok(reason.into()),

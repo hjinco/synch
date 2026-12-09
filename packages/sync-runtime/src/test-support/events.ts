@@ -1,11 +1,12 @@
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { fileReads, pathAccess, vaultFiles } from "../host/files";
 import type { SyncVaultAccess, SyncVaultPathAliases } from "../vault/ports";
 import type { LocalFileStat } from "../entries";
-import { openEvent, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
+import { openEvent, type ChangedFile, type LocalChangeEvent } from "../host/local";
 import type { SyncStore } from "../store/ports";
 import { attachTestStore, testEventRuntime } from "./platform";
 
-export interface LocalEventDeps extends EventDeps, SyncVaultPathAliases {
+export interface LocalEventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
   getRemoteVaultKey(): Uint8Array;
   getSyncStore(): SyncStore | null;
   vaultAdapter?: SyncVaultAccess;

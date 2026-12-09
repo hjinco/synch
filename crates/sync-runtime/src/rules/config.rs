@@ -1,7 +1,7 @@
 use super::{PathClass, classify, normalize};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigRules {
     pub enabled: bool,

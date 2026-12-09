@@ -410,7 +410,7 @@ fn a_path_swap_installs_both_owners_in_one_group() {
         assert!(row["dirty"].is_null());
     }
     assert!(v.disk.conflicts.borrow().is_empty());
-    assert!(!v.disk.suppressed.get());
+    assert!(v.disk.gate.is_empty());
 }
 
 #[test]

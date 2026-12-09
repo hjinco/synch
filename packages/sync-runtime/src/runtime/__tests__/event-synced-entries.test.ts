@@ -12,6 +12,25 @@ import { createRecorder } from "./event-helpers";
 import { getEntryStateById, getLocalStateByPath } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
+  it("tracks binary attachments with the same blob hash flow", async ({ store }) => {
+    const recorder = createRecorder(store);
+    const imageBytes = new Uint8Array([0, 255, 1, 2, 3, 4]);
+
+    await recorder.edit("Attachments/image.png", imageBytes);
+
+    const entry = await store.getEntryByPath("Attachments/image.png");
+    const pending = entry ? await store.getDirtyEntryMutation(entry.entryId) : null;
+    const expectedHash = await hashBytes(imageBytes);
+
+    expect(entry?.hash).toBe(expectedHash);
+    expect(pending?.blobId).toEqual(expect.any(String));
+    expect(pending?.hash).toBe(expectedHash);
+    await expect(decryptPendingMetadata(pending)).resolves.toEqual({
+      path: "Attachments/image.png",
+      hash: expectedHash,
+    });
+  });
+
   it("returns a failed event read's reservation before processing the next edit", async ({ store }) => {
     const runtime = createTestContentRuntime({ maxBytesInFlight: 4 });
     const recorder = createRecorder(store, { contentRuntime: runtime });

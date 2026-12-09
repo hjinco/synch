@@ -27,7 +27,6 @@ pub struct Content {
 
 #[allow(async_fn_in_trait)]
 pub trait Observer: Events {
-    fn suppressed(&self, path: &str) -> Result<bool, Self::Error>;
     /// Held across path admission, retries and the final entry update.
     type FileRead;
     async fn reserve(&self) -> Result<Self::FileRead, Self::Error>;
@@ -101,13 +100,12 @@ impl Plan {
             "ignored"
         })
     }
-    fn suppressed<I: Observer>(&self, io: &I) -> Result<bool, I::Error> {
-        if let Some(old) = &self.rename_from
-            && io.suppressed(old)?
-        {
-            return Ok(true);
-        }
-        io.suppressed(&self.path)
+    fn suppressed(&self, gate: &EventGate) -> bool {
+        gate.contains(&self.path)
+            || self
+                .rename_from
+                .as_deref()
+                .is_some_and(|old| gate.contains(old))
     }
 }
 
@@ -121,7 +119,8 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     path: String,
     change: Change,
     local_only: bool,
-) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
+    gate: &EventGate,
+) -> impl Future<Output = Result<Outcome, I::Error>> {
     let plan = change.plan(path);
     enum Admission {
         Skip(Outcome),
@@ -130,7 +129,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     }
     let admission = match plan {
         None => Admission::Skip(Outcome::Skipped("ignored")),
-        Some(p) if p.suppressed(&io)? => Admission::Skip(p.skipped()),
+        Some(p) if p.suppressed(gate) => Admission::Skip(p.skipped()),
         Some(p) => {
             let keys = Resources {
                 entries: vec![],
@@ -148,7 +147,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
         }
     };
-    Ok(async move {
+    async move {
         let (p, request, file) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
             Admission::Ready(p, request) => (p, request, None),
@@ -158,14 +157,14 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
         };
         let _guard = request.resolve(&store).await?;
-        if p.suppressed(&io)? {
+        if p.suppressed(gate) {
             return Ok(p.skipped());
         }
         let event = match &file {
             Some(file) => {
                 let Content { hash, stat } =
                     retry(async || io.read_file(file).await, |e| store.changed(e)).await?;
-                if p.suppressed(&io)? {
+                if p.suppressed(gate) {
                     return Ok(p.skipped());
                 }
                 Event::Write {
@@ -185,7 +184,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             path: p.path,
             old_path: p.original,
         })
-    })
+    }
 }
 
 /// Pull already holds its byte reservation and observed a disk change directly.

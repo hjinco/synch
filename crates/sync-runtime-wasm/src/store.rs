@@ -10,6 +10,14 @@ use sync_runtime::store::{self, Invalid, Lookup, Op, Plan, Query, Record};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+#[wasm_bindgen(js_name=createEmptyEntryRecord,unchecked_return_type="import('./store/entry-record').EntryRecord")]
+pub fn empty_entry(entry_id: &js_sys::JsString) -> Result<JsValue, JsValue> {
+    // Keep the caller's exact JS identifier, including any unpaired UTF-16 units.
+    let row = encode(&Record::default())?;
+    js_sys::Reflect::set(&row, &"entryId".into(), entry_id)?;
+    Ok(row)
+}
+
 #[wasm_bindgen]
 extern "C" {
     type ReadPromise;

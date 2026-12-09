@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 struct Vault {
+    gate: crate::local::events::EventGate,
     state: Coordinator,
     disabled: Cell<bool>,
     tables: Memory,
@@ -43,7 +44,6 @@ impl Store for Vault {
 impl config::Vault for Vault {
     type Owners = Self;
     type Bytes = String;
-    type Suppression = ();
     fn owners(&self) -> &Self {
         self
     }
@@ -65,14 +65,15 @@ impl config::Vault for Vault {
             ciphertext: Some("encrypted".into()),
         })
     }
-    fn suppress(&self, _: &str) -> Result<()> {
-        Ok(())
+    fn event_gate(&self) -> Result<&crate::local::events::EventGate> {
+        Ok(&self.gate)
     }
     async fn remove(&self, path: &str) -> Result<()> {
         self.files.borrow_mut().remove(path);
         Ok(())
     }
     async fn create(&self, path: &str, bytes: &String) -> Result<bool> {
+        assert!(self.gate.contains(path));
         if self.create_collision.get() {
             self.files
                 .borrow_mut()
@@ -85,10 +86,12 @@ impl config::Vault for Vault {
         Ok(true)
     }
     async fn write(&self, path: &str, bytes: &String) -> Result<()> {
+        assert!(self.gate.contains(path));
         self.files.borrow_mut().insert(path.into(), bytes.clone());
         Ok(())
     }
     async fn commit(&self, row: EntryRow, ciphertext: Option<String>) -> Result<()> {
+        assert!(self.gate.contains(row.path.as_deref().unwrap()));
         assert_eq!(ciphertext.is_none(), row.deleted);
         assert_eq!(row.blob_id.is_none(), row.deleted);
         assert_eq!((row.local_mtime, row.local_size), (None, None));
@@ -230,5 +233,6 @@ fn never_replays_a_partial_install() {
     let v = Vault::setup(false);
     v.fail_write.set(true);
     assert_eq!(v.apply(false), Err("stale"));
+    assert!(v.gate.is_empty());
     assert_eq!(v.writes.get(), 1);
 }

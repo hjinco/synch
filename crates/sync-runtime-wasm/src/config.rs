@@ -1,6 +1,6 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
-use js_sys::{Function, Uint8Array};
+use js_sys::Uint8Array;
 use std::rc::Rc;
 use sync_runtime::{
     blob::Verified,
@@ -19,8 +19,6 @@ extern "C" {
     )]
     #[derive(Clone)]
     pub type Io;
-    #[wasm_bindgen(method, catch)]
-    fn suppress(this: &Io, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch, js_name=writeIfAbsent)]
     async fn create(
         this: &Io,
@@ -30,15 +28,6 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn write(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
-}
-
-struct Suppression(Function);
-
-impl Drop for Suppression {
-    fn drop(&mut self) {
-        // The host release callback only decrements the event gate's hold count.
-        let _ = self.0.call0(&JsValue::UNDEFINED);
-    }
 }
 
 struct Adapter {
@@ -53,7 +42,6 @@ struct Adapter {
 impl Vault for Adapter {
     type Owners = Owners;
     type Bytes = JsBytes;
-    type Suppression = Suppression;
     fn owners(&self) -> &Owners {
         &self.owners
     }
@@ -90,9 +78,9 @@ impl Vault for Adapter {
         };
         sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
-    fn suppress(&self, path: &str) -> Result<Suppression, JsValue> {
+    fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
         self.runtime.check_store(self.epoch)?;
-        self.io.suppress(vec![path.into()]).map(Suppression)
+        Ok(&self.runtime.engine.core.event_gate)
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
         self.runtime.check_store(self.epoch)?;
