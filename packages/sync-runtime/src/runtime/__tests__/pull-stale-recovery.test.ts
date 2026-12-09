@@ -1,3 +1,4 @@
+import type { TestCommit } from "./helpers";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
@@ -32,7 +33,7 @@ async function syncStale(
   store: SyncStore,
   vault: ReturnType<typeof createVaultAdapter>,
   blobs: Record<string, string>,
-  commit: SyncRealtimeSession["commitMutation"],
+  commit: TestCommit,
   targeted: SyncRealtimeSession["listEntryStates"],
 ) {
   const session = createPushSession(commit);
@@ -84,7 +85,7 @@ describe("stale revisions through the live sync session", () => {
     const merged = "Remote title\n\nlocal line\n";
     const mergedHash = await hashText(merged);
     const remoteHash = await hashText(remote);
-    const commit = vi.fn<SyncRealtimeSession["commitMutation"]>(async (mutation) => {
+    const commit = vi.fn<TestCommit>(async (mutation) => {
       if (mutation.baseRevision === 2) throw staleRevision(3, 2);
       expect(await store.getDirtyEntryMutation("note")).toMatchObject({
         mutationId: mutation.mutationId, op: "upsert", baseRevision: 3,

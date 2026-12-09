@@ -466,14 +466,12 @@ describe("SyncController", () => {
     vi.spyOn(engine, "hasStore").mockReturnValue(true);
     vi.spyOn(engine, "startAutoSync").mockResolvedValue(false);
     const resumeAutoSyncConnection = vi.spyOn(engine, "resumeAutoSyncConnection").mockResolvedValue();
-    const reconnectAutoSync = vi.spyOn(engine, "reconnectAutoSync").mockImplementation(() => {});
 
     const controller = createController();
 
     await controller.resumeAutoSync();
 
     expect(resumeAutoSyncConnection).toHaveBeenCalledTimes(1);
-    expect(reconnectAutoSync).not.toHaveBeenCalled();
   });
 
   it("starts auto sync on resume when the loop is not active", async () => {

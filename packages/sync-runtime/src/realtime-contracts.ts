@@ -123,7 +123,6 @@ export interface SyncRealtimeSession {
     input: PurgeDeletedEntryPayload[],
   ): Promise<DeletedEntriesPurgedResponse>;
   detachLocalVault(): Promise<void>;
-  commitMutation(mutation: CommitMutationPayload): Promise<CommitAcceptedResult>;
   commitMutations(mutations: CommitMutationPayload[]): Promise<CommitMutationsResult>;
   close(): void;
 }

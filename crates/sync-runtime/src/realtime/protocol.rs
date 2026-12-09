@@ -11,7 +11,6 @@ pub enum Request {
     RestoreMany,
     Purge,
     Detach,
-    Commit,
     CommitMany,
     Heartbeat,
 }
@@ -21,7 +20,6 @@ pub enum Request {
 pub enum Input {
     Fields(&'static [&'static str]),
     Wrap(&'static str),
-    SingleMutation,
 }
 
 pub struct Contract {
@@ -113,13 +111,9 @@ impl Request {
                 "local vault detach",
                 &[],
             ),
-            Commit | CommitMany => spec(
+            CommitMany => spec(
                 "commit_mutations",
-                if self == Commit {
-                    SingleMutation
-                } else {
-                    Wrap("mutations")
-                },
+                Wrap("mutations"),
                 "commit_mutations_committed",
                 "commit batch",
                 &["cursor", "results"],
@@ -142,17 +136,6 @@ impl Request {
             "{} did not produce {article} {} response",
             c.operation, c.expect
         ))
-    }
-}
-
-pub fn single_commit(result: &Value) -> Result<Value, Fault> {
-    use serde_json::json;
-    match result["status"].as_str() {
-        Some("accepted") => Ok(
-            json!({"cursor":result["cursor"], "entryId":result["entryId"], "revision":result["revision"]}),
-        ),
-        Some("rejected") => Err(Fault::server(result, true)),
-        _ => Err(Fault::invalid("commit batch returned no result")),
     }
 }
 
@@ -183,8 +166,6 @@ pub fn close_error(code: u16, reason: &str) -> Option<Fault> {
     Some(Fault::Server {
         code: code.into(),
         message: message.into(),
-        expected: None,
-        received: None,
     })
 }
 

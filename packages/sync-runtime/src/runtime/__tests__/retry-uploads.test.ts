@@ -1,8 +1,6 @@
-import { pushNow } from "../../test-support/scheduler";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { createBytesInFlightBudget } from "../../content/content-runtime";
+import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { decryptSyncBlob, encryptedSyncBlobSize } from "../../crypto/crypto";
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
@@ -13,70 +11,32 @@ import { createPushService, createPushSession, pushAcrossReconnects, readFiles, 
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push retry uploads", () => {
-  it("cancels a Rust upload waiting behind a JavaScript reservation before reading the vault", async ({ store }) => {
+  it("keeps the edit queued when disposal cancels an upload waiting for memory", async ({ store }) => {
     const { bytes } = await arrangePendingUpsert(store);
-    const budget = createBytesInFlightBudget(4096);
-    const contentRuntime = createTestContentRuntime({ byteBudget: budget });
+    const runtime = createTestContentRuntime({ maxBytesInFlight: 1 });
+    const getFileSize = vi.fn(async () => bytes.length);
     const readBytes = vi.fn(async () => bytes);
     const service = createPushService(store, {
-      contentRuntime,
-      fileReader: { readBytes },
+      contentRuntime: runtime,
+      fileReader: { getFileSize, readBytes },
       blobClient: { uploadBlob: async () => {} },
     });
-    const held = await budget.reserveExclusive();
-    const reason = new Error("vault closed");
+    const release = await holdFileRead(runtime);
     try {
       const push = service.pushNow(createPushSession(accept));
-      await vi.waitFor(() => expect(budget.pendingReservations).toBe(1));
-      budget.dispose(reason);
-      await expect(push).rejects.toBe(reason);
+      await vi.waitFor(() => expect(getFileSize).toHaveBeenCalled());
+      await runtime.dispose();
+      await expect(push).rejects.toThrow("budget was disposed");
       expect(readBytes).not.toHaveBeenCalled();
-      expect(budget.pendingReservations).toBe(0);
       expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ mutationId: "mutation-note" });
     } finally {
-      held.release();
-    }
-    expect(budget.bytesInFlight).toBe(0);
-  });
-
-  it("reclaims ciphertext across a shared budget and releases only the closing runtime's cache", async ({ store }) => {
-    const { bytes } = await arrangePendingUpsert(store);
-    const budget = createBytesInFlightBudget(4096);
-    const contentRuntime = createTestContentRuntime({ byteBudget: budget });
-    const size = encryptedSyncBlobSize(bytes.length);
-    const service = createPushService(store, {
-      contentRuntime,
-      fileReader: { readBytes: async () => bytes },
-      blobClient: { uploadBlob: async () => {} },
-    });
-    const errors: unknown[] = [];
-    const open = () => service.openLoop(createPushSession(async () => { throw new Error("offline"); }), {
-      onError: error => errors.push(error),
-    });
-    const first = open();
-    const second = open();
-    try {
-      for (const loop of [first, second]) {
-        await loop.startAutoSync();
-        await pushNow(loop);
-        loop.stopAutoSync();
-      }
-      expect(errors).toEqual([new Error("offline"), new Error("offline")]);
-      expect(budget.bytesInFlight).toBe(2 * size);
-      await first.dispose();
-      expect(budget.bytesInFlight).toBe(size);
-      const exclusive = await contentRuntime.reserveExclusive();
-      expect(budget.bytesInFlight).toBe(4097);
-      exclusive.release();
-      expect(budget.bytesInFlight).toBe(0);
-    } finally {
-      await Promise.all([first.dispose(), second.dispose()]);
+      await release();
     }
   });
 
   it.for([false, true])("persists a decryptable merge base across reconnects (evicted=%s)", async (evict, { store }) => {
     const { bytes, blobId } = await arrangePendingUpsert(store);
-    const runtime = createTestContentRuntime();
+    const runtime = createTestContentRuntime({ maxBytesInFlight: 4096 });
     const uploadBlob = vi.fn(async (_vault: string, _id: string, _bytes: Uint8Array) => {});
     const service = createPushService(store, {
       contentRuntime: runtime, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
@@ -85,7 +45,7 @@ describe("Push retry uploads", () => {
     const commit = vi.fn(accept).mockRejectedValueOnce(offline);
     const attempt = pushAcrossReconnects(service, createPushSession(commit));
     await expect(attempt()).rejects.toBe(offline);
-    if (evict) (await runtime.reserveExclusive()).release();
+    if (evict) await runtime.hashFile("pressure.bin", 4096, async () => new Uint8Array(4096));
     await attempt();
     expect(uploadBlob).toHaveBeenCalledOnce();
     const base = await store.getBlob(blobId);
@@ -98,29 +58,24 @@ describe("Push retry uploads", () => {
     const { bytes, blobId } = await arrangePendingUpsert(store, {
       entryId: "binary", mutationId: "edit", blobId: "binary-blob", path: "file.bin", body: "data",
     });
-    const budget = createBytesInFlightBudget();
     const failure = new Error("upload failed");
     const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(failure);
     const service = createPushService(store, {
-      contentRuntime: createTestContentRuntime({ byteBudget: budget }),
+      contentRuntime: createTestContentRuntime({ maxBytesInFlight: 1 }),
       fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
     });
     const session = createPushSession(async () => {
-      expect(budget.bytesInFlight).toBeGreaterThan(0);
       throw new Error("commit failed");
     });
     session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
     const attempt = pushAcrossReconnects(service, session);
     await expect(attempt()).rejects.toBe(failure);
-    expect(budget.bytesInFlight).toBe(0);
     await expect(attempt()).rejects.toThrow("commit failed");
-    expect(budget.bytesInFlight).toBe(0);
     session.maxFileSizeBytes--;
     await attempt();
     expect(await store.getDirtyEntryMutation("binary")).toMatchObject({ status: "blocked" });
     expect(await store.getBlob(blobId)).toBeNull();
     expect(uploadBlob).toHaveBeenCalledTimes(2);
-    expect(budget.bytesInFlight).toBe(0);
   });
 
   it("surfaces the store error if a commit cannot be saved through Wasm", async ({ store }) => {

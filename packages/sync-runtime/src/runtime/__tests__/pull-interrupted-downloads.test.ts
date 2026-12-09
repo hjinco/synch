@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { testEvents } from "../../test-support/events";
 import {
@@ -135,13 +135,14 @@ describe("interrupted download recovery", () => {
     const t = await fixture("picture.bin", true, runtime, incoming);
     await t.interruptDownload();
     const get = vi.spyOn(t.store.textMerges, "get");
-    const held = await runtime.reserve(1);
+    const release = await holdFileRead(runtime);
+    const list = vi.spyOn(t.store.textMerges, "listEntryIds");
     const recovery = t.service().recoverPendingWrites();
     try {
-      await vi.waitFor(() => expect(runtime.hasWaitingReservations).toBe(true));
+      await vi.waitFor(() => expect(list).toHaveBeenCalled());
       expect(get).not.toHaveBeenCalled();
     } finally {
-      held.release();
+      await release();
       await recovery;
     }
     expect(get).toHaveBeenCalledOnce();

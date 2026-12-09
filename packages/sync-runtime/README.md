@@ -79,7 +79,8 @@ Each Rust runtime keeps its upload retry cache across reconnects and releases
 it on disposal, even when several runtimes share a content runtime. Cached
 ciphertext stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
 same `createBytesInFlightBudget()` result to each content runtime and dispose
-it after all borrowers finish. Release each reservation in `finally`.
+it after all borrowers finish. Rust owns individual reservations and releases
+them when the operation finishes or fails.
 
 ## Native CLI
 

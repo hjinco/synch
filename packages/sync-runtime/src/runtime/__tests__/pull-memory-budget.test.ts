@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { createBytesInFlightBudget } from "../../content/content-runtime";
 import {
   createPullService,
   createVaultAdapter,
@@ -40,8 +39,7 @@ async function fixture(
   );
   const store = createTestSyncStore();
   const adapter = createVaultAdapter();
-  const budget = createBytesInFlightBudget(options.budget ?? blobs[0]!.byteLength * 3);
-  const runtime = createTestContentRuntime({ byteBudget: budget });
+  const runtime = createTestContentRuntime({ maxBytesInFlight: options.budget ?? blobs[0]!.byteLength * 3 });
   const downloads: string[] = [];
   const writes: string[] = [];
   let resolveWrite!: () => void;
@@ -74,7 +72,7 @@ async function fixture(
   return {
     store,
     adapter,
-    budget,
+    runtime,
     downloads,
     writes,
     writeGate,
@@ -96,13 +94,12 @@ describe("pull payload memory admission", () => {
     try {
       await vi.waitFor(() => expect(f.writes).toEqual(["0.md"]));
       expect(f.downloads).toEqual(["blob-0"]);
-      expect(f.budget.bytesInFlight).toBe(291);
     } finally {
       f.writeGate.resolve();
       await pull;
     }
     expect(f.downloads).toEqual(["blob-0", "blob-1", "blob-2"]);
-    expect(f.budget.bytesInFlight).toBe(0);
+    await f.runtime.hashFile("probe.bin", 291, async () => new Uint8Array(291));
     expect(await f.store.getCursor()).toBe(3);
     await f.store.close();
   });
@@ -116,13 +113,12 @@ describe("pull payload memory admission", () => {
       try {
         await vi.waitFor(() => expect(f.writes).toEqual(["0.md"]));
         expect(f.downloads).toEqual(Array.from({ length: concurrency }, (_, id) => `blob-${id}`));
-        expect(f.budget.bytesInFlight).toBe(291 * concurrency);
       } finally {
         f.writeGate.resolve();
         await pull;
       }
       expect(f.adapter.text("2.md")).toBe("a".repeat(64));
-      expect(f.budget.bytesInFlight).toBe(0);
+      await f.runtime.hashFile("probe.bin", 291, async () => new Uint8Array(291));
       await f.store.close();
     },
   );
@@ -131,7 +127,7 @@ describe("pull payload memory admission", () => {
     const f = await fixture({ advertisedSize: 96, budget: 1 });
     await expect(f.pull()).rejects.toThrow("blob size does not match");
     expect(f.writes).toEqual([]);
-    expect(f.budget.bytesInFlight).toBe(0);
+    await f.runtime.hashFile("probe.bin", 291, async () => new Uint8Array(291));
     expect(await f.store.getCursor()).toBe(0);
     await f.store.close();
   });
@@ -140,13 +136,13 @@ describe("pull payload memory admission", () => {
     const f = await fixture({ budget: 1 });
     f.failWrite(true);
     await expect(f.pull()).rejects.toThrow("write failed");
-    expect(f.budget.bytesInFlight).toBe(0);
+    await f.runtime.hashFile("probe.bin", 291, async () => new Uint8Array(291));
     expect(await f.store.getCursor()).toBe(0);
     expect(await f.store.getEntryById("entry-0")).toMatchObject({ revision: 1 });
     f.failWrite(false);
     await f.pull();
     expect(f.downloads.filter((id) => id === "blob-0")).toHaveLength(1);
-    expect(f.budget.bytesInFlight).toBe(0);
+    await f.runtime.hashFile("probe.bin", 291, async () => new Uint8Array(291));
     expect(await f.store.getCursor()).toBe(3);
     await f.store.close();
   });

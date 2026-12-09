@@ -44,7 +44,6 @@ WebCrypto implementation otherwise.
 | `hash(bytes)` | Hash bytes that the caller must keep unchanged. | Copies the input before sending it to a worker. It does not create a byte-budget reservation. |
 | `hashAndReturnBytes(bytes)` | Hash bytes while continuing with the same byte buffer. | The browser worker may transfer an exact input buffer and return it with the digest. Callers should use the returned bytes and treat the input as consumed. |
 | `hashFile(path, size, readBytes)` | Compute only a digest. | Uses a reusable 4 MiB buffer for large desktop files and the supplied whole-file reader elsewhere. |
-| `withReservation(size, work)` | Run host work under the shared budget. | Releases the reservation when the callback finishes or throws. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
 Local scans and single-file hashing share the same Rust reader selection.

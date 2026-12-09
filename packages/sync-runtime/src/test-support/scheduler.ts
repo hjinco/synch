@@ -1,7 +1,6 @@
 import { testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import type {
-  CommitMutationPayload,
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
 } from "../realtime-contracts";
@@ -65,8 +64,7 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
 
 export async function pushNow(runtime: SyncRuntime) {
   runtime.notifyLocalChange();
-  runtime.flushPush();
-  await runtime.waitSync();
+  await runtime.flushDebouncedPushAndWaitForInFlight();
 }
 
 export type LoopOptions = Partial<LoopHooks> & {
@@ -90,9 +88,6 @@ export function createRealtimeClient(
         serverCursor,
         async listEntryStates(request) {
           return { targetCursor: Math.max(serverCursor, request.sinceCursor), totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
-        },
-        async commitMutation(_mutation: CommitMutationPayload) {
-          return { cursor: 1, entryId: "entry-1", revision: 1 };
         },
         async commitMutations(mutations) {
           return {

@@ -203,7 +203,7 @@ describe("SyncRealtimeClient connection health", () => {
       },
     });
 
-    const commitPromise = session.commitMutation(createMutation());
+    const commitPromise = session.commitMutations([createMutation()]);
     const commitExpectation = expect(commitPromise).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
     await vi.advanceTimersByTimeAsync(100);
 
@@ -225,7 +225,7 @@ describe("SyncRealtimeClient connection health", () => {
     });
 
     socket.failNextSend = true;
-    const commitPromise = session.commitMutation(createMutation());
+    const commitPromise = session.commitMutations([createMutation()]);
 
     await expect(commitPromise).rejects.toThrow("send failed");
     expect(errors).toEqual([]);
@@ -244,7 +244,7 @@ describe("SyncRealtimeClient connection health", () => {
       },
     });
 
-    const commitPromise = session.commitMutation(createMutation());
+    const commitPromise = session.commitMutations([createMutation()]);
     socket.emit("close", { code: 4409, reason: "superseded by newer connection" });
 
     await expect(commitPromise).rejects.toMatchObject({

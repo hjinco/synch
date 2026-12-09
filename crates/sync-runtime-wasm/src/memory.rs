@@ -1,11 +1,10 @@
-use js_sys::{Promise, Uint8Array};
+use js_sys::Uint8Array;
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
 };
 use sync_runtime::memory;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen(js_name = memoryBudget)]
 pub fn memory_budget(total: Option<f64>, mobile: bool) -> f64 {
@@ -44,11 +43,14 @@ impl ByteBudget {
         })
     }
 
+    pub(crate) fn pending(&self) -> usize {
+        self.inner.borrow().pending()
+    }
+
     fn check(&self) -> Result<(), JsValue> {
         self.disposed.get().cloned().map_or(Ok(()), Err)
     }
 
-    // Enqueue before returning. JS callers can inspect pressure immediately.
     pub(crate) fn request(
         &self,
         bytes: f64,
@@ -88,28 +90,6 @@ impl ByteBudget {
         self.clone()
     }
 
-    #[wasm_bindgen(getter, js_name = bytesInFlight)]
-    pub fn reserved(&self) -> f64 {
-        self.inner.borrow().reserved()
-    }
-
-    #[wasm_bindgen(getter, js_name = pendingReservations)]
-    pub fn pending(&self) -> usize {
-        self.inner.borrow().pending()
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "Promise<ContentReservation>")]
-    pub fn reserve(&self, bytes: f64) -> Promise {
-        let request = self.request(bytes);
-        future_to_promise(async move { request.await.map(Into::into) })
-    }
-
-    #[wasm_bindgen(js_name = reserveExclusive, unchecked_return_type = "Promise<ContentReservation>")]
-    pub fn reserve_exclusive(&self) -> Promise {
-        let request = self.exclusive();
-        future_to_promise(async move { request.await.map(Into::into) })
-    }
-
     pub fn dispose(&self, reason: Option<js_sys::Error>) {
         let reason =
             reason.unwrap_or_else(|| js_sys::Error::new("Bytes-in-flight budget was disposed."));
@@ -120,11 +100,9 @@ impl ByteBudget {
     }
 }
 
-#[wasm_bindgen]
 #[derive(Clone)]
 pub struct ContentReservation(Rc<memory::Lease<Scope, Uint8Array>>);
 
-#[wasm_bindgen]
 impl ContentReservation {
     pub fn retain(&self, bytes: f64) -> Result<(), JsValue> {
         self.0.retain(bytes).map_err(invalid)

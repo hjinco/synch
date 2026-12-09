@@ -16,19 +16,7 @@ export class ByteBudget {
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
-    reserveExclusive(): Promise<ContentReservation>;
-    reserve(bytes: number): Promise<ContentReservation>;
     share(): ByteBudget;
-    readonly bytesInFlight: number;
-    readonly pendingReservations: number;
-}
-
-export class ContentReservation {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    release(): void;
-    retain(bytes: number): void;
 }
 
 export class EntryPlan {
@@ -62,7 +50,6 @@ export class RealtimeSession {
     [Symbol.dispose](): void;
     clearPresence(): void;
     close(): void;
-    commitMutation(input: Parameters<SessionApi['commitMutation']>[0]): ReturnType<SessionApi['commitMutation']>;
     commitMutations(input: Parameters<SessionApi['commitMutations']>[0]): ReturnType<SessionApi['commitMutations']>;
     detachLocalVault(): Promise<void>;
     disconnected(code: number, reason: string): void;
@@ -113,12 +100,10 @@ export class SyncRuntime {
     clearPresence(): void;
     closeStore(): Promise<void>;
     closed(error: Error | undefined): void;
-    connect(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
     detachStore(): import('./store/ports').SyncStore | null;
     dispose(): Promise<void>;
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
-    flushPush(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
     handleLocalChange(source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
@@ -144,7 +129,6 @@ export class SyncRuntime {
     realtimeError(error: unknown): void;
     reapplyAllowedRemoteVaultConfig(): Promise<number>;
     reconcileOnce(): Promise<import('./host/local').ScanResult>;
-    reconnectAutoSync(): void;
     refreshHiddenFolderReconcileTimer(): void;
     refreshSyncProgress(): Promise<void>;
     registerVaultEvents(): void;
@@ -163,7 +147,6 @@ export class SyncRuntime {
     tick(timer: import('./scheduler/contracts').Timer): Promise<void>;
     updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
-    waitSync(): Promise<void>;
     readonly disposed: boolean;
     readonly store: import('./store/ports').SyncStore | undefined;
     readonly watchingStorage: boolean;
@@ -230,7 +213,6 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_blobtransfers_free: (a: number, b: number) => void;
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
-    readonly __wbg_contentreservation_free: (a: number, b: number) => void;
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
@@ -242,17 +224,11 @@ export interface InitOutput {
     readonly blobtransfers_download: (a: number, b: unknown, c: number) => unknown;
     readonly blobtransfers_new: (a: unknown) => number;
     readonly blobtransfers_upload: (a: number, b: number, c: unknown, d: number) => unknown;
-    readonly bytebudget_bytesInFlight: (a: number) => number;
     readonly bytebudget_dispose: (a: number, b: number) => void;
     readonly bytebudget_new: (a: number, b: number) => [number, number, number];
-    readonly bytebudget_pendingReservations: (a: number) => number;
-    readonly bytebudget_reserve: (a: number, b: number) => unknown;
-    readonly bytebudget_reserveExclusive: (a: number) => unknown;
     readonly bytebudget_share: (a: number) => number;
     readonly classifySyncPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly connectVault: (a: unknown, b: unknown) => unknown;
-    readonly contentreservation_release: (a: number) => void;
-    readonly contentreservation_retain: (a: number, b: number) => [number, number];
     readonly encryptedBlobSize: (a: number) => number;
     readonly entryplan_decide: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly entryplan_new: (a: unknown) => [number, number, number];
@@ -277,7 +253,6 @@ export interface InitOutput {
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly realtimesession_clearPresence: (a: number) => [number, number];
     readonly realtimesession_close: (a: number) => [number, number];
-    readonly realtimesession_commitMutation: (a: number, b: unknown) => unknown;
     readonly realtimesession_commitMutations: (a: number, b: unknown) => unknown;
     readonly realtimesession_detachLocalVault: (a: number) => unknown;
     readonly realtimesession_disconnected: (a: number, b: number, c: number, d: number) => [number, number];
@@ -319,13 +294,11 @@ export interface InitOutput {
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
     readonly syncruntime_closed: (a: number, b: unknown) => [number, number];
-    readonly syncruntime_connect: (a: number) => [number, number, number];
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposed: (a: number) => number;
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
-    readonly syncruntime_flushPush: (a: number) => [number, number];
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: unknown, d: number) => [number, number, number];
@@ -348,7 +321,6 @@ export interface InitOutput {
     readonly syncruntime_realtimeError: (a: number, b: unknown) => [number, number];
     readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
-    readonly syncruntime_reconnectAutoSync: (a: number) => void;
     readonly syncruntime_refreshHiddenFolderReconcileTimer: (a: number) => [number, number];
     readonly syncruntime_refreshSyncProgress: (a: number) => unknown;
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
@@ -368,12 +340,11 @@ export interface InitOutput {
     readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
-    readonly syncruntime_waitSync: (a: number) => [number, number, number];
     readonly syncruntime_watchingStorage: (a: number) => number;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__136: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__125: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

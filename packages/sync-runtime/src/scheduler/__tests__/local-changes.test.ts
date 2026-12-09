@@ -108,8 +108,7 @@ describe("SyncRuntime in-flight drain", () => {
     await autoLoop.startAutoSync();
     autoLoop.notifyLocalChange();
     if (mode === "manual") await autoLoop.syncNow();
-    else autoLoop.flushPush();
-    await autoLoop.waitSync();
+    await autoLoop.flushDebouncedPushAndWaitForInFlight();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(sync.onPull).toHaveBeenCalledTimes(mode === "manual" ? 1 : 0);
 
@@ -127,7 +126,7 @@ describe("SyncRuntime in-flight drain", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    const wait = autoLoop.waitSync();
+    const wait = autoLoop.flushDebouncedPushAndWaitForInFlight();
     const timedOut = Promise.race([
       wait.then(() => "completed" as const),
       new Promise<"timeout">((resolve) => {

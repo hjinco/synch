@@ -1,3 +1,4 @@
+import type { TestCommit } from "./helpers";
 import { onTestFinished, vi } from "vitest";
 import type { SyncConflictPolicy } from "../../rules/types";
 import { encryptedBlobs, remotePages, type createVaultAdapter } from "../../test-support/scenarios/pull";
@@ -80,7 +81,7 @@ export async function syncOnce(
 type Changes = Parameters<typeof remotePages>[0][number]["changes"];
 
 type PageOptions = SessionOptions & {
-  commit?: SyncRealtimeSession["commitMutation"];
+  commit?: TestCommit;
   binary?: Record<string, Uint8Array>;
 };
 

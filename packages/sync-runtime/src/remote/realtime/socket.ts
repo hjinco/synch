@@ -7,7 +7,7 @@ import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./
 
 export interface SocketErrors {
   connection(message: string): SyncRealtimeConnectionError;
-  server(code: string, message: string, expected?: number, received?: number): SyncRealtimeError;
+  server(code: string, message: string): SyncRealtimeError;
 }
 
 export interface SocketIO {
@@ -21,11 +21,8 @@ export interface SocketIO {
 
 const errors = {
   connection: (message: string) => new SyncRealtimeConnectionError(message),
-  server: (code: string, message: string, expected?: number, received?: number) =>
-    new SyncRealtimeError(code, message, {
-      ...(expected === undefined ? {} : { expectedBaseRevision: expected }),
-      ...(received === undefined ? {} : { receivedBaseRevision: received }),
-    }),
+  server: (code: string, message: string) =>
+    new SyncRealtimeError(code, message),
 };
 
 function attach(socket: SyncSocket, callbacks: SyncRealtimeCallbacks, options: SyncRealtimeClientOptions): RealtimeSession {

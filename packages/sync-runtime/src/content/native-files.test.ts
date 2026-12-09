@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../crypto/crypto";
-import { createBytesInFlightBudget, SyncContentRuntime } from "./content-runtime";
+import { SyncContentRuntime } from "./content-runtime";
 import { hashNativeFile } from "./native-files";
 
 const chunkBytes = wasmRuntime().fileChunkBytes();
@@ -34,22 +34,14 @@ it("hashes a large file with one reusable input buffer and never requests a whol
   })).toBe(hash);
   expect(lengths).toEqual([chunkBytes, 17]);
   expect(buffers.size).toBe(1);
-  const budget = createBytesInFlightBudget(chunkBytes);
-  const load = vi.fn(async () => ({
-    ...host,
-    resolve(name: string) {
-      expect(budget.bytesInFlight).toBe(chunkBytes);
-      return host.resolve(name);
-    },
-  }));
-  const runtime = new SyncContentRuntime({ nativeFiles: load, byteBudget: budget });
+  const load = vi.fn(async () => host);
+  const runtime = new SyncContentRuntime({ nativeFiles: load, maxBytesInFlight: chunkBytes });
   onTestFinished(() => runtime.dispose());
   await runtime.hashFile(path, chunkBytes, async () => new Uint8Array(chunkBytes));
   expect(load).not.toHaveBeenCalled();
   const whole = vi.fn(async () => new Uint8Array());
   expect(await runtime.hashFile(path, size, whole)).toBe(hash);
   expect(load).toHaveBeenCalledOnce();
-  expect(budget.bytesInFlight).toBe(0);
   expect(whole).not.toHaveBeenCalled();
 });
 
@@ -58,9 +50,8 @@ it("rejects a native scan if a live file grows after listing", async () => {
   const store = createTestSyncStore();
   onTestFinished(() => store.close());
   const file = { path, size, mtime: 1, readBytes: vi.fn(async () => new Uint8Array()) };
-  const budget = createBytesInFlightBudget(chunkBytes);
   const runtime = new SyncContentRuntime({
-    byteBudget: budget,
+    maxBytesInFlight: chunkBytes,
     nativeFiles: async () => {
       await fs.appendFile(host.resolve(path), "!");
       file.size++;
@@ -77,7 +68,6 @@ it("rejects a native scan if a live file grows after listing", async () => {
   await expect(scan.reconcileOnce()).rejects.toThrow("changed");
   expect(file.readBytes).not.toHaveBeenCalled();
   expect(await store.listDirtyEntries()).toEqual([]);
-  expect(budget.bytesInFlight).toBe(0);
 });
 
 it("uses one native reader per upload attempt and verifies the staged file on reconnect", async () => {
@@ -87,12 +77,10 @@ it("uses one native reader per upload attempt and verifies the staged file on re
   await queueMutation(store, { mutationId: "edit", entryId: "entry", blobId: "blob", path, hash });
   const resolve = vi.fn(host.resolve);
   const load = vi.fn(async () => ({ ...host, resolve }));
-  const budget = createBytesInFlightBudget();
-  const runtime = new SyncContentRuntime({ nativeFiles: load, byteBudget: budget });
+  const runtime = new SyncContentRuntime({ nativeFiles: load });
   onTestFinished(() => runtime.dispose());
   const readBytes = vi.fn(async () => { throw new Error("Unexpected whole-file read"); });
   const uploadBlob = vi.fn(async (_vault: string, blobId: string, encrypted: Uint8Array) => {
-    expect(budget.bytesInFlight).toBe(2 * (encryptedSyncBlobSize(size) + chunkBytes));
     const bytes = await decryptSyncBlob(TEST_VAULT_KEY, encrypted, { blobId });
     expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(hash);
   });
@@ -118,7 +106,6 @@ it("uses one native reader per upload attempt and verifies the staged file on re
   expect(resolve).toHaveBeenCalledTimes(2);
   expect(uploadBlob).toHaveBeenCalledOnce();
   expect(readBytes).not.toHaveBeenCalled();
-  expect(budget.bytesInFlight).toBe(0);
   expect(await store.listDirtyEntries()).toEqual([]);
 });
 

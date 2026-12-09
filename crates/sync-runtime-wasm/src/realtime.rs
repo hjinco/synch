@@ -1,6 +1,6 @@
 mod api;
 use crate::local::{decode, encode};
-use js_sys::{Array, Error, Function, Object, Promise, Reflect};
+use js_sys::{Error, Function, Object, Promise, Reflect};
 use std::cell::RefCell;
 use sync_runtime::realtime::{self, Event, Fault, Input, Request, Session, Subscription};
 use wasm_bindgen::prelude::*;
@@ -49,30 +49,14 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn connection(this: &Errors, message: &str) -> JsValue;
     #[wasm_bindgen(method)]
-    fn server(
-        this: &Errors,
-        code: &str,
-        message: &str,
-        expected: Option<f64>,
-        received: Option<f64>,
-    ) -> JsValue;
+    fn server(this: &Errors, code: &str, message: &str) -> JsValue;
 }
 
 impl Errors {
     fn fault(&self, e: Fault) -> JsValue {
         match e {
             Fault::Invalid(message) => Error::new(&message).into(),
-            Fault::Server {
-                code,
-                message,
-                expected,
-                received,
-            } => self.server(
-                &code,
-                &message,
-                expected.map(|n| n as f64),
-                received.map(|n| n as f64),
-            ),
+            Fault::Server { code, message } => self.server(&code, &message),
         }
     }
 }
@@ -100,7 +84,6 @@ fn request_frame(request: Request, id: &str, input: &JsValue) -> Result<Object, 
     match c.input {
         Input::Fields(fields) => select(&obj, input, fields)?,
         Input::Wrap(key) => put(&obj, key, input)?,
-        Input::SingleMutation => put(&obj, "mutations", &Array::of1(input))?,
     }
     put(&obj, "requestId", &id.into())?;
     Ok(obj)
@@ -236,11 +219,7 @@ impl RealtimeSession {
         }
         Ok(())
     }
-    fn output(&self, request: Request, body: &JsValue) -> Result<JsValue, JsValue> {
-        if request == Request::Commit {
-            let result = decode(get(&get(body, "results"), "0"))?;
-            return encode(&realtime::single_commit(&result).map_err(|e| self.errors.fault(e))?);
-        }
+    fn output(request: Request, body: &JsValue) -> Result<JsValue, JsValue> {
         let fields = request.contract().output;
         if fields.is_empty() {
             return Ok(JsValue::UNDEFINED);
@@ -371,7 +350,7 @@ impl RealtimeSession {
             Event::Reply(p, result) => p.settle(
                 result
                     .map_err(|e| self.errors.fault(e))
-                    .and_then(|r| self.output(r, &body)),
+                    .and_then(|r| Self::output(r, &body)),
             ),
         }
     }

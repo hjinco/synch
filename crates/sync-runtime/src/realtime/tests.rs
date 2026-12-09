@@ -179,19 +179,3 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
     update["selection"]["head"]["line"] = json!(-1);
     assert_eq!(receive(&mut s, &update), Event::Ignore);
 }
-
-#[test]
-fn single_commit_preserves_revision_details_and_rejects_missing_results() {
-    let result = single_commit(&frames()["commitReply"]["results"][0]).unwrap();
-    assert_eq!(result, json!({"cursor":8,"entryId":"entry-1","revision":1}));
-    let rejected = json!({"status":"rejected","code":"stale_revision","message":"changed","expectedBaseRevision":3,"receivedBaseRevision":2});
-    assert!(matches!(
-        single_commit(&rejected),
-        Err(Fault::Server {
-            expected: Some(3),
-            received: Some(2),
-            ..
-        })
-    ));
-    assert!(single_commit(&Value::Null).is_err());
-}

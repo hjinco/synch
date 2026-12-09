@@ -5,10 +5,8 @@ import {
   type HashedBytes,
   type SyncContentHasher,
 } from "./content";
-import type { ByteBudget, ContentReservation } from "../bindings.js";
+import type { ByteBudget } from "../bindings.js";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./sha256-worker-pool";
-
-export type { ContentReservation } from "../bindings.js";
 
 export function createBytesInFlightBudget(limit?: number): ByteBudget {
   return new (wasmRuntime().ByteBudget)(limit);
@@ -54,29 +52,6 @@ export class SyncContentRuntime {
   /** The receiving Wasm operation takes ownership of this handle. */
   shareBudget(): ByteBudget {
     return this.byteBudget.share();
-  }
-
-  get hasWaitingReservations(): boolean {
-    return this.byteBudget.pendingReservations > 0;
-  }
-
-  /** Reserves caller-estimated bytes; this is not a process heap measurement. */
-  reserve(size: number): Promise<ContentReservation> {
-    return this.byteBudget.reserve(size);
-  }
-
-  /** Unknown-size journals use oversized admission until recovery releases all buffers. */
-  reserveExclusive(): Promise<ContentReservation> {
-    return this.byteBudget.reserveExclusive();
-  }
-
-  async withReservation<T>(size: number, work: () => Promise<T>): Promise<T> {
-    const reservation = await this.reserve(size);
-    try {
-      return await work();
-    } finally {
-      reservation.release();
-    }
   }
 
   async hash(bytes: Uint8Array): Promise<string> {

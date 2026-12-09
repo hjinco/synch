@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import frames from "../../../../fixtures/realtime.json";
 import { SyncRealtimeClient } from "../client";
-import { SyncRealtimeError } from "../../../realtime-contracts";
 import { createMutation, MockWebSocket, realtimeCallbacks, openRealtimeSession, replyToRequest, waitForSentMessage } from "./helpers";
 
 describe("SyncRealtimeClient commits", () => {
@@ -15,7 +14,7 @@ describe("SyncRealtimeClient commits", () => {
       },
     });
 
-    const commitPromise = session.commitMutation(createMutation());
+    const commitPromise = session.commitMutations([createMutation()]);
     await replyToRequest(socket, {
       type: "commit_mutations_committed",
       cursor: 0,
@@ -32,10 +31,8 @@ describe("SyncRealtimeClient commits", () => {
       ],
     });
 
-    await expect(commitPromise).rejects.toBeInstanceOf(SyncRealtimeError);
-    await expect(commitPromise).rejects.toMatchObject({
-      code: "stale_revision",
-      details: { expectedBaseRevision: 3, receivedBaseRevision: 2 },
+    await expect(commitPromise).resolves.toMatchObject({
+      results: [{ status: "rejected", code: "stale_revision", expectedBaseRevision: 3, receivedBaseRevision: 2 }],
     });
     expect(errors).toEqual([]);
   });
@@ -64,7 +61,7 @@ describe("SyncRealtimeClient commits", () => {
     const session = await opening;
     expect(session.serverCursor).toBe(frames.helloAck.cursor);
 
-    const commitPromise = session.commitMutation(createMutation());
+    const commitPromise = session.commitMutations([createMutation()]);
     await waitForSentMessage(socket, 1);
     const commit = socket.sentMessageAt(1);
     expect(commit).toEqual({ ...frames.commit, requestId: expect.any(String) });
@@ -72,7 +69,7 @@ describe("SyncRealtimeClient commits", () => {
     socket.emitMessage(frames.push);
     socket.emitMessage({ ...frames.commitReply, requestId: commit.requestId });
 
-    await expect(commitPromise).resolves.toEqual({ cursor: 8, entryId: "entry-1", revision: 1 });
+    await expect(commitPromise).resolves.toEqual({ cursor: 8, results: frames.commitReply.results });
     expect(cursors).toEqual([frames.push.cursor]);
     session.close();
   });

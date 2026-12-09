@@ -106,7 +106,7 @@ describe("continuous push", () => {
       if (!pending) throw new Error("Missing pending edit");
       await replaceDirtyEntry(store, { ...pending, mutationId: "newer-edit" });
       await vi.advanceTimersByTimeAsync(1_000);
-      await loop.waitSync();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
       expect(await store.getDirtyEntryMutation("entry-0")).toMatchObject({
         mutationId: "newer-edit", baseRevision: pending.baseRevision,
@@ -181,8 +181,7 @@ describe("continuous push", () => {
       });
       await loop.startAutoSync();
       loop.notifyLocalChange();
-      loop.flushPush();
-      const drain = loop.waitSync();
+      const drain = loop.flushDebouncedPushAndWaitForInFlight();
       try {
         await vi.waitFor(() => expect(started).toBe(12));
         if (action === "pull") loop.requestPull();

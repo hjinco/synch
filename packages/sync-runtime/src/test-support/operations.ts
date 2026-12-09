@@ -124,7 +124,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
       };
       await runSync(hooks => openLoop(socket, hooks), async loop => {
         await loop.startAutoSync();
-        await loop.waitSync();
+        await loop.flushDebouncedPushAndWaitForInFlight();
         if (!requested) await loop.requestPull();
       });
     },

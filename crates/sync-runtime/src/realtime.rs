@@ -7,26 +7,19 @@ use std::collections::HashMap;
 #[derive(Debug, PartialEq)]
 pub enum Fault {
     Invalid(String),
-    Server {
-        code: String,
-        message: String,
-        expected: Option<u64>,
-        received: Option<u64>,
-    },
+    Server { code: String, message: String },
 }
 impl Fault {
     fn invalid(message: &str) -> Self {
         Self::Invalid(message.into())
     }
-    fn server(body: &Value, revisions: bool) -> Self {
+    fn server(body: &Value) -> Self {
         let (Some(code), Some(message)) = (body["code"].as_str(), body["message"].as_str()) else {
             return Self::invalid("sync websocket returned invalid error");
         };
         Self::Server {
             code: code.into(),
             message: message.into(),
-            expected: body["expectedBaseRevision"].as_u64().filter(|_| revisions),
-            received: body["receivedBaseRevision"].as_u64().filter(|_| revisions),
         }
     }
 }
@@ -227,7 +220,7 @@ impl<T> Session<T> {
                 return body()["enabled"].as_bool().map_or(Ignore, Availability);
             }
             "session_error" => {
-                let error = Fault::server(&body(), false);
+                let error = Fault::server(&body());
                 if let Fault::Server { code, .. } = &error {
                     self.reported = Some(code.clone());
                 }
@@ -251,7 +244,7 @@ impl<T> Session<T> {
             | "entry_versions_list_failed"
             | "deleted_entries_list_failed"
             | "entry_restore_failed"
-            | "deleted_entries_purge_failed" => Err(Fault::server(&body(), false)),
+            | "deleted_entries_purge_failed" => Err(Fault::server(&body())),
             "hello_ack" if p.request == Request::Hello => self.hello(&body()),
             _ => p.request.check(kind).map_err(Fault::Invalid),
         };

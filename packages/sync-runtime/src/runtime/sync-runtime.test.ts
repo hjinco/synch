@@ -120,7 +120,6 @@ describe("SyncRuntime", () => {
     syncRuntime.setStore(store);
     try {
       await syncRuntime.startAutoSync();
-      await syncRuntime.connect();
       list.mockClear();
       getSyncToken.mockImplementationOnce(async () => {
         syncRuntime.detachStore();

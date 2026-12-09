@@ -23,7 +23,6 @@ export function testSession(overrides: Partial<SyncRealtimeSession> = {}): SyncR
     restoreEntryVersion: unexpected,
     restoreEntryVersions: unexpected,
     purgeDeletedEntries: unexpected,
-    commitMutation: unexpected,
     commitMutations: unexpected,
     ...overrides,
   };

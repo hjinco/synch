@@ -2,15 +2,13 @@ import { createAutoLoop, pushNow } from "../../test-support/scheduler";
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
-import { createBytesInFlightBudget, SyncContentRuntime } from "../../content/content-runtime";
-import { encryptedSyncBlobSize } from "../../crypto/crypto";
+import { SyncContentRuntime } from "../../content/content-runtime";
 import { hashBytes } from "../../content/content";
 import { createToken, TEST_VAULT_KEY, createPushSession } from "./helpers";
 
 async function fixture(failCommit: boolean) {
   const store = createTestSyncStore();
-  const budget = createBytesInFlightBudget(300);
-  const runtime = new SyncContentRuntime({ byteBudget: budget });
+  const runtime = new SyncContentRuntime({ maxBytesInFlight: 300 });
   const files = new Map<string, Uint8Array>();
   for (const [i, size] of [20, 80, 10, 10].entries()) {
     // Binary failures have no optional Markdown retry cache after a failed commit.
@@ -30,7 +28,6 @@ async function fixture(failCommit: boolean) {
   const reads: string[] = [];
   let cursor = 0;
   const session = createPushSession(async (mutation) => {
-    expect(budget.bytesInFlight).toBeGreaterThan(0);
     if (failCommit) throw new Error("commit failed");
     return { cursor: ++cursor, entryId: mutation.entryId, revision: 1 };
   });
@@ -54,17 +51,11 @@ async function fixture(failCommit: boolean) {
         readBytes: async (path) => {
           reads.push(path);
           const bytes = files.get(path)!;
-          expect(budget.bytesInFlight).toBeGreaterThanOrEqual(bytes.byteLength * 4);
-          if (bytes.byteLength === 80)
-            expect(budget.bytesInFlight).toBe(bytes.byteLength + 3 * encryptedSyncBlobSize(bytes.byteLength));
-          else expect(budget.bytesInFlight).toBeLessThanOrEqual(300);
           return bytes.slice();
         },
       },
       blobClient: {
-        uploadBlob: async () => {
-          expect(budget.bytesInFlight).toBeGreaterThan(0);
-        },
+        uploadBlob: async () => {},
       },
     },
   });
@@ -78,7 +69,7 @@ async function fixture(failCommit: boolean) {
     await runtime.dispose();
     await store.close();
   }
-  return { store, budget, push, dispose, reads };
+  return { store, runtime, push, dispose, reads };
 }
 
 describe("push working memory budget", () => {
@@ -91,8 +82,7 @@ describe("push working memory budget", () => {
       expect(await f.store.listDirtyEntries()).toEqual([]);
       // Concurrent metadata preparation can change reservation arrival order.
       expect([...f.reads].sort()).toEqual(["0.md", "1.md", "2.md", "3.md"]);
-      expect(f.budget.bytesInFlight).toBe(0);
-      expect(f.budget.pendingReservations).toBe(0);
+      await f.runtime.hashFile("probe.bin", 300, async () => new Uint8Array(300));
     } finally {
       vi.useRealTimers();
       await f.dispose();
@@ -102,8 +92,7 @@ describe("push working memory budget", () => {
     const f = await fixture(true);
     try {
       expect(await f.push()).toMatchObject([{ message: "commit failed" }]);
-      expect(f.budget.bytesInFlight).toBe(0);
-      expect(f.budget.pendingReservations).toBe(0);
+      await f.runtime.hashFile("probe.bin", 300, async () => new Uint8Array(300));
       expect(await f.store.listDirtyEntries()).toHaveLength(4);
     } finally {
       await f.dispose();

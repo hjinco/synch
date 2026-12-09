@@ -6,6 +6,7 @@ import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-sup
 import { testSession } from "../../test-support/remote/realtime-session";
 import {
   SyncRealtimeError,
+  type CommitAcceptedResult,
   type CommitMutationPayload,
   type CommitMutationsResult,
   type SyncRealtimeSession,
@@ -28,12 +29,13 @@ export function createScan(
   });
 }
 
+export type TestCommit = (mutation: CommitMutationPayload) => Promise<CommitAcceptedResult>;
+
 export function createPushSession(
-  commitMutation: SyncRealtimeSession["commitMutation"],
+  commitMutation: TestCommit,
   commitMutations?: SyncRealtimeSession["commitMutations"],
 ): SyncRealtimeSession {
   return testSession({
-    commitMutation,
     async listEntryStates({ sinceCursor }) {
       return { targetCursor: sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
     },

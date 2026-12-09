@@ -462,13 +462,7 @@ fn late_policy_update_cannot_schedule_uploads_for_a_replacement() {
 #[test]
 fn resume_reuses_a_live_session_and_bypasses_reconnect_backoff_only_while_active() {
     let (ops, links, io) = setup();
-    let resume = || {
-        links
-            .resume(&ops, &io, false)
-            .now_or_never()
-            .unwrap()
-            .unwrap()
-    };
+    let resume = || links.resume(&ops, &io).now_or_never().unwrap().unwrap();
     resume();
     resume();
     assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
@@ -501,11 +495,7 @@ fn reconnect_restores_watches_using_the_new_sockets_capabilities() {
     links.disconnected(&ops, &io).unwrap();
     io.take();
     io.unsupported.set(false);
-    links
-        .resume(&ops, &io, false)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
+    links.resume(&ops, &io).now_or_never().unwrap().unwrap();
     assert_eq!(
         io.take(),
         [
@@ -544,11 +534,7 @@ fn failed_handshakes_back_off_until_a_live_session_resets_the_delay() {
         assert!(!events.iter().any(|e| e == "ready"));
     }
     io.fail_open.set(false);
-    links
-        .resume(&ops, &io, false)
-        .now_or_never()
-        .unwrap()
-        .unwrap();
+    links.resume(&ops, &io).now_or_never().unwrap().unwrap();
     assert!(links.session().is_some());
     assert_eq!(io.retry.get(), None);
     links.disconnected(&ops, &io).unwrap();

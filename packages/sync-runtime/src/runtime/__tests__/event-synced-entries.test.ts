@@ -1,10 +1,9 @@
-import { createBytesInFlightBudget } from "../../content/content-runtime";
 import { wasmRuntime } from "../../wasm";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
+import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { describe, expect, onTestFinished, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { decryptPendingMetadata, queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
@@ -14,20 +13,16 @@ import { getEntryStateById, getLocalStateByPath } from "../../test-support/entri
 
 describe("local event synced entries", () => {
   it("returns a failed event read's reservation before processing the next edit", async ({ store }) => {
-    const budget = createBytesInFlightBudget(4);
-    const runtime = createTestContentRuntime({ byteBudget: budget });
+    const runtime = createTestContentRuntime({ maxBytesInFlight: 4 });
     const recorder = createRecorder(store, { contentRuntime: runtime });
     const stat = { size: 4, mtime: 1 };
     const error = new Error("read failed");
     const failed = recorder.edit("note.md", async () => {
-      expect(budget.bytesInFlight).toBe(4);
       throw error;
     }, stat);
     const next = recorder.edit("note.md", encodeUtf8("next"), stat);
     await expect(failed).rejects.toBe(error);
     await expect(next).resolves.toBe(true);
-    expect(budget.bytesInFlight).toBe(0);
-    expect(budget.pendingReservations).toBe(0);
   });
 
   it.for([false, true])("keeps the original entry across queued native renames (stale size: %s)", async (edited, { store }) => {
@@ -43,13 +38,13 @@ describe("local event synced entries", () => {
     let path = "b.bin";
     const current = () => ({ path, size, mtime: 1 });
     const read = vi.fn(() => fs.readFile(resolve(path)));
-    const held = await runtime.reserve(1);
+    const release = await holdFileRead(runtime);
     const first = recorder.rename("a.bin", path, read, current(), current);
     await fs.rename(resolve(path), resolve("c.bin"));
     path = "c.bin";
     if (edited) await fs.appendFile(resolve(path), "external edit");
     const second = recorder.rename("b.bin", path, read, current(), current);
-    held.release();
+    await release();
     await Promise.all([first, second]);
     expect(read).not.toHaveBeenCalled();
     const disk = await fs.stat(resolve(path));

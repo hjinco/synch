@@ -151,6 +151,27 @@ fn cache_matches_binding_vault_and_metadata_and_keeps_the_original_handle() {
 }
 
 #[test]
+fn closing_one_cache_preserves_the_other_until_exclusive_work_needs_the_budget() {
+    let b = memory();
+    let first = b.borrow_mut().open_cache(8);
+    let second = b.borrow_mut().open_cache(8);
+    for id in [first, second] {
+        b.borrow_mut()
+            .cache(id, "blob".into(), SCOPE, Rc::new(1), 4);
+    }
+    assert_eq!(b.borrow().reserved(), 8.);
+    b.borrow_mut().close_cache(first);
+    assert_eq!(b.borrow().reserved(), 4.);
+    assert!(b.borrow().cached(second, "blob", &SCOPE).is_some());
+    let size = b.borrow().exclusive_size();
+    let held = acquire(&b, size);
+    assert!(b.borrow().cached(second, "blob", &SCOPE).is_none());
+    assert_eq!(b.borrow().reserved(), size);
+    drop(held);
+    assert_eq!(b.borrow().reserved(), 0.);
+}
+
+#[test]
 fn active_work_reclaims_only_the_oldest_required_entries_across_bindings() {
     let b = memory();
     let a = b.borrow_mut().open_cache(8);

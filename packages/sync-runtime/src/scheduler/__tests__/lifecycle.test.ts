@@ -38,7 +38,7 @@ function createLoop(overrides: LoopOptions = {}) {
   });
   cleanups.push(async () => {
     autoLoop.stopAutoSync();
-    await autoLoop.waitSync();
+    await autoLoop.flushDebouncedPushAndWaitForInFlight();
     await store.close();
   });
   return {
@@ -78,7 +78,7 @@ describe("SyncRuntime lifecycle", () => {
     await autoLoop.startAutoSync();
     const syncing = autoLoop.syncNow();
     await entered.promise;
-    const waits = [autoLoop.waitSync(), autoLoop.waitSync()];
+    const waits = [autoLoop.flushDebouncedPushAndWaitForInFlight(), autoLoop.flushDebouncedPushAndWaitForInFlight()];
     try {
       expect(autoLoop.dispose()).toBe(closing);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -200,13 +200,13 @@ describe("SyncRuntime lifecycle", () => {
       await hold.saved;
       try {
         expect(await context.store.listDirtyEntries()).toHaveLength(1);
-        context.autoLoop.reconnectAutoSync();
-        const reconnected = context.autoLoop.connect();
+        context.callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
+        const reconnected = context.autoLoop.resumeAutoSyncConnection();
         hold.resume();
         await Promise.all([starting, reconnected]);
         await context.autoLoop.resumeAutoSyncConnection();
         await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
-        await context.autoLoop.waitSync();
+        await context.autoLoop.flushDebouncedPushAndWaitForInFlight();
         expect(await context.store.listDirtyEntries()).toEqual([]);
         expect(context.sessions).toHaveLength(2);
       } finally {
@@ -246,7 +246,7 @@ describe("SyncRuntime lifecycle", () => {
     let joined: Promise<void> | undefined;
     const context = createLoop({
       onConnectionStateChange(state) {
-        if (state === "connecting") joined = context.autoLoop.connect();
+        if (state === "connecting") joined = context.autoLoop.resumeAutoSyncConnection();
       },
     });
     await context.autoLoop.startAutoSync();
@@ -297,7 +297,7 @@ describe("SyncRuntime lifecycle", () => {
       await expect(restarted).resolves.toBe(true);
       expect(vi.getTimerCount()).toBe(0);
       autoLoop.requestPull();
-      await autoLoop.waitSync();
+      await autoLoop.flushDebouncedPushAndWaitForInFlight();
       expect(onPull).toHaveBeenCalledTimes(2);
     },
   );
@@ -322,8 +322,8 @@ describe("SyncRuntime lifecycle", () => {
     beforeBlockedRead(context.store, blockedRead);
     const { autoLoop, callbacks, sessions } = context;
     await autoLoop.startAutoSync();
-    autoLoop.reconnectAutoSync();
-    await autoLoop.connect();
+    callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
+    await autoLoop.resumeAutoSyncConnection();
     vi.clearAllMocks();
 
     const previous = callbacks[0]!;
@@ -339,7 +339,7 @@ describe("SyncRuntime lifecycle", () => {
     previous.onPresenceAvailabilityChanged(true);
     previous.onClose({ code: 1006, reason: "old connection closed" });
     previous.onError(new SyncRealtimeError("sync_paused", "old connection paused"));
-    await autoLoop.waitSync();
+    await autoLoop.flushDebouncedPushAndWaitForInFlight();
 
     expect(autoLoop.active()).toBe(true);
     expect(sessions[1]!.close).not.toHaveBeenCalled();
@@ -378,8 +378,8 @@ describe("SyncRuntime lifecycle", () => {
     sessions[0]!.close = vi.fn(() => {
       callbacks[0]!.onClose({ code: 1013, reason: "sync paused for repair" });
     });
-    autoLoop.reconnectAutoSync();
-    await autoLoop.connect();
+    callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
+    await autoLoop.resumeAutoSyncConnection();
 
     expect(autoLoop.active()).toBe(true);
     expect(sessions).toHaveLength(2);

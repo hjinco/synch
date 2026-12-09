@@ -110,13 +110,6 @@ impl RealtimeSession {
     ) -> Promise {
         self.request(Request::Purge, input)
     }
-    #[wasm_bindgen(js_name=commitMutation,unchecked_return_type="ReturnType<SessionApi['commitMutation']>")]
-    pub fn commit_mutation(
-        &self,
-        #[wasm_bindgen(unchecked_param_type="Parameters<SessionApi['commitMutation']>[0]")] input:JsValue,
-    ) -> Promise {
-        self.request(Request::Commit, input)
-    }
     #[wasm_bindgen(js_name=commitMutations,unchecked_return_type="ReturnType<SessionApi['commitMutations']>")]
     pub fn commit_mutations(
         &self,

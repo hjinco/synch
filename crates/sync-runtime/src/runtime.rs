@@ -94,11 +94,9 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         Ok(started)
     }
 
-    pub async fn resume(&self, host: &impl SessionHost<S>, replace: bool) -> Result<(), S::Error> {
-        self.links.resume(&self.core, host, replace).await?;
-        if !replace {
-            self.core.refresh_polling(host);
-        }
+    pub async fn resume(&self, host: &impl SessionHost<S>) -> Result<(), S::Error> {
+        self.links.resume(&self.core, host).await?;
+        self.core.refresh_polling(host);
         Ok(())
     }
 

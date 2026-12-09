@@ -264,21 +264,15 @@ pub(crate) fn start(work: impl Future<Output = Result<JsValue, JsValue>> + 'stat
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
-    pub fn connect(&self) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        Ok(start(async move {
-            run.engine.links.ensure(&run.engine.core, &run).await?;
-            Ok(JsValue::UNDEFINED)
-        }))
-    }
     #[wasm_bindgen(js_name=resumeAutoSyncConnection,unchecked_return_type="Promise<void>")]
     pub fn resume_connection(&self) -> Promise {
-        self.resume(false)
-    }
-    #[wasm_bindgen(js_name=reconnectAutoSync)]
-    pub fn reconnect(&self) {
-        drop(self.resume(true));
+        if self.disposed() {
+            return Promise::resolve(&JsValue::UNDEFINED);
+        }
+        self.session_promise(async move |run| {
+            run.engine.resume(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
     pub fn closed(
         &self,
@@ -347,17 +341,5 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=clearPresence)]
     pub fn clear_presence(&self) -> Result<(), JsValue> {
         self.engine.links.change(&self.run()?, Change::Clear)
-    }
-}
-
-impl SyncRuntime {
-    fn resume(&self, replace: bool) -> Promise {
-        if self.disposed() {
-            return Promise::resolve(&JsValue::UNDEFINED);
-        }
-        self.session_promise(async move |run| {
-            run.engine.resume(&run, replace).await?;
-            Ok(JsValue::UNDEFINED)
-        })
     }
 }

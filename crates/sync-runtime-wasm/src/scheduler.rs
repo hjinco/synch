@@ -308,28 +308,9 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         })
     }
-    #[wasm_bindgen(js_name=flushPush)]
-    pub fn flush_push(&self) -> Result<(), JsValue> {
-        if self.disposed() {
-            return Ok(());
-        }
-        self.engine.core.flush_push(&self.run()?)
-    }
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
         self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))
-    }
-    #[wasm_bindgen(js_name=waitSync,unchecked_return_type="Promise<void>")]
-    pub fn wait_sync(&self) -> Result<Promise, JsValue> {
-        if self.session.borrow().is_none() {
-            // Shutdown releases the host only after the drain queue is empty.
-            return Ok(Promise::resolve(&JsValue::UNDEFINED));
-        }
-        let r = self.run()?;
-        Ok(start(async move {
-            r.engine.core.wait_sync(&r).await?;
-            Ok(JsValue::UNDEFINED)
-        }))
     }
     #[wasm_bindgen(js_name=requestPull,unchecked_return_type="Promise<void>")]
     pub fn request_pull(&self) -> Result<Promise, JsValue> {

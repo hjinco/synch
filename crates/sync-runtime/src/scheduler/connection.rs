@@ -277,15 +277,11 @@ impl<S: Socket> Connections<S> {
         &self,
         ops: &Operations,
         io: &H,
-        replace: bool,
     ) -> Result<(), S::Error> {
         if !ops.schedule.borrow().active() {
             return Ok(());
         }
         io.cancel_retry();
-        if replace {
-            self.detach(io, Reset::Disconnect)?;
-        }
         self.ensure(ops, io).await
     }
     pub async fn policy<H: Host<Socket = S, Error = S::Error>>(

@@ -346,7 +346,7 @@ describe("device file selection", () => {
       expect(vault.text("paper.pdf")).toBeNull();
       expect(await store.getCursor()).toBe(0);
       await vi.advanceTimersToNextTimerAsync();
-      await loop.waitSync();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(download).toHaveBeenCalledTimes(1);
       expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
       expect(await store.getCursor()).toBe(1);
