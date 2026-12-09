@@ -61,6 +61,7 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
+            retry_cache: Default::default(),
             connections: Default::default(),
             replay: Default::default(),
             engine: engine.clone(),

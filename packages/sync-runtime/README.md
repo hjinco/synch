@@ -42,8 +42,9 @@ refreshes the file listing while keeping the same cipher. Pull writes and
 disk checks share the prepared downloads in Rust.
 Both platforms use the same encrypted wire format and local recovery rules.
 
-Rust owns the reservation queue and the upload retry cache. Cached ciphertext
-stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
+Each Rust runtime keeps its upload retry cache across reconnects and releases
+it on disposal, even when several runtimes share a content runtime. Cached
+ciphertext stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
 same `createBytesInFlightBudget()` result to each content runtime and dispose
 it after all borrowers finish. Release each reservation in `finally`.
 

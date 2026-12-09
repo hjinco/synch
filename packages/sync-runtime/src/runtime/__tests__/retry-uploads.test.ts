@@ -74,29 +74,36 @@ describe("Push retry uploads", () => {
   it("reclaims ciphertext across a shared budget and releases only the closing runtime's cache", async ({ store }) => {
     const { bytes } = await arrangePendingUpsert(store);
     const budget = createBytesInFlightBudget(4096);
-    const first = createTestContentRuntime({ byteBudget: budget });
-    const second = createTestContentRuntime({ byteBudget: budget });
+    const contentRuntime = createTestContentRuntime({ byteBudget: budget });
     const size = encryptedSyncBlobSize(bytes.length);
-    for (const contentRuntime of [first, second]) {
-      const service = createPushService(store, {
-        contentRuntime,
-        fileReader: { readBytes: async () => bytes },
-        blobClient: { uploadBlob: async () => {} },
-      });
-      await expect(service.pushNow(createPushSession(async () => { throw new Error("offline"); })))
-        .rejects.toThrow("offline");
+    const service = createPushService(store, {
+      contentRuntime,
+      fileReader: { readBytes: async () => bytes },
+      blobClient: { uploadBlob: async () => {} },
+    });
+    const errors: unknown[] = [];
+    const open = () => service.openLoop(createPushSession(async () => { throw new Error("offline"); }), {
+      onError: error => errors.push(error),
+    });
+    const first = open();
+    const second = open();
+    try {
+      for (const loop of [first, second]) {
+        await loop.start();
+        await loop.pushNow();
+        loop.stop();
+      }
+      expect(errors).toEqual([new Error("offline"), new Error("offline")]);
+      expect(budget.bytesInFlight).toBe(2 * size);
+      await first.schedule.dispose();
+      expect(budget.bytesInFlight).toBe(size);
+      const exclusive = await contentRuntime.reserveExclusive();
+      expect(budget.bytesInFlight).toBe(4097);
+      exclusive.release();
+      expect(budget.bytesInFlight).toBe(0);
+    } finally {
+      await Promise.all([first.schedule.dispose(), second.schedule.dispose()]);
     }
-    expect(budget.bytesInFlight).toBe(2 * size);
-    await first.dispose();
-    expect(budget.bytesInFlight).toBe(size);
-    const third = createTestContentRuntime({ byteBudget: budget });
-    const exclusive = await third.reserveExclusive();
-    expect(budget.bytesInFlight).toBe(4097);
-    exclusive.release();
-    expect(budget.bytesInFlight).toBe(0);
-    await third.dispose();
-    await second.dispose();
-    expect(budget.bytesInFlight).toBe(0);
   });
 
   it("regenerates a decryptable Markdown base after eviction without uploading again", async ({ store }) => {

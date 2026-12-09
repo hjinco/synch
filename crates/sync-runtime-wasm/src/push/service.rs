@@ -1,7 +1,7 @@
 use super::{
     decode, encode,
     files::Vault,
-    upload::{JsUploads, UploadHost, Uploads},
+    upload::{JsUploads, Uploads},
 };
 use crate::platform::FileEvents;
 use crate::{
@@ -32,7 +32,7 @@ use wasm_bindgen_futures::JsFuture;
 // session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = FileEvents, typescript_type = "import('./host/uploads').PushIO")]
+    #[wasm_bindgen(extends = FileEvents, extends = crate::platform::Files, typescript_type = "import('./host/uploads').PushIO")]
     #[derive(Clone)]
     pub type Io;
     #[wasm_bindgen(method, getter)]
@@ -71,8 +71,6 @@ extern "C" {
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     pub(super) fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
-    #[wasm_bindgen(method, getter)]
-    fn uploads(this: &Io) -> UploadHost;
     #[wasm_bindgen(method)]
     fn timer(this: &Io, ms: u32) -> Timer;
     type Timer;
@@ -94,8 +92,6 @@ extern "C" {
     /// The raw result rows of a commit request.
     #[wasm_bindgen(method, catch, js_name=commitMutations)]
     async fn commit(this: &Socket, files: JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn cache(this: &Io, vault: &str) -> Result<crate::memory::UploadCache, JsValue>;
 }
 
 type FileUpload = Content<JsUploads>;
@@ -535,11 +531,18 @@ impl Io {
                     .as_string()
                     .ok_or_else(|| Error::new("Missing upload vault"))?;
                 let writer = local::Io::new(self.writer(), store.clone().into());
+                let cache = match runtime.retry_cache.get() {
+                    Some(cache) => cache,
+                    None => {
+                        let cache = Rc::new(self.files().memory().create_retry_cache()?);
+                        runtime.retry_cache.get_or_init(|| cache)
+                    }
+                };
                 let uploads = JsUploads {
-                    js: self.uploads(),
+                    js: self.clone(),
                     cipher: writer.cipher()?,
                     context: Uploads {
-                        cache: self.cache(&vault)?,
+                        cache: cache.clone(),
                         vault,
                         version,
                     },

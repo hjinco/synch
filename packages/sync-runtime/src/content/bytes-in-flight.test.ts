@@ -49,7 +49,6 @@ describe("Wasm byte reservations", () => {
     await expect(waiting).rejects.toBe(reason);
     await expect(exclusive).rejects.toBe(reason);
     await expect(runtime.reserve(0)).rejects.toBe(reason);
-    expect(() => runtime.createRetryCache()).toThrow(reason);
     expect(budget.pendingReservations).toBe(0);
     held.release();
     expect(budget.bytesInFlight).toBe(0);

@@ -1,5 +1,6 @@
 //! Push uploads on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
+use super::service::Io;
 use crate::platform::*;
 use js_sys::{Error, Promise, Uint8Array};
 use sync_runtime::{
@@ -12,18 +13,11 @@ use crate::crypto::{self, JsBytes};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = Files, typescript_type = "import('./host/uploads').UploadHost")]
-    #[derive(Clone)]
-    pub type UploadHost;
     #[wasm_bindgen(method, catch)]
-    pub(super) fn transfer(
-        this: &UploadHost,
-        path: &str,
-        size: Option<f64>,
-    ) -> Result<JsValue, JsValue>;
+    pub(super) fn transfer(this: &Io, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn upload(
-        this: &UploadHost,
+        this: &Io,
         vault: &str,
         version: Option<f64>,
         blob_id: &str,
@@ -31,25 +25,20 @@ extern "C" {
         bytes: &Uint8Array,
         transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
-
 }
 
 #[derive(Clone)]
 pub(super) struct Uploads {
-    pub cache: crate::memory::UploadCache,
+    pub cache: std::rc::Rc<crate::memory::RetryCache>,
     pub vault: String,
     pub version: Option<f64>,
 }
 
-pub(super) type JsUploads = Platform<UploadHost, Uploads>;
+pub(super) type JsUploads = Platform<Io, Uploads>;
 
-impl Clone for JsUploads {
-    fn clone(&self) -> Self {
-        Self {
-            js: self.js.clone(),
-            cipher: self.cipher.clone(),
-            context: self.context.clone(),
-        }
+impl Io {
+    pub(super) fn files(&self) -> &Files {
+        self.as_ref()
     }
 }
 
@@ -69,6 +58,7 @@ impl Host for JsUploads {
     async fn reader(&self, size: f64) -> Result<Option<(JsValue, f64)>, JsValue> {
         Ok(self
             .js
+            .files()
             .reader(size)
             .await?
             .map(|reader| (reader, sync_runtime::memory::FILE_CHUNK_BYTES.into())))
@@ -79,7 +69,7 @@ impl Host for JsUploads {
         path: &str,
         size: f64,
     ) -> Result<String, JsValue> {
-        self.js.stream_hash(reader, path, size).await
+        self.js.files().stream_hash(reader, path, size).await
     }
     async fn seal_stream(
         &self,
@@ -124,10 +114,15 @@ impl Host for JsUploads {
         Uploaded::rejection(status, &code).ok_or(failure)
     }
     fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
-        self.context.cache.get(blob_id, metadata).map(JsBytes)
+        self.context
+            .cache
+            .get(&self.context.vault, blob_id, metadata)
+            .map(JsBytes)
     }
     fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &JsBytes) {
-        self.context.cache.put(blob_id, metadata, &bytes.0)
+        self.context
+            .cache
+            .put(&self.context.vault, blob_id, metadata, &bytes.0)
     }
 }
 

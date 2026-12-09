@@ -1,4 +1,3 @@
-import { hashNativeFile } from "../content/native-files";
 import type { SyncContentRuntime } from "../content/content-runtime";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics, SyncDiagnosticFileDirection } from "../diagnostics/types";
@@ -19,8 +18,7 @@ export function transfers(diagnostics: SyncDiagnostics | undefined, direction: S
 
 export function fileContent(runtime: SyncContentRuntime, vault: Pick<SyncVaultAccess, "readBytes">) {
   return {
-    native: () => runtime.openNativeReader(),
-    hashStream: hashNativeFile,
+    ...runtime.fileAccess(),
     read: (path: string) => vault.readBytes(path),
     // Hashing may transfer the buffer to a worker. Rust continues with the returned bytes.
     hash: (bytes: Uint8Array) => runtime.hashAndReturnBytes(bytes),
@@ -33,7 +31,6 @@ export function vaultContent(runtime: SyncContentRuntime, vault: SyncVaultAccess
     ...files,
     exists: (path: string) => vault.exists(path),
     size: (path: string) => vault.getFileSize(path),
-    memory: () => runtime.shareBudget(),
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     uuid: (): string => crypto.randomUUID(),
     now: () => Date.now(),

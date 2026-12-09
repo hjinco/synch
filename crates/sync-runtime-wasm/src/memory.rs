@@ -1,4 +1,4 @@
-use js_sys::{JsString, Promise, Uint8Array};
+use js_sys::{Promise, Uint8Array};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -21,7 +21,7 @@ pub fn file_chunk_bytes() -> u32 {
     memory::FILE_CHUNK_BYTES
 }
 
-type Scope = (JsString, String);
+type Scope = (String, String);
 
 // Rust owns admission and cache policy. Ciphertext stays in JS.
 #[wasm_bindgen]
@@ -32,6 +32,18 @@ pub struct ByteBudget {
 }
 
 impl ByteBudget {
+    pub(crate) fn create_retry_cache(&self) -> Result<RetryCache, JsValue> {
+        self.check()?;
+        let id = self
+            .inner
+            .borrow_mut()
+            .open_cache(memory::RETRY_CACHE_BYTES);
+        Ok(RetryCache {
+            budget: self.clone(),
+            id,
+        })
+    }
+
     fn check(&self) -> Result<(), JsValue> {
         self.disposed.get().cloned().map_or(Ok(()), Err)
     }
@@ -98,19 +110,6 @@ impl ByteBudget {
         future_to_promise(async move { request.await.map(Into::into) })
     }
 
-    #[wasm_bindgen(js_name = createRetryCache)]
-    pub fn create_retry_cache(&self) -> Result<RetryCache, JsValue> {
-        self.check()?;
-        let id = self
-            .inner
-            .borrow_mut()
-            .open_cache(memory::RETRY_CACHE_BYTES);
-        Ok(RetryCache {
-            budget: self.clone(),
-            id,
-        })
-    }
-
     pub fn dispose(&self, reason: Option<js_sys::Error>) {
         let reason =
             reason.unwrap_or_else(|| js_sys::Error::new("Bytes-in-flight budget was disposed."));
@@ -136,50 +135,32 @@ impl ContentReservation {
     }
 }
 
-#[wasm_bindgen]
-pub struct RetryCache {
-    budget: ByteBudget,
+pub(crate) struct RetryCache {
+    pub(crate) budget: ByteBudget,
     id: memory::CacheId,
 }
 
-#[wasm_bindgen]
-impl RetryCache {
-    pub fn share(&self, vault: JsString) -> UploadCache {
-        UploadCache {
-            budget: self.budget.clone(),
-            id: self.id,
-            vault,
-        }
-    }
-
-    pub fn dispose(&self) {
+impl Drop for RetryCache {
+    fn drop(&mut self) {
         self.budget.inner.borrow_mut().close_cache(self.id);
     }
 }
 
-#[wasm_bindgen]
-#[derive(Clone)]
-pub struct UploadCache {
-    pub(crate) budget: ByteBudget,
-    id: memory::CacheId,
-    vault: JsString,
-}
-
-impl UploadCache {
-    pub(crate) fn get(&self, id: &str, metadata: &str) -> Option<Uint8Array> {
+impl RetryCache {
+    pub(crate) fn get(&self, vault: &str, id: &str, metadata: &str) -> Option<Uint8Array> {
         self.budget
             .inner
             .borrow()
-            .cached(self.id, id, &(self.vault.clone(), metadata.into()))
+            .cached(self.id, id, &(vault.into(), metadata.into()))
             .cloned()
     }
 
-    pub(crate) fn put(&self, id: &str, metadata: &str, bytes: &Uint8Array) {
+    pub(crate) fn put(&self, vault: &str, id: &str, metadata: &str, bytes: &Uint8Array) {
         let size = u64::from(bytes.byte_length());
         self.budget.inner.borrow_mut().cache(
             self.id,
             id.into(),
-            (self.vault.clone(), metadata.into()),
+            (vault.into(), metadata.into()),
             bytes.clone(),
             size,
         );

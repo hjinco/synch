@@ -45,12 +45,12 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method)]
-    pub(crate) fn memory(this: &VaultFiles) -> ByteBudget;
+    pub(crate) fn memory(this: &NativeSource) -> ByteBudget;
     #[wasm_bindgen(method, catch)]
     fn native(this: &NativeSource) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashStream)]
     fn hash_stream(
-        this: &Files,
+        this: &NativeSource,
         native: &JsValue,
         path: &str,
         size: f64,
@@ -92,6 +92,7 @@ pub(crate) fn hashed(result: JsValue) -> Result<(String, JsBytes), JsValue> {
     Ok((hash, bytes(get(&result, "bytes")?)?))
 }
 
+#[derive(Clone)]
 pub struct Platform<J, T = ()> {
     pub(crate) js: J,
     pub(crate) cipher: crate::crypto::SyncCipher,
@@ -130,7 +131,7 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     }
 }
 
-impl Files {
+impl NativeSource {
     pub(crate) async fn stream_hash(
         &self,
         native: &JsValue,
@@ -142,9 +143,7 @@ impl Files {
             .as_string()
             .ok_or_else(|| Error::new("Expected a file hash").into())
     }
-}
 
-impl NativeSource {
     pub(crate) async fn reader(&self, size: f64) -> Result<Option<JsValue>, JsValue> {
         if !sync_runtime::memory::should_stream(size) {
             return Ok(None);

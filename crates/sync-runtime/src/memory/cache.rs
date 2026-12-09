@@ -1,4 +1,4 @@
-//! Each upload binding has its own ciphertext cache. A shared byte budget
+//! Each runtime has its own ciphertext cache. A shared byte budget
 //! reclaims the oldest entry across all bindings before queuing active work.
 use super::Budget;
 use std::collections::{BTreeMap, HashMap};

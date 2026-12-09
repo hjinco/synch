@@ -202,7 +202,7 @@ host_methods!(Host, Io::host, Scan {
     type Budget = ByteBudget;
     fn budget(&self) -> ByteBudget { self.host.memory() }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
-        self.host.hash_local(budget, file.handle, file.stat.size).await
+        self.host.hash_local(budget, file.handle, &file.path, file.stat.size).await
     }
     async fn excluded_alias(&self, path: &str) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
         let value = self.host.alias(path)?;
@@ -235,12 +235,10 @@ host_methods!(Host, Io::host, Scan {
 extern "C" {
     #[wasm_bindgen(method, catch)]
     fn suppressed(this: &Host, path: &str) -> Result<bool, JsValue>;
-    #[wasm_bindgen(method)]
-    fn memory(this: &Host) -> ByteBudget;
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    async fn hash_listed(this: &Host, handle: usize, native: &JsValue) -> Result<JsValue, JsValue>;
+    async fn hash_listed(this: &Host, handle: usize) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readFile)]
     async fn event_file(this: &Host, native: &JsValue) -> Result<JsValue, JsValue>;
 }
@@ -248,7 +246,7 @@ extern "C" {
 /// Keep the chosen reader and its allocation together until the operation ends.
 pub struct FileRead {
     _reservation: ContentReservation,
-    native: JsValue,
+    native: Option<JsValue>,
 }
 
 // Single-file callers use the same admission and reader as a full scan.
@@ -256,9 +254,10 @@ pub struct FileRead {
 pub async fn hash_local_file(
     #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
     io: Host,
+    path: String,
     size: f64,
 ) -> Result<String, JsValue> {
-    io.hash_local(&io.memory(), 0, size).await
+    io.hash_local(&io.memory(), 0, &path, size).await
 }
 
 impl Host {
@@ -266,10 +265,14 @@ impl Host {
         &self,
         budget: &ByteBudget,
         handle: usize,
+        path: &str,
         size: f64,
     ) -> Result<String, JsValue> {
         let read = self.admit(budget, size).await?;
-        self.hash_listed(handle, &read.native)
+        if let Some(native) = &read.native {
+            return self.stream_hash(native, path, size).await;
+        }
+        self.hash_listed(handle)
             .await?
             .as_string()
             .ok_or_else(|| Error::new("Expected a local file hash").into())
@@ -284,7 +287,7 @@ impl Host {
         };
         Ok(FileRead {
             _reservation: budget.request(bytes).await?,
-            native: native.unwrap_or(JsValue::UNDEFINED),
+            native,
         })
     }
 }
@@ -297,7 +300,11 @@ impl Observer for Io {
             .await
     }
     async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {
-        decode(self.host.event_file(&read.native).await?)
+        decode(
+            self.host
+                .event_file(read.native.as_ref().unwrap_or(&JsValue::UNDEFINED))
+                .await?,
+        )
     }
     fn suppressed(&self, path: &str) -> Result<bool, JsValue> {
         self.host.suppressed(path)

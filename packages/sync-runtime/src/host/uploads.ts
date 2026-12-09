@@ -18,8 +18,6 @@ import { mutationIO } from "./local";
 type Operation = PendingMutationRow["op"];
 type Transfer = import("../diagnostics/types").TransferLog;
 
-export type UploadHost = PushIO["uploads"];
-
 /** Vault, session and diagnostic primitives for push. Rust holds every file and upload. */
 export type PushIO = ReturnType<typeof pushHost>;
 
@@ -61,7 +59,6 @@ export function pushHost(deps: PushDeps) {
     return deps.conflictFileWriter;
   };
   const timers = hostTimers();
-  const blobRetryCache = deps.contentRuntime.createRetryCache();
   function allowed(version: number | undefined, path: string) {
     if (deps.getDeviceFileRulesVersion?.() !== version || deps.isDeviceFileExcluded?.(path)) {
       throw new DeviceFileRulesChangedError();
@@ -96,7 +93,6 @@ export function pushHost(deps: PushDeps) {
     blocked: () => deps.onBlockedSyncFilesChange?.(),
     allowed,
     writer: mutationIO(deps),
-    cache: (vaultId: string) => blobRetryCache.share(vaultId),
     timer(ms: number) {
       let cancel!: () => void;
       const done = new Promise<void>(resolve => {
@@ -105,19 +101,17 @@ export function pushHost(deps: PushDeps) {
       });
       return { done, cancel };
     },
-    uploads: {
-      transfer: transfers(deps.diagnostics, "upload"),
-      ...fileContent(deps.contentRuntime, fileReader),
-      async upload(vaultId: string, version: number | undefined, blobId: string, path: string, bytes: Uint8Array, transfer: Transfer) {
-        const beforeRequest = () => allowed(version, path);
-        try {
-          beforeRequest();
-          await deps.blobClient.uploadBlob(vaultId, blobId, bytes, transfer, beforeRequest);
-        } catch (error) {
-          if (error instanceof SyncBlobUploadError) return error;
-          throw error;
-        }
-      },
+    transfer: transfers(deps.diagnostics, "upload"),
+    ...fileContent(deps.contentRuntime, fileReader),
+    async upload(vaultId: string, version: number | undefined, blobId: string, path: string, bytes: Uint8Array, transfer: Transfer) {
+      const beforeRequest = () => allowed(version, path);
+      try {
+        beforeRequest();
+        await deps.blobClient.uploadBlob(vaultId, blobId, bytes, transfer, beforeRequest);
+      } catch (error) {
+        if (error instanceof SyncBlobUploadError) return error;
+        throw error;
+      }
     },
   };
 }

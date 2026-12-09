@@ -49,6 +49,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) retry_cache: Rc<std::cell::OnceCell<Rc<crate::memory::RetryCache>>>,
     pub(crate) connections: Rc<crate::connection::Lifetimes>,
     pub(crate) replay: Rc<sync_runtime::recovery::ReplayGate<Promise>>,
     pub(crate) engine: Rc<Engine>,

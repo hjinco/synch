@@ -1,3 +1,4 @@
+import { testScan } from "../test-support/operations";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { queueMutation, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
 import { createPushService, createPushSession, pushAcrossReconnects } from "../runtime/__tests__/helpers";
@@ -50,6 +51,34 @@ it("hashes a large file with one reusable input buffer and never requests a whol
   expect(load).toHaveBeenCalledOnce();
   expect(budget.bytesInFlight).toBe(0);
   expect(whole).not.toHaveBeenCalled();
+});
+
+it("rejects a native scan if a live file grows after listing", async () => {
+  const { host, path, size } = await fixture();
+  const store = createTestSyncStore();
+  onTestFinished(() => store.close());
+  const file = { path, size, mtime: 1, readBytes: vi.fn(async () => new Uint8Array()) };
+  const budget = createBytesInFlightBudget(chunkBytes);
+  const runtime = new SyncContentRuntime({
+    byteBudget: budget,
+    nativeFiles: async () => {
+      await fs.appendFile(host.resolve(path), "!");
+      file.size++;
+      return host;
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  const scan = testScan({
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    shouldSyncPath: () => true,
+    scanner: { listFiles: async () => [file] },
+    contentRuntime: runtime,
+  });
+  await expect(scan.reconcileOnce()).rejects.toThrow("changed");
+  expect(file.readBytes).not.toHaveBeenCalled();
+  expect(await store.listDirtyEntries()).toEqual([]);
+  expect(budget.bytesInFlight).toBe(0);
 });
 
 it("uses one native reader per upload attempt and verifies the staged file on reconnect", async () => {

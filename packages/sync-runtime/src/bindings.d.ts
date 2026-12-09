@@ -33,7 +33,6 @@ export class BlobTransfers {
 export class ByteBudget {
     free(): void;
     [Symbol.dispose](): void;
-    createRetryCache(): RetryCache;
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
     reserveExclusive(): Promise<ContentReservation>;
@@ -109,14 +108,6 @@ export class RealtimeSession {
     readonly serverCursor: number;
     readonly storageLimitBytes: number;
     readonly storageUsedBytes: number;
-}
-
-export class RetryCache {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    dispose(): void;
-    share(vault: string): UploadCache;
 }
 
 export class StateCoordinator {
@@ -213,12 +204,6 @@ export class SyncRuntime {
     readonly watchingStorage: boolean;
 }
 
-export class UploadCache {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-}
-
 /**
  * Names a conflict copy beside `path` using the host's local time. `taken`
  * reports whether a candidate is unavailable and may claim it on disk.
@@ -246,7 +231,7 @@ export function formatDiagnosticText(version: string, records: readonly import('
 
 export function getConflictOriginalPath(path: string): string | null;
 
-export function hashLocalFile(io: import('./content/content-runtime').LocalReader, size: number): Promise<string>;
+export function hashLocalFile(io: import('./content/content-runtime').LocalReader, path: string, size: number): Promise<string>;
 
 export function isForbiddenVaultPath(path: string, dir: string): boolean;
 
@@ -297,11 +282,9 @@ export interface InitOutput {
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
-    readonly __wbg_retrycache_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
-    readonly __wbg_uploadcache_free: (a: number, b: number) => void;
     readonly activities_begin: (a: number, b: number) => number;
     readonly activities_finish: (a: number, b: number) => unknown;
     readonly activities_idle: (a: number) => number;
@@ -313,7 +296,6 @@ export interface InitOutput {
     readonly blobtransfers_new: () => number;
     readonly blobtransfers_upload: (a: number, b: unknown) => unknown;
     readonly bytebudget_bytesInFlight: (a: number) => number;
-    readonly bytebudget_createRetryCache: (a: number) => [number, number, number];
     readonly bytebudget_dispose: (a: number, b: number) => void;
     readonly bytebudget_new: (a: number, b: number) => [number, number, number];
     readonly bytebudget_pendingReservations: (a: number) => number;
@@ -337,7 +319,7 @@ export interface InitOutput {
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
     readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
     readonly getConflictOriginalPath: (a: unknown) => [number, number, number];
-    readonly hashLocalFile: (a: unknown, b: number) => unknown;
+    readonly hashLocalFile: (a: unknown, b: number, c: number, d: number) => unknown;
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
@@ -377,8 +359,6 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
-    readonly retrycache_dispose: (a: number) => void;
-    readonly retrycache_share: (a: number, b: unknown) => number;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
@@ -457,7 +437,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__155: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__152: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

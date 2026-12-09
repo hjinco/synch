@@ -1,10 +1,11 @@
+import { wasmPath } from "../rules/wasm-path";
 import { wasmRuntime } from "../wasm";
 import { hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
   type SyncContentHasher,
 } from "./content";
-import type { ByteBudget, ContentReservation, RetryCache } from "../bindings.js";
+import type { ByteBudget, ContentReservation } from "../bindings.js";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./sha256-worker-pool";
 
 export type { ContentReservation } from "../bindings.js";
@@ -13,10 +14,8 @@ export function createBytesInFlightBudget(limit?: number): ByteBudget {
   return new (wasmRuntime().ByteBudget)(limit);
 }
 
-export interface LocalReader {
-  memory(): ByteBudget;
-  native(): Promise<NativeFileAccess | undefined>;
-  hashListed(handle: number, native?: NativeFileAccess): Promise<string>;
+export interface LocalReader extends ReturnType<SyncContentRuntime["fileAccess"]> {
+  hashListed(handle: number): Promise<string>;
 }
 
 export interface SyncContentRuntimeDeps {
@@ -43,7 +42,6 @@ export class SyncContentRuntime {
   private readonly ownsHasher: boolean;
   private readonly ownsByteBudget: boolean;
   private disposed = false;
-  private readonly caches = new Set<RetryCache>();
 
   constructor(options: SyncContentRuntimeOptions = {}) {
     this.ownsHasher = !options.hasher;
@@ -72,14 +70,6 @@ export class SyncContentRuntime {
     return this.byteBudget.reserveExclusive();
   }
 
-  /** Each upload binding has a separate cache, even when runtimes borrow the same budget. */
-  createRetryCache(): RetryCache {
-    if (this.disposed) throw new Error("Content runtime is disposed.");
-    const cache = this.byteBudget.createRetryCache();
-    this.caches.add(cache);
-    return cache;
-  }
-
   async withReservation<T>(size: number, work: () => Promise<T>): Promise<T> {
     const reservation = await this.reserve(size);
     try {
@@ -101,25 +91,23 @@ export class SyncContentRuntime {
     return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
   }
 
-  localReader(lookup: (handle: number) => {
-    path: string;
-    size: number;
-    readBytes(): Promise<Uint8Array>;
-  }): LocalReader {
+  fileAccess() {
     return {
       memory: () => this.shareBudget(),
       native: () => this.openNativeReader(),
-      hashListed: async (handle, native) => {
-        const file = lookup(handle);
-        if (native) return hashNativeFile(native, file.path, file.size);
-        return (await this.hashAndReturnBytes(await file.readBytes())).hash;
-      },
+      hashStream: hashNativeFile,
     };
   }
 
-  hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
-    const reader = this.localReader(() => ({ path, size, readBytes }));
-    return wasmRuntime().hashLocalFile(reader, size);
+  localReader(readBytes: (handle: number) => Promise<Uint8Array>): LocalReader {
+    return {
+      ...this.fileAccess(),
+      hashListed: async handle => (await this.hashAndReturnBytes(await readBytes(handle))).hash,
+    };
+  }
+
+  async hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
+    return wasmRuntime().hashLocalFile(this.localReader(readBytes), wasmPath(path), size);
   }
 
   async dispose(): Promise<void> {
@@ -128,8 +116,6 @@ export class SyncContentRuntime {
     }
 
     this.disposed = true;
-    for (const cache of this.caches) cache.dispose();
-    this.caches.clear();
     if (this.ownsByteBudget) this.byteBudget.dispose();
     if (this.ownsHasher) {
       await this.hasher.dispose?.();

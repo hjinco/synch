@@ -133,7 +133,7 @@ export function scanHost(deps: ScanDeps) {
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
-        ...deps.contentRuntime.localReader(handle => handles[handle]),
+        ...deps.contentRuntime.localReader(handle => handles[handle].readBytes()),
       };
     },
   };
