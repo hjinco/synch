@@ -307,7 +307,10 @@ fn priority_then_more_than_a_thousand_reordered_replies_checkpoint_after_release
         .now_or_never()
         .unwrap()
         .unwrap();
-    assert_eq!(v.sent.borrow()[0], [2, 1]);
+    let sent = v.sent.borrow();
+    assert_eq!(sent[0], [2, 1]);
+    assert_eq!(sent[1][0], 0);
+    assert!(sent[1..].iter().flatten().all(|id| ![1, 2].contains(id)));
     assert_eq!(done.result.mutations_pushed, 1005);
     assert_eq!(v.cursor.get(), 1005);
     assert!(v.peak.get() <= 100);

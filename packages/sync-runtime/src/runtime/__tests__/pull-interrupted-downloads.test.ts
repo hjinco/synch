@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { wasmRuntime } from "../../wasm";
 import { testPull } from "../../test-support/operations";
 import * as crypto from "node:crypto";

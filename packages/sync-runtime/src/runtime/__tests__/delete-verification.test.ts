@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";

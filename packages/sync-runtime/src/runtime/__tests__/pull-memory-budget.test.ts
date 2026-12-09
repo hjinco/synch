@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";

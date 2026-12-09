@@ -1,4 +1,5 @@
-import { testPull as runPull, testPush as runPush, type SyncRuntime } from "../bindings.js";
+import type { SyncRuntime } from "../bindings.js";
+import { wasmRuntime } from "../wasm";
 import type { PullMode } from "../pull-contracts";
 import { bindPush, type PushDeps as Uploads } from "../host/uploads";
 import { bindPull, type PullDeps as Downloads } from "../host/downloads";
@@ -11,6 +12,22 @@ type WithStore<T> = Omit<T, "getSyncStore"> & { getSyncStore(): SyncStore | null
 export type PushDeps = WithStore<Uploads>;
 export type PullDeps = WithStore<Downloads>;
 export type ScanDeps = WithStore<Scan>;
+
+type Bindings = ReturnType<typeof wasmRuntime>;
+type Drivers = Pick<typeof import("../adapter-bindings.js"), "testPush" | "testPull">;
+
+function hasDrivers(module: Bindings): module is Bindings & Drivers {
+  return "testPush" in module && typeof module.testPush === "function"
+    && "testPull" in module && typeof module.testPull === "function";
+}
+
+// Always use the module that created the runtime. A handle from another
+// Wasm instance refers to unrelated memory, even with identical declarations.
+function drivers() {
+  const module = wasmRuntime();
+  if (!hasDrivers(module)) throw new Error("Import the adapter test setup before the runtime in this suite.");
+  return module;
+}
 
 function attach(runtime: SyncRuntime, store: SyncStore | null) {
   if (!store) throw new Error("Sync store is not initialized.");
@@ -38,7 +55,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
     ) {
       attach(ops, deps.getSyncStore());
-      return runPush(
+      return drivers().testPush(
         ops, preparePush(session, progress),
         [...(options?.priorityEntryIds ?? [])], shouldYield,
       );
@@ -58,7 +75,7 @@ export function testPull(deps: PullDeps) {
     },
     async pullOnce(session: Session, progress = deps.onProgress, mode: PullMode = "bidirectional") {
       attach(ops, deps.getSyncStore());
-      return runPull(ops, preparePull(session, progress), mode === "read-only");
+      return drivers().testPull(ops, preparePull(session, progress), mode === "read-only");
     },
   };
 }

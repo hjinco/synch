@@ -2,14 +2,6 @@ use super::*;
 
 const CONFIG: &str = ".obsidian/graph.json";
 
-fn at(id: &str, path: &str, seq: u64, revision: u64) -> State {
-    State {
-        encrypted_metadata: path.into(),
-        revision,
-        ..state(id, seq)
-    }
-}
-
 fn config(pages: Vec<Page>) -> Vault {
     let mut v = Vault::new(pages);
     v.cursor.set(100);

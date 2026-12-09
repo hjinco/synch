@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { failEntryOp } from "../../test-support/memory/entry-ops";

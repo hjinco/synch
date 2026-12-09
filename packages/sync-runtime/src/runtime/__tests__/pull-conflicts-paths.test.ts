@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { syncPage } from "./sync-session";
 import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";

@@ -1,3 +1,4 @@
+import "@synch/sync-runtime/testing/adapter";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { testPull } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs/promises";

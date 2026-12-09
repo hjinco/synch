@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { testScan, testPull, testPush } from "../../test-support/operations";
 import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";

@@ -39,13 +39,22 @@ same transaction plans as the platform stores. Use controlled futures to
 exercise concurrent edits and interrupted writes.
 
 Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
-platform I/O. Adapter tests use the same Wasm constructor and `setStore()`
-as the apps. End-to-end tests exercise the server protocol.
+platform I/O. Most suites load the production module. Tests that need to drive a single
+push or pull import `test-support/adapter` first (`@synch/sync-runtime/testing/adapter`
+in apps). Vitest then loads the adapter build for that suite. Every handle in
+a suite must come from the same Wasm instance.
+
+The Cargo feature `adapter-tests` adds only `testPush` and `testPull`.
+Remove the setup import when a suite no longer needs those operations.
+End-to-end tests exercise the server protocol.
 
 ## Build and verify
 
 Install `wasm-bindgen-cli` 0.2.130. Run these commands from the repository root
-and commit the regenerated `src/bindings.js` and `src/bindings.d.ts` with Rust changes.
+and commit both generated binding pairs with Rust changes. Keeping
+`bindings` and `adapter-bindings` in source control lets contributors run
+the TypeScript tests without installing Rust. CI checks both application bundles
+with `scripts/check-sync-bundle.mjs` to ensure they contain only the production module.
 
 ```sh
 cargo test --workspace --locked

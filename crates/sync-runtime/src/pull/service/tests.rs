@@ -77,6 +77,14 @@ fn state(id: &str, seq: u64) -> State {
         encrypted_metadata: format!("{id}.md"),
     }
 }
+fn at(id: &str, path: &str, seq: u64, revision: u64) -> State {
+    State {
+        encrypted_metadata: path.into(),
+        revision,
+        ..state(id, seq)
+    }
+}
+
 fn page(target: u64, more: bool, entries: Vec<State>) -> Page {
     Page {
         target_cursor: target,
@@ -918,20 +926,15 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
 #[test]
 fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
     for cycle in [false, true] {
-        let moved = |id: &str, path: &str, seq| State {
-            revision: 2,
-            encrypted_metadata: path.into(),
-            ..state(id, seq)
-        };
         let second = if cycle {
             state("filler", 2)
         } else {
-            moved("c", "a.md", 2)
+            at("c", "a.md", 2, 2)
         };
         let last_path = if cycle { "a.md" } else { "d.md" };
         let mut v = Vault::new(vec![
-            page(3, true, vec![moved("a", "b.md", 1), second]),
-            page(3, false, vec![moved("b", last_path, 3)]),
+            page(3, true, vec![at("a", "b.md", 1, 2), second]),
+            page(3, false, vec![at("b", last_path, 3, 2)]),
         ]);
         for id in ["a", "b", "c"] {
             v.rows.insert(id.into(), owner(id, &format!("{id}.md"), 1));
@@ -982,6 +985,51 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
             expected.push(("c", "a.md"));
         }
         assert_eq!(paths, expected);
+        v.drained();
+    }
+}
+
+#[test]
+fn failed_download_preserves_only_complete_windows_before_the_first_deferred_move() {
+    for swap in [false, true] {
+        let (first, last) = if swap {
+            (at("a", "b.md", 1, 2), at("b", "a.md", 3, 2))
+        } else {
+            (state("a", 1), state("b", 3))
+        };
+        let mut v = Vault::new(vec![
+            page(3, true, vec![first, state("filler", 2)]),
+            page(3, false, vec![last]),
+        ]);
+        if swap {
+            v.rows.insert("a".into(), owner("a", "a.md", 1));
+            v.rows.insert("b".into(), owner("b", "b.md", 1));
+        }
+        v.fail_content = Some("b".into());
+        let service = PullService::new(
+            Default::default(),
+            &v,
+            Options {
+                window_size: 2,
+                ..options()
+            },
+        );
+        assert_eq!(
+            service.pull_once().now_or_never().unwrap().err().unwrap(),
+            "download"
+        );
+        let applied = v.applied.borrow();
+        if swap {
+            assert!(applied.is_empty());
+            assert_eq!(v.cursor.get(), 0);
+        } else {
+            let ids: Vec<_> = applied
+                .iter()
+                .flat_map(|app| app.locks.entry_ids.iter().map(String::as_str))
+                .collect();
+            assert_eq!(ids, ["a", "filler"]);
+            assert_eq!(v.cursor.get(), 2);
+        }
         v.drained();
     }
 }

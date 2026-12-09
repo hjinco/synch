@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { syncOnce } from "./sync-session";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { describe, expect } from "vitest";

@@ -1,3 +1,4 @@
+import "../test-support/adapter";
 import { testScan, testPull, type PullDeps, testPush } from "../test-support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";

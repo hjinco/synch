@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "apps/obsidian-plugin/**"
+      - "scripts/check-sync-bundle.mjs"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -28,6 +29,7 @@ on:
       - main
     paths:
       - "apps/obsidian-plugin/**"
+      - "scripts/check-sync-bundle.mjs"
       - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -69,7 +71,7 @@ jobs:
         with:
           package-dir: apps/obsidian-plugin
           full-run-paths: >-
-            eslint.config.mjs manifest.json versions.json scripts/obsidian-release
+            eslint.config.mjs manifest.json versions.json scripts/obsidian-release scripts/check-sync-bundle.mjs
             .github/scripts/*obsidian-release* .github/workflows/release-obsidian-plugin.yml
             .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
             README.md CONTRIBUTING.md LICENSE docs/i18n .github/assets
@@ -101,7 +103,9 @@ jobs:
 
       - name: Build without local environment configuration
         if: steps.affected.outputs.affected == 'true'
-        run: pnpm -C apps/obsidian-plugin build
+        run: |
+          pnpm -C apps/obsidian-plugin build
+          node scripts/check-sync-bundle.mjs apps/obsidian-plugin/dist/main.js
 
       - name: Check whether the release needs a rehearsal
         id: rehearsal

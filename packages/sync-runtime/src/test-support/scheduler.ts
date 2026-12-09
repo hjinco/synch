@@ -1,10 +1,23 @@
-import type { SyncRuntime } from "../../bindings.js";
-import type { PresenceSelection } from "../../realtime-contracts";
-import { testPlatform, testSessionRuntime } from "../../test-support/platform";
-import type { SyncStopScope } from "../contracts";
-import type { SyncRealtimeClient } from "../../remote/realtime/client";
-import type { SyncRuntimeDeps } from "../../host/platform";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
+import { testSession } from "./remote/realtime-session";
+import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
+import type {
+  PresenceSelection,
+  CommitMutationPayload,
+  SyncRealtimeCallbacks,
+  SyncRealtimeSession,
+} from "../realtime-contracts";
+import type { SyncStore } from "../store/ports";
+import { bindScan, type ScanDeps } from "../host/local";
+import { bindPull } from "../host/downloads";
+import { bindPush, type PushDeps } from "../host/uploads";
+import { createTestContentRuntime } from "./fixtures/content-runtime";
+import { createVaultAdapter } from "./memory/recording-vault";
+import type { SyncRuntime } from "../bindings.js";
+import { testPlatform, testSessionRuntime } from "./platform";
+import type { SyncStopScope } from "../scheduler/contracts";
+import type { SyncRealtimeClient } from "../remote/realtime/client";
+import type { SyncRuntimeDeps } from "../host/platform";
+import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 
 export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
@@ -71,6 +84,11 @@ export class SyncAutoLoop {
   shutdown(release: () => Promise<void>) { if (!this.schedule.disposed) this.release = release; return this.schedule.dispose(); }
   isActive() { return this.schedule.active(); }
   hasInFlightWork() { return this.schedule.hasInFlightSyncWork(); }
+  async pushNow() {
+    this.notifyLocalChange();
+    this.flushDebouncedPush();
+    await this.waitForInFlightDrain();
+  }
   flushDebouncedPush() { this.schedule.flushPush(); }
   waitForInFlightDrain() { return this.schedule.waitSync(); }
   notifyLocalChange() { this.schedule.notifyLocalChange(); }
@@ -88,4 +106,86 @@ export class SyncAutoLoop {
   clearPresence() { this.schedule.clearPresence(); }
   reconnectNow() { void this.schedule.reconnectAutoSync(); }
   resumeConnection() { return this.schedule.resumeAutoSyncConnection(); }
+}
+
+export type LoopOptions = Partial<LoopHooks> & {
+  scanner?: ScanDeps["scanner"];
+  pushDeps?: PushDeps;
+  onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
+  onPush?: (session: SyncRealtimeSession) => Promise<unknown>;
+};
+
+export function createRealtimeClient(
+  onOpen?: (callbacks: SyncRealtimeCallbacks) => void,
+  onSession?: (session: SyncRealtimeSession) => void,
+  serverCursor = 0,
+): LoopHooks["realtimeClient"] {
+  return {
+    async openSession(_apiBaseUrl, _token, _lastKnownCursor, callbacks) {
+      onOpen?.(callbacks);
+      const session: SyncRealtimeSession = testSession({
+        serverCursor,
+        async listEntryStates(request) {
+          return { targetCursor: Math.max(serverCursor, request.sinceCursor), totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+        },
+        async commitMutation(_mutation: CommitMutationPayload) {
+          return { cursor: 1, entryId: "entry-1", revision: 1 };
+        },
+        async commitMutations(mutations) {
+          return {
+            cursor: mutations.length,
+            results: mutations.map((mutation, index) => ({
+              status: "accepted" as const,
+              mutationId: mutation.mutationId,
+              cursor: index + 1,
+              entryId: mutation.entryId,
+              revision: mutation.baseRevision + 1,
+            })),
+          };
+        },
+      });
+      onSession?.(session);
+      return session;
+    },
+  };
+}
+
+export function createAutoLoop(
+  store: SyncStore | null,
+  options: LoopOptions = {},
+) {
+  const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
+  const vault = createVaultAdapter();
+  const shared = {
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    contentRuntime: createTestContentRuntime(),
+  };
+  const pull = bindPull({
+    ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
+    blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
+  });
+  const push = pushDeps && bindPush(pushDeps);
+  const loop = new SyncAutoLoop({
+    getApiBaseUrl: () => "http://127.0.0.1:8787",
+    getSyncToken: async () => createToken(),
+    realtimeClient: createRealtimeClient(),
+    ...overrides,
+  }, {
+    selection: pull.selection,
+    ...(scanner && { prepareScan: bindScan({ ...shared, scanner, shouldSyncPath: () => true }) }),
+    preparePull: (session, report) => pull.preparePull({
+      async listEntryStates(request) {
+        await onPull?.(session);
+        return session.listEntryStates(request);
+      },
+    }, report),
+    preparePush: push ?? ((session, report) => bindPush({
+      ...shared, fileReader: vault,
+      getSyncToken: async () => { await onPush?.(session); return createToken(); },
+      blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
+    })(session, report)),
+  });
+  if (store) loop.schedule.setStore(store);
+  return loop;
 }

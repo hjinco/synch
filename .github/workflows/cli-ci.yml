@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "scripts/check-sync-bundle.mjs"
       - "apps/cli/**"
       - "packages/**"
       - "package.json"
@@ -15,6 +16,7 @@ on:
     branches:
       - main
     paths:
+      - "scripts/check-sync-bundle.mjs"
       - "apps/cli/**"
       - "packages/**"
       - "package.json"
@@ -48,3 +50,4 @@ jobs:
       # The hosted runner is unprivileged so chmod permission regressions run.
       - run: pnpm -C apps/cli test --run
       - run: pnpm -C apps/cli build
+      - run: node scripts/check-sync-bundle.mjs apps/cli/dist/synch.js

@@ -1,6 +1,6 @@
 import { createSyncRuntime } from "./host";
 import { testPlatform } from "../test-support/platform";
-import { testPull } from "../test-support/operations";
+import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 import { describe, expect, vi } from "vitest";
@@ -10,15 +10,13 @@ import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
 import { failEntryOp } from "../test-support/memory/entry-ops";
-import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
+import { queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
 import { createRecorder } from "./__tests__/event-helpers";
 import {
   arrangePendingUpsertWithCachedBase,
-  createBlobClient,
-  createCommit,
   encryptRemoteMetadata,
   encryptTestBlob,
   hashText,
@@ -580,8 +578,11 @@ describe("SyncRuntime", () => {
     async (order) => {
       const vault = new InMemoryVaultAdapter();
       const store = createTestSyncStore();
-      const runtime = new SyncContentRuntime();
-      const { syncRuntime, changeSource } = createTestRuntime(vault, { contentRuntime: runtime });
+      const errors: unknown[] = [];
+      const first = createTestRuntime(vault, { onSyncError: error => { errors.push(error); } }).syncRuntime;
+      const { syncRuntime, changeSource } = createTestRuntime(vault);
+      const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
+      const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob");
       const entryId = "note";
       const path = "original.md";
       const base = "Title\n\nParagraph\n";
@@ -595,25 +596,26 @@ describe("SyncRuntime", () => {
           baseBytes, localBlobId: "local", localHash: await hashText(local), createdAt: 1,
         });
         vault.seedText(path, local);
-        const incoming = { entryId, revision: 2, blobId: "remote" };
-        const commit = createCommit({ ...incoming, encryptedMetadata: await encryptRemoteMetadata({
-          ...incoming, path, hash: await hashText(remote),
-        }) });
-        const pull = testPull({
-          contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
-          getSyncToken: async () => createToken(), vaultAdapter: vault,
-          blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encodeUtf8(remote)) } }),
-        });
+        open.mockResolvedValue(await remotePage(1, [{ entryId, revision: 2, blobId: "remote", path, text: remote }]));
+        download.mockResolvedValue(await encryptTestBlob("remote", encodeUtf8(remote)));
         failEntryOp(store, "markDirty", new Error("DB write interrupted"));
-        const session = singlePageSession(1, [commit]);
-        await expect(pull.pullOnce(session)).rejects.toThrow("DB write interrupted");
+        first.setStore(store);
+        await first.startAutoSync();
+        expect(await first.syncNow()).toBe(false);
+        expect(errors).toEqual([expect.objectContaining({ message: "DB write interrupted" })]);
+        await first.dispose();
+        expect(await store.textMerges.listEntryIds()).toEqual([entryId]);
         expect(await vault.readText(path)).toBe(merged);
         await vault.rename(path, "renamed.md");
 
         syncRuntime.setStore(store);
         syncRuntime.registerVaultEvents();
         const events = changeSource.requireContext();
-        if (order === "recovery first") await pull.recoverPendingWrites();
+        if (order === "recovery first") {
+          // An unrelated watcher event runs journal recovery before the rename arrives.
+          await events.handleLocalChange({ operation: "delete", path: "untracked.md" });
+          expect(await store.textMerges.listEntryIds()).toEqual([]);
+        }
         const written: string[] = [];
         const transact = store.transactEntries.bind(store);
         vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
@@ -634,8 +636,10 @@ describe("SyncRuntime", () => {
         expect(await syncRuntime.getEntryIdForPath("renamed.md")).toBe(entryId);
         expect(await store.textMerges.listEntryIds()).toEqual([]);
       } finally {
+        await first.dispose();
         await syncRuntime.dispose();
-        await runtime.dispose();
+        open.mockRestore();
+        download.mockRestore();
         await store.close();
       }
     },

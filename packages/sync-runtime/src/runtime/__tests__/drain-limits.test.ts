@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";

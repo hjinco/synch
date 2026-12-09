@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { syncOnce } from "./sync-session";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";

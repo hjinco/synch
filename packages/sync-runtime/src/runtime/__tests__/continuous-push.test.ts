@@ -1,4 +1,3 @@
-import { testPush } from "../../test-support/operations";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { useTestTimers } from "../../test-support/clock/timers";
@@ -7,8 +6,8 @@ import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-st
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
-import { createAutoLoop, createRealtimeClient } from "../../scheduler/__tests__/helpers";
-import { createPushSession, createToken, ignoreProgress, TEST_VAULT_KEY } from "./helpers";
+import { createAutoLoop, createRealtimeClient } from "../../test-support/scheduler";
+import { createPushSession, createToken, TEST_VAULT_KEY } from "./helpers";
 import { replaceDirtyEntry } from "../../test-support/entries";
 
 async function fixture(count: number) {
@@ -40,7 +39,7 @@ async function fixture(count: number) {
 }
 
 describe("continuous push", () => {
-  it("finishes priority entries before regular work and preserves large cursors across Wasm", async () => {
+  it("preserves large cursors across Wasm when acknowledgements arrive out of order", async () => {
     const { store, deps, session } = await fixture(3);
     const end = Number.MAX_SAFE_INTEGER;
     await store.setCursor(end - 3);
@@ -54,16 +53,22 @@ describe("continuous push", () => {
       }));
       return { cursor, results: results.reverse() };
     };
-    const service = testPush({ ...deps, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } });
+    const errors: unknown[] = [];
+    const loop = createAutoLoop(store, {
+      realtimeClient: createRealtimeClient(undefined, next => { next.commitMutations = session.commitMutations; }, end - 3),
+      pushDeps: { ...deps, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } },
+      onError: error => { errors.push(error); },
+    });
     try {
-      const result = await service.pushPendingMutations(session, ignoreProgress, () => false, {
-        priorityEntryIds: ["entry-2", "entry-1", "entry-2"],
-      });
-      expect(batches.flat()).toEqual(["entry-2", "entry-1", "entry-0"]);
-      expect(batches[batches.length - 1]).toEqual(["entry-0"]);
-      expect(result).toMatchObject({ cursor: end, mutationsPushed: 3, shouldPullAfterPush: false, hasMore: false });
+      await loop.start();
+      await loop.pushNow();
+      expect(errors).toEqual([]);
+      expect(batches.some(batch => batch.length > 1)).toBe(true);
+      expect(batches.flat().sort()).toEqual(["entry-0", "entry-1", "entry-2"]);
+      expect(await store.listDirtyEntries()).toEqual([]);
       expect(await store.getCursor()).toBe(end);
     } finally {
+      loop.stop();
       await deps.contentRuntime.dispose();
       await store.close();
     }
@@ -94,9 +99,7 @@ describe("continuous push", () => {
     });
     try {
       await loop.start();
-      loop.notifyLocalChange();
-      loop.flushDebouncedPush();
-      await loop.waitForInFlightDrain();
+      await loop.pushNow();
       expect(requests).toEqual([undefined, ["entry-0"]]);
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
       const pending = await store.getDirtyEntryMutation("entry-0");

@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";

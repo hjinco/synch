@@ -29,4 +29,4 @@ jobs:
       - name: Verify the bundled module matches the Rust sources
         run: |
           node scripts/build-sync-wasm.mjs
-          git diff --exit-code -- packages/sync-runtime/src/bindings.js packages/sync-runtime/src/bindings.d.ts
+          git diff --exit-code -- packages/sync-runtime/src/{bindings,adapter-bindings}.{js,d.ts}

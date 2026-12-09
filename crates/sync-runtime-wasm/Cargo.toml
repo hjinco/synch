@@ -7,6 +7,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+adapter-tests = []
+
 [dependencies]
 sync-platform = { path = "../sync-platform" }
 sync-runtime = { path = "../sync-runtime" }

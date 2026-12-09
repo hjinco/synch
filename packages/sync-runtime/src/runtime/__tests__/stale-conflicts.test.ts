@@ -1,3 +1,4 @@
+import "../../test-support/adapter";
 import { testPull } from "../../test-support/operations";
 import { describe, expect } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
