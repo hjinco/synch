@@ -26,18 +26,20 @@ fn version() -> Version {
 struct Vault {
     state: Coordinator,
     log: Log,
-    current: Option<Version>,
+    current: RefCell<Vec<Version>>,
     local: Option<Row>,
     remote: Option<Row>,
     owner: Option<Row>,
     hidden: Option<String>,
     writes: RefCell<Vec<Value>>,
     fail_copy: bool,
+    on_lookup: Option<fn(&Vault, &str) -> Result<()>>,
+    excluded_path: Cell<Option<&'static str>>,
 }
 impl Vault {
     fn pending() -> Self {
         Self {
-            current: Some(version()),
+            current: RefCell::new(vec![version()]),
             local: Some(row("a", "a.md", None)),
             ..Default::default()
         }
@@ -79,8 +81,14 @@ impl coordinator::Store for Vault {
 impl Storage for Vault {
     type Error = &'static str;
     type Original = ();
-    async fn dirty(&self, _: &str) -> Result<Option<(Version, ())>> {
-        Ok(self.current.clone().map(|v| (v, ())))
+    async fn dirty(&self, id: &str) -> Result<Option<(Version, ())>> {
+        Ok(self
+            .current
+            .borrow()
+            .iter()
+            .find(|v| v.entry_id == id)
+            .cloned()
+            .map(|v| (v, ())))
     }
     async fn status(&self, _: (), patch: Status) -> Result<()> {
         self.assert_locked();
@@ -124,8 +132,8 @@ impl Files for Vault {
     fn device(&self, _: &str) -> Result<bool> {
         Ok(false)
     }
-    async fn excluded(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn excluded(&self, path: &str) -> Result<bool> {
+        Ok(self.excluded_path.get() == Some(path))
     }
     async fn hidden(&self, path: &str) -> Result<bool> {
         Ok(self.hidden.as_deref() == Some(path))
@@ -133,7 +141,10 @@ impl Files for Vault {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(a.eq_ignore_ascii_case(b))
     }
-    async fn lookup(&self, _: &str) -> Result<Presence> {
+    async fn lookup(&self, path: &str) -> Result<Presence> {
+        if let Some(check) = self.on_lookup {
+            check(self, path)?;
+        }
         Ok(Presence {
             present: self.owner.is_some(),
             owner: self.owner.clone(),
@@ -239,7 +250,7 @@ fn remote_exclusion_clears_only_the_matching_local_edit() {
         run(v.work(0).open(&file, true)),
         Ok(Open::Deferred)
     ));
-    v.current.as_mut().unwrap().base_revision += 1;
+    v.current.get_mut()[0].base_revision += 1;
     assert!(matches!(run(v.work(0).open(&file, true)), Ok(Open::Retry)));
     assert_eq!(*v.log.calls.borrow(), ["clear m", "local a"]);
 }
@@ -307,6 +318,53 @@ fn edit_during_upload_releases_memory_without_overwriting_the_newer_file() {
 }
 
 #[test]
+fn failed_delete_lookup_can_retry_but_a_superseded_delete_cannot_dispatch() {
+    let mut v = Vault::pending();
+    let file = input(Operation::Delete);
+    let verify = |v: &Vault| run(v.work(0).verify(&[&file])).map(|(reasons, _)| reasons);
+    v.on_lookup = Some(|_, _| Err("disk"));
+    assert_eq!(verify(&v), Err("disk"));
+    v.on_lookup = None;
+    assert_eq!(verify(&v).unwrap(), [None]);
+    v.on_lookup = Some(|v, _| {
+        v.current.borrow_mut().clear();
+        Ok(())
+    });
+    assert_eq!(verify(&v).unwrap(), [Some(Deferral::Superseded)]);
+}
+
+#[test]
+fn later_lookup_rechecks_selection_and_invalidates_earlier_delete_on_path_change() {
+    let mut v = Vault::pending();
+    let a = input(Operation::Delete);
+    let mut b = input(Operation::Delete);
+    b.path = "B.md".into();
+    b.request.entry_id = "b".into();
+    b.request.mutation_id = "delete-b".into();
+    v.current.get_mut().push(Version {
+        entry_id: b.request.entry_id.clone(),
+        mutation_id: b.request.mutation_id.clone(),
+        base_revision: b.request.mutation.base_revision,
+    });
+    v.on_lookup = Some(|v, path| {
+        if path == "B.md" {
+            v.excluded_path.set(Some("A.md"));
+        }
+        Ok(())
+    });
+    let (reasons, _) = run(v.work(0).verify(&[&a, &b])).unwrap();
+    assert_eq!(reasons, [Some(Deferral::Excluded), None]);
+    v.excluded_path.set(None);
+    v.on_lookup = Some(|v, path| {
+        if path == "B.md" {
+            drop(run(v.state.acquire(&resources("a", Some("A.md")), &[])).unwrap());
+        }
+        Ok(())
+    });
+    assert_eq!(run(v.work(0).verify(&[&a, &b])).err(), Some("stale"));
+}
+
+#[test]
 fn delete_verification_watches_the_other_owners_exact_spelling_until_send() {
     let v = Vault {
         owner: Some(row("other", "a.md", None)),
@@ -359,7 +417,7 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
     assert_eq!(run(v.work(0).repair(&file, 0, Action::Copy)), Err("disk"));
     v.fail_copy = false;
     assert_eq!(run(v.work(0).repair(&file, 0, Action::Copy)), Ok(true));
-    v.current = None;
+    v.current.get_mut().clear();
     assert_eq!(
         run(v.work(0).repair(&file, 0, Action::Copy)),
         Err("rejected")

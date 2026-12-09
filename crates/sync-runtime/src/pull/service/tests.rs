@@ -62,7 +62,7 @@ struct Vault {
     remember: Cell<Option<bool>>,
     rows: HashMap<String, Row>,
     pending: HashMap<String, Pending>,
-    rollbacks: RefCell<Vec<u64>>,
+    rollbacks: RefCell<Vec<Value>>,
     recoveries: Cell<usize>,
 }
 fn state(id: &str, seq: u64) -> State {
@@ -279,7 +279,12 @@ impl Listing for Vault {
         Ok(())
     }
     fn rollback(&self, e: Rollback<'_>) -> Result<()> {
-        self.rollbacks.borrow_mut().push(e.local_revision);
+        self.rollbacks.borrow_mut().push(json!([
+            e.entry_id,
+            e.path,
+            e.local_revision,
+            e.remote_revision
+        ]));
         Ok(())
     }
     async fn hidden(&self, _: &str) -> Result<bool> {
@@ -672,6 +677,11 @@ fn read_only_bypasses_journals_and_local_snapshots() {
     assert_eq!(v.recoveries.get(), 0);
     let app = &v.applied.borrow()[0];
     assert!(app.disk.is_empty());
+    assert!(
+        !app.writes
+            .iter()
+            .any(|w| matches!(w, Write::Journal { .. }))
+    );
     assert!(matches!(app.writes[0], Write::Install { .. }));
 }
 #[test]
@@ -809,6 +819,110 @@ fn excluded_files_advance_without_downloading_and_failed_replays_keep_the_marker
     assert_eq!(v.markers.borrow().len(), 1);
 }
 #[test]
+fn inclusion_replays_only_returning_paths_from_persisted_markers() {
+    let pdf = at("pdf", "report.PDF", 1, 1);
+    let archived = at("archive", "Archive/readme.md", 2, 1);
+    let mut v = Vault::new(vec![page(
+        3,
+        false,
+        vec![pdf.clone(), archived.clone(), state("note", 3)],
+    )]);
+    v.excluded.extend([
+        pdf.encrypted_metadata.clone(),
+        archived.encrypted_metadata.clone(),
+    ]);
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert_eq!(*v.downloads.borrow(), ["note"]);
+    let mut restarted = Vault::new(vec![
+        page(3, false, vec![]),
+        page(3, false, vec![pdf]),
+        page(3, false, vec![]),
+        page(3, false, vec![archived.clone()]),
+        page(3, false, vec![]),
+    ]);
+    restarted.cursor.set(v.cursor.get());
+    restarted.markers = v.markers;
+    restarted.excluded.insert(archived.encrypted_metadata);
+    restarted.pull().unwrap();
+    assert_eq!(restarted.requests.borrow()[0]["sinceCursor"], 3);
+    assert_eq!(restarted.requests.borrow()[1]["entryIds"], json!(["pdf"]));
+    assert_eq!(*restarted.downloads.borrow(), ["pdf"]);
+    assert_eq!(restarted.markers.borrow().len(), 1);
+    assert_eq!(restarted.markers.borrow()[0].entry_id, "archive");
+    restarted.excluded.clear();
+    restarted.pull().unwrap();
+    restarted.pull().unwrap();
+    assert_eq!(*restarted.downloads.borrow(), ["pdf", "archive"]);
+    assert!(restarted.markers.borrow().is_empty());
+}
+
+#[test]
+fn failed_inclusion_keeps_its_revision_floor_until_a_valid_retry() {
+    let newer = at("a", "a.md", 3, 3);
+    let mut v = Vault::new(vec![
+        page(3, false, vec![newer.clone()]),
+        page(3, false, vec![]),
+        page(3, false, vec![newer.clone()]),
+        page(3, false, vec![]),
+        page(3, false, vec![at("a", "a.md", 2, 2)]),
+        page(3, false, vec![]),
+        page(3, false, vec![newer]),
+    ]);
+    v.excluded.insert("a.md".into());
+    v.pull().unwrap();
+    v.excluded.clear();
+    v.fail_content = Some("a".into());
+    assert_eq!(v.pull().err().unwrap(), "download");
+    v.fail_content = None;
+    v.pull().unwrap();
+    assert!(v.applied.borrow().is_empty());
+    assert_eq!(*v.downloads.borrow(), ["a"]);
+    assert_eq!(v.markers.borrow()[0].revision, 3);
+    v.pull().unwrap();
+    assert!(v.markers.borrow().is_empty());
+    assert_eq!(v.applied.borrow().len(), 1);
+}
+
+#[test]
+fn deferred_tombstone_and_replacement_share_the_same_snapshot() {
+    let deleted = State {
+        deleted: true,
+        blob_id: None,
+        ..at("a", "paper.pdf", 2, 2)
+    };
+    let mut v = Vault::new(vec![
+        page(2, false, vec![deleted.clone()]),
+        page(3, false, vec![at("b", "paper.pdf", 3, 1)]),
+        page(3, false, vec![deleted]),
+    ]);
+    v.rows.insert("a".into(), owner("a", "paper.pdf", 1));
+    v.cursor.set(1);
+    v.excluded.insert("paper.pdf".into());
+    v.pull().unwrap();
+    assert_eq!(v.markers.borrow()[0].revision, 2);
+    v.excluded.clear();
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert_eq!(v.requests.borrow()[2]["entryIds"], json!(["a"]));
+    assert_eq!(v.requests.borrow()[2]["targetCursor"], 3);
+    assert!(v.markers.borrow().is_empty());
+    assert_eq!(*v.downloads.borrow(), ["b"]);
+    let apps = v.applied.borrow();
+    assert_eq!(apps.len(), 1);
+    let writes = &apps[0].writes;
+    let remove = writes
+        .iter()
+        .position(|w| matches!(w,Write::Remove{path} if path=="paper.pdf"))
+        .unwrap();
+    let install = writes
+        .iter()
+        .position(|w| matches!(w,Write::Install{entry_id} if entry_id=="b"))
+        .unwrap();
+    assert!(remove < install);
+    assert!(writes.iter().any(|w|matches!(w,Write::Upsert{row} if row.entry_id=="a" && row.deleted && row.revision==Some(2))));
+    assert!(writes.iter().any(|w|matches!(w,Write::Upsert{row} if row.entry_id=="b" && !row.deleted && row.path.as_deref()==Some("paper.pdf"))));
+}
+
+#[test]
 fn crash_after_entry_commit_clears_the_marker_without_replaying_the_write() {
     let mut v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
     v.markers.borrow_mut().push(marker());
@@ -912,7 +1026,7 @@ fn older_authenticated_revision_is_rejected_in_both_modes() {
         } else {
             v.pull().unwrap();
         }
-        assert_eq!(*v.rollbacks.borrow(), [5]);
+        assert_eq!(*v.rollbacks.borrow(), [json!(["a", "a.md", 5, 1])]);
         assert!(v.applied.borrow().is_empty());
         assert!(v.downloads.borrow().is_empty());
     }

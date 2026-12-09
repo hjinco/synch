@@ -233,31 +233,6 @@ describe("device file selection", () => {
     expect(await store.getCursor()).toBe(0);
   });
 
-  it("advances past excluded files without fetching their bodies, and restores only newly included files after restart", async () => {
-    const { commit, pull, download, store, vault, fileRules } = setup();
-    const pdf = await commit("report.PDF", "pdf", 1, 1, "pdf bytes");
-    const archived = await commit("Archive/readme.md", "archive", 2, 1, "archived");
-    const note = await commit("Notes/today.md", "note", 3, 1, "note");
-    await pull().pullOnce(session(3, [pdf, archived, note]));
-    expect(await store.getCursor()).toBe(3);
-    expect(download.mock.calls.map(([, id]) => id)).toEqual(["note-1"]);
-    fileRules.includePdf = true;
-    const replay = session(3, [], [pdf]);
-    const pages = vi.spyOn(replay, "listEntryStates");
-    await pull().pullOnce(replay);
-    expect(pages.mock.calls[0]?.[0].sinceCursor).toBe(3);
-    expect(pages.mock.calls[1]?.[0].entryIds).toEqual(["pdf"]);
-    expect(vault.text("report.PDF")).toBe("pdf bytes");
-    expect(vault.text("Archive/readme.md")).toBeNull();
-    expect(await store.deferredFiles.list()).toMatchObject([{ entryId: "archive" }]);
-    fileRules.excludedFolders = [];
-    await pull().pullOnce(session(3, [], [archived]));
-    expect(vault.text("Archive/readme.md")).toBe("archived");
-    expect(await store.deferredFiles.list()).toEqual([]);
-    await pull().pullOnce(session(3, []));
-    expect(download).toHaveBeenCalledTimes(3);
-  });
-
   it.each(["edit", "delete"] as const)(
     "protects a local edit across an excluded remote %s",
     async (operation) => {
@@ -315,21 +290,6 @@ describe("device file selection", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
-  it("keeps the skipped revision through a failed download and rejects an older snapshot on retry", async () => {
-    const { commit, pull, download, store, fileRules, vault } = setup();
-    const newer = await commit("report.pdf", "pdf", 3, 3, "new");
-    const older = await commit("report.pdf", "pdf", 2, 2, "stale");
-    await pull().pullOnce(session(3, [newer]));
-    fileRules.includePdf = true;
-    download.mockRejectedValueOnce(new Error("offline"));
-    await expect(pull().pullOnce(session(3, [], [newer]))).rejects.toThrow("offline");
-    await pull().pullOnce(session(3, [], [older]));
-    expect(vault.files.size).toBe(0);
-    expect(await store.deferredFiles.list()).toMatchObject([{ revision: 3 }]);
-    await pull().pullOnce(session(3, [], [newer]));
-    expect(vault.text("report.pdf")).toBe("new");
-  });
-
   it("parks edits to an included source until a remotely excluded entry comes back", async () => {
     const { commit, pull, push, reconcile, store, vault, uploadBlob } = setup();
     await pull().pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
@@ -344,25 +304,6 @@ describe("device file selection", () => {
     await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "desktop moved again")]));
     expect(vault.text("b.md")).toBe("desktop moved again");
     expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["phone-only edit"]);
-  });
-
-  it("applies a deferred tombstone and the new owner of its path in one snapshot", async () => {
-    const { commit, pull, store, vault, fileRules } = setup();
-    fileRules.includePdf = true;
-    await pull().pullOnce(session(1, [await commit("paper.pdf", "x", 1, 1, "original")]));
-    fileRules.includePdf = false;
-    const deleted = await commit("paper.pdf", "x", 2, 2, null);
-    await pull().pullOnce(session(2, [deleted]));
-    fileRules.includePdf = true;
-    const replacement = await commit("paper.pdf", "y", 3, 1, "replacement");
-    const replay = session(3, [replacement], [deleted]);
-    const pages = vi.spyOn(replay, "listEntryStates");
-    await pull().pullOnce(replay);
-    expect(await store.getCursor()).toBe(3);
-    expect(pages.mock.calls[1]?.[0]).toMatchObject({ entryIds: ["x"], targetCursor: 3 });
-    expect([...vault.files.keys()]).toEqual(["paper.pdf"]);
-    expect(vault.text("paper.pdf")).toBe("replacement");
-    expect(await store.getEntryByPath("paper.pdf")).toMatchObject({ entryId: "y" });
   });
 
   it.each(["unchanged", "queued", "watcher pending"])(

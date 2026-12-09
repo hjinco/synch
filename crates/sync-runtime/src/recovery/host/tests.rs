@@ -84,11 +84,13 @@ struct Fake {
     tables: Memory,
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     journals: RefCell<BTreeMap<String, Journal>>,
+    cached: RefCell<BTreeMap<String, Vec<u8>>>,
     journal_reads: Cell<usize>,
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
-    /// Bytes the next conditional replacement leaves behind before failing.
+    /// Bytes the next write leaves behind before failing.
     torn: RefCell<Option<Vec<u8>>>,
+    competing_create: RefCell<Option<Result<Vec<u8>, Error>>>,
 }
 
 impl Fake {
@@ -103,11 +105,23 @@ impl Fake {
                     .collect(),
             ),
             journals: RefCell::default(),
+            cached: RefCell::default(),
             journal_reads: Cell::default(),
             log: RefCell::default(),
             ids: Cell::new(0),
             torn: RefCell::default(),
+            competing_create: RefCell::default(),
         }
+    }
+
+    fn write_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+        let mut files = self.files.borrow_mut();
+        if let Some(torn) = self.torn.borrow_mut().take() {
+            files.insert(path.into(), torn);
+            return Err(Error::Invalid("interrupted write".into()));
+        }
+        files.insert(path.into(), bytes.to_vec());
+        Ok(())
     }
 
     fn text(&self, path: &str) -> Option<String> {
@@ -176,8 +190,8 @@ impl sync_platform::VaultContent for Fake {
     async fn hash_file(&self, path: &str, _: f64, _: &()) -> Result<String, Error> {
         Ok(sha256(&self.read(path).await?))
     }
-    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool, Error> {
-        Ok(true)
+    fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool, Error> {
+        Ok(path.ends_with(".md"))
     }
 }
 impl Host for Fake {
@@ -244,7 +258,12 @@ impl Host for Fake {
         if files.contains_key(path) {
             return Ok(false);
         }
-        files.insert(path.into(), bytes.clone());
+        if let Some(saved) = self.competing_create.borrow_mut().take() {
+            files.insert(path.into(), saved?);
+            return Ok(false);
+        }
+        drop(files);
+        self.write_bytes(path, bytes)?;
         Ok(true)
     }
     fn creates_atomically(&self) -> bool {
@@ -257,21 +276,15 @@ impl Host for Fake {
         bytes: &Vec<u8>,
     ) -> Result<bool, Error> {
         self.record(format!("replace {path}"));
-        let mut files = self.files.borrow_mut();
-        if files.get(path) != Some(expected) {
+        if self.files.borrow().get(path) != Some(expected) {
             return Ok(false);
         }
-        if let Some(torn) = self.torn.borrow_mut().take() {
-            files.insert(path.into(), torn);
-            return Err(Error::Invalid("interrupted write".into()));
-        }
-        files.insert(path.into(), bytes.clone());
+        self.write_bytes(path, bytes)?;
         Ok(true)
     }
     async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<(), Error> {
         self.record(format!("write {path}"));
-        self.files.borrow_mut().insert(path.into(), bytes.clone());
-        Ok(())
+        self.write_bytes(path, bytes)
     }
     async fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
         self.record(format!("rename {from} {to}"));
@@ -322,10 +335,18 @@ impl Host for Fake {
         self.journals.borrow_mut().remove(id);
         Ok(())
     }
-    async fn cached(&self, _: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
-        Ok(None)
+    async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
+        Ok(self
+            .cached
+            .borrow()
+            .get(id)
+            .cloned()
+            .map(|bytes| (None, bytes)))
     }
-    async fn cache(&self, blob_id: &str, _: &str, _: &Vec<u8>, _: &str) -> Result<(), Error> {
+    async fn cache(&self, blob_id: &str, _: &str, bytes: &Vec<u8>, _: &str) -> Result<(), Error> {
+        self.cached
+            .borrow_mut()
+            .insert(blob_id.into(), bytes.clone());
         self.record(format!("cache {blob_id}"));
         Ok(())
     }
@@ -371,7 +392,12 @@ fn download_plan() -> Value {
 
 /// Journals and installs the remote text over `note.md`.
 fn install_remote(host: &Fake) -> Result<(), Error> {
-    let plan = download_plan();
+    install_at(host, "note.md", true)
+}
+
+fn install_at(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
+    let mut plan = download_plan();
+    plan["finalPath"] = json!(path);
     let bytes = REMOTE.as_bytes().to_vec();
     let ciphertext = run(host.cipher.encrypt_blob(&bytes, "remote")).unwrap();
     let expected = sha256(BASE.as_bytes());
@@ -384,9 +410,9 @@ fn install_remote(host: &Fake) -> Result<(), Error> {
             ciphertext: Some(&ciphertext),
         },
         InstallPlan {
-            expected: Some(&expected),
+            expected: replace.then_some(expected.as_str()),
             pending: None,
-            text: true,
+            text: path.ends_with(".md"),
             merge_source: None,
             local_path: None,
         },
@@ -600,6 +626,80 @@ fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
     assert_eq!(host.journal_reads.get(), reads + 2);
     assert_eq!(host.files.borrow()["note.md"], torn);
     assert_eq!(host.files.borrow().len(), 1);
+}
+
+#[test]
+fn corrupted_target_keeps_the_partial_file_and_journal() {
+    for (path, message) in [
+        ("note.md", "Cannot recover download: content hash mismatch."),
+        (
+            "picture.bin",
+            "Interrupted write has an invalid content hash.",
+        ),
+    ] {
+        let host = Fake::new(&[]);
+        let torn = REMOTE.as_bytes()[..7].to_vec();
+        *host.torn.borrow_mut() = Some(torn.clone());
+        assert_eq!(
+            install_at(&host, path, false),
+            Err(Error::Invalid("interrupted write".into()))
+        );
+        {
+            let mut entries = host.journals.borrow_mut();
+            let (intent, _, target) = entries.get_mut("note").unwrap();
+            let Intent::Download(intent) = intent else {
+                panic!("expected download")
+            };
+            // Text downloads can reference the cached blob instead of embedding it.
+            if path.ends_with(".md") {
+                host.cached
+                    .borrow_mut()
+                    .insert(intent.target.blob_id.clone(), target.take().unwrap());
+            }
+            intent.target.hash = sha256(b"different");
+        }
+        let before = host.logged();
+        let journals = Journals::new(host);
+        let result = run(crate::recovery::recover(
+            &Coordinator::default(),
+            &NoOwners,
+            &&journals,
+        ));
+        assert_eq!(result, Err(Error::Invalid(message.into())));
+        assert_eq!(journals.host.files.borrow().len(), 1);
+        assert_eq!(journals.host.files.borrow()[path], torn);
+        assert!(journals.host.journals.borrow().contains_key("note"));
+        assert_eq!(journals.host.logged(), before);
+    }
+}
+
+#[test]
+fn binary_replay_survives_another_interruption_or_an_independent_save() {
+    let path = "picture.bin";
+    for saved in [None, Some(vec![0, 255, 1])] {
+        let host = Fake::new(&[(path, BASE)]);
+        *host.torn.borrow_mut() = Some(REMOTE.as_bytes()[..7].to_vec());
+        assert_eq!(
+            install_at(&host, path, true),
+            Err(Error::Invalid("interrupted write".into()))
+        );
+        *host.competing_create.borrow_mut() = Some(
+            saved
+                .clone()
+                .ok_or_else(|| Error::Invalid("lost power".into())),
+        );
+        let journals = Journals::new(host);
+        let state = Coordinator::default();
+        let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals));
+        assert!(recover().is_err());
+        assert!(journals.host.journals.borrow().contains_key("note"));
+        recover().unwrap();
+        assert_eq!(
+            journals.host.files.borrow()[path],
+            saved.as_deref().unwrap_or(REMOTE.as_bytes())
+        );
+        assert!(journals.host.journals.borrow().is_empty());
+    }
 }
 
 #[test]

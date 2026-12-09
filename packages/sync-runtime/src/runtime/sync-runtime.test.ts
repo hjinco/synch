@@ -190,26 +190,6 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it("rejects a stale scan before saving hashes to a reattached store", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("note.md", "local");
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    try {
-      const read = vault.readBytes.bind(vault);
-      vi.spyOn(vault, "readBytes").mockImplementationOnce(async path => {
-        syncRuntime.detachStore();
-        syncRuntime.setStore(store);
-        return read(path);
-      });
-      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Sync store changed during local work.");
-      expect(await store.listDirtyEntries()).toEqual([]);
-      await expect(syncRuntime.reconcileOnce()).resolves.toMatchObject({ filesQueuedForUpsert: 1 });
-    } finally {
-      await syncRuntime.dispose();
-    }
-  });
-
   it.for([true, false])("recovers a missing confirmation without repeating the restore (auto sync=%s)", async (auto, { store }) => {
     useTestTimers();
     const vault = new InMemoryVaultAdapter();

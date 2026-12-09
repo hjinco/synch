@@ -69,6 +69,15 @@ async function fixture(path: string, create = false, contentRuntime = createTest
     store,
     adapter,
     service: () => testPull(deps),
+    async interruptDownload() {
+      const interrupt = async () => {
+        adapter.files.set(path, encode(partial));
+        throw new Error("interrupted write");
+      };
+      if (create) vi.spyOn(adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
+      else vi.spyOn(adapter, "writeText").mockImplementationOnce(interrupt);
+      await expect(testPull(deps).pullOnce(singlePageSession(3, [commit]))).rejects.toThrow("interrupted write");
+    },
     recorder: testEvents(deps),
     session: () => singlePageSession(3, [commit]),
   };
@@ -124,11 +133,7 @@ describe("interrupted download recovery", () => {
     const runtime = createTestContentRuntime({ maxBytesInFlight: 1024 });
     const incoming = remote + "x".repeat(chunkBytes);
     const t = await fixture("picture.bin", true, runtime, incoming);
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async path => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
+    await t.interruptDownload();
     const get = vi.spyOn(t.store.textMerges, "get");
     const held = await runtime.reserve(1);
     const recovery = t.service().recoverPendingWrites();
@@ -146,11 +151,7 @@ describe("interrupted download recovery", () => {
   it.each(["store", "rules"])("leaves the journal for retry if the %s changes during replay", async change => {
     const path = "note.md";
     const t = await fixture(path, true);
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
+    await t.interruptDownload();
     const journal = await t.store.textMerges.get("entry");
     expect(journal?.kind).toBe("download");
 
@@ -188,24 +189,6 @@ describe("interrupted download recovery", () => {
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
   });
 
-  it("updates a read-only replica without replaying or creating write journals", async () => {
-    const path = "note.md";
-    const t = await fixture(path);
-    t.adapter.files.set(path, encode(local));
-    const recover = vi.fn(async () => {});
-    Object.assign(t.adapter, { recoverInterruptedWrites: recover });
-    const journalWrite = vi.spyOn(t.store.textMerges, "put");
-
-    await t.service().pullOnlyOnce(t.session());
-
-    expect(recover).not.toHaveBeenCalled();
-    expect(journalWrite).not.toHaveBeenCalled();
-    expect(t.adapter.text(path)).toBe(remote);
-    expect(t.adapter.conflictPaths()).toEqual([]);
-    expect(await t.store.listDirtyEntries()).toEqual([]);
-    expect(await t.store.getCursor()).toBe(3);
-  });
-
   it.each(["create", "update", "remote-text"])(
     "recovers a truncated Markdown %s before a scan or push",
     async (kind) => {
@@ -215,13 +198,7 @@ describe("interrupted download recovery", () => {
         t.adapter.files.set(path, encode(local));
         await t.recorder.edit(path, encode(local));
       }
-      const interrupt = async () => {
-        t.adapter.files.set(path, encode(partial));
-        throw new Error("interrupted write");
-      };
-      if (kind === "create") vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
-      else vi.spyOn(t.adapter, "writeText").mockImplementationOnce(interrupt);
-      await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
+      await t.interruptDownload();
       expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
 
       const restarted = t.service();
@@ -239,27 +216,6 @@ describe("interrupted download recovery", () => {
       expect(await t.store.listDirtyEntries()).toEqual([]);
     },
   );
-
-  it.each([
-    ["note.md", "Cannot recover download: content hash mismatch."],
-    ["picture.bin", "Interrupted write has an invalid content hash."],
-  ])("keeps the file and journal when recovered bytes fail verification for %s", async (path, message) => {
-    const t = await fixture(path, true);
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted write");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
-    const intent = await t.store.textMerges.get("entry");
-    if (intent?.kind !== "download") throw new Error("Expected a download journal");
-    const invalid = { ...intent, target: { ...intent.target, hash: await hashText("different") } };
-    await t.store.textMerges.put(invalid);
-
-    await expect(t.service().recoverPendingWrites()).rejects.toThrow(message);
-    expect(t.adapter.text(path)).toBe(partial);
-    expect(t.adapter.conflictPaths()).toEqual([]);
-    expect(await t.store.textMerges.get("entry")).toEqual(invalid);
-  });
 
   it("backs up a large desktop attachment without a whole plaintext read and preserves a concurrent edit", async () => {
     const directory = await fs.mkdtemp(join(tmpdir(), "synch-backup-"));
@@ -294,11 +250,7 @@ describe("interrupted download recovery", () => {
   it("recovers a legacy Base64 download journal", async () => {
     const path = "picture.bin";
     const t = await fixture(path, true);
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted write");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
+    await t.interruptDownload();
     const intent = await t.store.textMerges.get("entry");
     if (intent?.kind !== "download" || !(intent.target.ciphertext instanceof Uint8Array)) {
       throw new Error("Expected binary recovery ciphertext");
@@ -311,38 +263,11 @@ describe("interrupted download recovery", () => {
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
   });
 
-  it.each(["interrupt", "save"])("preserves a binary recovery competing with another %s", async (action) => {
-    const path = "picture.bin";
-    const t = await fixture(path);
-    vi.spyOn(t.adapter, "writeBinary").mockImplementationOnce(async (path) => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted write");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
-    const saved = encode("my independent binary edit");
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
-      expect(t.adapter.files.has(path)).toBe(false);
-      if (action === "interrupt") throw new Error("lost power");
-      t.adapter.files.set(path, saved);
-      return false;
-    });
-    await expect(t.service().recoverPendingWrites()).rejects.toThrow();
-    expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
-    await t.service().recoverPendingWrites();
-    expect(t.adapter.files.get(path)).toEqual(action === "interrupt" ? encode(remote) : saved);
-    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
-    expect(await t.store.listDirtyEntries()).toEqual([]);
-  });
-
   it("repairs a partial file at its new name before queueing the rename", async () => {
     const path = "note.md";
     const renamed = "renamed.md";
     const t = await fixture(path);
-    vi.spyOn(t.adapter, "writeText").mockImplementationOnce(async () => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted write");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
+    await t.interruptDownload();
     await t.adapter.rename(path, renamed);
     await t.recorder.rename(path, renamed, await t.adapter.readBytes(renamed));
 

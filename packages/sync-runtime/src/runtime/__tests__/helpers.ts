@@ -1,5 +1,5 @@
 import { onTestFinished } from "vitest";
-import { testPush, type PushDeps } from "../../test-support/operations";
+import { testPush, testScan, type PushDeps, type ScanDeps } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { testSession } from "../../test-support/remote/realtime-session";
@@ -9,6 +9,23 @@ import {
   type CommitMutationsResult,
   type SyncRealtimeSession,
 } from "../../realtime-contracts";
+
+export function localFile(path: string, bytes: Uint8Array) {
+  return { path, mtime: 10, size: bytes.byteLength, readBytes: async () => bytes };
+}
+
+export function createScan(
+  store: NonNullable<ReturnType<ScanDeps["getSyncStore"]>>,
+  options: Partial<ScanDeps> = {},
+) {
+  return testScan({
+    getSyncStore: () => store,
+    getRemoteVaultKey: () => TEST_VAULT_KEY,
+    contentRuntime: createTestContentRuntime(),
+    scanner: { listFiles: async () => [] },
+    ...options,
+  });
+}
 
 export function createPushSession(
   commitMutation: SyncRealtimeSession["commitMutation"],

@@ -9,7 +9,10 @@ use std::{
 
 #[derive(Default)]
 struct Vault {
-    log: Log,
+    log: std::rc::Rc<Log>,
+    disabled: HashSet<String>,
+    excluded_aliases: HashSet<String>,
+    fail_lookup: bool,
     files: Vec<(String, f64)>,
     entries: Vec<Entry>,
     excluded: HashSet<String>,
@@ -19,7 +22,7 @@ struct Vault {
     defer_first: Cell<bool>,
     fail_second: bool,
     fail_commit: bool,
-    finish: Cell<bool>,
+    finish: std::rc::Rc<Cell<bool>>,
 }
 impl Logged for Vault {
     fn log(&self) -> &Log {
@@ -61,7 +64,7 @@ impl Scan for Vault {
             .collect())
     }
     fn included(&self, p: &str) -> Result<bool> {
-        Ok(!self.excluded.contains(p))
+        Ok(!self.excluded.contains(p) && !self.disabled.contains(p))
     }
     fn device(&self, p: &str) -> Result<bool> {
         Ok(self.excluded.contains(p))
@@ -69,13 +72,20 @@ impl Scan for Vault {
     fn fold(&self, p: &str) -> Result<String> {
         Ok(p.to_lowercase())
     }
-    async fn excluded_alias(&self, _: &str) -> Result<Option<Exclusion>> {
-        Ok(Some(Exclusion::Rule(false)))
+    async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>> {
+        Ok(Some(if self.excluded_aliases.contains(path) {
+            Exclusion::Storage(true)
+        } else {
+            Exclusion::Rule(false)
+        }))
     }
     async fn hidden(&self, p: &str) -> Result<bool> {
         Ok(self.hidden.contains(p))
     }
     async fn lookup(&self, p: &str) -> Result<Option<Listed>> {
+        if self.fail_lookup {
+            return Err("storage unavailable");
+        }
         Ok(self.lookup.get(p).map(|path| Listed {
             handle: 999,
             path: path.clone(),
@@ -144,7 +154,7 @@ fn vault(files: &[&str], entries: Vec<Entry>) -> Vault {
 }
 fn options(v: &Vault) -> Options {
     Options {
-        lookup: !v.lookup.is_empty(),
+        lookup: v.fail_lookup || !v.lookup.is_empty(),
         aliases: true,
         exclusions: !v.hidden.is_empty(),
         concurrency: 2,
@@ -161,6 +171,8 @@ fn run(v: &Vault) -> Summary {
     .unwrap()
     .unwrap()
 }
+
+mod paths;
 
 #[test]
 fn skips_only_matching_live_stats_and_refreshes_fractional_changes() {

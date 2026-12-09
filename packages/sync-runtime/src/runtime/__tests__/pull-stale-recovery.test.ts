@@ -18,6 +18,14 @@ import {
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 
+async function pendingNote(store: SyncStore, base: string, local: string) {
+  await seedPendingEdit(store, base, await hashText(local), {
+    entryId: "note", path: "note.md", baseBlobId: "base", localBlobId: "local", createdAt: 1,
+  });
+  await store.setCursor(100);
+  return createVaultAdapter({ "note.md": local, "other.md": "keep me" });
+}
+
 // The ordinary pull is already caught up. Only a targeted request can see
 // the revision that the server rejected the local edit against.
 async function syncStale(
@@ -64,15 +72,7 @@ describe("stale revisions through the live sync session", () => {
     const local = "Title\n\nlocal line\n";
     const remote =
       kind === "merge" ? "Remote title\n\noriginal line\n" : "Title\n\nconflicting remote line\n";
-    const vault = createVaultAdapter({ "note.md": local, "other.md": "keep me" });
-    await seedPendingEdit(store, base, await hashText(local), {
-      entryId: "note",
-      path: "note.md",
-      baseBlobId: "base",
-      localBlobId: "local",
-      createdAt: 1,
-    });
-    await store.setCursor(100);
+    const vault = await pendingNote(store, base, local);
     const change = await remoteCommit({
       cursor: 90,
       entryId: "note",
@@ -130,15 +130,7 @@ describe("stale revisions through the live sync session", () => {
   });
 
   it("reports an older recovery snapshot and keeps the local edit queued", async ({ store }) => {
-    const vault = createVaultAdapter({ "note.md": "local" });
-    await seedPendingEdit(store, "base", await hashText("local"), {
-      entryId: "note",
-      path: "note.md",
-      baseBlobId: "base",
-      localBlobId: "local",
-      createdAt: 1,
-    });
-    await store.setCursor(100);
+    const vault = await pendingNote(store, "base", "local");
     const pending = await store.getDirtyEntryMutation("note");
     const { errors } = await syncStale(
       store,

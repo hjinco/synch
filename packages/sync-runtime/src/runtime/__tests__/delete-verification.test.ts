@@ -2,18 +2,17 @@ import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { createReconcileService, localFile, scanFiles } from "./reconcile-helpers";
 import { observePath } from "./event-helpers";
 import { SyncStateChangedError } from "../../errors";
-import { createPushService, createPushSession } from "./helpers";
-import { getLocalStateByPath, markEntryClean } from "../../test-support/entries";
+import { createPushService, createPushSession, createScan, localFile } from "./helpers";
+import { getLocalStateByPath } from "../../test-support/entries";
 
 it("defers only the delete whose folder becomes excluded during verification", async ({ store }) => {
   const path = "private/photo.jpg";
   for (const [id, name] of [["photo", path], ["other", "other.jpg"]] as const) {
     await store.upsertEntry(syncedEntry({ ...testFile(id, name), revision: 2, hash: "old" }));
   }
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+  await createScan(store).reconcileOnce();
   let excluded = false;
   const lookupFile = vi.fn(async () => null).mockImplementationOnce(async () => {
     excluded = true;
@@ -40,7 +39,7 @@ it("defers only the delete whose folder becomes excluded during verification", a
 it("holds an upsert if its folder becomes excluded while staging the blob", async ({ store }) => {
   const bytes = encodeUtf8("photo");
   const path = "private/photo.jpg";
-  await createReconcileService(store, { scanner: scanFiles(localFile(path, bytes)) }).reconcileOnce();
+  await createScan(store, { scanner: { listFiles: async () => [localFile(path, bytes)] } }).reconcileOnce();
   let excluded = false;
   const push = createPushService(store, {
     fileRules: { excludedFolders: ["Private"] },
@@ -60,7 +59,7 @@ it("rechecks a queued deletion and restores an unlisted file without dropping ot
   const bytes = encodeUtf8("restored");
   let restored = false;
   const lookupFile = async (name: string) => restored && name === path ? localFile(path, bytes) : null;
-  const scan = createReconcileService(store, { scanner: { ...scanFiles(), lookupFile } });
+  const scan = createScan(store, { scanner: { listFiles: async () => [], lookupFile } });
   for (const [id, name] of [["restored", path], ["gone", "gone.jpg"]] as const) {
     await store.upsertEntry(syncedEntry({ ...testFile(id, name), revision: 2, hash: "old" }));
   }
@@ -88,38 +87,10 @@ it("rechecks a queued deletion and restores an unlisted file without dropping ot
   expect(committed).toEqual(["entry-gone", "entry-restored"]);
 });
 
-it("leaves the delete pending when verification fails and retries after storage recovers", async ({ store }) => {
-  await store.upsertEntry(syncedEntry({ ...testFile("photo", "photo.jpg"), revision: 2, hash: "old" }));
-  const scan = createReconcileService(store, { scanner: scanFiles() });
-  await scan.reconcileOnce();
-  const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-photo", revision: 3 }));
-  const session = createPushSession(commit);
-  const lookupFile = vi.fn(async () => null).mockRejectedValueOnce(new Error("storage unavailable"));
-  const push = createPushService(store, { lookupFile, scan: scan.deps });
-  await expect(push.pushNow(session)).rejects.toThrow("storage unavailable");
-  expect(commit).not.toHaveBeenCalled();
-  expect(await store.getDirtyEntryMutation("entry-photo")).toMatchObject({ op: "delete" });
-  await push.pushNow(session);
-  expect(commit).toHaveBeenCalledTimes(1);
-});
-
-it("never commits a delete superseded during verification, even in a delete-only batch", async ({ store }) => {
-  await store.upsertEntry(syncedEntry({ ...testFile("photo", "photo.jpg"), revision: 2, hash: "old" }));
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
-  const commit = vi.fn(async () => { throw new Error("unexpected commit"); });
-  const session = createPushSession(commit);
-  const batch = vi.spyOn(session, "commitMutations");
-  const push = createPushService(store, {
-    lookupFile: async () => { await markEntryClean(store, "entry-photo"); return null; },
-  });
-  await push.pushNow(session);
-  expect(batch).not.toHaveBeenCalled();
-});
-
 it.for(["reused.jpg", "Reused.jpg"])("allows deleting the old entry when a different tracked file owns %s", async (replacement, { store }) => {
   const path = "reused.jpg";
   await store.upsertEntry(syncedEntry({ ...testFile("old", path), revision: 2, hash: "old" }));
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+  await createScan(store).reconcileOnce();
   await store.upsertEntry(syncedEntry({ ...testFile("replacement", replacement), revision: 1, hash: "replacement" }));
   const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-old", revision: 3 }));
   const push = createPushService(store, {
@@ -139,12 +110,12 @@ it("protects a restored file when a differently capitalized path belongs to a se
   const other = "Photo.jpg";
   const bytes = encodeUtf8("restored");
   await store.upsertEntry(syncedEntry({ ...testFile("old", path), revision: 2, hash: "old" }));
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+  await createScan(store).reconcileOnce();
   await store.upsertEntry(syncedEntry({ ...testFile("other", other), revision: 1, hash: await hashBytes(bytes) }));
   const lookupFile = async (name: string) => localFile(name, bytes);
   const areSameFilePaths = async () => false;
-  const scan = createReconcileService(store, {
-    scanner: { ...scanFiles(localFile(other, bytes)), lookupFile, areSameFilePaths },
+  const scan = createScan(store, {
+    scanner: { listFiles: async () => [localFile(other, bytes)], lookupFile, areSameFilePaths },
   });
   const push = createPushService(store, {
     fileReader: { readBytes: async () => bytes, areSameFilePaths },
@@ -158,29 +129,10 @@ it("protects a restored file when a differently capitalized path belongs to a se
   expect(await getLocalStateByPath(store, other)).toMatchObject({ entryId: "entry-other" });
 });
 
-it("invalidates an earlier delete if its path changes while checking the rest of the batch", async ({ store }) => {
-  for (const id of ["one", "two"]) {
-    await store.upsertEntry(syncedEntry({ ...testFile(id), revision: 2, hash: "old" }));
-  }
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
-  let first: string | undefined;
-  const push = createPushService(store, {
-    lookupFile: async path => {
-      if (first) await observePath(store, first);
-      else first = path;
-      return null;
-    },
-  });
-  const session = createPushSession(async () => { throw new Error("unexpected commit"); });
-  const batch = vi.spyOn(session, "commitMutations");
-  await expect(push.pushNow(session)).rejects.toBeInstanceOf(SyncStateChangedError);
-  expect(batch).not.toHaveBeenCalled();
-});
-
 it("keeps the delete watch across the async return from verification to dispatch", async ({ store }) => {
   const file = testFile("deleted");
   await store.upsertEntry(syncedEntry({ ...file, revision: 2, hash: "old" }));
-  await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
+  await createScan(store).reconcileOnce();
   let verifying = false;
   let change: Promise<void> | undefined;
   const push = createPushService(store, {
