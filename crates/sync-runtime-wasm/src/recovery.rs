@@ -23,7 +23,7 @@ use crate::{
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = VaultFiles, extends = Files, extends = crate::crypto::KeySource, typescript_type = "import('./host/journal').RecoveryHost")]
+    #[wasm_bindgen(extends = VaultFiles, extends = Files, extends = crate::crypto::KeySource)]
     #[derive(Clone)]
     pub type RecoveryHost;
     #[wasm_bindgen(method, catch)]
@@ -54,7 +54,7 @@ extern "C" {
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
     fn restore_files(this: &RecoveryHost) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
+    #[wasm_bindgen(method, catch, js_name=hidden)]
     fn excluded(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = journalIds)]
     fn journal_ids(this: &RecoveryHost, store: &Store) -> Result<Promise, JsValue>;

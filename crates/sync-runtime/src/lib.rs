@@ -51,17 +51,13 @@ pub fn safe_integer<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u64, D
     Ok(n)
 }
 
-/// A positive count from a host setting. Non-finite or smaller values, which
-/// JSON may carry as null, fall back to `FALLBACK`.
-pub fn host_count<'de, D: serde::Deserializer<'de>, const FALLBACK: usize>(
-    value: D,
-) -> Result<usize, D::Error> {
-    Ok(
-        match <Option<f64> as serde::Deserialize>::deserialize(value)? {
-            Some(n) if n.is_finite() && n >= 1.0 => n.min(f64::from(u32::MAX)) as usize,
-            _ => FALLBACK,
-        },
-    )
+/// Preserve omitted defaults separately from invalid explicit settings.
+fn host_count(value: Option<f64>, default: usize, invalid: usize) -> usize {
+    match value {
+        None => default,
+        Some(n) if n.is_finite() && n >= 1.0 => n.min(f64::from(u32::MAX)) as usize,
+        Some(_) => invalid,
+    }
 }
 
 #[cfg(test)]

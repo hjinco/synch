@@ -18,7 +18,7 @@ extern "C" {
     #[wasm_bindgen(extends = VaultFiles, extends = Files)]
     #[derive(Clone)]
     pub type ContentHost;
-    #[wasm_bindgen(method, catch)]
+    #[wasm_bindgen(method, catch, js_name=downloadTransfer)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn download(

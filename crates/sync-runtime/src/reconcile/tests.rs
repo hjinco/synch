@@ -525,18 +525,9 @@ fn rejects_a_snapshot_invalidated_by_rules_or_store_changes_and_accepts_a_fresh_
 
 #[test]
 fn hash_workers_default_floor_and_fall_back_to_one() {
-    let options = |extra: serde_json::Value| {
-        let mut value = serde_json::json!({"lookup": false, "aliases": false, "exclusions": false});
-        value
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        serde_json::from_value::<super::service::Options>(value)
-            .unwrap()
-            .concurrency
-    };
-    assert_eq!(options(serde_json::json!({})), 8);
-    assert_eq!(options(serde_json::json!({"concurrency": 3.7})), 3);
-    assert_eq!(options(serde_json::json!({"concurrency": null})), 1);
-    assert_eq!(options(serde_json::json!({"concurrency": 0})), 1);
+    let workers = |n| super::Options::new(false, false, false, n).concurrency;
+    assert_eq!(workers(None), 8);
+    assert_eq!(workers(Some(3.7)), 3);
+    assert_eq!(workers(Some(f64::INFINITY)), 1);
+    assert_eq!(workers(Some(0.0)), 1);
 }

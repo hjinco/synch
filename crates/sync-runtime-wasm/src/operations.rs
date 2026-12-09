@@ -3,7 +3,8 @@ mod scan;
 use crate::rules::path as valid;
 use crate::{connection::Io, local::encode, scheduler::Run};
 use js_sys::{JsString, Promise};
-use scan::{Scan, ScanResult};
+pub(crate) use scan::Scan;
+use scan::ScanResult;
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
@@ -29,15 +30,11 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn scan(this: &Io) -> Scan;
-    #[wasm_bindgen(method, getter)]
     fn app(this: &Io) -> crate::app::App;
     #[wasm_bindgen(method, catch)]
     fn scanning(this: &Io, active: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Io) -> JsValue;
-    #[wasm_bindgen(method, getter)]
-    fn config(this: &Io) -> crate::config::Io;
 }
 
 #[wasm_bindgen]
@@ -60,6 +57,7 @@ impl SyncRuntime {
             connections: Default::default(),
             engine: engine.clone(),
             app,
+            vault: io.vault(),
             io,
         };
         session.replace(Some(run));
@@ -216,7 +214,7 @@ impl Run {
         let host = self.io.clone();
         let work = self.local(false, async |runtime| {
             let state = runtime.state()?;
-            runtime.io.scan().run(runtime, &state).await
+            Scan::from(runtime.vault.clone()).run(runtime, &state).await
         });
         Ok(async move {
             let result = work.await;
@@ -248,17 +246,19 @@ impl Runtime for Run {
         let Some(store) = self.engine.store() else {
             return Ok(());
         };
-        if let Some(pull) = self.io.pull_host() {
-            let operation = crate::rules::Policy::new(self, store.deferred_files().is_some());
-            self.replay_writes(&operation, pull.recovery(), &store, &self.state()?)
-                .await?;
-        }
-        Ok(())
+        let operation = crate::rules::Policy::new(self, store.deferred_files().is_some());
+        self.replay_writes(
+            &operation,
+            self.vault.clone().into(),
+            &store,
+            &self.state()?,
+        )
+        .await
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
         self.clone()
             .local(false, async |runtime| {
-                crate::config::restore(runtime, runtime.io.config(), ids).await
+                crate::config::restore(runtime, runtime.vault.clone().into(), ids).await
             })
             .await
     }

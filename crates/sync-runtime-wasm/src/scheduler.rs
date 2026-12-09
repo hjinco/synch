@@ -30,10 +30,6 @@ extern "C" {
     fn retry_base(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method,getter,js_name=retryMax)]
     fn retry_max(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method, getter, js_name=pull)]
-    pub(crate) fn pull_host(this: &Io) -> Option<crate::pull::Host>;
-    #[wasm_bindgen(method, getter, js_name=push)]
-    fn push_host(this: &Io) -> crate::push::PushHost;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -59,6 +55,7 @@ pub(crate) struct Run {
     pub(crate) connections: Rc<crate::connection::Lifetimes>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) app: crate::app::App,
+    pub(crate) vault: crate::platform::Vault,
     pub(crate) io: Io,
 }
 
@@ -191,9 +188,7 @@ impl Run {
                     store.deferred_files().is_some(),
                     mode,
                     |policy| {
-                        self.io
-                            .pull_host()
-                            .ok_or_else(|| js_sys::Error::new("Pull host is not configured"))?
+                        crate::pull::Host::from(self.vault.clone())
                             .start(policy, store, session, activity)
                     },
                 )
@@ -220,10 +215,15 @@ impl Driver for Run {
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
         self.activity(ActivityKind::Push, async |activity| {
-            self.io
-                .push_host()
-                .execute(self, session, activity, priority, run)
-                .await
+            crate::push::PushHost::execute(
+                self.vault.as_ref(),
+                self,
+                session,
+                activity,
+                priority,
+                run,
+            )
+            .await
         })
         .await
     }

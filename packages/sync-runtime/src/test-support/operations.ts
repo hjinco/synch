@@ -1,9 +1,8 @@
 import type { SyncRealtimeSession } from "./remote/session-contracts";
-import { createVaultAdapter } from "./memory/recording-vault";
+import { keySource } from "../crypto/web-crypto";
 import { testSession } from "./remote/realtime-session";
-import { pushHost, type PushDeps as Uploads } from "../host/uploads";
-import { pullHost, type PullDeps as Downloads } from "../host/downloads";
-import { scanHost, type ScanDeps as Scan } from "../host/local";
+import { uploadFixture, downloadFixture, type PushDeps as Uploads, type PullDeps as Downloads } from "./vault";
+import { listing, type ScanDeps as Scan } from "../host/local";
 import type { SyncStore } from "../store/ports";
 import { scheduledRuntime, pushNow, type Pipeline, type LoopHooks } from "./scheduler";
 import { attachTestStore, testSessionRuntime, testSelection, type TestSelection } from "./platform";
@@ -11,16 +10,13 @@ import { attachTestStore, testSessionRuntime, testSelection, type TestSelection 
 type WithStore<T> = T & TestSelection & { getSyncStore(): SyncStore | null };
 export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">;
 export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">;
-export type ScanDeps = WithStore<Scan>;
+export type ScanDeps = WithStore<Scan> & { getRemoteVaultKey(): Uint8Array };
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
 function replayJournal(store: SyncStore, pipeline: Pipeline) {
   const ops = testSessionRuntime(pipeline);
   ops.setStore(store);
-  return ops.handleLocalChange({
-    localOnly: false,
-    open: () => { throw new Error("Unexpected event"); },
-  }, { operation: "delete", path: "" }, () => false);
+  return ops.handleLocalChange({ operation: "delete", path: "" }, () => false);
 }
 
 type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;
@@ -64,14 +60,7 @@ async function runSync(
 }
 
 export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
-  const push = pushHost(deps);
-  const pull = pullHost({
-    getSyncToken: deps.getSyncToken,
-    getRemoteVaultKey: deps.getRemoteVaultKey,
-    contentRuntime: deps.contentRuntime,
-    vaultAdapter: createVaultAdapter(),
-    blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
-  });
+  const vault = { ...uploadFixture(deps), ...(deps.scan && listing(deps.scan)) };
   function openLoop(session: SyncRealtimeSession, hooks: Hooks) {
     return sessionLoop(deps.getSyncStore(), () => ({
       maxFileSizeBytes: session.maxFileSizeBytes,
@@ -80,8 +69,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       commitMutations: batch => session.commitMutations(batch),
       listEntryStates: request => session.listEntryStates(request),
     }), {
-      ...(deps.scan && { scan: scanHost(deps.scan) }),
-      ...testSelection(deps, deps.lookupFile), push, pull,
+      ...testSelection(deps, deps.lookupFile), vault,
       contentRuntime: deps.contentRuntime,
     }, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
   }
@@ -95,14 +83,12 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 }
 
 export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
-  const pull = pullHost(deps);
-  const pipeline = { ...testSelection(deps), pull, contentRuntime: deps.contentRuntime };
+  const vault = { ...downloadFixture(deps), ...(deps.scan && listing(deps.scan)) };
+  const pipeline = { ...testSelection(deps), vault, contentRuntime: deps.contentRuntime };
   type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
   function openLoop(session: Session, hooks: Hooks) {
-    return sessionLoop(deps.getSyncStore(), () => session, {
-      ...pipeline, ...(deps.scan && { scan: scanHost(deps.scan) }),
-    }, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
+    return sessionLoop(deps.getSyncStore(), () => session, pipeline, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
   }
 
   return {
@@ -138,7 +124,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
 export function testScan(deps: ScanDeps) {
   const ops = testSessionRuntime({
     contentRuntime: deps.contentRuntime,
-    scan: scanHost(deps),
+    vault: { ...keySource(deps), ...listing(deps) },
     ...testSelection(deps, deps.scanner.lookupFile?.bind(deps.scanner)),
   });
   return {

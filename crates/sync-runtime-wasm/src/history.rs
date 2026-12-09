@@ -1,6 +1,6 @@
 use crate::rules::path as valid;
 use crate::{
-    connection::{Io as Connection, Socket},
+    connection::Socket,
     crypto::SyncCipher,
     local::{decode, encode},
     operations::SyncRuntime,
@@ -14,12 +14,9 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./host/remote').HistoryIO")]
+    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = crate::blob::BlobFetch)]
+    #[derive(Clone)]
     pub type Host;
-    #[wasm_bindgen(method, getter, js_name=history)]
-    fn history_host(this: &Connection) -> Host;
-    #[wasm_bindgen(method, getter)]
-    fn blobs(this: &Host) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
     fn text(this: &Host, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name=String,catch)]
@@ -32,10 +29,10 @@ pub(crate) struct Io {
     cipher: crate::crypto::OperationCipher,
 }
 
-impl Connection {
+impl Run {
     pub(crate) fn history(&self) -> Io {
         Io {
-            host: self.history_host(),
+            host: self.vault.clone().into(),
             cipher: Default::default(),
         }
     }
@@ -229,11 +226,11 @@ async fn render(run: &Run, io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
     else {
         return encode(&plan);
     };
-    let js = io.host.blobs();
+    let js = crate::blob::BlobFetch::from(io.host.clone());
     let fetch = crate::blob::JsFetch {
         transfers: run.transfers.clone(),
         cipher: io.cipher()?,
-        authorization: js.authorize()?,
+        authorization: js.authorize("download")?,
         js,
     };
     let mismatch = "Version preview hash does not match metadata.";
@@ -275,7 +272,7 @@ impl SyncRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
     ) -> Promise {
         self.session_promise(async move |run| {
-            let io = run.io.history();
+            let io = run.history();
             let path = valid(&path)?;
             encode(
                 &list_versions(
@@ -299,7 +296,7 @@ impl SyncRuntime {
     ) -> Result<JsValue, JsValue> {
         let path = valid(&path)?;
         let run = self.run()?;
-        let io = run.io.history();
+        let io = run.history();
         let entry = active(io.store(&run)?.entry(&path).await?).map_err(Error::new)?;
         render(
             &run,
@@ -312,7 +309,7 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
     pub fn preview_deleted(&self, id: String, fallback: JsString) -> Promise {
         self.session_promise(async move |run| {
-            let io = run.io.history();
+            let io = run.history();
             let fallback = valid(&fallback)?;
             let version = run
                 .with_session(async |session| latest(&session, &id).await)
@@ -331,7 +328,7 @@ impl SyncRuntime {
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
     ) -> Promise {
         self.session_promise(async move |run| {
-            let io = run.io.history();
+            let io = run.history();
             run.session(true, async |socket| {
                 let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
                 let page: DeletedPage<Deleted> = decode(socket.request(SocketRequest::Deleted, encode(&request)?).await?)?;
@@ -353,7 +350,7 @@ impl SyncRuntime {
     ) -> Result<(), JsValue> {
         let path = valid(&path)?;
         let run = self.run()?;
-        let io = run.io.history();
+        let io = run.history();
         run.clone()
             .history_mutation(async || {
                 restore_version(&io.store(&run)?, &run, &path, decode(version)?).await
@@ -368,7 +365,7 @@ impl SyncRuntime {
         entries: JsValue,
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
-        let io = run.io.history();
+        let io = run.history();
         run.clone()
             .history_mutation(async || {
                 encode(&restore_entries(&io.store(&run)?, &run, decode(entries)?).await?)

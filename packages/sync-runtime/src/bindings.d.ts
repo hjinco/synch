@@ -11,7 +11,7 @@ export class SyncRuntime {
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
-    handleLocalChange(source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
+    handleLocalChange(event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
     hasInFlightSyncWork(): boolean;
     hasPendingMutations(): Promise<boolean>;
     hasPolledReconcileSources(): boolean;
@@ -138,7 +138,7 @@ export interface InitOutput {
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
-    readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: unknown, d: number) => [number, number, number];
+    readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: number) => [number, number, number];
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
     readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasPolledReconcileSources: (a: number) => [number, number, number];

@@ -1,21 +1,35 @@
+import { fileReads, pathAccess, vaultFiles } from "../host/files";
+import { keySource } from "../crypto/web-crypto";
+import type { SyncVaultAccess, SyncVaultPathAliases } from "../vault/ports";
 import type { LocalFileStat } from "../entries";
-import { eventSource, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
+import { openEvent, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
 import type { SyncStore } from "../store/ports";
 import { attachTestStore, testSessionRuntime } from "./platform";
 
-export interface LocalEventDeps extends EventDeps {
+export interface LocalEventDeps extends EventDeps, SyncVaultPathAliases {
+  getRemoteVaultKey(): Uint8Array;
   getSyncStore(): SyncStore | null;
+  vaultAdapter?: SyncVaultAccess;
   requireLocalStateForDelete?: boolean;
 }
 
 // Deliver vault events through the same Rust entry point and local queue as SyncRuntime.
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
-  const ops = testSessionRuntime({ contentRuntime: deps.contentRuntime });
-  const source = eventSource(deps, !!deps.requireLocalStateForDelete);
+  const vault = deps.vaultAdapter;
+  const ops = testSessionRuntime({
+    contentRuntime: deps.contentRuntime,
+    vault: {
+      ...keySource(deps),
+      ...(vault && { ...fileReads(vault, deps.contentRuntime, vault), ...vaultFiles(vault) }),
+      ...pathAccess(vault ?? deps),
+      checkHidden: deps.requireLocalStateForDelete ?? !!vault?.isExcludedPath,
+      openEvent: file => openEvent(deps, file),
+    },
+  });
   const send = async (event: LocalChangeEvent) => {
     attachTestStore(ops, deps.getSyncStore());
-    return await ops.handleLocalChange(source, event, undefined) === "queued";
+    return await ops.handleLocalChange(event, undefined) === "queued";
   };
   function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {
     return { readBytes: typeof content === "function" ? content : async () => content, stat: stat ?? undefined, currentFile };

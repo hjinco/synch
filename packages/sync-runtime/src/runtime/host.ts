@@ -1,13 +1,7 @@
+import { vaultPlatform, type VaultPlatform } from "../host/vault";
 import { localStateErrors } from "../errors";
 import { runtimeBudget, SyncContentRuntime } from "../content/content-runtime";
-import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
-import { pullHost } from "../host/downloads";
-import { scanHost, eventSource } from "../host/local";
-import { remoteHosts } from "../host/remote";
-import { vaultIO } from "../host/files";
-import { pushHost } from "../host/uploads";
 import { SyncRealtimeClient } from "../remote/realtime/client";
-import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
@@ -15,13 +9,11 @@ import { SyncRuntime as WasmRuntime } from "../bindings.js";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
-export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typeof remoteHosts> {
+export interface RuntimeHost extends ReturnType<typeof socketIO> {
   staleLocal: typeof localStateErrors.staleLocal;
   isStaleLocal: typeof localStateErrors.isStaleLocal;
   app: SyncRuntimeDeps;
-  scan: ReturnType<typeof scanHost>;
-  push: ReturnType<typeof pushHost>;
-  pull: ReturnType<typeof pullHost> | null;
+  vault: VaultPlatform;
   resolvePath?: (path: string) => Promise<string>;
   rules(): string;
   scanning(active: boolean): void;
@@ -54,7 +46,6 @@ export type SyncRuntime = Pick<WasmRuntime,
 
 // Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
-  const blobClient = new SyncBlobClient(deps.authorizedRequests);
   const eventGate = new SyncEventGate();
   const rules = () => JSON.stringify({
     fileRules: deps.getSyncFileRules(),
@@ -63,48 +54,11 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
   });
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
-  const { vaultAdapter, vaultConfigSource } = deps;
+  const { vaultAdapter } = deps;
   const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
   const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
-  const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
-  const shared = {
-    getRemoteVaultKey: () => deps.getRemoteVaultKey(),
-    vaultAdapter,
-    getSyncToken: () => deps.getSyncToken(),
-    contentRuntime: content,
-    diagnostics: deps.diagnostics,
-    blobClient,
-    onConflict: (event: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
-    eventGate,
-    areSameFilePaths,
-    lookupFile,
-  };
-  const vault = vaultIO(shared);
-  const pull = pullHost({
-    ...shared,
-    getConflictPolicy: deps.getConflictPolicy,
-    onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
-    ...fileSyncDiagnostics(deps.diagnostics, "download"),
-  }, vault);
-
-  const scan = scanHost({
-    ...shared,
-    scanner: {
-      lookupFile,
-      areSameFilePaths,
-      isExcludedPath: vaultAdapter.isExcludedPath?.bind(vaultAdapter),
-      listFiles: async () => [...await vaultAdapter.listFiles(), ...await vaultConfigSource.listFiles()],
-    },
-  }, vault);
-  const events = eventSource(shared, !!vaultAdapter.isExcludedPath, vault);
-
-  const push = pushHost({
-    ...shared,
-    fileReader: vaultAdapter,
-    conflictFileWriter: vaultAdapter,
-    ...fileSyncDiagnostics(deps.diagnostics, "upload"),
-  }, vault);
+  const vault = vaultPlatform(deps, content, eventGate);
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)
@@ -114,15 +68,14 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
     app: deps,
     ...localStateErrors,
     ...socketIO(deps, client),
-    scan, push, pull,
+    vault,
     resolvePath,
     rules,
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
-    ...remoteHosts(vault),
     registerVaultEvents() {
       deps.changeSource.start({
-        handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(events, event, isCurrent),
+        handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(event, isCurrent),
         hasActiveRemoteVaultSession: () => !runtime.disposed && deps.hasActiveRemoteVaultSession(),
         onError(error, event) {
           if (event) deps.diagnostics.record({

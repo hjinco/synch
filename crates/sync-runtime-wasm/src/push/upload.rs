@@ -13,7 +13,7 @@ use crate::crypto::{self, JsBytes};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, catch)]
+    #[wasm_bindgen(method, catch, js_name=uploadTransfer)]
     pub(super) fn transfer(this: &Io, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn upload(

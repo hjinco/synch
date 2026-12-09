@@ -48,18 +48,19 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 // text merge callback reads file bytes. Preserve original JS exceptions.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource)]
+    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = execute::Host,
+        extends = content::ContentHost, extends = crate::recovery::RecoveryHost,
+        extends = crate::local::Host, extends = crate::blob::BlobFetch)]
+    #[derive(Clone)]
     pub type Host;
+    #[wasm_bindgen(method, getter, js_name=atomicWrites)]
+    fn atomic(this: &Host) -> bool;
+    #[wasm_bindgen(method, getter, js_name=checkHidden)]
+    fn exclusions(this: &Host) -> bool;
     #[wasm_bindgen(method, getter)]
-    fn options(this: &Host) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    async fn authorize(this: &Host) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, getter)]
-    fn application(this: &Host) -> execute::Host;
-    #[wasm_bindgen(method, getter)]
-    pub(crate) fn recovery(this: &Host) -> crate::recovery::RecoveryHost;
-    #[wasm_bindgen(method, getter)]
-    fn files(this: &Host) -> content::ContentHost;
+    fn concurrency(this: &Host) -> Option<f64>;
+    #[wasm_bindgen(method, getter, js_name=windowSize)]
+    fn window(this: &Host) -> Option<f64>;
     #[wasm_bindgen(method)]
     fn behind(this: &Host) -> JsValue;
     #[wasm_bindgen(method)]
@@ -71,8 +72,6 @@ extern "C" {
     fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, getter)]
-    fn writer(this: &Host) -> crate::local::Host;
     #[wasm_bindgen(method)]
     fn retry(this: &Host, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
@@ -118,7 +117,7 @@ impl Io {
             .ok_or_else(|| Error::new("Pull is not authorized."))?;
         Ok(self.session.content.get_or_init(|| {
             content::open(
-                self.session.host.files(),
+                self.session.host.clone().into(),
                 cipher,
                 self.store.clone(),
                 vault.clone(),
@@ -136,7 +135,12 @@ impl Host {
         socket: &Socket,
         activity: u64,
     ) -> Result<(Io, Options), JsValue> {
-        let options: Options = decode(self.options())?;
+        let options = Options::new(
+            self.atomic(),
+            self.exclusions(),
+            self.concurrency(),
+            self.window(),
+        );
         let session = Session {
             host: self,
             vault: OnceCell::new(),
@@ -239,7 +243,7 @@ impl Store for Io {
             .host
             .replay_writes(
                 &self.policy,
-                self.session.host.recovery(),
+                self.session.host.clone().into(),
                 &self.store,
                 state,
             )
@@ -255,8 +259,8 @@ host_methods!(Host, Io::host, Listing {
     same(a: &str, b: &str) -> bool;
 }
     async fn authorize(&self) -> Result<(), JsValue> {
-        let vault = self.policy.checked("pull", async || self.session.host.authorize().await).await?;
-        let vault = vault.as_string().ok_or_else(|| Error::new("Missing download vault"))?;
+        let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
+        let vault = self.policy.checked("pull", async || blobs.vault_id("download").await).await?;
         self.session.vault.set(vault).map_err(|_| Error::new("Pull already authorized").into())
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
@@ -325,8 +329,7 @@ host_methods!(Host, Io::host, Workspace {
         let io = execute::Io {
             store: self.store.clone(),
             policy: self.policy.clone(),
-            host: self.session.host.application(),
-            recovery: self.session.host.recovery(),
+            host: self.session.host.clone().into(),
             content: self.payloads()?.clone(),
             slot,
         };
@@ -344,7 +347,7 @@ host_methods!(Host, Io::host, Workspace {
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
             let owners = self.policy.host.io.owners(&self.store);
-            let io = crate::local::Io::with_cipher(self.session.host.writer(), self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
+            let io = crate::local::Io::with_cipher(self.session.host.clone().into(), self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
             let hash = self.payloads()?.hash(slot, path);
             if sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash).await? {
                 self.policy.host.notify_local()?;

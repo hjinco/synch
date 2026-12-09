@@ -12,16 +12,22 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./host/remote').ConfigIO")]
+    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = crate::blob::BlobFetch)]
+    #[derive(Clone)]
     pub type Io;
-    #[wasm_bindgen(method, getter)]
-    fn blobs(this: &Io) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
-    fn suppress(this: &Io, path: &str) -> Result<Function, JsValue>;
+    fn suppress(this: &Io, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn remove(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn create(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
+    fn uuid(this: &Io) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=writeIfAbsent)]
+    async fn create(
+        this: &Io,
+        path: &str,
+        bytes: &Uint8Array,
+        id: &str,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn write(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
 }
@@ -68,11 +74,11 @@ impl Vault for Adapter {
         );
         self.runtime.check_store(self.epoch)?;
         let cipher = self.cipher.get(|| crate::crypto::open_cipher(&self.io))?;
-        let js = self.io.blobs();
+        let js = crate::blob::BlobFetch::from(self.io.clone());
         let authorization = match self.authorization.get() {
             Some(token) => token.clone(),
             None => {
-                let token = js.authorize()?;
+                let token = js.authorize("download")?;
                 self.authorization.get_or_init(|| token).clone()
             }
         };
@@ -86,7 +92,7 @@ impl Vault for Adapter {
     }
     fn suppress(&self, path: &str) -> Result<Suppression, JsValue> {
         self.runtime.check_store(self.epoch)?;
-        self.io.suppress(path).map(Suppression)
+        self.io.suppress(vec![path.into()]).map(Suppression)
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
         self.runtime.check_store(self.epoch)?;
@@ -95,7 +101,7 @@ impl Vault for Adapter {
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
         self.runtime.check_store(self.epoch)?;
         self.io
-            .create(path, &bytes.0)
+            .create(path, &bytes.0, &self.io.uuid()?)
             .await?
             .as_bool()
             .ok_or_else(|| js_sys::Error::new("Invalid conditional write result").into())

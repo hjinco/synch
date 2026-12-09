@@ -19,8 +19,11 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = FileEvents)]
-    pub(super) type Host;
+    #[wasm_bindgen(extends = crate::recovery::RecoveryHost)]
+    #[derive(Clone)]
+    pub type Host;
+    #[wasm_bindgen(method, getter, js_name=downloadEvents)]
+    fn events(this: &Host) -> FileEvents;
     #[wasm_bindgen(method, catch, js_name = writeCopy)]
     async fn write_copy(this: &Host, path: &str, bytes: &Uint8Array) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeFile)]
@@ -38,7 +41,6 @@ extern "C" {
 
 pub(super) struct Io {
     pub host: Host,
-    pub recovery: crate::recovery::RecoveryHost,
     pub store: Store,
     pub policy: crate::rules::Policy,
     pub content: super::content::Content,
@@ -56,7 +58,7 @@ impl Io {
 
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
         JsRecovery::new(
-            self.recovery.clone(),
+            self.host.clone().into(),
             self.store.clone(),
             self.policy.clone(),
         )
@@ -80,11 +82,11 @@ impl Io {
 host_methods!(Host, Io::host, Apply {
     hidden(path: &str) -> bool;
     remove(path: &str) -> bool;
-    move_file => moveFile(from: &str, to: &str) -> ();
+    move_file => rename(from: &str, to: &str) -> ();
     only_child => onlyChild(path: &str) -> bool;
     respell(from: &str, to: &str) -> ();
 }
-    async fn cleanup(&self, id: &str) -> Result<(), JsValue> { crate::platform::wait(self.recovery.remove_journal(&self.store, id)).await.map(drop) }
+    async fn cleanup(&self, id: &str) -> Result<(), JsValue> { crate::platform::wait(self.host.remove_journal(&self.store, id)).await.map(drop) }
     type Error = JsValue;
     type Remote = RemoteRow;
     type Local = Row;
@@ -240,11 +242,11 @@ host_methods!(Host, Io::host, Apply {
         self.policy.check("pull")
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> { self.host.writable(path) }
-    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(&self.host, encode(&file.operation)?, &file.path) }
-    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::completed(&self.host, encode(&file.operation)?, &file.path, file.revision as f64) }
-    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.recovery.conflict(encode(event)?) }
-    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::failed(&self.host, encode(&file.operation)?, &file.path, "apply_failed") }
-    fn changed(&self, paths: Vec<String>) -> JsValue { self.recovery.changed(paths) }
+    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().started( encode(&file.operation)?, &file.path) }
+    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().completed( encode(&file.operation)?, &file.path, file.revision as f64) }
+    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.host.conflict(encode(event)?) }
+    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().failed( encode(&file.operation)?, &file.path, "apply_failed") }
+    fn changed(&self, paths: Vec<String>) -> JsValue { self.host.changed(paths) }
     fn notification_error(&self, error: JsValue, notification: JsValue) -> JsValue {
         let combined = Error::new("Pull application and failure notification both failed");
         let _ = Reflect::set(&combined, &"cause".into(), &error);

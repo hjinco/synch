@@ -4,7 +4,14 @@ The Obsidian plugin and the TypeScript CLI each pass one
 [SyncRuntimeDeps](src/host/platform.ts) object to
 [createSyncRuntime](src/runtime/host.ts). The factory registers one host with Wasm and
 returns the generated instance typed with the application operations in `SyncRuntime`. The host keeps the original
-application callbacks and reuses the platform adapters across operations.
+application callbacks.
+
+[VaultPlatform](src/host/vault.ts) supplies file access, blob transfers,
+journal storage and notifications once per runtime. The [Wasm adapter](../../crates/sync-runtime-wasm/src/platform.rs)
+uses typed views of that same object to assemble scans, uploads, downloads,
+recovery, history and configuration operations in Rust. Each scan owns its
+file listing and each watcher event owns its reader. Keys and tokens are
+resolved when an operation needs them.
 
 Rust selects the attached store and active socket for each operation. It
 reads entry tables, deferred files and cursors directly from that store.

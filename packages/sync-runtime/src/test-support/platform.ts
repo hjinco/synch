@@ -1,3 +1,6 @@
+import { vaultPlatform, type VaultPlatform } from "../host/vault";
+import { SyncEventGate } from "../vault/event-gate";
+import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { localStateErrors } from "../errors";
 import type { SyncStore } from "../store/ports";
 import { runtimeBudget } from "../content/content-runtime";
@@ -79,12 +82,17 @@ export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
   runtime.setStore(store);
 }
 
+type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncRuntimeDeps, "contentRuntime"> & {
+  vault?: Partial<VaultPlatform>;
+};
+
 export function testSessionRuntime(
-  { contentRuntime, ...io }: Partial<RuntimeHost> & Pick<SyncRuntimeDeps, "contentRuntime"> = {},
+  { contentRuntime, vault, ...io }: TestHost = {},
   app = testPlatform(),
   client: Parameters<typeof socketIO>[1] = { openSession: unexpected },
 ): SyncRuntime {
   const socket = socketIO(app, client);
+  const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
   const runtime: SyncRuntime = new SyncRuntime({
     app,
     ...localStateErrors,
@@ -92,20 +100,16 @@ export function testSessionRuntime(
     timer(kind, delay, fire) {
       // Pull fixtures leave local edits queued for inspection. Only arm uploads
       // when the scripted session provides a push host.
-      if (kind === "push" && !io.push) return;
+      if (kind === "push" && !vault?.upload) return;
       socket.timer(kind, delay, fire);
     },
     rules: io.rules ?? testSelection().rules,
     scanning() {},
-    pull: null,
-    get scan(): never { return unexpected(); },
-    get push(): never { return unexpected(); },
+    vault: { ...vaultPlatform(app, content, new SyncEventGate()), ...vault },
     changed: () => new DeviceFileRulesChangedError(),
-    get config(): never { return unexpected(); },
-    get history(): never { return unexpected(); },
     registerVaultEvents() {},
     async release() {},
     ...io,
-  }, app.maxBytesInFlight, (contentRuntime ?? app.contentRuntime)?.[runtimeBudget]);
+  }, app.maxBytesInFlight, content[runtimeBudget]);
   return runtime;
 }

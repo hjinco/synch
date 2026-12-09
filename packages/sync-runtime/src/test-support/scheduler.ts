@@ -2,9 +2,8 @@ import { scriptedEvents, testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "./remote/session-contracts";
 import type { SyncStore } from "../store/ports";
-import { scanHost, type ScanDeps } from "../host/local";
-import { pullHost } from "../host/downloads";
-import { pushHost, type PushDeps } from "../host/uploads";
+import { listing, type ScanDeps } from "../host/local";
+import { uploadFixture, type PushDeps } from "./vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
@@ -33,7 +32,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
 }
 
 export type Pipeline = Pick<SyncRuntimeDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
-  "rules" | "resolvePath" | "scan" | "pull" | "push" | "release">>;
+  "rules" | "resolvePath" | "release">> & { vault?: Partial<RuntimeHost["vault"]> };
 
 export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   const platform = testPlatform({
@@ -129,11 +128,7 @@ export function createAutoLoop(
     getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime: createTestContentRuntime(),
   };
-  const pull = pullHost({
-    ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
-    blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
-  });
-  const push = pushHost(pushDeps ?? {
+  const push = uploadFixture(pushDeps ?? {
     ...shared, fileReader: vault, getSyncToken: async () => createToken(),
     blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
   });
@@ -162,12 +157,12 @@ export function createAutoLoop(
     contentRuntime: (pushDeps ?? shared).contentRuntime,
     ...testSelection({ vaultConfigRules: { enabled: !!poll } }),
     ...(release && { release }),
-    ...(scanner && { scan: scanHost({ ...shared, scanner }) }),
-    pull,
-    push: pushDeps ? push : {
+    vault: {
       ...push,
-      async authorize() {
-        if (current) await onPush?.(current);
+      ...(scanner && listing({ ...shared, scanner })),
+      async authorize(direction) {
+        if (direction !== "upload") return createToken().vaultId;
+        if (!pushDeps && current) await onPush?.(current);
         return push.authorize();
       },
     },

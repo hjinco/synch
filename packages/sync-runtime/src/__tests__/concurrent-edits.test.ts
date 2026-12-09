@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
 import { createDeferred } from "../test-support/clock/deferred";
 import { failEntryOp } from "../test-support/memory/entry-ops";
-import * as journal from "../host/journal";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../test-support/crypto";
@@ -367,26 +366,11 @@ describe("local edits overlapping remote sync", () => {
   });
 
   it("replans when a clean file changes while its download journal captures it", async () => {
-    // Change the file when the journal captures it, after pull prepared it.
-    const open = journal.recoveryHost;
-    let captured = false;
-    let test: Awaited<ReturnType<typeof fixture>>;
-    vi.spyOn(journal, "recoveryHost").mockImplementation((...args) => {
-      const recovery = open(...args);
-      return {
-        ...recovery,
-        async read(path) {
-          if (!captured && path === "note.md") {
-            captured = true;
-            test.adapter.files.set(path, encode(test.local));
-          }
-          return await recovery.read(path);
-        },
-      };
-    });
-    test = await fixture();
-    await test.pull.pullOnce(test.session());
-    expect(captured).toBe(true);
+    const test = await fixture();
+    // Application starts after disk revalidation and before the journal reads its source.
+    const edit = vi.fn().mockImplementationOnce(() => test.adapter.files.set("note.md", encode(test.local)));
+    await test.createPull({ onFileSyncStarted: edit }).pullOnce(test.session());
+    expect(edit).toHaveBeenCalled();
     await expectMerged(test);
   });
 

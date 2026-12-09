@@ -1,4 +1,4 @@
-use super::{Host, Io};
+use super::{EventFile, Io};
 use crate::operations::SyncRuntime;
 use crate::rules::path as valid_path;
 use js_sys::{Error, Function, Promise};
@@ -8,12 +8,10 @@ use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./host/local').EventSource")]
-    pub type Source;
-    #[wasm_bindgen(method, catch)]
-    fn open(this: &Source, file: JsValue) -> Result<Host, JsValue>;
-    #[wasm_bindgen(method, getter, js_name=localOnly)]
-    fn local_only(this: &Source) -> bool;
+    #[wasm_bindgen(method, catch, js_name=openEvent)]
+    fn open_event(this: &crate::platform::Vault, file: JsValue) -> Result<EventFile, JsValue>;
+    #[wasm_bindgen(method, getter, js_name=checkHidden)]
+    fn local_only(this: &crate::platform::Vault) -> bool;
 
     #[wasm_bindgen(typescript_type = "import('./host/local').LocalChangeEvent")]
     pub type Event;
@@ -46,7 +44,6 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=handleLocalChange,unchecked_return_type="Promise<import('./host/local').LocalChangeResult>")]
     pub fn handle_local_change(
         &self,
-        source: Source,
         event: Event,
         #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] current: Option<
             Function,
@@ -95,10 +92,12 @@ impl SyncRuntime {
             runtime.check_store(epoch)?;
             let state = runtime.state()?;
             let store = runtime.store()?;
+            let source = &runtime.vault;
             let result = events::observe(
                 state,
                 runtime.io.owners(&store),
-                Io::new(source.open(file)?, store.into(), &runtime.budget),
+                Io::new(source.clone().into(), store.into(), &runtime.budget)
+                    .with_source(source.open_event(file)?),
                 path,
                 change,
                 source.local_only(),

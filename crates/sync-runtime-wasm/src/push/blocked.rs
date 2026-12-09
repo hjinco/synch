@@ -15,7 +15,7 @@ impl SyncRuntime {
         let Some(store) = self.store() else {
             return Ok(js_sys::Array::new().unchecked_into());
         };
-        let cipher = self.run()?.io.history().cipher()?;
+        let cipher = self.run()?.history().cipher()?;
         let warnings = blocked::list(store.unchecked_ref::<Tables>(), &cipher)
             .await
             .map_err(|error| error.0)?;

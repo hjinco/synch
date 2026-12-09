@@ -2,13 +2,10 @@ import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-run
 import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
-import { localStateErrors } from "../errors";
 import { wasmPath } from "../rules/wasm-path";
 import type { SyncEventGateLike } from "../vault/event-gate";
-import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
-import { localAccess } from "./files";
-
-type LocalAccess = ReturnType<typeof localAccess>;
+import type { SyncVaultFile, SyncVaultScanner } from "../vault/ports";
+import { pathAccess } from "./files";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
@@ -25,12 +22,7 @@ export type LocalChangeEvent =
 
 export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
-export interface EventSource {
-  open(file: ChangedFile | null): EventIO;
-  localOnly: boolean;
-}
-
-export type EventIO = LocalAccess["writer"] & {
+interface EventIO {
   native(): Promise<NativeFileAccess | undefined>;
   suppressed(path: string): boolean;
   initialSize: number;
@@ -38,18 +30,10 @@ export type EventIO = LocalAccess["writer"] & {
 }
 
 type Listed = LocalFileStat & { path: string; handle: number };
-export type ScanIO = Pick<LocalAccess["writer"], "uuid" | "now" | "same"> & LocalReader & {
-  stale(): unknown;
+type ScanIO = LocalReader & {
   files(offset: number, count: number): Promise<Listed[]>;
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
-}
-export interface ScanOptions {
-  lookup: boolean;
-  aliases: boolean;
-  exclusions: boolean;
-  /** Hash workers. Rust defaults, floors and bounds this host setting. */
-  concurrency?: number;
 }
 export interface ScanResult {
   filesScanned: number;
@@ -59,33 +43,27 @@ export interface ScanResult {
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
-  getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
 }
 
 export type ReconcileOnceResult = ScanResult;
 
-export function scanHost(deps: ScanDeps, io = localAccess(deps, deps.scanner)) {
+export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile[]>) {
   const { scanner } = deps;
-  const paths = {
-    ...io.writer,
-    ...io.paths,
-    stale: localStateErrors.staleLocal,
-  };
+  const paths = pathAccess(scanner);
   return {
-    options: {
-      lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
-      concurrency: deps.hashConcurrency,
-    },
-    stale: localStateErrors.isStaleLocal,
+    ...paths,
+    lookup: !!scanner.lookupFile,
+    hashConcurrency: deps.hashConcurrency,
     deleted(paths: string[]) {
       for (const path of paths) {
         deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
       }
     },
-    ...io.keys,
     async list(): Promise<ScanIO> {
-      const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
+      const listed = await scanner.listFiles();
+      const all = extraFiles ? [...listed, ...await extraFiles()] : listed;
+      const files = new Map(all.map(file => [file.path, file]));
       // Each lookup can return a new file object even when its spelling is unchanged.
       // Keep the exact receiver selected by the scan until hashing completes.
       const handles: SyncVaultFile[] = [];
@@ -94,7 +72,7 @@ export function scanHost(deps: ScanDeps, io = localAccess(deps, deps.scanner)) {
       });
       const listing = Array.from(files.values(), describe);
       return {
-        ...paths,
+        hidden: paths.hidden,
         files: async (offset, count) => listing.slice(offset, offset + count),
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);
@@ -106,22 +84,16 @@ export function scanHost(deps: ScanDeps, io = localAccess(deps, deps.scanner)) {
   };
 }
 
-export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases {
-  getRemoteVaultKey: () => Uint8Array;
+export interface EventDeps extends SyncContentRuntimeDeps {
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
 }
 
-export function eventSource(deps: EventDeps, localOnly: boolean, io = localAccess(deps, deps)): EventSource {
-  return { localOnly, open: file => eventIO(deps, io, file) };
-}
-
-function eventIO(deps: EventDeps, io: LocalAccess, file: ChangedFile | null): EventIO {
+export function openEvent(deps: EventDeps, file: ChangedFile | null): EventIO {
   const runtime = deps.contentRuntime;
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
-    ...io.writer,
     suppressed: path => !!deps.eventGate?.isSuppressed(path),
     initialSize: initial?.size ?? 0,
     native: async () => currentFile ? runtime.openNativeReader() : undefined,

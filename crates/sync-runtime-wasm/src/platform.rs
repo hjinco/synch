@@ -6,6 +6,23 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    // One host object. Each Rust operation borrows only the primitives it uses.
+    // wasm-bindgen extends provides typed views without JS wrappers or copies.
+    #[wasm_bindgen(
+        extends = crate::local::Host,
+        extends = crate::pull::Host,
+        extends = crate::push::PushHost,
+        extends = crate::operations::Scan,
+        extends = crate::config::Io,
+        extends = crate::history::Host,
+        extends = crate::recovery::RecoveryHost,
+        typescript_type = "import('./host/vault').VaultPlatform"
+    )]
+    #[derive(Clone)]
+    pub type Vault;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn vault(this: &crate::connection::Io) -> Vault;
+
     #[derive(Clone)]
     pub type FileEvents;
     #[wasm_bindgen(method, catch)]

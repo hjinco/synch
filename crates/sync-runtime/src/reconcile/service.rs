@@ -23,21 +23,23 @@ pub struct Entry {
     #[serde(skip)]
     pub(super) delete_path: Option<String>,
 }
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy)]
 pub struct Options {
     pub lookup: bool,
     pub aliases: bool,
     pub exclusions: bool,
-    /// Hash workers. Hosts may omit it.
-    #[serde(
-        default = "default_concurrency",
-        deserialize_with = "crate::host_count::<_, 1>"
-    )]
     pub concurrency: usize,
 }
-fn default_concurrency() -> usize {
-    8
+
+impl Options {
+    pub fn new(lookup: bool, aliases: bool, exclusions: bool, concurrency: Option<f64>) -> Self {
+        Self {
+            lookup,
+            aliases,
+            exclusions,
+            concurrency: crate::host_count(concurrency, 8, 1),
+        }
+    }
 }
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]

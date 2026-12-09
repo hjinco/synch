@@ -165,7 +165,9 @@ impl Files for Vault {
         path: &str,
         copy: Option<&str>,
     ) -> Result<(), JsValue> {
-        self.io.conflict(id, encode(&op)?, path, encode(&copy)?)
+        self.io.conflict(encode(&serde_json::json!({
+            "entryId": id, "op": op, "originalPath": path, "conflictPath": copy,
+        }))?)
     }
     fn rejected(&self, index: usize) -> JsValue {
         let replies = self.replies.borrow();

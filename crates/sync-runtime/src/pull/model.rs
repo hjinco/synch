@@ -189,34 +189,34 @@ pub struct Progress {
     pub completed_entries: usize,
     pub total_entries: usize,
 }
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy)]
 pub struct Options {
-    #[serde(default)]
     pub read_only: bool,
     pub atomic_writes: bool,
-    #[serde(default)]
     pub selection: bool,
     pub check_exclusions: bool,
-    /// Metadata decryption and preparation workers. Hosts may omit it.
-    #[serde(
-        default = "default_concurrency",
-        deserialize_with = "crate::host_count::<_, 1>"
-    )]
     pub concurrency: usize,
-    /// Entries applied per window. Hosts may omit it.
-    #[serde(
-        default = "default_window",
-        deserialize_with = "crate::host_count::<_, 100>"
-    )]
     pub window_size: usize,
 }
-fn default_concurrency() -> usize {
-    10
+
+impl Options {
+    pub fn new(
+        atomic_writes: bool,
+        check_exclusions: bool,
+        concurrency: Option<f64>,
+        window: Option<f64>,
+    ) -> Self {
+        Self {
+            read_only: false,
+            selection: false,
+            atomic_writes,
+            check_exclusions,
+            concurrency: crate::host_count(concurrency, 10, 1),
+            window_size: crate::host_count(window, 100, 100),
+        }
+    }
 }
-fn default_window() -> usize {
-    100
-}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rollback<'a> {
@@ -248,25 +248,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn options(extra: serde_json::Value) -> Options {
-        let mut value = json!({
-            "atomicWrites": false, "selection": false, "checkExclusions": false,
-        });
-        value
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        serde_json::from_value(value).unwrap()
-    }
-
     #[test]
     fn host_counts_default_clamp_and_fall_back() {
-        let o = options(json!({}));
+        let o = Options::new(false, false, None, None);
         assert_eq!((o.concurrency, o.window_size), (10, 100));
-        let o = options(json!({"concurrency": 2.9, "windowSize": 1e12}));
+        let o = Options::new(false, false, Some(2.9), Some(1e12));
         assert_eq!((o.concurrency, o.window_size), (2, u32::MAX as usize));
-        // JSON carries NaN and infinities as null.
-        let o = options(json!({"concurrency": null, "windowSize": 0.5}));
+        let o = Options::new(false, false, Some(f64::NAN), Some(0.5));
         assert_eq!((o.concurrency, o.window_size), (1, 100));
     }
 

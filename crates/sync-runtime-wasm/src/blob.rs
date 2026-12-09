@@ -10,15 +10,23 @@ use crate::crypto::{self, JsBytes, SyncCipher};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./host/remote').BlobFetch")]
     #[derive(Clone)]
     pub type BlobFetch;
     #[wasm_bindgen(method, catch)]
-    pub(crate) fn authorize(this: &BlobFetch) -> Result<Promise, JsValue>;
+    pub(crate) fn authorize(this: &BlobFetch, direction: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn download(this: &BlobFetch, vault: &str, blob_id: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn hash(this: &BlobFetch, bytes: &Uint8Array) -> Result<Promise, JsValue>;
+}
+
+impl BlobFetch {
+    pub(crate) async fn vault_id(&self, direction: &str) -> Result<String, JsValue> {
+        crate::platform::wait(self.authorize(direction))
+            .await?
+            .as_string()
+            .ok_or_else(|| Error::new(&format!("Missing {direction} vault")).into())
+    }
 }
 
 pub(crate) fn remote_blob(

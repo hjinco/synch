@@ -28,11 +28,11 @@ use wasm_bindgen_futures::JsFuture;
 // session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = FileEvents, extends = crate::platform::Files, typescript_type = "import('./host/uploads').PushIO")]
+    #[wasm_bindgen(extends = crate::platform::Files, extends = local::Host, extends = crate::blob::BlobFetch)]
     #[derive(Clone)]
     pub type Io;
-    #[wasm_bindgen(method, getter)]
-    fn writer(this: &Io) -> local::Host;
+    #[wasm_bindgen(method, getter, js_name=uploadEvents)]
+    fn events(this: &Io) -> FileEvents;
     #[wasm_bindgen(method,getter,js_name=checkHidden)]
     fn check_hidden(this: &Io) -> bool;
     #[wasm_bindgen(method, catch)]
@@ -47,18 +47,12 @@ extern "C" {
     pub(super) fn aliases(this: &Io) -> bool;
     #[wasm_bindgen(method, catch)]
     pub(super) async fn exists(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=writeCopy)]
+    #[wasm_bindgen(method, catch, js_name=copyFile)]
     pub(super) async fn write_copy(this: &Io, from: &str, to: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     pub(super) fn now(this: &Io) -> f64;
     #[wasm_bindgen(method, catch)]
-    pub(super) fn conflict(
-        this: &Io,
-        id: &str,
-        op: JsValue,
-        path: &str,
-        copy: JsValue,
-    ) -> Result<(), JsValue>;
+    pub(super) fn conflict(this: &Io, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     pub(super) fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method)]
@@ -202,7 +196,7 @@ impl Upload for Adapter<'_> {
         from_value(&file.row["mutationId"])
     }
     async fn open(&self, file: &Rc<File>) -> Result<Open, JsValue> {
-        self.io().started(file.op()?, file.path())?;
+        self.io().events().started(file.op()?, file.path())?;
         self.workspace()
             .open(file.input()?, self.io().check_hidden())
             .await
@@ -262,7 +256,7 @@ impl Upload for Adapter<'_> {
             .await
     }
     fn failed(&self, file: &Rc<File>, reason: &str) -> Result<(), JsValue> {
-        self.io().failed(file.op()?, file.path(), reason)
+        self.io().events().failed(file.op()?, file.path(), reason)
     }
     fn release(&self, file: &Rc<File>) {
         if let Some(upload) = file.upload.borrow_mut().take() {
@@ -384,6 +378,7 @@ impl Commit for Adapter<'_> {
     }
     fn completed(&self, file: &Rc<File>, revision: u64) -> Result<(), JsValue> {
         self.io()
+            .events()
             .completed(file.op()?, file.path(), revision as f64)
     }
     async fn persist(&self, accepted: &[(Rc<File>, u64)]) -> Result<(), JsValue> {
@@ -447,8 +442,6 @@ use crate::scheduler::Run;
 extern "C" {
     #[wasm_bindgen(method, getter)]
     fn concurrency(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method, catch)]
-    async fn authorize(this: &Io) -> Result<JsValue, JsValue>;
 }
 
 struct PendingTimer(Timer);
@@ -483,19 +476,15 @@ impl Io {
                 workers,
                 async |policy| {
                     runtime.progress(activity, &Progress::default().snapshot())?;
+                    let blobs: &crate::blob::BlobFetch = self.as_ref();
                     let (vault, cursor) = policy
                         .prepare_push(
-                            async || {
-                                self.authorize()
-                                    .await?
-                                    .as_string()
-                                    .ok_or_else(|| Error::new("Missing upload vault").into())
-                            },
+                            async || blobs.vault_id("upload").await,
                             async || store.cursor().await,
                         )
                         .await?;
                     let writer =
-                        local::Io::new(self.writer(), store.clone().into(), &runtime.budget);
+                        local::Io::new(self.clone().into(), store.clone().into(), &runtime.budget);
                     let cache = runtime
                         .resources
                         .retry_cache(|| runtime.budget.create_retry_cache())?;
