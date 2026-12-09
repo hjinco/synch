@@ -8,6 +8,17 @@ export interface FileSyncCallbacks {
   onFileSyncFailed?: (event: FileSyncEvent & { reason: string }) => void;
 }
 
+export function fileEvents(callbacks: FileSyncCallbacks) {
+  type Operation = FileSyncEvent["operation"];
+  return {
+    started: (operation: Operation, path: string) => callbacks.onFileSyncStarted?.({ operation, path }),
+    completed: (operation: Operation, path: string, revision: number) =>
+      callbacks.onFileSyncCompleted?.({ operation, path, revision }),
+    failed: (operation: Operation, path: string, reason: string) =>
+      callbacks.onFileSyncFailed?.({ operation, path, reason }),
+  };
+}
+
 export function fileSyncDiagnostics(
   diagnostics: SyncDiagnostics, direction: SyncDiagnosticFileDirection,
 ): FileSyncCallbacks {

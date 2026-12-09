@@ -98,3 +98,82 @@ impl Budget {
         Ok(self.drain())
     }
 }
+
+pub const FILE_CHUNK_BYTES: u32 = 4 * 1024 * 1024;
+
+pub fn should_stream(size: f64) -> bool {
+    size > f64::from(FILE_CHUNK_BYTES)
+}
+
+/// An admitted operation may grow without waiting on its own buffers.
+/// Keep its original estimate until the retained inputs exceed it.
+pub struct Reservation {
+    size: Option<f64>,
+    retained: f64,
+}
+
+impl Reservation {
+    pub fn new(size: f64) -> Self {
+        Self {
+            size: Some(size),
+            retained: 0.0,
+        }
+    }
+
+    pub fn retain(&mut self, bytes: f64) -> Result<Option<(f64, f64)>, &'static str> {
+        let size = self
+            .size
+            .as_mut()
+            .ok_or("Content reservation was released.")?;
+        if !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&bytes) || bytes.fract() != 0.0 {
+            return Err("Invalid retained byte count.");
+        }
+        self.retained += bytes;
+        if self.retained <= *size {
+            return Ok(None);
+        }
+        let previous = std::mem::replace(size, self.retained);
+        Ok(Some((previous, self.retained)))
+    }
+
+    pub fn release(&mut self) -> Option<f64> {
+        self.size.take()
+    }
+}
+
+/// Recheck admission after every asynchronous release. One eviction may
+/// unblock all waiting work, and new cache entries can arrive while waiting.
+pub async fn reclaim<E, F: std::future::Future<Output = Result<(), E>>>(
+    waiting: impl Fn() -> bool,
+    mut take_oldest: impl FnMut() -> Result<Option<F>, E>,
+) -> Result<(), E> {
+    while waiting() {
+        let Some(release) = take_oldest()? else { break };
+        release.await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_only_when_a_file_exceeds_one_chunk() {
+        let chunk = f64::from(FILE_CHUNK_BYTES);
+        assert!(!should_stream(chunk));
+        assert!(should_stream(chunk + 1.0));
+    }
+
+    #[test]
+    fn reservations_grow_only_beyond_the_estimate_and_release_once() {
+        let mut held = Reservation::new(10.0);
+        assert_eq!(held.retain(7.0), Ok(None));
+        assert!(held.retain(f64::NAN).is_err());
+        assert!(held.retain(0.5).is_err());
+        assert_eq!(held.retain(4.0), Ok(Some((10.0, 11.0))));
+        assert_eq!(held.release(), Some(11.0));
+        assert_eq!(held.release(), None);
+        assert!(held.retain(1.0).is_err());
+    }
+}

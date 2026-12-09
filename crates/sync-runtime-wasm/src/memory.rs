@@ -37,3 +37,76 @@ impl ByteBudget {
         self.0.cancel_waiters()
     }
 }
+
+#[wasm_bindgen(js_name = fileChunkBytes)]
+pub fn file_chunk_bytes() -> u32 {
+    memory::FILE_CHUNK_BYTES
+}
+
+#[wasm_bindgen(js_name = shouldStream)]
+pub fn should_stream(size: f64) -> bool {
+    memory::should_stream(size)
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "import('./content/bytes-in-flight').BytesInFlightBudgetLike")]
+    pub type Budget;
+    #[wasm_bindgen(method, getter, js_name = pendingReservations)]
+    fn waiting(this: &Budget) -> usize;
+    #[wasm_bindgen(method, catch, js_name = resizeReservation)]
+    fn resize(this: &Budget, previous: f64, next: f64) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn release(this: &Budget, size: f64) -> Result<(), JsValue>;
+
+    type Idle;
+    #[wasm_bindgen(method, catch)]
+    async fn reclaim(this: &Idle) -> Result<(), JsValue>;
+}
+
+#[wasm_bindgen]
+pub struct ContentReservation(memory::Reservation);
+
+#[wasm_bindgen]
+impl ContentReservation {
+    #[wasm_bindgen(constructor)]
+    pub fn new(size: f64) -> Self {
+        Self(memory::Reservation::new(size))
+    }
+
+    pub fn retain(&mut self, budget: &Budget, bytes: f64) -> Result<(), JsValue> {
+        if let Some((previous, next)) = self.0.retain(bytes).map_err(invalid)? {
+            budget.resize(previous, next)?;
+        }
+        Ok(())
+    }
+
+    pub fn release(&mut self, budget: &Budget) -> Result<(), JsValue> {
+        if let Some(size) = self.0.release() {
+            budget.release(size)?;
+        }
+        Ok(())
+    }
+}
+
+#[wasm_bindgen(js_name = reclaimIdle)]
+pub async fn reclaim_idle(
+    budget: Budget,
+    #[wasm_bindgen(unchecked_param_type = "Set<import('./content/content-runtime').IdleContent>")]
+    entries: js_sys::Set,
+) -> Result<(), JsValue> {
+    memory::reclaim(
+        || budget.waiting() != 0,
+        || {
+            let first = entries.values().next()?;
+            if first.done() {
+                return Ok(None);
+            }
+            let entry = first.value();
+            entries.delete(&entry);
+            let idle = entry.unchecked_into::<Idle>();
+            Ok(Some(async move { idle.reclaim().await }))
+        },
+    )
+    .await
+}

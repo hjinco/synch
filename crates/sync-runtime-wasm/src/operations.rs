@@ -95,6 +95,10 @@ impl Operations {
         })
     }
 
+    #[wasm_bindgen(js_name = needsPolling)]
+    pub fn needs_polling(&self, rules: String) -> Result<bool, JsValue> {
+        Ok(self.cached(rules)?.rules.needs_polling())
+    }
     pub fn includes(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
         Ok(self
             .cached(rules)?
@@ -205,11 +209,6 @@ impl Operations {
         io: pull::Host,
     ) -> Result<bool, JsValue> {
         has_newly_included_files(&pull::Io::new(io, &self.selection)).await
-    }
-
-    #[wasm_bindgen(js_name=hasPendingConfig)]
-    pub fn pending(&self, host: &Host) -> Result<bool, JsValue> {
-        Ok(self.core.pending(&parse_rules(host.rules()?)?))
     }
 
     pub async fn reapply(&self, host: &Host) -> Result<usize, JsValue> {

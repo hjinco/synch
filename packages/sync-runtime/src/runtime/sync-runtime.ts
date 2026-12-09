@@ -103,7 +103,7 @@ export class SyncRuntime {
   registerVaultEvents(): void {
     this.deps.changeSource.start({
       handleLocalChange: async (event, isCurrent) =>
-        this.services.ops.handleLocalChange(this.services.io, this.services.events, event, isCurrent),
+        this.services.ops.handleLocalChange(this.services.connection, this.services.events, event, isCurrent),
       hasActiveRemoteVaultSession: () => !this.services.ops.disposed && this.deps.hasActiveRemoteVaultSession(),
       onError: (error, event) => {
         if (event) this.deps.diagnostics.record({
@@ -158,7 +158,7 @@ export class SyncRuntime {
 
   async reconcileOnce(): Promise<ReconcileOnceResult> {
     this.services.ops.assertOpen();
-    return this.services.ops.reconcile(this.services.io);
+    return this.services.ops.reconcile(this.services.connection);
   }
 
   invalidateDeviceFileRules(): void {
@@ -167,7 +167,7 @@ export class SyncRuntime {
 
   async reapplyAllowedRemoteVaultConfig(): Promise<number> {
     this.services.ops.assertOpen();
-    return await this.services.ops.reapply(this.services.io);
+    return await this.services.ops.reapply(this.services.connection);
   }
 
   async refreshSyncProgress(): Promise<void> {

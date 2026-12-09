@@ -75,7 +75,7 @@ export function createAutoLoop(
     getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime: createTestContentRuntime(),
   };
-  const pull = bindPull(ops, {
+  const pull = bindPull({
     ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
     blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
   });
@@ -85,11 +85,10 @@ export function createAutoLoop(
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
     realtimeClient: createRealtimeClient(),
-    pipeline: {
-      host: scanner ? {
-        ...isolatedHost,
-        prepareScan: bindScan({ ...shared, scanner, shouldSyncPath: () => true }),
-      } : isolatedHost,
+    runtime: {
+      ...isolatedHost,
+      selection: pull.selection,
+      prepareScan: scanner ? bindScan({ ...shared, scanner, shouldSyncPath: () => true }) : isolatedHost.prepareScan,
       preparePull: (session, report) => pull.preparePull({
         async listEntryStates(request) {
           await onPull?.(session);

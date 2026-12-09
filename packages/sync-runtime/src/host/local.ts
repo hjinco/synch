@@ -1,5 +1,6 @@
+import { wasmRuntime } from "../wasm";
 import type { ContentReservation, SyncContentRuntimeDeps } from "../content/content-runtime";
-import { FILE_CHUNK_BYTES, readNativeFile, type NativeFileAccess } from "../content/native-files";
+import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import type { SyncCryptoContext } from "../crypto/crypto";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
@@ -193,7 +194,7 @@ export function eventIO(
     async reserve() {
       const size = initial?.size ?? 0;
       if (currentFile) held.native = await runtime.nativeReader(size);
-      held.reservation = await runtime.reserve(held.native ? FILE_CHUNK_BYTES : size);
+      held.reservation = await runtime.reserve(held.native ? wasmRuntime().fileChunkBytes() : size);
     },
     async read() {
       if (readHash) {

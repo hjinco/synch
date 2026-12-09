@@ -49,12 +49,22 @@ pub trait Host: sync_platform::Content {
 }
 
 /// The server's answer to one blob upload.
-#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Uploaded {
     Ready,
     Quota,
     TooLarge,
+}
+
+impl Uploaded {
+    /// Other failures keep their original error for retry and session handling.
+    pub fn rejection(status: u16, code: &str) -> Option<Self> {
+        match (status, code) {
+            (413, "quota_exceeded") => Some(Self::Quota),
+            (413, _) => Some(Self::TooLarge),
+            _ => None,
+        }
+    }
 }
 
 /// The stored size of a blob. Files may exceed 4 GiB, so this does not

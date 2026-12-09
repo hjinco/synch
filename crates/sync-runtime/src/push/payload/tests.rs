@@ -344,3 +344,13 @@ fn sizes_count_past_4_gib_and_change_only_working_memory_between_readers() {
     assert_eq!(oversized(&sizes(10.0), 0), None);
     assert_eq!(oversized(&sizes(10.0), sizes(10.0).stored_bytes), None);
 }
+
+#[test]
+fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
+    assert_eq!(
+        Uploaded::rejection(413, "quota_exceeded"),
+        Some(Uploaded::Quota)
+    );
+    assert_eq!(Uploaded::rejection(413, ""), Some(Uploaded::TooLarge));
+    assert_eq!(Uploaded::rejection(503, "quota_exceeded"), None);
+}

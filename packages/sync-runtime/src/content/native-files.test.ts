@@ -1,3 +1,4 @@
+import { wasmRuntime } from "../wasm";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,9 +6,11 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../crypto/crypto";
 import { SyncContentRuntime } from "./content-runtime";
-import { FILE_CHUNK_BYTES, hashNativeFile } from "./native-files";
+import { hashNativeFile } from "./native-files";
 
-async function fixture(size = FILE_CHUNK_BYTES + 17) {
+const chunkBytes = wasmRuntime().fileChunkBytes();
+
+async function fixture(size = chunkBytes + 17) {
   const directory = await fs.mkdtemp(join(tmpdir(), "synch-chunks-"));
   onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
   const path = "attachment.bin";
@@ -25,12 +28,12 @@ it("hashes a large file with one reusable input buffer and never requests a whol
     buffers.add(chunk.buffer);
     lengths.push(chunk.length);
   })).toBe(hash);
-  expect(lengths).toEqual([FILE_CHUNK_BYTES, 17]);
+  expect(lengths).toEqual([chunkBytes, 17]);
   expect(buffers.size).toBe(1);
   const load = vi.fn(async () => host);
   const runtime = new SyncContentRuntime({ nativeFiles: load });
   onTestFinished(() => runtime.dispose());
-  expect(await runtime.nativeReader(FILE_CHUNK_BYTES)).toBeUndefined();
+  expect(await runtime.nativeReader(chunkBytes)).toBeUndefined();
   expect(load).not.toHaveBeenCalled();
   const whole = vi.fn(async () => new Uint8Array());
   expect(await runtime.hashFile(path, size, whole)).toBe(hash);
@@ -49,7 +52,7 @@ it("produces authenticated v2 bytes readable by existing WebCrypto clients", asy
   const bytes = await decryptSyncBlob(key, sealed.encryptedBytes, blob);
   expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(hash);
   await expect(decryptSyncBlob(key, sealed.encryptedBytes, { blobId: "other" })).rejects.toThrow();
-  sealed.encryptedBytes[FILE_CHUNK_BYTES] ^= 1;
+  sealed.encryptedBytes[chunkBytes] ^= 1;
   await expect(decryptSyncBlob(key, sealed.encryptedBytes, blob)).rejects.toThrow();
 });
 
@@ -91,6 +94,6 @@ it("uses the portable reader for small files and for hosts without native access
   const portable = new SyncContentRuntime();
   onTestFinished(async () => { await small.dispose(); await portable.dispose(); });
   const expected = await small.hashFile(path, 7, read);
-  expect(await portable.hashFile(path, FILE_CHUNK_BYTES + 1, read)).toBe(expected);
+  expect(await portable.hashFile(path, chunkBytes + 1, read)).toBe(expected);
   expect(read).toHaveBeenCalledTimes(2);
 });

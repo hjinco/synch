@@ -62,10 +62,13 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 
 export function testPull(deps: PullDeps) {
   const ops = lazyOperations();
-  const { preparePull, journal, ...other } = bindPull(ops, deps);
+  const { preparePull, journal, selection } = bindPull(deps);
   type Session = Parameters<typeof preparePull>[0];
   return {
-    ...other,
+    async hasNewlyIncludedFiles() {
+      const current = selection();
+      return current ? ops().hasNewlyIncludedFiles(current) : false;
+    },
     async recoverPendingWrites() {
       const pending = journal();
       const store = deps.getSyncStore();

@@ -95,6 +95,25 @@ describe("BytesInFlightBudget", () => {
     await runtime.dispose();
   });
 
+  it("reclaims the oldest idle buffer and stops when the waiter fits", async () => {
+    const budget = new BytesInFlightBudget(10);
+    const runtime = new SyncContentRuntime({ byteBudget: budget });
+    const released: string[] = [];
+    for (const id of ["first", "second"]) {
+      const { release } = await runtime.reserve(5);
+      runtime.registerIdleContent({
+        async reclaim() { released.push(id); release(); },
+        async dispose() { released.push("dispose " + id); release(); },
+      });
+    }
+    const active = await runtime.reserve(5);
+    expect(released).toEqual(["first"]);
+    active.release();
+    await runtime.dispose();
+    expect(released).toEqual(["first", "dispose second"]);
+    expect(budget.bytesInFlight).toBe(0);
+  });
+
   it("returns an owned runtime reservation only once", async () => {
     const budget = new BytesInFlightBudget(10);
     const runtime = new SyncContentRuntime({ byteBudget: budget });

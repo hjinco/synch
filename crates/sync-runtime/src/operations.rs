@@ -46,8 +46,9 @@ impl Operations {
         self.scanned.set(version);
     }
 
-    pub fn pending(&self, rules: &PathRules) -> bool {
-        self.candidates.borrow().pending(rules)
+    pub fn pending_config<R: Runtime>(&self, host: &R) -> Result<bool, R::Error> {
+        let candidates = self.candidates.borrow().clone();
+        Ok(!candidates.is_empty() && candidates.pending(&host.rules()?))
     }
 
     async fn after_pull<E>(
@@ -190,7 +191,7 @@ impl Operations {
 
     pub async fn reapply<R: Runtime>(&self, host: &R) -> Result<usize, R::Error> {
         let result = host.restore(None).await;
-        if result.is_err() && self.pending(&host.rules()?) {
+        if result.is_err() && self.pending_config(host)? {
             host.request_pull()?;
         }
         result

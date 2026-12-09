@@ -13,6 +13,7 @@ fn from_value<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Resul
         .map_err(|e| Error::new(&format!("Invalid merge intent: {e}")).into())
 }
 use super::{decode, encode};
+use crate::platform::FileEvents;
 use js_sys::{Error, Function, Reflect, Uint8Array};
 use sync_runtime::{
     pull::{
@@ -25,6 +26,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(extends = FileEvents)]
     pub(super) type Io;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &Io) -> crate::store::Tables;
@@ -51,13 +53,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn writable(this: &Io, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn started(this: &Io, file: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn completed(this: &Io, file: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn conflict(this: &Io, event: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn failed(this: &Io, file: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Io, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method)]
@@ -296,10 +292,10 @@ methods!(Apply {
     fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
     fn check(&self) -> Result<(), JsValue> { self.check() }
     fn writable(&self, path: &str) -> Result<(), JsValue> { self.writable(path) }
-    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { self.started(encode(file)?) }
-    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { self.completed(encode(file)?) }
+    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(self, encode(&file.operation)?, &file.path) }
+    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::completed(self, encode(&file.operation)?, &file.path, file.revision as f64) }
     fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.conflict(encode(event)?) }
-    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { self.failed(encode(file)?) }
+    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::failed(self, encode(&file.operation)?, &file.path, "apply_failed") }
     fn changed(&self, paths: Vec<String>) -> JsValue { self.changed(paths) }
     fn notification_error(&self, error: JsValue, notification: JsValue) -> JsValue {
         let combined = Error::new("Pull application and failure notification both failed");

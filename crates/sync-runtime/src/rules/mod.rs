@@ -71,6 +71,10 @@ pub struct Selection {
 }
 
 impl PathRules {
+    pub fn needs_polling(&self) -> bool {
+        !self.file_rules.included_hidden_folders.is_empty() || self.vault_config_rules.enabled
+    }
+
     pub fn select(&self, path: &str, deleted: bool) -> Selection {
         let class = classify(path, &self.config_dir);
         let managed_config = class == PathClass::ReservedConfigManaged;

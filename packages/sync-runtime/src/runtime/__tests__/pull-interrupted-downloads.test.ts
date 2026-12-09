@@ -1,10 +1,10 @@
+import { wasmRuntime } from "../../wasm";
 import { testPull } from "../../test-support/operations";
 import { observePath } from "./event-helpers";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { FILE_CHUNK_BYTES } from "../../content/native-files";
 import { decryptSyncBlob } from "../../crypto/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -22,6 +22,8 @@ import {
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
+
+const chunkBytes = wasmRuntime().fileChunkBytes();
 
 const encode = (value: string) => new TextEncoder().encode(value);
 const base = "a\nb\nc\nd\ne\n";
@@ -79,7 +81,7 @@ describe("interrupted download recovery", () => {
     onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
     const path = "picture.bin";
     const resolve = (name: string) => join(directory, name);
-    const bytes = new Uint8Array(FILE_CHUNK_BYTES + 1);
+    const bytes = new Uint8Array(chunkBytes + 1);
     await fs.writeFile(resolve(path), bytes);
     let injected = false;
     let journaled = false;
@@ -121,7 +123,7 @@ describe("interrupted download recovery", () => {
 
   it("admits recovery before reading the journal and loads each intent once", async () => {
     const runtime = createTestContentRuntime({ maxBytesInFlight: 1024 });
-    const incoming = remote + "x".repeat(FILE_CHUNK_BYTES);
+    const incoming = remote + "x".repeat(chunkBytes);
     const t = await fixture("picture.bin", true, runtime, incoming);
     vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async path => {
       t.adapter.files.set(path, encode(partial));
@@ -238,7 +240,7 @@ describe("interrupted download recovery", () => {
     onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
     const path = "picture.bin";
     const resolve = (name: string) => join(directory, name);
-    const bytes = new Uint8Array(FILE_CHUNK_BYTES + 7).fill(42);
+    const bytes = new Uint8Array(chunkBytes + 7).fill(42);
     await fs.writeFile(resolve(path), bytes);
     const hash = crypto.createHash("sha256").update(bytes).digest("hex");
     const runtime = createTestContentRuntime({ nativeFiles: { fs, crypto, resolve } });

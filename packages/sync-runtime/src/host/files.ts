@@ -1,5 +1,7 @@
 import type { ContentReservation, SyncContentRuntime } from "../content/content-runtime";
 import type { SyncStore } from "../store/ports";
+import { FileTransferLog } from "../diagnostics/file-transfer";
+import type { SyncDiagnostics, SyncDiagnosticFileDirection } from "../diagnostics/types";
 import type { CachedSyncBlobRow } from "../store/records";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
@@ -9,6 +11,15 @@ export function pathAccess(vault: SyncVaultPathAliases & SyncVaultPathExclusions
   return {
     hidden: async (path: string) => !!await vault.isExcludedPath?.(path),
     same: async (a: string, b: string) => !!await vault.areSameFilePaths?.(a, b),
+  };
+}
+
+export function transfers(
+  runtime: SyncContentRuntime, diagnostics: SyncDiagnostics | undefined, direction: SyncDiagnosticFileDirection,
+) {
+  return {
+    reserve: (bytes: number) => runtime.reserve(bytes),
+    transfer: (path: string, size?: number) => new FileTransferLog(diagnostics, direction, path, size ?? null),
   };
 }
 

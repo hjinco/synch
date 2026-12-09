@@ -164,3 +164,27 @@ fn only_busy_successes_count_and_both_window_thresholds_must_be_met() {
     lane.admit(4_500.0, 9, 10);
     assert!(matches!(lane.policy.observation, Observation::Empty));
 }
+
+#[test]
+fn duplicate_uploads_succeed_without_counting_transferred_bytes() {
+    assert_eq!(uploaded_bytes(201, 50.0), Some(50.0));
+    assert_eq!(uploaded_bytes(409, 50.0), Some(0.0));
+    assert_eq!(uploaded_bytes(413, 50.0), None);
+    assert!(!download_succeeded(409));
+    assert!(download_succeeded(206));
+    assert!(!download_succeeded(300));
+}
+
+#[test]
+fn timeouts_and_overload_reduce_concurrency_but_application_errors_do_not() {
+    for status in [408, 429, 502, 503, 504] {
+        assert!(congested(Some(status), None, None));
+    }
+    for status in [401, 409, 413, 500] {
+        assert!(!congested(Some(status), None, None));
+    }
+    assert!(congested(None, Some("TimeoutError"), None));
+    for code in ["ETIMEDOUT", "ESOCKETTIMEDOUT"] {
+        assert!(congested(None, None, Some(code)));
+    }
+}

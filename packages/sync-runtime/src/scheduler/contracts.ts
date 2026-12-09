@@ -1,6 +1,6 @@
 import type { RemoteVaultUnavailableError, SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncOperationProgress } from "../diagnostics/types";
-import type { OpenPull } from "../host/downloads";
+import type { OpenPull, SelectionIO } from "../host/downloads";
 import type { RuntimeIO } from "../host/remote";
 import type { PushWork } from "../host/uploads";
 import type { PresenceUpdatedPush, SyncRealtimeSession, SyncStorageStatus } from "../realtime-contracts";
@@ -9,8 +9,8 @@ import type { SyncCursorStore, SyncEntryTables } from "../store/ports";
 
 type Report = (progress: SyncOperationProgress) => Promise<void>;
 
-export interface SyncPipeline {
-  host: RuntimeIO;
+interface SyncPipeline extends RuntimeIO {
+  selection(): SelectionIO | undefined;
   preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
   preparePush(session: SyncRealtimeSession, report: Report): PushWork;
 }
@@ -24,7 +24,7 @@ export type ErrorKind = "history" | "unavailable" | "paused" | "connection" | "r
 
 export type Timer = "push" | "syncRetry" | "reconnect" | "poll";
 
-interface SchedulerIO {
+interface SchedulerIO extends SyncPipeline {
   isolatedHistory(): IsolatedIO;
   cancelHistory(): void;
   cancelReplica(): void;
@@ -38,9 +38,8 @@ interface SchedulerIO {
   idle(): void;
   polling(): boolean;
   pollReady(): boolean;
-  changed(): void;
+  pollChanged(): void;
   scanError(error: unknown): void;
-  pipeline: SyncPipeline;
   quota(): Promise<void>;
   stopQuota(): void;
   /** The current store's entry records. Rust reads them directly. */
@@ -76,7 +75,6 @@ export interface ConnectionIO extends SchedulerIO {
   availability(enabled: boolean): void;
   resetPresence(): void;
   unblock(session: SyncRealtimeSession): Promise<boolean>;
-  newlyIncluded(): Promise<boolean>;
 }
 
 export interface IsolatedIO {
@@ -103,12 +101,11 @@ export interface SyncAutoLoopDeps {
   getApiBaseUrl: () => string;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getSyncStore: () => (SyncCursorStore & SyncEntryTables) | null;
-  pipeline: SyncPipeline;
+  runtime: SyncPipeline;
   unblockFileSizeBlockedMutations?: (
     session: SyncRealtimeSession,
   ) => Promise<number>;
   isDeferredEntry?: (id: string) => Promise<boolean>;
-  hasNewlyIncludedFiles?: () => Promise<boolean>;
   realtimeClient: SyncRealtimeClientLike;
   pushDebounceMs?: number;
   reconnectDelayMs?: number;

@@ -377,11 +377,6 @@ impl RealtimeSession {
     }
 }
 
-#[wasm_bindgen(js_name=isSyncPausedClose)]
-pub fn paused(code: u16, reason: &str) -> bool {
-    realtime::paused(code, reason)
-}
-
 #[wasm_bindgen(js_name=socketCloseError,unchecked_return_type="Error | undefined")]
 pub fn close_error(
     code: u16,

@@ -2,9 +2,7 @@ import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
 import { bindPull } from "../host/downloads";
-import type { EventSource } from "../host/local";
-import { bindScan, eventIO } from "../host/local";
-import type { RuntimeIO } from "../host/remote";
+import { bindScan, eventIO, type EventSource } from "../host/local";
 import { configIO } from "../host/remote";
 import { bindPush } from "../host/uploads";
 import { SyncRealtimeClient } from "../remote/realtime/client";
@@ -31,8 +29,6 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     deps.onLocalChangeQueued?.();
     ops().notifyLocal(scheduler.connection);
   }
-  const hasPolledSources = () => deps.getSyncFileRules().includedHiddenFolders.length > 0 ||
-    deps.getVaultConfigSyncRules().enabled;
 
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
@@ -42,6 +38,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
+  const hasPolledSources = () => ops().needsPolling(rules());
   const includes = (path: string) => ops().includes(path, rules());
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
@@ -62,9 +59,11 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
   const isDeviceFileExcluded = (path: string) => !!getStore()?.deferredFiles &&
     ops().excludedByDevice(path, rules());
   const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
-  const pipeline = {
+  const shared = {
     getSyncStore: getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
+    vaultAdapter,
+    isExcludedAlias,
     getSyncToken: () => deps.getSyncToken(),
     contentRuntime: content,
     diagnostics: deps.diagnostics,
@@ -74,9 +73,8 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     areSameFilePaths,
     lookupFile,
   };
-  const preferRemote = (path: string) => ops().preferRemote(path, rules());
-  const pull = bindPull(ops, {
-    ...pipeline,
+  const pull = bindPull({
+    ...shared,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: notifyLocalChange,
     getDeviceFileRulesVersion: () => ops().version || undefined,
@@ -84,17 +82,15 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
       ops().acceptRemote(path, rules(), deleted),
-    shouldUseLatestRemoteVersion: preferRemote,
-    vaultAdapter,
+    shouldUseLatestRemoteVersion: path => ops().preferRemote(path, rules()),
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
 
   const prepareScan = bindScan({
-    ...pipeline,
+    ...shared,
     isDeviceFileExcluded,
     shouldSyncPath: includes,
-    isExcludedAlias,
     scanner: {
       lookupFile,
       areSameFilePaths,
@@ -102,18 +98,10 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
       listFiles: async () => [...await vaultAdapter.listFiles(), ...await vaultConfigSource.listFiles()],
     },
   });
-  const io: RuntimeIO = {
-    rules, prepareScan, journal: pull.journal,
-    begin: kind => activity.begin(kind),
-    scanning: active => deps.onReconcileStatusChange?.(active),
-    changed: () => new DeviceFileRulesChangedError(),
-    requestPull: () => { void ops().requestPull(scheduler.connection); },
-    config: () => configIO(requireStore(), rules, { ...pipeline, vaultWriter: vaultAdapter }),
-  };
   const events: EventSource = {
     path: wasmPath,
     localOnly: !!vaultAdapter.isExcludedPath,
-    open: file => eventIO(pipeline, requireStore(), file),
+    open: file => eventIO(shared, requireStore(), file),
     queued(change) {
       deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
       notifyLocalChange();
@@ -121,21 +109,23 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
   };
 
   const push = bindPush(ops, {
-    ...pipeline,
+    ...shared,
     getDeviceFileRulesVersion: () => ops().version,
     fileReader: vaultAdapter,
     isDeviceFileExcluded: path => ops().excludesUpload(path, rules(), !!getStore()?.deferredFiles),
-    isExcludedAlias,
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
   const scheduler = schedulerConnection({
     isDeferredEntry: async (id) => !!await getStore()?.deferredFiles?.get(id),
-    hasNewlyIncludedFiles: async () => ops().hasPendingConfig(io) || await pull.hasNewlyIncludedFiles(),
-    pipeline: {
-      host: io,
-      preparePull: pull.preparePull,
+    runtime: {
+      ...pull, rules, prepareScan,
+      begin: kind => activity.begin(kind),
+      scanning: active => deps.onReconcileStatusChange?.(active),
+      changed: () => new DeviceFileRulesChangedError(),
+      requestPull: () => { void ops().requestPull(connection); },
+      config: () => configIO(requireStore(), rules, shared),
       preparePush: push.preparePush,
     },
     unblockFileSizeBlockedMutations: session => activity.run("local", async () => {
@@ -144,7 +134,7 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
       return count;
     }),
     getApiBaseUrl: () => deps.getApiBaseUrl(),
-    getSyncToken: pipeline.getSyncToken,
+    getSyncToken: shared.getSyncToken,
     getSyncStore: getStore,
     realtimeClient: new SyncRealtimeClient({
       create: (url, protocols) =>
@@ -162,10 +152,10 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     ...statusCallbacks(deps),
   }, ops);
   const { connection } = scheduler;
-  const history = historyIO({ ...pipeline, connection, getStore: requireStore });
+  const history = historyIO({ ...shared, connection, getStore: requireStore });
 
   return {
-    activity, history, scheduler, connection, includes, io, events,
+    activity, history, scheduler, connection, includes, events,
     requireStore, notifyLocalChange, hasPolledSources,
     get ops() { return ops(); },
     listBlockedSyncFiles: push.listBlockedSyncFiles,

@@ -1,6 +1,7 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
+import { wasmRuntime } from "../../wasm";
 import type { TransferLog } from "../../diagnostics/types";
 import type { TransferScheduler, TransferDirection, TransferResult } from "./transfer-scheduler";
 
@@ -31,8 +32,15 @@ export class SyncBlobClient {
           "x-blob-size": String(bytes.byteLength),
         },
       });
-      this.throwUnlessUploadSucceeded(response);
-      return { value: undefined, bytes: response.status === 409 ? 0 : bytes.byteLength };
+      const transferred = wasmRuntime().uploadedBytes(response.status, bytes.byteLength);
+      if (transferred === undefined) {
+        throw new SyncBlobUploadError(
+          response.status,
+          extractErrorCode(response.json),
+          extractErrorMessage(response.json) || `blob upload failed with status ${response.status}`,
+        );
+      }
+      return { value: undefined, bytes: transferred };
     });
   }
 
@@ -61,7 +69,7 @@ export class SyncBlobClient {
   }
 
   private readDownloadResponse(response: HttpResponseLike): Uint8Array {
-    if (response.status < 200 || response.status >= 300) {
+    if (!wasmRuntime().downloadSucceeded(response.status)) {
       const message = extractErrorMessage(response.json);
       throw new SyncBlobDownloadError(
         response.status,
@@ -76,23 +84,6 @@ export class SyncBlobClient {
     }
 
     throw new Error("blob download response did not include an ArrayBuffer body");
-  }
-
-  private throwUnlessUploadSucceeded(response: { status: number; json?: unknown }): void {
-    if (response.status >= 200 && response.status < 300) {
-      return;
-    }
-
-    if (response.status === 409) {
-      return;
-    }
-
-    const message = extractErrorMessage(response.json);
-    throw new SyncBlobUploadError(
-      response.status,
-      extractErrorCode(response.json),
-      message || `blob upload failed with status ${response.status}`,
-    );
   }
 }
 

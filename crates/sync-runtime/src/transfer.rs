@@ -1,6 +1,25 @@
 //! One independent admission policy per transfer direction. The host supplies
 //! monotonic milliseconds and owns the queued requests and their promises.
 
+pub fn download_succeeded(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+/// An existing blob is a successful upload with no new bytes transferred.
+pub fn uploaded_bytes(status: u16, size: f64) -> Option<f64> {
+    match status {
+        200..=299 => Some(size),
+        409 => Some(0.0),
+        _ => None,
+    }
+}
+
+pub fn congested(status: Option<u16>, name: Option<&str>, code: Option<&str>) -> bool {
+    matches!(status, Some(408 | 429 | 502..=504))
+        || name == Some("TimeoutError")
+        || matches!(code, Some("ETIMEDOUT" | "ESOCKETTIMEDOUT"))
+}
+
 const MAX_ACTIVE: usize = 12;
 const PROBE_COOLDOWN_MS: f64 = 10_000.0;
 const DECREASE_COOLDOWN_MS: f64 = 5_000.0;

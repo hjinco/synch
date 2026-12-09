@@ -119,7 +119,18 @@ impl Host for JsUploads {
         bytes: &JsBytes,
         transfer: &JsValue,
     ) -> Result<Uploaded, JsValue> {
-        super::decode(&wait(self.js.upload(blob_id, path, &bytes.0, transfer)).await?)
+        let failure = wait(self.js.upload(blob_id, path, &bytes.0, transfer)).await?;
+        if failure.is_undefined() {
+            return Ok(Uploaded::Ready);
+        }
+        let Some(status) = get(&failure, "status")?
+            .as_f64()
+            .and_then(crate::transfer::status_code)
+        else {
+            return Err(failure);
+        };
+        let code = get(&failure, "code")?.as_string().unwrap_or_default();
+        Uploaded::rejection(status, &code).ok_or(failure)
     }
     fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
         self.js.retained(blob_id, metadata).map(JsBytes)

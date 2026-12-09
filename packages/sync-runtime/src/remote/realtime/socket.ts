@@ -77,6 +77,11 @@ function closeSocket(socket: SyncSocket): void {
   }
 }
 
+export function socketCloseError(event: SyncSocketEvents["close"], vaultId: string) {
+  return remoteVaultUnavailableFromWebSocketClose(event, vaultId) ??
+    wasmRuntime().socketCloseError(event.code, event.reason, errors);
+}
+
 export function openSocketSession(
   socket: SyncSocket,
   remoteVaultId: string,
@@ -109,8 +114,7 @@ export function openSocketSession(
     const onClose = (event: SyncSocketEvents["close"]) => {
       cleanup();
       reject(
-        remoteVaultUnavailableFromWebSocketClose(event, remoteVaultId) ??
-        wasmRuntime().socketCloseError(event.code, event.reason, errors) ??
+        socketCloseError(event, remoteVaultId) ??
         new SyncRealtimeConnectionError("sync websocket closed before the session started"),
       );
     };

@@ -15,6 +15,19 @@ function withScheduler(requests: SyncAuthorizedRequestClient) {
 }
 
 describe("SyncBlobClient", () => {
+  it("accepts duplicate uploads but rejects that status for downloads", async () => {
+    const client = createBlobClient([], { status: 409 });
+    await expect(client.uploadBlob("v", "b", new Uint8Array(1))).resolves.toBeUndefined();
+    await expect(client.downloadBlob("v", "b")).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("does not truncate invalid HTTP statuses into success codes in Wasm", async () => {
+    const status = 65536 + 200;
+    const client = createBlobClient([], { status, arrayBuffer: new ArrayBuffer(1) });
+    await expect(client.uploadBlob("v", "b", new Uint8Array(1))).rejects.toMatchObject({ status });
+    await expect(client.downloadBlob("v", "b")).rejects.toMatchObject({ status });
+  });
+
   it.each(["upload", "download"] as const)("preserves the server pause code on %s errors", async direction => {
     const client = withScheduler(new SyncAuthorizedRequestClient({
       getApiBaseUrl: () => "https://sync.example",

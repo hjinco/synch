@@ -107,3 +107,14 @@ fn unknown_conflict_settings_preserve_a_copy() {
         assert!(matches!(conflict_policy(value), Policy::ConflictCopy));
     }
 }
+
+#[test]
+fn polling_tracks_both_hidden_folders_and_config() {
+    let mut rules = rules();
+    rules.vault_config_rules.enabled = false;
+    assert!(rules.needs_polling());
+    rules.file_rules.included_hidden_folders.clear();
+    assert!(!rules.needs_polling());
+    rules.vault_config_rules.enabled = true;
+    assert!(rules.needs_polling());
+}

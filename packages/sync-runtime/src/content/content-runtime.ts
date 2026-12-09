@@ -1,4 +1,5 @@
-import { FILE_CHUNK_BYTES, hashNativeFile, type NativeFileAccess } from "./native-files";
+import { wasmRuntime } from "../wasm";
+import { hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
   type SyncContentHasher,
@@ -88,41 +89,19 @@ export class SyncContentRuntime {
   }
 
   private ownReservation(size: number): ContentReservation {
-    let released = false;
-    let retained = 0;
+    const allocation = new (wasmRuntime().ContentReservation)(size);
+    const budget = this.byteBudget;
     return {
-      retain: (bytes) => {
-        if (released) throw new Error("Content reservation was released.");
-        if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid retained byte count.");
-        retained += bytes;
-        if (retained > size) {
-          this.byteBudget.resizeReservation(size, retained);
-          size = retained;
-        }
-      },
-      release: () => {
-        if (released) return;
-        released = true;
-        this.byteBudget.release(size);
-      },
+      retain: bytes => allocation.retain(budget, bytes),
+      release: () => allocation.release(budget),
     };
   }
 
   private reclaimIdleContent(): void {
-    if (this.reclaiming || this.disposed || this.byteBudget.pendingReservations === 0) return;
-    this.reclaiming = (async () => {
-      while (this.byteBudget.pendingReservations > 0) {
-        const next = this.reclaimable.values().next().value;
-        if (!next) break;
-        this.reclaimable.delete(next);
-        // Discard optional cache entries and return their reservations.
-        await next.reclaim();
-      }
-    })().finally(() => {
+    if (this.reclaiming || this.disposed || !this.reclaimable.size || !this.hasWaitingReservations) return;
+    this.reclaiming = wasmRuntime().reclaimIdle(this.byteBudget, this.reclaimable).finally(() => {
       this.reclaiming = undefined;
-      if (this.reclaimable.size > 0 && this.byteBudget.pendingReservations > 0) {
-        this.reclaimIdleContent();
-      }
+      this.reclaimIdleContent();
     });
   }
 
@@ -144,7 +123,7 @@ export class SyncContentRuntime {
   }
 
   async nativeReader(size: number): Promise<NativeFileAccess | undefined> {
-    if (size <= FILE_CHUNK_BYTES) return undefined;
+    if (!this.nativeFiles || !wasmRuntime().shouldStream(size)) return undefined;
     return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
   }
 
@@ -152,8 +131,8 @@ export class SyncContentRuntime {
     const native = await this.nativeReader(size);
     if (!native) return (await this.readAndHash(size, read, reservation)).hash;
     const run = () => hashNativeFile(native, path, size);
-    if (!reservation) return this.withReservation(FILE_CHUNK_BYTES, run);
-    reservation.retain(FILE_CHUNK_BYTES);
+    if (!reservation) return this.withReservation(wasmRuntime().fileChunkBytes(), run);
+    reservation.retain(wasmRuntime().fileChunkBytes());
     return run();
   }
 

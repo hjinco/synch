@@ -65,8 +65,9 @@ to TypeScript. The host runs asynchronous work, manages timers and sockets,
 and checks that snapshots still apply before committing changes.
 
 - [Memory admission](../../crates/sync-runtime/src/memory.rs) orders reservations
-  and limits concurrent bytes. JavaScript wakes the admitted callers and owns
-  their buffers. The [retry cache](../../crates/sync-runtime/src/push/retry_cache.rs)
+  and limits concurrent bytes. Rust grows reservations, reclaims idle buffers
+  while callers are waiting and selects streaming for large native files.
+  JavaScript owns the buffers and wakes admitted callers. The [retry cache](../../crates/sync-runtime/src/push/retry_cache.rs)
   chooses which encrypted uploads to retain within that budget.
 - [Activity tracking](../../crates/sync-runtime/src/diagnostics/activity.rs)
   selects the visible progress report when operations overlap.
@@ -147,7 +148,9 @@ and checks that snapshots still apply before committing changes.
   that need snapshots or removal. The same snapshot determines whether to
   reuse, adopt or download content and whether to cache a merge base.
 - Each direction has a [transfer lane](../../crates/sync-runtime/src/transfer.rs).
-  Rust measures throughput only while requests are waiting, adjusts the
+  Rust classifies HTTP results, counts duplicate uploads as zero transferred
+  bytes and distinguishes quota failures from file size limits. It measures
+  throughput only while requests are waiting, adjusts the
   concurrency limit and tells the host how many requests to start. The
   [host scheduler](src/remote/transfer/transfer-scheduler.ts) keeps FIFO order,
   forwards request errors and drains active callbacks before freeing the lanes.
@@ -250,7 +253,9 @@ disposes the content runtime it creates itself.
 Start at [SyncRuntime](src/runtime/sync-runtime.ts). The
 [composition code](src/runtime/composition.ts) connects the services to
 host adapters. [Runtime operations](../../crates/sync-runtime/src/operations.rs) sequence
-scans, recovery and transfers for the scheduler and version history.
+scans, recovery and transfers for the scheduler and version history. The
+scheduler passes the same host to each operation. Uploads and downloads
+share file events and derive their TypeScript types from the host functions.
 
 - The [scan adapter](src/host/local.ts) supplies file handles and store
   access. The [Rust scan](../../crates/sync-runtime/src/reconcile/service.rs)

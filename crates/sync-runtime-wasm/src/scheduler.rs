@@ -4,7 +4,7 @@ use crate::{
     operations::Operations,
 };
 use crate::{
-    operations::{Host as RuntimeHost, RuntimeContext, open_pull},
+    operations::{RuntimeContext, open_pull},
     push::PushWork,
 };
 use js_sys::{Function, Promise};
@@ -41,27 +41,14 @@ extern "C" {
     fn polling(this: &Io) -> bool;
     #[wasm_bindgen(method,js_name=pollReady)]
     fn poll_ready(this: &Io) -> bool;
-    #[wasm_bindgen(method)]
-    fn changed(this: &Io);
+    #[wasm_bindgen(method, js_name = pollChanged)]
+    fn poll_changed(this: &Io);
     #[wasm_bindgen(method,js_name=scanError)]
     fn scan_error(this: &Io, error: JsValue);
-    #[wasm_bindgen(method, getter)]
-    fn pipeline(this: &Io) -> Pipeline;
-    pub type Pipeline;
-    #[wasm_bindgen(method, getter)]
-    fn host(this: &Pipeline) -> RuntimeHost;
     #[wasm_bindgen(method,catch,js_name=preparePull)]
-    fn prepare_pull(
-        this: &Pipeline,
-        socket: &Socket,
-        report: Function,
-    ) -> Result<Function, JsValue>;
+    fn prepare_pull(this: &Io, socket: &Socket, report: Function) -> Result<Function, JsValue>;
     #[wasm_bindgen(method,catch,js_name=preparePush)]
-    fn prepare_push(
-        this: &Pipeline,
-        socket: &Socket,
-        report: Function,
-    ) -> Result<PushWork, JsValue>;
+    fn prepare_push(this: &Io, socket: &Socket, report: Function) -> Result<PushWork, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn quota(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,catch,js_name=stopQuota)]
@@ -90,7 +77,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
-    selection: crate::pull::Cache,
+    pub(crate) selection: crate::pull::Cache,
     pub(crate) core: Rc<operations::Operations>,
     state: Rc<std::cell::RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
     pub(crate) links: Rc<Connections<Socket>>,
@@ -164,7 +151,7 @@ impl Control for Run {
         })
     }
     fn changed(&self) {
-        self.io.changed()
+        self.io.poll_changed()
     }
     fn scan_error(&self, error: JsValue) {
         self.io.scan_error(error)
@@ -173,14 +160,10 @@ impl Control for Run {
 
 impl Run {
     pub(crate) fn runtime(&self) -> RuntimeContext {
-        self.bind(&self.io.pipeline())
-    }
-
-    fn bind(&self, pipeline: &Pipeline) -> RuntimeContext {
         RuntimeContext {
             core: self.core.clone(),
             state: self.state.clone(),
-            host: pipeline.host(),
+            host: self.io.clone().into(),
         }
     }
 
@@ -189,12 +172,11 @@ impl Run {
         session: &Socket,
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
-        let p = self.io.pipeline();
-        let runtime = self.bind(&p);
+        let runtime = self.runtime();
         runtime
             .activity("pull", async |report| {
                 let state = runtime.state()?;
-                let open = p.prepare_pull(session, report)?;
+                let open = self.io.prepare_pull(session, report)?;
                 self.core
                     .pull(&runtime, state, mode, || open_pull(&open, &self.selection))
                     .await
@@ -220,12 +202,12 @@ impl Driver for Run {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
-        let p = self.io.pipeline();
-        let runtime = self.bind(&p);
+        let runtime = self.runtime();
         runtime
             .activity("push", async |report| {
                 let state = runtime.state()?;
-                p.prepare_push(session, report)?
+                self.io
+                    .prepare_push(session, report)?
                     .execute(&runtime, &state, priority, || {
                         Ok(self.core.schedule.borrow().should_yield_push(run))
                     })
@@ -253,12 +235,11 @@ impl Driver for Run {
         decode(self.io.deferred(id).await?)
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        let p = self.io.pipeline();
-        let runtime = self.bind(&p);
+        let runtime = self.runtime();
         runtime
             .activity("pull", async |report| {
                 let state = runtime.state()?;
-                let open = p.prepare_pull(session, report)?;
+                let open = self.io.prepare_pull(session, report)?;
                 self.core
                     .recover_entries(&runtime, state, ids, || open_pull(&open, &self.selection))
                     .await

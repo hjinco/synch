@@ -32,6 +32,14 @@ export class ByteBudget {
     readonly reserved: number;
 }
 
+export class ContentReservation {
+    free(): void;
+    [Symbol.dispose](): void;
+    constructor(size: number);
+    release(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike): void;
+    retain(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike, bytes: number): void;
+}
+
 export class EntryPlan {
     free(): void;
     [Symbol.dispose](): void;
@@ -72,21 +80,21 @@ export class Operations {
     assertOpen(): void;
     attachState(state: StateCoordinator): void;
     clearPresence(io: import('./scheduler/contracts').ConnectionIO): void;
+    closed(io: import('./scheduler/contracts').ConnectionIO, error: Error | undefined): void;
     connect(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
     detachLocalVault(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
     detachState(): void;
-    disconnected(io: import('./scheduler/contracts').ConnectionIO): void;
     excludedByDevice(path: string, rules: string): boolean;
     excludesUpload(path: string, rules: string, deferred: boolean): boolean;
     flushPush(io: import('./scheduler/contracts').ConnectionIO): void;
     handleLocalChange(host: import('./host/remote').RuntimeIO, source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
     hasNewlyIncludedFiles(io: import('./host/downloads').SelectionIO): Promise<boolean>;
-    hasPendingConfig(host: import('./host/remote').RuntimeIO): boolean;
     includes(path: string, rules: string): boolean;
     invalidate(): void;
     listBlockedFiles(store: import('./store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(io: import('./scheduler/connection').HistoryIO, before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(io: import('./scheduler/connection').HistoryIO, path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
+    needsPolling(rules: string): boolean;
     constructor();
     notifyLocal(io: import('./scheduler/contracts').ConnectionIO): void;
     preferRemote(path: string, rules: string): boolean;
@@ -116,7 +124,6 @@ export class Operations {
     stop(io: import('./scheduler/contracts').ConnectionIO, all: boolean): void;
     syncBusy(io: import('./scheduler/contracts').ConnectionIO): boolean;
     syncNow(io: import('./scheduler/contracts').ConnectionIO): Promise<boolean>;
-    terminate(io: import('./scheduler/contracts').ConnectionIO, reason: import('./scheduler/contracts').TerminalError): void;
     tick(io: import('./scheduler/contracts').ConnectionIO, timer: import('./scheduler/contracts').Timer): Promise<void>;
     unblockUploads(state: StateCoordinator, owners: StateStore, store: import('./store/ports').SyncEntryTables, limit: number): Promise<number>;
     waitSync(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
@@ -221,7 +228,7 @@ export class TransferLane {
     free(): void;
     [Symbol.dispose](): void;
     admit(now: number, active: number, queued: number): number;
-    failed(now: number, congested: boolean): void;
+    failed(now: number, error: unknown): void;
     constructor();
     succeeded(bytes: number, duration: number): void;
 }
@@ -236,10 +243,14 @@ export function classifySyncPath(path: string, dir: string): 'normal' | 'reserve
 
 export function connectVault(store: import('./store/ports').SyncConnectionStore, remote: string): Promise<string>;
 
+export function downloadSucceeded(status: number): boolean;
+
 /**
  * Exact v2 envelope size. Sizes are JavaScript numbers, which exceed `usize` here.
  */
 export function encryptedBlobSize(plaintext: number): number;
+
+export function fileChunkBytes(): number;
 
 export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostics/types').SyncDiagnosticRecord;
 
@@ -254,8 +265,6 @@ export function isForbiddenVaultPath(path: string, dir: string): boolean;
 export function isImagePath(path: string): boolean;
 
 export function isPathUnderFolders(path: string, folders: string[]): boolean;
-
-export function isSyncPausedClose(code: number, reason: string): boolean;
 
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
@@ -278,6 +287,10 @@ export function observePull(state: StateCoordinator, io: import('./host/local').
 
 export function pathHasHiddenSegment(path: string): boolean;
 
+export function reclaimIdle(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike, entries: Set<import('./content/content-runtime').IdleContent>): Promise<void>;
+
+export function shouldStream(size: number): boolean;
+
 export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir: string): boolean;
 
 export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/types').VaultConfigSyncRules, dir: string): boolean;
@@ -286,12 +299,15 @@ export function socketCloseError(code: number, reason: string, errors: import('.
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
+export function uploadedBytes(status: number, size: number): number | undefined;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_activities_free: (a: number, b: number) => void;
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
+    readonly __wbg_contentreservation_free: (a: number, b: number) => void;
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
@@ -316,6 +332,10 @@ export interface InitOutput {
     readonly bytebudget_resize: (a: number, b: number, c: number) => [number, number, number];
     readonly classifySyncPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly connectVault: (a: unknown, b: unknown) => unknown;
+    readonly contentreservation_new: (a: number) => number;
+    readonly contentreservation_release: (a: number, b: unknown) => [number, number];
+    readonly contentreservation_retain: (a: number, b: unknown, c: number) => [number, number];
+    readonly downloadSucceeded: (a: number) => number;
     readonly encryptedBlobSize: (a: number) => number;
     readonly entryplan_decide: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly entryplan_new: (a: unknown) => [number, number, number];
@@ -323,6 +343,7 @@ export interface InitOutput {
     readonly entryquery_answer: (a: number, b: unknown) => [number, number, number];
     readonly entryquery_lookups: (a: number) => [number, number, number];
     readonly entryquery_new: (a: unknown) => [number, number, number];
+    readonly fileChunkBytes: () => number;
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
     readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
@@ -330,7 +351,6 @@ export interface InitOutput {
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
-    readonly isSyncPausedClose: (a: number, b: number, c: number) => number;
     readonly isolatedevents_close: (a: number) => [number, number];
     readonly isolatedevents_fail: (a: number, b: unknown) => void;
     readonly memoryBudget: (a: number, b: number, c: number) => number;
@@ -346,22 +366,22 @@ export interface InitOutput {
     readonly operations_attachState: (a: number, b: number) => void;
     readonly operations_busy: (a: number) => number;
     readonly operations_clearPresence: (a: number, b: unknown) => [number, number];
+    readonly operations_closed: (a: number, b: unknown, c: unknown) => [number, number];
     readonly operations_connect: (a: number, b: unknown) => unknown;
     readonly operations_detachLocalVault: (a: number, b: unknown) => unknown;
     readonly operations_detachState: (a: number) => void;
-    readonly operations_disconnected: (a: number, b: unknown) => [number, number];
     readonly operations_disposed: (a: number) => number;
     readonly operations_excludedByDevice: (a: number, b: unknown, c: number, d: number) => [number, number, number];
     readonly operations_excludesUpload: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
     readonly operations_flushPush: (a: number, b: unknown) => [number, number];
     readonly operations_handleLocalChange: (a: number, b: unknown, c: unknown, d: unknown, e: number) => [number, number, number];
     readonly operations_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
-    readonly operations_hasPendingConfig: (a: number, b: unknown) => [number, number, number];
     readonly operations_includes: (a: number, b: unknown, c: number, d: number) => [number, number, number];
     readonly operations_invalidate: (a: number) => void;
     readonly operations_listBlockedFiles: (a: number, b: unknown, c: number) => unknown;
     readonly operations_listDeletedEntries: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly operations_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown, e: unknown) => unknown;
+    readonly operations_needsPolling: (a: number, b: number, c: number) => [number, number, number];
     readonly operations_new: () => number;
     readonly operations_notifyLocal: (a: number, b: unknown) => [number, number];
     readonly operations_preferRemote: (a: number, b: unknown, c: number, d: number) => [number, number, number];
@@ -388,7 +408,6 @@ export interface InitOutput {
     readonly operations_stop: (a: number, b: unknown, c: number) => [number, number];
     readonly operations_syncBusy: (a: number, b: unknown) => number;
     readonly operations_syncNow: (a: number, b: unknown) => unknown;
-    readonly operations_terminate: (a: number, b: unknown, c: unknown) => [number, number];
     readonly operations_tick: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly operations_version: (a: number) => number;
@@ -430,10 +449,12 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
+    readonly reclaimIdle: (a: unknown, b: unknown) => unknown;
     readonly retrycache_insert: (a: number, b: number, c: number, d: unknown, e: unknown, f: number) => [number, number];
     readonly retrycache_matches: (a: number, b: number, c: number, d: unknown, e: unknown) => number;
     readonly retrycache_new: (a: number, b: number) => number;
     readonly retrycache_remove: (a: number, b: number, c: number) => void;
+    readonly shouldStream: (a: number) => number;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
@@ -447,13 +468,14 @@ export interface InitOutput {
     readonly synccipher_new: (a: unknown, b: unknown) => number;
     readonly synccipher_share: (a: number) => number;
     readonly transferlane_admit: (a: number, b: number, c: number, d: number) => number;
-    readonly transferlane_failed: (a: number, b: number, c: number) => void;
+    readonly transferlane_failed: (a: number, b: number, c: unknown) => void;
     readonly transferlane_new: () => number;
     readonly transferlane_succeeded: (a: number, b: number, c: number) => void;
+    readonly uploadedBytes: (a: number, b: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__151: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__157: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

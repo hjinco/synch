@@ -1,10 +1,10 @@
-import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
+import { isRemoteVaultUnavailableError } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../realtime-contracts";
 import type { Operations } from "../bindings.js";
-import { wasmRuntime } from "../wasm";
+import { socketCloseError } from "../remote/realtime/socket";
 import type { ConnectionIO, IsolatedIO, ReplicaIO } from "./contracts";
 import type { SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
@@ -42,15 +42,7 @@ export function connectionIO(
       onPresenceUpdated: guard(update => deps.onPresenceUpdated?.(update)),
       onPresenceCleared: guard(id => deps.onPresenceCleared?.(id)),
       onPresenceAvailabilityChanged: guard(enabled => ops().presenceAvailable(io, enabled)),
-      onClose: guard(event => {
-        if (wasmRuntime().isSyncPausedClose(event.code, event.reason)) {
-          ops().terminate(io, { type: "sync_paused", error: new SyncRealtimeError("sync_paused", "vault sync is temporarily paused for repair") });
-          return;
-        }
-        const unavailable = remoteVaultUnavailableFromWebSocketClose(event, vaultId);
-        if (unavailable) ops().terminate(io, { type: "remote_vault_unavailable", error: unavailable });
-        else ops().disconnected(io);
-      }),
+      onClose: guard(event => ops().closed(io, socketCloseError(event, vaultId))),
       onError: guard(error => ops().realtimeError(io, error)),
     };
   }
@@ -91,7 +83,6 @@ export function connectionIO(
     availability: enabled => deps.onPresenceAvailabilityChanged?.(enabled),
     resetPresence: () => deps.onPresenceSessionReset?.(),
     unblock: async session => (await deps.unblockFileSizeBlockedMutations?.(session) ?? 0) > 0,
-    newlyIncluded: async () => await deps.hasNewlyIncludedFiles?.() ?? false,
     ...lifetimes,
     armed: timer => timers.has(timer),
     timer: (timer, delay) => timers.set(timer, delay),
@@ -103,9 +94,9 @@ export function connectionIO(
     idle: () => deps.onIdle?.(),
     polling: () => deps.polling?.enabled() ?? false,
     pollReady: () => deps.polling?.ready() ?? false,
-    changed: () => deps.polling?.notify(),
+    pollChanged: () => deps.polling?.notify(),
     scanError: error => deps.polling?.onError(error),
-    pipeline: deps.pipeline,
+    ...deps.runtime,
     quota: async () => { await deps.onStorageQuotaExceeded?.(); },
     stopQuota() {
       deps.onTerminalStop?.({ type: "storage_quota_exceeded" });

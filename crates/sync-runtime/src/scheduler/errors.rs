@@ -37,12 +37,6 @@ impl Stop {
         }
     }
 
-    pub fn parse(name: &str) -> Option<Self> {
-        [Self::HistoryMismatch, Self::Unavailable, Self::Paused]
-            .into_iter()
-            .find(|stop| stop.name() == name)
-    }
-
     /// The error itself reaches the user, except for an unavailable vault,
     /// which the host presents through its own notice.
     pub fn surfaces(self) -> bool {
@@ -122,10 +116,9 @@ mod tests {
                 None
             ]
         );
-        for stop in [Stop::HistoryMismatch, Stop::Unavailable, Stop::Paused] {
-            assert_eq!(Stop::parse(stop.name()), Some(stop));
-        }
-        assert_eq!(Stop::parse("storage_quota_exceeded"), None);
+        assert_eq!(Stop::HistoryMismatch.name(), "sync_history_mismatch");
+        assert_eq!(Stop::Unavailable.name(), "remote_vault_unavailable");
+        assert_eq!(Stop::Paused.name(), "sync_paused");
         assert!(!Stop::Unavailable.surfaces());
         assert!(Stop::Paused.surfaces());
     }

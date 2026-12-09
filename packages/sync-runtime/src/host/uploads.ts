@@ -1,12 +1,13 @@
+import { wasmRuntime } from "../wasm";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { Operations } from "../bindings.js";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import { FILE_CHUNK_BYTES, hashNativeFile } from "../content/native-files";
+import { hashNativeFile } from "../content/native-files";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
-import { FileTransferLog, type FileSyncCallbacks } from "../diagnostics/file-transfer";
+import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { SyncOperationProgress } from "../diagnostics/user-visible-status";
 import type { LocalFileStat } from "../entries";
@@ -19,73 +20,17 @@ import type { PendingMutationRow } from "../store/records";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 import { ensureParentDirectories } from "../vault/vault-writer";
-import { fileContent, pathAccess } from "./files";
-import type { MutationIO } from "./local";
+import { fileContent, pathAccess, transfers } from "./files";
 import { mutationIO } from "./local";
 
 type CommitPayload = Pick<PendingMutationRow, "mutationId" | "entryId" | "op" | "baseRevision" | "blobId" | "encryptedMetadata">;
 type Operation = PendingMutationRow["op"];
-type Reservation = import("../content/content-runtime").ContentReservation;
 type Transfer = import("../diagnostics/types").TransferLog;
 
-/** Primitives for one upload. Rust decides how to read, verify, encrypt and upload. */
-export interface UploadHost extends ReturnType<typeof fileContent> {
-  reserve(bytes: number): Promise<Reservation>;
-  /** The chunk size when the host streams a file of `size` bytes, or null. */
-  chunked(size: number): Promise<number | null>;
-  hashStream(path: string, size: number): Promise<string>;
-  /** Hashes and encrypts a streamed file in one pass. */
-  sealStream(path: string, size: number, blobId: string): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
-  transfer(path: string, size: number | undefined): Transfer;
-  upload(blobId: string, path: string, bytes: Uint8Array, transfer: Transfer): Promise<"ready" | "quota" | "tooLarge">;
-  /** Ciphertext a failed commit left behind for this blob and metadata. */
-  retained(blobId: string, encryptedMetadata: string): Uint8Array | null;
-  retainBlob(blobId: string, encryptedMetadata: string, bytes: Uint8Array): void;
-}
+export type UploadHost = ReturnType<typeof uploadHost>;
 
 /** Vault, session and diagnostic primitives for push. Rust holds every file and upload. */
-export interface PushIO extends ReturnType<typeof checkpoints>, ReturnType<typeof pathAccess> {
-  readonly writer: MutationIO;
-  /** Rust reads and writes entry records here directly. */
-  readonly tables: import("../store/ports").SyncEntryTables;
-  readonly vaultId: string;
-  readonly owners: import("../bindings.js").StateStore;
-  readonly uploads: UploadHost;
-  /** A fresh handle each call. Rust takes ownership of it. */
-  cipher(): import("../bindings.js").SyncCipher;
-  memoryWaiting(): boolean;
-  timer(ms: number): Promise<void>;
-  cancel(): void;
-  stalled(): Error;
-  readonly checkHidden: boolean;
-  device(path: string): boolean;
-  excluded(path: string): Promise<boolean>;
-  started(op: Operation, path: string): void;
-  failed(op: Operation, path: string, reason: string): void;
-  completed(op: Operation, path: string, revision: number): void;
-  /** Null when the host cannot stat files. */
-  stat(path: string): Promise<LocalFileStat | null>;
-  /** Null when the host cannot read a size without the bytes. */
-  fileSize(path: string): Promise<number | null>;
-  /** The stored spelling of a file at `path`, or null when none exists. */
-  present(path: string): Promise<string | null>;
-  /** Whether `same` can tell two spellings name one file. */
-  readonly aliases: boolean;
-  /** The case and Unicode folding under which two spellings may name one file. */
-  fold(path: string): string;
-  /** Throws when the device file selection no longer allows `path`. */
-  allowed(path: string): void;
-  /** The raw result rows. Rust validates them. */
-  send(payload: CommitPayload[]): Promise<unknown[]>;
-  forget(id: string): void;
-  rejection(code: string, message: string): Error;
-  exists(path: string): Promise<boolean>;
-  /** Writes the bytes of `from` to the new conflict copy `to`. */
-  writeCopy(from: string, to: string): Promise<void>;
-  /** Milliseconds since the epoch. Rust names conflict copies in the host's local time. */
-  now(): number;
-  conflict(id: string, op: Operation, path: string, copy: string | null): void;
-}
+export type PushIO = ReturnType<typeof createPushIO>;
 
 export type StalePushMutation = Pick<PendingMutationRow, "entryId" | "baseRevision">;
 
@@ -111,7 +56,7 @@ export interface PushWork {
   open: OpenPush;
   finish(blocked?: boolean): Promise<void>;
   /** Push progress. Rust seals it after a successful push. */
-  report(progress: { totalKnown: boolean; completedEntries: number; totalEntries: number }): Promise<void>;
+  report(progress: Omit<SyncOperationProgress, "direction">): Promise<void>;
 }
 
 interface LocalFileReader extends SyncVaultPathExclusions, SyncVaultPathAliases {
@@ -141,7 +86,7 @@ interface Run extends PushDeps {
 }
 
 /** Primitives Rust uses to read, verify, encrypt and upload one file. */
-function uploadHost(deps: Run): UploadHost {
+function uploadHost(deps: Run) {
   const { contentRuntime: runtime, fileReader, vaultId, crypto } = deps;
   const native = async (size: number) => {
     const host = await runtime.nativeReader(size);
@@ -149,29 +94,27 @@ function uploadHost(deps: Run): UploadHost {
     return host;
   };
   return {
-    reserve: bytes => runtime.reserve(bytes),
-    chunked: async size => await runtime.nativeReader(size) ? FILE_CHUNK_BYTES : null,
+    ...transfers(runtime, deps.diagnostics, "upload"),
+    chunked: async (size: number) => await runtime.nativeReader(size) ? wasmRuntime().fileChunkBytes() : null,
     ...fileContent(runtime, fileReader),
-    hashStream: async (path, size) => hashNativeFile(await native(size), path, size),
-    sealStream: async (path, size, blobId) => crypto.encryptFile(await native(size), path, size, { blobId }),
-    transfer: (path, size) => new FileTransferLog(deps.diagnostics, "upload", path, size ?? null),
-    async upload(blobId, path, bytes, transfer) {
+    hashStream: async (path: string, size: number) => hashNativeFile(await native(size), path, size),
+    sealStream: async (path: string, size: number, blobId: string) => crypto.encryptFile(await native(size), path, size, { blobId }),
+    async upload(blobId: string, path: string, bytes: Uint8Array, transfer: Transfer) {
       const beforeRequest = () => deps.assertUploadAllowed(path);
       try {
         beforeRequest();
         await deps.blobClient.uploadBlob(vaultId, blobId, bytes, transfer, beforeRequest);
-        return "ready";
       } catch (error) {
-        if (!(error instanceof SyncBlobUploadError) || error.status !== 413) throw error;
-        return error.code === "quota_exceeded" ? "quota" : "tooLarge";
+        if (error instanceof SyncBlobUploadError) return error;
+        throw error;
       }
     },
-    retained: (blobId, encryptedMetadata) => deps.blobRetryCache.get({ blobId, encryptedMetadata }, vaultId),
-    retainBlob: (blobId, encryptedMetadata, bytes) => deps.blobRetryCache.put({ blobId, encryptedMetadata }, vaultId, bytes),
+    retained: (blobId: string, encryptedMetadata: string) => deps.blobRetryCache.get({ blobId, encryptedMetadata }, vaultId),
+    retainBlob: (blobId: string, encryptedMetadata: string, bytes: Uint8Array) => deps.blobRetryCache.put({ blobId, encryptedMetadata }, vaultId, bytes),
   };
 }
 
-function createPushIO(deps: Run): PushIO {
+function createPushIO(deps: Run) {
   const { store, session, fileReader } = deps;
   const writer = () => {
     if (!deps.conflictFileWriter) throw new Error("Conflict file writer is not configured.");
@@ -184,37 +127,35 @@ function createPushIO(deps: Run): PushIO {
     vaultId: deps.vaultId, ...entryStore(store), cipher: () => deps.crypto.share(),
     uploads: uploadHost(deps),
     checkHidden: !!fileReader.isExcludedPath,
-    device: path => !!deps.isDeviceFileExcluded?.(path),
-    excluded: async path => !!await deps.isExcludedAlias?.(path),
+    device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
+    excluded: async (path: string) => !!await deps.isExcludedAlias?.(path),
     ...pathAccess(fileReader),
-    started: (operation, path) => deps.onFileSyncStarted?.({ operation, path }),
-    failed: (operation, path, reason) => deps.onFileSyncFailed?.({ operation, path, reason }),
-    completed: (operation, path, revision) => deps.onFileSyncCompleted?.({ operation, path, revision }),
-    stat: async path => await fileReader.statFile?.(path) ?? null,
-    fileSize: async path => fileReader.getFileSize ? await fileReader.getFileSize(path) : null,
+    ...fileEvents(deps),
+    stat: async (path: string) => await fileReader.statFile?.(path) ?? null,
+    fileSize: async (path: string) => fileReader.getFileSize ? await fileReader.getFileSize(path) : null,
     memoryWaiting: () => deps.contentRuntime.hasWaitingReservations,
-    timer: ms => new Promise(resolve => {
+    timer: (ms: number) => new Promise<void>(resolve => {
       const timer = timers.setTimeout(resolve, ms);
       cancelTimer = () => { timers.clearTimeout(timer); resolve(); };
     }),
     cancel() { cancelTimer?.(); cancelTimer = undefined; },
     ...checkpoints(store),
     stalled: () => new PushNoProgressError(),
-    present: async path => (await deps.lookupFile?.(path))?.path ?? null,
+    present: async (path: string) => (await deps.lookupFile?.(path))?.path ?? null,
     aliases: !!fileReader.areSameFilePaths,
     fold: foldVaultPath,
-    allowed: path => deps.assertUploadAllowed(path),
-    send: async payload => (await session.commitMutations(payload)).results,
-    forget: id => deps.blobRetryCache.delete(id),
-    rejection: (code, message) => new SyncRealtimeError(code, message),
-    exists: path => writer().exists(path),
-    async writeCopy(from, to) {
+    allowed: deps.assertUploadAllowed,
+    send: async (payload: CommitPayload[]) => (await session.commitMutations(payload)).results,
+    forget: (id: string) => deps.blobRetryCache.delete(id),
+    rejection: (code: string, message: string) => new SyncRealtimeError(code, message),
+    exists: (path: string) => writer().exists(path),
+    async writeCopy(from: string, to: string) {
       const bytes = await fileReader.readBytes(from);
       await ensureParentDirectories(writer(), to);
       await writer().writeBinary(to, bytes);
     },
     now: () => (deps.now ?? Date.now)(),
-    conflict(entryId, op, originalPath, conflictPath) {
+    conflict(entryId: string, op: Operation, originalPath: string, conflictPath: string | null) {
       deps.onConflict?.({ entryId, op, originalPath, conflictPath });
     },
   };

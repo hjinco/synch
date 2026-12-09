@@ -3,6 +3,7 @@ use super::{
     files::Vault,
     upload::{JsUploads, UploadHost},
 };
+use crate::platform::FileEvents;
 use js_sys::{Array, Error, Promise};
 use serde_json::Value;
 use std::{
@@ -26,7 +27,7 @@ use wasm_bindgen_futures::JsFuture;
 // session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./host/uploads').PushIO")]
+    #[wasm_bindgen(extends = FileEvents, typescript_type = "import('./host/uploads').PushIO")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn writer(this: &Io) -> crate::local::Io;
@@ -92,12 +93,6 @@ extern "C" {
     async fn file_size(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method,getter,js_name=vaultId)]
     fn vault(this: &Io) -> String;
-    #[wasm_bindgen(method, catch)]
-    fn started(this: &Io, op: JsValue, path: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn failed(this: &Io, op: JsValue, path: &str, reason: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn completed(this: &Io, op: JsValue, path: &str, revision: f64) -> Result<(), JsValue>;
     /// Throws when the device file selection no longer allows `path`.
     #[wasm_bindgen(method, catch)]
     fn allowed(this: &Io, path: &str) -> Result<(), JsValue>;

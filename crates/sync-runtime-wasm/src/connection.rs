@@ -2,7 +2,7 @@ mod isolated;
 use crate::scheduler::Run;
 use crate::{
     local::{decode, encode},
-    operations::Operations,
+    operations::{Host as RuntimeHost, Operations},
 };
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
@@ -36,7 +36,7 @@ extern "C" {
     fn clear_presence(this: &Socket) -> Result<(), JsValue>;
 
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').ConnectionIO")]
+    #[wasm_bindgen(extends = RuntimeHost, typescript_type = "import('./scheduler/contracts').ConnectionIO")]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
@@ -72,8 +72,8 @@ extern "C" {
     fn reset_presence(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn unblock(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=newlyIncluded)]
-    async fn newly_included(this: &Io) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn selection(this: &Io) -> Result<Option<crate::pull::Host>, JsValue>;
 }
 
 impl connection::Socket for Socket {
@@ -110,20 +110,17 @@ impl connection::Socket for Socket {
 }
 
 impl Run {
-    fn terminate(&self, reason: &JsValue) -> Result<(), JsValue> {
+    fn terminate(&self, stop: Stop, error: &JsValue) -> Result<(), JsValue> {
         if !self.core.schedule.borrow().active() {
             return Ok(());
         }
         self.stop(true)?;
-        let kind = js_sys::Reflect::get(reason, &"type".into())?.as_string();
-        let stop = kind.as_deref().and_then(Stop::parse);
-        let error = js_sys::Reflect::get(reason, &"error".into())?;
-        if stop.is_none_or(Stop::surfaces) {
-            self.io.failed(&error)?;
+        if stop.surfaces() {
+            self.io.failed(error)?;
         }
-        self.io.terminal_stop(reason)?;
-        if stop == Some(Stop::Unavailable) {
-            self.io.unavailable(&error)?;
+        self.io.terminal_stop(&reason(stop, error)?)?;
+        if stop == Stop::Unavailable {
+            self.io.unavailable(error)?;
         }
         Ok(())
     }
@@ -134,7 +131,7 @@ impl Run {
 
     pub(crate) fn respond(&self, error: &JsValue, response: Response) -> Result<(), JsValue> {
         match response {
-            Response::Stop(stop) => self.terminate(&reason(stop, error)?),
+            Response::Stop(stop) => self.terminate(stop, error),
             Response::Ignore => Ok(()),
             Response::Surface => self.io.failed(error),
         }
@@ -144,7 +141,7 @@ impl Run {
         let Some(stop) = errors::terminal(self.kind(error)?) else {
             return Ok(false);
         };
-        self.terminate(&reason(stop, error)?)?;
+        self.terminate(stop, error)?;
         Ok(true)
     }
 
@@ -219,7 +216,14 @@ impl connection::Host for Run {
         decode(self.io.unblock(socket).await?)
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
-        decode(self.io.newly_included().await?)
+        if self.core.pending_config(&self.runtime())? {
+            return Ok(true);
+        }
+        let Some(host) = self.io.selection()? else {
+            return Ok(false);
+        };
+        sync_runtime::pull::has_newly_included_files(&crate::pull::Io::new(host, &self.selection))
+            .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
         self.core.scheduled(self)
@@ -263,13 +267,16 @@ impl Operations {
             Ok(JsValue::UNDEFINED)
         })
     }
-    pub fn terminate(
+    pub fn closed(
         &self,
         io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').TerminalError")]
-        reason: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "Error | undefined")] error: JsValue,
     ) -> Result<(), JsValue> {
-        self.run(io).terminate(&reason)
+        let run = self.run(io);
+        if error.is_undefined() || !run.stops(&error)? {
+            self.links.disconnected(&self.core, &run)?;
+        }
+        Ok(())
     }
     /// An error the realtime session raised.
     #[wasm_bindgen(js_name=realtimeError)]
@@ -279,9 +286,6 @@ impl Operations {
         #[wasm_bindgen(unchecked_param_type = "unknown")] error: JsValue,
     ) -> Result<(), JsValue> {
         self.run(io).report_with(&error, errors::realtime)
-    }
-    pub fn disconnected(&self, io: Io) -> Result<(), JsValue> {
-        self.links.disconnected(&self.core, &self.run(io))
     }
     #[wasm_bindgen(getter,js_name=watchingStorage)]
     pub fn watching_storage(&self) -> bool {

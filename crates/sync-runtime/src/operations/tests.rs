@@ -91,7 +91,9 @@ fn invalidated_scan_cannot_authorize_work() {
 
 #[test]
 fn restore_acknowledges_only_the_scan_that_scheduled_it() {
-    let ops = Operations::default();
+    let host = Host::default();
+    host.enabled.set(true);
+    let ops = &host.ops;
     let scan = || {
         ops.finish_scan(
             0,
@@ -107,7 +109,7 @@ fn restore_acknowledges_only_the_scan_that_scheduled_it() {
     .now_or_never()
     .unwrap()
     .unwrap();
-    assert!(ops.pending(&rules(true)));
+    assert!(ops.pending_config(&host).unwrap());
     ops.after_pull(&rules(true), async |ids| {
         assert_eq!(ids, ["a"]);
         Ok::<_, ()>(())
@@ -115,7 +117,7 @@ fn restore_acknowledges_only_the_scan_that_scheduled_it() {
     .now_or_never()
     .unwrap()
     .unwrap();
-    assert!(!ops.pending(&rules(true)));
+    assert!(!ops.pending_config(&host).unwrap());
 }
 
 #[test]

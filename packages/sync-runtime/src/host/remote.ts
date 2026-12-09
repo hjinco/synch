@@ -39,14 +39,14 @@ export function blobFetch(deps: SyncContentRuntimeDeps & {
 }
 
 export function configIO(store: SyncStore, rules: () => string, deps: SyncContentRuntimeDeps & {
-  vaultWriter: SyncVaultAccess;
+  vaultAdapter: SyncVaultAccess;
   eventGate: Pick<SyncEventGateLike, "holdPaths">;
   blobClient: SyncBlobClient;
   getSyncToken(): Promise<{ vaultId: string }>;
   getRemoteVaultKey(): Uint8Array;
 }) {
   let vaultId: Promise<{ vaultId: string }> | undefined;
-  const writes = vaultWrites(deps.vaultWriter, deps.eventGate);
+  const writes = vaultWrites(deps.vaultAdapter, deps.eventGate);
   return {
     ...entryStore(store), rules,
     // One token per restore, as before.
