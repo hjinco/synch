@@ -200,3 +200,6 @@ impl Operations {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

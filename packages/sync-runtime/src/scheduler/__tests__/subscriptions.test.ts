@@ -69,40 +69,20 @@ describe("SyncAutoLoop subscriptions", () => {
     expect(sessions[0]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["new"]);
   });
 
-  it("retries a failed clear instead of remembering it as sent", async () => {
-    const clearPresence = vi.fn()
-      .mockImplementationOnce(() => { throw new SyncRealtimeConnectionError("closed"); })
-      .mockImplementation(() => {});
-    const { autoLoop, callbacks, onError } = createSubscriptionsTest((session) => {
-      session.clearPresence = clearPresence;
-    });
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
-    callbacks[0]!.onPresenceAvailabilityChanged(true);
-
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    expect(clearPresence).toHaveBeenCalledTimes(2);
-    expect(onError).not.toHaveBeenCalled();
-  });
-
   it("restores subscriptions on reconnect and waits for fresh presence availability", async () => {
-    const context = createSubscriptionsTest();
+    const context = createSubscriptionsTest((session, index) => {
+      session.presenceSupported = index > 0;
+    });
     const { autoLoop, sessions, callbacks } = context;
     autoLoop.setStorageStatusWatching(true);
     autoLoop.setPresenceWatchEntryIds(["entry-1"]);
     autoLoop.setPresenceWatching(true);
     await autoLoop.start();
-    callbacks[0]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    expect(sessions[0]!.clearPresence).toHaveBeenCalledTimes(1);
+    expect(sessions[0]!.watchPresence).not.toHaveBeenCalled();
 
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
 
     expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(null);
-    expect(context.onPresenceAvailabilityChanged).toHaveBeenLastCalledWith(false);
     expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(1);
     expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
 
@@ -121,28 +101,21 @@ describe("SyncAutoLoop subscriptions", () => {
     autoLoop.clearPresence();
     autoLoop.clearPresence();
     expect(sessions[1]!.clearPresence).toHaveBeenCalledTimes(1);
+
+    autoLoop.stop();
+    expect(context.onPresenceAvailabilityChanged).toHaveBeenLastCalledWith(false);
+    expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(2);
   });
 
-  it("rechecks presence support after reconnecting to a compatible server", async () => {
-    const { autoLoop, sessions, callbacks } = createSubscriptionsTest((session, index) => {
-      session.presenceSupported = index > 0;
-    });
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
-    expect(sessions[0]!.watchPresence).not.toHaveBeenCalled();
-
-    callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
-    await autoLoop.resumeConnection();
-
-    expect(sessions[1]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["entry-1"]);
-  });
-
-  it("allows a failed watch to be retried without reporting a connection error", async () => {
+  it("retries failed presence requests without reporting a connection error", async () => {
     const watchPresence = vi.fn()
       .mockImplementationOnce(() => { throw new SyncRealtimeConnectionError("closed"); })
       .mockImplementation(() => {});
-    const { autoLoop, onError } = createSubscriptionsTest((session) => {
+    const clearPresence = vi.fn().mockImplementationOnce(() => {
+      throw new SyncRealtimeConnectionError("closed");
+    });
+    const { autoLoop, callbacks, onError } = createSubscriptionsTest((session) => {
+      session.clearPresence = clearPresence;
       session.watchPresence = watchPresence;
     });
     autoLoop.setPresenceWatching(true);
@@ -151,6 +124,11 @@ describe("SyncAutoLoop subscriptions", () => {
     autoLoop.setPresenceWatching(true);
     autoLoop.setPresenceWatching(true);
 
+    callbacks[0]!.onPresenceAvailabilityChanged(true);
+    autoLoop.clearPresence();
+    autoLoop.clearPresence();
+    autoLoop.clearPresence();
+    expect(clearPresence).toHaveBeenCalledTimes(2);
     expect(watchPresence).toHaveBeenCalledTimes(2);
     expect(onError).not.toHaveBeenCalled();
   });

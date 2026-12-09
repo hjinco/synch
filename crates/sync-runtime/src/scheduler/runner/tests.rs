@@ -1,0 +1,347 @@
+use super::*;
+use crate::{
+    scheduler::{Driver, Event, PushResult, Retry},
+    test_support::Gate,
+};
+use futures_util::FutureExt;
+use std::cell::{Cell, RefCell};
+
+type Result<T = ()> = std::result::Result<T, &'static str>;
+
+fn run<T>(work: impl Future<Output = Result<T>>) -> T {
+    work.now_or_never()
+        .expect("unexpected pending work")
+        .unwrap()
+}
+
+// The host owns timers. Tests fire them explicitly, after checking the delay.
+#[derive(Default)]
+struct Host {
+    timers: RefCell<Vec<(Timer, f64)>>,
+    calls: RefCell<Vec<&'static str>>,
+    retries: RefCell<Vec<(u32, f64)>>,
+    deferred: Cell<bool>,
+    offline: Cell<bool>,
+    fail_push: Cell<bool>,
+    fail_pull: Cell<bool>,
+    scan: Gate,
+    pull: Gate,
+    push: Gate,
+}
+impl Host {
+    fn delay(&self, t: Timer) -> Option<f64> {
+        self.timers
+            .borrow()
+            .iter()
+            .find(|(k, _)| *k == t)
+            .map(|(_, d)| *d)
+    }
+    fn log(&self, event: &'static str) {
+        self.calls.borrow_mut().push(event)
+    }
+}
+impl Control for Host {
+    type Error = &'static str;
+    fn armed(&self, t: Timer) -> bool {
+        self.delay(t).is_some()
+    }
+    fn timer(&self, t: Timer, delay: Option<f64>) {
+        let mut timers = self.timers.borrow_mut();
+        timers.retain(|(key, _)| *key != t);
+        if let Some(delay) = delay {
+            timers.push((t, delay))
+        }
+    }
+    fn defer(&self) -> bool {
+        self.deferred.get()
+    }
+    fn scheduled(&self, deferred: bool) -> Result {
+        if deferred {
+            self.log("deferred")
+        }
+        Ok(())
+    }
+    fn idle(&self) -> Result {
+        self.log("idle");
+        Ok(())
+    }
+    fn polling(&self) -> bool {
+        true
+    }
+    fn ready_to_poll(&self) -> bool {
+        !self.offline.get()
+    }
+    async fn scan(&self) -> Result<lifecycle::Changes> {
+        self.log("scan");
+        self.scan.wait().await;
+        Ok(lifecycle::Changes {
+            files_queued_for_upsert: 0,
+            files_queued_for_delete: 1,
+        })
+    }
+    fn changed(&self) {
+        self.log("changed")
+    }
+    fn scan_error(&self, error: Self::Error) {
+        self.log(error)
+    }
+}
+impl Driver for Host {
+    type Session = ();
+    async fn connect(&self) -> Result<Option<()>> {
+        Ok((!self.offline.get()).then_some(()))
+    }
+    async fn pull(&self, _: &()) -> Result {
+        self.log("pull");
+        self.pull.wait().await;
+        if self.fail_pull.get() {
+            Err("pull failed")
+        } else {
+            Ok(())
+        }
+    }
+    async fn push(&self, _: &(), _: u64, priority: Vec<String>) -> Result<PushResult> {
+        assert!(priority.is_empty());
+        self.log("push");
+        self.push.wait().await;
+        if self.fail_push.get() {
+            Err("push failed")
+        } else {
+            Ok(PushResult::default())
+        }
+    }
+    async fn quota(&self, _: u64) -> Result {
+        unreachable!()
+    }
+    async fn base(&self, _: &str) -> Result<Option<u64>> {
+        unreachable!()
+    }
+    async fn deferred(&self, _: &str) -> Result<bool> {
+        unreachable!()
+    }
+    async fn recover(&self, _: &(), _: Vec<String>) -> Result {
+        unreachable!()
+    }
+    fn stale(&self) -> Self::Error {
+        unreachable!()
+    }
+}
+impl Runtime for Host {
+    fn terminal(&self, _: &&'static str) -> Result<bool> {
+        Ok(false)
+    }
+    fn priority(&self, _: &&'static str) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+    fn report(&self, error: &&'static str) -> Result {
+        self.log(error);
+        Ok(())
+    }
+    fn retry(&self, retry: Retry) -> Result {
+        self.retries
+            .borrow_mut()
+            .push((retry.attempt, retry.delay_ms));
+        Ok(())
+    }
+}
+fn start(ops: &Operations) {
+    let mut schedule = ops.schedule.borrow_mut();
+    schedule.start().unwrap();
+    schedule.dispatch(Event::Connected);
+}
+fn setup() -> (Operations, Host) {
+    let ops = Operations::default();
+    start(&ops);
+    (ops, Host::default())
+}
+
+#[test]
+fn a_pull_waits_to_report_idle_until_the_debounced_push_finishes() {
+    let (ops, io) = setup();
+    ops.notify_local(&io).unwrap();
+    ops.notify_local(&io).unwrap();
+    assert_eq!(io.delay(Timer::Push), Some(100.));
+    run(ops.request_pull(&io));
+    assert_eq!(io.calls.take(), ["pull"]);
+    io.timer(Timer::Push, None);
+    run(ops.push_due(&io));
+    assert_eq!(io.calls.take(), ["push", "idle"]);
+}
+
+#[test]
+fn manual_sync_consumes_the_debounce_and_waits_for_both_directions() {
+    let (ops, io) = setup();
+    ops.notify_local(&io).unwrap();
+    io.push.close();
+    let mut sync = std::pin::pin!(ops.sync_now(&io));
+    assert!(sync.as_mut().now_or_never().is_none());
+    assert!(!io.armed(Timer::Push));
+    assert_eq!(io.calls.take(), ["pull", "push"]);
+    assert!(ops.sync_busy());
+    io.push.open();
+    assert!(run(sync));
+    assert_eq!(io.calls.take(), ["idle"]);
+    assert!(!ops.sync_busy());
+}
+
+#[test]
+fn flush_waits_for_the_event_that_arms_the_timer() {
+    let (ops, io) = setup();
+    let event = ops.local.reserve();
+    let mut flush = std::pin::pin!(ops.flush_and_wait(&io));
+    assert!(flush.as_mut().now_or_never().is_none());
+    ops.notify_local(&io).unwrap();
+    drop(event);
+    run(flush);
+    run(ops.wait_sync(&io));
+    assert_eq!(io.calls.take(), ["push", "idle"]);
+    assert!(!io.armed(Timer::Push));
+}
+
+#[test]
+fn periodic_work_waits_for_manual_sync_and_waiters_join_without_repeating_it() {
+    let (ops, io) = setup();
+    io.deferred.set(true);
+    ops.notify_local(&io).unwrap();
+    run(ops.flush_and_wait(&io));
+    assert_eq!(io.calls.take(), ["deferred"]);
+    assert!(!ops.sync_busy());
+    assert!(!io.armed(Timer::Push));
+    io.push.close();
+    let mut sync = std::pin::pin!(ops.sync_now(&io));
+    assert!(sync.as_mut().now_or_never().is_none());
+    let mut wait = std::pin::pin!(ops.wait_sync(&io));
+    assert!(wait.as_mut().now_or_never().is_none());
+    io.push.open();
+    assert!(run(sync));
+    run(wait);
+    assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+}
+
+#[test]
+fn failed_periodic_work_stays_pending_without_a_retry_timer() {
+    let (ops, io) = setup();
+    io.deferred.set(true);
+    io.fail_push.set(true);
+    assert!(!run(ops.sync_now(&io)));
+    run(ops.wait_sync(&io));
+    assert_eq!(io.calls.take(), ["pull", "push", "push failed", "deferred"]);
+    assert!(!io.armed(Timer::SyncRetry));
+    assert!(ops.schedule.borrow().status().pending_push);
+    io.fail_push.set(false);
+    assert!(run(ops.sync_now(&io)));
+    assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+}
+
+#[test]
+fn retry_caps_the_delay_keeps_new_work_and_resets_after_success() {
+    let (ops, io) = setup();
+    io.fail_push.set(true);
+    run(ops.push_due(&io));
+    run(ops.request_pull(&io));
+    assert_eq!(io.calls.take(), ["push", "push failed"]);
+    let delays = [1000., 2000., 4000., 8000., 16000., 30000., 30000.];
+    for (index, delay) in delays.into_iter().enumerate() {
+        assert_eq!(io.delay(Timer::SyncRetry), Some(delay));
+        io.timer(Timer::SyncRetry, None);
+        assert_eq!(io.retries.borrow()[index], (index as u32 + 1, delay));
+        io.fail_push.set(index + 1 < delays.len());
+        run(ops.retry_due(&io));
+    }
+    let calls = io.calls.take();
+    assert_eq!(calls.first(), Some(&"pull"));
+    assert_eq!(calls.iter().filter(|c| **c == "pull").count(), 1);
+    assert_eq!(calls.last(), Some(&"idle"));
+    assert!(!io.armed(Timer::SyncRetry));
+    io.fail_push.set(true);
+    run(ops.push_due(&io));
+    assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
+}
+
+#[test]
+fn reconnect_owns_the_retry_and_resumes_both_directions() {
+    let (ops, io) = setup();
+    io.offline.set(true);
+    io.timer(Timer::Reconnect, Some(500.));
+    run(ops.request_pull(&io));
+    run(ops.push_due(&io));
+    let status = ops.schedule.borrow().status();
+    assert!(status.pending_pull && status.pending_push);
+    assert!(!io.armed(Timer::SyncRetry));
+    assert!(io.calls.borrow().is_empty());
+    io.offline.set(false);
+    io.timer(Timer::Reconnect, None);
+    run(ops.connected(&io));
+    assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+}
+
+#[test]
+fn stopping_during_pull_cancels_push_and_a_restart_waits_for_the_old_drain() {
+    for (restart, failed) in [(false, false), (true, false), (true, true)] {
+        let (ops, io) = setup();
+        io.pull.close();
+        let mut old = std::pin::pin!(ops.sync_now(&io));
+        assert!(old.as_mut().now_or_never().is_none());
+        ops.notify_local(&io).unwrap();
+        ops.stop_sync(&io);
+        assert!(io.timers.borrow().is_empty());
+        if restart {
+            start(&ops);
+        }
+        let mut next = std::pin::pin!(ops.sync_now(&io));
+        assert_eq!(
+            next.as_mut().now_or_never(),
+            if restart { None } else { Some(Ok(false)) }
+        );
+        assert_eq!(io.calls.take(), ["pull"]);
+        io.fail_pull.set(failed);
+        io.pull.open();
+        assert!(!run(old));
+        io.fail_pull.set(false);
+        if restart {
+            assert!(run(next));
+            assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+        } else {
+            assert!(io.calls.borrow().is_empty());
+        }
+        assert!(io.retries.borrow().is_empty());
+    }
+}
+
+#[test]
+fn polling_skips_offline_and_overlapping_scans_and_discards_a_late_result() {
+    let (ops, io) = setup();
+    ops.refresh_polling(&io);
+    assert_eq!(io.delay(Timer::Poll), Some(60_000.));
+    io.offline.set(true);
+    ops.poll_sources(&io).now_or_never().unwrap();
+    assert!(io.calls.borrow().is_empty());
+    io.offline.set(false);
+    io.scan.close();
+    let mut scan = std::pin::pin!(ops.poll_sources(&io));
+    assert!(scan.as_mut().now_or_never().is_none());
+    ops.poll_sources(&io).now_or_never().unwrap();
+    assert_eq!(io.calls.take(), ["scan"]);
+    ops.stop_sync(&io);
+    assert!(!io.armed(Timer::Poll));
+    start(&ops);
+    io.scan.open();
+    scan.now_or_never().unwrap();
+    assert!(io.calls.borrow().is_empty());
+    ops.poll_sources(&io).now_or_never().unwrap();
+    assert_eq!(io.calls.take(), ["scan", "changed"]);
+}
+
+#[test]
+fn manual_sync_bypasses_an_armed_retry_and_cancels_it_after_success() {
+    let (ops, io) = setup();
+    io.fail_push.set(true);
+    run(ops.push_due(&io));
+    assert!(io.armed(Timer::SyncRetry));
+    assert_eq!(io.calls.take(), ["push", "push failed"]);
+    io.fail_push.set(false);
+    assert!(run(ops.sync_now(&io)));
+    assert!(!io.armed(Timer::SyncRetry));
+    run(ops.retry_due(&io));
+    assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+}

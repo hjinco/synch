@@ -2,9 +2,9 @@ import { useTestTimers } from "../../test-support/clock/timers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
+import { SyncRealtimeError } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
-import { createAutoLoop, createRealtimeClient, createToken, observeSessions, beforeBlockedRead, seedSizeBlockedMutation } from "./helpers";
+import { createAutoLoop, createRealtimeClient, observeSessions, beforeBlockedRead, seedSizeBlockedMutation } from "./helpers";
 import { clearDirtyEntryByMutationId } from "../../test-support/entries";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -312,75 +312,6 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("stays stopped when connection initialization finishes after stop", async () => {
-    const { store, autoLoop, onIdle, onPush } = createLoop();
-    await seedSizeBlockedMutation(store);
-    const hold = holdNextWrite(store);
-    const start = autoLoop.start();
-    await hold.saved;
-    autoLoop.stop();
-    hold.resume();
-    await start;
-
-    expect(autoLoop.isActive()).toBe(false);
-    expect(await autoLoop.syncNow()).toBe(false);
-    expect(onIdle).not.toHaveBeenCalled();
-    expect(onPush).not.toHaveBeenCalled();
-  });
-
-  it("does not open a socket when token acquisition finishes after stop", async () => {
-    const token = createDeferred<ReturnType<typeof createToken>>();
-    const { autoLoop, sessions } = createLoop({ getSyncToken: () => token.promise });
-    const start = autoLoop.start();
-    autoLoop.stop();
-    token.resolve(createToken());
-    await start;
-
-    expect(sessions).toHaveLength(0);
-    expect(autoLoop.isActive()).toBe(false);
-  });
-
-  it("acquires fresh credentials when restarted during token acquisition", async () => {
-    const token = createDeferred<ReturnType<typeof createToken>>();
-    const getSyncToken = vi.fn(async () => createToken()).mockImplementationOnce(() => token.promise);
-    const { autoLoop, sessions } = createLoop({ getSyncToken });
-    const firstStart = autoLoop.start();
-    autoLoop.stop();
-    const secondStart = autoLoop.start();
-    token.resolve(createToken());
-    await Promise.all([firstStart, secondStart]);
-
-    expect(getSyncToken).toHaveBeenCalledTimes(2);
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]!.close).not.toHaveBeenCalled();
-    expect(autoLoop.isActive()).toBe(true);
-  });
-
-  it("discards a session that opens after its run was stopped and restarted", async () => {
-    const opening = createDeferred<void>();
-    const sessions: SyncRealtimeSession[] = [];
-    const client = createRealtimeClient(undefined, (session) => {
-      session.close = vi.fn();
-      sessions.push(session);
-    });
-    const openSession = vi.fn(async (...args: Parameters<typeof client.openSession>) => {
-      const session = await client.openSession(...args);
-      if (sessions.length === 1) await opening.promise;
-      return session;
-    });
-    const { autoLoop } = createLoop({ realtimeClient: { openSession } });
-    const firstStart = autoLoop.start();
-    await vi.waitFor(() => expect(openSession).toHaveBeenCalledTimes(1));
-    autoLoop.stop();
-    const secondStart = autoLoop.start();
-    opening.resolve();
-    await Promise.all([firstStart, secondStart]);
-
-    expect(sessions).toHaveLength(2);
-    expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
-    expect(sessions[1]!.close).not.toHaveBeenCalled();
-  });
-
   it("ignores events from a replaced connection", async () => {
     const onPresenceUpdated = vi.fn();
     const onPresenceCleared = vi.fn();
@@ -420,22 +351,6 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(context.onTerminalStop).not.toHaveBeenCalled();
   });
 
-  it("does not start a push after stopping during a pull", async () => {
-    const pulled = createDeferred<void>();
-    const onPull = vi.fn(() => pulled.promise);
-    const { autoLoop, onPush, onIdle } = createLoop({ onPull });
-    await autoLoop.start();
-    onIdle.mockClear();
-    const sync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
-    autoLoop.stop();
-    pulled.resolve();
-
-    expect(await sync).toBe(false);
-    expect(onPush).not.toHaveBeenCalled();
-    expect(onIdle).not.toHaveBeenCalled();
-  });
-
   it("drains work requested by a new run after the previous pull finishes", async () => {
     const pulled = createDeferred<void>();
     const onPull = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
@@ -453,28 +368,6 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(onPull).toHaveBeenCalledTimes(2);
     expect(onPull).toHaveBeenLastCalledWith(sessions[1]);
     expect(onPush).toHaveBeenCalledExactlyOnceWith(sessions[1]);
-  });
-
-  it("does not schedule work when an obsolete policy update finishes", async () => {
-    const notified = createDeferred<void>();
-    const context = createLoop({ onBlockedSyncFilesChange: () => notified.resolve() });
-    const { autoLoop, callbacks, store } = context;
-    await autoLoop.start();
-    await seedSizeBlockedMutation(store);
-    const hold = holdNextWrite(store);
-    callbacks[0]!.onPolicyUpdated(
-      { storageLimitBytes: 500, maxFileSizeBytes: 300 },
-      { storageUsedBytes: 50, storageLimitBytes: 500 },
-    );
-    await hold.saved;
-    autoLoop.stop();
-    await autoLoop.start();
-    hold.resume();
-    await notified.promise;
-    await autoLoop.waitForInFlightDrain();
-
-    expect(context.onPush).not.toHaveBeenCalled();
-    expect(autoLoop.isActive()).toBe(true);
   });
 
   it("invalidates callbacks before closing a replaced session", async () => {

@@ -1,9 +1,7 @@
 use super::*;
+use crate::test_support::Gate;
 use futures_util::FutureExt;
-use std::{
-    future::{pending, poll_fn},
-    task::Poll,
-};
+use std::future::pending;
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
 
@@ -11,7 +9,11 @@ type Result<T = ()> = std::result::Result<T, &'static str>;
 struct Device {
     log: RefCell<Vec<String>>,
     fail_send: Cell<bool>,
-    pause_open: Cell<bool>,
+    token_gate: Gate,
+    open_gate: Gate,
+    init_gate: Gate,
+    unblocked: Cell<bool>,
+    unsupported: Cell<bool>,
     retry: Cell<bool>,
     sessions: IsolatedSessions<Rc<Device>>,
     events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
@@ -44,7 +46,7 @@ impl Socket for Rc<Device> {
         Ok(())
     }
     fn supports_presence(&self) -> bool {
-        true
+        !self.unsupported.get()
     }
     fn storage(&self, watch: bool) -> Result {
         self.send(if watch { "storage" } else { "unwatch storage" })
@@ -66,6 +68,7 @@ impl Host for Rc<Device> {
     type Credentials = ();
     async fn credentials(&self) -> Result {
         self.record("token");
+        self.token_gate.wait().await;
         Ok(())
     }
     async fn cursor(&self, _: &()) -> Result<u64> {
@@ -73,14 +76,7 @@ impl Host for Rc<Device> {
     }
     async fn open(&self, _: (), _: u64) -> Result<Self> {
         self.record("open");
-        poll_fn(|_| {
-            if self.pause_open.get() {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
-            }
-        })
-        .await;
+        self.open_gate.wait().await;
         Ok(self.clone())
     }
     fn abort(&self) {
@@ -124,7 +120,8 @@ impl Host for Rc<Device> {
         Ok(())
     }
     async fn unblock(&self, _: &Self) -> Result<bool> {
-        Ok(false)
+        self.init_gate.wait().await;
+        Ok(self.unblocked.get())
     }
     async fn newly_included(&self) -> Result<bool> {
         Ok(false)
@@ -175,7 +172,7 @@ fn setup() -> (Operations, Connections<Rc<Device>>, Rc<Device>) {
 #[test]
 fn concurrent_callers_join_one_open_and_restart_discards_the_late_socket() {
     let (ops, links, io) = setup();
-    io.pause_open.set(true);
+    io.open_gate.close();
     let mut first = Box::pin(links.ensure(&ops, &io));
     assert!(first.as_mut().now_or_never().is_none());
     ops.schedule.borrow_mut().stop();
@@ -183,7 +180,7 @@ fn concurrent_callers_join_one_open_and_restart_discards_the_late_socket() {
     ops.schedule.borrow_mut().start().unwrap();
     let mut next = Box::pin(links.ensure(&ops, &io));
     assert!(next.as_mut().now_or_never().is_none());
-    io.pause_open.set(false);
+    io.open_gate.open();
     first.now_or_never().unwrap().unwrap();
     next.now_or_never().unwrap().unwrap();
     assert_eq!(
@@ -272,13 +269,13 @@ fn clear_is_deduplicated_only_after_success_and_until_publication_or_availabilit
 #[test]
 fn isolated_abort_closes_a_late_socket_without_running_work() {
     let io = Rc::new(Device::default());
-    io.pause_open.set(true);
+    io.open_gate.close();
     let mut work = Box::pin(isolated(&io, false, async |_| -> Result {
         panic!("canceled work ran")
     }));
     assert!(work.as_mut().now_or_never().is_none());
     io.sessions.cancel();
-    io.pause_open.set(false);
+    io.open_gate.open();
     assert_eq!(work.now_or_never(), Some(Err("Sync session was stopped.")));
     assert_eq!(io.take(), ["token", "open", "close"]);
 }
@@ -347,4 +344,135 @@ fn runtime_keeps_store_and_locks_together_across_detach_and_reattach() {
     assert_eq!(runtime.detach_store(), None);
     runtime.set_store("second", second);
     assert_ne!(runtime.core.store_epoch(), epoch);
+}
+
+#[test]
+fn stop_during_authentication_discards_credentials_even_if_restarted() {
+    for restart in [false, true] {
+        let (ops, links, io) = setup();
+        io.token_gate.close();
+        let mut old = std::pin::pin!(links.ensure(&ops, &io));
+        assert!(old.as_mut().now_or_never().is_none());
+        assert_eq!(io.take(), ["connecting", "token"]);
+        ops.schedule.borrow_mut().stop();
+        links.stop(&io).unwrap();
+        if restart {
+            ops.schedule.borrow_mut().start().unwrap();
+        }
+        io.token_gate.open();
+        old.now_or_never().unwrap().unwrap();
+        assert_eq!(io.take(), ["abort", "reset"]);
+        assert!(links.session().is_none());
+        if restart {
+            links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+            assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
+        }
+    }
+}
+
+#[test]
+fn late_initialization_cannot_publish_a_stopped_session_or_queue_uploads() {
+    let (ops, links, io) = setup();
+    io.init_gate.close();
+    io.unblocked.set(true);
+    let mut opening = std::pin::pin!(links.ensure(&ops, &io));
+    assert!(opening.as_mut().now_or_never().is_none());
+    assert_eq!(io.take(), ["connecting", "token", "open"]);
+    ops.schedule.borrow_mut().stop();
+    links.stop(&io).unwrap();
+    io.init_gate.open();
+    opening.now_or_never().unwrap().unwrap();
+    assert_eq!(io.take(), ["abort", "reset", "close"]);
+    let state = ops.schedule.borrow().status();
+    assert!(!state.active && !state.pending_push);
+    assert!(links.session().is_none());
+}
+
+#[test]
+fn late_policy_update_cannot_schedule_uploads_for_a_replacement() {
+    let (ops, links, io) = setup();
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    io.init_gate.close();
+    let mut policy = std::pin::pin!(links.policy(&ops, &io));
+    assert!(policy.as_mut().now_or_never().is_none());
+    ops.schedule.borrow_mut().stop();
+    links.stop(&io).unwrap();
+    ops.schedule.borrow_mut().start().unwrap();
+    io.init_gate.open();
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    io.unblocked.set(true);
+    assert!(!policy.now_or_never().unwrap().unwrap());
+    let state = ops.schedule.borrow().status();
+    assert!(state.active && !state.pending_push);
+}
+
+#[test]
+fn resume_reuses_a_live_session_and_bypasses_reconnect_backoff_only_while_active() {
+    let (ops, links, io) = setup();
+    let resume = || {
+        links
+            .resume(&ops, &io, false)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    };
+    resume();
+    resume();
+    assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
+    links.disconnected(&ops, &io).unwrap();
+    assert!(io.retry.get());
+    io.take();
+    resume();
+    assert!(!io.retry.get());
+    assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
+    ops.schedule.borrow_mut().stop();
+    links.stop(&io).unwrap();
+    io.take();
+    resume();
+    assert!(io.take().is_empty());
+}
+
+#[test]
+fn reconnect_restores_watches_using_the_new_sockets_capabilities() {
+    let (ops, links, io) = setup();
+    let change = |c| links.change(&io, c).unwrap();
+    change(Change::Storage(true));
+    change(Change::Entries(vec!["note".into()]));
+    change(Change::Watching(true));
+    io.unsupported.set(true);
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    assert_eq!(
+        io.take(),
+        ["connecting", "token", "open", "storage", "live", "ready"]
+    );
+    links.disconnected(&ops, &io).unwrap();
+    io.take();
+    io.unsupported.set(false);
+    links
+        .resume(&ops, &io, false)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        io.take(),
+        [
+            "connecting",
+            "token",
+            "open",
+            "storage",
+            "watch note",
+            "live",
+            "ready"
+        ]
+    );
+    change(Change::Clear);
+    assert!(io.take().is_empty());
+    change(Change::Availability(true));
+    change(Change::Clear);
+    assert_eq!(io.take(), ["available", "clear"]);
+    links.disconnected(&ops, &io).unwrap();
+    assert_eq!(
+        io.take(),
+        ["abort", "unavailable", "reset", "close", "reconnecting"]
+    );
 }

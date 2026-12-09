@@ -12,19 +12,6 @@ import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncAutoLoop retry flow", () => {
-  it("keeps an active realtime session open when resuming", async ({ sync }) => {
-    const autoLoop = sync.create();
-
-    await autoLoop.start();
-
-    expect(sync.callbacks).toHaveLength(1);
-
-    await autoLoop.resumeConnection();
-
-    expect(sync.callbacks).toHaveLength(1);
-    expect(sync.closed).not.toHaveBeenCalled();
-  });
-
   it("resumes immediately while waiting for reconnect backoff", async ({ sync }) => {
     useTestTimers();
 
@@ -41,17 +28,6 @@ describe("SyncAutoLoop retry flow", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(sync.callbacks).toHaveLength(2);
-  });
-
-  it("does not open a realtime session when stopped resume is requested", async () => {
-    const openSession = vi.fn(async () => {
-      throw new Error("should not open");
-    });
-    const autoLoop = createAutoLoop(null, { realtimeClient: { openSession } });
-
-    await autoLoop.resumeConnection();
-
-    expect(openSession).not.toHaveBeenCalled();
   });
 
   it("opens a new realtime session after the active socket closes", async ({ sync }) => {

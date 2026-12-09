@@ -5,62 +5,17 @@ import { clearDirtyEntryByMutationId } from "../../test-support/entries";
 import { beforeBlockedRead, it, seedSizeBlockedMutation } from "./helpers";
 
 describe("SyncAutoLoop local changes", () => {
-  it("waits for a debounced upload before reporting idle after a pull", async ({ sync }) => {
-    useTestTimers();
-    const onIdle = vi.fn();
-    const loop = sync.create({ onIdle, pushDebounceMs: 100 });
-    await loop.start();
-    onIdle.mockClear();
-
-    loop.notifyLocalChange();
-    loop.requestPull();
-    await loop.waitForInFlightDrain();
-    expect(sync.onPull).toHaveBeenCalledOnce();
-    expect(onIdle).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(100);
-    expect(sync.onPush).toHaveBeenCalledOnce();
-    expect(onIdle).toHaveBeenCalledOnce();
-  });
-
-  it("keeps local changes pending until a periodic sync is requested", async ({ sync }) => {
-    const onSyncDeferred = vi.fn();
-    const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-    await Promise.resolve();
-
-    expect(sync.onPush).not.toHaveBeenCalled();
-    expect(onSyncDeferred).toHaveBeenCalledTimes(1);
-
-    await autoLoop.syncNow();
-
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
-  });
-
-  it("defers failed periodic work instead of retrying it immediately", async ({ sync }) => {
-    const onPush = vi.fn(async () => {
-      throw new Error("push failed");
-    });
-    const onSyncDeferred = vi.fn();
-    const autoLoop = sync.create({ onPush, shouldDeferSyncWork: () => true, onSyncDeferred });
-
-    await autoLoop.start();
-    await autoLoop.syncNow();
-    await Promise.resolve();
-
-    expect(onPush).toHaveBeenCalledTimes(1);
-    expect(onSyncDeferred).toHaveBeenCalledTimes(1);
-  });
-
   it("receives realtime cursor and storage updates while file sync is deferred", async ({ sync }) => {
     const onStorageStatusChange = vi.fn();
 
-    const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onStorageStatusChange });
+    const onSyncDeferred = vi.fn();
+    const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
 
     autoLoop.setStorageStatusWatching(true);
     await autoLoop.start();
+    autoLoop.notifyLocalChange();
+    expect(onSyncDeferred).toHaveBeenCalledOnce();
+    expect(autoLoop.hasInFlightWork()).toBe(false);
     sync.callbacks[0]?.onCursorAdvanced(2);
     sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
     await Promise.resolve();
@@ -72,6 +27,7 @@ describe("SyncAutoLoop local changes", () => {
     await autoLoop.syncNow();
 
     expect(sync.onPull).toHaveBeenCalledTimes(1);
+    expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 
   it("detaches the vault on the active session", async ({ sync }) => {
@@ -156,19 +112,6 @@ describe("SyncAutoLoop local changes", () => {
 });
 
 describe("SyncAutoLoop in-flight drain", () => {
-  it("resolves immediately when nothing is draining", async ({ sync }) => {
-    const onIdle = vi.fn();
-    const autoLoop = sync.create({ onIdle });
-
-    await autoLoop.start();
-    onIdle.mockClear();
-    await autoLoop.waitForInFlightDrain();
-
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-    expect(sync.onPush).not.toHaveBeenCalled();
-    expect(onIdle).not.toHaveBeenCalled();
-  });
-
   it("reports in-flight work while a push is debounced", async ({ sync }) => {
     useTestTimers();
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
@@ -243,39 +186,5 @@ describe("SyncAutoLoop in-flight drain", () => {
     expect(sync.closed).toHaveBeenCalledTimes(0);
     autoLoop.stop();
     expect(sync.closed).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not start a deferred drain while waiting for in-flight work", async ({ sync }) => {
-    const autoLoop = sync.create({ shouldDeferSyncWork: () => true });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-    autoLoop.flushDebouncedPush();
-    await autoLoop.waitForInFlightDrain();
-
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-    expect(sync.onPush).not.toHaveBeenCalled();
-  });
-
-  it("waits for an already running deferred drain without starting another", async ({ sync }) => {
-    const push = createDeferred<void>();
-    const onPush = vi.fn(() => push.promise);
-    const autoLoop = sync.create({ onPush, shouldDeferSyncWork: () => true });
-
-    await autoLoop.start();
-    const syncNow = autoLoop.syncNow();
-    await vi.waitFor(() => {
-      expect(onPush).toHaveBeenCalledTimes(1);
-    });
-
-    const wait = autoLoop.waitForInFlightDrain();
-    await Promise.resolve();
-    expect(onPush).toHaveBeenCalledTimes(1);
-
-    push.resolve();
-    await wait;
-    await syncNow;
-    expect(onPush).toHaveBeenCalledTimes(1);
   });
 });
