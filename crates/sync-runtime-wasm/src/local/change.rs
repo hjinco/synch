@@ -1,10 +1,7 @@
 use super::{Host, Io, encode};
-use crate::{coordinator::StateCoordinator, operations::SyncRuntime};
+use crate::operations::SyncRuntime;
 use js_sys::{Error, Function, Promise};
-use sync_runtime::{
-    coordinator::Coordinator,
-    local::events::{self, Change, Outcome},
-};
+use sync_runtime::local::events::{self, Change, Outcome};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -36,17 +33,6 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn inspect(this: &Event) -> Result<JsValue, JsValue>;
 
-}
-
-pub(crate) fn record_pull(
-    state: Coordinator,
-    owners: crate::coordinator::Io,
-    io: Io,
-    path: String,
-    hash: impl Future<Output = Result<Option<String>, JsValue>>,
-) -> impl Future<Output = Result<Outcome, JsValue>> {
-    let work = events::observe_pull(state, owners, io, path, hash);
-    async move { work?.await }
 }
 
 #[wasm_bindgen]
@@ -123,23 +109,4 @@ impl SyncRuntime {
         });
         Ok(future_to_promise(work))
     }
-}
-
-/// Pull observes paths outside the local event queue and claims them
-/// synchronously. Tests use this to reproduce that timing against push and
-/// scans. Vault events must go through `SyncRuntime.handleLocalChange`.
-#[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./host/local').Observed>")]
-pub fn observe_pull(
-    state: &StateCoordinator,
-    owners: crate::coordinator::Io,
-    #[wasm_bindgen(unchecked_param_type = "import('./host/local').EventIO")] host: Host,
-    path: String,
-    #[wasm_bindgen(unchecked_param_type = "() => Promise<string | null>")] read: Function,
-) -> Promise {
-    let io = Io::new(host, owners.tables());
-    let work = record_pull(state.0.clone(), owners, io, path, async move {
-        let value = read.call0(&JsValue::UNDEFINED)?;
-        super::decode(wasm_bindgen_futures::JsFuture::from(Promise::resolve(&value)).await?)
-    });
-    future_to_promise(async move { encode(&work.await?) })
 }

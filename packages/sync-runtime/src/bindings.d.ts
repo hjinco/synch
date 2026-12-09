@@ -230,13 +230,6 @@ export function normalizeSyncConflictPolicy(value: unknown): import('./rules/typ
 
 export function normalizeVaultPath(path: string): string;
 
-/**
- * Pull observes paths outside the local event queue and claims them
- * synchronously. Tests use this to reproduce that timing against push and
- * scans. Vault events must go through `SyncRuntime.handleLocalChange`.
- */
-export function observePull(state: StateCoordinator, owners: StateStore, host: import('./host/local').EventIO, path: string, read: () => Promise<string | null>): Promise<import('./host/local').Observed>;
-
 export function pathHasHiddenSegment(path: string): boolean;
 
 export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir: string): boolean;
@@ -298,7 +291,6 @@ export interface InitOutput {
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
-    readonly observePull: (a: number, b: unknown, c: unknown, d: number, e: number, f: unknown) => unknown;
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly realtimesession_clearPresence: (a: number) => [number, number];
     readonly realtimesession_close: (a: number) => [number, number];
@@ -400,7 +392,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__139: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__138: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

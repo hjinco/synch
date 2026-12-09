@@ -478,3 +478,20 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
         assert_eq!(v.log.seals.borrow()[0][1], sha(body));
     }
 }
+
+#[test]
+fn a_path_writer_after_delete_verification_invalidates_dispatch_even_if_it_already_finished() {
+    let v = Vault::pending();
+    let file = input(Operation::Delete);
+    let (reasons, dispatch) = run(v.work(0).verify(&[&file])).unwrap();
+    assert_eq!(reasons, [None]);
+    assert!(dispatch.current());
+    let keys = Resources {
+        entries: vec![],
+        paths: vec![file.path.clone()],
+    };
+    drop(run(v.state.acquire(&keys, &[])).unwrap());
+    let result: Result<()> =
+        run(dispatch.send(&v, async || panic!("stale delete reached the server")));
+    assert_eq!(result, Err("stale"));
+}

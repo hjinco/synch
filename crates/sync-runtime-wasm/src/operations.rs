@@ -34,8 +34,6 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn recovery(this: &Io) -> Option<crate::recovery::RecoveryHost>;
-    #[wasm_bindgen(method, getter)]
     fn scan(this: &Io) -> Scan;
     #[wasm_bindgen(method, getter)]
     fn app(this: &Io) -> crate::app::App;
@@ -241,9 +239,9 @@ impl Runtime for Run {
         let Some(store) = self.engine.store() else {
             return Ok(());
         };
-        if let Some(host) = self.io.recovery() {
+        if let Some(pull) = self.io.pull_host() {
             let operation = crate::rules::Policy::new(self, store.deferred_files().is_some());
-            self.replay_writes(&operation, host, &store, &self.state()?)
+            self.replay_writes(&operation, pull.recovery(), &store, &self.state()?)
                 .await?;
         }
         Ok(())

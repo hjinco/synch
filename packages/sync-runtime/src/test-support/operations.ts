@@ -5,7 +5,6 @@ import { testSession } from "./remote/realtime-session";
 import { pushHost, type PushDeps as Uploads } from "../host/uploads";
 import { pullHost, type PullDeps as Downloads } from "../host/downloads";
 import { scanHost, type ScanDeps as Scan } from "../host/local";
-import type { RecoveryHost } from "../host/journal";
 import type { SyncStore } from "../store/ports";
 import { scheduledRuntime, pushNow, type Pipeline, type LoopHooks } from "./scheduler";
 import { attachTestStore, testSessionRuntime, testSelection, type TestSelection } from "./platform";
@@ -16,8 +15,8 @@ export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">
 export type ScanDeps = WithStore<Scan>;
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-function replayJournal(store: SyncStore, recovery: RecoveryHost, selection: ReturnType<typeof testSelection>) {
-  const ops = testSessionRuntime({ recovery, ...selection });
+function replayJournal(store: SyncStore, pull: ReturnType<typeof pullHost>, selection: ReturnType<typeof testSelection>) {
+  const ops = testSessionRuntime({ pull, ...selection });
   ops.setStore(store);
   return ops.handleLocalChange({
     path: value => value,
@@ -111,7 +110,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
     openLoop,
     async recoverPendingWrites() {
       const store = deps.getSyncStore();
-      if (store) await replayJournal(store, pull.recovery, selection);
+      if (store) await replayJournal(store, pull, selection);
     },
     async pullOnce(session: Session) {
       // Reconnecting can already pull newly included files. Consume each scripted page once.

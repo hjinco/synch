@@ -47,13 +47,18 @@ impl AcceptanceStore for Store {
     type Evidence = usize;
 
     async fn read(&self, ids: &[&str]) -> Result<Snapshots<usize>, Self::Error> {
-        assert_eq!(ids, ["note"]);
         let attempt = self.reads.get();
         self.reads.set(attempt + 1);
         let row = &self.snapshots[attempt.min(self.snapshots.len() - 1)];
+        let rows = if row.is_array() {
+            from_value::<Vec<_>>(row.clone()).unwrap()
+        } else {
+            assert_eq!(ids, ["note"]);
+            vec![from_value(row.clone()).unwrap()]
+        };
         Ok(Snapshots {
             expected: attempt,
-            rows: vec![from_value(row.clone()).unwrap()],
+            rows,
         })
     }
 
@@ -243,4 +248,60 @@ fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() 
         assert_eq!(update.local.as_ref().unwrap().path, path);
         assert!(update.dirty.is_none());
     }
+}
+
+#[test]
+fn failed_rebind_holds_the_batch_locks_until_the_other_rebind_finishes() {
+    struct Slow(crate::test_support::Gate);
+    impl MetadataCrypto for Slow {
+        type Error = &'static str;
+        async fn rebind(
+            &self,
+            _: &str,
+            from: &MetadataContext,
+            _: &MetadataContext,
+        ) -> Result<String, Self::Error> {
+            if from.entry_id == "note" {
+                return Err("authentication failed");
+            }
+            self.0.wait().await;
+            Ok("rebound".into())
+        }
+    }
+    let mut first = snapshot();
+    first["dirty"]["mutationId"] = json!("later");
+    let mut other = first.clone();
+    other["entryId"] = json!("other");
+    other["dirty"]["entryId"] = json!("other");
+    other["local"]["path"] = json!("b.md");
+    let store = Store {
+        snapshots: vec![json!([first, other])],
+        ..Default::default()
+    };
+    let batch = [
+        ack(),
+        Acknowledgement {
+            entry_id: "other".into(),
+            path: "b.md".into(),
+            ..ack()
+        },
+    ];
+    let state = Coordinator::default();
+    let crypto = Slow(Default::default());
+    crypto.0.close();
+    let mut applying = std::pin::pin!(apply_accepted(&state, &store, &store, &crypto, &batch));
+    assert!(applying.as_mut().now_or_never().is_none());
+    let keys = Resources {
+        entries: vec!["note".into()],
+        paths: vec![],
+    };
+    let mut waiting = std::pin::pin!(state.acquire(&keys, &[]));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    crypto.0.open();
+    assert!(matches!(
+        applying.now_or_never(),
+        Some(Err(ApplyError::Dependency("authentication failed")))
+    ));
+    assert!(waiting.now_or_never().flatten().is_some());
+    assert!(store.writes.borrow().is_empty());
 }

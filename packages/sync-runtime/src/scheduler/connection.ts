@@ -1,7 +1,3 @@
-import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import { keySource } from "../crypto/web-crypto";
-import { blobFetch } from "../host/remote";
-import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncRuntimeDeps } from "../host/platform";
 import type { SyncStore } from "../store/ports";
 import { isRemoteVaultUnavailableError, type SyncTokenResponse } from "@synch/sync-transport/access";
@@ -85,25 +81,5 @@ export function socketIO(
     stale: () => new SyncRealtimeError("stale_revision",
       "Sync could not reconcile an outdated file revision. Local changes are preserved; retrying with backoff."),
     priority: (error: unknown) => error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
-  };
-}
-
-export type HistoryIO = ReturnType<typeof historyIO>;
-
-export function historyIO(deps: SyncContentRuntimeDeps & {
-  getRemoteVaultKey(): Uint8Array;
-  getSyncToken(): Promise<{ vaultId: string }>;
-  blobClient: SyncBlobClient;
-}) {
-  return {
-    ...keySource(deps),
-    blobs: blobFetch(deps),
-    text(bytes: Uint8Array) {
-      try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        return null;
-      }
-    },
   };
 }

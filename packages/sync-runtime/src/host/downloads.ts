@@ -1,5 +1,4 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
-import { keySource } from "../crypto/web-crypto";
 import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import {
@@ -11,7 +10,7 @@ import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncConflictPolicy } from "../rules/types";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { assertWritableVaultPath, writeVaultBinary } from "../vault/vault-writer";
-import { pathAccess, transfers, vaultContent, vaultWrites } from "./files";
+import { transfers, vaultIO, type VaultIO } from "./files";
 import { recoveryHost, type RecoveryDeps, type RecoveryStore } from "./journal";
 import { eventIO } from "./local";
 
@@ -32,11 +31,10 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   onRemoteStatesChange?: () => void;
 }
 
-function pullWrites(deps: PullDeps) {
+function pullWrites(deps: PullDeps, { writes, paths }: VaultIO) {
   const vault = deps.vaultAdapter;
-  const writes = vaultWrites(vault, deps.eventGate);
   return {
-    hidden: pathAccess(vault).hidden,
+    hidden: paths.hidden,
     remove: writes.remove,
     moveFile: writes.rename,
     writable: (path: string) => assertWritableVaultPath(vault, path),
@@ -56,13 +54,13 @@ function pullWrites(deps: PullDeps) {
   };
 }
 
-export function pullHost(deps: PullDeps) {
+export function pullHost(deps: PullDeps, io = vaultIO(deps)) {
   const vault = deps.vaultAdapter;
   const files = {
     download(vaultId: string, beforeRequest: () => void, id: string, log: Transfer) {
       return deps.blobClient.downloadBlob(vaultId, id, log, beforeRequest);
     },
-    ...vaultContent(deps.contentRuntime, vault),
+    ...io.content,
     transfer: transfers(deps.diagnostics, "download"),
     atomicWrites: !!vault.atomicWrites,
     snapshotChanged: (path: string) => new PullLocalSnapshotChangedError(path),
@@ -75,12 +73,12 @@ export function pullHost(deps: PullDeps) {
   const observed = eventIO(events, null);
   return {
     files,
-    recovery: recoveryHost(deps),
-    ...keySource(deps),
+    recovery: recoveryHost(deps, io),
+    ...io.keys,
     authorize: async () => (await deps.getSyncToken()).vaultId,
     observePath: () => observed,
     application: {
-      ...pullWrites(deps),
+      ...pullWrites(deps, io),
       cleanup: (store: RecoveryStore, id: string) => store.textMerges.remove(id),
     },
     queued: () => deps.onLocalMutationQueued?.(),
@@ -89,7 +87,7 @@ export function pullHost(deps: PullDeps) {
     waiting: (ids: string[]) => new RecoveryPendingDependenciesError(ids),
     changed: () => deps.onRemoteStatesChange?.(),
     rollback: (event: PullRollbackEvent) => deps.onRollbackDetected?.(event),
-    ...pathAccess(vault),
+    ...io.paths,
     exists: files.exists,
     now: () => (deps.now ?? Date.now)(),
     retry: (error: unknown) => error instanceof SyncStateChangedError,

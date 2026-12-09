@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./scheduler/connection').HistoryIO")]
+    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./host/remote').HistoryIO")]
     pub type Host;
     #[wasm_bindgen(method, getter, js_name=history)]
     fn history_host(this: &Connection) -> Host;

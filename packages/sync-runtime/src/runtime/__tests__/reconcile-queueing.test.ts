@@ -4,7 +4,7 @@ import { SyncStateChangedError } from "../../errors";
 import { getLocalStateById } from "../../test-support/entries";
 import { decryptPendingMetadata, putTestBaseBlob, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { it } from "../../test-support/memory/store-test";
-import { createRecorder, observePath } from "./event-helpers";
+import { createRecorder } from "./event-helpers";
 import { createScan, localFile } from "./helpers";
 
 describe("Reconcile queueing", () => {
@@ -119,7 +119,7 @@ describe("Reconcile queueing", () => {
     const file = localFile("note.md", new Uint8Array([1]));
     const listFiles = vi.fn(async () => [file]);
     listFiles.mockImplementationOnce(async () => {
-      await observePath(store, file.path);
+      await createRecorder(store).delete(file.path);
       return [file];
     });
     await createScan(store, { scanner: { listFiles } }).reconcileOnce();
@@ -134,6 +134,6 @@ describe("Reconcile queueing", () => {
     const scan = createScan(store, { scanner: { listFiles: async () => [file] } });
     await expect(scan.reconcileOnce()).rejects.toBe(failure);
     expect(apply).toHaveBeenCalledTimes(1);
-    await observePath(store, file.path);
+    await createRecorder(store).delete(file.path);
   });
 });

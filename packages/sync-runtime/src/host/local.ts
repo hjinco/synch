@@ -86,9 +86,8 @@ export function scanHost(deps: ScanDeps) {
   const { scanner } = deps;
   const paths = {
     ...mutationFields,
-    same: pathAccess(scanner).same,
+    ...pathAccess(scanner),
     stale: () => new SyncStateChangedError(),
-    hidden: pathAccess(scanner).hidden,
   };
   return {
     options: {

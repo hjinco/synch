@@ -140,7 +140,21 @@ pub struct Dispatch {
     resources: Resources,
 }
 impl Dispatch {
-    pub fn current(&self) -> bool {
+    // Check at the point of sending, after any asynchronous preparation. Release
+    // the watch before starting the request so it never spans network I/O.
+    pub async fn send<S: coordinator::Store, T>(
+        self,
+        owners: &S,
+        send: impl AsyncFnOnce() -> Result<T, S::Error>,
+    ) -> Result<T, S::Error> {
+        if !self.current() {
+            return Err(owners.stale());
+        }
+        drop(self);
+        send().await
+    }
+
+    fn current(&self) -> bool {
         self.watch.can_dispatch(&self.resources)
     }
 }

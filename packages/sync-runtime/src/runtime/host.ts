@@ -3,32 +3,30 @@ import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { pullHost } from "../host/downloads";
 import { scanHost, eventIO, type EventSource } from "../host/local";
-import { configIO } from "../host/remote";
+import { remoteHosts } from "../host/remote";
+import { vaultIO } from "../host/files";
 import { pushHost } from "../host/uploads";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { wasmPath } from "../rules/wasm-path";
-import { historyIO, socketIO, type HistoryIO } from "../scheduler/connection";
+import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
 import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
-export interface RuntimeHost extends ReturnType<typeof socketIO> {
+export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typeof remoteHosts> {
   app: SyncRuntimeDeps;
   scan: ReturnType<typeof scanHost>;
   push: ReturnType<typeof pushHost>;
-  pull: ReturnType<typeof pullHost>;
+  pull: ReturnType<typeof pullHost> | null;
   resolvePath?: (path: string) => Promise<string>;
   rules(): string;
   scanning(active: boolean): void;
-  recovery?: import("../host/journal").RecoveryHost;
   changed(): Error;
-  config: ReturnType<typeof configIO>;
   owners: typeof stateStore;
-  history: HistoryIO;
   registerVaultEvents(): void;
   release(): Promise<void>;
   debounce?: number;
@@ -69,6 +67,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     areSameFilePaths,
     lookupFile,
   };
+  const vault = vaultIO(shared);
   const pull = pullHost({
     ...shared,
     onLocalMutationQueued: notifyLocalChange,
@@ -76,7 +75,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     onRemoteStatesChange: notifyBlocked,
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
-  });
+  }, vault);
 
   const scan = scanHost({
     ...shared,
@@ -114,13 +113,11 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     ...socketIO(deps, () => runtime, client),
     scan, push, pull,
     resolvePath,
-    recovery: pull.recovery,
     rules,
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
-    config: configIO(shared),
+    ...remoteHosts(shared, vault),
     owners: stateStore,
-    history: historyIO(shared),
     registerVaultEvents() {
       deps.changeSource.start({
         handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(events, event, isCurrent),

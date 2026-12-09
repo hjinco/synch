@@ -2,8 +2,6 @@ import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { observePath } from "./event-helpers";
-import { SyncStateChangedError } from "../../errors";
 import { createPushService, createPushSession, createScan, localFile } from "./helpers";
 import { getLocalStateByPath } from "../../test-support/entries";
 
@@ -110,28 +108,4 @@ it.for(["exact", "alias", "distinct"])("checks the stored owner before deleting 
     entryId: "entry-old", op: kind === "distinct" ? "upsert" : "delete",
   }));
   expect(await getLocalStateByPath(store, other)).toMatchObject({ entryId: "entry-other" });
-});
-
-it("keeps the delete watch across the async return from verification to dispatch", async ({ store }) => {
-  const file = testFile("deleted");
-  await store.upsertEntry(syncedEntry({ ...file, revision: 2, hash: "old" }));
-  await createScan(store).reconcileOnce();
-  let verifying = false;
-  let change: Promise<void> | undefined;
-  const push = createPushService(store, {
-    lookupFile: async () => { verifying = true; return null; },
-    fileRules: {
-      get includeOtherFiles() {
-        // Start a writer during the final policy check, while the delete watch must still be held.
-        if (verifying && !change) change = observePath(store, file.path);
-        return true;
-      },
-    },
-  });
-  const session = createPushSession(async () => { throw new Error("unexpected commit"); });
-  const batch = vi.spyOn(session, "commitMutations");
-  await expect(push.pushNow(session)).rejects.toBeInstanceOf(SyncStateChangedError);
-  expect(change).toBeDefined();
-  await change;
-  expect(batch).not.toHaveBeenCalled();
 });

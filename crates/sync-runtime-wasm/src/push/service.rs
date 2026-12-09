@@ -15,7 +15,6 @@ use sync_runtime::push::payload::{self, Upload as Content};
 use sync_runtime::push::progress::Progress;
 use sync_runtime::push::{Candidate, commit, prepare, service::*};
 use sync_runtime::{
-    coordinator::Store as _,
     local::Stat,
     mutation::{Row, Writer},
     push::workspace::*,
@@ -379,13 +378,10 @@ impl Commit for Adapter<'_> {
             self.uploads.context.policy.upload(file.input()?.path())?;
         }
         let payload = encode(&files.iter().map(|file| file.payload()).collect::<Vec<_>>())?;
-        // No await between the last watch check and starting the wire request.
         self.uploads.context.policy.check("push")?;
-        if !dispatch.current() {
-            return Err(self.owners.stale());
-        }
-        drop(dispatch);
-        let reply = self.socket.commit(payload).await?;
+        let reply = dispatch
+            .send(&self.owners, async || self.socket.commit(payload).await)
+            .await?;
         let results: Vec<Value> = decode(&crate::platform::get(&reply, "results")?)?;
         self.files.headers(results)
     }

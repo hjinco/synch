@@ -31,7 +31,7 @@ extern "C" {
     #[wasm_bindgen(method,getter,js_name=retryMax)]
     fn retry_max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, getter, js_name=pull)]
-    fn pull_host(this: &Io) -> crate::pull::Host;
+    pub(crate) fn pull_host(this: &Io) -> Option<crate::pull::Host>;
     #[wasm_bindgen(method, getter, js_name=push)]
     fn push_host(this: &Io) -> crate::push::PushHost;
     #[wasm_bindgen(method)]
@@ -173,7 +173,12 @@ impl Run {
                     state,
                     store.deferred_files().is_some(),
                     mode,
-                    |policy| self.io.pull_host().start(policy, store, session, activity),
+                    |policy| {
+                        self.io
+                            .pull_host()
+                            .ok_or_else(|| js_sys::Error::new("Pull host is not configured"))?
+                            .start(policy, store, session, activity)
+                    },
                 )
                 .await
         })

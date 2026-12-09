@@ -6,8 +6,7 @@ import type { SyncEntryTables, SyncStore } from "../store/ports";
 import type { JournalBlob, PullWriteIntent } from "../store/records";
 import type { SyncVaultAccess } from "../vault/ports";
 import { replaceVaultTextIfUnchanged } from "../vault/vault-writer";
-import { vaultContent, vaultWrites } from "./files";
-import { keySource } from "../crypto/web-crypto";
+import type { VaultIO } from "./files";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;
@@ -28,16 +27,15 @@ function bare({ ciphertext: _, ...blob }: JournalBlob): JournalBlob {
   return blob;
 }
 
-export function recoveryHost(deps: RecoveryDeps): RecoveryHost {
+export function recoveryHost(deps: RecoveryDeps, io: VaultIO): RecoveryHost {
   const vault = deps.vaultAdapter;
-  const runtime = deps.contentRuntime;
-  const writes = vaultWrites(vault);
+  const { keys, writes, content } = io;
   const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" : null;
   return {
-    ...keySource(deps),
+    ...keys,
     kind,
     folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
-    ...vaultContent(runtime, vault),
+    ...content,
     writeIfAbsent: writes.create,
     createsAtomically: !!vault.writeBytesIfAbsent,
     replaceIfUnchanged: (path, expected, bytes) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),
@@ -45,7 +43,7 @@ export function recoveryHost(deps: RecoveryDeps): RecoveryHost {
     rename: writes.rename,
     discardStaged: async operationId => { await vault.discardStagedWrite?.(operationId); },
     restoreFiles: async () => { await vault.recoverInterruptedWrites?.(); },
-    excluded: async path => !!await vault.isExcludedPath?.(path),
+    excluded: io.paths.hidden,
     journalIds: store => store.textMerges.listEntryIds(),
     async journal(store, id) {
       const intent = await store.textMerges.get(id);
@@ -81,7 +79,7 @@ export interface StoredJournal {
 }
 
 /** Primitives for write journals. Rust decides and carries out each recovery step. */
-export interface RecoveryHost extends ReturnType<typeof vaultContent>, ReturnType<typeof keySource> {
+export type RecoveryHost = VaultIO["content"] & VaultIO["keys"] & {
   kind(path: string): Promise<"file" | "folder" | null>;
   /** Hosts that cannot tell folders from files report true. */
   folder(path: string): Promise<boolean>;
@@ -101,4 +99,4 @@ export interface RecoveryHost extends ReturnType<typeof vaultContent>, ReturnTyp
   queued(): void;
   changed(paths: string[]): Error;
   isChanged(error: unknown): boolean;
-}
+};

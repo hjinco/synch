@@ -2,7 +2,7 @@ import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { queueMutation, queueNewFile, syncedEntry } from "../../test-support/fixtures/sync";
-import { observePath } from "./event-helpers";
+import { createRecorder } from "./event-helpers";
 import { webCryptoHost } from "../../crypto/web-crypto";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
@@ -72,7 +72,7 @@ it("joins concurrent rebases before reporting the original error and releasing t
   });
   const syncing = syncOnce(store, createVaultAdapter(), {}, session);
   await started.promise;
-  const next = observePath(store, "a.md", async () => { events.push("unlocked"); });
+  const next = createRecorder(store).delete("a.md").then(() => { events.push("unlocked"); });
   gate.resolve();
   const [{ errors }] = await Promise.all([syncing, next]);
   expect(errors[0]).toBe(failure);

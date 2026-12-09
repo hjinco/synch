@@ -57,7 +57,7 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn application(this: &Host) -> execute::Host;
     #[wasm_bindgen(method, getter)]
-    fn recovery(this: &Host) -> crate::recovery::RecoveryHost;
+    pub(crate) fn recovery(this: &Host) -> crate::recovery::RecoveryHost;
     #[wasm_bindgen(method, getter)]
     fn files(this: &Host) -> content::ContentHost;
     #[wasm_bindgen(method, catch, js_name = listEntryStates)]
@@ -355,7 +355,7 @@ host_methods!(Host, Io::host, Workspace {
             let owners = self.policy.host.io.owners(&self.store)?;
             let io = crate::local::Io::with_cipher(self.session.host.observe_path()?, self.store.clone().into(), self.cipher()?);
             let hash = self.payloads()?.hash(slot, path);
-            let outcome = crate::local::change::record_pull(state.clone(), owners, io, path.clone(), hash).await?;
+            let outcome = sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash)?.await?;
             if matches!(outcome, Outcome::Queued { .. }) {
                 self.session.host.queued()?;
             }

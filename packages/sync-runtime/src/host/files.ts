@@ -1,3 +1,4 @@
+import { keySource } from "../crypto/web-crypto";
 import type { SyncContentRuntime } from "../content/content-runtime";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics, SyncDiagnosticFileDirection } from "../diagnostics/types";
@@ -25,7 +26,7 @@ export function fileContent(runtime: SyncContentRuntime, vault: Pick<SyncVaultAc
   };
 }
 
-export function vaultContent(runtime: SyncContentRuntime, vault: SyncVaultAccess) {
+function vaultContent(runtime: SyncContentRuntime, vault: SyncVaultAccess) {
   const files = fileContent(runtime, vault);
   return {
     ...files,
@@ -37,7 +38,7 @@ export function vaultContent(runtime: SyncContentRuntime, vault: SyncVaultAccess
   };
 }
 
-export function vaultWrites(vault: SyncVaultAccess, gate?: Pick<SyncEventGateLike, "holdPaths">) {
+function vaultWrites(vault: SyncVaultAccess, gate?: Pick<SyncEventGateLike, "holdPaths">) {
   return {
     suppress: (paths: string[]) => gate?.holdPaths(paths) ?? (() => {}),
     remove: (path: string) => removeVaultPathIfExists(vault, path),
@@ -46,3 +47,20 @@ export function vaultWrites(vault: SyncVaultAccess, gate?: Pick<SyncEventGateLik
     create: (path: string, bytes: Uint8Array, id: string) => writeVaultBinaryIfAbsent(vault, path, bytes, id),
   };
 }
+
+export function vaultIO(deps: {
+  vaultAdapter: SyncVaultAccess;
+  contentRuntime: SyncContentRuntime;
+  getRemoteVaultKey(): Uint8Array;
+  eventGate?: Pick<SyncEventGateLike, "holdPaths">;
+}) {
+  const vault = deps.vaultAdapter;
+  return {
+    keys: keySource(deps),
+    paths: pathAccess(vault),
+    content: vaultContent(deps.contentRuntime, vault),
+    writes: vaultWrites(vault, deps.eventGate),
+  };
+}
+
+export type VaultIO = ReturnType<typeof vaultIO>;

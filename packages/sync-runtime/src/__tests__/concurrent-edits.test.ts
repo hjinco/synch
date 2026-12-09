@@ -371,8 +371,8 @@ describe("local edits overlapping remote sync", () => {
     const open = journal.recoveryHost;
     let captured = false;
     let test: Awaited<ReturnType<typeof fixture>>;
-    vi.spyOn(journal, "recoveryHost").mockImplementation(deps => {
-      const recovery = open(deps);
+    vi.spyOn(journal, "recoveryHost").mockImplementation((...args) => {
+      const recovery = open(...args);
       return {
         ...recovery,
         async read(path) {
