@@ -41,8 +41,6 @@ extern "C" {
         transfer: &JsValue,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn recovery(this: &Host, store: &Store) -> Result<crate::recovery::RecoveryHost, JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn suppress(this: &Host, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn check(this: &Host, version: Option<f64>) -> Result<(), JsValue>;
@@ -52,8 +50,6 @@ extern "C" {
     fn conflict(this: &Host, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Host, paths: Vec<String>) -> JsValue;
-    #[wasm_bindgen(method)]
-    fn invalidate(this: &Host, store: &Store);
     #[wasm_bindgen(method, catch)]
     fn queued(this: &Host) -> Result<(), JsValue>;
 }
@@ -72,6 +68,7 @@ fn remote(row: &Remote) -> RemoteRow {
 
 pub(super) struct Io {
     pub host: Host,
+    pub recovery: crate::recovery::RecoveryHost,
     pub runtime: crate::scheduler::Run,
     pub epoch: u64,
     pub store: Store,
@@ -90,7 +87,7 @@ impl Io {
     }
 
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
-        JsRecovery::new(self.host.recovery(&self.store)?)
+        JsRecovery::new(self.recovery.clone(), self.store.clone())
     }
 
     /// Reads the prepared content of `id` in this port's slot.
@@ -316,6 +313,6 @@ host_methods!(Host, Io::host, Apply {
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.host.invalidate(&self.store) }
+    fn invalidate(&self) { self.runtime.replay.invalidate(self.epoch) }
     fn queued(&self) -> Result<(), JsValue> { self.host.queued() }
 );

@@ -13,7 +13,9 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('./host/remote').BlobFetch")]
     pub type BlobFetch;
     #[wasm_bindgen(method, catch)]
-    fn download(this: &BlobFetch, blob_id: &str) -> Result<Promise, JsValue>;
+    pub(crate) fn authorize(this: &BlobFetch) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn download(this: &BlobFetch, vault: &str, blob_id: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn hash(this: &BlobFetch, bytes: &Uint8Array) -> Result<Promise, JsValue>;
 }
@@ -38,6 +40,7 @@ pub(crate) fn remote_blob(
 
 pub(crate) struct JsFetch {
     pub js: BlobFetch,
+    pub authorization: Promise,
     pub cipher: SyncCipher,
 }
 
@@ -53,7 +56,11 @@ impl Fetch for JsFetch {
         self.cipher.inner()
     }
     async fn download(&self, blob_id: &str) -> Result<JsBytes, JsValue> {
-        bytes(JsFuture::from(self.js.download(blob_id)?).await?)
+        let vault = JsFuture::from(self.authorization.clone())
+            .await?
+            .as_string()
+            .ok_or_else(|| Error::new("Missing download vault"))?;
+        bytes(JsFuture::from(self.js.download(&vault, blob_id)?).await?)
     }
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
         hashed(JsFuture::from(self.js.hash(&input.0)?).await?)

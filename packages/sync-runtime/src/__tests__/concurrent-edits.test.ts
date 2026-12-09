@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../test-support/fixtures/content-runtime";
 import { createDeferred } from "../test-support/clock/deferred";
 import { failEntryOp } from "../test-support/memory/entry-ops";
-import { WriteRecovery } from "../host/journal";
+import * as journal from "../host/journal";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
 import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
@@ -392,12 +392,12 @@ describe("local edits overlapping remote sync", () => {
   });
 
   it("replans when a clean file changes while its download journal captures it", async () => {
-    const test = await fixture();
-    // The journal reads the replaced file through the recovery host, after pull prepared it.
-    const host = WriteRecovery.prototype.host;
+    // Change the file when the journal captures it, after pull prepared it.
+    const open = journal.recoveryHost;
     let captured = false;
-    vi.spyOn(WriteRecovery.prototype, "host").mockImplementation(function (this: WriteRecovery, store) {
-      const recovery = host.call(this, store);
+    let test: Awaited<ReturnType<typeof fixture>>;
+    vi.spyOn(journal, "recoveryHost").mockImplementation(deps => {
+      const recovery = open(deps);
       return {
         ...recovery,
         async read(path) {
@@ -409,6 +409,7 @@ describe("local edits overlapping remote sync", () => {
         },
       };
     });
+    test = await fixture();
     await test.pull.pullOnce(test.session());
     expect(captured).toBe(true);
     await expectMerged(test);

@@ -53,6 +53,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) replay: Rc<sync_runtime::recovery::ReplayGate<Promise>>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) app: crate::app::App,
     pub(crate) io: Io,

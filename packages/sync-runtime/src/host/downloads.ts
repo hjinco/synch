@@ -14,7 +14,7 @@ import type { SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { assertWritableVaultPath, writeVaultBinary } from "../vault/vault-writer";
 import { pathAccess, transfers, vaultContent, vaultWrites } from "./files";
-import { WriteRecovery, type RecoveryDeps, type RecoveryStore } from "./journal";
+import { recoveryHost, type RecoveryDeps, type RecoveryStore } from "./journal";
 import { eventIO } from "./local";
 
 export interface PullOptions {
@@ -71,7 +71,6 @@ function pullWrites(deps: PullDeps) {
 
 export function pullHost(deps: PullDeps) {
   const vault = deps.vaultAdapter;
-  const recovery = new WriteRecovery(deps);
   const version = () => deps.getDeviceFileRulesVersion?.();
   function check(expected?: number) {
     if (version() !== expected) throw new DeviceFileRulesChangedError();
@@ -95,14 +94,12 @@ export function pullHost(deps: PullDeps) {
   return {
     version, check, files,
     excluded: (path: string) => deps.isDeviceFileExcluded?.(path) ?? false,
-    journal: (store: RecoveryStore) => recovery.journal(store),
+    recovery: recoveryHost(deps),
     ...keySource(deps),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     observePath: () => observed,
     application: {
       ...pullWrites(deps), check,
-      recovery: (store: RecoveryStore) => recovery.host(store),
-      invalidate: (store: RecoveryStore) => recovery.invalidate(store),
       cleanup: (store: RecoveryStore, id: string) => store.textMerges.remove(id),
     },
     queued: () => deps.onLocalMutationQueued?.(),

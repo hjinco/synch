@@ -16,7 +16,6 @@ import { foldVaultPath } from "../vault/path-aliases";
 import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
-import type { SyncStore } from "../store/ports";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
 export interface RuntimeHost extends ReturnType<typeof socketIO> {
@@ -28,11 +27,11 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   rules(): string;
   begin(kind: "pull" | "push" | "local"): ReturnType<SyncActivityReporter["begin"]>;
   scanning(active: boolean): void;
-  journal(store: SyncStore): import("../host/journal").Journal | undefined;
+  recovery?: import("../host/journal").RecoveryHost;
   changed(): Error;
-  config(): ReturnType<typeof configIO>;
+  config: ReturnType<typeof configIO>;
   owners: typeof stateStore;
-  history(): HistoryIO;
+  history: HistoryIO;
   registerVaultEvents(): void;
   refreshSyncProgress(): Promise<void>;
   release(): Promise<void>;
@@ -46,11 +45,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
 // Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   const getStore = () => runtime.store ?? null;
-  function requireStore() {
-    const store = getStore();
-    if (!store) throw new Error("Local sync store is not initialized.");
-    return store;
-  }
   const notifyLocalChange = () => runtime.notifyLocalChange();
 
   const blobClient = new SyncBlobClient(deps.authorizedRequests);
@@ -147,14 +141,14 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     ...socketIO(deps, () => runtime, client),
     scan, push, pull,
     selection: () => pull,
-    journal: pull.journal,
+    recovery: pull.recovery,
     rules,
     begin: kind => activity.begin(kind),
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
-    config: () => configIO(requireStore(), rules, shared),
+    config: configIO(shared),
     owners: stateStore,
-    history: () => historyIO({ ...shared, getStore: requireStore }),
+    history: historyIO(shared),
     refreshSyncProgress: () => activity.refreshBaseline(),
     registerVaultEvents() {
       deps.changeSource.start({

@@ -144,14 +144,12 @@ function replicaIO(deps: SyncRuntimeDeps, client: Client, signal: AbortSignal, s
 export type HistoryIO = ReturnType<typeof historyIO>;
 
 export function historyIO(deps: SyncContentRuntimeDeps & {
-  getStore(): SyncStore;
   getRemoteVaultKey(): Uint8Array;
   getSyncToken(): Promise<{ vaultId: string }>;
   blobClient: SyncBlobClient;
 }) {
   return {
     ...keySource(deps),
-    store: () => deps.getStore(),
     blobs: blobFetch(deps),
     text(bytes: Uint8Array) {
       try {

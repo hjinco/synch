@@ -5,7 +5,7 @@ import { testSession } from "./remote/realtime-session";
 import { pushHost, type PushDeps as Uploads } from "../host/uploads";
 import { pullHost, type PullDeps as Downloads } from "../host/downloads";
 import { scanHost, type ScanDeps as Scan } from "../host/local";
-import type { Journal } from "../host/journal";
+import type { RecoveryHost } from "../host/journal";
 import type { SyncStore } from "../store/ports";
 import { SyncAutoLoop, type LoopHooks } from "./scheduler";
 import { createToken } from "./fixtures/sync";
@@ -31,8 +31,8 @@ function attach(runtime: SyncRuntime, store: SyncStore | null) {
 }
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-export function replayJournal(store: SyncStore, journal: Journal) {
-  const ops = testSessionRuntime({ journal: () => journal });
+function replayJournal(store: SyncStore, recovery: RecoveryHost) {
+  const ops = testSessionRuntime({ recovery });
   attach(ops, store);
   return ops.handleLocalChange({
     path: value => value,
@@ -126,7 +126,7 @@ export function testPull(deps: PullDeps) {
     openLoop,
     async recoverPendingWrites() {
       const store = deps.getSyncStore();
-      if (store) await replayJournal(store, pull.journal(store));
+      if (store) await replayJournal(store, pull.recovery);
     },
     pullOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), async loop => {
       await loop.start();

@@ -1,7 +1,5 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import { stateStore } from "../state/coordination";
-import type { SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess } from "../vault/ports";
 import { vaultWrites } from "./files";
@@ -16,27 +14,22 @@ export function blobFetch(deps: SyncContentRuntimeDeps & {
   getSyncToken(): Promise<{ vaultId: string }>;
 }) {
   return {
-    async download(blobId: string) {
-      const { vaultId } = await deps.getSyncToken();
-      return await deps.blobClient.downloadBlob(vaultId, blobId);
-    },
+    authorize: async () => (await deps.getSyncToken()).vaultId,
+    download: (vaultId: string, blobId: string) => deps.blobClient.downloadBlob(vaultId, blobId),
     hash: (bytes: Uint8Array) => deps.contentRuntime.hashAndReturnBytes(bytes),
   };
 }
 
-export function configIO(store: SyncStore, rules: () => string, deps: SyncContentRuntimeDeps & {
+export function configIO(deps: SyncContentRuntimeDeps & {
   vaultAdapter: SyncVaultAccess;
   eventGate: Pick<SyncEventGateLike, "holdPaths">;
   blobClient: SyncBlobClient;
   getSyncToken(): Promise<{ vaultId: string }>;
   getRemoteVaultKey(): Uint8Array;
 }) {
-  let vaultId: Promise<{ vaultId: string }> | undefined;
   const writes = vaultWrites(deps.vaultAdapter, deps.eventGate);
   return {
-    tables: store, owners: stateStore(store), rules,
-    // One token per restore, as before.
-    blobs: blobFetch({ ...deps, getSyncToken: () => vaultId ??= deps.getSyncToken() }),
+    blobs: blobFetch(deps),
     ...keySource(deps),
     suppress: (path: string) => writes.suppress([path]),
     remove: writes.remove,

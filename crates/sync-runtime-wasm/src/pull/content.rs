@@ -30,9 +30,9 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn check(this: &ContentHost, version: Option<f64>) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=getBlob)]
-    fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
+    pub(crate) fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=putBlob)]
-    fn cache(this: &Store, blob: JsValue) -> Result<Promise, JsValue>;
+    pub(crate) fn cache(this: &Store, blob: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, getter, js_name = atomicWrites)]
     fn atomic_writes(this: &ContentHost) -> bool;
     #[wasm_bindgen(method, catch)]

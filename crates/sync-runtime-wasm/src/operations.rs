@@ -33,8 +33,8 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn journal(this: &Io, store: &Store) -> Result<Option<crate::recovery::Journal>, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn recovery(this: &Io) -> Option<crate::recovery::RecoveryHost>;
     #[wasm_bindgen(method, getter)]
     fn scan(this: &Io) -> Scan;
     #[wasm_bindgen(method, getter)]
@@ -50,8 +50,8 @@ extern "C" {
     async fn finish(this: &Activity) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn changed(this: &Io) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    fn config(this: &Io) -> Result<crate::config::Io, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn config(this: &Io) -> crate::config::Io;
 }
 
 #[wasm_bindgen]
@@ -61,6 +61,7 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
+            replay: Default::default(),
             engine: engine.clone(),
             app,
             io,
@@ -305,16 +306,15 @@ impl Runtime for Run {
         let Some(store) = self.engine.store() else {
             return Ok(());
         };
-        if let Some(journal) = self.io.journal(&store)? {
-            journal.run(&self.state()?).await?;
+        if let Some(host) = self.io.recovery() {
+            self.replay_writes(host, &store, &self.state()?).await?;
         }
         Ok(())
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
         self.clone()
             .local(false, async |runtime| {
-                let io = runtime.io.config()?;
-                crate::config::restore(&runtime.state()?, io, ids).await
+                crate::config::restore(runtime, runtime.io.config(), ids).await
             })
             .await
     }

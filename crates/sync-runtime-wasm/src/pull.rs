@@ -56,8 +56,8 @@ extern "C" {
     async fn authorize(this: &Host) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn application(this: &Host) -> execute::Host;
-    #[wasm_bindgen(method, catch)]
-    fn journal(this: &Host, store: &SyncStore) -> Result<crate::recovery::Journal, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn recovery(this: &Host) -> crate::recovery::RecoveryHost;
     #[wasm_bindgen(method, getter)]
     fn files(this: &Host) -> content::ContentHost;
     #[wasm_bindgen(method, catch, js_name = listEntryStates)]
@@ -272,7 +272,11 @@ impl Store for Io {
         Ok(cursor)
     }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
-        self.host.journal(&self.store)?.run(state).await
+        self.session.check_store()?;
+        self.session
+            .runtime
+            .replay_writes(self.host.recovery(), &self.store, state)
+            .await
     }
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
@@ -359,6 +363,7 @@ host_methods!(Host, Io::host, Workspace {
             store: self.store.clone(),
             version: self.version,
             host: self.host.application(),
+            recovery: self.host.recovery(),
             content: self.payloads()?.clone(),
             slot,
         };

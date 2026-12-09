@@ -614,6 +614,25 @@ describe("SyncRuntime", () => {
     expect(order).toEqual(["start", "start", "end", "recovered", "listed", "end"]);
   });
 
+  it("shares completed recovery until the store is detached", async ({ store }) => {
+    const recoverInterruptedWrites = vi.fn(async () => {});
+    const vault = Object.assign(new InMemoryVaultAdapter(), { recoverInterruptedWrites });
+    const { syncRuntime } = createTestRuntime(vault);
+    syncRuntime.setStore(store);
+    try {
+      await syncRuntime.reconcileOnce();
+      await syncRuntime.reconcileOnce();
+      expect(recoverInterruptedWrites).toHaveBeenCalledOnce();
+      syncRuntime.detachStore();
+      syncRuntime.setStore(store);
+      await syncRuntime.reconcileOnce();
+      expect(recoverInterruptedWrites).toHaveBeenCalledTimes(2);
+    } finally {
+      syncRuntime.detachStore();
+      await syncRuntime.dispose();
+    }
+  });
+
   it("reports when reconcile status starts and ends", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");

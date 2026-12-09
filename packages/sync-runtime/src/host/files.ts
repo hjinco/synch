@@ -1,9 +1,7 @@
 import { hashNativeFile } from "../content/native-files";
 import type { SyncContentRuntime } from "../content/content-runtime";
-import type { SyncStore } from "../store/ports";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics, SyncDiagnosticFileDirection } from "../diagnostics/types";
-import type { CachedSyncBlobRow } from "../store/records";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 import { removeVaultPathIfExists, renameVaultPath, writeVaultBinaryIfAbsent, writeVaultBytes } from "../vault/vault-writer";
@@ -26,13 +24,6 @@ export function fileContent(runtime: SyncContentRuntime, vault: Pick<SyncVaultAc
     read: (path: string) => vault.readBytes(path),
     // Hashing may transfer the buffer to a worker. Rust continues with the returned bytes.
     hash: (bytes: Uint8Array) => runtime.hashAndReturnBytes(bytes),
-  };
-}
-
-export function blobStore(store: Pick<SyncStore, "getBlob" | "putBlob">) {
-  return {
-    cached: (id: string) => store.getBlob(id),
-    cache: (blob: CachedSyncBlobRow) => store.putBlob(blob),
   };
 }
 

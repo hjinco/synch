@@ -15,10 +15,8 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./scheduler/connection').HistoryIO")]
     pub type Host;
-    #[wasm_bindgen(method, js_name=history)]
+    #[wasm_bindgen(method, getter, js_name=history)]
     fn history_host(this: &Connection) -> Host;
-    #[wasm_bindgen(method, catch, js_name=store)]
-    fn store_io(this: &Host) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn blobs(this: &Host) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
@@ -66,9 +64,9 @@ impl Io {
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
-    fn store(&self) -> Result<store::Store, JsValue> {
+    fn store(&self, run: &Run) -> Result<store::Store, JsValue> {
         Ok(store::Store {
-            tables: self.host.store_io()?,
+            tables: run.store()?.into(),
             cipher: self.cipher()?,
         })
     }
@@ -229,9 +227,11 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
     else {
         return encode(&plan);
     };
+    let js = io.host.blobs();
     let fetch = crate::blob::JsFetch {
-        js: io.host.blobs(),
         cipher: io.cipher()?,
+        authorization: js.authorize()?,
+        js,
     };
     let mismatch = "Version preview hash does not match metadata.";
     let bytes = sync_runtime::blob::download(&fetch, &blob_id, hash.as_deref(), mismatch, false)
@@ -274,7 +274,16 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.io.history();
             let path = valid(&path)?;
-            encode(&list_versions(&io.store()?, &run, path, decode(before)?, decode(limit)?).await?)
+            encode(
+                &list_versions(
+                    &io.store(&run)?,
+                    &run,
+                    path,
+                    decode(before)?,
+                    decode(limit)?,
+                )
+                .await?,
+            )
         })
     }
 
@@ -286,8 +295,9 @@ impl SyncRuntime {
         version: JsValue,
     ) -> Result<JsValue, JsValue> {
         let path = valid(&path)?;
-        let io = self.run()?.io.history();
-        let entry = active(io.store()?.entry(&path).await?).map_err(Error::new)?;
+        let run = self.run()?;
+        let io = run.io.history();
+        let entry = active(io.store(&run)?.entry(&path).await?).map_err(Error::new)?;
         render(
             &io,
             preview(&io, &entry.entry_id, Some(decode(version)?), path).await?,
@@ -342,7 +352,7 @@ impl SyncRuntime {
         let io = run.io.history();
         run.clone()
             .history_mutation(async || {
-                restore_version(&io.store()?, &run, &path, decode(version)?).await
+                restore_version(&io.store(&run)?, &run, &path, decode(version)?).await
             })
             .await
     }
@@ -357,7 +367,7 @@ impl SyncRuntime {
         let io = run.io.history();
         run.clone()
             .history_mutation(async || {
-                encode(&restore_entries(&io.store()?, &run, decode(entries)?).await?)
+                encode(&restore_entries(&io.store(&run)?, &run, decode(entries)?).await?)
             })
             .await
     }

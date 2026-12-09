@@ -1,4 +1,6 @@
+mod gate;
 use crate::Operation;
+pub use gate::ReplayGate;
 use serde::{Deserialize, Serialize};
 
 /// Only metadata crosses the boundary. The host verifies journal ciphertext
