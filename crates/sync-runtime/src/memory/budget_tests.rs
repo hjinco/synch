@@ -109,7 +109,7 @@ fn retained_inputs_use_the_estimate_first_then_reclaim_idle_bytes_without_waitin
     let b = memory();
     let cache = b.borrow_mut().open_cache(8);
     b.borrow_mut()
-        .cache(cache, "a".into(), SCOPE, Rc::new(1), 4);
+        .cache(cache, "a".into(), SCOPE, &Rc::new(1), 4);
     let held = acquire(&b, 6.);
     held.retain(5.).unwrap();
     assert!(held.retain(0.5).is_err());
@@ -127,8 +127,7 @@ fn cache_matches_binding_vault_and_metadata_and_keeps_the_original_handle() {
     let a = b.borrow_mut().open_cache(8);
     let other = b.borrow_mut().open_cache(8);
     let bytes = Rc::new(1);
-    b.borrow_mut()
-        .cache(a, "blob".into(), SCOPE, bytes.clone(), 4);
+    b.borrow_mut().cache(a, "blob".into(), SCOPE, &bytes, 4);
     assert!(Rc::ptr_eq(
         b.borrow().cached(a, "blob", &SCOPE).unwrap(),
         &bytes
@@ -157,7 +156,7 @@ fn closing_one_cache_preserves_the_other_until_exclusive_work_needs_the_budget()
     let second = b.borrow_mut().open_cache(8);
     for id in [first, second] {
         b.borrow_mut()
-            .cache(id, "blob".into(), SCOPE, Rc::new(1), 4);
+            .cache(id, "blob".into(), SCOPE, &Rc::new(1), 4);
     }
     assert_eq!(b.borrow().reserved(), 8.);
     b.borrow_mut().close_cache(first);
@@ -177,8 +176,9 @@ fn active_work_reclaims_only_the_oldest_required_entries_across_bindings() {
     let a = b.borrow_mut().open_cache(8);
     let other = b.borrow_mut().open_cache(8);
     b.borrow_mut()
-        .cache(other, "blob".into(), SCOPE, Rc::new(1), 5);
-    b.borrow_mut().cache(a, "blob".into(), SCOPE, Rc::new(2), 5);
+        .cache(other, "blob".into(), SCOPE, &Rc::new(1), 5);
+    b.borrow_mut()
+        .cache(a, "blob".into(), SCOPE, &Rc::new(2), 5);
     let held = acquire(&b, 5.);
     assert!(b.borrow().cached(other, "blob", &SCOPE).is_none());
     assert!(b.borrow().cached(a, "blob", &SCOPE).is_some());
@@ -196,28 +196,28 @@ fn replacement_obeys_both_limits_and_never_waits_or_resurrects_a_closed_cache() 
     let b = memory();
     let cache = b.borrow_mut().open_cache(6);
     b.borrow_mut()
-        .cache(cache, "a".into(), SCOPE, Rc::new(1), 3);
+        .cache(cache, "a".into(), SCOPE, &Rc::new(1), 3);
     b.borrow_mut()
-        .cache(cache, "b".into(), SCOPE, Rc::new(2), 4);
+        .cache(cache, "b".into(), SCOPE, &Rc::new(2), 4);
     assert!(b.borrow().cached(cache, "a", &SCOPE).is_none());
     assert_eq!(b.borrow().reserved(), 4.);
     b.borrow_mut()
-        .cache(cache, "b".into(), SCOPE, Rc::new(3), 7);
+        .cache(cache, "b".into(), SCOPE, &Rc::new(3), 7);
     assert_eq!(b.borrow().reserved(), 0.);
     let held = acquire(&b, 9.);
     b.borrow_mut()
-        .cache(cache, "b".into(), SCOPE, Rc::new(4), 2);
+        .cache(cache, "b".into(), SCOPE, &Rc::new(4), 2);
     assert_eq!(b.borrow().pending(), 0);
     assert_eq!(b.borrow().reserved(), 9.);
     let next = Budget::request(&b, 2.).unwrap();
     b.borrow_mut()
-        .cache(cache, "b".into(), SCOPE, Rc::new(5), 1);
+        .cache(cache, "b".into(), SCOPE, &Rc::new(5), 1);
     held.release();
     let next = next.now_or_never().unwrap().unwrap();
     assert_eq!(b.borrow().reserved(), 2.);
     next.release();
     b.borrow_mut().close_cache(cache);
     b.borrow_mut()
-        .cache(cache, "b".into(), SCOPE, Rc::new(6), 1);
+        .cache(cache, "b".into(), SCOPE, &Rc::new(6), 1);
     assert!(b.borrow().cached(cache, "b", &SCOPE).is_none());
 }

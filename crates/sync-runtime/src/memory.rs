@@ -3,10 +3,12 @@ use std::collections::{HashMap, VecDeque};
 
 mod admission;
 use admission::Slot;
-pub use admission::{Lease, SharedBudget};
+use admission::{Lease, SharedBudget};
+mod shared;
+pub use shared::{ByteBudget, ContentReservation, RetryCache};
 mod cache;
 use cache::Cache;
-pub use cache::CacheId;
+use cache::CacheId;
 
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
     let ceiling = if mobile { 128.0 } else { 512.0 } * 1024.0 * 1024.0;
@@ -30,7 +32,7 @@ pub const RETRY_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// K identifies the scope in which V can be reused.
 /// Only active work may wait, and a nonempty queue never coexists with idle bytes.
-pub struct Budget<K, V> {
+struct Budget<K, V> {
     limit: f64,
     reserved: f64,
     active: usize,

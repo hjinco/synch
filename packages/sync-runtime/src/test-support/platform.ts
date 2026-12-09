@@ -121,7 +121,7 @@ export function testSessionRuntime(
     registerVaultEvents() {},
     async release() {},
     ...io,
-  }, app.maxBytesInFlight, content[runtimeBudget]);
+  }, content[runtimeBudget]);
   return runtime;
 }
 

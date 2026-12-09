@@ -139,7 +139,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
             .should_yield_push(self.generation)
     }
     fn memory_waiting(&self) -> bool {
-        self.uploads.context.cache.budget.pending() != 0
+        self.uploads.context.cache.budget().pending() != 0
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
         let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;

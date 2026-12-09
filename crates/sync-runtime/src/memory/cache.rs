@@ -85,7 +85,10 @@ impl<K: PartialEq, V> Budget<K, V> {
         true
     }
 
-    pub fn cache(&mut self, cache: CacheId, id: String, scope: K, value: V, size: u64) {
+    pub fn cache(&mut self, cache: CacheId, id: String, scope: K, value: &V, size: u64)
+    where
+        V: Clone,
+    {
         if !self.waiting.is_empty() {
             return;
         }
@@ -108,7 +111,7 @@ impl<K: PartialEq, V> Budget<K, V> {
             id,
             Entry {
                 scope,
-                value,
+                value: value.clone(),
                 size,
                 order,
             },

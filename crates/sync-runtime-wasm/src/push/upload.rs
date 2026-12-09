@@ -43,7 +43,7 @@ impl Host for JsUploads {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.cache.budget.request(bytes).await
+        self.context.cache.budget().request(bytes).await
     }
     async fn seal_stream(
         &self,
@@ -95,11 +95,10 @@ impl Host for JsUploads {
         self.context
             .cache
             .get(&self.context.vault, blob_id, metadata)
-            .map(JsBytes)
     }
     fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &JsBytes) {
         self.context
             .cache
-            .put(&self.context.vault, blob_id, metadata, &bytes.0)
+            .put(&self.context.vault, blob_id, metadata, bytes)
     }
 }

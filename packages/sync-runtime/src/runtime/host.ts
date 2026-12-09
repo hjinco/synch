@@ -86,5 +86,5 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
       if (ownsContent) await content.dispose();
     },
   };
-  return new WasmRuntime(io, deps.maxBytesInFlight, deps.contentRuntime?.[runtimeBudget]);
+  return new WasmRuntime(io, content[runtimeBudget]);
 }

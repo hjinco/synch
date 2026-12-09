@@ -1,0 +1,214 @@
+//! A budget can serve several runtimes. Each runtime owns its retry cache,
+//! while reservations and cancellation are shared by all budget clones.
+use super::{Budget, CacheId, Lease, RETRY_CACHE_BYTES, SharedBudget};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
+use sync_platform::Bytes;
+
+type Scope = (String, String);
+
+#[derive(Clone)]
+pub struct ByteBudget<B, E> {
+    inner: SharedBudget<Scope, B>,
+    closed: Rc<OnceCell<E>>,
+    invalid: fn(&str) -> E,
+}
+
+impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
+    pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
+        let limit = limit.unwrap_or_else(|| super::budget(None, false));
+        Ok(Self {
+            inner: Rc::new(RefCell::new(Budget::new(limit).map_err(invalid)?)),
+            closed: Rc::default(),
+            invalid,
+        })
+    }
+
+    pub fn reason(&self) -> Option<&E> {
+        self.closed.get()
+    }
+
+    pub fn check(&self) -> Result<(), E> {
+        self.reason().cloned().map_or(Ok(()), Err)
+    }
+
+    pub fn cancel(&self, reason: E) {
+        // Publish the first reason before waking waiters. Active work retains
+        // its reservation until it finishes or releases it explicitly.
+        if self.closed.set(reason).is_ok() {
+            Budget::cancel_pending(&self.inner);
+        }
+    }
+
+    pub fn pending(&self) -> usize {
+        self.inner.borrow().pending()
+    }
+
+    pub fn request(
+        &self,
+        bytes: f64,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        let invalid = self.invalid;
+        let request = self
+            .check()
+            .and_then(|()| Budget::request(&self.inner, bytes).map_err(invalid));
+        let closed = self.closed.clone();
+        async move {
+            let lease = request?.await.ok_or_else(|| {
+                closed
+                    .get()
+                    .expect("only cancellation rejects pending requests")
+                    .clone()
+            })?;
+            Ok(ContentReservation { lease, invalid })
+        }
+    }
+
+    pub fn exclusive(
+        &self,
+    ) -> impl Future<Output = Result<ContentReservation<B, E>, E>> + use<B, E> {
+        let bytes = self.inner.borrow().exclusive_size();
+        self.request(bytes)
+    }
+
+    pub fn create_retry_cache(&self) -> Result<RetryCache<B, E>, E> {
+        self.check()?;
+        let id = self.inner.borrow_mut().open_cache(RETRY_CACHE_BYTES);
+        Ok(RetryCache {
+            budget: self.clone(),
+            id,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct ContentReservation<B, E> {
+    lease: Rc<Lease<Scope, B>>,
+    invalid: fn(&str) -> E,
+}
+
+impl<B, E> ContentReservation<B, E> {
+    pub fn retain(&self, bytes: f64) -> Result<(), E> {
+        self.lease.retain(bytes).map_err(self.invalid)
+    }
+    pub fn release(&self) {
+        self.lease.release();
+    }
+}
+
+pub struct RetryCache<B, E> {
+    budget: ByteBudget<B, E>,
+    id: CacheId,
+}
+
+impl<B, E> Drop for RetryCache<B, E> {
+    fn drop(&mut self) {
+        self.budget.inner.borrow_mut().close_cache(self.id);
+    }
+}
+
+impl<B: Bytes + Clone, E> RetryCache<B, E> {
+    pub fn budget(&self) -> &ByteBudget<B, E> {
+        &self.budget
+    }
+    pub fn get(&self, vault: &str, id: &str, metadata: &str) -> Option<B> {
+        self.budget
+            .inner
+            .borrow()
+            .cached(self.id, id, &(vault.into(), metadata.into()))
+            .cloned()
+    }
+    pub fn put(&self, vault: &str, id: &str, metadata: &str, bytes: &B) {
+        let size = bytes.len() as u64;
+        self.budget.inner.borrow_mut().cache(
+            self.id,
+            id.into(),
+            (vault.into(), metadata.into()),
+            bytes,
+            size,
+        );
+    }
+    pub fn forget(&self, id: &str) {
+        self.budget.inner.borrow_mut().forget(self.id, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    fn budget() -> ByteBudget<Vec<u8>, String> {
+        ByteBudget::new(Some(8.), str::to_owned).unwrap()
+    }
+
+    #[test]
+    fn first_cancellation_rejects_waiters_and_future_work_but_preserves_grants() {
+        let owner = budget();
+        let peer = owner.clone();
+        let admitted = peer.request(8.);
+        let waiting = owner.exclusive();
+        assert_eq!(peer.pending(), 1);
+        owner.cancel("closed".into());
+        peer.cancel("later".into());
+        assert_eq!(peer.pending(), 0);
+        assert_eq!(
+            waiting.now_or_never().unwrap().err().as_deref(),
+            Some("closed")
+        );
+        assert_eq!(
+            peer.request(1.).now_or_never().unwrap().err().as_deref(),
+            Some("closed")
+        );
+        assert_eq!(peer.create_retry_cache().err().as_deref(), Some("closed"));
+        let active = admitted.now_or_never().unwrap().unwrap();
+        active.retain(9.).unwrap();
+        active.release();
+        assert_eq!(owner.inner.borrow().reserved(), 0.);
+    }
+
+    #[test]
+    fn caches_share_capacity_but_only_reuse_their_own_vault_and_metadata() {
+        let owner = budget();
+        let a = owner.create_retry_cache().unwrap();
+        let b = owner.clone().create_retry_cache().unwrap();
+        a.put("vault", "id", "metadata", &vec![1; 4]);
+        b.put("vault", "id", "metadata", &vec![2; 4]);
+        assert_eq!(a.get("vault", "id", "metadata"), Some(vec![1; 4]));
+        assert_eq!(a.get("other", "id", "metadata"), None);
+        assert_eq!(a.get("vault", "other", "metadata"), None);
+        assert_eq!(owner.inner.borrow().reserved(), 8.);
+        drop(a);
+        assert_eq!(owner.inner.borrow().reserved(), 4.);
+        assert_eq!(b.get("vault", "id", "metadata"), Some(vec![2; 4]));
+        b.forget("id");
+        assert_eq!(owner.inner.borrow().reserved(), 0.);
+    }
+
+    #[test]
+    fn cancellation_evicts_ciphertext_and_late_writes_cannot_repopulate_it() {
+        let owner = budget();
+        let cache = owner.create_retry_cache().unwrap();
+        cache.put("vault", "id", "metadata", &vec![1; 4]);
+        owner.cancel("closed".into());
+        assert_eq!(cache.get("vault", "id", "metadata"), None);
+        cache.put("vault", "id", "metadata", &vec![2; 4]);
+        assert_eq!(cache.get("vault", "id", "metadata"), None);
+        assert_eq!(owner.inner.borrow().reserved(), 0.);
+    }
+
+    #[test]
+    fn exclusive_admission_waits_for_the_last_reservation_clone() {
+        let owner = budget();
+        let active = owner.request(0.).now_or_never().unwrap().unwrap();
+        let clone = active.clone();
+        let mut exclusive = Box::pin(owner.exclusive());
+        drop(active);
+        assert!(exclusive.as_mut().now_or_never().is_none());
+        drop(clone);
+        exclusive.now_or_never().unwrap().unwrap();
+        assert_eq!(owner.inner.borrow().reserved(), 0.);
+    }
+}

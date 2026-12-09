@@ -1,5 +1,5 @@
 import { wasmPath } from "../rules/wasm-path";
-import { cancelSharedReads, hashLocalFile } from "../bindings.js";
+import { SharedBudget, hashLocalFile } from "../bindings.js";
 import { hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
@@ -10,27 +10,7 @@ import { createSha256ContentHasher as createDefaultSha256ContentHasher } from ".
 // Optional identity for callers sharing admission across runtimes or standalone reads.
 export const runtimeBudget = Symbol("runtimeBudget");
 
-function checkLimit(limit?: number) {
-  if (limit !== undefined && (!Number.isFinite(limit) || limit < 0)) {
-    throw new TypeError("Byte reservations must be finite and non-negative.");
-  }
-}
-
-export class SharedBudget {
-  private error?: Error;
-
-  constructor(readonly limit?: number) {
-    checkLimit(limit);
-  }
-
-  get reason() { return this.error; }
-
-  dispose(reason = new Error("Bytes-in-flight budget was disposed.")) {
-    if (this.error) return;
-    this.error = reason;
-    cancelSharedReads(this);
-  }
-}
+export { SharedBudget };
 
 export function createBytesInFlightBudget(limit?: number): SharedBudget {
   return new SharedBudget(limit);
@@ -60,28 +40,17 @@ export interface SyncContentRuntimeOptions {
 export class SyncContentRuntime {
   private readonly nativeFiles: SyncContentRuntimeOptions["nativeFiles"];
   private readonly hasher: SyncContentHasher;
-  private shared?: SharedBudget;
-  private readonly limit?: number;
+  readonly [runtimeBudget]: SharedBudget;
   private readonly ownsHasher: boolean;
   private readonly ownsByteBudget: boolean;
   private disposed = false;
 
   constructor(options: SyncContentRuntimeOptions = {}) {
-    if (!options.byteBudget) checkLimit(options.maxBytesInFlight);
+    this[runtimeBudget] = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
     this.ownsHasher = !options.hasher;
     this.ownsByteBudget = !options.byteBudget;
     this.nativeFiles = options.nativeFiles;
     this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
-    this.shared = options.byteBudget;
-    this.limit = options.maxBytesInFlight;
-  }
-
-  get [runtimeBudget](): SharedBudget {
-    if (!this.shared) {
-      this.shared = createBytesInFlightBudget(this.limit);
-      if (this.disposed) this.shared.dispose();
-    }
-    return this.shared;
   }
 
   async hash(bytes: Uint8Array): Promise<string> {
@@ -120,7 +89,7 @@ export class SyncContentRuntime {
     }
 
     this.disposed = true;
-    if (this.ownsByteBudget) this.shared?.dispose();
+    if (this.ownsByteBudget) this[runtimeBudget].dispose();
     if (this.ownsHasher) {
       await this.hasher.dispose?.();
     }

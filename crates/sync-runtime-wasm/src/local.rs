@@ -264,13 +264,13 @@ fn local_hash(value: JsValue) -> Result<String, JsValue> {
 // Single-file callers use the same admission and reader as a full scan.
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
-    shared: crate::memory::SharedBudget,
+    shared: &crate::memory::SharedBudget,
     #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
     io: Listing,
     path: String,
     size: f64,
 ) -> Result<String, JsValue> {
-    let budget = ByteBudget::open(None, Some(shared))?;
+    let budget = shared.open()?;
     io.hash_local(&budget, 0, &path, size).await
 }
 
