@@ -1,4 +1,5 @@
 mod config_restore;
+mod local_work;
 use super::*;
 use crate::{local_fixture::Result, test_support::rules};
 use futures_util::FutureExt;
@@ -8,6 +9,10 @@ const PATH: &str = ".obsidian/app.json";
 #[derive(Default)]
 struct Host {
     ops: Operations,
+    events: RefCell<Vec<&'static str>>,
+    detach_during_scan: Cell<bool>,
+    fail_scan: Cell<bool>,
+    fail_status: Cell<bool>,
     scans: Cell<usize>,
     invalidate_during_scan: Cell<bool>,
     detach_on_rules_read: Cell<bool>,
@@ -35,10 +40,14 @@ impl Runtime for Rc<Host> {
         if self.invalidate_during_scan.replace(false) {
             self.ops.invalidate();
         }
+        if self.detach_during_scan.get() {
+            self.ops.change_store();
+        }
         self.ops.finish_scan(version, vec![]);
         Ok(())
     }
     async fn recover(&self) -> Result<()> {
+        self.events.borrow_mut().push("recover");
         Ok(())
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {

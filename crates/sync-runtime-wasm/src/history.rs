@@ -8,6 +8,7 @@ use crate::{
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::Deserialize;
+use sync_runtime::operations::LocalHost;
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -341,11 +342,10 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        run.clone()
-            .history_mutation(async || {
-                restore_version(&io.store(&run)?, &run, &path, decode(version)?).await
-            })
-            .await
+        run.history_mutation(async move |run| {
+            restore_version(&io.store(run)?, run, &path, decode(version)?).await
+        })
+        .await
     }
 
     #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('./history-contracts').SyncDeletedEntriesRestoreResult")]
@@ -356,11 +356,10 @@ impl SyncRuntime {
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
         let io = run.history();
-        run.clone()
-            .history_mutation(async || {
-                encode(&restore_entries(&io.store(&run)?, &run, decode(entries)?).await?)
-            })
-            .await
+        run.history_mutation(async move |run| {
+            encode(&restore_entries(&io.store(run)?, run, decode(entries)?).await?)
+        })
+        .await
     }
 
     #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>")]

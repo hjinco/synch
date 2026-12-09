@@ -4,8 +4,8 @@ use crate::rules::path as valid;
 use crate::{connection::Io, local::encode, scheduler::Run};
 use js_sys::{JsString, Promise};
 pub(crate) use scan::Scan;
-use scan::ScanResult;
 use std::{cell::RefCell, rc::Rc};
+use sync_runtime::operations::{LocalHost, ScanResult};
 use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -107,12 +107,11 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=waitForLocalMutationWork, unchecked_return_type = "Promise<void>")]
     pub fn wait(&self) -> Promise {
-        if !self.engine.core.local.busy() {
+        let Some(wait) = self.engine.core.local_barrier() else {
             return Promise::resolve(&JsValue::UNDEFINED);
-        }
-        let ticket = self.engine.core.local.reserve();
+        };
         future_to_promise(async move {
-            ticket.wait().await;
+            wait.await;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -170,58 +169,32 @@ impl Run {
             .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
     }
 
-    // Reserve before returning to JS so later events and shutdown cannot overtake this work.
-    pub(crate) fn local<T>(
-        self,
-        rename: bool,
-        work: impl AsyncFnOnce(&Self) -> Result<T, JsValue>,
-    ) -> impl Future<Output = Result<T, JsValue>> {
-        let epoch = self.engine.core.store_epoch();
-        let ticket = self.engine.core.local.reserve();
-        async move {
-            ticket
-                .run(
-                    rename,
-                    async || {
-                        self.check_store(epoch)?;
-                        self.recover().await
-                    },
-                    async || {
-                        self.activity(ActivityKind::Local, async |_| {
-                            self.check_store(epoch)?;
-                            work(&self).await
-                        })
-                        .await
-                    },
-                )
-                .await
-        }
-    }
-
-    pub(crate) async fn history_mutation<T>(
-        self,
-        work: impl AsyncFnOnce() -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        crate::lifecycle::check_open(&self.engine.core)?;
-        self.engine.core.ensure_scanned(&self).await?;
-        // Shutdown may have started while the scan held the local queue.
-        crate::lifecycle::check_open(&self.engine.core)?;
-        self.local(false, async |_| work().await).await
-    }
-
     // Keep the scan state machine out of every enclosing Wasm session future.
     pub fn reconcile(self) -> Result<ScanTask, JsValue> {
-        self.io.scanning(true)?;
-        let host = self.io.clone();
-        let work = self.local(false, async |runtime| {
-            let state = runtime.state()?;
-            Scan::from(runtime.vault.clone()).run(runtime, &state).await
-        });
-        Ok(Box::pin(async move {
-            let result = work.await;
-            host.scanning(false)?;
-            result
-        }))
+        Ok(Box::pin(self.queue_scan()?))
+    }
+}
+
+impl LocalHost for Run {
+    fn invalid(message: &'static str) -> JsValue {
+        js_sys::Error::new(message).into()
+    }
+    async fn local_activity<T>(
+        &self,
+        work: impl AsyncFnOnce() -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        self.activity(ActivityKind::Local, async |_| work().await)
+            .await
+    }
+    fn scanning(&self, active: bool) -> Result<(), JsValue> {
+        self.io.scanning(active)
+    }
+    async fn scan_files(&self) -> Result<sync_runtime::reconcile::Summary, JsValue> {
+        let state = self.state()?;
+        Scan::from(self.vault.clone()).run(self, &state).await
+    }
+    fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
+        Scan::from(self.vault.clone()).deleted(paths)
     }
 }
 

@@ -18,7 +18,7 @@ extern "C" {
 }
 
 pub(crate) fn check_open(core: &sync_runtime::operations::Operations) -> Result<(), JsValue> {
-    Ok(core.schedule.borrow().check_open().map_err(Error::new)?)
+    Ok(core.check_open().map_err(Error::new)?)
 }
 
 impl SyncRuntime {

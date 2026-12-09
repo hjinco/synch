@@ -3,6 +3,7 @@ use crate::rules::path as valid_path;
 use crate::scheduler::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::{self, Change, Outcome};
+use sync_runtime::operations::LocalHost;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 

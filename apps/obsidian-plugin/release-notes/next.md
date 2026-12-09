@@ -11,6 +11,7 @@
 
 ## Fixed
 
+- Synch cancels a queued version restore if you switch vaults, close the plugin, or change file selection without a new scan.
 - If recording a failed transfer also fails, Synch keeps the original transfer error so it can retry or report the correct problem.
 - If another file takes the name of a conflict copy during sync, Synch keeps that file and tries a new name.
 - If Synch cannot confirm which files should stay deferred, it keeps the affected uploads pending.

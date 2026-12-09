@@ -20,15 +20,7 @@ extern "C" {
     #[wasm_bindgen(method, js_name=retry)]
     fn stale(this: &Scan, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch)]
-    fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ScanResult {
-    files_scanned: usize,
-    pub files_queued_for_upsert: usize,
-    pub files_queued_for_delete: usize,
+    pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
 }
 
 impl Scan {
@@ -36,11 +28,11 @@ impl Scan {
         &self,
         runtime: &Run,
         state: &Coordinator,
-    ) -> Result<ScanResult, JsValue> {
+    ) -> Result<sync_runtime::reconcile::Summary, JsValue> {
         let store = runtime.store()?;
         let policy = crate::rules::Policy::new(runtime, store.deferred_files().is_some());
         let cipher = crate::crypto::open_cipher(self)?;
-        let result = runtime
+        runtime
             .engine
             .core
             .reconcile(
@@ -68,15 +60,6 @@ impl Scan {
                 },
                 |error| self.stale(error),
             )
-            .await?;
-        let summary = ScanResult {
-            files_scanned: result.files_scanned,
-            files_queued_for_upsert: result.files_queued_for_upsert,
-            files_queued_for_delete: result.queued_deletes.len(),
-        };
-        if !result.queued_deletes.is_empty() {
-            self.deleted(result.queued_deletes)?;
-        }
-        Ok(summary)
+            .await
     }
 }

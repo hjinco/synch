@@ -155,11 +155,7 @@ impl Control for Run {
         self.app.active_vault() && self.engine.store().is_some()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
-        let result = self.clone().reconcile()?.await?;
-        Ok(scheduler::lifecycle::Changes {
-            files_queued_for_upsert: result.files_queued_for_upsert,
-            files_queued_for_delete: result.files_queued_for_delete,
-        })
+        self.clone().reconcile()?.await.map(Into::into)
     }
     fn changed(&self) {
         if let Err(error) = self.notify_local() {

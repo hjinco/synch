@@ -1,5 +1,7 @@
 pub mod config;
 mod execution;
+mod local;
+pub use local::{LocalHost, ScanResult};
 pub(crate) mod queue;
 mod selection;
 pub use execution::{FileHost, FileOperation, SessionResources};
