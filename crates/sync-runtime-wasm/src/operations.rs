@@ -217,21 +217,6 @@ impl SyncRuntime {
                 .await?,
         )
     }
-    #[wasm_bindgen(js_name=recoverEntryStates)]
-    pub async fn recover_entries(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').OpenPull")]
-        open: Function,
-        ids: Vec<String>,
-    ) -> Result<(), JsValue> {
-        let runtime = self.run()?;
-        self.engine
-            .core
-            .recover_entries(&runtime, runtime.state()?, ids, || {
-                open_pull(&open, &self.engine.selection)
-            })
-            .await
-    }
 
     #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
     pub async fn reapply(&self) -> Result<usize, JsValue> {

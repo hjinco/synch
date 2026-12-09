@@ -33,6 +33,8 @@ impl Gate {
     }
 }
 
+type Corrupt = fn(&mut Vec<serde_json::Value>);
+
 #[derive(Default)]
 struct Vault {
     pending: RefCell<BTreeSet<usize>>,
@@ -56,7 +58,7 @@ struct Vault {
     blocked: Option<usize>,
     retry: bool,
     fail_write: bool,
-    malformed: bool,
+    corrupt_reply: Cell<Option<Corrupt>>,
     fail_send: bool,
     read: Gate,
     first: Gate,
@@ -240,13 +242,16 @@ impl Commit for Vault {
                     row["revision"] = json!(self.invalid_revision.unwrap_or(1));
                     row["cursor"] = json!(self.gap + id as u64 + 1);
                 }
-                from_value(row).unwrap()
+                row
             })
             .collect();
-        if self.malformed {
-            replies.pop();
+        if let Some(corrupt) = self.corrupt_reply.take() {
+            corrupt(&mut replies);
         }
-        Ok(replies)
+        Ok(replies
+            .into_iter()
+            .map(|row| from_value(row).unwrap())
+            .collect())
     }
     fn forget(&self, id: &str) -> Result<(), String> {
         self.forgotten.borrow_mut().push(id.into());
@@ -379,19 +384,64 @@ fn pressure_flushes_without_timer_and_failed_commit_releases_before_join() {
 }
 
 #[test]
-fn malformed_reply_has_no_effect_and_failed_transaction_cannot_checkpoint() {
-    for malformed in [true, false] {
-        let v = Vault {
-            malformed,
-            fail_write: true,
-            ..Vault::new(2)
-        };
-        assert!(v.run().now_or_never().unwrap().is_err());
-        assert_eq!(v.forgotten.borrow().is_empty(), malformed);
+fn ambiguous_replies_leave_the_whole_batch_available_for_replay() {
+    let cases: [(Corrupt, &str); 5] = [
+        (
+            |rows| rows.push(rows[0].clone()),
+            "Duplicate push commit result.",
+        ),
+        (
+            |rows| rows[0]["entryId"] = rows[1]["entryId"].clone(),
+            "Push commit result belongs to another entry.",
+        ),
+        (
+            |rows| {
+                rows.pop();
+            },
+            "Commit batch did not include 0.",
+        ),
+        (
+            |rows| {
+                let mut extra = rows[0].clone();
+                extra["mutationId"] = json!("unrequested");
+                rows.push(extra);
+            },
+            "Unexpected push commit result.",
+        ),
+        (
+            |rows| rows[0]["cursor"] = json!(1_u64 << 53),
+            "Invalid accepted push cursor.",
+        ),
+    ];
+    let v = Vault::new(2);
+    for (corrupt, message) in cases {
+        v.corrupt_reply.set(Some(corrupt));
+        assert_eq!(v.run().now_or_never().unwrap().err().unwrap(), message);
+        assert!(v.forgotten.borrow().is_empty());
+        assert!(v.persisted.borrow().is_empty());
         assert_eq!(v.pending.borrow().len(), 2);
         assert_eq!(v.cursor.get(), 0);
         assert!(v.owned.borrow().is_empty());
     }
+    assert_eq!(v.finish().result.mutations_pushed, 2);
+    assert!(v.pending.borrow().is_empty());
+    assert_eq!(v.cursor.get(), 2);
+}
+
+#[test]
+fn failed_transaction_cannot_checkpoint() {
+    let v = Vault {
+        fail_write: true,
+        ..Vault::new(2)
+    };
+    assert_eq!(
+        v.run().now_or_never().unwrap().err().unwrap(),
+        "transaction failed"
+    );
+    assert!(!v.forgotten.borrow().is_empty());
+    assert_eq!(v.pending.borrow().len(), 2);
+    assert_eq!(v.cursor.get(), 0);
+    assert!(v.owned.borrow().is_empty());
 }
 
 #[test]

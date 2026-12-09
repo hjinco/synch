@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
@@ -278,8 +280,8 @@ impl Listing for Vault {
     fn allowed(&self, _: &str, _: bool) -> Result<bool> {
         Ok(true)
     }
-    fn managed(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    fn managed(&self, path: &str) -> Result<bool> {
+        Ok(path.starts_with(".obsidian/"))
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(a == b)
@@ -752,6 +754,8 @@ fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
     );
     assert_eq!(v.remember.get(), Some(true));
     assert_eq!(v.pull().unwrap().cursor, 8);
+    assert_eq!(v.requests.borrow()[0]["sinceCursor"], 7);
+    assert_eq!(v.requests.borrow()[1]["sinceCursor"], 0);
     assert_eq!(v.requests.borrow()[1]["entryIds"], json!(["a"]));
     assert_eq!(v.requests.borrow()[1]["targetCursor"], 8);
     assert!(v.markers.borrow().is_empty());
@@ -795,6 +799,11 @@ fn recovery_ignores_unrequested_ciphertext_and_never_moves_the_global_cursor() {
     v.cursor.set(90);
     v.recover_ids(&["a", "a"]).unwrap();
     assert_eq!(*v.decoded.borrow(), ["a"]);
+    assert_eq!(v.requests.borrow()[0]["sinceCursor"], 0);
+    assert_eq!(
+        v.requests.borrow()[1]["after"],
+        json!({"entryId":"other","updatedSeq":1})
+    );
     assert_eq!(v.requests.borrow()[1]["entryIds"], json!(["a"]));
     assert_eq!(v.requests.borrow()[1]["targetCursor"], 100);
     assert_eq!(v.cursor.get(), 90);
@@ -876,5 +885,32 @@ fn older_authenticated_revision_is_rejected_in_both_modes() {
         assert_eq!(*v.rollbacks.borrow(), [5]);
         assert!(v.applied.borrow().is_empty());
         assert!(v.downloads.borrow().is_empty());
+    }
+}
+
+#[test]
+fn current_and_newer_revisions_are_allowed_in_both_modes() {
+    for revision in [5, 6] {
+        for recovery in [false, true] {
+            let incoming = State {
+                revision,
+                ..state("a", 7)
+            };
+            let mut v = Vault::new(vec![page(7, false, vec![incoming])]);
+            v.rows.insert("a".into(), owner("a", "a.md", 5));
+            if recovery {
+                v.recover_ids(&["a"]).unwrap()
+            } else {
+                v.pull().unwrap();
+            }
+            assert!(v.rollbacks.borrow().is_empty());
+            assert!(
+                v.applied
+                    .borrow()
+                    .iter()
+                    .flat_map(|a| &a.writes)
+                    .any(|w| matches!(w, Write::Upsert { row } if row.revision == Some(revision)))
+            );
+        }
     }
 }

@@ -59,10 +59,6 @@ export function testPull(deps: PullDeps) {
       attach(ops, deps.getSyncStore());
       return ops.pullOnce(preparePull(session, progress), mode === "read-only" ? "readOnly" : "scheduled");
     },
-    async recoverEntryStates(session: Session, ids: string[], progress = deps.onProgress) {
-      attach(ops, deps.getSyncStore());
-      await ops.recoverEntryStates(preparePull(session, progress), ids);
-    },
   };
 }
 
