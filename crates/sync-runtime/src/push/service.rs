@@ -7,6 +7,7 @@ use super::{
     commit::{Action, Reply, Request},
     driver::{Driver, Step},
     prepare,
+    progress::Progress,
 };
 use futures_util::{
     FutureExt, StreamExt,
@@ -61,6 +62,8 @@ pub trait Upload {
     type File: Clone;
     type Error;
     fn invalid(message: &str) -> Self::Error;
+    async fn authenticate(&self, file: &Self::File) -> Result<(), Self::Error>;
+    fn mutation_id(&self, file: &Self::File) -> Result<String, Self::Error>;
     async fn open(&self, file: &Self::File) -> Result<Open, Self::Error>;
     async fn size(&self, file: &Self::File) -> Result<Option<u64>, Self::Error>;
     async fn block(&self, file: &Self::File, bytes: Option<u64>) -> Result<(), Self::Error>;
@@ -88,7 +91,7 @@ pub trait Commit: Upload {
     ) -> Result<Vec<Reply>, Self::Error>;
     fn forget(&self, id: &str) -> Result<(), Self::Error>;
     fn end_transfer(&self, file: &Self::File, accepted: bool) -> Result<(), Self::Error>;
-    fn complete(&self, file: &Self::File, revision: Option<u64>) -> Result<(), Self::Error>;
+    fn completed(&self, file: &Self::File, revision: u64) -> Result<(), Self::Error>;
     async fn persist(&self, accepted: &[(Self::File, u64)]) -> Result<(), Self::Error>;
     async fn repair(
         &self,
@@ -96,7 +99,7 @@ pub trait Commit: Upload {
         reply: usize,
         action: Action,
     ) -> Result<bool, Self::Error>;
-    async fn progress(&self) -> Result<(), Self::Error>;
+    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
 }
 
 #[allow(async_fn_in_trait)]
@@ -148,6 +151,7 @@ type Job<'a, I> = LocalBoxFuture<
 
 struct Workers<'a, I: QueueIo> {
     io: &'a I,
+    progress: &'a Progress,
     run: &'a RefCell<Driver>,
     waiting: HashMap<String, I::File>,
     ready: HashMap<String, (I::File, Outcome)>,
@@ -160,6 +164,7 @@ struct Workers<'a, I: QueueIo> {
 impl<'a, I: QueueIo> Workers<'a, I> {
     fn start(&mut self) -> Result<(), I::Error> {
         let io = self.io;
+        let progress = self.progress;
         let interrupt = io.interrupted()?;
         for id in self.run.borrow_mut().workers(interrupt) {
             let file = self
@@ -168,7 +173,7 @@ impl<'a, I: QueueIo> Workers<'a, I> {
                 .ok_or_else(|| I::invalid("Missing push candidate"))?;
             self.jobs.push(
                 async move {
-                    let result = batch::prepare(io, &id, &file).await;
+                    let result = batch::prepare(io, &id, &file, progress).await;
                     (id, file, result)
                 }
                 .boxed_local(),
@@ -255,8 +260,10 @@ impl PushService {
     }
     pub async fn push_pending<I: QueueIo + Commit>(self, io: &I) -> Result<PushReport, I::Error> {
         let run = RefCell::new(self.driver);
+        let progress = Progress::default();
         let mut workers = Workers {
             io,
+            progress: &progress,
             run: &run,
             waiting: HashMap::new(),
             ready: HashMap::new(),
@@ -327,8 +334,9 @@ impl PushService {
                         }
                         let result = workers
                             .during(async {
-                                commit(io, &run, &batch[..prefix], &mut restored).await?;
-                                io.progress().await
+                                commit(io, &run, &batch[..prefix], &mut restored, &progress)
+                                    .await?;
+                                io.progress(progress.snapshot()).await
                             })
                             .await;
                         for (file, _) in batch {
@@ -355,6 +363,8 @@ impl PushService {
         workers.drain().await;
         drop(workers);
         result?;
+        progress.seal();
+        io.progress(progress.snapshot()).await?;
         Ok(run.into_inner().finish())
     }
 }

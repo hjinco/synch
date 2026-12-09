@@ -1,4 +1,5 @@
 use super::content::JsHost;
+use crate::operations::Store;
 use crate::recovery::JsRecovery;
 use sync_runtime::recovery::{
     host::{
@@ -28,8 +29,8 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(extends = FileEvents)]
     pub(super) type Host;
-    #[wasm_bindgen(method, getter)]
-    fn tables(this: &Host) -> crate::store::Tables;
+    #[wasm_bindgen(method, catch)]
+    async fn cleanup(this: &Host, store: &Store, id: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeCopy)]
     async fn write_copy(this: &Host, path: &str, bytes: &Uint8Array) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeFile)]
@@ -40,11 +41,11 @@ extern "C" {
         transfer: &JsValue,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn recovery(this: &Host) -> Result<crate::recovery::RecoveryHost, JsValue>;
+    fn recovery(this: &Host, store: &Store) -> Result<crate::recovery::RecoveryHost, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn suppress(this: &Host, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn check(this: &Host) -> Result<(), JsValue>;
+    fn check(this: &Host, version: Option<f64>) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn writable(this: &Host, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -52,7 +53,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn changed(this: &Host, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method)]
-    fn invalidate(this: &Host);
+    fn invalidate(this: &Host, store: &Store);
     #[wasm_bindgen(method, catch)]
     fn queued(this: &Host) -> Result<(), JsValue>;
 }
@@ -71,6 +72,10 @@ fn remote(row: &Remote) -> RemoteRow {
 
 pub(super) struct Io {
     pub host: Host,
+    pub runtime: crate::scheduler::Run,
+    pub epoch: u64,
+    pub store: Store,
+    pub version: Option<f64>,
     pub content: super::content::Content,
     pub slot: usize,
 }
@@ -81,11 +86,11 @@ impl Io {
     }
 
     async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.host.tables().run(op).await.map(drop)
+        self.store.run(op).await.map(drop)
     }
 
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
-        JsRecovery::new(self.host.recovery()?)
+        JsRecovery::new(self.host.recovery(&self.store)?)
     }
 
     /// Reads the prepared content of `id` in this port's slot.
@@ -109,8 +114,8 @@ host_methods!(Host, Io::host, Apply {
     move_file => moveFile(from: &str, to: &str) -> ();
     only_child => onlyChild(path: &str) -> bool;
     respell(from: &str, to: &str) -> ();
-    cleanup(id: &str) -> ();
 }
+    async fn cleanup(&self, id: &str) -> Result<(), JsValue> { self.host.cleanup(&self.store, id).await }
     type Error = JsValue;
     type Remote = RemoteRow;
     type Local = Row;
@@ -232,13 +237,13 @@ host_methods!(Host, Io::host, Apply {
         self.host.write_copy(path, &bytes).await
     }
     async fn remote(&self, id: &str) -> Result<Option<RemoteRow>, JsValue> {
-        self.host.tables().query(Query::Remote(id.into())).await
+        self.store.query(Query::Remote(id.into())).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.host.tables().query(Query::Local(id.into())).await
+        self.store.query(Query::Local(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<Option<Mutation>, JsValue> {
-        self.host.tables().query(Query::Dirty(id.into())).await
+        self.store.query(Query::Dirty(id.into())).await
     }
     async fn restore_remote(&self, row: &RemoteRow) -> Result<(), JsValue> {
         self.run(Op::ApplyRemote(row.clone())).await
@@ -295,7 +300,10 @@ host_methods!(Host, Io::host, Apply {
     }
     fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.host.suppress(paths.to_vec()) }
     fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
-    fn check(&self) -> Result<(), JsValue> { self.host.check() }
+    fn check(&self) -> Result<(), JsValue> {
+        self.runtime.check_store_for(self.epoch, "pull")?;
+        self.host.check(self.version)
+    }
     fn writable(&self, path: &str) -> Result<(), JsValue> { self.host.writable(path) }
     fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(&self.host, encode(&file.operation)?, &file.path) }
     fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::completed(&self.host, encode(&file.operation)?, &file.path, file.revision as f64) }
@@ -308,6 +316,6 @@ host_methods!(Host, Io::host, Apply {
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.host.invalidate() }
+    fn invalidate(&self) { self.host.invalidate(&self.store) }
     fn queued(&self) -> Result<(), JsValue> { self.host.queued() }
 );

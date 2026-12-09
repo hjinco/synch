@@ -199,9 +199,26 @@ fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
 
 /// One vault key. Derived keys stay in the host and are cached per format.
 #[wasm_bindgen]
+#[derive(Clone)]
 pub struct SyncCipher(Rc<Cipher<Host>>);
 
-/// Ports that Rust drives directly. Hosts hand over a `share()` of their handle.
+pub(crate) type OperationCipher = crypto::OperationCipher<SyncCipher>;
+
+#[wasm_bindgen]
+extern "C" {
+    #[derive(Clone)]
+    pub type KeySource;
+    #[wasm_bindgen(method, getter, js_name = webCrypto)]
+    fn web_crypto(this: &KeySource) -> CryptoHost;
+    #[wasm_bindgen(method, catch, js_name = getRemoteVaultKey)]
+    fn key(this: &KeySource) -> Result<Uint8Array, JsValue>;
+}
+
+pub(crate) fn open_cipher(source: &impl AsRef<KeySource>) -> Result<SyncCipher, JsValue> {
+    let source = source.as_ref();
+    Ok(SyncCipher::new(source.web_crypto(), source.key()?))
+}
+
 impl SyncCipher {
     pub(crate) async fn seal_file(
         &self,
@@ -275,11 +292,6 @@ impl SyncCipher {
     #[wasm_bindgen(constructor)]
     pub fn new(host: CryptoHost, secret: Uint8Array) -> Self {
         Self(Rc::new(Cipher::new(Host(host), secret.into())))
-    }
-
-    /// Another handle to the same key, for a port that passes it to Rust.
-    pub fn share(&self) -> SyncCipher {
-        Self(self.0.clone())
     }
 
     #[wasm_bindgen(js_name = encryptMetadata)]

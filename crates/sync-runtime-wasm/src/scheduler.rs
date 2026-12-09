@@ -16,11 +16,6 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    type Markers;
-    #[wasm_bindgen(method, getter, js_name=deferredFiles)]
-    fn deferred_files(this: &crate::operations::Store) -> Option<Markers>;
-    #[wasm_bindgen(method, catch)]
-    async fn get(this: &Markers, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
     pub type StopScope;
     #[wasm_bindgen(method,js_name=cancelReplica)]
@@ -38,7 +33,7 @@ extern "C" {
     #[wasm_bindgen(method,getter,js_name=retryMax)]
     fn retry_max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, getter, js_name=pull)]
-    fn pull_host(this: &Io) -> crate::pull::PullHost;
+    fn pull_host(this: &Io) -> crate::pull::Host;
     #[wasm_bindgen(method, getter, js_name=push)]
     fn push_host(this: &Io) -> crate::push::PushHost;
     #[wasm_bindgen(method)]
@@ -218,7 +213,6 @@ impl Driver for Run {
     async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
         let pending: Option<sync_runtime::mutation::Pending> = self
             .store()?
-            .unchecked_ref::<crate::store::Tables>()
             .query(sync_runtime::store::Query::Dirty(id.into()))
             .await?;
         Ok(pending.map(|pending| pending.base_revision))

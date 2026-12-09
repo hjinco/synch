@@ -194,7 +194,7 @@ export function createAutoLoop(
       },
     },
   }, {
-    selection: pull.selection,
+    selection: () => pull,
     ...(scanner && { scan: scanHost({ ...shared, scanner, shouldSyncPath: () => true }) }),
     pull,
     push: pushDeps ? push : {

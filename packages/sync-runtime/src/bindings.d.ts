@@ -139,10 +139,6 @@ export class SyncCipher {
     encryptFile(reader: import('./content/native-files').NativeFileAccess, path: string, size: number, blob_id: string): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
     encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;
     constructor(host: import('./crypto/web-crypto').CryptoHost, secret: Uint8Array);
-    /**
-     * Another handle to the same key, for a port that passes it to Rust.
-     */
-    share(): SyncCipher;
 }
 
 export class SyncRuntime {
@@ -276,7 +272,7 @@ export function normalizeVaultPath(path: string): string;
  * synchronously. Tests use this to reproduce that timing against push and
  * scans. Vault events must go through `SyncRuntime.handleLocalChange`.
  */
-export function observePull(state: StateCoordinator, io: import('./host/local').EventIO, path: string, read: () => Promise<string | null>): Promise<import('./host/local').Observed>;
+export function observePull(state: StateCoordinator, owners: StateStore, host: import('./host/local').EventIO, path: string, read: () => Promise<string | null>): Promise<import('./host/local').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
@@ -352,7 +348,7 @@ export interface InitOutput {
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
-    readonly observePull: (a: number, b: unknown, c: number, d: number, e: unknown) => unknown;
+    readonly observePull: (a: number, b: unknown, c: unknown, d: number, e: number, f: unknown) => unknown;
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly realtimesession_clearPresence: (a: number) => [number, number];
     readonly realtimesession_close: (a: number) => [number, number];
@@ -397,7 +393,6 @@ export interface InitOutput {
     readonly synccipher_encryptFile: (a: number, b: unknown, c: number, d: number, e: number, f: number, g: number) => unknown;
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
-    readonly synccipher_share: (a: number) => number;
     readonly syncruntime_acceptRemote: (a: number, b: unknown, c: number) => [number, number, number];
     readonly syncruntime_active: (a: number) => number;
     readonly syncruntime_aliasExclusion: (a: number, b: unknown, c: unknown) => [number, number, number];
@@ -464,7 +459,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__157: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__156: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

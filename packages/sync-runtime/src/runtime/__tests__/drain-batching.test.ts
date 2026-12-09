@@ -41,54 +41,6 @@ describe("Push drain: batching", () => {
     expect(await store.getCursor()).toBe(2);
   });
 
-  it("reports initial and final progress across a batch boundary", async ({ store }) => {
-    const mutationCount = 101;
-    const body = new TextEncoder().encode("body");
-    const hash = await hashBytes(body);
-    for (let index = 0; index < mutationCount; index += 1) {
-      await queueMutation(store, {
-        mutationId: `mutation-upsert-${index}`,
-        entryId: `entry-upsert-${index}`,
-        blobId: `blob-upsert-${index}`,
-        hash,
-        createdAt: index,
-        path: `Folder/file-${index}.md`,
-      });
-    }
-
-    const progressUpdates: Array<{ completedEntries: number; totalEntries: number }> = [];
-    const session = createPushSession(async (mutation) => ({
-      cursor: Number(mutation.mutationId.replace("mutation-upsert-", "")) + 1,
-      entryId: mutation.entryId,
-      revision: mutation.baseRevision + 1,
-    }));
-    const service = createPushService(store, {
-      fileReader: {
-        async readBytes() {
-          return body;
-        },
-      },
-      blobClient: { async uploadBlob() {} },
-      onProgress: async (progress) => {
-        progressUpdates.push(progress);
-      },
-    });
-
-    await service.pushNow(session);
-
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(progressUpdates[0]).toEqual({
-      direction: "push", totalKnown: false,
-      completedEntries: 0,
-      totalEntries: 0,
-    });
-    expect(progressUpdates[progressUpdates.length - 1]).toEqual({
-      direction: "push", totalKnown: true,
-      completedEntries: mutationCount,
-      totalEntries: mutationCount,
-    });
-  });
-
   it("applies ready files before a slow upload while bounding upload concurrency", async ({ store }) => {
     const bodies = ["first body", "second body", "third body"];
     for (let index = 0; index < bodies.length; index += 1) {

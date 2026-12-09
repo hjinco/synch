@@ -1,11 +1,16 @@
-use super::{Action, Commit, Deferral, Driver, Open, Outcome, Staged, Upload, prepare};
+use super::{Action, Commit, Deferral, Driver, Open, Outcome, Progress, Staged, Upload, prepare};
 use std::cell::RefCell;
 
 pub(super) async fn prepare<I: Upload>(
     io: &I,
     id: &str,
     file: &I::File,
+    progress: &Progress,
 ) -> Result<Outcome, I::Error> {
+    io.authenticate(file).await?;
+    progress
+        .register(io.mutation_id(file)?)
+        .map_err(I::invalid)?;
     let input = match io.open(file).await? {
         Open::Deferred => return Ok(Outcome::Deferred),
         Open::Retry => return Ok(Outcome::Retry),
@@ -49,7 +54,9 @@ pub(super) async fn commit<I: Commit>(
     driver: &RefCell<Driver>,
     batch: &[(I::File, Outcome)],
     restored: &mut Vec<I::File>,
+    progress: &Progress,
 ) -> Result<(), I::Error> {
+    let complete = |file: &I::File| progress.complete(io.mutation_id(file)?).map_err(I::invalid);
     let mut files = vec![];
     let mut headers = vec![];
     for (file, outcome) in batch {
@@ -60,7 +67,7 @@ pub(super) async fn commit<I: Commit>(
                 continue;
             }
             Outcome::Deferred => {
-                io.complete(file, None)?;
+                complete(file)?;
                 continue;
             }
             Outcome::Retry => "requeued",
@@ -92,7 +99,7 @@ pub(super) async fn commit<I: Commit>(
                     Deferral::Excluded => "excluded",
                 };
                 io.end_transfer(file, false)?;
-                io.complete(file, None)?;
+                complete(file)?;
                 io.failed(file, message)?;
             } else {
                 requests.push((**request).clone());
@@ -141,7 +148,8 @@ pub(super) async fn commit<I: Commit>(
         }
         driver.borrow_mut().applied().map_err(I::invalid)?;
         for (file, revision) in &accepted {
-            io.complete(file, Some(*revision))?;
+            complete(file)?;
+            io.completed(file, *revision)?;
         }
     }
     for repair in effects.repairs {
@@ -164,7 +172,7 @@ pub(super) async fn commit<I: Commit>(
         };
         let reason = driver.borrow_mut().repaired(copied).map_err(I::invalid)?;
         if reason == "requeued" {
-            io.complete(file, None)?
+            complete(file)?
         }
         io.failed(file, reason)?;
     }

@@ -22,7 +22,7 @@ export function testEvents(deps: LocalEventDeps) {
     const source: EventSource = {
       path: wasmPath,
       localOnly: !!deps.requireLocalStateForDelete,
-      open: file => eventIO(deps, store, file),
+      open: file => eventIO(deps, file),
       queued: () => {},
     };
     return await ops.handleLocalChange(source, event, undefined) === "queued";

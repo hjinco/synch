@@ -287,3 +287,64 @@ impl SyncRuntime {
         Ok(!rows.is_empty())
     }
 }
+
+use crate::operations::Store;
+use sync_runtime::pull::Marker;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name = getCursor)]
+    pub(crate) async fn cursor(this: &Store) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = setCursor)]
+    pub(crate) async fn checkpoint(this: &Store, cursor: f64) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter, js_name = deferredFiles)]
+    pub(crate) fn deferred_files(this: &Store) -> Option<Markers>;
+    pub(crate) type Markers;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) async fn get(this: &Markers, id: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn list(this: &Markers) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = getMany)]
+    async fn many(this: &Markers, ids: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn put(this: &Markers, files: JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn remove(this: &Markers, ids: JsValue) -> Result<(), JsValue>;
+}
+
+impl Store {
+    pub(crate) async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
+        match self.deferred_files() {
+            Some(files) => decode(files.list().await?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) async fn lookup_markers<T: DeserializeOwned>(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Option<T>>, JsValue> {
+        match self.deferred_files() {
+            Some(files) => decode(
+                files
+                    .many(ids.iter().map(JsValue::from).collect::<Array>().into())
+                    .await?,
+            ),
+            None => Ok(ids.iter().map(|_| None).collect()),
+        }
+    }
+
+    pub(crate) async fn save_markers(&self, files: &[Marker]) -> Result<(), JsValue> {
+        if let Some(markers) = self.deferred_files() {
+            markers.put(encode(files)?).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
+        if let Some(markers) = self.deferred_files() {
+            markers.remove(encode(ids)?).await?;
+        }
+        Ok(())
+    }
+}

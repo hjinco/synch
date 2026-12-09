@@ -1,5 +1,6 @@
 //! Pull content on JavaScript primitives. Bytes stay in `Uint8Array`s.
 
+use crate::operations::Store;
 use std::rc::Rc;
 
 use crate::platform::*;
@@ -19,13 +20,19 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn download(this: &ContentHost, blob_id: &str, transfer: &JsValue) -> Result<Promise, JsValue>;
+    fn download(
+        this: &ContentHost,
+        vault: &str,
+        version: Option<f64>,
+        blob_id: &str,
+        transfer: &JsValue,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn check(this: &ContentHost) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn cached(this: &ContentHost, blob_id: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn cache(this: &ContentHost, blob: JsValue) -> Result<Promise, JsValue>;
+    fn check(this: &ContentHost, version: Option<f64>) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name=getBlob)]
+    fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=putBlob)]
+    fn cache(this: &Store, blob: JsValue) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, getter, js_name = atomicWrites)]
     fn atomic_writes(this: &ContentHost) -> bool;
     #[wasm_bindgen(method, catch)]
@@ -37,7 +44,13 @@ extern "C" {
 
 }
 
-pub type JsHost = Platform<ContentHost, crate::memory::ByteBudget>;
+pub struct Download {
+    budget: crate::memory::ByteBudget,
+    store: Store,
+    vault: String,
+    version: Option<f64>,
+}
+pub type JsHost = Platform<ContentHost, Download>;
 
 impl Host for JsHost {
     type Crypto = crypto::Host;
@@ -52,7 +65,7 @@ impl Host for JsHost {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.request(bytes).await
+        self.context.budget.request(bytes).await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<JsValue, JsValue> {
         self.js.transfer(path, size)
@@ -63,13 +76,19 @@ impl Host for JsHost {
             .observe_file_size(plaintext_bytes)
     }
     async fn download(&self, blob_id: &str, transfer: &JsValue) -> Result<JsBytes, JsValue> {
-        bytes(wait(self.js.download(blob_id, transfer)).await?)
+        bytes(
+            wait(
+                self.js
+                    .download(&self.context.vault, self.context.version, blob_id, transfer),
+            )
+            .await?,
+        )
     }
     fn check(&self) -> Result<(), JsValue> {
-        self.js.check()
+        self.js.check(self.context.version)
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
-        let row = wait(self.js.cached(blob_id)).await?;
+        let row = wait(self.context.store.cached(blob_id)).await?;
         if row.is_null() || row.is_undefined() {
             return Ok(None);
         }
@@ -86,7 +105,7 @@ impl Host for JsHost {
             blob.bytes,
             self.now(),
         )?;
-        wait(self.js.cache(row)).await.map(drop)
+        wait(self.context.store.cache(row)).await.map(drop)
     }
     fn atomic_writes(&self) -> bool {
         self.js.atomic_writes()
@@ -101,9 +120,20 @@ impl Host for JsHost {
 
 pub(super) type Content = Rc<Payloads<JsHost>>;
 
-pub(super) fn open(host: ContentHost, cipher: SyncCipher) -> Content {
+pub(super) fn open(
+    host: ContentHost,
+    cipher: SyncCipher,
+    store: Store,
+    vault: String,
+    version: Option<f64>,
+) -> Content {
     Rc::new(Payloads::new(JsHost {
-        context: host.memory(),
+        context: Download {
+            budget: host.memory(),
+            store,
+            vault,
+            version,
+        },
         js: host,
         cipher,
     }))

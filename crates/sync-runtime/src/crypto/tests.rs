@@ -18,6 +18,23 @@ fn message<T>(result: Result<T>) -> String {
 }
 
 #[test]
+fn overlapping_operations_keep_separate_keys_and_release_after_the_last_reader() {
+    use std::rc::Rc;
+    let first = OperationCipher::default();
+    assert_eq!(first.get(|| Err("locked")), Err("locked"));
+    let reader = first.get(|| Ok::<_, &str>(Rc::new("first"))).unwrap();
+    let key = Rc::downgrade(&reader);
+    let second = OperationCipher::ready(Rc::new("second"));
+    let unexpected = || -> std::result::Result<Rc<&str>, &str> { panic!("reopened key") };
+    assert!(Rc::ptr_eq(&reader, &first.get(unexpected).unwrap()));
+    assert_eq!(*second.get(unexpected).unwrap(), "second");
+    drop(first);
+    assert!(key.upgrade().is_some());
+    drop(reader);
+    assert!(key.upgrade().is_none());
+}
+
+#[test]
 fn metadata_keeps_the_path_and_trims_the_hash() {
     let parsed = metadata(r#"{"path":" a.md ","hash":" h ","extra":1}"#).unwrap();
     assert_eq!(parsed.path, " a.md ");

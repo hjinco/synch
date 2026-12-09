@@ -50,13 +50,7 @@ export interface SyncCryptoContext {
     encryptedBlob: Uint8Array,
     context: SyncBlobCryptoContext,
   ): Promise<Uint8Array>;
-  /** Another handle to the same key, for a port that passes it to Rust. */
-  share(): SyncCipher;
   dispose(): void;
-}
-
-export function createSyncCipher(key: Uint8Array): SyncCipher {
-  return new (wasmRuntime().SyncCipher)(webCryptoHost, key);
 }
 
 export function createSyncCryptoContext(remoteVaultKey: Uint8Array): SyncCryptoContext {
@@ -144,10 +138,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     return await this.cipher().decryptBlob(encryptedBlob, context.blobId);
   }
 
-  share(): SyncCipher {
-    return this.cipher().share();
-  }
-
   dispose(): void {
     this.disposed = true;
     // Calls may still be in flight. Garbage collection frees the Wasm handle.
@@ -158,6 +148,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     if (this.disposed) {
       throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
     }
-    return this.handle ??= createSyncCipher(this.remoteVaultKey);
+    return this.handle ??= new (wasmRuntime().SyncCipher)(webCryptoHost, this.remoteVaultKey);
   }
 }

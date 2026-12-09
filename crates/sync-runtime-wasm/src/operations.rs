@@ -20,7 +20,7 @@ pub struct SyncRuntime {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./store/ports').SyncStore")]
+    #[wasm_bindgen(extends = crate::store::Tables, typescript_type = "import('./store/ports').SyncStore")]
     #[derive(Clone)]
     pub type Store;
     #[wasm_bindgen(method, catch)]

@@ -13,18 +13,16 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./scheduler/connection').HistoryIO")]
-    pub type Io;
-    #[wasm_bindgen(method)]
-    pub(crate) fn history(this: &Connection) -> Io;
+    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./scheduler/connection').HistoryIO")]
+    pub type Host;
+    #[wasm_bindgen(method, js_name=history)]
+    fn history_host(this: &Connection) -> Host;
     #[wasm_bindgen(method, catch, js_name=store)]
-    fn store_io(this: &Io) -> Result<crate::store::Tables, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
+    fn store_io(this: &Host) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn blobs(this: &Io) -> crate::blob::BlobFetch;
+    fn blobs(this: &Host) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
-    fn text(this: &Io, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
+    fn text(this: &Host, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name=String,catch)]
     fn describe(error: JsValue) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch, js_name=listEntryVersions)]
@@ -39,6 +37,20 @@ extern "C" {
     async fn purge(this: &Socket, payload: JsValue) -> Result<JsValue, JsValue>;
 }
 
+pub(crate) struct Io {
+    host: Host,
+    cipher: crate::crypto::OperationCipher,
+}
+
+impl Connection {
+    pub(crate) fn history(&self) -> Io {
+        Io {
+            host: self.history_host(),
+            cipher: Default::default(),
+        }
+    }
+}
+
 impl Reader for Io {
     type Error = JsValue;
     async fn decrypt(&self, envelope: &str, context: Context<'_>) -> Result<Metadata, JsValue> {
@@ -51,9 +63,12 @@ impl Reader for Io {
 }
 
 impl Io {
+    pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
+        self.cipher.get(|| crate::crypto::open_cipher(&self.host))
+    }
     fn store(&self) -> Result<store::Store, JsValue> {
         Ok(store::Store {
-            tables: self.store_io()?,
+            tables: self.host.store_io()?,
             cipher: self.cipher()?,
         })
     }
@@ -215,7 +230,7 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
         return encode(&plan);
     };
     let fetch = crate::blob::JsFetch {
-        js: io.blobs(),
+        js: io.host.blobs(),
         cipher: io.cipher()?,
     };
     let mismatch = "Version preview hash does not match metadata.";
@@ -232,7 +247,7 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
         set("mimeType", &mime.into())?;
         set("bytes", &bytes)?;
     } else {
-        let text = io.text(&bytes)?;
+        let text = io.host.text(&bytes)?;
         if text.is_null() {
             set("status", &"unavailable".into())?;
             set("message", &"This version is not a UTF-8 text file.".into())?;

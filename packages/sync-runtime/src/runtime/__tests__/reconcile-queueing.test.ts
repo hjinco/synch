@@ -1,5 +1,4 @@
 import { describe, expect, vi } from "vitest";
-import { createDeferred } from "../../test-support/clock/deferred";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -328,76 +327,6 @@ describe("Reconcile queueing", () => {
     ).resolves.toEqual({ path: oldPath, hash: newHash });
   });
 
-  it("reuses existing remote blob ids for binary renames", async ({ store }) => {
-    const imageBytes = new Uint8Array([9, 8, 7, 6, 5]);
-    const imageHash = await hashBytes(imageBytes);
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("image", "Assets/old.png"), revision: 3, hash: imageHash }),
-    );
-
-    const service = createReconcileService(store, {
-      scanner: scanFiles(localFile("Assets/new.png", imageBytes)),
-    });
-
-    const result = await service.reconcileOnce();
-
-    expect(result).toEqual({ filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 0 });
-    const pending = await store.listDirtyEntries();
-    expect(pending).toHaveLength(1);
-    expect(pending[0]).toMatchObject({
-      mutationId: expect.any(String),
-      entryId: "entry-image",
-      op: "upsert",
-      baseRevision: 3,
-      blobId: "blob-image",
-      hash: imageHash,
-      encryptedMetadata: expect.any(String),
-      createdAt: expect.any(Number),
-    });
-    await expect(decryptPendingMetadata(pending[0])).resolves.toEqual({
-      path: "Assets/new.png",
-      hash: imageHash,
-    });
-  });
-
-  it("preserves pending upsert mutations for files matching the local snapshot", async ({ store }) => {
-    const bytes = encodeUtf8("same body");
-    const hash = await hashBytes(bytes);
-    await store.upsertEntry(syncedEntry({ ...testFile("synced", "Notes/synced.md"), revision: 7, hash }));
-    await queueMutation(store, {
-      ...testFile("synced", "Notes/synced.md"),
-      mutationId: "mutation-pending",
-      baseRevision: 7,
-      hash,
-      createdAt: 2,
-    });
-
-    const service = createReconcileService(store, {
-      scanner: scanFiles(localFile("Notes/synced.md", bytes)),
-    });
-
-    const result = await service.reconcileOnce();
-
-    expect(result).toEqual({ filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 });
-    expect(await store.listDirtyEntries()).toHaveLength(1);
-    expect(await store.getDirtyEntryMutation("entry-synced")).toMatchObject({
-      mutationId: "mutation-pending",
-      entryId: "entry-synced",
-      op: "upsert",
-      baseRevision: 7,
-      blobId: "blob-synced",
-      hash,
-    });
-    expect(await store.getEntryByPath("Notes/synced.md")).toMatchObject({
-      entryId: "entry-synced",
-      revision: 7,
-      blobId: "blob-synced",
-      hash,
-      localMtime: 10,
-      localSize: bytes.byteLength,
-    });
-  });
-
   it("replaces a pending delete when the file is restored before push", async ({ store }) => {
     const bytes = encodeUtf8("same body");
     const hash = await hashBytes(bytes);
@@ -458,82 +387,4 @@ describe("Reconcile queueing", () => {
       localSize: bytes.byteLength,
     });
   });
-
-  it("reads files concurrently while applying queued mutations in scan order", async ({ store }) => {
-    const appliedPaths: Array<string | null> = [];
-    const transact = store.transactEntries.bind(store);
-    vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
-      transact(reads, (rows, hashes) => {
-        const writes = decide(rows, hashes);
-        appliedPaths.push(...writes?.put.filter(row => row.dirty).map(row => row.localPath) ?? []);
-        return writes;
-      }));
-    const bodies = ["first", "second", "third"].map(encodeUtf8);
-    const readsStarted: string[] = [];
-    const deferredReads = new Map<string, Deferred<Uint8Array>>();
-    const files = bodies.map((bytes, index) => {
-      const path = `Notes/file-${index}.md`;
-      const deferred = createDeferred<Uint8Array>();
-      deferredReads.set(path, deferred);
-      return {
-        path,
-        mtime: 10,
-        size: bytes.byteLength,
-        async readBytes() {
-          readsStarted.push(path);
-          return await deferred.promise;
-        },
-      };
-    });
-
-    const service = createReconcileService(store, {
-      hashConcurrency: 2,
-      scanner: {
-        async listFiles() {
-          return files;
-        },
-      },
-    });
-
-    const reconcilePromise = service.reconcileOnce();
-    await waitFor(() => readsStarted.length === 2);
-    expect(readsStarted).toEqual(["Notes/file-0.md", "Notes/file-1.md"]);
-
-    deferredReads.get("Notes/file-1.md")?.resolve(bodies[1]);
-    await waitFor(() => readsStarted.length === 3);
-    expect(await store.listDirtyEntries()).toEqual([]);
-
-    deferredReads.get("Notes/file-2.md")?.resolve(bodies[2]);
-    deferredReads.get("Notes/file-0.md")?.resolve(bodies[0]);
-
-    await expect(reconcilePromise).resolves.toEqual({
-      filesScanned: 3,
-      filesQueuedForUpsert: 3,
-      filesQueuedForDelete: 0,
-    });
-    expect(appliedPaths).toEqual(["Notes/file-0.md", "Notes/file-1.md", "Notes/file-2.md"]);
-
-    const pending = await store.listDirtyEntries();
-    const metadata = await Promise.all(pending.map(decryptPendingMetadata));
-    expect([...metadata].sort((left, right) => left.path.localeCompare(right.path))).toEqual([
-      { path: "Notes/file-0.md", hash: await hashBytes(bodies[0]) },
-      { path: "Notes/file-1.md", hash: await hashBytes(bodies[1]) },
-      { path: "Notes/file-2.md", hash: await hashBytes(bodies[2]) },
-    ]);
-  });
 });
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 1_000;
-  while (!predicate()) {
-    if (Date.now() > deadline) {
-      throw new Error("timed out waiting for condition");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-}

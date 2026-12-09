@@ -4,13 +4,3 @@ export class DeviceFileRulesChangedError extends Error {
     this.name = "DeviceFileRulesChangedError";
   }
 }
-
-export function captureDeviceFileRulesVersion<T extends number | undefined>(readVersion: () => T) {
-  const version = readVersion();
-  return {
-    version,
-    assertCurrent: () => {
-      if (readVersion() !== version) throw new DeviceFileRulesChangedError();
-    },
-  };
-}

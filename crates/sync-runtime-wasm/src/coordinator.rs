@@ -9,7 +9,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "StateStore")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
-    fn tables(this: &Io) -> crate::store::Tables;
+    pub(crate) fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method)]

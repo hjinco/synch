@@ -6,7 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 mod files;
 mod service;
 mod upload;
-pub(crate) use service::PushHost;
+pub(crate) use service::Io as PushHost;
 mod storage;
 use wasm_bindgen::prelude::*;
 

@@ -41,38 +41,57 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = NativeSource)]
+    #[wasm_bindgen(extends = NativeSource, extends = crate::crypto::KeySource)]
     #[derive(Clone)]
-    pub type Io;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn dispose(this: &Io) -> Result<(), JsValue>;
+    pub type Host;
     #[wasm_bindgen(method)]
-    fn stale(this: &Io) -> JsValue;
+    fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn uuid(this: &Io) -> Result<String, JsValue>;
+    fn uuid(this: &Host) -> Result<String, JsValue>;
     #[wasm_bindgen(method)]
-    fn now(this: &Io) -> f64;
+    fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch)]
-    fn included(this: &Io, path: &str) -> Result<bool, JsValue>;
+    fn included(this: &Host, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
+    fn device(this: &Host, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch, js_name = excludedAlias)]
-    fn alias(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    fn alias(this: &Host, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn fold(this: &Io, path: &str) -> Result<String, JsValue>;
+    fn fold(this: &Host, path: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
-    pub(crate) fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
-    #[wasm_bindgen(method, getter)]
-    fn tables(this: &Io) -> crate::store::Tables;
-    #[wasm_bindgen(method, catch)]
-    async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
+    async fn same(this: &Host, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
 
-/// All attempts of one operation share a key. Release it on every exit.
-pub(crate) struct OperationKeys(pub Io);
-impl Drop for OperationKeys {
-    fn drop(&mut self) {
-        let _ = self.0.dispose();
+pub(crate) struct Io {
+    host: Host,
+    tables: crate::store::Tables,
+    cipher: crate::crypto::OperationCipher,
+}
+
+impl Io {
+    pub(crate) fn new(host: Host, tables: crate::store::Tables) -> Self {
+        Self {
+            host,
+            tables,
+            cipher: Default::default(),
+        }
+    }
+    pub(crate) fn with_cipher(
+        host: Host,
+        tables: crate::store::Tables,
+        cipher: SyncCipher,
+    ) -> Self {
+        Self {
+            host,
+            tables,
+            cipher: crate::crypto::OperationCipher::ready(cipher),
+        }
+    }
+    fn host(&self) -> &Host {
+        &self.host
+    }
+    pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
+        self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
 }
 
@@ -82,10 +101,10 @@ impl Writer for Io {
         Error::new(message).into()
     }
     fn uuid(&self) -> Result<String, JsValue> {
-        self.uuid()
+        self.host.uuid()
     }
     fn now(&self) -> f64 {
-        self.now()
+        self.host.now()
     }
     async fn encrypt(
         &self,
@@ -103,7 +122,7 @@ impl Writer for Io {
 
 impl Paths for Io {
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        decode(self.same(a, b).await?)
+        decode(self.host.same(a, b).await?)
     }
     async fn decrypt(&self, pending: &Pending) -> Result<String, JsValue> {
         let context = pending
@@ -120,17 +139,17 @@ impl Paths for Io {
 /// Entry rows come from the host store through Rust store queries.
 impl Events for Io {
     async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::LocalAt(path.into())).await
+        self.tables.query(Query::LocalAt(path.into())).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Local(id.into())).await
+        self.tables.query(Query::Local(id.into())).await
     }
     async fn visible(&self, path: &str) -> Result<Option<String>, JsValue> {
-        let entry: Option<EntryRow> = self.tables().query(Query::EntryAt(path.into())).await?;
+        let entry: Option<EntryRow> = self.tables.query(Query::EntryAt(path.into())).await?;
         Ok(entry.map(|entry| entry.entry_id))
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Remote(id.into())).await
+        self.tables.query(Query::Remote(id.into())).await
     }
     async fn identify(&self, path: &str) -> Result<String, JsValue> {
         match Events::visible(self, path).await? {
@@ -139,11 +158,11 @@ impl Events for Io {
         }
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
-        self.tables().query(Query::Dirty(id.into())).await
+        self.tables.query(Query::Dirty(id.into())).await
     }
     async fn deletes(&self) -> Result<Vec<Pending>, JsValue> {
         let pending: Vec<Pending> = self
-            .tables()
+            .tables
             .query(Query::Pending {
                 limit: None,
                 exclude: Vec::new(),
@@ -155,13 +174,13 @@ impl Events for Io {
             .collect())
     }
     async fn forget(&self, id: &str) -> Result<(), JsValue> {
-        self.tables().run(Op::Delete(id.into())).await.map(drop)
+        self.tables.run(Op::Delete(id.into())).await.map(drop)
     }
     async fn refresh(&self, row: Row) -> Result<(), JsValue> {
-        self.tables().run(Op::ApplyLocal(row)).await.map(drop)
+        self.tables.run(Op::ApplyLocal(row)).await.map(drop)
     }
     async fn apply(&self, update: Update) -> Result<(), JsValue> {
-        self.tables()
+        self.tables
             .run(Op::Reconcile(vec![reconcile(&update)?]))
             .await
             .map(drop)
@@ -175,55 +194,55 @@ fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
         .map_err(|_| Error::new("Invalid sync update").into())
 }
 
-methods!(Scan {
+host_methods!(Host, Io::host, Scan {
     files(offset: usize, count: usize) -> Vec<Listed>;
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
 }
     type Budget = ByteBudget;
-    fn budget(&self) -> ByteBudget { self.memory() }
+    fn budget(&self) -> ByteBudget { self.host.memory() }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
-        self.hash_local(budget, file.handle, file.stat.size).await
+        self.host.hash_local(budget, file.handle, file.stat.size).await
     }
     async fn excluded_alias(&self, path: &str) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
-        let value = self.alias(path)?;
+        let value = self.host.alias(path)?;
         if value.is_undefined() {
             return Ok(None);
         }
         crate::rules::exclusion(value).await.map(Some)
     }
     async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
-        self.tables().query(Query::ReconcileStates).await
+        self.tables.query(Query::ReconcileStates).await
     }
     type Batch = Vec<Reconcile>;
     fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
         updates.iter().map(reconcile).collect()
     }
     async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
-        self.tables().run(Op::ClearLocal(id.into())).await.map(drop)
+        self.tables.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply_batch(&self, batch: Vec<Reconcile>) -> Result<(), JsValue> {
         if batch.is_empty() { return Ok(()); }
-        self.tables().run(Op::Reconcile(batch)).await.map(drop)
+        self.tables.run(Op::Reconcile(batch)).await.map(drop)
     }
-    fn stale(&self) -> JsValue { self.stale() }
-    fn included(&self, path: &str) -> Result<bool, JsValue> { self.included(path) }
-    fn device(&self, path: &str) -> Result<bool, JsValue> { self.device(path) }
-    fn fold(&self, path: &str) -> Result<String, JsValue> { self.fold(path) }
+    fn stale(&self) -> JsValue { self.host.stale() }
+    fn included(&self, path: &str) -> Result<bool, JsValue> { self.host.included(path) }
+    fn device(&self, path: &str) -> Result<bool, JsValue> { self.host.device(path) }
+    fn fold(&self, path: &str) -> Result<String, JsValue> { self.host.fold(path) }
 );
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(method, catch)]
-    fn suppressed(this: &Io, path: &str) -> Result<bool, JsValue>;
+    fn suppressed(this: &Host, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method)]
-    fn memory(this: &Io) -> ByteBudget;
+    fn memory(this: &Host) -> ByteBudget;
     #[wasm_bindgen(method, getter, js_name = initialSize)]
-    fn initial_size(this: &Io) -> f64;
+    fn initial_size(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
-    async fn hash_listed(this: &Io, handle: usize, native: &JsValue) -> Result<JsValue, JsValue>;
+    async fn hash_listed(this: &Host, handle: usize, native: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readFile)]
-    async fn event_file(this: &Io, native: &JsValue) -> Result<JsValue, JsValue>;
+    async fn event_file(this: &Host, native: &JsValue) -> Result<JsValue, JsValue>;
 }
 
 /// Keep the chosen reader and its allocation together until the operation ends.
@@ -236,13 +255,13 @@ pub struct FileRead {
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
     #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
-    io: Io,
+    io: Host,
     size: f64,
 ) -> Result<String, JsValue> {
     io.hash_local(&io.memory(), 0, size).await
 }
 
-impl Io {
+impl Host {
     async fn hash_local(
         &self,
         budget: &ByteBudget,
@@ -273,12 +292,14 @@ impl Io {
 impl Observer for Io {
     type FileRead = FileRead;
     async fn reserve(&self) -> Result<FileRead, JsValue> {
-        self.admit(&self.memory(), self.initial_size()).await
+        self.host
+            .admit(&self.host.memory(), self.host.initial_size())
+            .await
     }
     async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {
-        decode(self.event_file(&read.native).await?)
+        decode(self.host.event_file(&read.native).await?)
     }
     fn suppressed(&self, path: &str) -> Result<bool, JsValue> {
-        self.suppressed(path)
+        self.host.suppressed(path)
     }
 }

@@ -2,7 +2,7 @@
 //! and binds the ciphertext to its location with authenticated data. See
 //! `packages/sync-runtime/fixtures/README.md` for the wire layout.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use base64::{
     Engine,
@@ -13,6 +13,30 @@ use serde_json::Value;
 use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, AES_GCM_TAG_BYTES, Bytes, Crypto};
 
 use crate::{Operation, mutation::Context, pull::Metadata};
+
+/// One cipher per operation, including retries. A failed key lookup does not
+/// initialize the slot. Cloning a handle keeps in-flight work alive.
+pub struct OperationCipher<C>(OnceCell<C>);
+
+impl<C> Default for OperationCipher<C> {
+    fn default() -> Self {
+        Self(OnceCell::new())
+    }
+}
+
+impl<C: Clone> OperationCipher<C> {
+    pub fn ready(cipher: C) -> Self {
+        Self(OnceCell::from(cipher))
+    }
+
+    pub fn get<E>(&self, open: impl FnOnce() -> Result<C, E>) -> Result<C, E> {
+        if let Some(cipher) = self.0.get() {
+            return Ok(cipher.clone());
+        }
+        let cipher = open()?;
+        Ok(self.0.get_or_init(|| cipher).clone())
+    }
+}
 
 const METADATA_VERSION: u8 = 1;
 const BLOB_VERSION: u8 = 2;

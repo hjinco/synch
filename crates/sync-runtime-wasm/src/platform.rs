@@ -9,6 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[derive(Clone)]
     pub type FileEvents;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn started(this: &FileEvents, op: JsValue, path: &str) -> Result<(), JsValue>;

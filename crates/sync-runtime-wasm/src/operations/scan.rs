@@ -5,17 +5,12 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(extends = crate::crypto::KeySource)]
     pub(super) type Scan;
     #[wasm_bindgen(method, getter)]
     fn options(this: &Scan) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn keys(this: &Scan) -> Result<crate::local::Io, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn list(
-        this: &Scan,
-        store: &super::Store,
-        keys: &crate::local::Io,
-    ) -> Result<crate::local::Io, JsValue>;
+    async fn list(this: &Scan) -> Result<crate::local::Host, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Scan, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch)]
@@ -38,7 +33,7 @@ impl Scan {
     ) -> Result<ScanResult, JsValue> {
         let store = runtime.store()?;
         let epoch = runtime.engine.core.store_epoch();
-        let keys = crate::local::OperationKeys(self.keys()?);
+        let cipher = crate::crypto::open_cipher(self)?;
         let result = runtime
             .engine
             .core
@@ -48,9 +43,13 @@ impl Scan {
                 || runtime.changed(),
                 async || {
                     runtime.check_store(epoch)?;
-                    let listing = self.list(&store, &keys.0).await?;
+                    let listing = self.list().await?;
                     runtime.check_store(epoch)?;
-                    Ok(listing)
+                    Ok(crate::local::Io::with_cipher(
+                        listing,
+                        store.clone().into(),
+                        cipher.clone(),
+                    ))
                 },
                 |error| self.stale(error),
             )

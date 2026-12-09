@@ -1,5 +1,5 @@
 import { SyncStateChangedError } from "../errors";
-import type { SyncEntryTables, SyncStore } from "../store/ports";
+import type { SyncEntryTables } from "../store/ports";
 import type { StateCoordinator, StateStore } from "../bindings.js";
 import { wasmRuntime } from "../wasm";
 
@@ -20,15 +20,4 @@ const changed = (error: unknown) => error instanceof SyncStateChangedError;
 
 export function stateStore(tables: SyncEntryTables): StateStore {
   return { tables, stale: () => new SyncStateChangedError(), changed };
-}
-
-export function entryStore(tables: SyncEntryTables) {
-  return { tables, owners: stateStore(tables) };
-}
-
-export function checkpoints(store: Pick<SyncStore, "setCursor" | "deferredFiles">) {
-  return {
-    checkpoint: (cursor: number) => store.setCursor(cursor),
-    lookupMarkers: async (ids: string[]) => await store.deferredFiles?.getMany(ids) ?? ids.map(() => undefined),
-  };
 }

@@ -23,9 +23,9 @@ pub(super) struct Vault {
 }
 
 impl Vault {
-    pub(super) fn new(io: Io) -> Self {
+    pub(super) fn new(io: Io, tables: crate::store::Tables) -> Self {
         Self {
-            tables: io.tables(),
+            tables,
             io,
             replies: RefCell::default(),
             spellings: RefCell::default(),

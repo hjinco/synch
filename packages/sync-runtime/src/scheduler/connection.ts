@@ -1,5 +1,5 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import { operationKeys } from "../host/keys";
+import { keySource } from "../crypto/web-crypto";
 import { blobFetch } from "../host/remote";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncRuntimeDeps } from "../host/platform";
@@ -150,7 +150,7 @@ export function historyIO(deps: SyncContentRuntimeDeps & {
   blobClient: SyncBlobClient;
 }) {
   return {
-    cipher: operationKeys(() => deps.getRemoteVaultKey()).cipher,
+    ...keySource(deps),
     store: () => deps.getStore(),
     blobs: blobFetch(deps),
     text(bytes: Uint8Array) {

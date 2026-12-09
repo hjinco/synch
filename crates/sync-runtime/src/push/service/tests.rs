@@ -45,6 +45,7 @@ struct Vault {
     sent: RefCell<Vec<Vec<usize>>>,
     persisted: RefCell<Vec<usize>>,
     completed: RefCell<Vec<usize>>,
+    reports: RefCell<Vec<(bool, usize, usize)>>,
     forgotten: RefCell<Vec<String>>,
     errors: RefCell<Vec<(usize, String)>>,
     cursor: Cell<u64>,
@@ -102,6 +103,12 @@ impl Upload for Vault {
     type Error = String;
     fn invalid(message: &str) -> String {
         message.into()
+    }
+    async fn authenticate(&self, _: &usize) -> Result<(), String> {
+        Ok(())
+    }
+    fn mutation_id(&self, id: &usize) -> Result<String, String> {
+        Ok(id.to_string())
     }
     async fn open(&self, id: &usize) -> Result<Open, String> {
         assert!(self.owned.borrow_mut().insert(*id));
@@ -262,11 +269,9 @@ impl Commit for Vault {
     fn end_transfer(&self, _: &usize, _: bool) -> Result<(), String> {
         Ok(())
     }
-    fn complete(&self, id: &usize, revision: Option<u64>) -> Result<(), String> {
-        if revision.is_some() {
-            assert!(self.persisted.borrow().contains(id));
-            self.completed.borrow_mut().push(*id);
-        }
+    fn completed(&self, id: &usize, _: u64) -> Result<(), String> {
+        assert!(self.persisted.borrow().contains(id));
+        self.completed.borrow_mut().push(*id);
         Ok(())
     }
     async fn persist(&self, accepted: &[(usize, u64)]) -> Result<(), String> {
@@ -288,7 +293,12 @@ impl Commit for Vault {
         assert_eq!(*self.persisted.borrow(), [0]);
         Err("unavailable".into())
     }
-    async fn progress(&self) -> Result<(), String> {
+    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), String> {
+        self.reports.borrow_mut().push((
+            snapshot.total_known,
+            snapshot.completed_entries,
+            snapshot.total_entries,
+        ));
         Ok(())
     }
 }
@@ -333,6 +343,15 @@ fn priority_then_more_than_a_thousand_reordered_replies_checkpoint_after_release
     assert_eq!(v.cursor.get(), 1005);
     assert!(v.peak.get() <= 100);
     assert_eq!(v.released.borrow().len(), 1005);
+    let reports = v.reports.borrow();
+    let (last, batches) = reports.split_last().unwrap();
+    assert!(batches.len() > 1);
+    assert!(
+        batches
+            .iter()
+            .all(|(sealed, done, total)| !sealed && done <= total)
+    );
+    assert_eq!(*last, (true, 1005, 1005));
 }
 
 #[test]

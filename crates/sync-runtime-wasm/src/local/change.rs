@@ -1,4 +1,4 @@
-use super::{Io, encode};
+use super::{Host, Io, encode};
 use crate::{coordinator::StateCoordinator, operations::SyncRuntime};
 use js_sys::{Error, Function, Promise};
 use sync_runtime::{
@@ -15,7 +15,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn path(this: &Source, value: JsValue) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn open(this: &Source, file: JsValue) -> Result<Io, JsValue>;
+    fn open(this: &Source, file: JsValue) -> Result<Host, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn queued(this: &Source, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=localOnly)]
@@ -36,22 +36,17 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn inspect(this: &Event) -> Result<JsValue, JsValue>;
 
-    #[wasm_bindgen(method, getter)]
-    fn owners(this: &Io) -> crate::coordinator::Io;
 }
 
 pub(crate) fn record_pull(
     state: Coordinator,
+    owners: crate::coordinator::Io,
     io: Io,
     path: String,
     hash: impl Future<Output = Result<Option<String>, JsValue>>,
 ) -> impl Future<Output = Result<Outcome, JsValue>> {
-    let keys = super::OperationKeys(io);
-    let work = events::observe_pull(state, keys.0.owners(), keys.0.clone(), path, hash);
-    async move {
-        let _keys = keys;
-        work?.await
-    }
+    let work = events::observe_pull(state, owners, io, path, hash);
+    async move { work?.await }
 }
 
 #[wasm_bindgen]
@@ -107,12 +102,11 @@ impl SyncRuntime {
             let path = source.path(path)?;
             runtime.check_store(epoch)?;
             let state = runtime.state()?;
-            let io = source.open(file)?;
-            let keys = super::OperationKeys(io);
+            let store = runtime.store()?;
             let result = events::observe(
                 state,
-                keys.0.owners(),
-                keys.0.clone(),
+                runtime.io.owners(&store)?,
+                Io::new(source.open(file)?, store.into()),
                 path,
                 change,
                 source.local_only(),
@@ -137,11 +131,13 @@ impl SyncRuntime {
 #[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./host/local').Observed>")]
 pub fn observe_pull(
     state: &StateCoordinator,
-    #[wasm_bindgen(unchecked_param_type = "import('./host/local').EventIO")] io: Io,
+    owners: crate::coordinator::Io,
+    #[wasm_bindgen(unchecked_param_type = "import('./host/local').EventIO")] host: Host,
     path: String,
     #[wasm_bindgen(unchecked_param_type = "() => Promise<string | null>")] read: Function,
 ) -> Promise {
-    let work = record_pull(state.0.clone(), io, path, async move {
+    let io = Io::new(host, owners.tables());
+    let work = record_pull(state.0.clone(), owners, io, path, async move {
         let value = read.call0(&JsValue::UNDEFINED)?;
         super::decode(wasm_bindgen_futures::JsFuture::from(Promise::resolve(&value)).await?)
     });

@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./host/remote').ConfigIO")]
+    #[wasm_bindgen(extends = crate::crypto::KeySource, typescript_type = "import('./host/remote').ConfigIO")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
     fn owners(this: &Io) -> Owners;
@@ -23,8 +23,6 @@ extern "C" {
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn blobs(this: &Io) -> crate::blob::BlobFetch;
-    #[wasm_bindgen(method, catch)]
-    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn suppress(this: &Io, path: &str) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -45,6 +43,7 @@ impl Drop for Suppression {
 }
 
 struct Adapter {
+    cipher: crate::crypto::OperationCipher,
     io: Io,
     owners: Owners,
 }
@@ -86,7 +85,7 @@ impl Vault for Adapter {
         );
         let fetch = crate::blob::JsFetch {
             js: self.io.blobs(),
-            cipher: self.io.cipher()?,
+            cipher: self.cipher.get(|| crate::crypto::open_cipher(&self.io))?,
         };
         sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
@@ -143,5 +142,14 @@ pub(crate) async fn restore(
     ids: Option<Vec<String>>,
 ) -> Result<usize, JsValue> {
     let owners = io.owners();
-    config::apply(state, &Adapter { io, owners }, ids).await
+    config::apply(
+        state,
+        &Adapter {
+            io,
+            owners,
+            cipher: Default::default(),
+        },
+        ids,
+    )
+    .await
 }

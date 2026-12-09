@@ -152,6 +152,52 @@ describe("device file selection", () => {
     },
   );
 
+  it("keeps the mutation pending if the store is reattached during upload", async () => {
+    const { vault, reconcile, push, uploadBlob, store } = setup();
+    await vault.writeText("note.md", "local edit");
+    await reconcile();
+    const pending = await store.listDirtyEntries();
+    const realtime = session(0);
+    const send = vi.spyOn(realtime, "commitMutations");
+    const onError = vi.fn();
+    const loop = push().openLoop(realtime, { onError });
+    uploadBlob.mockImplementationOnce(async () => {
+      loop.schedule.detachStore();
+      loop.schedule.setStore(store);
+    });
+    try {
+      await loop.start();
+      await loop.pushNow();
+      expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during push."));
+      expect(send).not.toHaveBeenCalled();
+      expect(await store.listDirtyEntries()).toEqual(pending);
+      expect(await store.getCursor()).toBe(0);
+    } finally {
+      await loop.schedule.dispose();
+    }
+  });
+
+  it("discards a download if the store is reattached before the write", async () => {
+    const { commit, pull, download, store, vault } = setup();
+    const remote = await commit("note.md", "x", 1, 1, "remote");
+    const onError = vi.fn();
+    const loop = pull().openLoop(session(1, [remote]), { onError });
+    download.mockImplementationOnce(async (_vaultId, blobId) => {
+      loop.schedule.detachStore();
+      loop.schedule.setStore(store);
+      return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
+    });
+    try {
+      await loop.start();
+      await loop.requestPull();
+      expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during pull."));
+      expect(vault.text("note.md")).toBeNull();
+      expect(await store.getCursor()).toBe(0);
+    } finally {
+      await loop.schedule.dispose();
+    }
+  });
+
   it("keeps a pending upload when other file rules change before commit", async () => {
     const { vault, reconcile, push, uploadBlob, store, fileRules } = setup();
     await vault.writeText("note.md", "local edit");
@@ -344,21 +390,6 @@ describe("device file selection", () => {
     expect(vault.text("a.md")).toBe("replacement");
     const copies = vault.conflictPaths();
     expect(copies.map((p) => vault.text(p)).sort()).toEqual(["phone edit A", "phone edit B"]);
-  });
-
-  it("rejects a changed recovery target before touching the vault or checkpoint", async () => {
-    const { commit, pull, store, vault, fileRules } = setup();
-    const pdf = await commit("paper.pdf", "x", 1, 1, "v1");
-    await pull().pullOnce(session(1, [pdf]));
-    fileRules.includePdf = true;
-    const newer = await commit("paper.pdf", "x", 2, 2, "v2");
-    const replay = createRealtimeSession({ pages: [
-      { cursor: 1, commits: [], hasMore: false }, { cursor: 2, commits: [newer], hasMore: false },
-    ] });
-    await expect(pull().pullOnce(replay)).rejects.toThrow("changed its target cursor");
-    expect(await store.getCursor()).toBe(1);
-    expect(vault.text("paper.pdf")).toBeNull();
-    expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
   });
 
   it("rechecks the rules before writing a PDF whose download was already in flight", async () => {

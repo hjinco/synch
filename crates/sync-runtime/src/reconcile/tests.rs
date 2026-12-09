@@ -277,6 +277,77 @@ fn confirmed_alias_uses_the_lookup_handle_and_retains_the_owner() {
     assert_eq!(v.log.updates.borrow()[0]["local"]["path"], "a.md");
 }
 #[test]
+fn completed_hashes_wait_for_listing_order_before_any_write() {
+    let v = vault(&["first.md", "second.md", "third.md"], vec![]);
+    v.defer_first.set(true);
+    let mut work = std::pin::pin!(attempt(
+        &v,
+        options(&v),
+        crate::coordinator::Coordinator::default().watch(),
+        || Ok(()),
+    ));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert_eq!(*v.reads.borrow(), [0, 1, 2]);
+    assert!(v.log.updates.borrow().is_empty());
+    assert!(v.log.calls.borrow().is_empty());
+    v.finish.set(true);
+    let result = work.now_or_never().unwrap().unwrap();
+    assert_eq!(result.files_scanned, 3);
+    assert_eq!(result.files_queued_for_upsert, 3);
+    assert!(result.queued_deletes.is_empty());
+    let updates = v.log.updates.borrow();
+    let paths: Vec<_> = updates
+        .iter()
+        .map(|u| u["local"]["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["first.md", "second.md", "third.md"]);
+    assert_eq!(*v.log.calls.borrow(), ["drained", "commit 3"]);
+}
+
+#[test]
+fn binary_rename_keeps_the_remote_blob_and_authenticates_the_new_path() {
+    let v = vault(&["new.png"], vec![entry("image", "old.png", 3)]);
+    let summary = run(&v);
+    assert_eq!(summary.files_queued_for_upsert, 1);
+    assert!(summary.queued_deletes.is_empty());
+    let updates = v.log.updates.borrow();
+    assert_eq!(updates.len(), 1);
+    let dirty = &updates[0]["dirty"];
+    assert_eq!(updates[0]["entryId"], "image");
+    assert_eq!(dirty["op"], "upsert");
+    assert_eq!(dirty["baseRevision"], 3);
+    assert_eq!(dirty["blobId"], "blob-image");
+    assert_eq!(dirty["hash"], "same");
+    let seals = v.log.seals.borrow();
+    assert_eq!(seals.len(), 1);
+    assert_eq!(seals[0][0], "new.png");
+    assert_eq!(seals[0][1], "same");
+}
+
+#[test]
+fn matching_pending_edit_refreshes_stats_without_replacing_the_mutation() {
+    let mut e = entry("a", "note.md", 7);
+    let mut edit = pending(Operation::Upsert, "note.md");
+    edit.base_revision = 7;
+    edit.hash = Some("same".into());
+    edit.blob_id = Some("blob-a".into());
+    e.dirty = Some(edit);
+    e.local.as_mut().unwrap().local_mtime = None;
+    let v = vault(&["note.md"], vec![e]);
+    let summary = run(&v);
+    assert_eq!(summary.files_queued_for_upsert, 0);
+    assert!(summary.queued_deletes.is_empty());
+    assert!(v.log.seals.borrow().is_empty());
+    let updates = v.log.updates.borrow();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["entryId"], "a");
+    assert_eq!(updates[0]["local"]["localMtime"], 10.25);
+    assert_eq!(updates[0]["local"]["localSize"], 5.);
+    assert!(updates[0].get("dirty").is_none());
+    assert_ne!(updates[0]["clearDirty"], true);
+}
+
+#[test]
 fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
     let mut v = vault(&["first", "bad", "later"], vec![]);
     v.defer_first.set(true);

@@ -1,11 +1,11 @@
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import { entryStore } from "../state/coordination";
+import { stateStore } from "../state/coordination";
 import type { SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultAccess } from "../vault/ports";
 import { vaultWrites } from "./files";
-import { operationKeys } from "./keys";
+import { keySource } from "../crypto/web-crypto";
 
 export type BlobFetch = ReturnType<typeof blobFetch>;
 export type ConfigIO = ReturnType<typeof configIO>;
@@ -34,10 +34,10 @@ export function configIO(store: SyncStore, rules: () => string, deps: SyncConten
   let vaultId: Promise<{ vaultId: string }> | undefined;
   const writes = vaultWrites(deps.vaultAdapter, deps.eventGate);
   return {
-    ...entryStore(store), rules,
+    tables: store, owners: stateStore(store), rules,
     // One token per restore, as before.
     blobs: blobFetch({ ...deps, getSyncToken: () => vaultId ??= deps.getSyncToken() }),
-    cipher: operationKeys(() => deps.getRemoteVaultKey()).cipher,
+    ...keySource(deps),
     suppress: (path: string) => writes.suppress([path]),
     remove: writes.remove,
     create: (path: string, bytes: Uint8Array) => writes.create(path, bytes, crypto.randomUUID()),

@@ -1,27 +1,24 @@
 import type { ByteBudget } from "../bindings.js";
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile, type NativeFileAccess } from "../content/native-files";
-import type { SyncCryptoContext } from "../crypto/crypto";
+import { keySource } from "../crypto/web-crypto";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
 import { SyncStateChangedError } from "../errors";
 import { wasmPath } from "../rules/wasm-path";
-import { entryStore } from "../state/coordination";
-import type { SyncEntryTables } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
 import { pathAccess } from "./files";
-import { operationKeys } from "./keys";
 
-export interface MutationIO {
+const mutationFields = {
+  uuid: () => crypto.randomUUID(),
+  now: () => Date.now(),
+};
+
+interface PathIO {
   uuid(): string;
   now(): number;
-  /** A fresh handle each call. Rust takes ownership of it. */
-  cipher(): import("../bindings.js").SyncCipher;
-}
-
-export interface PathIO extends MutationIO {
   same(first: string, second: string): Promise<boolean>;
 }
 
@@ -50,16 +47,12 @@ export interface EventSource {
   queued(event: Exclude<Observed, string>): void;
 }
 
-export interface EventIO extends PathIO {
+export interface EventIO extends PathIO, ReturnType<typeof keySource> {
   memory(): ByteBudget;
   native(): Promise<NativeFileAccess | undefined>;
-  owners: import("../bindings.js").StateStore;
-  dispose(): void;
   suppressed(path: string): boolean;
   initialSize: number;
   readFile(native?: NativeFileAccess): Promise<{ hash: string; stat: LocalFileStat | null }>;
-  /** Rust reads and writes entry records here directly. */
-  readonly tables: import("../store/ports").SyncEntryTables;
 }
 
 type Listed = LocalFileStat & { path: string; handle: number };
@@ -73,8 +66,6 @@ export interface ScanIO extends PathIO, LocalReader {
   excludedAlias(path: string): boolean | Promise<boolean> | undefined;
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
-  /** Rust reads and writes entry records here directly. */
-  readonly tables: import("../store/ports").SyncEntryTables;
 }
 export interface ScanOptions {
   lookup: boolean;
@@ -104,6 +95,8 @@ export function scanHost(deps: ScanDeps) {
   const { scanner } = deps;
   const lookupAlias = !!deps.isDeviceFileExcluded && !!scanner.lookupFile;
   const paths = {
+    ...mutationFields,
+    same: pathAccess(scanner).same,
     stale: () => new SyncStateChangedError(),
     device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
     fold: foldVaultPath,
@@ -123,11 +116,8 @@ export function scanHost(deps: ScanDeps) {
         deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
       }
     },
-    keys() {
-      const key = deps.getRemoteVaultKey();
-      return localIO(() => key, scanner);
-    },
-    async list(store: SyncEntryTables, io: PathIO): Promise<ScanIO> {
+    ...keySource(deps),
+    async list(): Promise<ScanIO> {
       const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
       // Each lookup can return a new file object even when its spelling is unchanged.
       // Keep the exact receiver selected by the scan until hashing completes.
@@ -137,14 +127,13 @@ export function scanHost(deps: ScanDeps) {
       });
       const listing = Array.from(files.values(), describe);
       return {
-        ...io, ...paths,
+        ...paths,
         files: async (offset, count) => listing.slice(offset, offset + count),
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
         ...deps.contentRuntime.localReader(handle => handles[handle]),
-        tables: store,
       };
     },
   };
@@ -156,16 +145,15 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
 }
 
 export function eventIO(
-  deps: EventDeps, store: SyncEntryTables, file: ChangedFile | null,
+  deps: EventDeps, file: ChangedFile | null,
 ): EventIO {
   const runtime = deps.contentRuntime;
-  const io = localIO(() => deps.getRemoteVaultKey(), deps);
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
-    ...io,
-    ...entryStore(store),
+    ...mutationIO(deps),
+    same: pathAccess(deps).same,
     suppressed: path => !!deps.eventGate?.isSuppressed(path),
     memory: () => runtime.shareBudget(),
     initialSize: initial?.size ?? 0,
@@ -185,19 +173,6 @@ export function eventIO(
   };
 }
 
-export function mutationIO(context: () => Pick<SyncCryptoContext, "share">): MutationIO {
-  return {
-    uuid: () => crypto.randomUUID(),
-    now: () => Date.now(),
-    cipher: () => context().share(),
-  };
-}
-
-function localIO(getKey: () => Uint8Array, vault: SyncVaultPathAliases) {
-  const { context, dispose } = operationKeys(getKey);
-  return {
-    ...mutationIO(context),
-    same: pathAccess(vault).same,
-    dispose,
-  };
+export function mutationIO(deps: { getRemoteVaultKey(): Uint8Array }) {
+  return { ...mutationFields, ...keySource(deps) };
 }

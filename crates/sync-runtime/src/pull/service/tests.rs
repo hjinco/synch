@@ -747,6 +747,28 @@ fn cached_exclusions_lookup_only_changed_ids_until_rules_change() {
 }
 
 #[test]
+fn changed_recovery_target_preserves_the_marker_and_checkpoint() {
+    let v = Vault::new(vec![
+        page(1, false, vec![]),
+        page(2, false, vec![at("a", "a.md", 2, 2)]),
+    ]);
+    v.cursor.set(1);
+    v.markers.borrow_mut().push(marker());
+    assert!(
+        v.pull()
+            .err()
+            .unwrap()
+            .contains("changed its target cursor")
+    );
+    assert_eq!(v.cursor.get(), 1);
+    assert!(v.applied.borrow().is_empty());
+    let markers = v.markers.borrow();
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].entry_id, "a");
+    assert_eq!(markers[0].revision, 1);
+}
+
+#[test]
 fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
     let v = Vault::new(vec![
         page(8, false, vec![]),

@@ -8,7 +8,7 @@ use sync_runtime::{
 };
 use wasm_bindgen::{JsCast, prelude::*};
 
-use crate::crypto::{self, JsBytes, SyncCipher};
+use crate::crypto::{self, JsBytes};
 
 #[wasm_bindgen]
 extern "C" {
@@ -24,6 +24,8 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn upload(
         this: &UploadHost,
+        vault: &str,
+        version: Option<f64>,
         blob_id: &str,
         path: &str,
         bytes: &Uint8Array,
@@ -32,27 +34,20 @@ extern "C" {
 
 }
 
-pub(super) type JsUploads = Platform<UploadHost, crate::memory::UploadCache>;
-
-impl JsUploads {
-    pub(super) fn new(
-        js: UploadHost,
-        cipher: SyncCipher,
-        cache: crate::memory::UploadCache,
-    ) -> Self {
-        Self {
-            js,
-            cipher,
-            context: cache,
-        }
-    }
+#[derive(Clone)]
+pub(super) struct Uploads {
+    pub cache: crate::memory::UploadCache,
+    pub vault: String,
+    pub version: Option<f64>,
 }
+
+pub(super) type JsUploads = Platform<UploadHost, Uploads>;
 
 impl Clone for JsUploads {
     fn clone(&self) -> Self {
         Self {
             js: self.js.clone(),
-            cipher: self.cipher.share(),
+            cipher: self.cipher.clone(),
             context: self.context.clone(),
         }
     }
@@ -68,7 +63,7 @@ impl Host for JsUploads {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.budget.request(bytes).await
+        self.context.cache.budget.request(bytes).await
     }
     type Reader = JsValue;
     async fn reader(&self, size: f64) -> Result<Option<(JsValue, f64)>, JsValue> {
@@ -107,7 +102,15 @@ impl Host for JsUploads {
         bytes: &JsBytes,
         transfer: &JsValue,
     ) -> Result<Uploaded, JsValue> {
-        let failure = wait(self.js.upload(blob_id, path, &bytes.0, transfer)).await?;
+        let failure = wait(self.js.upload(
+            &self.context.vault,
+            self.context.version,
+            blob_id,
+            path,
+            &bytes.0,
+            transfer,
+        ))
+        .await?;
         if failure.is_undefined() {
             return Ok(Uploaded::Ready);
         }
@@ -121,10 +124,10 @@ impl Host for JsUploads {
         Uploaded::rejection(status, &code).ok_or(failure)
     }
     fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
-        self.context.get(blob_id, metadata).map(JsBytes)
+        self.context.cache.get(blob_id, metadata).map(JsBytes)
     }
     fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &JsBytes) {
-        self.context.put(blob_id, metadata, &bytes.0)
+        self.context.cache.put(blob_id, metadata, &bytes.0)
     }
 }
 

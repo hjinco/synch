@@ -16,18 +16,16 @@ use sync_runtime::{
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    crypto::{self, JsBytes, SyncCipher},
+    crypto::{self, JsBytes},
     local::{decode, encode},
     store::Tables,
 };
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = VaultFiles, extends = Files, typescript_type = "import('./host/journal').RecoveryHost")]
+    #[wasm_bindgen(extends = VaultFiles, extends = Files, extends = crate::crypto::KeySource, typescript_type = "import('./host/journal').RecoveryHost")]
     #[derive(Clone)]
     pub type RecoveryHost;
-    #[wasm_bindgen(method, catch)]
-    fn cipher(this: &RecoveryHost) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &RecoveryHost) -> Tables;
     #[wasm_bindgen(method, catch)]
@@ -110,7 +108,7 @@ pub type JsRecovery = Platform<RecoveryHost, RecoveryContext>;
 impl JsRecovery {
     pub fn new(js: RecoveryHost) -> Result<Self, JsValue> {
         Ok(Self {
-            cipher: js.cipher()?,
+            cipher: crate::crypto::open_cipher(&js)?,
             context: RecoveryContext {
                 tables: js.tables(),
                 budget: js.memory(),

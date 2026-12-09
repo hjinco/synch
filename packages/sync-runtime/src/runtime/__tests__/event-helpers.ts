@@ -1,7 +1,7 @@
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { eventIO } from "../../host/local";
-import { syncStateCoordinator } from "../../state/coordination";
+import { stateStore, syncStateCoordinator } from "../../state/coordination";
 import { wasmRuntime } from "../../wasm";
 import { wasmPath } from "../../rules/wasm-path";
 import { testEvents, type LocalEventDeps } from "../../test-support/events";
@@ -39,8 +39,8 @@ export async function observePath(
     const io = eventIO({
       getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime,
       eventGate: { isSuppressed: () => true },
-    }, store, null);
-    await wasmRuntime().observePull(syncStateCoordinator(store), io, wasmPath(path), async () => { await read(); return null; });
+    }, null);
+    await wasmRuntime().observePull(syncStateCoordinator(store), stateStore(store), io, wasmPath(path), async () => { await read(); return null; });
   } finally {
     await contentRuntime.dispose();
   }

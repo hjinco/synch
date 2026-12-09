@@ -106,6 +106,9 @@ describe("Push drain: basic queue", () => {
     }
 
     expect(poll).toHaveBeenCalledOnce();
+    expect(progressUpdates[0]).toEqual({
+      direction: "push", totalKnown: false, completedEntries: 0, totalEntries: 0,
+    });
     expect(progressUpdates[progressUpdates.length - 1]).toEqual({
       direction: "push",
       totalKnown: true,

@@ -1,5 +1,5 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
-import { createSyncCipher } from "../crypto/crypto";
+import { keySource } from "../crypto/web-crypto";
 import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import {
@@ -8,14 +8,12 @@ import {
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
 import { SyncRealtimeError } from "../realtime-contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import { captureDeviceFileRulesVersion } from "../rules/device-file-rules-version";
+import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncConflictPolicy } from "../rules/types";
-import { checkpoints } from "../state/coordination";
-import type { SyncCursorStore, SyncEntryTables, SyncStore } from "../store/ports";
-import type { DeferredSyncFile } from "../store/records";
+import type { SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { assertWritableVaultPath, writeVaultBinary } from "../vault/vault-writer";
-import { blobStore, pathAccess, transfers, vaultContent, vaultWrites } from "./files";
+import { pathAccess, transfers, vaultContent, vaultWrites } from "./files";
 import { WriteRecovery, type RecoveryDeps, type RecoveryStore } from "./journal";
 import { eventIO } from "./local";
 
@@ -29,14 +27,6 @@ export interface PullOptions {
 }
 
 type FileEvent = { operation: "upsert" | "delete"; path: string; revision: number };
-
-export interface SelectionIO {
-  readonly tables: SyncEntryTables;
-  readonly version: number | undefined;
-  markers(): Promise<DeferredSyncFile[]>;
-  /** A promise checks storage aliases that can change independently of the rules. */
-  excluded(path: string): boolean | Promise<boolean>;
-}
 
 type Transfer = import("../diagnostics/types").TransferLog;
 
@@ -54,9 +44,6 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   applyWindowSize?: number;
   onRemoteStatesChange?: () => void;
 }
-
-/** Rust reads and writes entry records through the tables. Pull also needs the cursor, blobs and journals. */
-export interface SyncPullStore extends RecoveryStore, SyncCursorStore, Pick<SyncStore, "deferredFiles"> {}
 
 function pullWrites(deps: PullDeps) {
   const vault = deps.vaultAdapter;
@@ -85,19 +72,39 @@ function pullWrites(deps: PullDeps) {
 export function pullHost(deps: PullDeps) {
   const vault = deps.vaultAdapter;
   const recovery = new WriteRecovery(deps);
+  const version = () => deps.getDeviceFileRulesVersion?.();
+  function check(expected?: number) {
+    if (version() !== expected) throw new DeviceFileRulesChangedError();
+  }
   const files = {
+    check,
+    download(vaultId: string, expected: number | undefined, id: string, log: Transfer) {
+      return deps.blobClient.downloadBlob(vaultId, id, log, () => check(expected));
+    },
     ...vaultContent(deps.contentRuntime, vault),
     transfer: transfers(deps.diagnostics, "download"),
     atomicWrites: !!vault.atomicWrites,
     snapshotChanged: (path: string) => new PullLocalSnapshotChangedError(path),
   };
-  const writes = pullWrites(deps);
   const events = {
     contentRuntime: deps.contentRuntime,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     areSameFilePaths: vault.areSameFilePaths?.bind(vault),
   };
-  const common = {
+  const observed = eventIO(events, null);
+  return {
+    version, check, files,
+    excluded: (path: string) => deps.isDeviceFileExcluded?.(path) ?? false,
+    journal: (store: RecoveryStore) => recovery.journal(store),
+    ...keySource(deps),
+    authorize: async () => (await deps.getSyncToken()).vaultId,
+    observePath: () => observed,
+    application: {
+      ...pullWrites(deps), check,
+      recovery: (store: RecoveryStore) => recovery.host(store),
+      invalidate: (store: RecoveryStore) => recovery.invalidate(store),
+      cleanup: (store: RecoveryStore, id: string) => store.textMerges.remove(id),
+    },
     queued: () => deps.onLocalMutationQueued?.(),
     changedPaths: (error: unknown) => error instanceof LocalFilesChangedError ? error.paths : [],
     behind: () => new SyncRealtimeError("cursor_ahead_of_server", "Recovery snapshot is behind this device's sync history."),
@@ -116,52 +123,13 @@ export function pullHost(deps: PullDeps) {
       if (error instanceof LocalFilesChangedError) return;
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
-  };
-  function selection(store: SyncPullStore, version = deps.getDeviceFileRulesVersion?.()): SelectionIO {
-    return {
-      tables: store, version,
-      markers: async () => await store.deferredFiles?.list() ?? [],
-      excluded: path => deps.isDeviceFileExcluded?.(path) ?? false,
-    };
-  }
-  return {
-    selection,
-    journal: (store: SyncPullStore) => recovery.journal(store),
-    options(store: SyncPullStore): PullOptions {
+    options(store: SyncStore): PullOptions {
       return {
         atomicWrites: !!deps.vaultAdapter.atomicWrites,
         selection: !!store.deferredFiles && !!deps.isDeviceFileExcluded,
         checkExclusions: !!deps.vaultAdapter.isExcludedPath,
         concurrency: deps.prepareConcurrency,
         windowSize: deps.applyWindowSize,
-      };
-    },
-    open(store: SyncPullStore) {
-      const { version, assertCurrent: check } = captureDeviceFileRulesVersion(() => deps.getDeviceFileRulesVersion?.());
-      let vaultId: string | undefined;
-      const application = {
-        ...writes, tables: store, check,
-        recovery: () => recovery.host(store),
-        invalidate: () => recovery.invalidate(store),
-        cleanup: (id: string) => store.textMerges.remove(id),
-      };
-      return {
-        ...common, ...selection(store, version), check, application,
-        files: {
-          ...files, ...blobStore(store), check,
-          download(id: string, log: Transfer) {
-            if (vaultId === undefined) throw new Error("Pull is not authorized.");
-            return deps.blobClient.downloadBlob(vaultId, id, log, check);
-          },
-        },
-        observePath: () => eventIO(events, store, null),
-        cursor: () => store.getCursor(),
-        ...checkpoints(store),
-        saveMarkers: async (files: DeferredSyncFile[]) => { await store.deferredFiles?.put(files); },
-        removeMarkers: async (ids: string[]) => { await store.deferredFiles?.remove(ids); },
-        journal: () => recovery.journal(store),
-        cipher: () => createSyncCipher(deps.getRemoteVaultKey()),
-        authorize: async () => { vaultId = (await deps.getSyncToken()).vaultId; },
       };
     },
   };

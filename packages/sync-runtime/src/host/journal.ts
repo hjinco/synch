@@ -10,7 +10,7 @@ import {
   replaceVaultTextIfUnchanged
 } from "../vault/vault-writer";
 import { blobStore, vaultContent, vaultWrites } from "./files";
-import { operationKeys } from "./keys";
+import { keySource } from "../crypto/web-crypto";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;
@@ -56,11 +56,10 @@ export class WriteRecovery {
     const { deps } = this;
     const vault = deps.vaultAdapter;
     const runtime = deps.contentRuntime;
-    const { cipher } = operationKeys(() => deps.getRemoteVaultKey());
     const writes = vaultWrites(vault);
     const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" : null;
     return {
-      cipher,
+      ...keySource(deps),
       tables: store,
       kind,
       folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
@@ -110,9 +109,7 @@ export interface StoredJournal {
 }
 
 /** Primitives for write journals. Rust decides and carries out each recovery step. */
-export interface RecoveryHost extends ReturnType<typeof vaultContent> {
-  /** A fresh handle each call. Rust takes ownership of it. */
-  cipher(): import("../bindings.js").SyncCipher;
+export interface RecoveryHost extends ReturnType<typeof vaultContent>, ReturnType<typeof blobStore>, ReturnType<typeof keySource> {
   readonly tables: SyncEntryTables;
   kind(path: string): Promise<"file" | "folder" | null>;
   /** Hosts that cannot tell folders from files report true. */

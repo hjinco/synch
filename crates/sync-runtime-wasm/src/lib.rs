@@ -1,8 +1,3 @@
-// Keep the imported method and its typed Rust implementation together.
-macro_rules! methods {
-    ($($body:tt)*) => { host_methods!(Io, std::convert::identity, $($body)*); };
-}
-
 // A port that keeps per-operation state can wrap its imported host.
 macro_rules! host_methods {
     ($host:ident, $access:path, $port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {

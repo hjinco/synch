@@ -23,14 +23,14 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   app: SyncRuntimeDeps;
   scan: ReturnType<typeof scanHost>;
   push: ReturnType<typeof pushHost>;
-  pull: Pick<ReturnType<typeof pullHost>, "options" | "open">;
+  pull: ReturnType<typeof pullHost>;
+  selection(): Pick<RuntimeHost["pull"], "version" | "excluded"> | undefined;
   rules(): string;
   begin(kind: "pull" | "push" | "local"): ReturnType<SyncActivityReporter["begin"]>;
   scanning(active: boolean): void;
   journal(store: SyncStore): import("../host/journal").Journal | undefined;
   changed(): Error;
   config(): ReturnType<typeof configIO>;
-  selection(store: SyncStore): import("../host/downloads").SelectionIO | undefined;
   owners: typeof stateStore;
   history(): HistoryIO;
   registerVaultEvents(): void;
@@ -93,7 +93,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     areSameFilePaths,
     lookupFile,
   };
-  const { journal, selection, ...pull } = pullHost({
+  const pull = pullHost({
     ...shared,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: notifyLocalChange,
@@ -121,7 +121,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   const events: EventSource = {
     path: wasmPath,
     localOnly: !!vaultAdapter.isExcludedPath,
-    open: file => eventIO(shared, requireStore(), file),
+    open: file => eventIO(shared, file),
     queued(change) {
       deps.diagnostics.record({ type: "local_file_queued", source: "event", ...change });
       notifyLocalChange();
@@ -146,7 +146,8 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     app: deps,
     ...socketIO(deps, () => runtime, client),
     scan, push, pull,
-    journal, selection,
+    selection: () => pull,
+    journal: pull.journal,
     rules,
     begin: kind => activity.begin(kind),
     scanning: active => deps.onReconcileStatusChange?.(active),
