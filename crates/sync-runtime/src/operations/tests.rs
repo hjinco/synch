@@ -1,11 +1,8 @@
+mod config_restore;
 use super::*;
 use crate::{
-    blob::Verified,
-    coordinator::{Resources, Store},
-    local_fixture::{Result, row},
-    mutation::Row,
+    local_fixture::Result,
     rules::{ConfigRules, FileRules},
-    store::EntryRow,
 };
 use futures_util::FutureExt;
 
@@ -276,184 +273,6 @@ fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_faile
     assert_eq!(*events.borrow(), ["recover", "edit", "rename", "recover"]);
 }
 
-#[derive(Default)]
-struct Vault {
-    state: Coordinator,
-    disabled: Cell<bool>,
-    dirty: Cell<bool>,
-    deleted: Cell<bool>,
-    present: Cell<bool>,
-    downloads: Cell<usize>,
-    writes: Cell<usize>,
-    during_download: Cell<Option<fn(&Vault)>>,
-    fail_write: Cell<bool>,
-    create_collision: Cell<bool>,
-}
-
-impl Store for Vault {
-    type Error = &'static str;
-    async fn owner(&self, _: &str) -> Result<Option<String>> {
-        Ok(None)
-    }
-    async fn path(&self, _: &str) -> Result<Option<String>> {
-        Ok(None)
-    }
-    fn stale(&self) -> Self::Error {
-        "stale"
-    }
-    fn changed(&self, error: &&'static str) -> bool {
-        *error == "stale"
-    }
-}
-
-impl config::Vault for Vault {
-    type Owners = Self;
-    type Bytes = ();
-    type Suppression = ();
-    fn owners(&self) -> &Self {
-        self
-    }
-    fn rules(&self) -> Result<Rc<PathRules>> {
-        Ok(Rc::new(rules(!self.disabled.get())))
-    }
-    async fn list(&self) -> Result<Vec<(String, Option<String>)>> {
-        Ok(vec![
-            ("a".into(), Some(PATH.into())),
-            (
-                "reserved".into(),
-                Some(".obsidian/themes/test/.git/config".into()),
-            ),
-        ])
-    }
-    async fn remote(&self, id: &str) -> Result<Option<EntryRow>> {
-        assert_eq!(id, "a");
-        Ok(Some(EntryRow {
-            entry_id: id.into(),
-            path: Some(PATH.into()),
-            revision: 2,
-            deleted: self.deleted.get(),
-            blob_id: Some("blob-a".into()),
-            hash: Some("same".into()),
-            updated_at: 3.,
-            local_mtime: Some(10.),
-            local_size: Some(5.),
-        }))
-    }
-    async fn dirty(&self, _: &str) -> Result<bool> {
-        Ok(self.dirty.get())
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>> {
-        Ok(Some(Row {
-            deleted: !self.present.get(),
-            ..row(id, PATH, None)
-        }))
-    }
-    async fn current(&self, id: &str) -> Result<Option<Row>> {
-        Ok(Some(row(id, PATH, Some(1))))
-    }
-    async fn download(&self, _: &EntryRow, _: &str) -> Result<Verified<()>> {
-        self.downloads.set(self.downloads.get() + 1);
-        if let Some(change) = self.during_download.take() {
-            change(self)
-        }
-        Ok(Verified {
-            bytes: (),
-            hash: "same".into(),
-            ciphertext: Some(()),
-        })
-    }
-    fn suppress(&self, path: &str) -> Result<()> {
-        assert_eq!(path, PATH);
-        Ok(())
-    }
-    async fn remove(&self, _: &str) -> Result<()> {
-        assert!(self.deleted.get());
-        Ok(())
-    }
-    async fn create(&self, _: &str, _: &()) -> Result<bool> {
-        assert!(!self.present.get());
-        Ok(!self.create_collision.get())
-    }
-    async fn write(&self, _: &str, _: &()) -> Result<()> {
-        assert!(self.present.get());
-        Ok(())
-    }
-    async fn commit(&self, row: EntryRow, ciphertext: Option<()>) -> Result<()> {
-        assert_eq!(ciphertext.is_none(), self.deleted.get());
-        assert_eq!(row.blob_id.is_none(), self.deleted.get());
-        assert_eq!((row.local_mtime, row.local_size), (None, None));
-        self.writes.set(self.writes.get() + 1);
-        if self.fail_write.get() {
-            Err("stale")
-        } else {
-            Ok(())
-        }
-    }
-}
-impl Vault {
-    fn apply(&self, automatic: bool) -> Result<usize> {
-        config::apply(&self.state, self, automatic.then(|| vec!["a".into()]))
-            .now_or_never()
-            .unwrap()
-    }
-}
-
-#[test]
-fn automatic_only_fills_missing_files_while_manual_can_update_or_delete() {
-    let v = Vault::default();
-    assert_eq!(v.apply(true), Ok(1));
-    v.present.set(true);
-    assert_eq!(v.apply(true), Ok(0));
-    assert_eq!(v.apply(false), Ok(1));
-    v.present.set(false);
-    v.deleted.set(true);
-    assert_eq!(v.apply(true), Ok(0));
-    assert_eq!(v.apply(false), Ok(1));
-    assert_eq!(v.downloads.get(), 2);
-    assert_eq!(v.writes.get(), 3);
-}
-
-#[test]
-fn a_file_created_during_restore_keeps_its_entry_and_merge_base() {
-    let v = Vault::default();
-    v.create_collision.set(true);
-    assert_eq!(v.apply(true), Ok(0));
-    assert_eq!(v.writes.get(), 0);
-}
-
-#[test]
-fn rechecks_rules_after_download() {
-    let v = Vault::default();
-    v.during_download.set(Some(|v| v.disabled.set(true)));
-    assert_eq!(v.apply(false), Ok(0));
-    assert_eq!(v.downloads.get(), 1);
-    assert_eq!(v.writes.get(), 0);
-}
-
-#[test]
-fn concurrent_edit_invalidates_download_and_retry_observes_dirty_entry() {
-    let v = Vault::default();
-    v.during_download.set(Some(|v| {
-        let keys = Resources {
-            entries: vec!["a".into()],
-            paths: vec![PATH.into()],
-        };
-        let _guard = v.state.acquire(&keys, &[]).now_or_never().unwrap().unwrap();
-        v.dirty.set(true);
-    }));
-    assert_eq!(v.apply(true), Ok(0));
-    assert_eq!(v.downloads.get(), 1);
-    assert_eq!(v.writes.get(), 0);
-}
-
-#[test]
-fn never_replays_a_partial_install() {
-    let v = Vault::default();
-    v.fail_write.set(true);
-    assert_eq!(v.apply(false), Err("stale"));
-    assert_eq!(v.writes.get(), 1);
-}
-
 #[test]
 fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
     let mut policy = rules(false);
@@ -486,4 +305,106 @@ fn waiting_covers_only_work_already_submitted() {
     assert!(queue.busy());
     drop(later);
     assert!(!queue.busy());
+}
+
+#[test]
+fn late_progress_cannot_replace_a_newer_count_or_cross_attachments() {
+    use crate::test_support::Gate;
+    for reattach in [false, true] {
+        let ops = Operations::default();
+        let session = SessionResources::<(), ()>::default();
+        let gate = Gate::default();
+        gate.close();
+        let published = RefCell::new(vec![]);
+        let publish = |n| {
+            published.borrow_mut().push(n);
+            Ok::<_, &str>(())
+        };
+        let mut old = std::pin::pin!(session.refresh(
+            &ops,
+            async || {
+                gate.wait().await;
+                Ok(9)
+            },
+            publish
+        ));
+        assert!(old.as_mut().now_or_never().is_none());
+        if reattach {
+            ops.change_store();
+        } else {
+            session
+                .refresh(&ops, async || Ok(3), publish)
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+        }
+        gate.open();
+        old.now_or_never().unwrap().unwrap();
+        assert_eq!(published.take(), if reattach { vec![] } else { vec![3] });
+    }
+}
+
+#[test]
+fn failed_activity_finishes_reporting_and_preserves_the_work_error() {
+    use crate::diagnostics::activity::Kind;
+    let session = SessionResources::<(), ()>::default();
+    let events = RefCell::new(vec![]);
+    let result = session
+        .activity(
+            Kind::Local,
+            async |_| Err::<(), _>("scan failed"),
+            |next| {
+                assert!(next.is_none());
+                events.borrow_mut().push("finish");
+                Err("publish failed")
+            },
+            async || {
+                events.borrow_mut().push("refresh");
+                Err("refresh failed")
+            },
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result, Err("scan failed"));
+    assert_eq!(events.take(), ["finish", "refresh"]);
+}
+
+#[test]
+fn replay_is_shared_only_until_the_store_changes_and_failed_work_can_retry() {
+    let host = Rc::new(Host::default());
+    let session = SessionResources::<(), _>::default();
+    let calls = Rc::new(Cell::new(0));
+    let replay = || {
+        let operation = FileOperation::new(&host, true);
+        let count = calls.clone();
+        session
+            .replay(
+                &operation,
+                async move |_| {
+                    count.set(count.get() + 1);
+                    if count.get() == 1 {
+                        Err("interrupted")
+                    } else {
+                        Ok(true)
+                    }
+                },
+                |work| Rc::new(RefCell::new(Some(work))),
+                async |task| {
+                    let work = task.take();
+                    match work {
+                        Some(work) => work.await,
+                        None => Ok(()),
+                    }
+                },
+            )
+            .now_or_never()
+            .unwrap()
+    };
+    assert_eq!(replay(), Err("interrupted"));
+    assert_eq!(replay(), Ok(()));
+    assert_eq!(replay(), Ok(()));
+    assert_eq!(calls.get(), 2);
+    host.ops.change_store();
+    assert_eq!(replay(), Ok(()));
+    assert_eq!(calls.get(), 3);
 }

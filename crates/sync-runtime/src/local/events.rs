@@ -1,6 +1,7 @@
 use super::*;
 use crate::Operation;
 use crate::mutation::{Edit, Update};
+use crate::store::{EntryRow, Op, Query, Reconcile};
 use mutation::Pending;
 
 enum Source {
@@ -11,17 +12,20 @@ enum Source {
 
 #[allow(async_fn_in_trait)]
 pub trait Events: Paths {
-    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
-    async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error>;
-    async fn visible(&self, path: &str) -> Result<Option<String>, Self::Error>;
-    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error>;
-    async fn identify(&self, path: &str) -> Result<String, Self::Error>;
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error>;
-    async fn deletes(&self) -> Result<Vec<Pending>, Self::Error>;
-    async fn forget(&self, id: &str) -> Result<(), Self::Error>;
-    async fn refresh(&self, row: Row) -> Result<(), Self::Error>;
-    async fn apply(&self, update: Update) -> Result<(), Self::Error>;
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
+    async fn commit(&self, op: Op) -> Result<(), Self::Error>;
 }
+
+async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Error> {
+    let entry: Option<EntryRow> = io.query(Query::EntryAt(path.into())).await?;
+    Ok(entry.map(|row| row.entry_id))
+}
+
+async fn apply<E: Events>(io: &E, update: Update) -> Result<(), E::Error> {
+    let row = Reconcile::try_from(&update).map_err(|_| E::invalid("Invalid sync update"))?;
+    io.commit(Op::Reconcile(vec![row])).await
+}
+
 pub(super) enum Event {
     Delete {
         local_only: bool,
@@ -35,9 +39,15 @@ pub(super) enum Event {
 }
 
 async fn deleted<E: Events>(io: &E, path: &str) -> Result<Option<Row>, E::Error> {
-    for pending in io.deletes().await? {
+    let pending: Vec<Pending> = io
+        .query(Query::Pending {
+            limit: None,
+            exclude: vec![],
+        })
+        .await?;
+    for pending in pending.into_iter().filter(|p| p.op == Operation::Delete) {
         if io.decrypt(&pending).await? == path {
-            return io.local(&pending.entry_id).await;
+            return io.query(Query::Local(pending.entry_id)).await;
         }
     }
     Ok(None)
@@ -51,17 +61,17 @@ async fn owner<E: Events>(
 ) -> Result<(Option<Row>, Source), E::Error> {
     if let Some(old) = old {
         // A scan can queue a deletion before the rename event arrives.
-        if let Some(row) = io.local_at(old).await? {
+        if let Some(row) = io.query(Query::LocalAt(old.into())).await? {
             return Ok((Some(row), Source::Rename));
         }
-        if let Some(row) = io.local_at(path).await? {
+        if let Some(row) = io.query::<Option<Row>>(Query::LocalAt(path.into())).await? {
             return Ok((Some(row), Source::Rename));
         }
         if let Some(row) = deleted(io, old).await? {
             return Ok((Some(row), Source::Rename));
         }
     }
-    let local = match io.local_at(path).await? {
+    let local = match io.query::<Option<Row>>(Query::LocalAt(path.into())).await? {
         Some(row) => Some(row),
         None => deleted(io, path).await?,
     };
@@ -73,17 +83,20 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
             let id = if local_only {
-                io.local_at(path).await?.map(|r| r.entry_id)
+                io.query::<Option<Row>>(Query::LocalAt(path.into()))
+                    .await?
+                    .map(|r| r.entry_id)
             } else {
-                io.visible(path).await?
+                visible(io, path).await?
             };
             let Some(id) = id else { return Ok(false) };
-            let base = io.remote(&id).await?;
+            let base: Option<Row> = io.query(Query::Remote(id.clone())).await?;
             if !server_backed(base.as_ref()) {
-                io.forget(&id).await?;
+                io.commit(Op::Delete(id)).await?;
                 return Ok(false);
             }
-            io.apply(
+            apply(
+                io,
                 mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
                     .await?
                     .into(),
@@ -99,17 +112,16 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
         } => (hash, stat, old_path, during_pull),
     };
     let (existing, source) = owner(io, path, old.as_deref(), pull).await?;
-    let visible = match &existing {
+    let owner_id = match &existing {
         Some(r) => Some(r.entry_id.clone()),
-        None => io.visible(path).await?,
+        None => visible(io, path).await?,
     };
-    let base = match visible {
-        Some(id) => io.remote(&id).await?,
-        None => None,
-    };
-    let id = match existing.as_ref().or(base.as_ref()) {
-        Some(r) => r.entry_id.clone(),
-        None => io.identify(path).await?,
+    let (id, base) = match owner_id {
+        Some(id) => {
+            let base: Option<Row> = io.query(Query::Remote(id.clone())).await?;
+            (id, base)
+        }
+        None => (io.uuid()?, None),
     };
     let rename = matches!(source, Source::Rename);
     if let Some(row) = existing.as_ref()
@@ -117,20 +129,28 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
         && row.hash.as_ref() == Some(&hash)
         && (!rename || row.path.as_deref() == Some(path))
         && io
-            .dirty(&id)
+            .query::<Option<Pending>>(Query::Dirty(id.clone()))
             .await?
             .is_none_or(|p| p.op == Operation::Upsert && p.hash.as_ref() == Some(&hash))
     {
         if let Some(stat) = stat
             && !row.matches_stat(stat)
         {
-            io.refresh(refresh(row.clone(), stat)).await?;
+            io.commit(Op::ApplyLocal(refresh(row.clone(), stat)))
+                .await?;
         }
         return Ok(false);
     }
     let mut target = path.to_owned();
     if !rename && let Some(remote) = alias(io, path, existing.as_ref(), base.as_ref()).await? {
-        target = spelling(io, remote, io.dirty(&id).await?.as_ref()).await?;
+        target = spelling(
+            io,
+            remote,
+            io.query::<Option<Pending>>(Query::Dirty(id.clone()))
+                .await?
+                .as_ref(),
+        )
+        .await?;
     }
     let require_base_blob = !matches!(source, Source::Pull) && requires_base(path, base.as_ref());
     let edit = Edit::Upsert {
@@ -139,7 +159,8 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
         previous: existing.as_ref(),
         stat,
     };
-    io.apply(
+    apply(
+        io,
         mutation::prepare(
             io,
             &id,

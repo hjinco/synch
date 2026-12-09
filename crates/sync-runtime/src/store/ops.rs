@@ -38,6 +38,14 @@ pub struct Reconcile {
     pub require_base_blob: bool,
 }
 
+// Scans and individual watcher events use the same persisted update format.
+impl TryFrom<&crate::mutation::Update> for Reconcile {
+    type Error = serde_json::Error;
+    fn try_from(update: &crate::mutation::Update) -> Result<Self, Self::Error> {
+        serde_json::from_value(serde_json::to_value(update)?)
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PushWrite {

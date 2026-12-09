@@ -14,7 +14,6 @@ import { createToken, queueMutation, syncedEntry } from "../test-support/fixture
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
-import { createRecorder } from "./__tests__/event-helpers";
 import {
   arrangePendingUpsertWithCachedBase,
   encryptRemoteMetadata,
@@ -28,36 +27,9 @@ import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { wasmRuntime } from "../wasm";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
-import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
+import { applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
-  it.for(["newer refresh", "reattachment"] as const)("discards a late progress count after %s", async (change, { store }) => {
-    const pending = createDeferred<{ completedEntries: number; totalEntries: number }>();
-    const started = createDeferred();
-    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(() => {
-      started.resolve();
-      return pending.promise;
-    });
-    const setSyncProgress = vi.fn();
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { setSyncProgress });
-    syncRuntime.setStore(store);
-    try {
-      const first = syncRuntime.refreshSyncProgress();
-      await started.promise;
-      if (change === "reattachment") {
-        syncRuntime.detachStore();
-        syncRuntime.setStore(store);
-      } else {
-        await syncRuntime.refreshSyncProgress();
-      }
-      pending.resolve({ completedEntries: 9, totalEntries: 10 });
-      await first;
-      expect(setSyncProgress.mock.calls).toEqual(change === "reattachment" ? [] : [[await store.countSyncProgress()]]);
-    } finally {
-      await syncRuntime.dispose();
-    }
-  });
-
   it("restores vault progress after a failed scan and preserves the original error", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const error = new Error("scan failed");
@@ -710,37 +682,12 @@ describe("SyncRuntime", () => {
     await failed;
     await next;
     expect(order).toEqual(["start", "start", "end", "recovered", "listed", "end"]);
-  });
-
-  it("shares completed recovery until the store is detached", async ({ store }) => {
-    const recoverInterruptedWrites = vi.fn(async () => {});
-    const vault = Object.assign(new InMemoryVaultAdapter(), { recoverInterruptedWrites });
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    try {
-      await syncRuntime.reconcileOnce();
-      await syncRuntime.reconcileOnce();
-      expect(recoverInterruptedWrites).toHaveBeenCalledOnce();
-      syncRuntime.detachStore();
-      syncRuntime.setStore(store);
-      await syncRuntime.reconcileOnce();
-      expect(recoverInterruptedWrites).toHaveBeenCalledTimes(2);
-    } finally {
-      syncRuntime.detachStore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("reports when reconcile status starts and ends", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("note.md", "body");
-    const onReconcileStatusChange = vi.fn();
-    const { syncRuntime } = createTestRuntime(vault, { onReconcileStatusChange });
-    syncRuntime.setStore(store);
-
     await syncRuntime.reconcileOnce();
-
-    expect(onReconcileStatusChange.mock.calls).toEqual([[true], [false]]);
+    expect(recoverInterruptedWrites).toHaveBeenCalledTimes(2);
+    syncRuntime.detachStore();
+    syncRuntime.setStore(store);
+    await syncRuntime.reconcileOnce();
+    expect(recoverInterruptedWrites).toHaveBeenCalledTimes(3);
   });
 
   it.each(["rename first", "recovery first"])(
@@ -814,31 +761,6 @@ describe("SyncRuntime", () => {
       }
     },
   );
-
-  it("skips reserved theme files and continues applying other remote settings", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const path = `${CONFIG_DIR}/themes/example/.git/config`;
-    vault.seedText(path, "local settings");
-    await applyRemoteState(store, {
-      entryId: "reserved", path, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
-    });
-    const allowed = `${CONFIG_DIR}/snippets/old.css`;
-    vault.seedText(allowed, "old");
-    await applyRemoteState(store, {
-      entryId: "snippet", path: allowed, revision: 2, deleted: true, blobId: null, hash: null, updatedAt: 10,
-    });
-    const { syncRuntime } = createTestRuntime(vault, {
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
-    });
-    syncRuntime.setStore(store);
-    try {
-      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
-      expect(await vault.exists(allowed)).toBe(false);
-      expect(await vault.readBytes(path)).toEqual(encodeUtf8("local settings"));
-    } finally {
-      await syncRuntime.dispose();
-    }
-  });
 
   it("reapplies previously skipped remote vault config before reconcile queues local writes", async ({
     store,
@@ -1144,97 +1066,6 @@ describe("SyncRuntime", () => {
     } finally {
       await syncRuntime.dispose();
     }
-  });
-
-  it("updates stale local vault config when reapplying a newer remote revision", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const localBytes = encodeUtf8('{"theme":"old"}');
-    const localHash = await hashBytes(localBytes);
-    const remoteBytes = encodeUtf8('{"theme":"new"}');
-    const remoteHash = await hashBytes(remoteBytes);
-    const encryptedBytes = await encryptSyncBlob(TEST_VAULT_KEY, remoteBytes, { blobId: "blob-config-new" });
-    vault.seedFile(`${CONFIG_DIR}/app.json`, localBytes);
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-config",
-        path: `${CONFIG_DIR}/app.json`,
-        blobId: "blob-config-old",
-        hash: localHash,
-        updatedAt: 10,
-      }),
-    );
-    await applyRemoteState(store, {
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      revision: 2,
-      blobId: "blob-config-new",
-      hash: remoteHash,
-      deleted: false,
-      updatedAt: 20,
-    });
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
-    });
-    setHttpHandler(async () => ({ status: 200, arrayBuffer: encryptedBytes.slice().buffer }));
-    syncRuntime.setStore(store);
-
-    await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).resolves.toBe(1);
-
-    await expect(vault.readBytes(`${CONFIG_DIR}/app.json`)).resolves.toEqual(remoteBytes);
-    await expect(store.getEntryById("entry-config")).resolves.toMatchObject({
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      revision: 2,
-      blobId: "blob-config-new",
-      hash: remoteHash,
-      deleted: false,
-    });
-  });
-
-  it("does not overwrite pending local vault config when reapplying remote config", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const baseBytes = encodeUtf8('{"theme":"base"}');
-    const localBytes = encodeUtf8('{"theme":"local"}');
-    const remoteBytes = encodeUtf8('{"theme":"remote"}');
-    const baseHash = await hashBytes(baseBytes);
-    const localHash = await hashBytes(localBytes);
-    const remoteHash = await hashBytes(remoteBytes);
-    vault.seedFile(`${CONFIG_DIR}/app.json`, localBytes);
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-config",
-        path: `${CONFIG_DIR}/app.json`,
-        blobId: "blob-config-base",
-        hash: baseHash,
-        updatedAt: 10,
-      }),
-    );
-    await createRecorder(store).edit(`${CONFIG_DIR}/app.json`, localBytes);
-    const queued = await getLocalStateById(store, "entry-config");
-    if (!queued) throw new Error("Missing local config edit");
-    await applyLocalState(store, { ...queued, updatedAt: 11 });
-    await applyRemoteState(store, {
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      revision: 2,
-      blobId: "blob-config-remote",
-      hash: remoteHash,
-      deleted: false,
-      updatedAt: 20,
-    });
-    const { syncRuntime } = createTestRuntime(vault, {
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
-    });
-    syncRuntime.setStore(store);
-
-    await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).resolves.toBe(0);
-
-    await expect(vault.readBytes(`${CONFIG_DIR}/app.json`)).resolves.toEqual(localBytes);
-    await expect(store.getDirtyEntryMutation("entry-config")).resolves.toMatchObject({
-      entryId: "entry-config",
-      op: "upsert",
-      hash: localHash,
-    });
   });
 });
 

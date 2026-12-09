@@ -19,6 +19,7 @@ struct Vault {
     hidden: HashSet<String>,
     lookup: HashMap<String, String>,
     reads: RefCell<Vec<usize>>,
+    listing: std::rc::Rc<crate::test_support::Gate>,
     defer_first: Cell<bool>,
     fail_second: bool,
     fail_commit: bool,
@@ -34,6 +35,7 @@ impl Scan for Vault {
         "stale"
     }
     async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>> {
+        self.listing.wait().await;
         Ok(self
             .files
             .iter()
@@ -475,26 +477,50 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
 }
 
 #[test]
-fn rejects_rules_changed_during_listing_before_writing() {
-    let ops = crate::operations::Operations::default();
-    let state = crate::coordinator::Coordinator::default();
-    let result = ops
-        .reconcile(
-            &state,
-            options(&Vault::default()),
-            || "rules changed",
-            || "store changed",
-            async || {
-                ops.invalidate();
-                let mut v = vault(&["new.md"], vec![]);
-                v.fail_commit = true;
-                Ok(v)
-            },
-            |_| false,
-        )
-        .now_or_never()
-        .unwrap();
-    assert_eq!(result.err(), Some("rules changed"));
+fn rejects_a_snapshot_invalidated_by_rules_or_store_changes_and_accepts_a_fresh_scan() {
+    for reattach in [false, true] {
+        let ops = crate::operations::Operations::default();
+        let state = crate::coordinator::Coordinator::default();
+        let gate = std::rc::Rc::new(crate::test_support::Gate::default());
+        let log = std::rc::Rc::new(Log::default());
+        gate.close();
+        let scan = || {
+            ops.reconcile(
+                &state,
+                options(&Vault::default()),
+                || "rules changed",
+                || "store changed",
+                async || {
+                    let mut v = vault(&["new.md"], vec![]);
+                    v.listing = gate.clone();
+                    v.log = log.clone();
+                    Ok(v)
+                },
+                |_| false,
+            )
+        };
+        let mut old = std::pin::pin!(scan());
+        assert!(old.as_mut().now_or_never().is_none());
+        if reattach {
+            ops.change_store();
+        } else {
+            ops.invalidate();
+        }
+        gate.open();
+        assert_eq!(
+            old.now_or_never().unwrap().err(),
+            Some(if reattach {
+                "store changed"
+            } else {
+                "rules changed"
+            })
+        );
+        // Preparation can finish after invalidation, but no batch may reach storage.
+        assert_eq!(log.updates.borrow().len(), 1);
+        assert!(log.calls.borrow().is_empty());
+        scan().now_or_never().unwrap().unwrap();
+        assert_eq!(*log.calls.borrow(), ["commit 1"]);
+    }
 }
 
 #[test]

@@ -3,7 +3,7 @@ use crate::{
     coordinator::{self, Coordinator, Resources, Store},
     mutation::Row,
     rules::{PathRules, portable},
-    store::EntryRow,
+    store::{EntryRow, Query},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -57,11 +57,7 @@ pub trait Vault {
     type Suppression;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
-    async fn list(&self) -> Result<Vec<(String, Option<String>)>, Error<Self>>;
-    async fn remote(&self, id: &str) -> Result<Option<EntryRow>, Error<Self>>;
-    async fn dirty(&self, id: &str) -> Result<bool, Error<Self>>;
-    async fn local(&self, id: &str) -> Result<Option<Row>, Error<Self>>;
-    async fn current(&self, id: &str) -> Result<Option<Row>, Error<Self>>;
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error<Self>>;
     async fn download(
         &self,
         row: &EntryRow,
@@ -97,11 +93,15 @@ pub async fn apply<V: Vault>(
     let ids = match canceled {
         Some(ids) => ids,
         None => vault
-            .list()
+            .query::<Vec<Row>>(Query::Remotes)
             .await?
             .into_iter()
-            .filter(|(_, path)| path.as_deref().is_some_and(|p| allowed(&rules, p)))
-            .map(|(id, _)| id)
+            .filter(|row| {
+                row.path
+                    .as_deref()
+                    .is_some_and(|path| allowed(&rules, path))
+            })
+            .map(|row| row.entry_id)
             .collect(),
     };
     let mut applied = 0;
@@ -126,22 +126,30 @@ async fn restore<V: Vault>(
     writing: &Cell<bool>,
 ) -> Result<bool, Error<V>> {
     let watch = state.watch();
-    let Some(mut remote) = vault.remote(id).await? else {
+    let Some(mut remote) = vault
+        .query::<Option<EntryRow>>(Query::Remote(id.into()))
+        .await?
+    else {
         return Ok(false);
     };
     let Some(path) = remote.path.as_deref() else {
         return Ok(false);
     };
-    if !allowed(vault.rules()?.as_ref(), path) || vault.dirty(id).await? {
+    if !allowed(vault.rules()?.as_ref(), path)
+        || vault
+            .query::<Option<serde::de::IgnoredAny>>(Query::Dirty(id.into()))
+            .await?
+            .is_some()
+    {
         return Ok(false);
     }
-    let local = vault.local(id).await?;
+    let local = vault.query::<Option<Row>>(Query::Local(id.into())).await?;
     let missing = local.as_ref().is_some_and(|r| r.deleted);
     if automatic && (!missing || remote.deleted) {
         return Ok(false);
     }
     if local.is_some()
-        && let Some(current) = vault.current(id).await?
+        && let Some(current) = vault.query::<Option<Row>>(Query::Entry(id.into())).await?
         && missing == remote.deleted
         && current.revision == Some(remote.revision)
         && current.blob_id == remote.blob_id

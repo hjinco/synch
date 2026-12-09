@@ -4,7 +4,6 @@ use js_sys::{Function, Uint8Array};
 use std::rc::Rc;
 use sync_runtime::{
     blob::Verified,
-    mutation::Row,
     operations::config::{self, Vault},
     rules::PathRules,
     store::{EntryRow, Op, Query},
@@ -59,25 +58,8 @@ impl Vault for Adapter {
                 .clone(),
         )
     }
-    async fn list(&self) -> Result<Vec<(String, Option<String>)>, JsValue> {
-        let rows: Vec<Row> = self.store.query(Query::Remotes).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.entry_id, row.path))
-            .collect())
-    }
-    async fn remote(&self, id: &str) -> Result<Option<EntryRow>, JsValue> {
-        self.store.query(Query::Remote(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
-        let row: Option<serde_json::Value> = self.store.query(Query::Dirty(id.into())).await?;
-        Ok(row.is_some())
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Local(id.into())).await
-    }
-    async fn current(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Entry(id.into())).await
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+        self.store.query(query).await
     }
     async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<JsBytes>, JsValue> {
         let mismatch = format!(

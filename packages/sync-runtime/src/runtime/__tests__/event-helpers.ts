@@ -19,14 +19,6 @@ export function createRecorder(
   });
 }
 
-export { TEST_VAULT_KEY };
-
-export {
-  decryptPendingMetadata,
-  encryptTestMetadata,
-  putTestBaseBlob,
-} from "../../test-support/fixtures/sync";
-
 // A suppressed pull observation still claims the path and its owner while
 // reading. Exercise that real contention without committing another mutation.
 // Pull claims synchronously, unlike vault events, which queue behind each other.

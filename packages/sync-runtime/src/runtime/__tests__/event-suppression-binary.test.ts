@@ -2,7 +2,8 @@ import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncEventGate } from "../../vault/event-gate";
-import { createRecorder, decryptPendingMetadata } from "./event-helpers";
+import { decryptPendingMetadata } from "../../test-support/fixtures/sync";
+import { createRecorder } from "./event-helpers";
 
 describe("local event suppression and binary files", () => {
   it("ignores suppressed paths", async ({ store }) => {

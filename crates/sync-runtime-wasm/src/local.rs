@@ -8,7 +8,6 @@ use crate::{
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
-    Operation,
     local::{
         Paths,
         events::{self, Events, Observer},
@@ -16,7 +15,7 @@ use sync_runtime::{
     mutation::*,
     pull::Metadata,
     reconcile::{Entry, Listed, Scan},
-    store::{EntryRow, Op, Query, Reconcile},
+    store::{Op, Query, Reconcile},
 };
 use wasm_bindgen::prelude::*;
 
@@ -141,62 +140,13 @@ impl<P> Paths for Io<P> {
     }
 }
 
-/// Entry rows come from the host store through Rust store queries.
 impl Events for Io {
-    async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.tables.query(Query::LocalAt(path.into())).await
+    async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
+        self.tables.query(query).await
     }
-    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables.query(Query::Local(id.into())).await
+    async fn commit(&self, op: Op) -> Result<(), JsValue> {
+        self.tables.run(op).await.map(drop)
     }
-    async fn visible(&self, path: &str) -> Result<Option<String>, JsValue> {
-        let entry: Option<EntryRow> = self.tables.query(Query::EntryAt(path.into())).await?;
-        Ok(entry.map(|entry| entry.entry_id))
-    }
-    async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables.query(Query::Remote(id.into())).await
-    }
-    async fn identify(&self, path: &str) -> Result<String, JsValue> {
-        match Events::visible(self, path).await? {
-            Some(id) => Ok(id),
-            None => Writer::uuid(self),
-        }
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
-        self.tables.query(Query::Dirty(id.into())).await
-    }
-    async fn deletes(&self) -> Result<Vec<Pending>, JsValue> {
-        let pending: Vec<Pending> = self
-            .tables
-            .query(Query::Pending {
-                limit: None,
-                exclude: Vec::new(),
-            })
-            .await?;
-        Ok(pending
-            .into_iter()
-            .filter(|p| p.op == Operation::Delete)
-            .collect())
-    }
-    async fn forget(&self, id: &str) -> Result<(), JsValue> {
-        self.tables.run(Op::Delete(id.into())).await.map(drop)
-    }
-    async fn refresh(&self, row: Row) -> Result<(), JsValue> {
-        self.tables.run(Op::ApplyLocal(row)).await.map(drop)
-    }
-    async fn apply(&self, update: Update) -> Result<(), JsValue> {
-        self.tables
-            .run(Op::Reconcile(vec![reconcile(&update)?]))
-            .await
-            .map(drop)
-    }
-}
-
-/// The runtime's update as the store reads it.
-fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
-    serde_json::to_value(update)
-        .and_then(serde_json::from_value)
-        .map_err(|_| Error::new("Invalid sync update").into())
 }
 
 type Scanner = Io<crate::rules::Policy>;
@@ -218,7 +168,7 @@ host_methods!(Host, Scanner::host, Scan {
     }
     type Batch = Vec<Reconcile>;
     fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
-        updates.iter().map(reconcile).collect()
+        updates.iter().map(|update| Reconcile::try_from(update).map_err(|_| Error::new("Invalid sync update").into())).collect()
     }
     async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
         self.tables.run(Op::ClearLocal(id.into())).await.map(drop)

@@ -1,74 +1,152 @@
-use super::{Stat, events::*};
+use super::{Paths, Stat, events::*};
 use crate::{
     Operation,
-    local_fixture::*,
-    mutation::{Pending, Row, Update},
+    crypto::Cipher,
+    local_fixture::{EmptyOwners, Result},
+    mutation::{Context, Pending, Writer},
+    pull::Metadata,
+    store::{
+        self, Op, Query,
+        fixture::{Memory, apply, ask},
+    },
 };
 use futures_util::FutureExt;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::cell::Cell;
+use sync_native::NativeCrypto;
+use zeroize::Zeroizing;
 
-#[derive(Default)]
 struct Store {
-    log: Log,
-    local: Option<Row>,
-    remote: Option<Row>,
-    pending: Option<Pending>,
+    tables: Memory,
+    cipher: Cipher<NativeCrypto>,
+    next: Cell<usize>,
+    locked: Cell<bool>,
+    reads: Cell<usize>,
 }
-impl Logged for Store {
-    fn log(&self) -> &Log {
-        &self.log
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            tables: Memory::default(),
+            cipher: Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32])),
+            next: Cell::default(),
+            locked: Cell::default(),
+            reads: Cell::default(),
+        }
+    }
+}
+impl Writer for Store {
+    type Error = &'static str;
+    fn invalid(_: &str) -> Self::Error {
+        "invalid"
+    }
+    fn now(&self) -> f64 {
+        100.
+    }
+    fn uuid(&self) -> Result<String> {
+        self.next.set(self.next.get() + 1);
+        Ok(format!("id-{}", self.next.get()))
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        hash: Option<&str>,
+        context: Context<'_>,
+    ) -> Result<String> {
+        if self.locked.get() {
+            return Err("locked");
+        }
+        self.cipher
+            .encrypt_metadata(
+                &Metadata {
+                    path: path.into(),
+                    hash: hash.map(Into::into),
+                },
+                &context,
+            )
+            .await
+            .map_err(|_| "encrypt")
+    }
+}
+impl Paths for Store {
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(a.eq_ignore_ascii_case(b))
+    }
+    async fn decrypt(&self, p: &Pending) -> Result<String> {
+        Ok(self
+            .cipher
+            .decrypt_metadata(&p.encrypted_metadata, &p.context().unwrap())
+            .await
+            .map_err(|_| "decrypt")?
+            .path)
     }
 }
 impl Events for Store {
-    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
-        Ok(self
-            .local
-            .clone()
-            .filter(|r| r.path.as_deref() == Some(path)))
+    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        Ok(store::query(&self.tables, q).await.unwrap())
     }
-    async fn local(&self, id: &str) -> Result<Option<Row>> {
-        Ok(self.local.clone().filter(|r| r.entry_id == id))
+    async fn commit(&self, op: Op) -> Result<()> {
+        store::run(&self.tables, op)
+            .await
+            .map(drop)
+            .map_err(|_| "commit")
     }
-    async fn visible(&self, path: &str) -> Result<Option<String>> {
-        Ok(self.local_at(path).await?.map(|r| r.entry_id))
+}
+impl Store {
+    fn seed(&mut self, id: &str, path: &str) {
+        let blob = format!("blob-{id}");
+        self.tables.blobs.insert(blob.clone(), Some("same".into()));
+        apply(
+            &self.tables,
+            json!({"upsert":{"entry":{
+                "entryId":id,"path":path,"revision":2,"blobId":blob,"hash":"same",
+                "deleted":false,"updatedAt":3,"localMtime":10.25,"localSize":5
+            }}}),
+        )
+        .unwrap();
     }
-    async fn remote(&self, id: &str) -> Result<Option<Row>> {
-        Ok(self.remote.clone().filter(|r| r.entry_id == id))
+    fn state(&self, id: &str) -> Value {
+        ask(&self.tables, json!({"state":id}))
     }
-    async fn identify(&self, _: &str) -> Result<String> {
-        Ok("new".into())
+    fn at(&self, path: &str) -> Value {
+        ask(&self.tables, json!({"entryAt":path}))
     }
-    async fn dirty(&self, _: &str) -> Result<Option<Pending>> {
-        Ok(self.pending.clone())
+    fn pending(&self, id: &str) -> Pending {
+        serde_json::from_value(self.state(id)["dirty"].clone()).unwrap()
     }
-    async fn deletes(&self) -> Result<Vec<Pending>> {
-        Ok(self
-            .pending
-            .clone()
-            .filter(|p| p.op == Operation::Delete)
-            .into_iter()
-            .collect())
-    }
-    async fn forget(&self, id: &str) -> Result<()> {
-        self.log.call(id);
-        Ok(())
-    }
-    async fn refresh(&self, row: Row) -> Result<()> {
-        self.log
-            .call(&format!("refresh {}", row.local_mtime.unwrap()));
-        Ok(())
-    }
-    async fn apply(&self, u: Update) -> Result<()> {
-        self.log.save(&u);
-        Ok(())
+    fn check_edit(&self, id: &str, path: &str, hash: Option<&str>, base: u64) {
+        let row = self.state(id);
+        let pending = self.pending(id);
+        assert_eq!(pending.entry_id, id);
+        assert_eq!(pending.base_revision, base);
+        assert_eq!(
+            pending.op,
+            if hash.is_some() {
+                Operation::Upsert
+            } else {
+                Operation::Delete
+            }
+        );
+        assert_eq!(pending.hash.as_deref(), hash);
+        assert_eq!(row["local"]["hash"], json!(hash));
+        assert_eq!(row["local"]["blobId"], row["dirty"]["blobId"]);
+        assert_eq!(row["local"]["deleted"], hash.is_none());
+        let data = self
+            .cipher
+            .decrypt_metadata(&pending.encrypted_metadata, &pending.context().unwrap())
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(data.path, path);
+        assert_eq!(data.hash.as_deref(), hash);
     }
 }
 fn synced() -> Store {
-    Store {
-        local: Some(row("a", "a.md", None)),
-        remote: Some(row("a", "a.md", Some(2))),
-        ..Default::default()
-    }
+    let mut s = Store::default();
+    s.seed("a", "a.md");
+    s
+}
+fn delete() -> Event {
+    Event::Delete { local_only: false }
 }
 fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event {
     Event::Write {
@@ -85,90 +163,172 @@ fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
 #[test]
 fn identical_edits_only_refresh_changed_stats_even_for_delayed_renames() {
     let s = synced();
+    let before = s.state("a");
     assert!(!run(&s, "a.md", write("same", 10.25, None, false)).unwrap());
+    assert_eq!(s.state("a"), before);
     assert!(!run(&s, "a.md", write("same", 11., Some("old.md"), false)).unwrap());
-    assert_eq!(*s.log.calls.borrow(), ["refresh 11"]);
-    assert!(s.log.seals.borrow().is_empty());
+    assert_eq!(s.state("a")["local"]["localMtime"], 11.);
+    assert!(s.state("a")["dirty"].is_null());
 }
+
 #[test]
 fn matching_bytes_replace_a_pending_delete_or_different_edit() {
-    for op in [Operation::Delete, Operation::Upsert] {
-        let mut s = synced();
-        s.pending = Some(pending(op, "a.md"));
-        assert!(run(&s, "a.md", write("same", 10.25, None, false)).unwrap());
-        assert_eq!(s.log.updates.borrow()[0]["dirty"]["blobId"], "blob-a");
+    for (event, old) in [
+        (delete(), None),
+        (delete(), Some("stale.md")),
+        (write("edit", 11., None, false), None),
+    ] {
+        let s = synced();
+        let original = s.state("a")["local"].clone();
+        run(&s, "a.md", event).unwrap();
+        // A scan may already have restored the visible row while the older mutation is queued.
+        apply(&s.tables, json!({"applyLocal":original})).unwrap();
+        assert!(run(&s, "a.md", write("same", 11., old, false)).unwrap());
+        s.check_edit("a", "a.md", Some("same"), 2);
+        assert_eq!(s.state("a")["dirty"]["blobId"], "blob-a");
+        assert_eq!(s.at("a.md")["localMtime"], 11.);
     }
 }
+
+#[test]
+fn restoring_a_remote_tombstone_uses_the_pending_deletes_encrypted_path() {
+    let s = synced();
+    run(&s, "a.md", delete()).unwrap();
+    apply(
+        &s.tables,
+        json!({"applyRemote":{
+            "entryId":"a","path":null,"revision":3,"deleted":true,"updatedAt":4,
+            "blobId":null,"hash":null
+        }}),
+    )
+    .unwrap();
+    assert!(run(&s, "a.md", write("restored", 12., None, false)).unwrap());
+    s.check_edit("a", "a.md", Some("restored"), 3);
+    let entry = s.at("a.md");
+    assert_eq!(entry["entryId"], "a");
+    assert_eq!(entry["localSize"], 5.);
+    assert_eq!(entry["localMtime"], 12.);
+}
+
 #[test]
 fn rename_recovers_a_tombstoned_owner_and_authenticates_the_next_revision() {
-    let mut s = synced();
-    s.local = Some(Row {
-        entry_id: "a".into(),
-        deleted: true,
-        ..Default::default()
-    });
-    s.pending = Some(pending(Operation::Delete, "a.md"));
+    let s = synced();
+    run(&s, "a.md", delete()).unwrap();
     assert!(run(&s, "new.md", write("edit", 11., Some("a.md"), false)).unwrap());
-    let u = &s.log.updates.borrow()[0];
-    assert_eq!(u["requireBaseBlob"], true);
+    s.check_edit("a", "new.md", Some("edit"), 2);
+    let u = s.state("a");
     assert_eq!(u["dirty"]["baseBlobId"], "blob-a");
     assert_eq!(u["dirty"]["baseHash"], "same");
-    assert_eq!(u["dirty"]["baseRevision"], 2);
-    assert_eq!(u["dirty"]["encryptedMetadata"], "sealed");
-    assert_eq!(u["local"]["blobId"], u["dirty"]["blobId"]);
     assert_ne!(u["local"]["blobId"], "blob-a");
-    assert_eq!(
-        s.log.seals.borrow()[0],
-        json!(["new.md","edit",{"entryId":"a","revision":3,"op":"upsert","blobId":u["local"]["blobId"]}])
-    );
 }
+
 #[test]
 fn edits_preserve_the_authenticated_alias_but_explicit_renames_win() {
-    for (pending_path, old, expected) in [
-        (None, None, "A.md"),
-        (Some("pending.md"), None, "pending.md"),
-        (Some("pending.md"), Some("a.md"), "a.md"),
+    let s = synced();
+    apply(&s.tables,json!({"applyRemote":{"entryId":"a","path":"A.md","revision":2,"blobId":"blob-a","hash":"same","deleted":false,"updatedAt":3}})).unwrap();
+    for (hash, old, expected) in [
+        ("first", None, "A.md"),
+        ("second", Some("a.md"), "a.md"),
+        ("third", None, "a.md"),
     ] {
-        let mut s = synced();
-        s.remote.as_mut().unwrap().path = Some("A.md".into());
-        s.pending = pending_path.map(|path| pending(Operation::Upsert, path));
-        run(&s, "a.md", write("changed", 11., old, false)).unwrap();
-        assert_eq!(s.log.seals.borrow()[0][0], expected);
-        assert_eq!(s.log.updates.borrow()[0]["local"]["path"], "a.md");
+        run(&s, "a.md", write(hash, 11., old, false)).unwrap();
+        s.check_edit("a", expected, Some(hash), 2);
+        assert_eq!(s.state("a")["local"]["path"], "a.md");
     }
 }
+
 #[test]
-fn only_server_backed_deletes_are_queued_and_failed_encryption_writes_nothing() {
-    let mut s = synced();
-    let delete = || Event::Delete { local_only: true };
-    s.log.fail.set(true);
+fn failed_delete_keeps_the_edit_until_the_deletion_is_sealed() {
+    let s = synced();
+    run(&s, "a.md", write("edited", 11., None, false)).unwrap();
+    let before = s.state("a");
+    s.locked.set(true);
     assert_eq!(run(&s, "a.md", delete()), Err("locked"));
-    assert!(s.log.updates.borrow().is_empty());
-    s.log.fail.set(false);
+    assert_eq!(s.state("a"), before);
+    s.locked.set(false);
     assert!(run(&s, "a.md", delete()).unwrap());
-    let u = &s.log.updates.borrow()[0];
-    assert_eq!(u["local"]["deleted"], true);
-    assert_eq!(u["dirty"]["op"], "delete");
-    assert_eq!(
-        s.log.seals.borrow()[0],
-        json!(["a.md",null,{"entryId":"a","revision":3,"op":"delete","blobId":null}])
-    );
-    s.remote = None;
-    assert!(!run(&s, "a.md", delete()).unwrap());
-    assert_eq!(*s.log.calls.borrow(), ["a"]);
+    s.check_edit("a", "a.md", None, 2);
 }
+
 #[test]
-fn pull_and_binary_renames_do_not_require_a_cached_base() {
-    for (path, pull) in [("a.md", true), ("new.png", false)] {
-        let s = synced();
-        run(
+fn only_local_text_edits_require_a_cached_base() {
+    for (path, pull, required) in [
+        ("a.md", true, false),
+        ("new.png", false, false),
+        ("new.md", false, true),
+    ] {
+        let mut s = synced();
+        s.tables.blobs.clear();
+        let before = s.state("a");
+        let result = run(
             &s,
             path,
             write("changed", 11., (!pull).then_some("a.md"), pull),
-        )
-        .unwrap();
-        assert_eq!(s.log.updates.borrow()[0]["requireBaseBlob"], false);
+        );
+        if required {
+            assert_eq!(result, Err("commit"));
+            assert_eq!(s.state("a"), before);
+        } else {
+            assert_eq!(result, Ok(true));
+            s.check_edit("a", path, Some("changed"), 2);
+        }
     }
+}
+
+#[test]
+fn unsynced_edits_and_rename_share_one_mutation_until_delete() {
+    let s = Store::default();
+    run(&s, "draft.md", write("first", 1., None, false)).unwrap();
+    let created = s.at("draft.md");
+    assert_eq!(created["revision"], 0);
+    let id = created["entryId"].as_str().unwrap();
+    s.check_edit(id, "draft.md", Some("first"), 0);
+    run(&s, "draft.md", write("second", 2., None, false)).unwrap();
+    s.check_edit(id, "draft.md", Some("second"), 0);
+    run(&s, "final.md", write("second", 3., Some("draft.md"), false)).unwrap();
+    assert!(s.at("draft.md").is_null());
+    assert_eq!(s.at("final.md")["entryId"], id);
+    s.check_edit(id, "final.md", Some("second"), 0);
+    assert_eq!(
+        ask(&s.tables, json!({"pending":{"exclude":[]}}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!run(&s, "final.md", delete()).unwrap());
+    assert!(s.state(id).is_null());
+}
+
+#[test]
+fn new_file_at_the_original_path_does_not_steal_the_renamed_identity() {
+    let s = synced();
+    run(&s, "b.md", write("same", 11., Some("a.md"), false)).unwrap();
+    run(&s, "a.md", write("new", 12., None, false)).unwrap();
+    let new = s.at("a.md");
+    let id = new["entryId"].as_str().unwrap();
+    assert_ne!(id, "a");
+    assert_eq!(new["revision"], 0);
+    assert_eq!(s.at("b.md")["entryId"], "a");
+    s.check_edit(id, "a.md", Some("new"), 0);
+    s.check_edit("a", "b.md", Some("same"), 2);
+    assert_eq!(s.state("a")["remote"]["path"], "a.md");
+}
+
+#[test]
+fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
+    let mut s = Store::default();
+    for i in 0..=100 {
+        let id = format!("entry-{i:03}");
+        let path = format!("{id}.md");
+        s.seed(&id, &path);
+        run(&s, &path, delete()).unwrap();
+    }
+    let queue = ask(&s.tables, json!({"pending":{"exclude":[]}}));
+    assert_eq!(queue[100]["entryId"], "entry-100");
+    run(&s, "entry-100.md", write("restored", 12., None, false)).unwrap();
+    s.check_edit("entry-100", "entry-100.md", Some("restored"), 2);
+    s.check_edit("entry-000", "entry-000.md", None, 2);
 }
 
 impl Observer for Store {
@@ -177,12 +337,10 @@ impl Observer for Store {
     }
     type FileRead = ();
     async fn reserve(&self) -> Result<()> {
-        self.log.call("reserve");
         Ok(())
     }
     async fn read_file(&self, _: &()) -> Result<Content> {
-        if self.log.calls.borrow().len() == 1 {
-            self.log.call("retry");
+        if self.reads.replace(self.reads.get() + 1) == 0 {
             return Err("stale");
         }
         Ok(Content {
