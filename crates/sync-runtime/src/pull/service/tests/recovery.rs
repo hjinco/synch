@@ -3,27 +3,16 @@ use super::*;
 const CONFIG: &str = ".obsidian/graph.json";
 
 fn config(pages: Vec<Page>) -> Vault {
-    let mut v = Vault::new(pages);
+    let v = Vault::new(pages);
     v.cursor.set(100);
-    v.rows.insert("owner".into(), owner("owner", CONFIG, 1));
+    v.disk.seed("owner", CONFIG, 1, None);
     v
-}
-
-fn pending_edit() -> Pending {
-    Pending {
-        entry_id: "owner".into(),
-        mutation_id: "edit".into(),
-        op: crate::Operation::Upsert,
-        base_revision: 1,
-        blob_id: Some("local".into()),
-        encrypted_metadata: CONFIG.into(),
-    }
 }
 
 #[test]
 fn omitted_entries_leave_the_pending_edit_and_cursor_untouched() {
-    let mut v = config(vec![page(101, false, vec![])]);
-    v.pending.insert("owner".into(), pending_edit());
+    let v = config(vec![page(101, false, vec![])]);
+    v.disk.edit("owner", CONFIG, "local", 1);
     v.recover_ids(&["owner"]).unwrap();
     assert!(v.applied.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
@@ -41,11 +30,11 @@ fn an_unconfirmed_owner_aborts_before_any_file_or_checkpoint_changes() {
             .into_iter()
             .map(|rev| at("owner", CONFIG, 95, rev))
             .collect();
-        let mut v = config(vec![
+        let v = config(vec![
             page(100, false, vec![at("old", CONFIG, 90, 2)]),
             page(target, false, rows),
         ]);
-        v.rows.get_mut("owner").unwrap().revision = Some(2);
+        v.disk.seed("owner", CONFIG, 2, None);
         let error = v.recover_ids(&["old"]).unwrap_err();
         assert!(error.contains(message), "{error}");
         assert!(v.applied.borrow().is_empty());
@@ -91,12 +80,12 @@ fn newest_config_wins_even_when_the_owner_arrives_in_a_later_request_batch() {
 #[test]
 fn an_applied_owner_is_context_only_unless_its_pending_base_needs_reconciliation() {
     for (stored, incoming, reconcile) in [(1, 1, false), (1, 2, true), (2, 2, true)] {
-        let mut v = config(vec![
+        let v = config(vec![
             page(100, false, vec![at("old", CONFIG, 90, 2)]),
             page(100, false, vec![at("owner", CONFIG, 95, incoming)]),
         ]);
-        v.rows.get_mut("owner").unwrap().revision = Some(stored);
-        v.pending.insert("owner".into(), pending_edit());
+        v.disk.seed("owner", CONFIG, stored, None);
+        v.disk.edit("owner", CONFIG, "local", 1);
         v.recover_ids(&["old"]).unwrap();
         let applied = v.applied.borrow();
         let mut writes = applied.iter().flat_map(|app| &app.writes);
@@ -108,7 +97,7 @@ fn an_applied_owner_is_context_only_unless_its_pending_base_needs_reconciliation
         assert_eq!(
             writes
                 .clone()
-                .any(|w| matches!(w, Write::Clear { mutation_id } if mutation_id == "edit")),
+                .any(|w| matches!(w, Write::Clear { mutation_id } if mutation_id == "edit-owner")),
             reconcile
         );
         assert_eq!(
@@ -146,7 +135,7 @@ fn legacy_pages_can_repeat_unrelated_owners_without_decrypting_them() {
 #[test]
 fn a_cycle_of_moving_owners_releases_all_paths_before_reassigning_them() {
     let moves = [("a", "b.md"), ("b", "c.md"), ("c", "a.md")];
-    let mut v = Vault::new(
+    let v = Vault::new(
         moves
             .iter()
             .enumerate()
@@ -155,7 +144,7 @@ fn a_cycle_of_moving_owners_releases_all_paths_before_reassigning_them() {
     );
     v.cursor.set(100);
     for (id, _) in moves {
-        v.rows.insert(id.into(), owner(id, &format!("{id}.md"), 1));
+        v.disk.seed(id, &format!("{id}.md"), 1, None);
     }
     v.recover_ids(&["a"]).unwrap();
     assert_eq!(*v.decoded.borrow(), ["a", "b", "c"]);

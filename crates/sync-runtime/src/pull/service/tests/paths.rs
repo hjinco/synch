@@ -1,0 +1,419 @@
+use super::*;
+
+const CONFIG: &str = ".obsidian/graph.json";
+const SHARED: &str = "shared.md";
+const COPY: &str = "shared.sync-conflict-20260102-030405.md";
+
+#[test]
+fn only_the_latest_config_owner_is_downloaded_and_a_loser_tombstone_keeps_the_winner() {
+    let v = Vault::live(
+        vec![
+            page(2, false, vec![at("a", CONFIG, 1, 1), at("b", CONFIG, 2, 1)]),
+            page(3, false, vec![deleted("a", CONFIG, 3, 2)]),
+            page(4, false, vec![deleted("b", CONFIG, 4, 2)]),
+        ],
+        &[("a", "old"), ("b", "winner")],
+    );
+    v.pull().unwrap();
+    assert_eq!(*v.downloads.borrow(), ["b"]);
+    assert!(v.disk.state("a")["remote"]["path"].is_null());
+    assert_eq!(v.disk.state("a")["remote"]["revision"], 1);
+    assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
+    v.pull().unwrap();
+    assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
+    assert_eq!(v.disk.state("b")["local"]["path"], CONFIG);
+    assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
+    assert_eq!(v.pull().unwrap().cursor, 4);
+    assert!(v.disk.text(CONFIG).is_none());
+    assert_eq!(v.disk.state("b")["remote"]["deleted"], true);
+    assert!(v.disk.conflicts.borrow().is_empty());
+}
+
+#[test]
+fn live_config_wins_over_another_entries_tombstone_in_the_same_window() {
+    let v = Vault::live(
+        vec![page(
+            2,
+            false,
+            vec![at("a", CONFIG, 1, 1), deleted("b", CONFIG, 2, 2)],
+        )],
+        &[("a", "live")],
+    );
+    v.pull().unwrap();
+    assert_eq!(v.disk.text(CONFIG).as_deref(), Some("live"));
+    assert_eq!(v.disk.state("b")["remote"]["deleted"], true);
+    assert_eq!(v.disk.state("a")["local"]["path"], CONFIG);
+    assert!(v.disk.conflicts.borrow().is_empty());
+}
+
+#[test]
+fn superseding_a_path_keeps_only_the_edits_required_by_policy() {
+    for (path, edit, prefer, copies) in [
+        (".obsidian/old.json", false, false, 0),
+        (".obsidian/old.json", true, false, 0),
+        ("work.md", true, false, 1),
+        ("work.md", true, true, 0),
+    ] {
+        let mut v = Vault::live(
+            vec![page(
+                3,
+                false,
+                vec![at("a", CONFIG, 2, 2), at("b", CONFIG, 3, 1)],
+            )],
+            &[("a", "superseded"), ("b", "winner")],
+        );
+        v.prefer_remote = prefer;
+        v.disk.seed("a", path, 1, Some("base"));
+        if edit {
+            v.disk.edit("a", path, "offline", 1);
+        }
+        assert_eq!(v.pull().unwrap().cursor, 3);
+        assert_eq!(*v.downloads.borrow(), ["b"]);
+        assert!(v.disk.text(path).is_none());
+        assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
+        assert_eq!(v.disk.files.borrow().len(), 1 + copies);
+        if copies == 1 {
+            assert_eq!(
+                v.disk
+                    .text("work.sync-conflict-20260102-030405.md")
+                    .as_deref(),
+                Some("offline")
+            );
+        }
+        let old = v.disk.state("a");
+        assert_eq!(old["remote"]["revision"], 2);
+        assert!(old["remote"]["path"].is_null() && old["dirty"].is_null());
+    }
+}
+
+#[test]
+fn malformed_superseded_entry_aborts_before_the_winner_is_installed() {
+    let bad = State {
+        blob_id: None,
+        ..at("a", CONFIG, 1, 1)
+    };
+    let v = Vault::live(
+        vec![page(2, false, vec![bad, at("b", CONFIG, 2, 1)])],
+        &[("b", "winner")],
+    );
+    assert!(v.pull().err().unwrap().contains("missing a blob"));
+    assert_eq!(v.cursor.get(), 0);
+    assert!(v.disk.files.borrow().is_empty());
+    assert!(v.disk.state("a").is_null() && v.disk.state("b").is_null());
+}
+
+#[test]
+fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
+    for (path, queued, live, prefer, copies) in [
+        (CONFIG, "local", "local", false, 0),
+        (SHARED, "remote", "remote", false, 0),
+        (SHARED, "remote", "newer", false, 1),
+        (SHARED, "local", "local", false, 1),
+        (SHARED, "local", "local", true, 0),
+    ] {
+        let mut v = Vault::live(
+            vec![page(3, false, vec![at("a", path, 3, 3)])],
+            &[("a", "remote")],
+        );
+        v.prefer_remote = prefer;
+        v.disk.seed("a", path, 2, Some("base"));
+        v.disk.edit("a", path, queued, 2);
+        v.disk.put(path, live);
+        assert_eq!(v.pull().unwrap().cursor, 3);
+        assert_eq!(v.disk.text(path).as_deref(), Some("remote"));
+        assert_eq!(v.disk.files.borrow().len(), 1 + copies);
+        if copies == 1 {
+            assert_eq!(v.disk.text(COPY).as_deref(), Some(live));
+        }
+        let row = v.disk.state("a");
+        assert!(row["dirty"].is_null());
+        assert_eq!(row["remote"]["revision"], 3);
+        if path == SHARED && live != "remote" {
+            let events = v.disk.conflicts.borrow();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].entry_id, "a");
+            assert_eq!(events[0].reason, "local_pending_mutation");
+            assert_eq!(events[0].original_path, SHARED);
+            assert_eq!(
+                events[0].conflict_path.as_deref(),
+                (!prefer).then_some(COPY)
+            );
+        } else {
+            assert!(v.disk.conflicts.borrow().is_empty());
+        }
+        if live == "remote" {
+            assert!(
+                v.applied.borrow()[0]
+                    .writes
+                    .iter()
+                    .any(|w| matches!(w, Write::Verify { .. }))
+            );
+        }
+    }
+}
+
+#[test]
+fn adoption_transfers_identity_and_preserves_distinct_local_bytes() {
+    for local in ["same", "different"] {
+        let v = Vault::live(
+            vec![page(1, false, vec![at("a", SHARED, 1, 1)])],
+            &[("a", "same")],
+        );
+        v.disk.edit("draft", SHARED, local, 0);
+        v.pull().unwrap();
+        assert!(v.disk.state("draft").is_null());
+        assert_eq!(v.disk.state("a")["local"]["path"], SHARED);
+        assert_eq!(v.disk.text(SHARED).as_deref(), Some("same"));
+        assert_eq!(
+            v.disk.text(COPY).as_deref(),
+            (local != "same").then_some(local)
+        );
+        assert_eq!(v.downloads.borrow().len(), usize::from(local != "same"));
+    }
+}
+
+#[test]
+fn remote_collisions_skip_hidden_names_reserved_in_the_same_window() {
+    let mut v = Vault::live(
+        vec![page(
+            3,
+            false,
+            vec![
+                at("a", SHARED, 1, 1),
+                at("b", SHARED, 2, 1),
+                at("c", SHARED, 3, 1),
+            ],
+        )],
+        &[("a", "first"), ("b", "second"), ("c", "third")],
+    );
+    let excluded = COPY.replace(".md", "-2.md");
+    let available = COPY.replace(".md", "-3.md");
+    v.disk.hidden.insert(excluded.clone());
+    v.pull().unwrap();
+    assert_eq!(v.disk.text(SHARED).as_deref(), Some("first"));
+    assert_eq!(v.disk.text(COPY).as_deref(), Some("second"));
+    assert!(v.disk.text(&excluded).is_none());
+    assert_eq!(v.disk.text(&available).as_deref(), Some("third"));
+    assert_eq!(v.disk.state("b")["local"]["path"], COPY);
+    assert_eq!(v.disk.state("c")["local"]["path"], available);
+}
+
+#[test]
+fn duplicate_remote_paths_keep_the_adopted_file_and_a_separate_remote_copy() {
+    let v = Vault::live(
+        vec![page(
+            2,
+            false,
+            vec![at("a", SHARED, 1, 1), at("b", SHARED, 2, 1)],
+        )],
+        &[("a", "same"), ("b", "same")],
+    );
+    v.disk.edit("draft", SHARED, "same", 0);
+    v.pull().unwrap();
+    assert!(v.disk.state("draft").is_null());
+    assert_eq!(v.disk.files.borrow().len(), 2);
+    assert_eq!(v.disk.text(SHARED).as_deref(), Some("same"));
+    assert_eq!(v.disk.text(COPY).as_deref(), Some("same"));
+    assert_eq!(v.disk.state("b")["local"]["path"], COPY);
+    let conflicts = v.disk.conflicts.borrow();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].reason, "remote_path_collision");
+}
+
+#[test]
+fn rejected_rename_does_not_free_its_local_path_for_the_next_entry() {
+    for paged in [false, true] {
+        let a = at("a", "bad:name.md", 2, 2);
+        let b = at("b", "a.md", 3, 2);
+        let pages = if paged {
+            vec![page(3, true, vec![a]), page(3, false, vec![b])]
+        } else {
+            vec![page(3, false, vec![a, b])]
+        };
+        let mut v = Vault::live(pages, &[("a", "A"), ("b", "B")]);
+        if paged {
+            v.execution = Some(options());
+        }
+        v.denied.insert("bad:name.md".into());
+        v.disk.seed("a", "a.md", 1, Some("A"));
+        v.disk.seed("b", "b.md", 1, Some("B"));
+        assert_eq!(v.pull().unwrap().cursor, 3);
+        assert_eq!(v.disk.text("a.md").as_deref(), Some("A"));
+        assert!(v.disk.text("bad:name.md").is_none());
+        assert_eq!(v.disk.state("a")["remote"]["path"], "bad:name.md");
+        assert_eq!(v.disk.state("a")["local"]["path"], "a.md");
+        assert_eq!(*v.downloads.borrow(), ["b"]);
+        assert_eq!(
+            v.disk.text("a.sync-conflict-20260102-030405.md").as_deref(),
+            Some("B")
+        );
+    }
+}
+
+#[test]
+fn an_old_tombstone_preserves_unsynced_work_and_unrelated_files() {
+    let v = Vault::live(
+        vec![page(
+            11,
+            false,
+            vec![deleted("a", SHARED, 10, 2), at("b", "catchup.md", 11, 1)],
+        )],
+        &[("b", "catchup")],
+    );
+    v.disk.seed("a", SHARED, 1, Some("base"));
+    v.disk.edit("a", SHARED, "offline", 1);
+    v.disk.put("orphan.md", "untracked");
+    assert_eq!(v.pull().unwrap().cursor, 11);
+    assert!(v.disk.text(SHARED).is_none());
+    assert_eq!(v.disk.text(COPY).as_deref(), Some("offline"));
+    assert_eq!(v.disk.text("orphan.md").as_deref(), Some("untracked"));
+    assert_eq!(v.disk.text("catchup.md").as_deref(), Some("catchup"));
+    assert_eq!(v.disk.state("b")["remote"]["revision"], 1);
+    assert_eq!(v.disk.conflicts.borrow().len(), 1);
+    assert_eq!(v.disk.state("a")["remote"]["revision"], 2);
+    assert_eq!(v.disk.state("a")["remote"]["path"], SHARED);
+    let row = v.disk.state("a");
+    assert!(row["dirty"].is_null());
+    assert_eq!(row["remote"]["deleted"], true);
+}
+
+#[test]
+fn deleting_the_previous_config_owner_preserves_the_new_owners_pending_edit() {
+    let v = Vault::live(
+        vec![
+            page(2, false, vec![at("b", CONFIG, 2, 1)]),
+            page(3, false, vec![deleted("a", CONFIG, 3, 2)]),
+        ],
+        &[("b", "winner")],
+    );
+    v.disk.seed("a", CONFIG, 1, Some("old"));
+    v.pull().unwrap();
+    assert!(v.disk.state("a")["remote"]["path"].is_null());
+    assert_eq!(v.disk.text(CONFIG).as_deref(), Some("winner"));
+    v.disk.edit("b", CONFIG, "edited", 1);
+    let before = v.disk.state("b");
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert_eq!(v.disk.state("b"), before);
+    assert_eq!(v.disk.text(CONFIG).as_deref(), Some("edited"));
+    assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
+    assert!(v.disk.conflicts.borrow().is_empty());
+}
+
+#[test]
+fn disabled_config_records_every_revision_without_touching_local_bytes() {
+    for count in [1, 4] {
+        let blobs = [("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")];
+        let entries = blobs
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, (id, _))| at(id, CONFIG, i as u64 + 1, 1))
+            .collect();
+        let mut v = Vault::live(vec![page(count as u64, false, entries)], &blobs);
+        v.denied.insert(CONFIG.into());
+        v.disk.put(CONFIG, "local");
+        assert_eq!(v.pull().unwrap().cursor, count as u64);
+        assert_eq!(v.disk.text(CONFIG).as_deref(), Some("local"));
+        assert!(v.downloads.borrow().is_empty());
+        for (id, _) in &blobs[..count] {
+            let row = v.disk.state(id);
+            assert_eq!(row["remote"]["revision"], 1);
+            assert_eq!(row["remote"]["path"], json!((*id == "a").then_some(CONFIG)));
+            assert!(row["local"].is_null());
+        }
+    }
+}
+
+#[test]
+fn tombstones_remove_tracked_files_even_when_live_writes_are_denied() {
+    let path = "Notes/a:b.md";
+    let mut v = Vault::live(vec![page(2, false, vec![deleted("a", path, 2, 2)])], &[]);
+    v.denied.insert(path.into());
+    v.disk.seed("a", path, 1, Some("legacy"));
+    assert_eq!(v.pull().unwrap().cursor, 2);
+    assert!(v.disk.text(path).is_none());
+    assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
+}
+
+#[test]
+fn rename_moves_the_file_and_a_later_tombstone_removes_the_new_path() {
+    let v = Vault::live(
+        vec![
+            page(2, false, vec![at("a", "new.md", 2, 2)]),
+            page(3, false, vec![deleted("a", "new.md", 3, 3)]),
+        ],
+        &[("a", "same")],
+    );
+    v.disk.seed("a", "old.md", 1, Some("same"));
+    v.pull().unwrap();
+    assert_eq!(*v.disk.moves.borrow(), [("old.md".into(), "new.md".into())]);
+    assert_eq!(v.disk.text("new.md").as_deref(), Some("same"));
+    assert_eq!(v.disk.state("a")["local"]["path"], "new.md");
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert!(v.disk.files.borrow().is_empty());
+    assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
+}
+
+#[test]
+fn tombstone_at_a_different_remote_path_removes_the_tracked_local_file() {
+    let v = Vault::live(
+        vec![page(3, false, vec![deleted("a", "new.md", 3, 3)])],
+        &[],
+    );
+    v.disk.seed("a", "old.md", 1, Some("old"));
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert!(v.disk.files.borrow().is_empty());
+    assert!(v.downloads.borrow().is_empty());
+    let row = v.disk.state("a");
+    assert_eq!(row["remote"]["deleted"], true);
+    assert_eq!(row["remote"]["path"], "new.md");
+    assert_eq!(row["remote"]["revision"], 3);
+}
+
+#[test]
+fn replanning_during_download_preserves_new_edits_to_both_groups() {
+    let v = Vault::live(
+        vec![page(
+            3,
+            false,
+            vec![at("b", "b.md", 2, 2), at("a", SHARED, 3, 2)],
+        )],
+        &[("a", "remote A"), ("b", "remote B")],
+    );
+    v.disk.seed("a", SHARED, 1, Some("base"));
+    v.first.close();
+    let service = v.service();
+    let mut run = std::pin::pin!(service.pull_once());
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(v.disk.text("b.md").as_deref(), Some("remote B"));
+    v.disk.edit("b", "b.md", "later B", 2);
+    let before = v.disk.state("b");
+    v.disk.edit("a", SHARED, "later A", 1);
+    v.first.open();
+    assert_eq!(run.now_or_never().unwrap().unwrap().cursor, 3);
+    v.drained();
+    assert_eq!(*v.downloads.borrow(), ["b", "a", "a"]);
+    assert_eq!(v.disk.state("b"), before);
+    assert_eq!(v.disk.text("b.md").as_deref(), Some("later B"));
+    assert_eq!(v.disk.text(SHARED).as_deref(), Some("remote A"));
+    assert_eq!(v.disk.text(COPY).as_deref(), Some("later A"));
+}
+
+#[test]
+fn an_already_acknowledged_revision_keeps_local_stats_without_another_write() {
+    let v = Vault::live(
+        vec![page(8, false, vec![at("a", SHARED, 8, 3)])],
+        &[("a", "uploaded")],
+    );
+    v.disk.seed("a", SHARED, 3, Some("uploaded"));
+    let result = v.pull().unwrap();
+    assert_eq!(result.cursor, 8);
+    assert_eq!(result.totals.files_written, 0);
+    assert!(v.downloads.borrow().is_empty());
+    let row = v.disk.state("a");
+    assert_eq!(row["remote"]["revision"], 3);
+    assert_eq!(row["local"]["path"], SHARED);
+    assert_eq!(row["local"]["localMtime"], 123);
+    assert_eq!(row["local"]["localSize"], 8);
+    assert_eq!(v.disk.text(SHARED).as_deref(), Some("uploaded"));
+}

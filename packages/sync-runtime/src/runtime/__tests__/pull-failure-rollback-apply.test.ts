@@ -2,7 +2,6 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { failEntryOp } from "../../test-support/memory/entry-ops";
 import { it } from "../../test-support/memory/store-test";
-import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { SyncEventGate } from "../../vault/event-gate";
 import type { SyncStore } from "../../store/ports";
 import {
@@ -118,38 +117,5 @@ describe("Pull failure rollback: apply", () => {
     await service.pullOnce(await replay());
     expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ baseRevision: 3 });
     expect(await store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("preserves completed independent groups when a later group write fails", async ({ store }) => {
-    const adapter = createVaultAdapter({ "Folder/a.md": "old a", "Folder/b.md": "old b" });
-    failWriteAt(adapter, "Folder/b.md", "simulated vault write failure");
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("a"), blobId: "blob-a-old", hash: await hashText("old a") }),
-    );
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("b"), blobId: "blob-b-old", hash: await hashText("old b") }),
-    );
-
-    const { session, blobClient } = await servePage(3, [
-      { ...testFile("a"), cursor: 2, revision: 2, blobId: "blob-a-new", body: "new a" },
-      { ...testFile("b"), revision: 2, blobId: "blob-b-new", body: "new b" },
-    ]);
-
-    const service = createPullService(store, adapter, { blobClient });
-
-    await expect(service.pullOnce(session)).rejects.toThrow("simulated vault write failure");
-    expect(adapter.text("Folder/a.md")).toBe("new a");
-    expect(adapter.text("Folder/b.md")).toBe("old b");
-    expect(await store.getEntryById("entry-a")).toMatchObject({
-      path: "Folder/a.md",
-      revision: 2,
-      blobId: "blob-a-new",
-    });
-    expect(await store.getEntryById("entry-b")).toMatchObject({
-      path: "Folder/b.md",
-      revision: 1,
-      blobId: "blob-b-old",
-    });
-    expect(await store.getCursor()).toBe(0);
   });
 });

@@ -85,6 +85,9 @@ struct Fake {
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     journals: RefCell<BTreeMap<String, Journal>>,
     cached: RefCell<BTreeMap<String, Vec<u8>>>,
+    fail_replace: Cell<bool>,
+    fail_remote: Cell<bool>,
+    fail_cleanup: Cell<bool>,
     journal_reads: Cell<usize>,
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
@@ -106,6 +109,9 @@ impl Fake {
             ),
             journals: RefCell::default(),
             cached: RefCell::default(),
+            fail_replace: Cell::default(),
+            fail_remote: Cell::default(),
+            fail_cleanup: Cell::default(),
             journal_reads: Cell::default(),
             log: RefCell::default(),
             ids: Cell::new(0),
@@ -276,6 +282,9 @@ impl Host for Fake {
         bytes: &Vec<u8>,
     ) -> Result<bool, Error> {
         self.record(format!("replace {path}"));
+        if self.fail_replace.replace(false) {
+            return Err(Error::Invalid("interrupted write".into()));
+        }
         if self.files.borrow().get(path) != Some(expected) {
             return Ok(false);
         }
@@ -331,6 +340,9 @@ impl Host for Fake {
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<(), Error> {
+        if self.fail_cleanup.replace(false) {
+            return Err(Error::Store("cleanup interrupted".into()));
+        }
         self.record(format!("forget {id}"));
         self.journals.borrow_mut().remove(id);
         Ok(())
@@ -351,6 +363,9 @@ impl Host for Fake {
         Ok(())
     }
     async fn run(&self, op: Op) -> Result<(), Error> {
+        if matches!(op, Op::ApplyRemote(_)) && self.fail_remote.replace(false) {
+            return Err(Error::Store("interrupted commit".into()));
+        }
         let plan = Plan::new(op);
         self.record(format!("store {}", plan.reads().op));
         self.tables.transact(plan).await.map_err(Error::Store)?;
@@ -772,3 +787,5 @@ fn recovery_keeps_an_edit_saved_over_a_torn_download() {
             .any(|event| event.starts_with("replace"))
     );
 }
+
+mod interrupted_merge;

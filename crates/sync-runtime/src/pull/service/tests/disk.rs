@@ -1,0 +1,286 @@
+//! Exercise the real pull executor and store transactions with in-memory files.
+//! Journal encryption and crash replay are tested by recovery::host.
+use super::*;
+use crate::store::{
+    self, Mutation, Op, RemoteRow,
+    fixture::{Memory, apply, ask},
+};
+use sha2::{Digest, Sha256};
+
+pub(super) fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[derive(Default)]
+pub(super) struct Disk {
+    pub tables: Memory,
+    pub hidden: HashSet<String>,
+    pub files: RefCell<HashMap<String, Vec<u8>>>,
+    pub blobs: HashMap<String, Vec<u8>>,
+    prepared: RefCell<HashMap<String, (String, Vec<u8>)>>,
+    copies: RefCell<HashMap<String, Vec<u8>>>,
+    pub conflicts: RefCell<Vec<Conflict>>,
+    pub suppressed: Cell<bool>,
+    pub fail_write: Cell<Option<&'static str>>,
+    pub fail_complete: Cell<bool>,
+    pub fail_notify: Cell<bool>,
+    pub fail_cleanup: Cell<bool>,
+    pub invalidated: Cell<bool>,
+    pub moves: RefCell<Vec<(String, String)>>,
+}
+
+impl Disk {
+    pub fn seed(&self, id: &str, path: &str, revision: u64, body: Option<&str>) {
+        let hash = body.map(|s| hash(s.as_bytes()));
+        if let Some(body) = body {
+            self.put(path, body);
+        }
+        apply(
+            &self.tables,
+            json!({"upsert":{"entry":{
+                "entryId":id, "path":path, "revision":revision, "blobId":id,
+                "hash":hash, "deleted":false, "updatedAt":1,
+                "localMtime":body.map(|_|123), "localSize":body.map(str::len)
+            }}}),
+        )
+        .unwrap();
+    }
+    pub fn put(&self, path: &str, body: &str) {
+        self.files
+            .borrow_mut()
+            .insert(path.into(), body.as_bytes().to_vec());
+    }
+    pub fn text(&self, path: &str) -> Option<String> {
+        self.files
+            .borrow()
+            .get(path)
+            .map(|b| String::from_utf8(b.clone()).unwrap())
+    }
+    pub fn state(&self, id: &str) -> Value {
+        ask(&self.tables, json!({"state":id}))
+    }
+    pub fn edit(&self, id: &str, path: &str, body: &str, revision: u64) {
+        self.put(path, body);
+        let hash = hash(body.as_bytes());
+        let blob = format!("local-{id}");
+        apply(
+            &self.tables,
+            json!({"reconcile":[{
+                "entryId":id,
+                "local":{
+                    "entryId":id, "path":path, "blobId":blob, "hash":hash,
+                    "deleted":false, "updatedAt":2
+                },
+                "dirty":{
+                    "entryId":id, "mutationId":format!("edit-{id}"), "op":"upsert",
+                    "baseRevision":revision, "blobId":blob, "hash":hash,
+                    "encryptedMetadata":path, "createdAt":2
+                }
+            }]}),
+        )
+        .unwrap();
+    }
+    pub fn prepare(&self, r: &Download<'_>) {
+        let bytes = self.blobs[r.state.blob_id.as_ref().unwrap()].clone();
+        assert_eq!(hash(&bytes), r.hash);
+        self.prepared
+            .borrow_mut()
+            .insert(r.state.entry_id.clone(), (r.final_path.into(), bytes));
+    }
+    pub fn copy(&self, from: &str, to: &str) {
+        self.copies
+            .borrow_mut()
+            .insert(to.into(), self.files.borrow()[from].clone());
+    }
+    async fn run(&self, op: Op) -> Result<()> {
+        store::run(&self.tables, op).await.map(drop)
+    }
+    fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
+        assert!(self.suppressed.get());
+        if self.fail_write.get() == Some(path.as_str()) {
+            self.fail_write.set(None);
+            return Err("write failed".into());
+        }
+        self.files.borrow_mut().insert(path, bytes);
+        Ok(())
+    }
+}
+
+impl Apply for Disk {
+    type Error = String;
+    type Remote = RemoteRow;
+    type Local = Row;
+    type Dirty = Mutation;
+    type Suppression = ();
+    async fn remote(&self, id: &str) -> Result<Option<RemoteRow>> {
+        store::query(&self.tables, Query::Remote(id.into())).await
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>> {
+        store::query(&self.tables, Query::Local(id.into())).await
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Mutation>> {
+        store::query(&self.tables, Query::Dirty(id.into())).await
+    }
+    async fn restore_remote(&self, row: &RemoteRow) -> Result<()> {
+        self.run(Op::ApplyRemote(row.clone())).await
+    }
+    async fn restore_local(&self, row: &Row) -> Result<()> {
+        self.run(Op::ApplyLocal(row.clone())).await
+    }
+    async fn restore_dirty(&self, row: &Mutation) -> Result<()> {
+        self.run(Op::MarkDirty {
+            mutation: row.clone(),
+            require_base_blob: false,
+        })
+        .await
+    }
+    fn local_path(&self, row: &Row) -> Result<Option<String>> {
+        Ok(row.path.clone())
+    }
+    fn mutation_id(&self, row: &Mutation) -> Result<String> {
+        Ok(row.mutation_id.clone())
+    }
+    async fn clear_remote(&self, id: &str) -> Result<()> {
+        self.run(Op::ClearRemote(id.into())).await
+    }
+    async fn clear_local(&self, id: &str) -> Result<()> {
+        self.run(Op::ClearLocal(id.into())).await
+    }
+    async fn clear_dirty(&self, id: &str) -> Result<()> {
+        self.run(Op::ClearMutation(id.into())).await
+    }
+    async fn delete_entry(&self, id: &str) -> Result<()> {
+        self.run(Op::Delete(id.into())).await
+    }
+    async fn save_remote(&self, row: &Remote) -> Result<()> {
+        self.run(Op::RecordSkipped(row.clone())).await
+    }
+    async fn release_remote_path(&self, row: &RemoteRow) -> Result<()> {
+        let mut row = row.clone();
+        if !row.deleted {
+            row.path = None;
+        }
+        self.restore_remote(&row).await
+    }
+    async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<()> {
+        apply(
+            &self.tables,
+            json!({"upsert":{"entry":row,"localPath":local_path}}),
+        )
+        .map(drop)
+    }
+    async fn hidden(&self, path: &str) -> Result<bool> {
+        Ok(self.hidden.contains(path))
+    }
+    async fn hash(&self, path: &str) -> Result<Option<String>> {
+        Ok(self.files.borrow().get(path).map(|b| hash(b)))
+    }
+    async fn remove(&self, path: &str) -> Result<bool> {
+        Ok(self.files.borrow_mut().remove(path).is_some())
+    }
+    async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        let mut files = self.files.borrow_mut();
+        assert!(!files.contains_key(to), "would overwrite {to}");
+        let body = files.remove(from).expect("move source");
+        files.insert(to.into(), body);
+        self.moves.borrow_mut().push((from.into(), to.into()));
+        Ok(())
+    }
+    fn writable(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn only_child(&self, _: &str) -> Result<bool> {
+        unreachable!("case-sensitive disk")
+    }
+    async fn respell(&self, _: &str, _: &str) -> Result<()> {
+        unreachable!("case-sensitive disk")
+    }
+    async fn install(&self, id: &str) -> Result<()> {
+        let (path, bytes) = self.prepared.borrow()[id].clone();
+        self.write(path, bytes)
+    }
+    async fn journal(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: bool,
+    ) -> Result<()> {
+        let path = self.prepared.borrow()[id].0.clone();
+        assert_eq!(self.hash(&path).await?.as_deref(), expected);
+        self.install(id).await
+    }
+    async fn replace(&self, _: &str, _: bool) -> Result<()> {
+        unreachable!("no text merge prepared")
+    }
+    async fn preserve(&self, _: &str) -> Result<bool> {
+        unreachable!("no text merge prepared")
+    }
+    async fn commit_merge(&self, _: &str) -> Result<()> {
+        unreachable!("no text merge prepared")
+    }
+    async fn conflict_copy(&self, path: &str) -> Result<()> {
+        let bytes = self.copies.borrow_mut().remove(path).unwrap();
+        assert!(!self.files.borrow().contains_key(path));
+        self.write(path.into(), bytes)
+    }
+    fn destination(&self, id: &str) -> Result<ExpectedFile> {
+        let prepared = self.prepared.borrow();
+        let (path, bytes) = &prepared[id];
+        Ok(ExpectedFile {
+            path: path.clone(),
+            hash: Some(hash(bytes)),
+        })
+    }
+    fn suppress(&self, _: &[String]) -> Result<()> {
+        assert!(!self.suppressed.replace(true));
+        Ok(())
+    }
+    fn release(&self, _: ()) -> Result<()> {
+        assert!(self.suppressed.replace(false));
+        Ok(())
+    }
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+    fn started(&self, _: &FileEvent) -> Result<()> {
+        Ok(())
+    }
+    fn completed(&self, _: &FileEvent) -> Result<()> {
+        if self.fail_complete.replace(false) {
+            return Err("completion failed".into());
+        }
+        Ok(())
+    }
+    fn conflict(&self, e: &Conflict) -> Result<()> {
+        self.conflicts.borrow_mut().push(e.clone());
+        Ok(())
+    }
+    fn failed(&self, _: &FileEvent) -> Result<()> {
+        if self.fail_notify.get() {
+            Err("notification failed".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn changed(&self, _: Vec<String>) -> String {
+        "stale".into()
+    }
+    fn notification_error(&self, error: String, notification: String) -> String {
+        format!("{error}: {notification}")
+    }
+    fn invalidate(&self) {
+        self.invalidated.set(true)
+    }
+    async fn cleanup(&self, _: &str) -> Result<()> {
+        if self.fail_cleanup.replace(false) {
+            Err("cleanup failed".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn queued(&self) -> Result<()> {
+        Ok(())
+    }
+}

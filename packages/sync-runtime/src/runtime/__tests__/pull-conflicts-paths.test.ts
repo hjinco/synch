@@ -1,4 +1,3 @@
-import { syncPage } from "./sync-session";
 import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
@@ -18,7 +17,6 @@ import {
   TEST_VAULT_KEY,
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
-import { applyRemoteState, getRemoteStateById } from "../../test-support/entries";
 import { SyncStateChangedError } from "../../errors";
 
 const sharedPath = "Folder/shared.md";
@@ -88,185 +86,6 @@ describe("Pull path conflicts", () => {
     expect(interrupted).toBe(true);
     expect(adapter.text(sharedPath)).toBe("first");
     expect(adapter.text(conflictPath)).toBe("second");
-  });
-
-  it("keeps only the latest remote version when vault config entries share a path", async ({ store }) => {
-    const path = ".obsidian/graph.json";
-    const adapter = {
-      ...createVaultAdapter(),
-      isProtectedVaultPath: (candidate: string) => candidate.includes(".sync-conflict-"),
-    };
-    const { errors, conflict, download } = await syncPage(store, adapter, 2, [
-      { ...testFile("old", path), cursor: 1, text: '{"version":"old"}' },
-      { ...testFile("latest", path), text: '{"version":"latest"}' },
-    ]);
-    expect(errors).toEqual([]);
-    expect(await store.getCursor()).toBe(2);
-    expect(download.mock.calls.map(([, id]) => id)).toEqual(["blob-latest"]);
-    expect(adapter.text(path)).toBe('{"version":"latest"}');
-    expect(adapter.conflictPaths()).toEqual([]);
-    expect(await getRemoteStateById(store, "entry-old")).toMatchObject({
-      path: null,
-      revision: 1,
-      blobId: "blob-old",
-    });
-    expect(await store.getEntryById("entry-latest")).toMatchObject({
-      path,
-      revision: 1,
-      blobId: "blob-latest",
-    });
-    expect(conflict).not.toHaveBeenCalled();
-  });
-
-  it("keeps the live vault config owner when a previous loser is deleted", async ({ store }) => {
-    const path = ".obsidian/graph.json";
-    const winnerBody = '{"version":"winner"}';
-    const winnerHash = await hashText(winnerBody);
-    const adapter = createVaultAdapter({ [path]: winnerBody });
-    await applyRemoteState(store, {
-      entryId: "entry-loser",
-      path: null,
-      revision: 1,
-      blobId: "blob-loser",
-      hash: await hashText('{"version":"loser"}'),
-      deleted: false,
-      updatedAt: 1,
-    });
-    await store.upsertEntry(syncedEntry({ ...testFile("winner", path), hash: winnerHash, updatedAt: 2 }));
-    await queueMutation(store, {
-      mutationId: "mutation-winner",
-      entryId: "entry-winner",
-      baseRevision: 1,
-      blobId: "blob-winner-local",
-      hash: winnerHash,
-      createdAt: 3,
-      path,
-    });
-
-    const session = await remotePage(4, [
-      { entryId: "entry-loser", op: "delete", revision: 2, baseRevision: 1, path },
-    ]);
-    const service = createPullService(store, adapter, {
-      vaultConfigRules: { enabled: true },
-    });
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(4);
-    expect(adapter.writes).toEqual([]);
-    expect(adapter.removes).toEqual([]);
-    expect(adapter.text(path)).toBe(winnerBody);
-    expect(await store.getEntryById("entry-winner")).toMatchObject({ path, deleted: false });
-    expect(await store.listDirtyEntries()).toEqual([
-      expect.objectContaining({ mutationId: "mutation-winner" }),
-    ]);
-    expect(await getRemoteStateById(store, "entry-loser")).toMatchObject({ path, revision: 2, deleted: true });
-  });
-
-  it("keeps a live vault config upsert when another entry is deleted in the same window", async ({
-    store,
-  }) => {
-    const path = ".obsidian/graph.json";
-    const liveBody = '{"version":"live"}';
-    const adapter = createVaultAdapter();
-    const { errors, conflict } = await syncPage(store, adapter, 2, [
-      { ...testFile("live", path), cursor: 1, text: liveBody },
-      { entryId: "entry-deleted", op: "delete", revision: 2, baseRevision: 1, path },
-    ]);
-    expect(errors).toEqual([]);
-    expect(await store.getCursor()).toBe(2);
-    expect(conflict).not.toHaveBeenCalled();
-    expect(adapter.text(path)).toBe(liveBody);
-    expect(await store.getEntryById("entry-live")).toMatchObject({ path, deleted: false });
-    expect(await getRemoteStateById(store, "entry-deleted")).toMatchObject({
-      path,
-      revision: 2,
-      deleted: true,
-    });
-  });
-
-  it("deletes a vault config path when its current owner is deleted", async ({ store }) => {
-    const path = ".obsidian/graph.json";
-    const body = '{"version":"current"}';
-    const adapter = createVaultAdapter({ [path]: body });
-    await store.upsertEntry(syncedEntry({ ...testFile("current", path), hash: await hashText(body) }));
-    const { errors, conflict } = await syncPage(store, adapter, 2, [
-      { entryId: "entry-current", op: "delete", revision: 2, baseRevision: 1, path },
-    ]);
-    expect(errors).toEqual([]);
-    expect(await store.getCursor()).toBe(2);
-    expect(conflict).not.toHaveBeenCalled();
-    expect(adapter.text(path)).toBeNull();
-    expect(await store.getEntryById("entry-current")).toMatchObject({ path, revision: 2, deleted: true });
-  });
-
-  it.for([
-    { previousPath: ".obsidian/old-graph.json", edit: null, policy: undefined, copies: 0 },
-    { previousPath: ".obsidian/old-graph.json", edit: "local settings", policy: undefined, copies: 0 },
-    { previousPath: "work.md", edit: "offline edit", policy: undefined, copies: 1 },
-    { previousPath: "work.md", edit: "offline edit", policy: "prefer-remote" as const, copies: 0 },
-  ])(
-    "releases a superseded $previousPath with edit $edit under policy $policy",
-    async ({ previousPath, edit, policy, copies }, { store }) => {
-      const sharedPath = ".obsidian/graph.json";
-      const previousBody = '{"version":"previous"}';
-      const supersededBody = '{"version":"superseded"}';
-      const latestBody = '{"version":"latest"}';
-      const adapter = createVaultAdapter({ [previousPath]: edit ?? previousBody });
-      await store.upsertEntry(
-        syncedEntry({
-          entryId: "entry-superseded",
-          path: previousPath,
-          blobId: "blob-previous",
-          hash: await hashText(previousBody),
-        }),
-      );
-
-      const { errors, download } = await syncPage(store, adapter, 3, [
-        { ...testFile("superseded", sharedPath), cursor: 2, revision: 2, text: supersededBody },
-        { ...testFile("latest", sharedPath), text: latestBody },
-      ], { policy });
-      expect(errors).toEqual([]);
-      expect(await store.getCursor()).toBe(3);
-      expect(download.mock.calls.map(([, id]) => id)).toEqual(["blob-latest"]);
-      expect(adapter.text(previousPath)).toBeNull();
-      expect(adapter.text(sharedPath)).toBe(latestBody);
-      const conflictPaths = adapter.conflictPaths();
-      expect(conflictPaths.map((path) => adapter.text(path))).toEqual(copies ? [edit] : []);
-      expect(await store.listDirtyEntries()).toEqual([]);
-      expect(await getRemoteStateById(store, "entry-superseded")).toMatchObject({ path: null, revision: 2 });
-    },
-  );
-
-  it("rejects an invalid superseded vault config state", async ({ store }) => {
-    const path = ".obsidian/graph.json";
-    const latestBody = '{"version":"latest"}';
-    const adapter = createVaultAdapter();
-    const { errors } = await syncPage(store, adapter, 2, [
-      { cursor: 1, entryId: "entry-invalid", path, text: '{"version":"invalid"}' },
-      { ...testFile("latest", path), text: latestBody },
-    ]);
-    expect(errors[0]).toMatchObject({ message: "Entry state entry-invalid@1 is missing a blob." });
-    expect(adapter.text(path)).toBeNull();
-    expect(await getRemoteStateById(store, "entry-invalid")).toBeNull();
-    expect(await store.getCursor()).toBe(0);
-  });
-
-  it("replaces an older tracked vault config path owner with the latest remote entry", async ({ store }) => {
-    const path = ".obsidian/graph.json";
-    const oldBody = '{"version":"old"}';
-    const latestBody = '{"version":"latest"}';
-    const adapter = createVaultAdapter({ [path]: oldBody });
-    await store.upsertEntry(syncedEntry({ ...testFile("old", path), hash: await hashText(oldBody) }));
-
-    const { errors, conflict } = await syncPage(store, adapter, 2, [
-      { ...testFile("latest", path), text: latestBody },
-    ]);
-    expect(errors).toEqual([]);
-    expect(conflict).not.toHaveBeenCalled();
-    expect(await store.getCursor()).toBe(2);
-    expect(adapter.text(path)).toBe(latestBody);
-    expect(await getRemoteStateById(store, "entry-old")).toMatchObject({ path: null });
-    expect(await store.getEntryById("entry-latest")).toMatchObject({ path });
   });
 
   it("adopts an unpushed local entry when the same remote path has identical content", async ({ store }) => {
@@ -345,41 +164,6 @@ describe("Pull path conflicts", () => {
     expect(adapter.text(path)).toBe(recordedBody);
     expect(await store.getEntryById("entry-local")).toBeNull();
     expect(await store.listDirtyEntries()).toHaveLength(0);
-  });
-
-  it("writes duplicate adopted remote paths to conflict copies", async ({ store }) => {
-    const body = "same body";
-    const hash = await hashText(body);
-    const adapter = createVaultAdapter({ [sharedPath]: body });
-    await seedUnpushedFile(store, hash, body.length);
-
-    const conflicts: PullConflictSummary[] = [];
-    const { session, blobClient } = await servePage(3, [
-      { ...testFile("remote-a", sharedPath), cursor: 2, hash, body },
-      { ...testFile("remote-b", sharedPath), hash, body },
-    ]);
-
-    const service = createPullService(store, adapter, {
-      blobClient,
-      onConflict: collectConflicts(conflicts),
-      now: conflictTimestamp,
-    });
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(3);
-    expect(adapter.text(sharedPath)).toBe(body);
-    expect(adapter.text(conflictPath)).toBe(body);
-    expect((await store.getEntryById("entry-remote-a"))?.path).toBe(sharedPath);
-    expect((await store.getEntryById("entry-remote-b"))?.path).toBe(conflictPath);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(conflicts).toEqual([
-      {
-        entryId: "entry-remote-b",
-        reason: "remote_path_collision",
-        originalPath: sharedPath,
-        conflictPath: conflictPath,
-      },
-    ]);
   });
 
   for (const atomicWrites of [false, true]) {

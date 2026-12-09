@@ -8,76 +8,18 @@ import {
   createCommit,
   createEventGate,
   createPullService,
-  createRealtimeSession,
   createVaultAdapter,
   encryptedBlobs,
   encryptRemoteMetadata,
   hashText,
-  type PullConflictSummary,
   remoteCommit,
   remotePage,
   servePage,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
-import { getLocalStateById, getRemoteStateById, listLocalStates, listRemoteStates } from "../../test-support/entries";
+import { getRemoteStateById } from "../../test-support/entries";
 
 describe("Pull path operations", () => {
-  it.each([false, true])("preserves a blocked rename's local path (paginated: %s)", async (paginated) => {
-    const store = createTestSyncStore();
-    const adapter = createVaultAdapter({ "a.md": "content A", "b.md": "content B" });
-    for (const id of ["a", "b"]) {
-      await store.upsertEntry(
-        syncedEntry({
-          entryId: id,
-          path: `${id}.md`,
-          blobId: `blob-${id}`,
-          hash: await hashText(`content ${id.toUpperCase()}`),
-        }),
-      );
-    }
-    const commits = [];
-    for (const [id, path, cursor] of [
-      ["a", "bad:name.md", 2],
-      ["b", "a.md", 3],
-    ] as const) {
-      commits.push(
-        await remoteCommit({
-          cursor,
-          entryId: id,
-          revision: 2,
-          baseRevision: 1,
-          blobId: `blob-${id}`,
-          path,
-          text: `content ${id.toUpperCase()}`,
-        }),
-      );
-    }
-    const conflicts: PullConflictSummary[] = [];
-    const blobClient = await encryptedBlobs({ "blob-b": "content B" });
-    const download = vi.spyOn(blobClient, "downloadBlob");
-    const service = createPullService(store, adapter, {
-      blobClient,
-      applyWindowSize: paginated ? 1 : undefined,
-      onConflict: (event) => conflicts.push(event),
-    });
-    const pages = paginated
-      ? commits.map((commit, index) => ({ cursor: commit.cursor, hasMore: index === 0, commits: [commit] }))
-      : [{ cursor: 3, hasMore: false, commits }];
-    await service.pullOnce(createRealtimeSession({ pages }));
-
-    // The ignored rename and the accepted write share a local path owner;
-    // applying the ignored state must not make the write download again.
-    expect(download).toHaveBeenCalledTimes(1);
-    expect(adapter.text("a.md")).toBe("content A");
-    expect(adapter.files.has("bad:name.md")).toBe(false);
-    expect(conflicts).toHaveLength(1);
-    expect(adapter.text(conflicts[0]!.conflictPath!)).toBe("content B");
-    expect(await getLocalStateById(store, "a")).toMatchObject({ path: "a.md" });
-    expect(await getRemoteStateById(store, "a")).toMatchObject({ path: "bad:name.md", revision: 2 });
-    expect(await store.getCursor()).toBe(3);
-    await store.close();
-  });
-
   it.for(["rename", "delete"] as const)(
     "reports a skipped remote file and clears its warning after a remote %s",
     async (operation, { store, onTestFinished }) => {
@@ -129,50 +71,6 @@ describe("Pull path operations", () => {
     },
   );
 
-  it("skips remote vault config writes when the current rules reject the path", async ({ store }) => {
-    const adapter = createVaultAdapter({ ".obsidian/app.json": '{"theme":"local"}' });
-    const configHash = await hashText('{"theme":"remote"}');
-
-    const session = await remotePage(2, [{ ...testFile("config", ".obsidian/app.json"), hash: configHash }]);
-
-    const service = createPullService(store, adapter);
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(2);
-    expect(adapter.text(".obsidian/app.json")).toBe('{"theme":"local"}');
-    expect(adapter.writes).toEqual([]);
-    expect(await getRemoteStateById(store, "entry-config")).toMatchObject({
-      entryId: "entry-config",
-      path: ".obsidian/app.json",
-      revision: 1,
-      blobId: "blob-config",
-      hash: configHash,
-      deleted: false,
-    });
-    expect(await getLocalStateById(store, "entry-config")).toBeNull();
-  });
-
-  it("skips multiple config entries sharing a path without exhausting retries", async ({ store }) => {
-    const path = ".obsidian/app.json";
-    const adapter = createVaultAdapter({ [path]: "local config" });
-    const hash = await hashText("remote config");
-    const commits = await Promise.all(
-      Array.from({ length: 4 }, async (_, index) => {
-        const entryId = `config-${index}`;
-        const blobId = `blob-${index}`;
-        return await remoteCommit({ cursor: index + 1, entryId, blobId, path, hash });
-      }),
-    );
-    const service = createPullService(store, adapter);
-
-    await service.pullOnce(singlePageSession(4, commits));
-    expect(await store.getCursor()).toBe(4);
-    expect(await listRemoteStates(store)).toHaveLength(4);
-    expect(await listLocalStates(store)).toEqual([]);
-    expect(adapter.text(path)).toBe("local config");
-    expect(adapter.writes).toEqual([]);
-  });
-
   it.each([false, true])(
     "preserves a directory at a tombstone's historical path (already known: %s)",
     async (alreadyKnown) => {
@@ -203,31 +101,6 @@ describe("Pull path operations", () => {
       await store.close();
     },
   );
-
-  it("applies a tombstone when live writes for the path are rejected", async ({ store }) => {
-    const path = "Notes/a:b.md";
-    const adapter = createVaultAdapter({ [path]: "legacy content" });
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-incompatible",
-        path,
-        blobId: "blob-legacy",
-        hash: await hashText("legacy content"),
-      }),
-    );
-
-    const session = await remotePage(2, [
-      { entryId: "entry-incompatible", op: "delete", revision: 2, baseRevision: 1, path },
-    ]);
-    const service = createPullService(store, adapter);
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(2);
-    expect(adapter.files.has(path)).toBe(false);
-    expect(await getRemoteStateById(store, "entry-incompatible")).toMatchObject({
-      revision: 2, deleted: true,
-    });
-  });
 
   it("applies remote path changes using a vault rename", async ({ store }) => {
     const adapter = createVaultAdapter({ "Old/path.md": "old content" });
@@ -275,54 +148,6 @@ describe("Pull path operations", () => {
       localSize: null,
     });
     expect(suppressionCalls).toEqual([["Old/path.md", "New/path.md"]]);
-  });
-
-  it("handles renames and deletes using the stored entry mapping", async ({ store }) => {
-    const adapter = createVaultAdapter({ "Old/path.md": "old content" });
-    const suppressionCalls: string[][] = [];
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-1",
-        path: "Old/path.md",
-        blobId: "blob-old",
-        hash: await hashText("old content"),
-      }),
-    );
-
-    const session = await remotePage(3, [
-      {
-        cursor: 2,
-        entryId: "entry-1",
-        revision: 2,
-        blobId: "blob-rename",
-        path: "New/path.md",
-        text: "renamed content",
-      },
-      { entryId: "entry-1", op: "delete", revision: 3, baseRevision: 2, path: "New/path.md" },
-    ]);
-    const client = await encryptedBlobs({ "blob-rename": "renamed content" });
-
-    const service = createPullService(store, adapter, {
-      eventGate: createEventGate(suppressionCalls),
-      blobClient: client,
-    });
-
-    await service.pullOnce(session);
-
-    expect(adapter.files.size).toBe(0);
-    expect(await store.getCursor()).toBe(3);
-    expect(await store.getEntryById("entry-1")).toEqual({
-      entryId: "entry-1",
-      path: "New/path.md",
-      revision: 3,
-      blobId: null,
-      hash: null,
-      deleted: true,
-      updatedAt: 3,
-      localMtime: null,
-      localSize: null,
-    });
-    expect(suppressionCalls).toEqual([["Old/path.md"]]);
   });
 
   it("applies path swaps as one dependency batch", async ({ store }) => {

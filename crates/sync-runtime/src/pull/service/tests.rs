@@ -1,4 +1,9 @@
+mod disk;
+mod failures;
+mod paths;
 mod recovery;
+use crate::store::{self, Query};
+use disk::Disk;
 
 use super::*;
 use crate::test_support::Gate;
@@ -38,8 +43,12 @@ struct Vault {
     lookups: RefCell<Vec<Vec<String>>>,
     excluded: HashSet<String>,
     remember: Cell<Option<bool>>,
-    rows: HashMap<String, Row>,
-    pending: HashMap<String, Pending>,
+    disk: Disk,
+    // None captures plans only. Live tests also execute writes against the disk and store.
+    execution: Option<Options>,
+
+    prefer_remote: bool,
+    denied: HashSet<String>,
     rollbacks: RefCell<Vec<Value>>,
     recoveries: Cell<usize>,
 }
@@ -91,8 +100,28 @@ impl Vault {
             ..Self::default()
         }
     }
+    fn live(pages: Vec<Page>, blobs: &[(&str, &str)]) -> Self {
+        let mut v = Self::new(pages);
+        v.execution = Some(Options {
+            window_size: 100,
+            ..options()
+        });
+        for (id, body) in blobs {
+            v.disk
+                .blobs
+                .insert(id.to_string(), body.as_bytes().to_vec());
+        }
+        v
+    }
     fn service(&self) -> PullService<'_, Self> {
-        PullService::new(Default::default(), self, options())
+        PullService::new(
+            Default::default(),
+            self,
+            Options {
+                check_exclusions: !self.disk.hidden.is_empty(),
+                ..self.execution.unwrap_or_else(options)
+            },
+        )
     }
     fn pull(&self) -> Result<ResultSummary> {
         let result = self
@@ -153,35 +182,38 @@ impl Store for Vault {
         Ok(())
     }
     async fn entry(&self, id: &str) -> Result<Option<Row>> {
-        Ok(self.rows.get(id).cloned())
+        store::query(&self.disk.tables, Query::Entry(id.into())).await
     }
     async fn owner(&self, path: &str) -> Result<Option<Row>> {
-        Ok(self
-            .rows
-            .values()
-            .find(|r| r.path.as_deref() == Some(path))
-            .cloned())
+        store::query(&self.disk.tables, Query::EntryAt(path.into())).await
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>> {
-        self.entry(id).await
+        store::query(&self.disk.tables, Query::Remote(id.into())).await
     }
     async fn remotes(&self) -> Result<Vec<Row>> {
-        Ok(self.rows.values().cloned().collect())
+        store::query(&self.disk.tables, Query::Remotes).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>> {
-        self.entry(id).await
+        store::query(&self.disk.tables, Query::Local(id.into())).await
     }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
-        self.owner(path).await
+        store::query(&self.disk.tables, Query::LocalAt(path.into())).await
     }
-    async fn stored(&self, _: &str) -> Result<Option<StoredEntry>> {
-        Ok(None)
+    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>> {
+        store::query(&self.disk.tables, Query::State(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>> {
-        Ok(self.pending.get(id).cloned())
+        store::query(&self.disk.tables, Query::Dirty(id.into())).await
     }
     async fn mutations(&self) -> Result<Vec<Pending>> {
-        Ok(self.pending.values().cloned().collect())
+        store::query(
+            &self.disk.tables,
+            Query::Pending {
+                limit: None,
+                exclude: vec![],
+            },
+        )
+        .await
     }
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
         self.lookups.borrow_mut().push(ids.to_vec());
@@ -235,7 +267,16 @@ impl Listing for Vault {
         }
         Ok(Metadata {
             path: s.encrypted_metadata.clone(),
-            hash: (!s.deleted).then(|| "hash".into()),
+            hash: (!s.deleted).then(|| {
+                if self.execution.is_some() {
+                    s.blob_id
+                        .as_ref()
+                        .map(|id| disk::hash(&self.disk.blobs[id]))
+                        .unwrap_or_default()
+                } else {
+                    "hash".into()
+                }
+            }),
         })
     }
     async fn progress(&self, p: &Progress) -> Result<()> {
@@ -265,11 +306,11 @@ impl Listing for Vault {
         ]));
         Ok(())
     }
-    async fn hidden(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn hidden(&self, path: &str) -> Result<bool> {
+        Ok(self.disk.hidden.contains(path))
     }
-    fn allowed(&self, _: &str, _: bool) -> Result<bool> {
-        Ok(true)
+    fn allowed(&self, path: &str, deleted: bool) -> Result<bool> {
+        Ok(deleted || !self.denied.contains(path))
     }
     fn managed(&self, path: &str) -> Result<bool> {
         Ok(path.starts_with(".obsidian/"))
@@ -282,11 +323,11 @@ impl Workspace for Vault {
     async fn pending_metadata(&self, p: &Pending) -> Result<Metadata> {
         Ok(Metadata {
             path: p.encrypted_metadata.clone(),
-            hash: Some("local".into()),
+            hash: self.disk.tables.get(&p.entry_id).unwrap().pending_hash,
         })
     }
-    async fn exists(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.disk.files.borrow().contains_key(path))
     }
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
         Ok(crate::rules::LocalTime {
@@ -325,7 +366,7 @@ impl Workspace for Vault {
         assert!(self.reserved.borrow_mut().remove(&slot))
     }
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
-        Ok(self.owner(path).await?.and_then(|r| r.hash))
+        self.disk.hash(path).await
     }
     async fn record(
         &self,
@@ -338,6 +379,9 @@ impl Workspace for Vault {
     async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
         assert!(self.reserved.borrow().contains(&slot));
         let id = &r.state.entry_id;
+        if !matches!(r.content, Content::Download) {
+            return Ok(());
+        }
         self.downloads.borrow_mut().push(id.clone());
         if id == "a" {
             self.first.wait().await
@@ -345,16 +389,25 @@ impl Workspace for Vault {
         if self.fail_content.as_ref() == Some(id) {
             return Err("download".into());
         }
+        if self.execution.is_some() {
+            self.disk.prepare(r);
+        }
         Ok(())
     }
     async fn merge(&self, _: usize, _: &str, _: &Pending, _: &Base) -> Result<Option<Merge>> {
         Ok(None)
     }
     fn policy(&self) -> Result<String> {
-        Ok("conflict-copy".into())
+        Ok(if self.prefer_remote {
+            "prefer-remote"
+        } else {
+            "conflict-copy"
+        }
+        .into())
     }
-    async fn copy(&self, _: usize, _: &str, _: &str) -> Result<()> {
-        panic!("unexpected copy")
+    async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
+        self.disk.copy(from, to);
+        Ok(())
     }
     fn failed(&self, _: &String, _: &[FileEvent]) -> Result<()> {
         Ok(())
@@ -370,7 +423,11 @@ impl Workspace for Vault {
             return Err(self.stale());
         }
         self.applied.borrow_mut().push(app.clone());
-        Ok(AppliedFiles::default())
+        if self.execution.is_some() {
+            execute(&self.disk, app).await
+        } else {
+            Ok(AppliedFiles::default())
+        }
     }
 }
 
@@ -691,12 +748,11 @@ fn marker() -> Marker {
         revision: 1,
     }
 }
-fn owner(id: &str, path: &str, revision: u64) -> Row {
-    Row {
-        entry_id: id.into(),
-        path: Some(path.into()),
-        revision: Some(revision),
-        ..Row::default()
+fn deleted(id: &str, path: &str, seq: u64, revision: u64) -> State {
+    State {
+        deleted: true,
+        blob_id: None,
+        ..at(id, path, seq, revision)
     }
 }
 #[test]
@@ -863,48 +919,39 @@ fn failed_inclusion_keeps_its_revision_floor_until_a_valid_retry() {
 
 #[test]
 fn deferred_tombstone_and_replacement_share_the_same_snapshot() {
-    let deleted = State {
-        deleted: true,
-        blob_id: None,
-        ..at("a", "paper.pdf", 2, 2)
-    };
-    let mut v = Vault::new(vec![
-        page(2, false, vec![deleted.clone()]),
-        page(3, false, vec![at("b", "paper.pdf", 3, 1)]),
-        page(3, false, vec![deleted]),
-    ]);
-    v.rows.insert("a".into(), owner("a", "paper.pdf", 1));
+    let deleted = deleted("a", "paper.pdf", 2, 2);
+    let mut v = Vault::live(
+        vec![
+            page(2, false, vec![deleted.clone()]),
+            page(3, false, vec![at("b", "paper.pdf", 3, 1)]),
+            page(3, false, vec![deleted]),
+        ],
+        &[("b", "replacement")],
+    );
+    v.disk.seed("a", "paper.pdf", 1, Some("old"));
     v.cursor.set(1);
     v.excluded.insert("paper.pdf".into());
     v.pull().unwrap();
     assert_eq!(v.markers.borrow()[0].revision, 2);
+    assert_eq!(v.disk.text("paper.pdf").as_deref(), Some("old"));
     v.excluded.clear();
     assert_eq!(v.pull().unwrap().cursor, 3);
     assert_eq!(v.requests.borrow()[2]["entryIds"], json!(["a"]));
     assert_eq!(v.requests.borrow()[2]["targetCursor"], 3);
     assert!(v.markers.borrow().is_empty());
     assert_eq!(*v.downloads.borrow(), ["b"]);
-    let apps = v.applied.borrow();
-    assert_eq!(apps.len(), 1);
-    let writes = &apps[0].writes;
-    let remove = writes
-        .iter()
-        .position(|w| matches!(w,Write::Remove{path} if path=="paper.pdf"))
-        .unwrap();
-    let install = writes
-        .iter()
-        .position(|w| matches!(w,Write::Install{entry_id} if entry_id=="b"))
-        .unwrap();
-    assert!(remove < install);
-    assert!(writes.iter().any(|w|matches!(w,Write::Upsert{row} if row.entry_id=="a" && row.deleted && row.revision==Some(2))));
-    assert!(writes.iter().any(|w|matches!(w,Write::Upsert{row} if row.entry_id=="b" && !row.deleted && row.path.as_deref()==Some("paper.pdf"))));
+    assert_eq!(v.disk.text("paper.pdf").as_deref(), Some("replacement"));
+    let old = v.disk.state("a");
+    assert_eq!(old["remote"]["deleted"], true);
+    assert_eq!(old["remote"]["revision"], 2);
+    assert_eq!(v.disk.state("b")["local"]["path"], "paper.pdf");
 }
 
 #[test]
 fn crash_after_entry_commit_clears_the_marker_without_replaying_the_write() {
-    let mut v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
+    let v = Vault::new(vec![page(1, false, vec![state("a", 1)])]);
     v.markers.borrow_mut().push(marker());
-    v.rows.insert("a".into(), owner("a", "a.md", 1));
+    v.disk.seed("a", "a.md", 1, None);
     v.pull().unwrap();
     assert!(v.applied.borrow().is_empty());
     assert!(v.markers.borrow().is_empty());
@@ -950,11 +997,11 @@ fn recovery_rejects_stuck_pagination_and_older_snapshots_before_writes() {
 }
 #[test]
 fn recovery_requires_the_current_owner_even_across_batches() {
-    let mut v = Vault::new(vec![
+    let v = Vault::new(vec![
         page(120, false, vec![state("a", 1)]),
         page(120, false, vec![]),
     ]);
-    v.rows.insert("owner".into(), owner("owner", "a.md", 2));
+    v.disk.seed("owner", "a.md", 2, None);
     let mut ids: Vec<_> = (0..100).map(|i| i.to_string()).collect();
     ids.push("a".into());
     ids.rotate_right(1);
@@ -974,22 +1021,12 @@ fn recovery_requires_the_current_owner_even_across_batches() {
 }
 #[test]
 fn pending_owner_is_requeued_before_any_writes() {
-    let mut v = Vault::new(vec![
+    let v = Vault::new(vec![
         page(3, false, vec![state("a", 2)]),
         page(3, false, vec![state("owner", 1)]),
     ]);
-    v.rows.insert("owner".into(), owner("owner", "a.md", 1));
-    v.pending.insert(
-        "owner".into(),
-        Pending {
-            entry_id: "owner".into(),
-            mutation_id: "edit".into(),
-            op: crate::Operation::Upsert,
-            base_revision: 1,
-            blob_id: Some("blob".into()),
-            encrypted_metadata: "a.md".into(),
-        },
-    );
+    v.disk.seed("owner", "a.md", 1, None);
+    v.disk.edit("owner", "a.md", "local", 1);
     assert_eq!(v.recover_ids(&["a"]).unwrap_err(), "owner");
     assert!(v.applied.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
@@ -997,8 +1034,8 @@ fn pending_owner_is_requeued_before_any_writes() {
 #[test]
 fn older_authenticated_revision_is_rejected_in_both_modes() {
     for recovery in [false, true] {
-        let mut v = Vault::new(vec![page(7, false, vec![state("a", 1)])]);
-        v.rows.insert("a".into(), owner("a", "a.md", 5));
+        let v = Vault::new(vec![page(7, false, vec![state("a", 1)])]);
+        v.disk.seed("a", "a.md", 5, None);
         if recovery {
             v.recover_ids(&["a"]).unwrap()
         } else {
@@ -1018,8 +1055,8 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
                 revision,
                 ..state("a", 7)
             };
-            let mut v = Vault::new(vec![page(7, false, vec![incoming])]);
-            v.rows.insert("a".into(), owner("a", "a.md", 5));
+            let v = Vault::new(vec![page(7, false, vec![incoming])]);
+            v.disk.seed("a", "a.md", 5, None);
             if recovery {
                 v.recover_ids(&["a"]).unwrap()
             } else {
@@ -1061,12 +1098,20 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
             at("c", "a.md", 2, 2)
         };
         let last_path = if cycle { "a.md" } else { "d.md" };
-        let mut v = Vault::new(vec![
-            page(3, true, vec![at("a", "b.md", 1, 2), second]),
-            page(3, false, vec![at("b", last_path, 3, 2)]),
-        ]);
+        let v = Vault::live(
+            vec![
+                page(3, true, vec![at("a", "b.md", 1, 2), second]),
+                page(3, false, vec![at("b", last_path, 3, 2)]),
+            ],
+            &[
+                ("a", "new a"),
+                ("b", "new b"),
+                ("c", "new c"),
+                ("filler", "filler"),
+            ],
+        );
         for id in ["a", "b", "c"] {
-            v.rows.insert(id.into(), owner(id, &format!("{id}.md"), 1));
+            v.disk.seed(id, &format!("{id}.md"), 1, Some(id));
         }
         v.next_page.close();
         let service = PullService::new(
@@ -1093,6 +1138,16 @@ fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
         assert_eq!(result.totals.entries_applied, 3);
         assert_eq!(result.totals.files_written, 3);
         assert_eq!(result.totals.conflicts_created, 0);
+        assert_eq!(v.disk.text("b.md").as_deref(), Some("new a"));
+        assert_eq!(v.disk.text(last_path).as_deref(), Some("new b"));
+        assert_eq!(v.disk.state("a")["local"]["path"], "b.md");
+        assert_eq!(v.disk.state("b")["local"]["path"], last_path);
+        if cycle {
+            assert_eq!(v.disk.text("filler.md").as_deref(), Some("filler"));
+        } else {
+            assert_eq!(v.disk.text("a.md").as_deref(), Some("new c"));
+            assert!(v.disk.text("c.md").is_none());
+        }
         let applied = v.applied.borrow();
         let group = applied
             .iter()
@@ -1131,8 +1186,8 @@ fn failed_download_preserves_only_complete_windows_before_the_first_deferred_mov
             page(3, false, vec![last]),
         ]);
         if swap {
-            v.rows.insert("a".into(), owner("a", "a.md", 1));
-            v.rows.insert("b".into(), owner("b", "b.md", 1));
+            v.disk.seed("a", "a.md", 1, None);
+            v.disk.seed("b", "b.md", 1, None);
         }
         v.fail_content = Some("b".into());
         let service = PullService::new(

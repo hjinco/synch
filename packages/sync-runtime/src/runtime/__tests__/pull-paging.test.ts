@@ -2,7 +2,7 @@ import { syncOnce } from "./sync-session";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import type { UserVisibleSyncProgress } from "../../diagnostics/user-visible-status";
@@ -11,7 +11,6 @@ import {
   createPullService,
   createVaultAdapter,
   encryptedBlobs,
-  hashText,
   remotePage,
   remotePages,
   servePage,
@@ -137,42 +136,6 @@ describe("Pull paging", () => {
       "completed:upsert:Folder/note-b.md:1",
     ]);
     expect(suppressionCalls).toEqual([["Folder/note-a.md"], ["Folder/note-b.md"]]);
-  });
-
-  it("skips downloading and writing blobs already applied from an accepted push", async ({ store }) => {
-    const body = "already uploaded locally";
-    const path = "Folder/already-current.md";
-    const blobId = "blob-already-current";
-    const hash = await hashText(body);
-    await store.setCursor(7);
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-current",
-        path,
-        revision: 3,
-        blobId,
-        hash,
-        localMtime: 123,
-        localSize: body.length,
-      }),
-    );
-
-    const adapter = createVaultAdapter({ [path]: body });
-    const session = await remotePage(8, [{ entryId: "entry-current", revision: 3, blobId, path, hash }]);
-    const service = createPullService(store, adapter);
-
-    await service.pullOnce(session);
-    expect(adapter.writes).toEqual([]);
-    expect(adapter.text(path)).toBe(body);
-    expect(await store.getCursor()).toBe(8);
-    expect(await store.getEntryById("entry-current")).toMatchObject({
-      path,
-      revision: 3,
-      blobId,
-      hash,
-      localMtime: 123,
-      localSize: body.length,
-    });
   });
 
   it("writes binary attachments without decoding them as text first", async ({ store }) => {

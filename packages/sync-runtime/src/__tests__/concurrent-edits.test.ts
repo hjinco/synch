@@ -304,42 +304,31 @@ describe("local edits overlapping remote sync", () => {
     expect(await test.store.listDirtyEntries()).toEqual([]);
   });
 
-  it.each([0, 2, 8])(
-    "repairs a write truncated at byte %s and preserves the ambiguous prefix",
-    async (length) => {
-      const test = await fixture("원격 제목\n\noriginal line\n");
-      await test.recordEdit();
-      const merged = "원격 제목\n\nlocal line\n";
-      const partial = encode(merged).slice(0, length);
-      vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {
-        test.adapter.files.set(path, partial);
-        throw new Error("interrupted write");
-      });
-      await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted write");
+  it("round-trips the encrypted merge journal and preserves a partial UTF-8 character", async () => {
+    const test = await fixture("원격 제목\n\noriginal line\n");
+    const { merged, partial } = await interruptMergeWrite(test, "원격 제목\n\nlocal line\n");
 
-      const intent = (await test.store.textMerges.get("note"))!;
-      if (intent.kind === "download") throw new Error("Expected a text merge");
-      const staged = intent.staged!;
-      expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
-        decodeBase64(staged.sourceCiphertext), { blobId: staged.sourceBlobId }))).toBe(test.local);
-      expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
-        decodeBase64(staged.mergedCiphertext), { blobId: intent.mutation.blobId }))).toBe(merged);
-      expect(JSON.stringify(intent)).not.toContain("local line");
+    const intent = (await test.store.textMerges.get("note"))!;
+    if (intent.kind === "download") throw new Error("Expected a text merge");
+    const staged = intent.staged!;
+    expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
+      decodeBase64(staged.sourceCiphertext), { blobId: staged.sourceBlobId }))).toBe(test.local);
+    expect(new TextDecoder().decode(await decryptSyncBlob(TEST_VAULT_KEY,
+      decodeBase64(staged.mergedCiphertext), { blobId: intent.mutation.blobId }))).toBe(merged);
+    expect(JSON.stringify(intent)).not.toContain("local line");
 
-      // A second failure after the recovery copy is written must reuse it.
-      vi.spyOn(test.adapter, "writeText").mockRejectedValueOnce(new Error("retry write"));
-      await expect(test.pull.pullOnce(test.session())).rejects.toThrow("retry write");
-      await test.pull.pullOnce(test.session());
-      await expectMerged(test, merged);
-      const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-      expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
-      expect(await test.store.textMerges.listEntryIds()).toEqual([]);
-    },
-  );
+    await test.pull.pullOnce(test.session());
+    await expectMerged(test, merged);
+    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
+    expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
+    expect(await test.store.textMerges.listEntryIds()).toEqual([]);
+  });
 
-  async function interruptMergeWrite(test: Awaited<ReturnType<typeof fixture>>) {
+  async function interruptMergeWrite(
+    test: Awaited<ReturnType<typeof fixture>>,
+    merged = "Remote title\n\nlocal line\n",
+  ) {
     await test.recordEdit();
-    const merged = "Remote title\n\nlocal line\n";
     const partial = encode(merged).slice(0, 2);
     vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {
       test.adapter.files.set(path, partial);
@@ -374,21 +363,6 @@ describe("local edits overlapping remote sync", () => {
     expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
     expect(staged).toHaveLength(1);
     expect(discarded).toContain(staged[0]);
-  });
-
-  it("rebases an edit saved after a repaired merge was installed without another copy", async () => {
-    const test = await fixture();
-    const { merged, partial } = await interruptMergeWrite(test);
-    // Fail before the remote state lands, so only the journal records the install.
-    failEntryOp(test.store, "applyRemote", new Error("interrupted commit"));
-    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("interrupted commit");
-    expect(test.adapter.text("note.md")).toBe(merged);
-    const edited = merged + "later edit\n";
-    test.adapter.files.set("note.md", encode(edited));
-    await test.pull.pullOnce(test.session());
-    await expectMerged(test, edited);
-    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-    expect(copies.map((path) => test.adapter.bytes(path))).toEqual([partial]);
   });
 
   it("replans when a clean file changes while its download journal captures it", async () => {
@@ -505,25 +479,6 @@ describe("local edits overlapping remote sync", () => {
       baseRevision: 3, hash: await test.deps.contentRuntime.hash(malformed.slice()),
     });
     expect(await test.store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("keeps both versions when a new edit arrived before install was confirmed", async () => {
-    const test = await fixture();
-    await test.recordEdit();
-    const latest = "Replaced with a different text";
-    vi.spyOn(test.adapter, "writeText").mockImplementationOnce(async (path) => {
-      test.adapter.files.set(path, encode(latest));
-      throw new Error("unknown install status");
-    });
-    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("unknown install status");
-    vi.spyOn(test.store.textMerges, "remove").mockRejectedValueOnce(new Error("cleanup interrupted"));
-    await expect(test.pull.pullOnce(test.session())).rejects.toThrow("cleanup interrupted");
-    const first = await test.store.getDirtyEntryMutation("note");
-    await test.pull.pullOnce(test.session());
-    await expectMerged(test, latest);
-    expect(await test.store.getDirtyEntryMutation("note")).toEqual(first);
-    const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
-    expect(copies.map((path) => test.adapter.text(path))).toEqual(["Remote title\n\nlocal line\n"]);
   });
 
   it("keeps the merged copy in a surviving directory when its parent was replaced by a file", async () => {
@@ -814,38 +769,5 @@ describe("local edits overlapping remote sync", () => {
       await hashText("Title\n\nlocal edit 3\n"),
     );
     expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(2);
-  });
-
-  it("does not replay a completed group or consume its newer edit when another group replans", async () => {
-    const test = await fixture();
-    const firstCommit = await remoteCommit({
-      cursor: 89,
-      entryId: "a",
-      blobId: "first",
-      path: "a.txt",
-      text: "first remote",
-    });
-    const firstBlob = await encryptTestBlob("first", encode("first remote"));
-    const download = test.blobClient.downloadBlob.bind(test.blobClient);
-    let edited = false;
-    vi.spyOn(test.blobClient, "downloadBlob").mockImplementation(async (vaultId, blobId) => {
-      if (blobId === "first") return firstBlob;
-      if (!edited) {
-        edited = true;
-        await test.recordEdit("new local a", "a.txt");
-        await test.recordEdit();
-      }
-      return await download(vaultId, blobId);
-    });
-    const service = test.createPull({ prepareConcurrency: 1 });
-    await service.pullOnce(singlePageSession(90, [firstCommit, test.commit]));
-    expect(await test.store.getCursor()).toBe(90);
-    expect(test.adapter.writes.filter((path) => path === "a.txt")).toHaveLength(1);
-    expect(test.adapter.text("a.txt")).toBe("new local a");
-    expect(await test.store.getDirtyEntryMutation("a")).toMatchObject({
-      baseRevision: 1,
-      hash: await hashText("new local a"),
-    });
-    await expectMerged(test);
   });
 });
