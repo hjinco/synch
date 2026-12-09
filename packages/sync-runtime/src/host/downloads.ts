@@ -2,7 +2,7 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import {
-  LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, SyncStateChangedError,
+  LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors,
 } from "../errors";
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
 import { SyncRealtimeError } from "../realtime-contracts";
@@ -90,8 +90,8 @@ export function pullHost(deps: PullDeps, io = vaultIO(deps)) {
     ...io.paths,
     exists: files.exists,
     now: () => (deps.now ?? Date.now)(),
-    retry: (error: unknown) => error instanceof SyncStateChangedError,
-    stale: () => new SyncStateChangedError(),
+    retry: localStateErrors.isStaleLocal,
+    stale: localStateErrors.staleLocal,
     policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
     failed: (error: unknown, files: FileEvent[]) => {
       if (error instanceof LocalFilesChangedError) return;

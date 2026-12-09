@@ -1,3 +1,4 @@
+import { localStateErrors } from "../errors";
 import type { SyncRuntime as WasmSyncRuntime } from "../bindings.js";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
@@ -12,12 +13,13 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { wasmPath } from "../rules/wasm-path";
 import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
-import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
 export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typeof remoteHosts> {
+  staleLocal: typeof localStateErrors.staleLocal;
+  isStaleLocal: typeof localStateErrors.isStaleLocal;
   app: SyncRuntimeDeps;
   scan: ReturnType<typeof scanHost>;
   push: ReturnType<typeof pushHost>;
@@ -26,7 +28,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typ
   rules(): string;
   scanning(active: boolean): void;
   changed(): Error;
-  owners: typeof stateStore;
   registerVaultEvents(): void;
   release(): Promise<void>;
   debounce?: number;
@@ -110,6 +111,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   });
   const io: RuntimeHost = {
     app: deps,
+    ...localStateErrors,
     ...socketIO(deps, () => runtime, client),
     scan, push, pull,
     resolvePath,
@@ -117,7 +119,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
     ...remoteHosts(shared, vault),
-    owners: stateStore,
     registerVaultEvents() {
       deps.changeSource.start({
         handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(events, event, isCurrent),

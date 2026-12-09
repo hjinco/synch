@@ -1,8 +1,8 @@
+import { localStateErrors } from "../errors";
 import type { SyncStore } from "../store/ports";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntime } from "../bindings.js";
 import { socketIO } from "../scheduler/connection";
-import { stateStore } from "../state/coordination";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
@@ -86,8 +86,8 @@ export function testSessionRuntime(
 ): SyncRuntime {
   const runtime: SyncRuntime = new (wasmRuntime().SyncRuntime)({
     app,
+    ...localStateErrors,
     ...socketIO(app, () => runtime, client),
-    owners: stateStore,
     rules: io.rules ?? testSelection().rules,
     scanning() {},
     pull: null,

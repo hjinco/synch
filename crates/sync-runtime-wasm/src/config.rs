@@ -1,4 +1,4 @@
-use crate::coordinator::Io as Owners;
+use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
 use js_sys::{Function, Uint8Array};
 use std::rc::Rc;
@@ -143,7 +143,7 @@ pub(crate) async fn restore(
     let adapter = Adapter {
         epoch: runtime.engine.core.store_epoch(),
         runtime: runtime.clone(),
-        owners: runtime.io.owners(&store)?,
+        owners: runtime.io.owners(&store),
         store,
         io,
         cipher: Default::default(),

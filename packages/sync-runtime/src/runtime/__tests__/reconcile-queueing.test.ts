@@ -3,6 +3,7 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncStateChangedError } from "../../errors";
 import { getLocalStateById } from "../../test-support/entries";
 import { decryptPendingMetadata, putTestBaseBlob, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createRecorder } from "./event-helpers";
 import { createScan, localFile } from "./helpers";
@@ -115,15 +116,17 @@ describe("Reconcile queueing", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
-  it("rebuilds a Rust scan invalidated by a standalone writer on the same store", async ({ store }) => {
+  it.for(["same", "distinct"])("shares scan invalidation by store object identity (%s)", async (kind, { store, onTestFinished }) => {
+    const writer = kind === "same" ? store : createTestSyncStore(await store.readLocalVaultId());
+    if (writer !== store) onTestFinished(() => writer.close());
     const file = localFile("note.md", new Uint8Array([1]));
     const listFiles = vi.fn(async () => [file]);
     listFiles.mockImplementationOnce(async () => {
-      await createRecorder(store).delete(file.path);
+      await createRecorder(writer).delete(file.path);
       return [file];
     });
     await createScan(store, { scanner: { listFiles } }).reconcileOnce();
-    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(listFiles).toHaveBeenCalledTimes(writer === store ? 2 : 1);
     expect(await store.listDirtyEntries()).toHaveLength(1);
   });
 

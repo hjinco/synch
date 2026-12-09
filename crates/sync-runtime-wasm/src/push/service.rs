@@ -150,7 +150,7 @@ struct Adapter<'a> {
     runtime: &'a Run,
     state: &'a sync_runtime::coordinator::Coordinator,
     generation: u64,
-    owners: crate::coordinator::Io,
+    owners: crate::coordinator::Owners,
     store: Store,
     files: Vault,
     uploads: JsUploads,
@@ -161,7 +161,8 @@ struct Adapter<'a> {
 impl Adapter<'_> {
     fn workspace(
         &self,
-    ) -> Workspace<'_, crate::store::Tables, crate::coordinator::Io, Vault, crate::local::Io> {
+    ) -> Workspace<'_, crate::store::Tables, crate::coordinator::Owners, Vault, crate::local::Io>
+    {
         Workspace {
             writer: &self.writer,
             state: self.state,
@@ -535,7 +536,7 @@ impl Io {
                             runtime,
                             state: &state,
                             generation,
-                            owners: runtime.io.owners(&store)?,
+                            owners: runtime.io.owners(&store),
                             files: Vault::new(self.clone(), store.clone().into(), policy),
                             store: store.clone(),
                             uploads,

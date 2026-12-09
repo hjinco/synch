@@ -8,6 +8,11 @@ export class SyncStateChangedError extends Error {
   }
 }
 
+export const localStateErrors = {
+  staleLocal: () => new SyncStateChangedError(),
+  isStaleLocal: (error: unknown) => error instanceof SyncStateChangedError,
+};
+
 export class LocalFilesChangedError extends SyncStateChangedError {
   constructor(readonly paths: string[]) {
     super();

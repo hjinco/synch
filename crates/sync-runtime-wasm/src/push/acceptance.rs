@@ -66,7 +66,7 @@ impl AcceptanceStore for BatchStore<'_> {
 
 pub(super) async fn apply_accepted_push_batch(
     state: &sync_runtime::coordinator::Coordinator,
-    owners: &crate::coordinator::Io,
+    owners: &crate::coordinator::Owners,
     tables: &Tables,
     cipher: &SyncCipher,
     accepted: &[Acknowledgement],

@@ -1,7 +1,7 @@
 use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod scan;
 use crate::rules::path as valid;
-use crate::{connection::Io, coordinator::StateCoordinator, local::encode, scheduler::Run};
+use crate::{connection::Io, local::encode, scheduler::Run};
 use js_sys::{JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
@@ -23,11 +23,6 @@ extern "C" {
     #[wasm_bindgen(extends = crate::store::Tables, typescript_type = "import('./store/ports').SyncStore")]
     #[derive(Clone)]
     pub type Store;
-    #[wasm_bindgen(method, catch)]
-    fn coordinator(
-        this: &crate::connection::Io,
-        store: &Store,
-    ) -> Result<StateCoordinator, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn close(this: &Store) -> Result<(), JsValue>;
 
@@ -68,8 +63,8 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=setStore)]
     pub fn set_store(&self, store: Store) -> Result<(), JsValue> {
         self.assert_open()?;
-        let state = self.run()?.io.coordinator(&store)?;
-        self.engine.set_store(store, state.0);
+        let state = crate::coordinator::for_store(&store);
+        self.engine.set_store(store, state);
         Ok(())
     }
 

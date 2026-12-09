@@ -72,11 +72,6 @@ extern "C" {
     fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=maxFileSizeBytes)]
     pub(crate) fn file_limit(this: &Socket) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn owners(
-        this: &Io,
-        store: &crate::operations::Store,
-    ) -> Result<crate::coordinator::Io, JsValue>;
 
 }
 
@@ -248,7 +243,7 @@ impl connection::Host for Run {
         self.activity(ActivityKind::Local, async |_| {
             let store = self.store()?;
             let state = self.state()?;
-            let owners = self.io.owners(&store)?;
+            let owners = self.io.owners(&store);
             let count = sync_runtime::push::blocked::unblock(
                 &state,
                 &owners,

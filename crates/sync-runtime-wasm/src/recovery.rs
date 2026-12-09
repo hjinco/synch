@@ -299,7 +299,7 @@ impl crate::scheduler::Run {
             .replay(
                 operation,
                 async move |policy| {
-                    let owners = policy.host.io.owners(&store)?;
+                    let owners = policy.host.io.owners(&store);
                     let journals = Journals::new(JsRecovery::new(host, store, policy)?);
                     recover(&state, &owners, &&journals).await
                 },

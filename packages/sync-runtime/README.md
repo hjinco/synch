@@ -8,6 +8,12 @@ application callbacks and reuses the platform adapters across operations.
 
 Rust selects the attached store and active socket for each operation. It
 reads entry tables, deferred files and cursors directly from that store.
+Runtimes attached to the same JavaScript store object share entry and path
+locks. The Wasm adapter uses a WeakMap to identify each object. Rust keeps a
+weak reference to its coordinator so outstanding operations retain their
+locks across detachment without keeping idle queues alive. Separate store
+objects have independent queues even if their vault IDs match.
+
 Detaching and reattaching the same store changes its generation. Rust checks
 the generation during preparation, before sending mutations and before
 applying downloaded files. It also checks the store generation when opening

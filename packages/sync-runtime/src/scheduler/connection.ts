@@ -1,12 +1,10 @@
 import type { SyncRuntimeDeps } from "../host/platform";
-import type { SyncStore } from "../store/ports";
 import { isRemoteVaultUnavailableError, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { SyncRealtimeError, type SyncRealtimeCallbacks, type SyncRealtimeSession } from "../realtime-contracts";
 import type { IsolatedEvents, SyncRuntime } from "../bindings.js";
-import { syncStateCoordinator } from "../state/coordination";
 import { socketCloseError } from "../remote/realtime/socket";
 import type { ErrorKind, Timer } from "./contracts";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
@@ -74,7 +72,6 @@ export function socketIO(
     storage: (session: SyncRealtimeSession | null) => deps.setStorageStatus(session ? {
       storageUsedBytes: session.storageUsedBytes, storageLimitBytes: session.storageLimitBytes,
     } : null),
-    coordinator: (store: SyncStore) => syncStateCoordinator(store).share(),
     offline: () => isOffline(deps.isOffline),
     armed: (timer: Timer) => timers.has(timer),
     timer: (timer: Timer, delay?: number) => timers.set(timer, delay),

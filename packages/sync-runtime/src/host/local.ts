@@ -4,7 +4,7 @@ import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import { keySource } from "../crypto/web-crypto";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
-import { SyncStateChangedError } from "../errors";
+import { localStateErrors } from "../errors";
 import { wasmPath } from "../rules/wasm-path";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
@@ -87,14 +87,14 @@ export function scanHost(deps: ScanDeps) {
   const paths = {
     ...mutationFields,
     ...pathAccess(scanner),
-    stale: () => new SyncStateChangedError(),
+    stale: localStateErrors.staleLocal,
   };
   return {
     options: {
       lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
       concurrency: deps.hashConcurrency,
     },
-    stale: (error: unknown) => error instanceof SyncStateChangedError,
+    stale: localStateErrors.isStaleLocal,
     deleted(paths: string[]) {
       for (const path of paths) {
         deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });

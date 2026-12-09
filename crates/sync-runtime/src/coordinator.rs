@@ -46,6 +46,33 @@ struct State {
     watches: Vec<Weak<RefCell<HashSet<Key>>>>,
 }
 
+/// Keys must identify a store without retaining it. Only attached runtimes and
+/// outstanding operations keep the queues alive, including across reattachment.
+pub struct Coordinators<K>(Vec<(K, Weak<RefCell<State>>)>);
+
+impl<K> Default for Coordinators<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: PartialEq> Coordinators<K> {
+    pub fn for_store(&mut self, key: K) -> Coordinator {
+        self.0.retain(|(_, state)| state.strong_count() != 0);
+        if let Some(state) = self
+            .0
+            .iter()
+            .find(|(id, _)| *id == key)
+            .and_then(|(_, state)| state.upgrade())
+        {
+            return Coordinator(state);
+        }
+        let coordinator = Coordinator::default();
+        self.0.push((key, Rc::downgrade(&coordinator.0)));
+        coordinator
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Coordinator(Rc<RefCell<State>>);
 

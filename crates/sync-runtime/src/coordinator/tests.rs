@@ -162,3 +162,32 @@ fn retry_is_bounded_and_preserves_non_state_errors() {
         assert_eq!(attempts, expected);
     }
 }
+
+#[test]
+fn reattachment_joins_an_outstanding_lock_without_blocking_another_store() {
+    let mut stores = Coordinators::default();
+    let path = keys(&[], &["note.md"]);
+    let first = stores.for_store("vault");
+    let held = lock(&first, &path);
+    drop(first);
+
+    let other = stores.for_store("other");
+    let _independent = lock(&other, &path);
+    let attached = stores.for_store("vault");
+    let mut waiting = Box::pin(attached.acquire(&path, &[]));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    drop(held);
+    drop(waiting.now_or_never().unwrap().unwrap());
+}
+
+#[test]
+fn registry_releases_idle_queues_and_prunes_unused_keys_on_attachment() {
+    let mut stores = Coordinators::default();
+    let first = stores.for_store("first");
+    let weak = Rc::downgrade(&first.0);
+    assert!(first.same_store(&stores.for_store("first")));
+    drop(first);
+    assert!(weak.upgrade().is_none());
+    let _second = stores.for_store("second");
+    assert_eq!(stores.0.len(), 1);
+}
