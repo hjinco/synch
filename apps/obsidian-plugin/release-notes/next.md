@@ -10,6 +10,7 @@
 
 ## Fixed
 
+- If Synch cannot confirm which files should stay deferred, it keeps the affected uploads pending.
 - Sync no longer stops when multiple skipped remote files share the same path, such as a settings file with sync turned off.
 - If you switch vaults or change file selection during recovery, Synch stops before the next write and keeps the unfinished recovery record for the next sync.
 - When you switch vaults, pending file events from the previous vault can no longer queue changes in the new one.

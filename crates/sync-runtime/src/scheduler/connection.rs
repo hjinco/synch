@@ -1,6 +1,6 @@
 mod isolated;
 mod subscriptions;
-use super::{Event, lifecycle};
+use super::{Event, errors, lifecycle};
 use crate::operations::{Operations, queue::SerialQueue};
 pub use isolated::{Events, Isolated, IsolatedSessions, isolated};
 use std::{
@@ -11,6 +11,10 @@ pub use subscriptions::Change;
 use subscriptions::Subscriptions;
 
 const MISMATCH: &str = "Sync was paused because this device's sync history no longer matches the remote vault. To resume syncing, disconnect and reconnect the remote vault in Synch settings.";
+
+fn report<H: Host>(io: &H, error: &H::Error) -> Result<(), H::Error> {
+    errors::respond(io, error, errors::report(io.classify(error)?))
+}
 
 pub trait Socket: Clone {
     type Error: Clone;
@@ -24,7 +28,7 @@ pub trait Socket: Clone {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Host {
+pub trait Host: errors::FailureHost<Self::Error> {
     type Error: Clone;
     type Socket: Socket<Error = Self::Error>;
     type Credentials;
@@ -34,8 +38,6 @@ pub trait Host {
     -> Result<Self::Socket, Self::Error>;
     fn abort(&self);
     fn mismatch(&self, message: &str) -> Self::Error;
-    fn terminal(&self, error: &Self::Error) -> Result<bool, Self::Error>;
-    fn report(&self, error: &Self::Error) -> Result<(), Self::Error>;
     fn state(&self, name: &str) -> Result<(), Self::Error>;
     fn retrying(&self) -> bool;
     fn delays(&self) -> (f64, f64);
@@ -189,10 +191,14 @@ impl<S: Socket> Connections<S> {
                 return Ok(());
             }
             self.detach(io, Reset::Failed)?;
-            if !ops.schedule.borrow().is_current(run) || io.terminal(&error)? {
+            if !ops.schedule.borrow().is_current(run) {
                 return Ok(());
             }
-            io.report(&error)?;
+            let kind = io.classify(&error)?;
+            if let Some(stop) = errors::terminal(kind) {
+                return errors::stop_for(io, &error, stop);
+            }
+            errors::respond(io, &error, errors::report(kind))?;
             self.schedule_retry(ops, io, run)?;
         }
         Ok(())
@@ -241,6 +247,20 @@ impl<S: Socket> Connections<S> {
     pub fn stop<H: Host<Socket = S, Error = S::Error>>(&self, io: &H) -> Result<(), S::Error> {
         self.detach(io, Reset::Stop)
     }
+    pub fn closed<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+        error: Option<&S::Error>,
+    ) -> Result<(), S::Error> {
+        if let Some(error) = error
+            && let Some(stop) = errors::terminal(io.classify(error)?)
+        {
+            return errors::stop_for(io, error, stop);
+        }
+        self.disconnected(ops, io)
+    }
+
     pub fn disconnected<H: Host<Socket = S, Error = S::Error>>(
         &self,
         ops: &Operations,
@@ -287,7 +307,7 @@ impl<S: Socket> Connections<S> {
             Ok(changed) => Ok(changed),
             Err(error) => {
                 if self.current(ops, run, session.epoch) {
-                    io.report(&error)?;
+                    report(io, &error)?;
                 }
                 Ok(false)
             }

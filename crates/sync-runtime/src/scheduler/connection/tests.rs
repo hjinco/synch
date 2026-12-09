@@ -1,4 +1,5 @@
 use super::*;
+use crate::scheduler::errors::{FailureHost, Kind, Stopped};
 use crate::test_support::Gate;
 use futures_util::FutureExt;
 use std::future::pending;
@@ -8,6 +9,7 @@ type Result<T = ()> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 struct Device {
     log: RefCell<Vec<String>>,
+    stopped: Cell<bool>,
     fail_send: Cell<bool>,
     token_gate: Gate,
     open_gate: Gate,
@@ -63,6 +65,60 @@ impl Socket for Rc<Device> {
     }
 }
 
+impl FailureHost<&'static str> for Rc<Device> {
+    fn classify(&self, error: &&'static str) -> Result<Option<Kind>> {
+        Ok(match *error {
+            "paused" => Some(Kind::Paused),
+            "history" => Some(Kind::History),
+            "unavailable" => Some(Kind::Unavailable),
+            _ => None,
+        })
+    }
+    fn stop_active(&self) -> Result<bool> {
+        if self.stopped.replace(true) {
+            return Ok(false);
+        }
+        self.record("stop");
+        Ok(true)
+    }
+    fn surface(&self, error: &&'static str) -> Result {
+        self.record(*error);
+        Ok(())
+    }
+    fn stopped(&self, reason: Stopped<'_, &'static str>) -> Result {
+        let Stopped::Error(stop, _) = reason else {
+            unreachable!()
+        };
+        self.record(stop.name());
+        Ok(())
+    }
+    fn unavailable(&self, _: &&'static str) -> Result {
+        self.record("notice");
+        Ok(())
+    }
+}
+#[test]
+fn terminal_events_notify_once_in_order_without_reconnecting() {
+    for (error, expected) in [
+        ("paused", ["stop", "paused", "sync_paused"]),
+        ("history", ["stop", "history", "sync_history_mismatch"]),
+        (
+            "unavailable",
+            ["stop", "remote_vault_unavailable", "notice"],
+        ),
+    ] {
+        let (ops, links, io) = setup();
+        if error == "paused" {
+            errors::realtime_error(&io, &error).unwrap();
+        }
+        for _ in 0..2 {
+            links.closed(&ops, &io, Some(&error)).unwrap();
+        }
+        assert_eq!(io.take(), expected);
+        assert_eq!(io.retry.get(), None);
+    }
+}
+
 impl Host for Rc<Device> {
     type Error = &'static str;
     type Socket = Self;
@@ -88,13 +144,6 @@ impl Host for Rc<Device> {
     }
     fn mismatch(&self, _: &str) -> Self::Error {
         "mismatch"
-    }
-    fn terminal(&self, _: &&'static str) -> Result<bool> {
-        Ok(false)
-    }
-    fn report(&self, error: &&'static str) -> Result {
-        self.record(*error);
-        Ok(())
     }
     fn state(&self, name: &str) -> Result {
         self.record(name);

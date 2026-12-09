@@ -3,7 +3,7 @@ use crate::push::service::Stale;
 use std::{cell::RefCell, rc::Rc};
 
 #[allow(async_fn_in_trait)]
-pub trait Driver: Control {
+pub trait Driver: Control + errors::FailureHost<Self::Error> {
     type Session;
     async fn connect(&self) -> Result<Option<Self::Session>, Self::Error>;
     async fn pull(&self, session: &Self::Session) -> Result<(), Self::Error>;
@@ -13,7 +13,7 @@ pub trait Driver: Control {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, Self::Error>;
-    async fn quota(&self, run: u64) -> Result<(), Self::Error>;
+    async fn quota(&self) -> Result<(), Self::Error>;
     async fn base(&self, id: &str) -> Result<Option<u64>, Self::Error>;
     async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
     async fn recover(&self, session: &Self::Session, ids: Vec<String>) -> Result<(), Self::Error>;
@@ -93,7 +93,13 @@ async fn batches<D: Driver>(
                 Action::Stop {
                     reason: StopReason::StorageQuotaExceeded,
                 } => {
-                    io.quota(run).await?;
+                    // The quota callback can restart sync or fail. Only stop the
+                    // generation that exceeded the quota, even on callback failure.
+                    let result = io.quota().await;
+                    if current() && io.stop_active()? {
+                        io.stopped(errors::Stopped::Quota)?;
+                    }
+                    result?;
                     return Ok(true);
                 }
             };
@@ -116,9 +122,7 @@ async fn batches<D: Driver>(
 }
 
 pub trait Runtime: Driver {
-    fn terminal(&self, error: &Self::Error) -> Result<bool, Self::Error>;
     fn priority(&self, error: &Self::Error) -> Result<Option<Vec<String>>, Self::Error>;
-    fn report(&self, error: &Self::Error) -> Result<(), Self::Error>;
     fn retry(&self, retry: Retry) -> Result<(), Self::Error>;
 }
 
@@ -137,15 +141,19 @@ pub fn drain<D: Runtime>(
             Ok(true) => return Ok(()),
             Ok(false) => true,
             Err(error) => {
-                if !current() || io.terminal(&error)? {
+                if !current() {
                     return Ok(());
+                }
+                let kind = io.classify(&error)?;
+                if let Some(stop) = errors::terminal(kind) {
+                    return errors::stop_for(io, &error, stop);
                 }
                 let priority = io.priority(&error)?;
                 if !current() {
                     return Ok(());
                 }
                 schedule.borrow_mut().requeue(priority);
-                io.report(&error)?;
+                errors::respond(io, &error, errors::report_sync(kind))?;
                 false
             }
         };

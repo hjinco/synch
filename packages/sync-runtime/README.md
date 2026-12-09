@@ -42,6 +42,13 @@ queues and attached store. It schedules work, resolves conflicts, recovers
 interrupted writes and decides when to advance the
 [sync cursor](../../docs/sync-cursor-checkpointing.md).
 
+The Rust scheduler decides when to stop, reconnect and notify the app.
+The Wasm adapter preserves the original JavaScript error for callbacks.
+If a quota callback restarts sync, the old run cannot stop the new one.
+
+Before admitting uploads, Rust checks that the store returned one deferred
+file result per requested ID. A count mismatch leaves that batch pending.
+
 TypeScript supplies vault access, storage, cryptography, networking and UI
 callbacks. Rust queues uploads and downloads independently and adjusts
 concurrency from completed requests. The Wasm adapter checks HTTP status and

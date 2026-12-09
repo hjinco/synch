@@ -176,12 +176,6 @@ impl Adapter<'_> {
     fn io(&self) -> &Io {
         &self.files.io
     }
-
-    /// Whether each entry has a deferred-file marker.
-    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
-        let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;
-        Ok(found.into_iter().map(|marker| marker.is_some()).collect())
-    }
 }
 
 impl Upload for Adapter<'_> {
@@ -291,14 +285,19 @@ impl QueueIo for Adapter<'_> {
     fn memory_waiting(&self) -> Result<bool, JsValue> {
         Ok(self.uploads.context.cache.budget.pending() != 0)
     }
-    async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
-        Ok(self.markers(&[id.to_owned()]).await?.first() == Some(&true))
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
+        let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;
+        Ok(found.into_iter().map(|marker| marker.is_some()).collect())
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Rc<File>)>, JsValue> {
         let row: Option<Value> = self.store.query(Query::Dirty(id.into())).await?;
         row.map(File::candidate).transpose()
     }
-    async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<Rc<File>>, JsValue> {
+    async fn page(
+        &self,
+        ids: Vec<String>,
+        limit: usize,
+    ) -> Result<Vec<(Candidate, Rc<File>)>, JsValue> {
         let limit = Some(u32::try_from(limit).unwrap_or(u32::MAX));
         let rows: Vec<Value> = self
             .store
@@ -307,26 +306,7 @@ impl QueueIo for Adapter<'_> {
                 exclude: ids,
             })
             .await?;
-        let entries = rows
-            .iter()
-            .map(|row| from_value::<String>(&row["entryId"]))
-            .collect::<Result<Vec<_>, _>>()?;
-        let found = if entries.is_empty() {
-            vec![]
-        } else {
-            self.markers(&entries).await?
-        };
-        Ok(Page {
-            rows: rows
-                .into_iter()
-                .map(File::candidate)
-                .collect::<Result<_, _>>()?,
-            deferred: entries
-                .into_iter()
-                .zip(found)
-                .filter_map(|(id, deferred)| deferred.then_some(id))
-                .collect(),
-        })
+        rows.into_iter().map(File::candidate).collect()
     }
     fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
         let timer = PendingTimer(self.io().timer(ms));
@@ -334,14 +314,11 @@ impl QueueIo for Adapter<'_> {
             let _ = JsFuture::from(timer.0.done()).await;
         })
     }
-    async fn reconcile(&self, files: &[Rc<File>]) -> Result<bool, JsValue> {
-        self.runtime.clone().reconcile()?.await?;
-        for file in files {
-            if self.store.current(file.input()?.request()).await?.is_some() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    async fn reconcile(&self) -> Result<(), JsValue> {
+        self.runtime.clone().reconcile()?.await.map(drop)
+    }
+    async fn still_pending(&self, file: &Rc<File>) -> Result<bool, JsValue> {
+        Ok(self.store.current(file.input()?.request()).await?.is_some())
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
         self.store.checkpoint(cursor as f64).await

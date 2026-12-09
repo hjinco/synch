@@ -1,6 +1,6 @@
 use crate::{
     connection::{Io, Socket, start},
-    local::{decode, encode},
+    local::decode,
     operations::{Engine, SyncRuntime},
 };
 use js_sys::Promise;
@@ -210,14 +210,8 @@ impl Driver for Run {
         })
         .await
     }
-    async fn quota(&self, run: u64) -> Result<(), JsValue> {
-        let result = self.quota_exceeded().await;
-        if self.engine.core.schedule.borrow().is_current(run) {
-            self.stop(true)?;
-            let reason = encode(&serde_json::json!({"type": "storage_quota_exceeded"}))?;
-            self.app.send(self.app.terminal_stop(), &reason)?;
-        }
-        result
+    async fn quota(&self) -> Result<(), JsValue> {
+        self.quota_exceeded().await
     }
     async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
         let pending: Option<sync_runtime::mutation::Pending> = self
@@ -241,14 +235,8 @@ impl Driver for Run {
     }
 }
 impl scheduler::Runtime for Run {
-    fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
-        self.stops(error)
-    }
     fn priority(&self, error: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
         decode(self.io.priority(error)?)
-    }
-    fn report(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.report_with(error, sync_runtime::scheduler::errors::report_sync)
     }
     fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
         self.publish(Notice::RetryScheduled(retry))

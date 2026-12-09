@@ -9,7 +9,7 @@ use isolated::IsolatedEvents;
 pub(crate) use isolated::Lifetimes;
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
-use sync_runtime::scheduler::errors::{self, Kind, Response, Stop};
+use sync_runtime::scheduler::errors::{self, Kind, Stopped};
 use sync_runtime::scheduler::{Control, Timer};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -108,58 +108,31 @@ impl connection::Socket for Socket {
     }
 }
 
-impl Run {
-    fn terminate(&self, stop: Stop, error: &JsValue) -> Result<(), JsValue> {
-        if !self.engine.core.schedule.borrow().active() {
-            return Ok(());
-        }
-        self.stop(true)?;
-        if stop.surfaces() {
-            self.app.error(error, "auto_sync")?;
-        }
-        self.app
-            .send(self.app.terminal_stop(), &reason(stop, error)?)?;
-        if stop == Stop::Unavailable {
-            self.app.send(self.app.unavailable(), error)?;
-        }
-        Ok(())
-    }
-
-    fn kind(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
+impl errors::FailureHost<JsValue> for Run {
+    fn classify(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
         decode(self.io.classify(error)?)
     }
-
-    pub(crate) fn respond(&self, error: &JsValue, response: Response) -> Result<(), JsValue> {
-        match response {
-            Response::Stop(stop) => self.terminate(stop, error),
-            Response::Ignore => Ok(()),
-            Response::Surface => self.app.error(error, "auto_sync"),
-        }
+    fn stop_active(&self) -> Result<bool, JsValue> {
+        self.engine.stop_if_active(self)
     }
-
-    pub(crate) fn stops(&self, error: &JsValue) -> Result<bool, JsValue> {
-        let Some(stop) = errors::terminal(self.kind(error)?) else {
-            return Ok(false);
+    fn surface(&self, error: &JsValue) -> Result<(), JsValue> {
+        self.app.error(error, "auto_sync")
+    }
+    fn stopped(&self, stop: Stopped<'_, JsValue>) -> Result<(), JsValue> {
+        let reason = js_sys::Object::new();
+        let (name, error) = match stop {
+            Stopped::Error(stop, error) => (stop.name(), Some(error)),
+            Stopped::Quota => ("storage_quota_exceeded", None),
         };
-        self.terminate(stop, error)?;
-        Ok(true)
+        js_sys::Reflect::set(&reason, &"type".into(), &name.into())?;
+        if let Some(error) = error {
+            js_sys::Reflect::set(&reason, &"error".into(), error)?;
+        }
+        self.app.send(self.app.terminal_stop(), &reason)
     }
-
-    pub(crate) fn report_with(
-        &self,
-        error: &JsValue,
-        policy: fn(Option<Kind>) -> Response,
-    ) -> Result<(), JsValue> {
-        self.respond(error, policy(self.kind(error)?))
+    fn unavailable(&self, error: &JsValue) -> Result<(), JsValue> {
+        self.app.send(self.app.unavailable(), error)
     }
-}
-
-/// The terminal reason the host receives.
-fn reason(stop: Stop, error: &JsValue) -> Result<JsValue, JsValue> {
-    let reason = js_sys::Object::new();
-    js_sys::Reflect::set(&reason, &"type".into(), &stop.name().into())?;
-    js_sys::Reflect::set(&reason, &"error".into(), error)?;
-    Ok(reason.into())
 }
 
 pub(crate) struct Credentials {
@@ -202,12 +175,6 @@ impl connection::Host for Run {
     }
     fn mismatch(&self, message: &str) -> JsValue {
         self.io.mismatch(message)
-    }
-    fn terminal(&self, error: &JsValue) -> Result<bool, JsValue> {
-        self.stops(error)
-    }
-    fn report(&self, error: &JsValue) -> Result<(), JsValue> {
-        self.report_with(error, errors::report)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
         self.publish(
@@ -318,10 +285,11 @@ impl SyncRuntime {
         #[wasm_bindgen(unchecked_param_type = "Error | undefined")] error: JsValue,
     ) -> Result<(), JsValue> {
         let run = self.run()?;
-        if error.is_undefined() || !run.stops(&error)? {
-            self.engine.links.disconnected(&self.engine.core, &run)?;
-        }
-        Ok(())
+        self.engine.links.closed(
+            &self.engine.core,
+            &run,
+            (!error.is_undefined()).then_some(&error),
+        )
     }
     /// An error the realtime session raised.
     #[wasm_bindgen(js_name=realtimeError)]
@@ -329,7 +297,7 @@ impl SyncRuntime {
         &self,
         #[wasm_bindgen(unchecked_param_type = "unknown")] error: JsValue,
     ) -> Result<(), JsValue> {
-        self.run()?.report_with(&error, errors::realtime)
+        errors::realtime_error(&self.run()?, &error)
     }
     #[wasm_bindgen(getter,js_name=watchingStorage)]
     pub fn watching_storage(&self) -> bool {

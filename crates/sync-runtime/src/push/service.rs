@@ -51,7 +51,7 @@ impl Outcome {
     }
 }
 
-pub struct Page<F> {
+struct Page<F> {
     pub rows: Vec<(Candidate, F)>,
     pub deferred: Vec<String>,
 }
@@ -106,35 +106,67 @@ pub trait Commit: Upload {
 pub trait QueueIo: Upload {
     fn interrupted(&self) -> Result<bool, Self::Error>;
     fn memory_waiting(&self) -> Result<bool, Self::Error>;
-    async fn deferred(&self, id: &str) -> Result<bool, Self::Error>;
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Self::File)>, Self::Error>;
-    async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<Self::File>, Self::Error>;
-    async fn read(
+    async fn page(
         &self,
-        priority: bool,
-        ids: Vec<String>,
+        exclude: Vec<String>,
         limit: usize,
-    ) -> Result<Page<Self::File>, Self::Error> {
-        if !priority {
-            return self.page(ids, limit).await;
-        }
+    ) -> Result<Vec<(Candidate, Self::File)>, Self::Error>;
+    fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()>;
+    async fn reconcile(&self) -> Result<(), Self::Error>;
+    async fn still_pending(&self, file: &Self::File) -> Result<bool, Self::Error>;
+    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+    fn stalled(&self) -> Self::Error;
+}
+
+// Marker positions correspond to the requested IDs. A short reply cannot
+// establish that the remaining files are eligible for upload.
+async fn markers<I: QueueIo>(io: &I, ids: &[String]) -> Result<Vec<bool>, I::Error> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let flags = io.markers(ids).await?;
+    if flags.len() != ids.len() {
+        return Err(I::invalid(
+            "Deferred file lookup returned the wrong number of entries",
+        ));
+    }
+    Ok(flags)
+}
+
+async fn read<I: QueueIo>(
+    io: &I,
+    priority: bool,
+    ids: Vec<String>,
+    limit: usize,
+) -> Result<Page<I::File>, I::Error> {
+    if priority {
         let mut rows = vec![];
         for id in ids {
-            if !self.deferred(&id).await?
-                && let Some(row) = self.pending(&id).await?
+            if !markers(io, std::slice::from_ref(&id)).await?[0]
+                && let Some(row) = io.pending(&id).await?
             {
                 rows.push(row);
             }
         }
-        Ok(Page {
+        return Ok(Page {
             rows,
             deferred: vec![],
-        })
+        });
     }
-    fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()>;
-    async fn reconcile(&self, restored: &[Self::File]) -> Result<bool, Self::Error>;
-    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
-    fn stalled(&self) -> Self::Error;
+    let rows = io.page(ids, limit).await?;
+    let entries: Vec<_> = rows
+        .iter()
+        .map(|(candidate, _)| candidate.entry_id.clone())
+        .collect();
+    let flags = markers(io, &entries).await?;
+    let deferred = entries
+        .into_iter()
+        .zip(flags)
+        .filter_map(|(id, skip)| skip.then_some(id))
+        .collect();
+    Ok(Page { rows, deferred })
 }
 
 mod batch;
@@ -291,7 +323,7 @@ impl PushService {
                             (d.ids(), d.limit())
                         };
                         let page = workers
-                            .during(io.read(step == Step::Priority, ids, limit))
+                            .during(read(io, step == Step::Priority, ids, limit))
                             .await?;
                         if workers.failure.is_some() {
                             continue;
@@ -346,8 +378,11 @@ impl PushService {
                     }
                     Step::Drain => workers.drain().await,
                     Step::Reconcile => {
-                        if !io.reconcile(&restored).await? {
-                            return Err(io.stalled());
+                        io.reconcile().await?;
+                        for file in &restored {
+                            if io.still_pending(file).await? {
+                                return Err(io.stalled());
+                            }
                         }
                     }
                     Step::Checkpoint => {

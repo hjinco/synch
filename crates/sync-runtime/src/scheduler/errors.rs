@@ -89,6 +89,50 @@ pub fn realtime(kind: Option<Kind>) -> Response {
     }
 }
 
+/// Preserve the original platform error when notifying callers. Quota exhaustion
+/// is a server result and has no exception attached.
+pub enum Stopped<'a, E> {
+    Error(Stop, &'a E),
+    Quota,
+}
+
+pub trait FailureHost<E> {
+    fn classify(&self, error: &E) -> Result<Option<Kind>, E>;
+    /// Stop all sessions before invoking callbacks. Return false if already stopped.
+    fn stop_active(&self) -> Result<bool, E>;
+    fn surface(&self, error: &E) -> Result<(), E>;
+    fn stopped(&self, reason: Stopped<'_, E>) -> Result<(), E>;
+    fn unavailable(&self, error: &E) -> Result<(), E>;
+}
+
+/// A terminal error consumes the event even if a previous callback already
+/// stopped the run. A subsequent socket close must not schedule a reconnect.
+pub(super) fn stop_for<E>(io: &impl FailureHost<E>, error: &E, stop: Stop) -> Result<(), E> {
+    if !io.stop_active()? {
+        return Ok(());
+    }
+    if stop.surfaces() {
+        io.surface(error)?;
+    }
+    io.stopped(Stopped::Error(stop, error))?;
+    if stop == Stop::Unavailable {
+        io.unavailable(error)?;
+    }
+    Ok(())
+}
+
+pub(super) fn respond<E>(io: &impl FailureHost<E>, error: &E, response: Response) -> Result<(), E> {
+    match response {
+        Response::Stop(stop) => stop_for(io, error, stop),
+        Response::Ignore => Ok(()),
+        Response::Surface => io.surface(error),
+    }
+}
+
+pub fn realtime_error<E>(io: &impl FailureHost<E>, error: &E) -> Result<(), E> {
+    respond(io, error, realtime(io.classify(error)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -61,7 +61,7 @@ impl<S: Socket> Connections<S> {
     ) -> Result<(), S::Error> {
         let epoch = self.epoch.get();
         if let Err(e) = socket.storage(enabled) {
-            return io.report(&e);
+            return report(io, &e);
         }
         if enabled && self.epoch.get() == epoch && self.watches.storage.get() {
             io.storage(Some(socket))?;
@@ -87,7 +87,7 @@ impl<S: Socket> Connections<S> {
         }
         let epoch = self.epoch.get();
         if let Err(e) = socket.watch(ids.as_deref()) {
-            return io.report(&e);
+            return report(io, &e);
         }
         // Only a successful send on this socket replaces the last watch.
         if self.epoch.get() == epoch {
@@ -142,7 +142,7 @@ impl<S: Socket> Connections<S> {
                 };
                 let epoch = self.epoch.get();
                 if let Err(e) = socket.publish(update) {
-                    return io.report(&e);
+                    return report(io, &e);
                 }
                 if self.epoch.get() == epoch {
                     w.cleared.set(update.is_none());

@@ -132,6 +132,14 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         self.links.stop(host)
     }
 
+    pub fn stop_if_active<H: SessionHost<S>>(&self, host: &H) -> Result<bool, S::Error> {
+        if !self.core.schedule.borrow().active() {
+            return Ok(false);
+        }
+        self.stop(host, true)?;
+        Ok(true)
+    }
+
     pub fn shutdown<H: SessionHost<S>, R: AsyncFnOnce() -> Result<(), S::Error>>(
         self: Rc<Self>,
         host: H,

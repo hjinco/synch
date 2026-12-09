@@ -41,6 +41,8 @@ struct Vault<'a> {
     cursor: Cell<u64>,
     interrupt: Cell<bool>,
     deferred: Option<usize>,
+    missing_marker: bool,
+    keep_restored: bool,
     pressure: bool,
     gap: u64,
     reject: Option<usize>,
@@ -197,8 +199,15 @@ impl QueueIo for Vault<'_> {
     fn memory_waiting(&self) -> Result<bool, String> {
         Ok(self.pressure)
     }
-    async fn deferred(&self, id: &str) -> Result<bool, String> {
-        Ok(self.deferred.is_some_and(|n| id == n.to_string()))
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, String> {
+        assert!(!ids.is_empty());
+        if self.missing_marker {
+            return Ok(vec![]);
+        }
+        Ok(ids
+            .iter()
+            .map(|id| self.deferred.is_some_and(|n| id == &n.to_string()))
+            .collect())
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, usize)>, String> {
         self.read.wait().await;
@@ -213,7 +222,11 @@ impl QueueIo for Vault<'_> {
             )
         }))
     }
-    async fn page(&self, ids: Vec<String>, limit: usize) -> Result<Page<usize>, String> {
+    async fn page(
+        &self,
+        ids: Vec<String>,
+        limit: usize,
+    ) -> Result<Vec<(Candidate, usize)>, String> {
         self.read.wait().await;
         let rows = self
             .pending
@@ -232,19 +245,22 @@ impl QueueIo for Vault<'_> {
                 )
             })
             .collect();
-        Ok(Page {
-            rows,
-            deferred: self.deferred.map(|id| id.to_string()).into_iter().collect(),
-        })
+        Ok(rows)
     }
     fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()> {
         assert_eq!(ms, 100);
         self.timer.wait().boxed_local()
     }
-    async fn reconcile(&self, restored: &[usize]) -> Result<bool, String> {
+    async fn reconcile(&self) -> Result<(), String> {
         assert!(self.owned.borrow().is_empty());
-        assert_eq!(restored, [self.restored.unwrap()]);
-        Ok(true)
+        if !self.keep_restored {
+            self.pending.borrow_mut().remove(&self.restored.unwrap());
+        }
+        Ok(())
+    }
+    async fn still_pending(&self, file: &usize) -> Result<bool, String> {
+        assert_eq!(Some(*file), self.restored);
+        Ok(self.pending.borrow().contains(file))
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), String> {
         assert!(self.owned.borrow().is_empty());
@@ -642,4 +658,38 @@ fn wrong_or_unsafe_revision_fails_before_cache_or_store_effects() {
         assert_eq!(v.cursor.get(), 0);
         assert!(v.owned.borrow().is_empty());
     }
+}
+
+#[test]
+fn incomplete_marker_lookup_never_admits_priority_or_ordinary_uploads() {
+    for priority in [vec![], vec!["0".into()]] {
+        let v = Vault {
+            missing_marker: true,
+            ..Vault::new(1)
+        };
+        let result = PushService::new(0, priority, None)
+            .push_pending(&v)
+            .now_or_never()
+            .unwrap();
+        assert_eq!(
+            result.err().unwrap(),
+            "Deferred file lookup returned the wrong number of entries"
+        );
+        assert!(v.opened.borrow().is_empty());
+        assert!(v.sent.borrow().is_empty());
+        assert_eq!(*v.pending.borrow(), BTreeSet::from([0]));
+    }
+}
+
+#[test]
+fn restored_delete_stalls_if_the_scan_leaves_the_same_mutation_pending() {
+    let v = Vault {
+        restored: Some(0),
+        keep_restored: true,
+        ..Vault::new(1)
+    };
+    assert_eq!(v.run().now_or_never().unwrap().err().unwrap(), "stalled");
+    assert!(v.sent.borrow().is_empty());
+    assert_eq!(*v.pending.borrow(), BTreeSet::from([0]));
+    assert_eq!(v.cursor.get(), 0);
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::scheduler::errors::{FailureHost, Kind, Stopped};
 use crate::{
     scheduler::{Driver, Event, PushResult, Retry},
     test_support::Gate,
@@ -86,6 +87,24 @@ impl Control for Host {
         self.log(error)
     }
 }
+impl FailureHost<&'static str> for Host {
+    fn classify(&self, _: &&'static str) -> Result<Option<Kind>> {
+        Ok(None)
+    }
+    fn stop_active(&self) -> Result<bool> {
+        unreachable!()
+    }
+    fn surface(&self, error: &&'static str) -> Result<()> {
+        self.log(error);
+        Ok(())
+    }
+    fn stopped(&self, _: Stopped<'_, &'static str>) -> Result<()> {
+        unreachable!()
+    }
+    fn unavailable(&self, _: &&'static str) -> Result<()> {
+        unreachable!()
+    }
+}
 impl Driver for Host {
     type Session = ();
     async fn connect(&self) -> Result<Option<()>> {
@@ -110,7 +129,7 @@ impl Driver for Host {
             Ok(PushResult::default())
         }
     }
-    async fn quota(&self, _: u64) -> Result {
+    async fn quota(&self) -> Result {
         unreachable!()
     }
     async fn base(&self, _: &str) -> Result<Option<u64>> {
@@ -127,15 +146,8 @@ impl Driver for Host {
     }
 }
 impl Runtime for Host {
-    fn terminal(&self, _: &&'static str) -> Result<bool> {
-        Ok(false)
-    }
     fn priority(&self, _: &&'static str) -> Result<Option<Vec<String>>> {
         Ok(None)
-    }
-    fn report(&self, error: &&'static str) -> Result {
-        self.log(error);
-        Ok(())
     }
     fn retry(&self, retry: Retry) -> Result {
         self.retries

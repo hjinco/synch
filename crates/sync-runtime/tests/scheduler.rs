@@ -145,6 +145,7 @@ mod driver {
     use super::*;
     use futures_util::FutureExt;
     use std::cell::{Cell, RefCell};
+    use sync_runtime::scheduler::errors::{FailureHost, Kind, Stopped};
     use sync_runtime::{
         operations::Operations,
         push::service::Stale,
@@ -164,6 +165,8 @@ mod driver {
         pause: Cell<bool>,
         calls: RefCell<Vec<&'static str>>,
         restart: Cell<bool>,
+        restart_in_quota: Cell<bool>,
+        fail_quota: Cell<bool>,
         resolved: Cell<bool>,
         can_resolve: Cell<bool>,
         resolve_on_pull: Cell<bool>,
@@ -220,6 +223,27 @@ mod driver {
             panic!("unexpected scan error")
         }
     }
+    impl FailureHost<&'static str> for Host {
+        fn classify(&self, _: &&'static str) -> Result<Option<Kind>> {
+            Ok(None)
+        }
+        fn stop_active(&self) -> Result<bool> {
+            self.ops.stop_sync(self);
+            Ok(true)
+        }
+        fn surface(&self, error: &&'static str) -> Result<()> {
+            self.calls.borrow_mut().push(error);
+            Ok(())
+        }
+        fn stopped(&self, reason: Stopped<'_, &'static str>) -> Result<()> {
+            assert!(matches!(reason, Stopped::Quota));
+            self.calls.borrow_mut().push("stopped");
+            Ok(())
+        }
+        fn unavailable(&self, _: &&'static str) -> Result<()> {
+            unreachable!()
+        }
+    }
     impl Driver for Host {
         type Session = ();
         async fn connect(&self) -> Result<Option<()>> {
@@ -263,9 +287,15 @@ mod driver {
             }
             Ok(self.results.borrow_mut().pop_front().unwrap_or_else(stale))
         }
-        async fn quota(&self, _: u64) -> Result<()> {
+        async fn quota(&self) -> Result<()> {
             self.calls.borrow_mut().push("quota");
-            self.ops.stop_sync(self);
+            if self.restart_in_quota.get() {
+                self.ops.stop_sync(self);
+                self.live();
+            }
+            if self.fail_quota.get() {
+                return Err("quota callback failed");
+            }
             Ok(())
         }
         async fn base(&self, _: &str) -> Result<Option<u64>> {
@@ -288,15 +318,8 @@ mod driver {
         }
     }
     impl Runtime for Host {
-        fn terminal(&self, _: &&'static str) -> Result<bool> {
-            Ok(false)
-        }
         fn priority(&self, error: &&'static str) -> Result<Option<Vec<String>>> {
             Ok((*error == "dependency").then(|| vec!["owner".into()]))
-        }
-        fn report(&self, error: &&'static str) -> Result<()> {
-            self.calls.borrow_mut().push(error);
-            Ok(())
         }
         fn retry(&self, retry: Retry) -> Result<()> {
             self.retries
@@ -541,6 +564,25 @@ mod driver {
         assert_eq!(joined.now_or_never(), Some(Ok(())));
         assert_eq!(h.calls.borrow().last(), Some(&"idle"));
         assert!(!h.ops.sync_busy());
+    }
+
+    #[test]
+    fn failed_quota_callback_only_stops_the_original_run() {
+        for restart in [false, true] {
+            let h = Host::default();
+            h.live();
+            h.restart_in_quota.set(restart);
+            h.fail_quota.set(true);
+            h.results.borrow_mut().push_back(PushResult {
+                stop_reason: Some(StopReason::StorageQuotaExceeded),
+                ..Default::default()
+            });
+            h.run();
+            assert!(h.calls.borrow().contains(&"quota"));
+            assert_eq!(h.calls.borrow().contains(&"stopped"), !restart);
+            assert_eq!(h.ops.schedule.borrow().active(), restart);
+            assert!(!h.armed(Timer::SyncRetry));
+        }
     }
 
     #[test]
