@@ -1,7 +1,7 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
-import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { syncedEntry } from "../../test-support/fixtures/sync";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
 import {
@@ -148,41 +148,5 @@ describe("Pull path operations", () => {
       localSize: null,
     });
     expect(suppressionCalls).toEqual([["Old/path.md", "New/path.md"]]);
-  });
-
-  it("applies path swaps as one dependency batch", async ({ store }) => {
-    const adapter = createVaultAdapter({ "Folder/a.md": "old a", "Folder/b.md": "old b" });
-    const suppressionCalls: string[][] = [];
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("a"), blobId: "blob-a-old", hash: await hashText("old a") }),
-    );
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("b"), blobId: "blob-b-old", hash: await hashText("old b") }),
-    );
-
-    const { session, blobClient } = await servePage(3, [
-      {
-        cursor: 2,
-        entryId: "entry-a",
-        revision: 2,
-        blobId: "blob-a-new",
-        path: "Folder/b.md",
-        body: "new a",
-      },
-      { entryId: "entry-b", revision: 2, blobId: "blob-b-new", path: "Folder/a.md", body: "new b" },
-    ]);
-
-    const service = createPullService(store, adapter, {
-      eventGate: createEventGate(suppressionCalls),
-      blobClient,
-    });
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(3);
-    expect(adapter.text("Folder/a.md")).toBe("new b");
-    expect(adapter.text("Folder/b.md")).toBe("new a");
-    expect((await store.getEntryById("entry-a"))?.path).toBe("Folder/b.md");
-    expect((await store.getEntryById("entry-b"))?.path).toBe("Folder/a.md");
-    expect(suppressionCalls).toEqual([["Folder/a.md", "Folder/b.md"]]);
   });
 });

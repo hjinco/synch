@@ -24,10 +24,13 @@ fn tombstones_bypass_portability_but_respect_protected_paths() {
 
 #[test]
 fn local_exclusion_and_remote_eligibility_are_independent() {
-    let rules = rules();
+    let mut rules = rules();
     let private = rules.select("Private/a.md", false);
     assert!(private.excluded_by_device && !private.included && private.accept_remote);
     assert!(rules.select("Private2/a.md", false).included);
+    rules.file_rules.excluded_folders.clear();
+    let included = rules.select("Private/a.md", false);
+    assert!(included.included && !included.excluded_by_device && included.accept_remote);
     assert!(rules.select(".assets/사진.PNG", false).included);
     let config = rules.select(".settings/plugins/example/data.json", false);
     assert!(

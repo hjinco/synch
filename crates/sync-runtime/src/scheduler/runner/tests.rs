@@ -170,9 +170,24 @@ fn setup() -> (Operations, Host) {
 }
 
 #[test]
+fn repeated_local_changes_schedule_one_push_without_a_pull() {
+    let (ops, io) = setup();
+    assert!(!ops.sync_busy());
+    for _ in 0..2 {
+        ops.notify_local(&io).unwrap();
+        assert_eq!(io.delay(Timer::Push), Some(100.));
+        assert!(io.calls.borrow().is_empty());
+    }
+    io.timer(Timer::Push, None);
+    run(ops.push_due(&io));
+    assert_eq!(io.calls.take(), ["push", "idle"]);
+    assert!(!ops.sync_busy());
+    assert!(!io.armed(Timer::Push));
+}
+
+#[test]
 fn a_pull_waits_to_report_idle_until_the_debounced_push_finishes() {
     let (ops, io) = setup();
-    ops.notify_local(&io).unwrap();
     ops.notify_local(&io).unwrap();
     assert_eq!(io.delay(Timer::Push), Some(100.));
     run(ops.request_pull(&io));

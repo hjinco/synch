@@ -160,8 +160,18 @@ fn deleted_preview_uses_the_authenticated_path_and_hash_after_tied_pages() {
 #[test]
 fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
     let vault = vault();
+    let host = Host::default();
+    host.pages.borrow_mut().extend([
+        Page {
+            versions: vec![deletion()],
+            ..history("a", Some(cursor("z")))
+        },
+        history("a", None),
+    ]);
+    let missing = run(latest(&host, "a")).unwrap();
+    assert!(missing.is_none());
     for v in [
-        None,
+        missing,
         Some(deletion()),
         Some(Version {
             blob_id: None,
@@ -177,8 +187,8 @@ fn unavailable_previews_keep_the_fallback_and_any_known_version_details() {
         let row = serde_json::to_value(result).unwrap();
         assert_eq!(row["status"], "unavailable");
         assert_eq!(row["path"], "fallback.md");
-        assert_eq!(row["reason"], json!(known.then_some("manual")));
-        assert_eq!(row["capturedAt"], json!(known.then_some(10.0)));
+        assert_eq!(row.get("reason"), Some(&json!(known.then_some("manual"))));
+        assert_eq!(row.get("capturedAt"), Some(&json!(known.then_some(10.0))));
         assert!(!row["message"].as_str().unwrap().is_empty());
     }
 }

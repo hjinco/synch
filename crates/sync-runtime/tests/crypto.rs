@@ -272,6 +272,21 @@ fn reproduces_the_large_v2_blob() {
 }
 
 #[test]
+fn rejects_changed_blob_headers_before_decrypting() {
+    let vectors = vectors();
+    let cipher = Cipher::new(NativeCrypto, secret(&vectors));
+    let case = &vectors.blobs[0];
+    for (offset, value) in [(0, 0), (4, 3)] {
+        let mut wire = decode(&case.envelope_base64);
+        wire[offset] = value;
+        assert!(matches!(
+            block_on(cipher.decrypt_blob(&wire, &case.blob_id)),
+            Err(Error::Format(_))
+        ));
+    }
+}
+
+#[test]
 fn rejects_invalid_blobs() {
     let vectors = vectors();
     let cipher = Cipher::new(NativeCrypto, secret(&vectors));

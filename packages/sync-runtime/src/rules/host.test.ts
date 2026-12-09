@@ -54,6 +54,20 @@ it("passes current file and configuration settings to Wasm", () => {
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
 });
 
+it("reads updated device rules from the host on the same runtime", () => {
+  const fileRules = { ...rules.fileRules, excludedFolders: ["Private"] };
+  const vaultConfigRules = { ...rules.vaultConfigRules, enabled: true, mainSettings: true };
+  const runtime = testSessionRuntime({
+    rules: () => JSON.stringify({ configDir: ".settings", fileRules, vaultConfigRules }),
+  });
+  expect(runtime.shouldSyncPath("Private/a.md")).toBe(false);
+  expect(runtime.shouldSyncPath(".settings/app.json")).toBe(true);
+  fileRules.excludedFolders.length = 0;
+  vaultConfigRules.enabled = false;
+  expect(runtime.shouldSyncPath("Private/a.md")).toBe(true);
+  expect(runtime.shouldSyncPath(".settings/app.json")).toBe(false);
+});
+
 it("reserves the configured directory only when checking managed paths", () => {
   expect(isReservedSyncPath(".custom/app.json", ".custom")).toBe(true);
   expect(isReservedSyncPath(".custom/app.json")).toBe(false);

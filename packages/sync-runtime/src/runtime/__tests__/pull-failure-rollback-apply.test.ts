@@ -1,5 +1,4 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { failEntryOp } from "../../test-support/memory/entry-ops";
 import { it } from "../../test-support/memory/store-test";
 import { SyncEventGate } from "../../vault/event-gate";
@@ -19,13 +18,13 @@ const localBody = "Title\n\nlocal line\n";
 const cleanMerge = "Remote title\n\noriginal line\n";
 const mergedBody = "Remote title\n\nlocal line\n";
 
-async function pendingMerge(store: SyncStore, remoteBody: string) {
+async function pendingMerge(store: SyncStore) {
   const localHash = await hashText(localBody);
   const adapter = createVaultAdapter({ [path]: localBody });
   await seedPendingEdit(store, "Title\n\noriginal line\n", localHash, { path, mutationId: "mutation-note" });
   const change = { entryId: "entry-note", revision: 3, blobId: "blob-remote", path };
-  const { session, blobClient } = await servePage(3, [{ ...change, body: remoteBody }]);
-  const replay = () => remotePage(3, [{ ...change, text: remoteBody }]);
+  const { session, blobClient } = await servePage(3, [{ ...change, body: cleanMerge }]);
+  const replay = () => remotePage(3, [{ ...change, text: cleanMerge }]);
   return { adapter, localHash, session, blobClient, replay };
 }
 
@@ -44,37 +43,19 @@ async function expectOriginalPendingEdit(store: SyncStore, localHash: string) {
   });
 }
 
-function failWriteAt(adapter: ReturnType<typeof createVaultAdapter>, target: string, reason: string) {
-  const write = adapter.writeText.bind(adapter);
-  vi.spyOn(adapter, "writeText").mockImplementation(async (path, body) => {
-    if (path === target) throw new Error(reason);
-    await write(path, body);
-  });
-}
-
 describe("Pull failure rollback: apply", () => {
-  it.each(["clean-merge", "prefer-remote"] as const)(
-    "keeps the pending edit when applying %s fails",
-    async (mode) => {
-      const store = createTestSyncStore();
-      const remoteBody = mode === "prefer-remote" ? "Title\n\nremote line\n" : cleanMerge;
-      const { adapter, localHash, session, blobClient } = await pendingMerge(store, remoteBody);
-      failWriteAt(adapter, path, "simulated merge write failure");
-      const service = createPullService(store, adapter, {
-        getConflictPolicy: () => (mode === "prefer-remote" ? "prefer-remote" : "conflict-copy"),
-        blobClient,
-      });
+  it("keeps the pending edit when the host fails to write a clean merge", async ({ store }) => {
+    const { adapter, localHash, session, blobClient } = await pendingMerge(store);
+    vi.spyOn(adapter, "writeText").mockRejectedValueOnce(new Error("simulated merge write failure"));
+    const service = createPullService(store, adapter, { blobClient });
 
-      await expect(service.pullOnce(session)).rejects.toThrow("simulated merge write failure");
-      expect(adapter.text(path)).toBe(localBody);
-      await expectOriginalPendingEdit(store, localHash);
-
-      await store.close();
-    },
-  );
+    await expect(service.pullOnce(session)).rejects.toThrow("simulated merge write failure");
+    expect(adapter.text(path)).toBe(localBody);
+    await expectOriginalPendingEdit(store, localHash);
+  });
 
   it("restores the full blocked mutation and releases file suppression when rebasing fails", async ({ store }) => {
-    const { adapter, localHash, session, blobClient } = await pendingMerge(store, cleanMerge);
+    const { adapter, localHash, session, blobClient } = await pendingMerge(store);
     const previous = await store.getDirtyEntryMutation("entry-note");
     if (!previous) throw new Error("Missing pending edit");
     await markEntryDirty(store, {
@@ -99,7 +80,7 @@ describe("Pull failure rollback: apply", () => {
   });
 
   it("restores the original pending edit even if reporting the failure throws", async ({ store }) => {
-    const { adapter, localHash, session, blobClient, replay } = await pendingMerge(store, cleanMerge);
+    const { adapter, localHash, session, blobClient, replay } = await pendingMerge(store);
     failEntryOp(store, "markDirty", new Error("rebase failed"));
     const service = createPullService(store, adapter, {
       blobClient,

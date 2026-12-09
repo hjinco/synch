@@ -489,6 +489,8 @@ fn pressure_flushes_without_timer_and_failed_commit_releases_before_join() {
     v.first.open();
     assert_eq!(run.now_or_never().unwrap().err().unwrap(), "disconnected");
     assert_eq!(*v.released.borrow(), [1, 0]);
+    assert!(v.owned.borrow().is_empty());
+    assert_eq!(*v.pending.borrow(), BTreeSet::from([0, 1]));
     assert_eq!(v.cursor.get(), 0);
 }
 

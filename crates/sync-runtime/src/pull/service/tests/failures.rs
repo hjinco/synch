@@ -2,21 +2,21 @@ use super::*;
 use crate::store::fixture::apply;
 
 #[test]
-fn failed_install_restores_the_entire_blocked_edit_and_releases_suppression() {
-    for notify in [false, true] {
-        let mut v = Vault::live(
-            vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
-            &[("a", "remote")],
-        );
+fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
+    for (blocked, notify) in [(false, false), (true, false), (true, true)] {
+        let incoming = || page(2, false, vec![at("a", "note.md", 2, 2)]);
+        let mut v = Vault::live(vec![incoming(), incoming()], &[("a", "remote")]);
         v.prefer_remote = true;
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
-        let mut dirty = v.disk.state("a")["dirty"].clone();
-        dirty["status"] = json!("blocked");
-        dirty["blockedReason"] = json!("file_too_large");
-        dirty["blockedEncryptedSizeBytes"] = json!(2048);
-        dirty["blockedMaxFileSizeBytes"] = json!(1024);
-        apply(&v.disk.tables, json!({"markDirty":{"mutation":dirty}})).unwrap();
+        if blocked {
+            let mut dirty = v.disk.state("a")["dirty"].clone();
+            dirty["status"] = json!("blocked");
+            dirty["blockedReason"] = json!("file_too_large");
+            dirty["blockedEncryptedSizeBytes"] = json!(2048);
+            dirty["blockedMaxFileSizeBytes"] = json!(1024);
+            apply(&v.disk.tables, json!({"markDirty":{"mutation":dirty}})).unwrap();
+        }
         let before = v.disk.state("a");
         v.disk.fail_write.set(Some("note.md"));
         v.disk.fail_notify.set(notify);
@@ -28,6 +28,14 @@ fn failed_install_restores_the_entire_blocked_edit_and_releases_suppression() {
         assert!(!v.disk.suppressed.get());
         assert!(v.disk.invalidated.get());
         assert_eq!(v.cursor.get(), 0);
+
+        v.disk.fail_notify.set(false);
+        assert_eq!(v.pull().unwrap().cursor, 2);
+        assert_eq!(v.disk.text("note.md").as_deref(), Some("remote"));
+        let after = v.disk.state("a");
+        assert_eq!(after["remote"]["revision"], 2);
+        assert!(after["dirty"].is_null());
+        assert!(!v.disk.suppressed.get());
     }
 }
 

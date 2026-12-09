@@ -105,47 +105,29 @@ it("publishes a byte-preserving merge before consulting the fallback conflict po
   expect(await getRemoteStateById(store, file.entryId)).toMatchObject({ revision: 4, blobId, hash });
 });
 
-const encode = (value: string) => new TextEncoder().encode(value);
-for (const policy of [undefined, "conflict-copy", "prefer-remote"] as const) {
-  it.for([
-    { path: "Folder/note.md", base: encode("one\n"), local: encode("local\n"), remote: encode("remote\n") },
-    {
-      path: "Folder/image.png",
-      base: Uint8Array.of(0, 1, 2, 3),
-      local: Uint8Array.of(0, 1, 9, 3),
-      remote: Uint8Array.of(0, 8, 2, 3),
-    },
-  ])(
-    "applies " + (policy ?? "default") + " conflict policy to $path",
-    async ({ path, base, local, remote }, { store }) => {
-      const vault = createVaultAdapter({ [path]: local });
-      await seedPendingEdit(store, base, await hashBytes(local), { entryId: "file", path });
-      const hash = await hashBytes(remote);
-      const { errors, conflict } = await syncPage(
-        store,
-        vault,
-        3,
-        [{ entryId: "file", path, revision: 3, blobId: "remote", hash }],
-        { binary: { remote }, policy },
-      );
-      expect(errors).toEqual([]);
-      expect(vault.bytes(path)).toEqual(remote);
-      const copies = vault.conflictPaths();
-      expect(copies).toHaveLength(policy === "prefer-remote" ? 0 : 1);
-      if (copies.length) expect(vault.bytes(copies[0]!)).toEqual(local);
-      expect(conflict).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          entryId: "file",
-          reason: "local_pending_mutation",
-          originalPath: path,
-          conflictPath: copies[0] ?? null,
-        }),
-      );
-      expect(await getRemoteStateById(store, "file")).toMatchObject({ revision: 3, blobId: "remote", hash });
-      expect(await store.listDirtyEntries()).toEqual([]);
-    },
-  );
-}
+it.for([undefined, "prefer-remote"] as const)(
+  "reports the conflict path through Wasm for policy %s",
+  async (policy, { store }) => {
+    const path = "Folder/image.png";
+    const local = Uint8Array.of(0, 255, 9, 3);
+    const remote = Uint8Array.of(0, 8, 254, 3);
+    const vault = createVaultAdapter({ [path]: local });
+    await seedPendingEdit(store, Uint8Array.of(0, 1, 2, 3), await hashBytes(local), { entryId: "file", path });
+    const { errors, conflict } = await syncPage(
+      store, vault, 3,
+      [{ entryId: "file", path, revision: 3, blobId: "remote", hash: await hashBytes(remote) }],
+      { binary: { remote }, policy },
+    );
+    expect(errors).toEqual([]);
+    expect(vault.bytes(path)).toEqual(remote);
+    const copies = vault.conflictPaths();
+    expect(copies).toHaveLength(policy === "prefer-remote" ? 0 : 1);
+    if (copies.length) expect(vault.bytes(copies[0]!)).toEqual(local);
+    expect(conflict).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      entryId: "file", reason: "local_pending_mutation", originalPath: path, conflictPath: copies[0] ?? null,
+    }));
+  },
+);
 
 it("falls back on dense edits without retaining large line buffers in Wasm", async ({ store }) => {
   const { initSync, wasmBase64 } = await import("../../bindings.js");

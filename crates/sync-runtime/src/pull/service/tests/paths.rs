@@ -128,6 +128,8 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
         let row = v.disk.state("a");
         assert!(row["dirty"].is_null());
         assert_eq!(row["remote"]["revision"], 3);
+        assert_eq!(row["remote"]["blobId"], "a");
+        assert_eq!(row["remote"]["hash"], disk::hash(b"remote"));
         if path == SHARED && live != "remote" {
             let events = v.disk.conflicts.borrow();
             assert_eq!(events.len(), 1);
@@ -149,6 +151,36 @@ fn pending_content_uses_live_bytes_and_respects_the_conflict_policy() {
                     .any(|w| matches!(w, Write::Verify { .. }))
             );
         }
+    }
+}
+
+#[test]
+fn binary_conflicts_preserve_exact_bytes_under_the_selected_policy() {
+    let path = "image.png";
+    let local = "\0\x01\x09\x03";
+    let remote = [0, 8, 0xff, 3];
+    for prefer in [false, true] {
+        let mut v = Vault::live(vec![page(3, false, vec![at("a", path, 3, 3)])], &[]);
+        v.disk.blobs.insert("a".into(), remote.to_vec());
+        v.prefer_remote = prefer;
+        v.disk.seed("a", path, 2, Some("\0\x01\x02\x03"));
+        v.disk.edit("a", path, local, 2);
+        assert_eq!(v.pull().unwrap().cursor, 3);
+        let events = v.disk.conflicts.borrow();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.entry_id, "a");
+        assert_eq!(event.original_path, path);
+        assert_eq!(event.reason, "local_pending_mutation");
+        let copy = "image.sync-conflict-20260102-030405.png";
+        assert_eq!(event.conflict_path.as_deref(), (!prefer).then_some(copy));
+        assert_eq!(v.disk.text(copy).as_deref(), (!prefer).then_some(local));
+        assert_eq!(v.disk.files.borrow()[path], remote);
+        let row = v.disk.state("a");
+        assert!(row["dirty"].is_null());
+        assert_eq!(row["remote"]["revision"], 3);
+        assert_eq!(row["remote"]["blobId"], "a");
+        assert_eq!(row["remote"]["hash"], disk::hash(&remote));
     }
 }
 
@@ -342,6 +374,43 @@ fn tombstones_remove_tracked_files_even_when_live_writes_are_denied() {
     assert_eq!(v.pull().unwrap().cursor, 2);
     assert!(v.disk.text(path).is_none());
     assert_eq!(v.disk.state("a")["remote"]["deleted"], true);
+}
+
+#[test]
+fn a_path_swap_installs_both_owners_in_one_group() {
+    let v = Vault::live(
+        vec![page(
+            3,
+            false,
+            vec![
+                State {
+                    blob_id: Some("new-a".into()),
+                    ..at("a", "b.md", 2, 2)
+                },
+                State {
+                    blob_id: Some("new-b".into()),
+                    ..at("b", "a.md", 3, 2)
+                },
+            ],
+        )],
+        &[("new-a", "new a"), ("new-b", "new b")],
+    );
+    v.disk.seed("a", "a.md", 1, Some("old a"));
+    v.disk.seed("b", "b.md", 1, Some("old b"));
+    assert_eq!(v.pull().unwrap().cursor, 3);
+    assert_eq!(v.applied.borrow().len(), 1);
+    assert_eq!(v.applied.borrow()[0].suppress, ["a.md", "b.md"]);
+    for (id, path, body) in [("a", "b.md", "new a"), ("b", "a.md", "new b")] {
+        assert_eq!(v.disk.text(path).as_deref(), Some(body));
+        let row = v.disk.state(id);
+        assert_eq!(row["local"]["path"], path);
+        assert_eq!(row["remote"]["path"], path);
+        assert_eq!(row["remote"]["revision"], 2);
+        assert_eq!(row["remote"]["blobId"], format!("new-{id}"));
+        assert!(row["dirty"].is_null());
+    }
+    assert!(v.disk.conflicts.borrow().is_empty());
+    assert!(!v.disk.suppressed.get());
 }
 
 #[test]

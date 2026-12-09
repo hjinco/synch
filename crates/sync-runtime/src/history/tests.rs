@@ -263,6 +263,12 @@ fn purge_requires_one_matching_reply_per_entry_in_order() {
     let accepted = |id: &str| PurgeReply::Accepted {
         entry_id: id.into(),
     };
+    for replies in [vec![], vec![accepted("other")]] {
+        assert_eq!(
+            purged(&entries[..1], Some(replies)).err(),
+            Some("Purge results do not match the submitted entries.")
+        );
+    }
     assert!(purged(&entries, None).is_err());
     assert!(purged(&entries, Some(vec![])).is_err());
     assert!(purged(&entries, Some(vec![accepted("a")])).is_err());

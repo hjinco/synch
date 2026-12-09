@@ -76,12 +76,12 @@ describe("Push drain: limits", () => {
     expect(uploadBlob).not.toHaveBeenCalled();
   });
 
-  it.for(["file_too_large", ""])("maps a non-quota HTTP 413 to a blocked file (%s)", async (code, { store }) => {
+  it("records a blocked file when the host returns HTTP 413 without a code", async ({ store }) => {
     const bytes = encodeUtf8("server rejected body");
     await queueNewFile(store, "upload", bytes);
     const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
     session.maxFileSizeBytes = 0;
-    const uploadBlob = vi.fn(async () => { throw new SyncBlobUploadError(413, code, "payload too large"); });
+    const uploadBlob = vi.fn(async () => { throw new SyncBlobUploadError(413, "", "payload too large"); });
     const onBlockedSyncFilesChange = vi.fn();
     await createPushService(store, {
       fileReader: readFiles({ "Folder/upload.md": bytes }), blobClient: { uploadBlob }, onBlockedSyncFilesChange,

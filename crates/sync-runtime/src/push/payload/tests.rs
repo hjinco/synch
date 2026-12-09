@@ -187,7 +187,9 @@ fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
         Uploaded::rejection(413, "quota_exceeded"),
         Some(Uploaded::Quota)
     );
-    assert_eq!(Uploaded::rejection(413, ""), Some(Uploaded::TooLarge));
+    for code in ["", "file_too_large"] {
+        assert_eq!(Uploaded::rejection(413, code), Some(Uploaded::TooLarge));
+    }
     assert_eq!(Uploaded::rejection(503, "quota_exceeded"), None);
 }
 

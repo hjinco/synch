@@ -57,7 +57,7 @@ describe("Reconcile queueing", () => {
     });
   });
 
-  it("queues new files and server-backed deletes from a local snapshot", async ({ store }) => {
+  it("persists decryptable scan mutations and reports the deleted path", async ({ store }) => {
     await store.upsertEntry(
       syncedEntry({ ...testFile("deleted"), revision: 2, blobId: "blob-old", hash: "old-hash" }),
     );
@@ -76,15 +76,11 @@ describe("Reconcile queueing", () => {
     });
 
     const pending = await store.listDirtyEntries();
-    expect(pending).toHaveLength(2);
-    expect(pending.map((item) => item.op).sort()).toEqual(["delete", "upsert"]);
     const upsertMutation = pending.find((item) => item.op === "upsert");
     await expect(decryptPendingMetadata(upsertMutation)).resolves.toEqual({
       path: "Folder/new.md",
       hash: await hashBytes(encodeUtf8("new body")),
     });
-    expect(upsertMutation?.blobId).toEqual(expect.any(String));
-    expect(upsertMutation?.hash).toBe(await hashBytes(encodeUtf8("new body")));
     const deleteMutation = pending.find((item) => item.op === "delete");
     await expect(decryptPendingMetadata(deleteMutation)).resolves.toEqual({
       path: "Folder/deleted.md",

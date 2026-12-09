@@ -212,6 +212,33 @@ fn sparse_hashes_keep_their_file_handles_across_listing_batches() {
 }
 
 #[test]
+fn a_new_file_and_an_unrelated_missing_owner_queue_separate_mutations() {
+    let mut deleted = entry("old", "deleted.md", 2);
+    deleted.local.as_mut().unwrap().hash = Some("different".into());
+    deleted.remote.as_mut().unwrap().hash = Some("different".into());
+    let v = vault(&["new.md"], vec![deleted]);
+    let result = run(&v);
+    assert_eq!(result.files_scanned, 1);
+    assert_eq!(result.files_queued_for_upsert, 1);
+    assert_eq!(result.queued_deletes, ["deleted.md"]);
+    let updates = v.log.updates.borrow();
+    assert_eq!(updates.len(), 2);
+    let new = &updates[0]["dirty"];
+    assert_eq!(new["op"], "upsert");
+    assert_eq!(new["hash"], "same");
+    assert!(new["blobId"].is_string());
+    let delete = &updates[1]["dirty"];
+    assert_eq!(delete["entryId"], "old");
+    assert_eq!(delete["op"], "delete");
+    assert_eq!(delete["baseRevision"], 2);
+    let seals = v.log.seals.borrow();
+    assert_eq!(seals[0][0], "new.md");
+    assert_eq!(seals[0][1], "same");
+    assert_eq!(seals[1][0], "deleted.md");
+    assert!(seals[1][1].is_null());
+}
+
+#[test]
 fn exact_owners_win_and_equal_hash_renames_follow_listing_order() {
     let mut v = vault(
         &["owned.md", "new.md", "new.png", "other"],

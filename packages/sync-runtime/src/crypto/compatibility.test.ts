@@ -70,11 +70,9 @@ describe("sync format compatibility with 48f0f650", () => {
       .toBe(envelopeSha256);
   });
 
-  it.each([
-    { revision: 2 }, { op: "delete" as const }, { blobId: null }, { entryId: "another" },
-  ])("rejects a changed metadata binding %o", async change => {
+  it("rejects a changed metadata revision through WebCrypto", async () => {
     await expect(decryptSyncMetadata(key, JSON.stringify(upsert.envelope), {
-      ...upsert.context, ...change,
+      ...upsert.context, revision: upsert.context.revision + 1,
     })).rejects.toThrow();
   });
 

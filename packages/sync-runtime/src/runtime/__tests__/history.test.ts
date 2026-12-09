@@ -175,18 +175,6 @@ describe("Version history", () => {
     expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it.for([
-    { results: [] },
-    { results: [{ status: "accepted" as const, entryId: "other" }] },
-  ])("rejects incomplete or mismatched purge confirmations (%o)", async (reply, { store }) => {
-    const session = testSession({
-      purgeDeletedEntries: async () => reply,
-    });
-    const service = createService(store, { session });
-    await expect(service.purgeDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
-      .rejects.toThrow("Purge results do not match");
-  });
-
   it("purges deleted entries through the realtime session", async ({ store }) => {
     const purgeDeletedEntries = vi.fn(async () => ({
       results: [
@@ -353,19 +341,6 @@ describe("Version history", () => {
     });
     expect(listEntryVersions).toHaveBeenNthCalledWith(1, expect.objectContaining({ before: null }));
     expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
-  });
-
-  it("returns unavailable preview when a deleted file has no upsert version", async ({ store }) => {
-    const session = testSession({ listEntryVersions: deletedHistory() });
-    const service = createService(store, { session });
-
-    await expect(service.previewDeletedEntry("entry-deleted", "Folder/deleted.md")).resolves.toMatchObject({
-      status: "unavailable",
-      path: "Folder/deleted.md",
-      reason: null,
-      capturedAt: null,
-      message: expect.any(String),
-    });
   });
 
   it("rejects active preview when the downloaded blob hash mismatches metadata", async ({ store }) => {

@@ -42,7 +42,7 @@ describe("SyncRuntime local changes", () => {
     expect(sync.callbacks).toHaveLength(1);
   });
 
-  it("debounces local changes into a single push", async ({ sync }) => {
+  it("counts the JavaScript debounce timer as in-flight work until the session pushes", async ({ sync }) => {
     useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 100 });
