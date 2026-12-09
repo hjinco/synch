@@ -21,6 +21,15 @@ export class Activities {
     readonly idle: boolean;
 }
 
+export class BlobTransfers {
+    free(): void;
+    [Symbol.dispose](): void;
+    dispose(): Promise<void>;
+    download(work: () => Promise<Uint8Array>): Promise<Uint8Array>;
+    constructor();
+    upload(work: () => Promise<number>): Promise<void>;
+}
+
 export class ByteBudget {
     free(): void;
     [Symbol.dispose](): void;
@@ -229,15 +238,6 @@ export class SyncRuntime {
     readonly watchingStorage: boolean;
 }
 
-export class TransferLane {
-    free(): void;
-    [Symbol.dispose](): void;
-    admit(now: number, active: number, queued: number): number;
-    failed(now: number, error: unknown): void;
-    constructor();
-    succeeded(bytes: number, duration: number): void;
-}
-
 /**
  * Names a conflict copy beside `path` using the host's local time. `taken`
  * reports whether a candidate is unavailable and may claim it on disk.
@@ -311,6 +311,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_activities_free: (a: number, b: number) => void;
+    readonly __wbg_blobtransfers_free: (a: number, b: number) => void;
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
     readonly __wbg_contentreservation_free: (a: number, b: number) => void;
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
@@ -322,13 +323,16 @@ export interface InitOutput {
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
-    readonly __wbg_transferlane_free: (a: number, b: number) => void;
     readonly activities_begin: (a: number, b: number) => number;
     readonly activities_finish: (a: number, b: number) => unknown;
     readonly activities_idle: (a: number) => number;
     readonly activities_new: () => number;
     readonly activities_report: (a: number, b: number, c: unknown) => number;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
+    readonly blobtransfers_dispose: (a: number) => unknown;
+    readonly blobtransfers_download: (a: number, b: unknown) => unknown;
+    readonly blobtransfers_new: () => number;
+    readonly blobtransfers_upload: (a: number, b: unknown) => unknown;
     readonly bytebudget_acquire: (a: number, b: number, c: number) => [number, number, number];
     readonly bytebudget_cancelWaiters: (a: number) => void;
     readonly bytebudget_new: (a: number) => [number, number, number];
@@ -477,10 +481,6 @@ export interface InitOutput {
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitSync: (a: number) => [number, number, number];
     readonly syncruntime_watchingStorage: (a: number) => number;
-    readonly transferlane_admit: (a: number, b: number, c: number, d: number) => number;
-    readonly transferlane_failed: (a: number, b: number, c: unknown) => void;
-    readonly transferlane_new: () => number;
-    readonly transferlane_succeeded: (a: number, b: number, c: number) => void;
     readonly uploadedBytes: (a: number, b: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;

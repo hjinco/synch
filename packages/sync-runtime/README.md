@@ -12,7 +12,9 @@ interrupted writes and decides when to advance the
 [sync cursor](../../docs/sync-cursor-checkpointing.md).
 
 TypeScript supplies vault access, storage, cryptography, networking and UI
-callbacks. Call `dispose()` to stop the session and drain pending work.
+callbacks. Rust queues uploads and downloads independently and adjusts
+concurrency from completed requests. On shutdown it rejects queued transfers
+and waits for admitted requests to settle. Call `dispose()` to stop the session and drain pending work.
 The caller can then close the store with `closeStore()` or take it back with
 `detachStore()`.
 

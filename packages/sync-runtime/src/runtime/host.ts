@@ -8,7 +8,6 @@ import { configIO } from "../host/remote";
 import { bindPush } from "../host/uploads";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
-import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { wasmPath } from "../rules/wasm-path";
 import { historyIO, socketIO, type HistoryIO } from "../scheduler/connection";
@@ -58,7 +57,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   }
   const notifyLocalChange = () => runtime.notifyLocalChange();
 
-  const transfers = new TransferScheduler();
+  const blobClient = new SyncBlobClient(deps.authorizedRequests);
   const eventGate = new SyncEventGate();
   const rules = () => JSON.stringify({
     fileRules: deps.getSyncFileRules(),
@@ -93,7 +92,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     getSyncToken: () => deps.getSyncToken(),
     contentRuntime: content,
     diagnostics: deps.diagnostics,
-    blobClient: new SyncBlobClient(deps.authorizedRequests, transfers),
+    blobClient,
     onConflict: (event: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0]) => deps.notifySyncConflict(event),
     eventGate,
     areSameFilePaths,
@@ -175,7 +174,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     },
     async release() {
       try {
-        await transfers.dispose();
+        await blobClient.dispose();
       } finally {
         if (ownsContent) await content.dispose();
       }

@@ -3,26 +3,28 @@ import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transpor
 import { toArrayBuffer } from "@synch/vault-crypto";
 import { wasmRuntime } from "../../wasm";
 import type { TransferLog } from "../../diagnostics/types";
-import type { TransferScheduler, TransferDirection, TransferResult } from "./transfer-scheduler";
 
 function blobPath(vaultId: string, blobId: string): string {
   return `/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
 }
 
 export class SyncBlobClient {
-  constructor(
-    private readonly requestClient: AuthorizedRequests,
-    private readonly transfers: TransferScheduler,
-  ) {}
+  private readonly transfers = new (wasmRuntime().BlobTransfers)();
 
-  async uploadBlob(
+  constructor(private readonly requestClient: AuthorizedRequests) {}
+
+  dispose(): Promise<void> {
+    return this.transfers.dispose();
+  }
+
+  uploadBlob(
     vaultId: string,
     blobId: string,
     bytes: Uint8Array,
     transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<void> {
-    return await this.schedule("upload", transfer, async () => {
+    const upload = async () => {
       const response = await this.requestClient.request({
         beforeRequest,
         path: blobPath(vaultId, blobId),
@@ -40,32 +42,25 @@ export class SyncBlobClient {
           extractErrorMessage(response.json) || `blob upload failed with status ${response.status}`,
         );
       }
-      return { value: undefined, bytes: transferred };
-    });
+      return transferred;
+    };
+    return this.transfers.upload(transfer ? () => transfer.run("upload", upload) : upload);
   }
 
-  async downloadBlob(
+  downloadBlob(
     vaultId: string,
     blobId: string,
     transfer?: TransferLog,
     beforeRequest?: () => void,
   ): Promise<Uint8Array> {
-    return await this.schedule("download", transfer, async () => {
+    const download = async () => {
       const response = await this.requestClient.request({
         beforeRequest,
         path: blobPath(vaultId, blobId),
       });
-      const bytes = this.readDownloadResponse(response);
-      return { value: bytes, bytes: bytes.byteLength };
-    });
-  }
-
-  private schedule<T>(
-    direction: TransferDirection,
-    transfer: TransferLog | undefined,
-    work: () => Promise<TransferResult<T>>,
-  ): Promise<T> {
-    return this.transfers.run(direction, () => transfer ? transfer.run(direction, work) : work());
+      return this.readDownloadResponse(response);
+    };
+    return this.transfers.download(transfer ? () => transfer.run("download", download) : download);
   }
 
   private readDownloadResponse(response: HttpResponseLike): Uint8Array {

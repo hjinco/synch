@@ -1,4 +1,5 @@
 use super::*;
+use Direction::{Download, Upload};
 
 fn sample(rate: f64, latency: f64) -> Sample {
     Sample { rate, latency }
@@ -76,7 +77,7 @@ fn idle_abandons_probes_and_repeated_changes_stay_in_bounds() {
 
 // Complete each wave together, then release its slots one at a time as the
 // host's promise callbacks run. No wall clock or network is involved.
-fn batch(lane: &mut TransferLane, now: &mut f64) -> usize {
+fn batch(lane: &mut Admission, now: &mut f64) -> usize {
     let mut queued = 48;
     let mut active = lane.admit(*now, 0, queued);
     queued -= active;
@@ -102,7 +103,7 @@ fn batch(lane: &mut TransferLane, now: &mut f64) -> usize {
 #[test]
 fn short_gaps_pause_the_clock_and_preserve_learning_across_batches() {
     for gap in [0.0, 4_000.0] {
-        let mut lane = TransferLane::default();
+        let mut lane = Admission::default();
         let mut now = 0.0;
         for i in 0..12 {
             batch(&mut lane, &mut now);
@@ -116,7 +117,7 @@ fn short_gaps_pause_the_clock_and_preserve_learning_across_batches() {
 
 #[test]
 fn long_gaps_discard_partial_windows_and_unfinished_probes() {
-    let mut lane = TransferLane::default();
+    let mut lane = Admission::default();
     let mut now = 0.0;
     for _ in 0..12 {
         assert_eq!(batch(&mut lane, &mut now), 8);
@@ -132,7 +133,7 @@ fn long_gaps_discard_partial_windows_and_unfinished_probes() {
 
 #[test]
 fn application_failure_discards_observations_without_lowering_the_limit() {
-    let mut lane = TransferLane::default();
+    let mut lane = Admission::default();
     let mut now = 0.0;
     for _ in 0..3 {
         batch(&mut lane, &mut now);
@@ -146,7 +147,7 @@ fn application_failure_discards_observations_without_lowering_the_limit() {
 
 #[test]
 fn only_busy_successes_count_and_both_window_thresholds_must_be_met() {
-    let mut lane = TransferLane::default();
+    let mut lane = Admission::default();
     assert_eq!(lane.admit(0.0, 0, 8), 8);
     lane.succeeded(100.0, 500.0);
     assert_eq!(lane.admit(500.0, 7, 10), 1);
@@ -187,4 +188,65 @@ fn timeouts_and_overload_reduce_concurrency_but_application_errors_do_not() {
     for code in ["ETIMEDOUT", "ESOCKETTIMEDOUT"] {
         assert!(congested(None, None, Some(code)));
     }
+}
+
+#[test]
+fn directions_admit_independently_and_release_in_fifo_order() {
+    let mut queue = Transfers::default();
+    for direction in [Upload, Download] {
+        for id in 0..10 {
+            let ready = queue.submit(direction, id, 0.).unwrap();
+            if id < 8 {
+                assert_eq!(ready, [id]);
+            } else {
+                assert!(ready.is_empty());
+            }
+        }
+    }
+    queue.failed(Upload, 1., true);
+    assert_eq!(queue.release(Download, 1.), [8]);
+    for _ in 0..4 {
+        assert!(queue.release(Upload, 1.).is_empty());
+    }
+    assert_eq!(queue.release(Upload, 1.), [8]);
+    assert_eq!(queue.release(Upload, 1.), [9]);
+    assert_eq!(queue.release(Download, 1.), [9]);
+}
+
+#[test]
+fn sustained_demand_admits_the_next_two_jobs_when_a_probe_starts() {
+    let mut queue = Transfers::default();
+    for id in 0..24 {
+        queue.submit(Upload, id, 0.).unwrap();
+    }
+    for id in 1..=4 {
+        let time = f64::from(id) * 500.;
+        queue.succeeded(Upload, 100., time);
+        let next = queue.release(Upload, time);
+        if id == 4 {
+            assert_eq!(next, [11, 12]);
+        } else {
+            assert_eq!(next, [7 + id]);
+        }
+    }
+}
+
+#[test]
+fn close_returns_only_waiting_jobs_and_drains_both_directions() {
+    let mut queue = Transfers::default();
+    for id in 0..10 {
+        queue.submit(Upload, id, 0.).unwrap();
+        queue.submit(Download, id + 10, 0.).unwrap();
+    }
+    assert_eq!(queue.close(), [8, 9, 18, 19]);
+    assert!(queue.close().is_empty());
+    assert_eq!(queue.submit(Upload, 20, 1.), Err(20));
+    for direction in [Download, Upload] {
+        for _ in 0..8 {
+            assert!(!queue.drained());
+            assert!(queue.release(direction, 2.).is_empty());
+        }
+    }
+    assert!(queue.drained());
+    assert_eq!(queue.submit(Download, 21, 3.), Err(21));
 }

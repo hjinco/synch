@@ -1,5 +1,8 @@
-//! One independent admission policy per transfer direction. The host supplies
-//! monotonic milliseconds and owns the queued requests and their promises.
+//! Uploads and downloads have independent FIFO queues and adaptive limits.
+//! Hosts provide monotonic milliseconds and execute admitted jobs outside the queue.
+
+mod queue;
+pub use queue::{Direction, Transfers};
 
 pub fn download_succeeded(status: u16) -> bool {
     (200..300).contains(&status)
@@ -140,16 +143,16 @@ enum Demand {
 }
 
 #[derive(Default)]
-pub struct TransferLane {
+struct Admission {
     policy: Policy,
     window: Window,
     demand: Demand,
 }
 
-impl TransferLane {
+impl Admission {
     /// Return the number of FIFO requests to start. A lower limit never cancels
     /// work that the host has already started.
-    pub fn admit(&mut self, now: f64, active: usize, queued: usize) -> usize {
+    fn admit(&mut self, now: f64, active: usize, queued: usize) -> usize {
         match self.demand {
             Demand::BusySince(start) => self.window.elapsed += now - start,
             Demand::PausedSince(start) if now - start >= OBSERVATION_EXPIRY_MS => {
@@ -181,7 +184,7 @@ impl TransferLane {
         count
     }
 
-    pub fn succeeded(&mut self, bytes: f64, duration: f64) {
+    fn succeeded(&mut self, bytes: f64, duration: f64) {
         if matches!(self.demand, Demand::BusySince(_)) {
             self.window.bytes += bytes;
             self.window.completed += 1;
@@ -189,7 +192,7 @@ impl TransferLane {
         }
     }
 
-    pub fn failed(&mut self, now: f64, congested: bool) {
+    fn failed(&mut self, now: f64, congested: bool) {
         if congested {
             self.policy.congested(now);
         } else {
