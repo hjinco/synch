@@ -96,34 +96,6 @@ describe("device file selection", () => {
     },
   );
 
-  it("downloads a returning file when its matching local namesake disappears after the scan", async () => {
-    const { commit, pull, reconcile, vault, store, fileRules } = setup();
-    const remote = await commit("paper.pdf", "pdf", 1, 1, "remote");
-    await pull().pullOnce(session(1, [remote]));
-    await vault.writeText("paper.pdf", "remote");
-    fileRules.includePdf = true;
-    await reconcile();
-    await vault.remove("paper.pdf");
-
-    await pull().pullOnce(session(1, [], [remote]));
-    expect(vault.text("paper.pdf")).toBe("remote");
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.deferredFiles.list()).toEqual([]);
-  });
-
-  it("preserves a local namesake created after the inclusion scan", async () => {
-    const { commit, pull, reconcile, vault, fileRules } = setup();
-    const remote = await commit("paper.pdf", "pdf", 1, 1, "remote");
-    await pull().pullOnce(session(1, [remote]));
-    fileRules.includePdf = true;
-    await reconcile();
-    await vault.writeText("paper.pdf", "local only");
-    await pull().pullOnce(session(1, [], [remote]));
-    expect(vault.text("paper.pdf")).toBe("remote");
-    const copies = vault.conflictPaths();
-    expect(copies.map((path) => vault.text(path))).toEqual(["local only"]);
-  });
-
   it.each(["read", "upload"])(
     "rechecks selection after %s before sending the next request",
     async (phase) => {
@@ -429,17 +401,5 @@ describe("device file selection", () => {
     } finally {
       await loop.schedule.dispose();
     }
-  });
-
-  it("keeps the excluded source on a remote rename into an included folder", async () => {
-    const { commit, pull, vault, fileRules } = setup();
-    fileRules.excludedFolders = [];
-    await pull().pullOnce(session(1, [await commit("Archive/a.md", "a", 1, 1, "original")]));
-    fileRules.excludedFolders = ["Archive"];
-    await vault.writeText("Archive/a.md", "private edit");
-    await pull().pullOnce(session(2, [await commit("a.md", "a", 2, 2, "remote")]));
-    expect(vault.text("a.md")).toBe("remote");
-    expect(vault.text("Archive/a.md")).toBe("private edit");
-    expect(vault.renames).toEqual([]);
   });
 });

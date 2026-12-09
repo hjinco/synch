@@ -189,33 +189,27 @@ describe("interrupted download recovery", () => {
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
   });
 
-  it.each(["create", "update", "remote-text"])(
-    "recovers a truncated Markdown %s before a scan or push",
-    async (kind) => {
-      const path = "note.md";
-      const t = await fixture(path, kind === "create");
-      if (kind === "remote-text") {
-        t.adapter.files.set(path, encode(local));
-        await t.recorder.edit(path, encode(local));
-      }
-      await t.interruptDownload();
-      expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
-
-      const restarted = t.service();
-      await restarted.recoverPendingWrites();
-      expect(t.adapter.text(path)).toBe(remote);
-      expect(await getRemoteStateById(t.store, "entry")).toMatchObject({
-        revision: 3,
-        hash: await hashText(remote),
-      });
-      expect(await t.store.listDirtyEntries()).toEqual([]);
-      const copies = t.adapter.conflictPaths();
-      expect(copies.map((name) => t.adapter.text(name))).toEqual([partial]);
-      await restarted.pullOnce(t.session());
-      expect(await t.store.getCursor()).toBe(3);
-      expect(await t.store.listDirtyEntries()).toEqual([]);
-    },
-  );
+  it("recovers a truncated Markdown download over a pending edit before the next pull", async () => {
+    const path = "note.md";
+    const t = await fixture(path);
+    t.adapter.files.set(path, encode(local));
+    await t.recorder.edit(path, encode(local));
+    await t.interruptDownload();
+    expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
+    const restarted = t.service();
+    await restarted.recoverPendingWrites();
+    expect(t.adapter.text(path)).toBe(remote);
+    expect(await getRemoteStateById(t.store, "entry")).toMatchObject({
+      revision: 3,
+      hash: await hashText(remote),
+    });
+    expect(await t.store.listDirtyEntries()).toEqual([]);
+    const copies = t.adapter.conflictPaths();
+    expect(copies.map((name) => t.adapter.text(name))).toEqual([partial]);
+    await restarted.pullOnce(t.session());
+    expect(await t.store.getCursor()).toBe(3);
+    expect(await t.store.listDirtyEntries()).toEqual([]);
+  });
 
   it("backs up a large desktop attachment without a whole plaintext read and preserves a concurrent edit", async () => {
     const directory = await fs.mkdtemp(join(tmpdir(), "synch-backup-"));

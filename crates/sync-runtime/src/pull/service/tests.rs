@@ -341,11 +341,12 @@ impl Workspace for Vault {
     }
     async fn record_changed(
         &self,
-        _: &crate::coordinator::Coordinator,
-        _: usize,
+        state: &crate::coordinator::Coordinator,
+        slot: usize,
         _: &String,
     ) -> Result<()> {
-        Ok(())
+        let paths = self.disk.changed_paths.take();
+        self.record(state, slot, &paths).await
     }
     fn retry(&self, e: &String) -> bool {
         e == "stale"
@@ -370,11 +371,21 @@ impl Workspace for Vault {
     }
     async fn record(
         &self,
-        _: &crate::coordinator::Coordinator,
-        _: usize,
-        _: &[String],
+        state: &crate::coordinator::Coordinator,
+        slot: usize,
+        paths: &[String],
     ) -> Result<()> {
-        panic!("unexpected edit")
+        for path in paths {
+            crate::local::events::observe_pull(
+                state.clone(),
+                window::Owners(self),
+                &self.disk,
+                path.clone(),
+                self.hash(slot, path),
+            )?
+            .await?;
+        }
+        Ok(())
     }
     async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
         assert!(self.reserved.borrow().contains(&slot));
@@ -1034,13 +1045,16 @@ fn pending_owner_is_requeued_before_any_writes() {
 #[test]
 fn older_authenticated_revision_is_rejected_in_both_modes() {
     for recovery in [false, true] {
-        let v = Vault::new(vec![page(7, false, vec![state("a", 1)])]);
-        v.disk.seed("a", "a.md", 5, None);
+        let v = Vault::live(vec![page(7, false, vec![state("a", 1)])], &[("a", "old")]);
+        v.disk.seed("a", "a.md", 5, Some("current"));
+        let before = v.disk.state("a");
         if recovery {
             v.recover_ids(&["a"]).unwrap()
         } else {
             v.pull().unwrap();
         }
+        assert_eq!(v.disk.state("a"), before);
+        assert_eq!(v.disk.text("a.md").as_deref(), Some("current"));
         assert_eq!(*v.rollbacks.borrow(), [json!(["a", "a.md", 5, 1])]);
         assert!(v.applied.borrow().is_empty());
         assert!(v.downloads.borrow().is_empty());

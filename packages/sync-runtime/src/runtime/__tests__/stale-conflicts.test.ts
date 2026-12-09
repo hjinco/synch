@@ -1,27 +1,13 @@
-import { testPull } from "../../test-support/operations";
 import { describe, expect, vi } from "vitest";
-import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { it } from "../../test-support/memory/store-test";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { openRealtimeSession, replyToRequest } from "../../remote/realtime/__tests__/helpers";
-import {
-  arrangePendingUpsertWithCachedBase,
-  createVaultAdapter,
-  encryptedBlobs,
-  encryptRemoteMetadata,
-  singlePageSession,
-} from "../../test-support/scenarios/pull";
-import {
-  createPushService,
-  createPushSession,
-  createToken,
-  staleRevision,
-  TEST_VAULT_KEY,
-} from "./helpers";
-import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
+import { createVaultAdapter } from "../../test-support/scenarios/pull";
+import { createPushService, createPushSession, staleRevision } from "./helpers";
+import { getRemoteStateById } from "../../test-support/entries";
 
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
@@ -266,119 +252,5 @@ describe("Push stale revisions", () => {
     expect(await store.listDirtyEntries()).toMatchObject([
       { mutationId: "mutation-task", entryId: "entry-task" },
     ]);
-  });
-
-  it("rebases a clean text pending mutation after pull and retries push from the new base", async ({
-    store,
-  }) => {
-    const path = "Folder/note.md";
-    const entryId = "entry-note";
-    const baseText = "Title\n\noriginal line\n";
-    const localText = "Title\n\nlocal line\n";
-    const remoteText = "Remote title\n\noriginal line\n";
-    const mergedText = "Remote title\n\nlocal line\n";
-    const baseHash = await hashBytes(encodeUtf8(baseText));
-    const localHash = await hashBytes(encodeUtf8(localText));
-    const remoteHash = await hashBytes(encodeUtf8(remoteText));
-    const mergedHash = await hashBytes(encodeUtf8(mergedText));
-    const adapter = createVaultAdapter({ [path]: localText });
-
-    await store.setCursor(8);
-    await arrangePendingUpsertWithCachedBase(store, {
-      entryId,
-      path,
-      baseRevision: 2,
-      baseBlobId: "blob-base",
-      baseHash,
-      baseBytes: encodeUtf8(baseText),
-      localBlobId: "blob-local",
-      localHash,
-      createdAt: 2,
-    });
-
-    const pullSession = singlePageSession(9, [
-      {
-        cursor: 9,
-        entryId,
-        op: "upsert",
-        revision: 3,
-        baseRevision: 2,
-        blobId: "blob-remote",
-        encryptedMetadata: await encryptRemoteMetadata({
-          entryId,
-          revision: 3,
-          blobId: "blob-remote",
-          path,
-          hash: remoteHash,
-        }),
-        committedAt: 9,
-        committedByUserId: "user-1",
-        committedByLocalVaultId: "remote-vault-2",
-      },
-    ]);
-    const pullService = testPull({
-      contentRuntime: createTestContentRuntime(),
-      getSyncToken: async () => createToken(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-      vaultAdapter: adapter,
-      blobClient: await encryptedBlobs({ "blob-remote": remoteText }),
-    });
-
-    await pullService.pullOnce(pullSession);
-    expect(await store.getCursor()).toBe(9);
-
-    const rebased = await store.getDirtyEntryMutation(entryId);
-    expect(adapter.text(path)).toBe(mergedText);
-    expect(rebased).toMatchObject({
-      entryId,
-      op: "upsert",
-      baseRevision: 3,
-      baseBlobId: "blob-remote",
-      baseHash: remoteHash,
-      hash: mergedHash,
-    });
-    expect(await getRemoteStateById(store, entryId)).toMatchObject({
-      revision: 3,
-      blobId: "blob-remote",
-      hash: remoteHash,
-    });
-    expect(await getLocalStateById(store, entryId)).toMatchObject({
-      path,
-      blobId: rebased?.blobId,
-      hash: mergedHash,
-    });
-
-    const committed: CommitMutationPayload[] = [];
-    const pushSession = createPushSession(async (mutation) => {
-      committed.push(mutation);
-      return { cursor: 10, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const pushService = createPushService(store, {
-      fileReader: {
-        async readBytes(readPath) {
-          expect(readPath).toBe(path);
-          const bytes = adapter.bytes(readPath);
-          if (!bytes) {
-            throw new Error(`missing local bytes for ${readPath}`);
-          }
-          return bytes;
-        },
-      },
-      blobClient: { async uploadBlob() {} },
-    });
-
-    await pushService.pushNow(pushSession);
-    expect(committed).toHaveLength(1);
-    expect(committed[0]).toMatchObject({
-      mutationId: rebased?.mutationId,
-      entryId,
-      op: "upsert",
-      baseRevision: 3,
-      blobId: rebased?.blobId,
-    });
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await getRemoteStateById(store, entryId)).toMatchObject({ revision: 4, hash: mergedHash });
-    expect(await store.getCursor()).toBe(10);
   });
 });

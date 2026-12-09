@@ -88,6 +88,7 @@ struct Fake {
     fail_replace: Cell<bool>,
     fail_remote: Cell<bool>,
     fail_cleanup: Cell<bool>,
+    journal_saved: crate::test_support::Gate,
     journal_reads: Cell<usize>,
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
@@ -112,6 +113,7 @@ impl Fake {
             fail_replace: Cell::default(),
             fail_remote: Cell::default(),
             fail_cleanup: Cell::default(),
+            journal_saved: Default::default(),
             journal_reads: Cell::default(),
             log: RefCell::default(),
             ids: Cell::new(0),
@@ -337,6 +339,7 @@ impl Host for Fake {
             journal.target.clone(),
         );
         self.journals.borrow_mut().insert(id, stored);
+        self.journal_saved.wait().await;
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<(), Error> {
@@ -411,12 +414,16 @@ fn install_remote(host: &Fake) -> Result<(), Error> {
 }
 
 fn install_at(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
+    run(install_async(host, path, replace))
+}
+
+async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
     let mut plan = download_plan();
     plan["finalPath"] = json!(path);
     let bytes = REMOTE.as_bytes().to_vec();
-    let ciphertext = run(host.cipher.encrypt_blob(&bytes, "remote")).unwrap();
+    let ciphertext = host.cipher.encrypt_blob(&bytes, "remote").await.unwrap();
     let expected = sha256(BASE.as_bytes());
-    run(install_download(
+    install_download(
         host,
         Download {
             plan: &plan,
@@ -432,7 +439,53 @@ fn install_at(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
             local_path: None,
         },
         &(),
-    ))
+    )
+    .await
+}
+
+#[test]
+fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    host.journal_saved.close();
+    let mut installing = std::pin::pin!(install_async(&host, "note.md", true));
+    assert!(installing.as_mut().now_or_never().is_none());
+    assert!(host.journals.borrow().contains_key("note"));
+    host.write_bytes("note.md", b"independent edit").unwrap();
+    host.journal_saved.open();
+    assert_eq!(run(installing), Err(Error::Changed(vec!["note.md".into()])));
+    assert_eq!(host.text("note.md").as_deref(), Some("independent edit"));
+    assert!(host.journals.borrow().is_empty());
+}
+
+#[test]
+fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
+    let host = Fake::new(&[]);
+    let prefix = REMOTE.as_bytes()[..7].to_vec();
+    *host.torn.borrow_mut() = Some(prefix.clone());
+    assert_eq!(
+        install_at(&host, "note.md", false),
+        Err(Error::Invalid("interrupted write".into()))
+    );
+    let journals = Journals::new(host);
+    let state = Coordinator::default();
+    let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals)).unwrap();
+    assert!(recover());
+    let host = &journals.host;
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    assert_eq!(
+        host.files.borrow()["note.sync-conflict-20260102-030405.md"],
+        prefix
+    );
+    assert!(host.journals.borrow().is_empty());
+    let row: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(row["remote"]["revision"], 3);
+    assert_eq!(row["remote"]["hash"], sha256(REMOTE.as_bytes()));
+    assert!(row["dirty"].is_null());
+    let log = host.logged();
+    assert!(recover());
+    let replayed: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(replayed, row);
+    assert_eq!(host.logged(), log);
 }
 
 #[test]

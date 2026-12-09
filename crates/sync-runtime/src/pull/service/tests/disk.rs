@@ -14,6 +14,8 @@ pub(super) fn hash(bytes: &[u8]) -> String {
 #[derive(Default)]
 pub(super) struct Disk {
     pub tables: Memory,
+    next: Cell<usize>,
+    pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
     pub files: RefCell<HashMap<String, Vec<u8>>>,
     pub blobs: HashMap<String, Vec<u8>>,
@@ -264,7 +266,8 @@ impl Apply for Disk {
             Ok(())
         }
     }
-    fn changed(&self, _: Vec<String>) -> String {
+    fn changed(&self, paths: Vec<String>) -> String {
+        self.changed_paths.replace(paths);
         "stale".into()
     }
     fn notification_error(&self, error: String, notification: String) -> String {
@@ -282,5 +285,56 @@ impl Apply for Disk {
     }
     fn queued(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+// Use the same path-as-metadata representation as the test listing and pending rows.
+impl crate::mutation::Writer for &Disk {
+    type Error = String;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn uuid(&self) -> Result<String> {
+        self.next.set(self.next.get() + 1);
+        Ok(format!("observed-{}", self.next.get()))
+    }
+    fn now(&self) -> f64 {
+        3.
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        _: Option<&str>,
+        _: crate::mutation::Context<'_>,
+    ) -> Result<String> {
+        Ok(path.into())
+    }
+}
+impl crate::local::Paths for &Disk {
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(a == b)
+    }
+    async fn decrypt(&self, p: &crate::mutation::Pending) -> Result<String> {
+        Ok(p.encrypted_metadata.clone())
+    }
+}
+impl crate::local::events::Events for &Disk {
+    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        store::query(&self.tables, q).await
+    }
+    async fn commit(&self, op: Op) -> Result<()> {
+        self.run(op).await
+    }
+}
+impl crate::local::events::Observer for &Disk {
+    type FileRead = ();
+    fn suppressed(&self, _: &str) -> Result<bool> {
+        Ok(self.suppressed.get())
+    }
+    async fn reserve(&self) -> Result<()> {
+        unreachable!("pull already reserved the file")
+    }
+    async fn read_file(&self, _: &()) -> Result<crate::local::events::Content> {
+        unreachable!("pull supplies the hash")
     }
 }

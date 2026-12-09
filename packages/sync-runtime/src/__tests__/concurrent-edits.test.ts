@@ -22,7 +22,7 @@ import {
   TEST_VAULT_KEY,
 } from "../test-support/scenarios/pull";
 import { createPushSession } from "../runtime/__tests__/helpers";
-import { deleteEntry, getLocalStateById, getRemoteStateById } from "../test-support/entries";
+import { getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
@@ -646,22 +646,6 @@ describe("local edits overlapping remote sync", () => {
     await expectMerged(test);
   });
 
-  it("preserves a newly created local file at a path being downloaded for the first time", async () => {
-    const test = await fixture();
-    await deleteEntry(test.store, "note");
-    test.adapter.files.delete("note.md");
-    const download = test.blobClient.downloadBlob.bind(test.blobClient);
-    vi.spyOn(test.blobClient, "downloadBlob").mockImplementationOnce(async (...args) => {
-      test.adapter.files.set("note.md", encode(test.local));
-      return await download(...args);
-    });
-    await test.pull.pullOnce(test.session());
-    expect(test.adapter.text("note.md")).toBe(test.remote);
-    const copy = [...test.adapter.files.keys()].find((path) => path.includes("sync-conflict"));
-    expect(copy).toBeDefined();
-    expect(test.adapter.text(copy!)).toBe(test.local);
-  });
-
   it("rebuilds a reconciliation snapshot after a pull and keeps the merged bytes", async () => {
     const test = await fixture();
     await test.recordEdit();
@@ -751,23 +735,16 @@ describe("local edits overlapping remote sync", () => {
     })).resolves.toEqual({ path: "renamed.md", hash: null });
   });
 
-  it("bounds replanning during continuous filesystem edits and leaves the cursor unchanged", async () => {
+  it("exposes the local state change error code when Wasm runs out of retries", async () => {
     const test = await fixture();
-    let edits = 0;
     const download = test.blobClient.downloadBlob.bind(test.blobClient);
+    let edit = 0;
     vi.spyOn(test.blobClient, "downloadBlob").mockImplementation(async (...args) => {
-      test.adapter.files.set("note.md", encode(`Title\n\nlocal edit ${++edits}\n`));
-      return await download(...args);
+      test.adapter.files.set("note.md", encode(`local edit ${++edit}`));
+      return download(...args);
     });
     await expect(test.pull.pullOnce(test.session())).rejects.toMatchObject({
       code: "local_sync_state_changed",
     });
-    expect(edits).toBe(3);
-    expect(test.adapter.writes).toEqual([]);
-    expect(await test.store.getCursor()).toBe(0);
-    expect((await test.store.getDirtyEntryMutation("note"))?.hash).toBe(
-      await hashText("Title\n\nlocal edit 3\n"),
-    );
-    expect((await getRemoteStateById(test.store, "note"))?.revision).toBe(2);
   });
 });

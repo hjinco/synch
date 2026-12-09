@@ -2,7 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
 import type { SyncRealtimeSession } from "../../realtime-contracts";
-import { applyLocalState, applyRemoteState } from "../../test-support/entries";
+import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";
 import type { SyncStore } from "../../store/ports";
@@ -81,8 +81,21 @@ describe("stale revisions through the live sync session", () => {
       path: "note.md",
       text: remote,
     });
+    const merged = "Remote title\n\nlocal line\n";
+    const mergedHash = await hashText(merged);
+    const remoteHash = await hashText(remote);
     const commit = vi.fn<SyncRealtimeSession["commitMutation"]>(async (mutation) => {
       if (mutation.baseRevision === 2) throw staleRevision(3, 2);
+      expect(await store.getDirtyEntryMutation("note")).toMatchObject({
+        mutationId: mutation.mutationId, op: "upsert", baseRevision: 3,
+        baseBlobId: "remote", baseHash: remoteHash, hash: mergedHash, blobId: mutation.blobId,
+      });
+      expect(await getRemoteStateById(store, "note")).toMatchObject({
+        revision: 3, blobId: "remote", hash: remoteHash,
+      });
+      expect(await getLocalStateById(store, "note")).toMatchObject({
+        path: "note.md", blobId: mutation.blobId, hash: mergedHash,
+      });
       return { cursor: 102, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
     const { requests, errors, upload } = await syncStale(
@@ -102,7 +115,7 @@ describe("stale revisions through the live sync session", () => {
     });
     expect(await store.getDirtyEntryMutation("note")).toBeNull();
     if (kind === "merge") {
-      const merged = "Remote title\n\nlocal line\n";
+      expect(await getRemoteStateById(store, "note")).toMatchObject({ revision: 4, hash: mergedHash });
       expect(vault.text("note.md")).toBe(merged);
       expect(commit).toHaveBeenCalledTimes(2);
       const pending = commit.mock.calls[1]![0];
@@ -118,7 +131,7 @@ describe("stale revisions through the live sync session", () => {
           op: "upsert",
           blobId: pending.blobId,
         }),
-      ).toMatchObject({ path: "note.md", hash: await hashText(merged) });
+      ).toMatchObject({ path: "note.md", hash: mergedHash });
     } else {
       expect(vault.text("note.md")).toBe(remote);
       expect(vault.conflictPaths()).toHaveLength(1);
