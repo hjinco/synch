@@ -17,6 +17,10 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
+    pub type StopScope;
+    #[wasm_bindgen(method,catch,js_name=localQueued)]
+    fn local_queued(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method,js_name=cancelReplica)]
     fn cancel_replica(this: &Io);
     #[wasm_bindgen(method,js_name=cancelHistory)]
@@ -272,6 +276,16 @@ impl scheduler::Runtime for Run {
 }
 
 impl SyncRuntime {
+    // Poll immediately so session work is admitted before a reentrant shutdown.
+    // Failures, including a released host, must reject the returned promise.
+    pub(crate) fn session_promise(
+        &self,
+        work: impl AsyncFnOnce(Run) -> Result<JsValue, JsValue> + 'static,
+    ) -> Promise {
+        let run = self.run();
+        start(async move { work(run?).await })
+    }
+
     pub(crate) fn run(&self) -> Result<Run, JsValue> {
         let io = match self.platform.borrow().as_ref() {
             Some(Platform::Session(io)) => io.clone(),
@@ -292,32 +306,48 @@ impl SyncRuntime {
     pub fn active(&self) -> bool {
         self.engine.core.schedule.borrow().active()
     }
-    #[wasm_bindgen(js_name=syncBusy)]
+    #[wasm_bindgen(js_name=hasInFlightSyncWork)]
     pub fn sync_busy(&self) -> bool {
-        self.engine.core.sync_busy() || self.run().is_ok_and(|r| r.armed(Timer::Push))
+        self.engine.core.local.busy()
+            || self.engine.core.sync_busy()
+            || self.run().is_ok_and(|r| r.armed(Timer::Push))
     }
-    #[wasm_bindgen(js_name=refreshPolling)]
+    #[wasm_bindgen(js_name=refreshHiddenFolderReconcileTimer)]
     pub fn refresh_polling(&self) -> Result<(), JsValue> {
         self.engine.core.refresh_polling(&self.run()?);
         Ok(())
     }
-    #[wasm_bindgen(unchecked_return_type = "Promise<boolean>")]
-    pub fn start(&self) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        Ok(start(async move {
-            let started = run.engine.start(&run).await?;
-            Ok(started.into())
-        }))
+    #[wasm_bindgen(js_name=startAutoSync, unchecked_return_type="Promise<boolean>")]
+    pub fn start(&self) -> Promise {
+        self.session_promise(async |run| Ok(run.engine.start(&run).await?.into()))
     }
-    pub fn stop(&self, all: bool) -> Result<(), JsValue> {
+    #[wasm_bindgen(js_name=stopAutoSync)]
+    pub fn stop(&self, scope: Option<StopScope>) -> Result<(), JsValue> {
         if self.disposed() {
             return Ok(());
         }
-        self.run()?.stop(all)
+        self.run()?
+            .stop(scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync"))
     }
-    #[wasm_bindgen(js_name=notifyLocal)]
+    #[wasm_bindgen(js_name=notifyLocalChange)]
     pub fn notify_local(&self) -> Result<(), JsValue> {
-        self.engine.core.notify_local(&self.run()?)
+        if self.disposed() {
+            return Ok(());
+        }
+        let run = self.run()?;
+        run.io.local_queued()?;
+        self.engine.core.notify_local(&run)
+    }
+
+    #[wasm_bindgen(js_name=flushDebouncedPushAndWaitForInFlight, unchecked_return_type="Promise<void>")]
+    pub fn flush_and_wait(&self) -> Promise {
+        if self.platform.borrow().is_none() {
+            return Promise::resolve(&JsValue::UNDEFINED);
+        }
+        self.session_promise(async |run| {
+            run.engine.core.flush_and_wait(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
     #[wasm_bindgen(js_name=flushPush)]
     pub fn flush_push(&self) -> Result<(), JsValue> {
@@ -327,11 +357,8 @@ impl SyncRuntime {
         self.engine.core.flush_push(&self.run()?)
     }
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
-    pub fn sync_now(&self) -> Result<Promise, JsValue> {
-        let r = self.run()?;
-        Ok(start(async move {
-            Ok(r.engine.core.sync_now(&r).await?.into())
-        }))
+    pub fn sync_now(&self) -> Promise {
+        self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))
     }
     #[wasm_bindgen(js_name=waitSync,unchecked_return_type="Promise<void>")]
     pub fn wait_sync(&self) -> Result<Promise, JsValue> {

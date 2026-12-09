@@ -112,8 +112,15 @@ impl Replica for ReadOnly {
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(js_name=readOnly,unchecked_return_type="Promise<void>")]
-    pub fn read_only(&self) -> Result<Promise, JsValue> {
+    #[wasm_bindgen(js_name=pullOnlyOnce,unchecked_return_type="Promise<void>")]
+    pub fn read_only(&self) -> Promise {
+        self.begin_read_only()
+            .unwrap_or_else(|error| Promise::reject(&error))
+    }
+}
+
+impl SyncRuntime {
+    fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let run = self.run()?;
         let io = run.io.replica()?;
         let work = self.engine.core.read_only(
@@ -149,14 +156,13 @@ impl Run {
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(js_name=detachLocalVault,unchecked_return_type="Promise<void>")]
-    pub fn detach_local_vault(&self) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        sync_runtime::SessionHost::cancel_history(&run);
-        Ok(super::start(async move {
+    #[wasm_bindgen(js_name=detachLocalVaultFromServer,unchecked_return_type="Promise<void>")]
+    pub fn detach_local_vault(&self) -> Promise {
+        self.session_promise(async |run| {
+            sync_runtime::SessionHost::cancel_history(&run);
             run.session(false, async |socket| socket.detach_local_vault().await)
                 .await?;
             Ok(JsValue::UNDEFINED)
-        }))
+        })
     }
 }

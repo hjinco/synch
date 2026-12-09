@@ -187,6 +187,13 @@ impl Operations {
             })
             .await
     }
+    pub async fn flush_and_wait<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
+        // A pending vault event can arm the push timer while recording its mutation.
+        self.local.reserve().wait().await;
+        self.flush_push(io)?;
+        self.wait_sync(io).await
+    }
+
     pub async fn wait_sync<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         self.run_sync(io, false).await?;
         self.drains.reserve().wait().await;

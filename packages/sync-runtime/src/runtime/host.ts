@@ -18,18 +18,15 @@ import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "./contracts";
 import { statusCallbacks } from "./status";
 
-export function createSyncServices(deps: SyncRuntimeDeps) {
+// Callbacks capture the generated instance. Construction never calls the host.
+export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   const getStore = () => runtime.store ?? null;
   function requireStore() {
     const store = getStore();
     if (!store) throw new Error("Local sync store is not initialized.");
     return store;
   }
-  function notifyLocalChange() {
-    if (runtime.disposed) return;
-    deps.onLocalChangeQueued?.();
-    runtime.notifyLocal();
-  }
+  const notifyLocalChange = () => runtime.notifyLocalChange();
 
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
@@ -38,8 +35,8 @@ export function createSyncServices(deps: SyncRuntimeDeps) {
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
-  const hasPolledSources = () => runtime.needsPolling(rules());
-  const includes = (path: string) => runtime.includes(path, rules());
+  const hasPolledSources = () => runtime.hasPolledReconcileSources();
+  const includes = (path: string) => runtime.shouldSyncPath(path);
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
     getBaselineProgress: async () => await getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
@@ -52,12 +49,12 @@ export function createSyncServices(deps: SyncRuntimeDeps) {
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
   const isExcludedAlias = (path: string) => {
     if (!resolvePath) return false;
-    return runtime.aliasExclusion(path, rules(), foldVaultPath)
+    return runtime.aliasExclusion(path, foldVaultPath)
       ?? resolvePath(path).then(stored => !includes(stored));
   };
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!getStore()?.deferredFiles &&
-    runtime.excludedByDevice(path, rules());
+    runtime.excludedByDevice(path);
   const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
   const shared = {
     getSyncStore: getStore,
@@ -81,8 +78,8 @@ export function createSyncServices(deps: SyncRuntimeDeps) {
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
-      runtime.acceptRemote(path, rules(), deleted),
-    shouldUseLatestRemoteVersion: path => runtime.preferRemote(path, rules()),
+      runtime.acceptRemote(path, deleted),
+    shouldUseLatestRemoteVersion: path => runtime.preferRemote(path),
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
@@ -112,12 +109,11 @@ export function createSyncServices(deps: SyncRuntimeDeps) {
     ...shared,
     getDeviceFileRulesVersion: () => runtime.version,
     fileReader: vaultAdapter,
-    isDeviceFileExcluded: path => runtime.excludesUpload(path, rules(), !!getStore()?.deferredFiles),
+    isDeviceFileExcluded: path => runtime.excludesUpload(path, !!getStore()?.deferredFiles),
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
-  const history = historyIO({ ...shared, getStore: requireStore });
   const host = schedulerConnection({
     isDeferredEntry: async (id) => !!await getStore()?.deferredFiles?.get(id),
     runtime: {
@@ -151,21 +147,31 @@ export function createSyncServices(deps: SyncRuntimeDeps) {
       onError: error => { void deps.onSyncError(error, "hidden_folder_scan"); },
     },
     ...statusCallbacks(deps),
-  }, () => runtime, () => history);
-  const { SyncRuntime } = wasmRuntime();
-  const runtime: WasmSyncRuntime = new SyncRuntime(host);
-
-  return {
-    activity, includes, events, getStore,
-    requireStore, notifyLocalChange, hasPolledSources,
-    runtime,
-    listBlockedSyncFiles: push.listBlockedSyncFiles,
-    dispose: () => runtime.shutdown(async () => {
+  }, () => runtime, {
+    history: () => historyIO({ ...shared, getStore: requireStore }),
+    localQueued: () => deps.onLocalChangeQueued?.(),
+    refreshSyncProgress: () => activity.refreshBaseline(),
+    registerVaultEvents() {
+      deps.changeSource.start({
+        handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(events, event, isCurrent),
+        hasActiveRemoteVaultSession: () => !runtime.disposed && deps.hasActiveRemoteVaultSession(),
+        onError(error, event) {
+          if (event) deps.diagnostics.record({
+            type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
+          });
+          void deps.onSyncError(error, "sync_event_handling");
+        },
+      });
+    },
+    async release() {
       try {
         await transfers.dispose();
       } finally {
         if (ownsContent) await content.dispose();
       }
-    }),
-  };
+    },
+  });
+  const { SyncRuntime } = wasmRuntime();
+  const runtime: WasmSyncRuntime = new SyncRuntime(host);
+  return runtime;
 }

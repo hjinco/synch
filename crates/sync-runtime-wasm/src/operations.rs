@@ -36,6 +36,11 @@ extern "C" {
     #[derive(Clone)]
     pub type Store;
     #[wasm_bindgen(method, catch)]
+    fn coordinator(
+        this: &crate::connection::Io,
+        store: &Store,
+    ) -> Result<StateCoordinator, JsValue>;
+    #[wasm_bindgen(method, catch)]
     async fn close(this: &Store) -> Result<(), JsValue>;
 
     #[wasm_bindgen(typescript_type = "import('./host/remote').RuntimeIO")]
@@ -77,9 +82,10 @@ impl SyncRuntime {
     }
 
     #[wasm_bindgen(js_name=setStore)]
-    pub fn set_store(&self, store: Store, state: &StateCoordinator) -> Result<(), JsValue> {
+    pub fn set_store(&self, store: Store) -> Result<(), JsValue> {
         self.assert_open()?;
-        self.engine.set_store(Some(store), state.0.clone());
+        let state = self.run()?.io.coordinator(&store)?;
+        self.engine.set_store(Some(store), state.0);
         Ok(())
     }
 
@@ -98,14 +104,23 @@ impl SyncRuntime {
         self.engine.store().flatten()
     }
 
-    #[wasm_bindgen(js_name=detachStore)]
-    pub fn detach_store(&self) -> Option<Store> {
-        self.engine.detach_store().flatten()
+    #[wasm_bindgen(js_name=hasStore)]
+    pub fn has_store(&self) -> bool {
+        self.store().is_some()
+    }
+
+    #[wasm_bindgen(js_name=detachStore, unchecked_return_type="import('./store/ports').SyncStore | null")]
+    pub fn detach_store(&self) -> JsValue {
+        self.engine
+            .detach_store()
+            .flatten()
+            .map(JsValue::from)
+            .unwrap_or(JsValue::NULL)
     }
 
     #[wasm_bindgen(js_name=closeStore, unchecked_return_type="Promise<void>")]
     pub fn close_store(&self) -> Promise {
-        let store = self.detach_store();
+        let store = self.engine.detach_store().flatten();
         crate::connection::start(async move {
             if let Some(store) = store {
                 store.close().await?;
@@ -118,15 +133,12 @@ impl SyncRuntime {
     pub fn version(&self) -> u32 {
         self.engine.core.version()
     }
+    #[wasm_bindgen(js_name=invalidateDeviceFileRules)]
     pub fn invalidate(&self) {
         self.engine.core.invalidate()
     }
-    #[wasm_bindgen(getter)]
-    pub fn busy(&self) -> bool {
-        self.engine.core.local.busy()
-    }
 
-    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
+    #[wasm_bindgen(js_name=waitForLocalMutationWork, unchecked_return_type = "Promise<void>")]
     pub fn wait(&self) -> Promise {
         if !self.engine.core.local.busy() {
             return Promise::resolve(&JsValue::UNDEFINED);
@@ -138,53 +150,46 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name = needsPolling)]
-    pub fn needs_polling(&self, rules: String) -> Result<bool, JsValue> {
-        Ok(self.cached(rules)?.rules.needs_polling())
+    #[wasm_bindgen(js_name=hasPolledReconcileSources)]
+    pub fn needs_polling(&self) -> Result<bool, JsValue> {
+        Ok(self.current_rules()?.rules.needs_polling())
     }
-    pub fn includes(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
+    #[wasm_bindgen(js_name=shouldSyncPath)]
+    pub fn includes(&self, path: &JsString) -> Result<bool, JsValue> {
         Ok(self
-            .cached(rules)?
+            .current_rules()?
             .rules
             .select(&valid(path)?, false)
             .included)
     }
     #[wasm_bindgen(js_name=excludedByDevice)]
-    pub fn excluded_by_device(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
+    pub fn excluded_by_device(&self, path: &JsString) -> Result<bool, JsValue> {
         let path = valid(path)?;
         Ok(self
-            .cached(rules)?
+            .current_rules()?
             .rules
             .select(&path, false)
             .excluded_by_device)
     }
     #[wasm_bindgen(js_name=excludesUpload)]
-    pub fn excludes_upload(
-        &self,
-        path: &JsString,
-        rules: String,
-        deferred: bool,
-    ) -> Result<bool, JsValue> {
-        Ok(self.cached(rules)?.excludes_upload(&valid(path)?, deferred))
+    pub fn excludes_upload(&self, path: &JsString, deferred: bool) -> Result<bool, JsValue> {
+        Ok(self
+            .current_rules()?
+            .excludes_upload(&valid(path)?, deferred))
     }
     #[wasm_bindgen(js_name=acceptRemote)]
-    pub fn accept_remote(
-        &self,
-        path: &JsString,
-        rules: String,
-        deleted: bool,
-    ) -> Result<bool, JsValue> {
+    pub fn accept_remote(&self, path: &JsString, deleted: bool) -> Result<bool, JsValue> {
         let path = valid(path)?;
         Ok(self
-            .cached(rules)?
+            .current_rules()?
             .rules
             .select(&path, deleted)
             .accept_remote)
     }
     #[wasm_bindgen(js_name=preferRemote)]
-    pub fn prefer_remote(&self, path: &JsString, rules: String) -> Result<bool, JsValue> {
+    pub fn prefer_remote(&self, path: &JsString) -> Result<bool, JsValue> {
         Ok(self
-            .cached(rules)?
+            .current_rules()?
             .rules
             .select(&valid(path)?, false)
             .prefer_remote)
@@ -194,7 +199,6 @@ impl SyncRuntime {
     pub fn alias_exclusion(
         &self,
         path: &JsString,
-        rules: String,
         #[wasm_bindgen(unchecked_param_type = "(path: string) => string")] fold: &Function,
     ) -> Result<Option<bool>, JsValue> {
         let fold = |value: &str| -> Result<String, JsValue> {
@@ -202,13 +206,13 @@ impl SyncRuntime {
                 .as_string()
                 .ok_or_else(|| js_sys::Error::new("Invalid folded path").into())
         };
-        self.cached(rules)?.alias_exclusion(&valid(path)?, fold)
+        self.current_rules()?.alias_exclusion(&valid(path)?, fold)
     }
-    #[wasm_bindgen(unchecked_return_type = "Promise<import('./host/local').ScanResult>")]
-    pub fn reconcile(&self) -> Result<Promise, JsValue> {
-        self.assert_open()?;
-        let scan = self.bind()?.reconcile()?;
-        Ok(future_to_promise(async move { encode(&scan.await?) }))
+    #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('./host/local').ScanResult>")]
+    pub fn reconcile(&self) -> Promise {
+        // Reserve the local queue synchronously, even when the caller does not await.
+        let scan = self.assert_open().and_then(|_| self.bind()?.reconcile());
+        future_to_promise(async move { encode(&scan?.await?) })
     }
 
     #[wasm_bindgen(js_name=pullOnce,unchecked_return_type="import('./host/downloads').PullOnceResult")]
@@ -255,6 +259,7 @@ impl SyncRuntime {
         has_newly_included_files(&pull::Io::new(io, &self.engine.selection)).await
     }
 
+    #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
     pub async fn reapply(&self) -> Result<usize, JsValue> {
         self.assert_open()?;
         self.engine.core.reapply(&self.bind()?).await
@@ -418,7 +423,8 @@ pub(crate) fn open_pull(
 }
 
 impl SyncRuntime {
-    fn cached(&self, key: String) -> Result<Rc<operations::FileSelection>, JsValue> {
+    fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
+        let key = self.bind()?.host.rules()?.as_string().unwrap_or_default();
         Ok(self
             .engine
             .rules(key)

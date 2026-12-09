@@ -259,13 +259,13 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         }))
     }
-    #[wasm_bindgen(js_name=resumeConnection,unchecked_return_type="Promise<void>")]
-    pub fn resume_connection(&self, replace: bool) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        Ok(start(async move {
-            run.engine.resume(&run, replace).await?;
-            Ok(JsValue::UNDEFINED)
-        }))
+    #[wasm_bindgen(js_name=resumeAutoSyncConnection,unchecked_return_type="Promise<void>")]
+    pub fn resume_connection(&self) -> Promise {
+        self.resume(false)
+    }
+    #[wasm_bindgen(js_name=reconnectAutoSync)]
+    pub fn reconnect(&self) {
+        drop(self.resume(true));
     }
     pub fn closed(
         &self,
@@ -297,19 +297,19 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         }))
     }
-    #[wasm_bindgen(js_name=watchStorage)]
+    #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine
             .links
             .change(&self.run()?, Change::Storage(enabled))
     }
-    #[wasm_bindgen(js_name=watchPresence)]
+    #[wasm_bindgen(js_name=setPresenceWatching)]
     pub fn watch_presence(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine
             .links
             .change(&self.run()?, Change::Watching(enabled))
     }
-    #[wasm_bindgen(js_name=presenceEntries)]
+    #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
     pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
         self.engine.links.change(&self.run()?, Change::Entries(ids))
     }
@@ -319,7 +319,7 @@ impl SyncRuntime {
             .links
             .change(&self.run()?, Change::Availability(enabled))
     }
-    #[wasm_bindgen(js_name=publishPresence)]
+    #[wasm_bindgen(js_name=updatePresence)]
     pub fn publish_presence(
         &self,
         id: String,
@@ -333,5 +333,17 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=clearPresence)]
     pub fn clear_presence(&self) -> Result<(), JsValue> {
         self.engine.links.change(&self.run()?, Change::Clear)
+    }
+}
+
+impl SyncRuntime {
+    fn resume(&self, replace: bool) -> Promise {
+        if self.disposed() {
+            return Promise::resolve(&JsValue::UNDEFINED);
+        }
+        self.session_promise(async move |run| {
+            run.engine.resume(&run, replace).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 }

@@ -1,3 +1,4 @@
+import { createSyncCryptoContext } from "../crypto/crypto";
 import { syncStateCoordinator } from "../state/coordination";
 import type { PullMode } from "../pull-contracts";
 import { bindPush, type PushDeps } from "../host/uploads";
@@ -43,8 +44,20 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   const host = deps.scan ? { ...isolatedHost, prepareScan: bindScan(deps.scan) } : isolatedHost;
   const ops = wasmRuntime().SyncRuntime.isolated(host);
   const { preparePush, ...other } = bindPush(() => ops, deps);
+  async function listBlockedSyncFiles() {
+    const store = deps.getSyncStore();
+    if (!store) return [];
+    const crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
+    try {
+      return await ops.listBlockedFiles(store, crypto.share());
+    } finally {
+      crypto.dispose();
+    }
+  }
+
   return {
     ...other,
+    listBlockedSyncFiles,
     async pushPendingMutations(
       session: Parameters<typeof preparePush>[0], progress = deps.onProgress,
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
@@ -91,7 +104,7 @@ export function testScan(deps: ScanDeps) {
     deps,
     async reconcileOnce() {
       attach(ops, deps.getSyncStore());
-      return ops.reconcile();
+      return ops.reconcileOnce();
     },
   };
 }

@@ -10,7 +10,6 @@ import type {
 } from "../../realtime-contracts";
 import type { SyncAutoLoopDeps } from "../contracts";
 import { SyncAutoLoop } from "./loop";
-import { syncStateCoordinator } from "../../state/coordination";
 import type { SyncStore } from "../../store/ports";
 import { bindScan, type ScanDeps } from "../../host/local";
 import { bindPull } from "../../host/downloads";
@@ -101,7 +100,7 @@ export function createAutoLoop(
     },
     ...overrides,
   });
-  if (store) loop.schedule.setStore(store, syncStateCoordinator(store));
+  if (store) loop.schedule.setStore(store);
   return loop;
 }
 

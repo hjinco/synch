@@ -41,6 +41,16 @@ fn reason_name(reason: Reason) -> Result<String, JsValue> {
 
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[wasm_bindgen(js_name=listBlockedSyncFiles)]
+    pub async fn list_blocked(&self) -> Result<Files, JsValue> {
+        let Some(store) = self.store() else {
+            return Ok(js_sys::Array::new().unchecked_into());
+        };
+        let cipher = self.run()?.io.history().cipher()?;
+        self.list_blocked_files(store.unchecked_into(), &cipher)
+            .await
+    }
+
     #[wasm_bindgen(js_name = listBlockedFiles)]
     pub async fn list_blocked_files(
         &self,

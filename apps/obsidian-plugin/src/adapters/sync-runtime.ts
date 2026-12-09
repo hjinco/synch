@@ -5,7 +5,8 @@ import { desktopFiles } from "./native-files";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
-  SyncRuntime,
+  createSyncRuntime,
+  type SyncRuntime,
   type SyncRuntimeDeps,
 } from "@synch/sync-runtime";
 import { ObsidianSyncVaultAdapter } from "./vault-adapter";
@@ -41,7 +42,7 @@ export function createObsidianSyncRuntime(
     () => deps.getVaultConfigSyncRules(),
   );
 
-  return new SyncRuntime({
+  return createSyncRuntime({
     ...runtime,
     nativeFiles: desktopFiles(plugin),
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),

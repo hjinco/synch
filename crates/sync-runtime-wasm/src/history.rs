@@ -1,6 +1,6 @@
 use crate::rules::path as valid;
 use crate::{
-    connection::{Io as Connection, Socket, start},
+    connection::{Io as Connection, Socket},
     crypto::SyncCipher,
     local::{decode, encode},
     operations::SyncRuntime,
@@ -15,12 +15,12 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./scheduler/connection').HistoryIO")]
     pub type Io;
-    #[wasm_bindgen(method, getter)]
-    fn history(this: &Connection) -> Io;
+    #[wasm_bindgen(method)]
+    pub(crate) fn history(this: &Connection) -> Io;
     #[wasm_bindgen(method, catch, js_name=store)]
     fn store_io(this: &Io) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
+    pub(crate) fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn blobs(this: &Io) -> crate::blob::BlobFetch;
     #[wasm_bindgen(method, catch)]
@@ -255,13 +255,12 @@ impl SyncRuntime {
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
-    ) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        let io = run.io.history();
-        Ok(start(async move {
+    ) -> Promise {
+        self.session_promise(async move |run| {
+            let io = run.io.history();
             let path = valid(&path)?;
             encode(&list_versions(&io.store()?, &run, path, decode(before)?, decode(limit)?).await?)
-        }))
+        })
     }
 
     #[wasm_bindgen(js_name=previewEntryVersionForPath,unchecked_return_type="import('./history-contracts').SyncEntryVersionPreview")]
@@ -282,16 +281,15 @@ impl SyncRuntime {
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
-    pub fn preview_deleted(&self, id: String, fallback: JsString) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        let io = run.io.history();
-        Ok(start(async move {
+    pub fn preview_deleted(&self, id: String, fallback: JsString) -> Promise {
+        self.session_promise(async move |run| {
+            let io = run.io.history();
             let fallback = valid(&fallback)?;
             let version = run
                 .with_session(async |session| latest(&session, &id).await)
                 .await?;
             render(&io, preview(&io, &id, version, fallback).await?).await
-        }))
+        })
     }
 
     #[wasm_bindgen(js_name=listDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPage>")]
@@ -302,10 +300,9 @@ impl SyncRuntime {
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
-    ) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        let io = run.io.history();
-        Ok(start(async move {
+    ) -> Promise {
+        self.session_promise(async move |run| {
+            let io = run.io.history();
             run.session(true, async |socket| {
                 let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
                 let page: DeletedPage<Deleted> = decode(socket.deleted_page(encode(&request)?).await?)?;
@@ -315,7 +312,7 @@ impl SyncRuntime {
                     next_before: page.next_before,
                 })
             }).await
-        }))
+        })
     }
 
     #[wasm_bindgen(js_name=restoreEntryVersionForPath)]
@@ -357,9 +354,8 @@ impl SyncRuntime {
             unchecked_param_type = "import('./history-contracts').PurgeDeletedEntryPayload[]"
         )]
         entries: JsValue,
-    ) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        Ok(start(async move {
+    ) -> Promise {
+        self.session_promise(async move |run| {
             run.session(true, async |socket| {
                 let requested = decode::<Vec<Entry>>(entries.clone())?;
                 let reply = socket.purge(entries).await?;
@@ -369,6 +365,6 @@ impl SyncRuntime {
                 encode(&purged(&requested, replies).map_err(Error::new)?)
             })
             .await
-        }))
+        })
     }
 }

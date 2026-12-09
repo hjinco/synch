@@ -470,31 +470,23 @@ describe("SyncRuntime", () => {
     syncRuntime.setStore(store);
     syncRuntime.registerVaultEvents();
     const context = changeSource.requireContext();
-    const { SyncRuntime } = wasmRuntime();
-    const flush = vi.spyOn(SyncRuntime.prototype, "flushPush");
-    const waitDrain = vi.spyOn(SyncRuntime.prototype, "waitSync").mockResolvedValue();
-
+    expect(syncRuntime).toBeInstanceOf(wasmRuntime().SyncRuntime);
     try {
-      void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
+      const edit = context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
+      const finished = vi.fn();
+      const wait = syncRuntime.flushDebouncedPushAndWaitForInFlight().then(finished);
       await nextTask();
       expect(syncRuntime.hasInFlightSyncWork()).toBe(true);
-
-      const wait = syncRuntime.flushDebouncedPushAndWaitForInFlight();
-      await nextTask();
-      expect(flush).not.toHaveBeenCalled();
-      expect(waitDrain).not.toHaveBeenCalled();
+      expect(finished).not.toHaveBeenCalled();
 
       firstRead.resolve(encodeUtf8("seed"));
       await wait;
+      expect(await edit).toBe("queued");
+      expect(await syncRuntime.hasPendingMutations()).toBe(true);
       expect(syncRuntime.hasInFlightSyncWork()).toBe(false);
-      expect(flush).toHaveBeenCalledTimes(1);
-      expect(waitDrain).toHaveBeenCalledTimes(1);
-      expect(flush.mock.invocationCallOrder[0]).toBeLessThan(
-        waitDrain.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-      );
     } finally {
-      flush.mockRestore();
-      waitDrain.mockRestore();
+      firstRead.resolve(encodeUtf8("seed"));
+      await syncRuntime.dispose();
       await store.close();
     }
   });

@@ -1,15 +1,15 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVault, signUp, type TestVault } from "../harness/account";
-import { Device, createTypeScriptRuntime, type RuntimeFactory } from "../harness/device";
+import { Device, createWasmRuntime, type RuntimeFactory } from "../harness/device";
 import { startServer, type Runtime, type TestServer } from "../harness/server";
 
 const selected = process.env.SYNC_E2E_RUNTIME;
 if (selected && selected !== "node" && selected !== "cloudflare") throw new Error(`Invalid SYNC_E2E_RUNTIME: ${selected}`);
 const runtimes: Runtime[] = selected ? [selected as Runtime] : ["node", "cloudflare"];
 
-// Add mixed and Rust-only pairs here as new session implementations become available.
+// Add native CLI and mixed pairs when the native host is available.
 const clients = [
-  { name: "TypeScript + TypeScript", first: createTypeScriptRuntime, second: createTypeScriptRuntime },
+  { name: "Wasm + Wasm", first: createWasmRuntime, second: createWasmRuntime },
 ];
 
 for (const runtime of runtimes) describe.each(clients)(`encrypted sync (${runtime}, $name)`, ({ first, second }) => {

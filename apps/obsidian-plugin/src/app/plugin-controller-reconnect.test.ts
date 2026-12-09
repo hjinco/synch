@@ -1,5 +1,5 @@
 import { decryptSyncMetadata } from "@synch/sync-runtime/core";
-import { SyncRuntime } from "@synch/sync-runtime";
+import { SyncRuntime } from "@synch/sync-runtime/testing";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";

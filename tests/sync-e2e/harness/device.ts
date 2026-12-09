@@ -1,6 +1,6 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
+import { createSyncRuntime, type SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
 import type { TestVault } from "./account";
@@ -12,7 +12,7 @@ export type DeviceRuntime = Pick<SyncRuntime,
   | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
 >;
 export type RuntimeFactory = (deps: SyncRuntimeDeps) => DeviceRuntime;
-export const createTypeScriptRuntime: RuntimeFactory = deps => new SyncRuntime(deps);
+export const createWasmRuntime: RuntimeFactory = createSyncRuntime;
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
@@ -27,7 +27,7 @@ export class Device {
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createTypeScriptRuntime) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createWasmRuntime) {
     this.key = key;
     this.runtime = createRuntime({
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },

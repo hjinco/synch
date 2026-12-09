@@ -7,7 +7,9 @@ import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createToken, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import type { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import type { SyncChangeSource, SyncChangeSourceContext } from "../change-source";
-import { SyncRuntime, type SyncRuntimeDeps } from "../sync-runtime";
+import type { SyncRuntime } from "../../bindings.js";
+import type { SyncRuntimeDeps } from "../contracts";
+import { createSyncRuntime } from "../host";
 
 export const CONFIG_DIR = ".obsidian";
 
@@ -41,7 +43,7 @@ export function createTestRuntime(
     throw new Error("http mock is not configured");
   };
   const changeSource = new TestSyncChangeSource();
-  const syncRuntime = new SyncRuntime({
+  const syncRuntime = createSyncRuntime({
     vaultAdapter: vault,
     vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
     changeSource,

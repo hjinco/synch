@@ -383,6 +383,29 @@ mod driver {
     }
 
     #[test]
+    fn flush_includes_a_push_armed_by_an_in_flight_local_edit() {
+        let h = Host::default();
+        h.ops.schedule.borrow_mut().start().unwrap();
+        h.results.borrow_mut().push_back(PushResult::default());
+        let edit = h.ops.local.reserve();
+        let mut flush = Box::pin(h.ops.flush_and_wait(&h));
+        assert!(flush.as_mut().now_or_never().is_none());
+        h.ops.notify_local(&h).unwrap();
+        assert!(h.armed(Timer::Push));
+        drop(edit);
+        assert_eq!(flush.now_or_never(), Some(Ok(())));
+        assert!(!h.armed(Timer::Push));
+        assert_eq!(
+            h.calls
+                .borrow()
+                .iter()
+                .filter(|call| **call == "push")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn debounce_flush_and_deferral_share_one_pending_push() {
         let h = Host::default();
         h.ops.notify_local(&h).unwrap();

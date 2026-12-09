@@ -82,7 +82,7 @@ interface Run extends PushDeps {
   crypto: SyncCryptoContext;
   session: Pick<SyncRealtimeSession, "commitMutations">;
   blobRetryCache: PushBlobRetryCache;
-  assertUploadAllowed(path: string): void;
+  assertUploadAllowed: (path: string) => void;
 }
 
 /** Primitives Rust uses to read, verify, encrypt and upload one file. */
@@ -215,23 +215,12 @@ export function bindPush(ops: () => SyncRuntime, deps: PushDeps) {
     return { open, finish, report, limit: session.maxFileSizeBytes, concurrency: deps.prepareConcurrency };
   }
 
-  async function listBlockedSyncFiles() {
-    const store = deps.getSyncStore();
-    if (!store) return [];
-    const crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
-    try {
-      return await ops().listBlockedFiles(store, crypto.share());
-    } finally {
-      crypto.dispose();
-    }
-  }
-
   async function unblockFileSizeBlockedMutations(maxFileSizeBytes: number): Promise<number> {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
     return ops().unblockUploads(syncStateCoordinator(store), stateStore(store), store, maxFileSizeBytes);
   }
-  return { preparePush, listBlockedSyncFiles, unblockFileSizeBlockedMutations };
+  return { preparePush, unblockFileSizeBlockedMutations };
 }
 
 class PushNoProgressError extends Error {

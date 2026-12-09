@@ -17,10 +17,12 @@ import {
 } from "@synch/sync-client/remote";
 
 
+import { getOrCreateStoredLocalVaultId } from "@synch/sync-runtime/store";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 import {
-  SyncRuntime,
+  createSyncRuntime,
+  type SyncRuntime,
   type SyncTerminalStopReason,
   type UserVisibleSyncProgress,
   type UserVisibleSyncState,
@@ -167,7 +169,7 @@ export class CliAppContext {
       },
     });
 
-    this.runtime = new SyncRuntime({
+    this.runtime = createSyncRuntime({
       maxBytesInFlight: resolveSyncMemoryBudget({ totalMemoryBytes: totalmem(), isMobile: false }),
       vaultAdapter: this.vaultAdapter,
       vaultConfigSource,
@@ -309,7 +311,7 @@ export class CliAppContext {
       this.store = SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
       this.runtime.setStore(this.store);
     }
-    await this.runtime.getOrCreateLocalVaultId(remoteVaultId);
+    await getOrCreateStoredLocalVaultId(this.store, remoteVaultId);
   }
 
   async close(): Promise<void> {

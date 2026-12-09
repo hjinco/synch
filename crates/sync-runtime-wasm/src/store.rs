@@ -224,3 +224,60 @@ pub async fn connect_vault(
     }
     connection::connect(&store, &String::from(remote)).await
 }
+
+use crate::operations::SyncRuntime;
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name=readLocalVaultId)]
+    pub async fn read_local_vault_id(&self) -> Result<String, JsValue> {
+        let store = self
+            .store()
+            .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized."))?;
+        let connection = connection::Store::read(store.unchecked_ref::<ConnectionStore>()).await?;
+        Ok(connection.map(|c| c.local_vault_id).unwrap_or_default())
+    }
+
+    #[wasm_bindgen(js_name=getEntryIdForPath, unchecked_return_type="string | null")]
+    pub async fn entry_id_for_path(&self, path: &js_sys::JsString) -> Result<JsValue, JsValue> {
+        let Some(store) = self.store() else {
+            return Ok(JsValue::NULL);
+        };
+        let entry: Option<store::EntryRow> = store
+            .unchecked_ref::<Tables>()
+            .query(Query::EntryAt(crate::rules::path(path)?))
+            .await?;
+        Ok(entry
+            .map(|e| JsValue::from(e.entry_id))
+            .unwrap_or(JsValue::NULL))
+    }
+
+    #[wasm_bindgen(js_name=getPathForEntryId, unchecked_return_type="string | null")]
+    pub async fn path_for_entry(&self, id: String) -> Result<JsValue, JsValue> {
+        let Some(store) = self.store() else {
+            return Ok(JsValue::NULL);
+        };
+        let entry: Option<store::EntryRow> = store
+            .unchecked_ref::<Tables>()
+            .query(Query::Entry(id))
+            .await?;
+        Ok(entry
+            .and_then(|e| e.path)
+            .map(JsValue::from)
+            .unwrap_or(JsValue::NULL))
+    }
+
+    #[wasm_bindgen(js_name=hasPendingMutations)]
+    pub async fn pending(&self) -> Result<bool, JsValue> {
+        let Some(store) = self.store() else {
+            return Ok(false);
+        };
+        let rows: Vec<serde::de::IgnoredAny> = store
+            .unchecked_ref::<Tables>()
+            .query(Query::Pending {
+                limit: Some(1),
+                exclude: vec![],
+            })
+            .await?;
+        Ok(!rows.is_empty())
+    }
+}

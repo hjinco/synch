@@ -45,6 +45,12 @@ impl StateCoordinator {
     pub fn new() -> Self {
         Self::default()
     }
+
+    // Returning a wasm-bindgen class to Rust transfers the JS handle. Keep the
+    // store's original handle usable by standalone operations.
+    pub fn share(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
 #[wasm_bindgen(typescript_custom_section)]

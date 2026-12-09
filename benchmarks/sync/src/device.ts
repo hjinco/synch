@@ -12,13 +12,19 @@ import { SyncMetrics } from "./metrics";
 import { directScenario, type Scenario } from "./profiles";
 
 // The comparison driver runs this same file against historical checkouts.
-function runtimeConstructor(exports: { SyncRuntime?: typeof SyncRuntime; SyncEngine?: typeof SyncRuntime }) {
+type LegacyConstructor = new (deps: SyncRuntimeDeps) => SyncRuntime;
+function runtimeFactory(exports: {
+  createSyncRuntime?: (deps: SyncRuntimeDeps) => SyncRuntime;
+  SyncRuntime?: LegacyConstructor;
+  SyncEngine?: LegacyConstructor;
+}) {
+  if (exports.createSyncRuntime) return exports.createSyncRuntime;
   const Runtime = exports.SyncRuntime ?? exports.SyncEngine;
   if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
-  return Runtime;
+  return (deps: SyncRuntimeDeps) => new Runtime(deps);
 }
 
-const Runtime = runtimeConstructor(runtime);
+const createRuntime = runtimeFactory(runtime);
 
 export class Device {
   readonly store = createTestSyncStore();
@@ -89,7 +95,7 @@ export class Device {
         return response;
       } },
     };
-    this.runtime = new Runtime({
+    this.runtime = createRuntime({
       nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.

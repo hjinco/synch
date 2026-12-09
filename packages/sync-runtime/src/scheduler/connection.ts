@@ -8,7 +8,8 @@ import { RecoveryPendingDependenciesError } from "../errors";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../realtime-contracts";
-import type { SyncRuntime } from "../bindings.js";
+import type { StateCoordinator, SyncRuntime } from "../bindings.js";
+import { syncStateCoordinator } from "../state/coordination";
 import { socketCloseError } from "../remote/realtime/socket";
 import type { ConnectionIO, IsolatedIO, ReplicaIO, SyncAutoLoopDeps } from "./contracts";
 import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
@@ -23,8 +24,16 @@ function requireStore(store: ReturnType<SyncAutoLoopDeps["getSyncStore"]>) {
   return store;
 }
 
-export interface SessionHost extends ConnectionIO {
-  readonly history: HistoryIO;
+interface Callbacks {
+  history(): HistoryIO;
+  localQueued(): void;
+  registerVaultEvents(): void;
+  refreshSyncProgress(): Promise<void>;
+  release(): Promise<void>;
+}
+
+export interface SessionHost extends ConnectionIO, Callbacks {
+  coordinator(store: SyncStore): StateCoordinator;
   replica(): ReplicaIO;
 }
 
@@ -32,7 +41,7 @@ export interface SessionHost extends ConnectionIO {
 export function schedulerConnection(
   deps: SyncAutoLoopDeps,
   runtime: () => SyncRuntime,
-  history: () => HistoryIO,
+  callbacks: Callbacks,
 ): SessionHost {
   const replicaLifetime = new AbortController();
   let historyLifetime = new AbortController();
@@ -40,7 +49,7 @@ export function schedulerConnection(
 
   const timers = new AutoSyncTimers(timer => { void runtime().tick(timer); });
 
-  function callbacks(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
+  function socketCallbacks(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
     const guard = <Args extends unknown[]>(callback: (...args: Args) => void) =>
       (...args: Args) => {
         if (!signal.aborted && runtime().active()) callback(...args);
@@ -69,7 +78,7 @@ export function schedulerConnection(
     },
     cursor: auth => auth.cursor(),
     open: ({ token, signal }, cursor) => deps.realtimeClient.openSession(
-      deps.getApiBaseUrl(), token, cursor, callbacks(signal, token.vaultId), signal,
+      deps.getApiBaseUrl(), token, cursor, socketCallbacks(signal, token.vaultId), signal,
     ),
     abort() {
       const previous = lifetime;
@@ -97,7 +106,8 @@ export function schedulerConnection(
     availability: enabled => deps.onPresenceAvailabilityChanged?.(enabled),
     resetPresence: () => deps.onPresenceSessionReset?.(),
     unblock: async session => (await deps.unblockFileSizeBlockedMutations?.(session) ?? 0) > 0,
-    get history() { return history(); },
+    coordinator: store => syncStateCoordinator(store).share(),
+    ...callbacks,
     replica: () => replicaIO(deps, replicaLifetime.signal),
     isolatedHistory: () => isolatedIO(deps, historyLifetime.signal),
     cancelReplica: () => replicaLifetime.abort(),
