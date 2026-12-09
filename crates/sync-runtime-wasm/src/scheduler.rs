@@ -51,6 +51,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) budget: crate::memory::ByteBudget,
     pub(crate) transfers: crate::transfer::BlobTransfers,
     pub(crate) resources:
         Rc<sync_runtime::operations::SessionResources<crate::memory::RetryCache, Promise>>,
@@ -265,9 +266,6 @@ impl SyncRuntime {
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    pub fn active(&self) -> bool {
-        self.engine.core.schedule.borrow().active()
-    }
     #[wasm_bindgen(js_name=hasInFlightSyncWork)]
     pub fn sync_busy(&self) -> bool {
         self.engine.core.local.busy()
@@ -312,10 +310,6 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
         self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))
-    }
-    #[wasm_bindgen(js_name=requestPull,unchecked_return_type="Promise<void>")]
-    pub fn request_pull(&self) -> Result<Promise, JsValue> {
-        Ok(self.run()?.request_pull())
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn tick(

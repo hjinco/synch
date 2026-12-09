@@ -2,8 +2,7 @@ import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/h
 import { testPlatform } from "../../test-support/platform";
 import type { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import type { SyncChangeSource, SyncChangeSourceContext, SyncRuntimeDeps } from "../../host/platform";
-import type { SyncRuntime } from "../../bindings.js";
-import { createSyncRuntime } from "../host";
+import { createSyncRuntime, type SyncRuntime } from "../host";
 
 export { CONFIG_DIR } from "../../test-support/platform";
 

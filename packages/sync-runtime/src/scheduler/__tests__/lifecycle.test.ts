@@ -204,32 +204,6 @@ describe("SyncRuntime lifecycle", () => {
     },
   );
 
-  it("queues a pull requested synchronously while a drain opens a replacement socket", async () => {
-    useTestTimers();
-    const events: string[] = [];
-    let reconnecting = false;
-    const context = createLoop({
-      onConnectionStateChange(state) {
-        if (reconnecting && state === "connecting") context.autoLoop.requestPull();
-      },
-      async onPull() {
-        events.push("pull");
-        await Promise.resolve();
-        events.push("applied");
-      },
-      async onPush() {
-        events.push("push");
-      },
-    });
-    await context.autoLoop.startAutoSync();
-    context.callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
-    reconnecting = true;
-    await context.autoLoop.syncNow();
-    expect(events).toEqual(["pull", "applied", "push", "pull", "applied"]);
-    expect(context.onError).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it("joins the same handshake when a connecting callback requests a session", async () => {
     let joined: Promise<void> | undefined;
     const context = createLoop({
@@ -273,7 +247,7 @@ describe("SyncRuntime lifecycle", () => {
     async trigger => {
       useTestTimers();
       let restarted: Promise<boolean> | undefined;
-      const { autoLoop, onPull } = createLoop({
+      const { autoLoop, onPull, callbacks } = createLoop({
         [trigger]() {
           autoLoop.stopAutoSync();
           restarted = autoLoop.startAutoSync();
@@ -284,7 +258,7 @@ describe("SyncRuntime lifecycle", () => {
       await autoLoop.syncNow();
       await expect(restarted).resolves.toBe(true);
       expect(vi.getTimerCount()).toBe(0);
-      autoLoop.requestPull();
+      callbacks[callbacks.length - 1]!.onCursorAdvanced(1);
       await autoLoop.flushDebouncedPushAndWaitForInFlight();
       expect(onPull).toHaveBeenCalledTimes(2);
     },
@@ -329,7 +303,8 @@ describe("SyncRuntime lifecycle", () => {
     previous.onError(new SyncRealtimeError("sync_paused", "old connection paused"));
     await autoLoop.flushDebouncedPushAndWaitForInFlight();
 
-    expect(autoLoop.active()).toBe(true);
+    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
     expect(sessions[1]!.close).not.toHaveBeenCalled();
     expect(context.onPull).not.toHaveBeenCalled();
     expect(context.onStorageStatusChange).not.toHaveBeenCalled();
@@ -369,7 +344,8 @@ describe("SyncRuntime lifecycle", () => {
     callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
     await autoLoop.resumeAutoSyncConnection();
 
-    expect(autoLoop.active()).toBe(true);
+    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
     expect(sessions).toHaveLength(2);
     expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
     expect(onTerminalStop).not.toHaveBeenCalled();
@@ -405,7 +381,8 @@ describe("SyncRuntime lifecycle", () => {
     pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
     expect(await sync).toBe(false);
 
-    expect(autoLoop.active()).toBe(true);
+    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
     expect(context.onError).not.toHaveBeenCalled();
     expect(context.onTerminalStop).not.toHaveBeenCalled();
     expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();

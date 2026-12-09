@@ -10,6 +10,7 @@
     "./diagnostics": "./src/diagnostics.ts",
     "./store": "./src/store.ts",
     "./store/entry-record": "./src/store/entry-record.ts",
+    "./testing/crypto": "./src/test-support/crypto.ts",
     "./testing/engine": "./src/test-support/engine.ts",
     "./testing/contracts": "./src/test-support/contracts/store.ts",
     "./testing/scenarios": "./src/test-support/scenarios/pull.ts",

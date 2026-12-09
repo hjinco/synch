@@ -25,6 +25,7 @@ struct Host {
     offline: Cell<bool>,
     fail_push: Cell<bool>,
     fail_pull: Cell<bool>,
+    connect: Gate,
     scan: Gate,
     pull: Gate,
     push: Gate,
@@ -108,6 +109,7 @@ impl FailureHost<&'static str> for Host {
 impl Driver for Host {
     type Session = ();
     async fn connect(&self) -> Result<Option<()>> {
+        self.connect.wait().await;
         Ok((!self.offline.get()).then_some(()))
     }
     async fn pull(&self, _: &()) -> Result {
@@ -268,6 +270,21 @@ fn retry_caps_the_delay_keeps_new_work_and_resets_after_success() {
     io.fail_push.set(true);
     run(ops.push_due(&io));
     assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
+}
+
+#[test]
+fn a_pull_queued_while_opening_the_replacement_socket_runs_after_the_current_drain() {
+    let (ops, io) = setup();
+    io.connect.close();
+    let mut syncing = std::pin::pin!(ops.sync_now(&io));
+    assert!(syncing.as_mut().now_or_never().is_none());
+    let mut pull = std::pin::pin!(ops.request_pull(&io));
+    assert!(pull.as_mut().now_or_never().is_none());
+    io.connect.open();
+    assert!(run(syncing));
+    run(pull);
+    assert_eq!(io.calls.take(), ["pull", "push", "pull", "idle"]);
+    assert!(io.timers.borrow().is_empty());
 }
 
 #[test]

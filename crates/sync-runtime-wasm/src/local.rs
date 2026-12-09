@@ -54,6 +54,7 @@ extern "C" {
 }
 
 pub(crate) struct Io<P = ()> {
+    budget: ByteBudget,
     policy: P,
     host: Host,
     tables: crate::store::Tables,
@@ -61,8 +62,9 @@ pub(crate) struct Io<P = ()> {
 }
 
 impl Io {
-    pub(crate) fn new(host: Host, tables: crate::store::Tables) -> Self {
+    pub(crate) fn new(host: Host, tables: crate::store::Tables, budget: &ByteBudget) -> Self {
         Self {
+            budget: budget.clone(),
             policy: (),
             host,
             tables,
@@ -73,8 +75,10 @@ impl Io {
         host: Host,
         tables: crate::store::Tables,
         cipher: SyncCipher,
+        budget: &ByteBudget,
     ) -> Self {
         Self {
+            budget: budget.clone(),
             policy: (),
             host,
             tables,
@@ -83,6 +87,7 @@ impl Io {
     }
     pub(crate) fn scan(self, policy: crate::rules::Policy) -> Io<crate::rules::Policy> {
         Io {
+            budget: self.budget,
             host: self.host,
             tables: self.tables,
             cipher: self.cipher,
@@ -156,7 +161,7 @@ host_methods!(Host, Scanner::host, Scan {
     lookup(path: &str) -> Option<Listed>;
 }
     type Budget = ByteBudget;
-    fn budget(&self) -> ByteBudget { self.host.memory() }
+    fn budget(&self) -> ByteBudget { self.budget.clone() }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         self.host.hash_local(budget, file.handle, &file.path, file.stat.size).await
     }
@@ -204,12 +209,13 @@ pub struct FileRead {
 // Single-file callers use the same admission and reader as a full scan.
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
+    budget: &ByteBudget,
     #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
     io: Host,
     path: String,
     size: f64,
 ) -> Result<String, JsValue> {
-    io.hash_local(&io.memory(), 0, &path, size).await
+    io.hash_local(budget, 0, &path, size).await
 }
 
 impl Host {
@@ -248,7 +254,7 @@ impl Observer for Io {
     type FileRead = FileRead;
     async fn reserve(&self) -> Result<FileRead, JsValue> {
         self.host
-            .admit(&self.host.memory(), self.host.initial_size())
+            .admit(&self.budget, self.host.initial_size())
             .await
     }
     async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {

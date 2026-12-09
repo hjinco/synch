@@ -1,4 +1,3 @@
-import type { SyncRuntime } from "../bindings.js";
 import type { SyncRealtimeSession } from "./remote/session-contracts";
 import { createVaultAdapter } from "./memory/recording-vault";
 import { testSession } from "./remote/realtime-session";
@@ -15,8 +14,8 @@ export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">
 export type ScanDeps = WithStore<Scan>;
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-function replayJournal(store: SyncStore, pull: ReturnType<typeof pullHost>, selection: ReturnType<typeof testSelection>) {
-  const ops = testSessionRuntime({ pull, ...selection });
+function replayJournal(store: SyncStore, pipeline: Pipeline) {
+  const ops = testSessionRuntime(pipeline);
   ops.setStore(store);
   return ops.handleLocalChange({
     path: value => value,
@@ -48,8 +47,8 @@ function sessionLoop(
 }
 
 async function runSync(
-  open: (hooks: Hooks) => SyncRuntime,
-  work: (loop: SyncRuntime) => Promise<void>,
+  open: (hooks: Hooks) => ReturnType<typeof scheduledRuntime>,
+  work: (loop: ReturnType<typeof scheduledRuntime>, checkErrors: () => void) => Promise<void>,
 ) {
   const errors: unknown[] = [];
   const loop = open({
@@ -57,9 +56,10 @@ async function runSync(
     onRetryScheduled: () => { errors.push(new Error("Unexpected sync retry")); },
     onTerminalStop: reason => { errors.push(new Error(reason.type)); },
   });
+  const checkErrors = () => { if (errors.length) throw errors[0]; };
   try {
-    await work(loop);
-    if (errors.length) throw errors[0];
+    await work(loop, checkErrors);
+    checkErrors();
   } finally {
     await loop.dispose();
   }
@@ -84,6 +84,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
     }), {
       ...(deps.scan && { scan: scanHost(deps.scan) }),
       ...testSelection(deps, deps.lookupFile), push, pull,
+      contentRuntime: deps.contentRuntime,
     }, { ...hooks, setSyncProgress: deps.setSyncProgress });
   }
   return {
@@ -97,12 +98,12 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 
 export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
   const pull = pullHost(deps);
-  const selection = testSelection(deps);
+  const pipeline = { ...testSelection(deps), pull, contentRuntime: deps.contentRuntime };
   type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
   function openLoop(session: Session, hooks: Hooks) {
     return sessionLoop(deps.getSyncStore(), () => session, {
-      ...selection, pull, ...(deps.scan && { scan: scanHost(deps.scan) }),
+      ...pipeline, ...(deps.scan && { scan: scanHost(deps.scan) }),
     }, { ...hooks, setSyncProgress: deps.setSyncProgress });
   }
 
@@ -110,7 +111,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
     openLoop,
     async recoverPendingWrites() {
       const store = deps.getSyncStore();
-      if (store) await replayJournal(store, pull, selection);
+      if (store) await replayJournal(store, pipeline);
     },
     async pullOnce(session: Session) {
       // Reconnecting can already pull newly included files. Consume each scripted page once.
@@ -122,10 +123,14 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
           return session.listEntryStates(request);
         },
       };
-      await runSync(hooks => openLoop(socket, hooks), async loop => {
+      await runSync(hooks => openLoop(socket, hooks), async (loop, checkErrors) => {
         await loop.startAutoSync();
+        checkErrors();
         await loop.flushDebouncedPushAndWaitForInFlight();
-        if (!requested) await loop.requestPull();
+        if (!requested) {
+          loop.advanceCursor();
+          await loop.flushDebouncedPushAndWaitForInFlight();
+        }
       });
     },
     pullOnlyOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), loop => loop.pullOnlyOnce()),
@@ -133,7 +138,11 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
 }
 
 export function testScan(deps: ScanDeps) {
-  const ops = testSessionRuntime({ scan: scanHost(deps), ...testSelection(deps, deps.scanner.lookupFile?.bind(deps.scanner)) });
+  const ops = testSessionRuntime({
+    contentRuntime: deps.contentRuntime,
+    scan: scanHost(deps),
+    ...testSelection(deps, deps.scanner.lookupFile?.bind(deps.scanner)),
+  });
   return {
     deps,
     async reconcileOnce() {

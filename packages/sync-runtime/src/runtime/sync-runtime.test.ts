@@ -1,3 +1,4 @@
+import { scriptedEvents } from "../test-support/remote/realtime-session";
 import { createSyncRuntime } from "./host";
 import { testPlatform } from "../test-support/platform";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
@@ -13,7 +14,7 @@ import { failEntryOp } from "../test-support/memory/entry-ops";
 import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
-import { encryptSyncBlob } from "../crypto/crypto";
+import { encryptSyncBlob } from "../test-support/crypto";
 import {
   arrangePendingUpsertWithCachedBase,
   encryptRemoteMetadata,
@@ -111,6 +112,9 @@ describe("SyncRuntime", () => {
 
   it.for(["push", "pull"] as const)("rejects a reattached store during %s authorization", async (kind, { store }) => {
     const session = singlePageSession(0, []);
+    const events = scriptedEvents();
+    const transport = session.transport.bind(session);
+    session.transport = () => events.bind(transport());
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
     const list = vi.spyOn(session, "listEntryStates");
     const commit = vi.spyOn(session, "commitMutations");
@@ -130,7 +134,8 @@ describe("SyncRuntime", () => {
         syncRuntime.notifyLocalChange();
         await syncRuntime.flushDebouncedPushAndWaitForInFlight();
       } else {
-        await syncRuntime.requestPull();
+        events.callbacks.onCursorAdvanced(1);
+        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
       }
       expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
         new Error("Sync store changed during " + kind + "."), "auto_sync",

@@ -2,7 +2,7 @@ import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { decryptSyncBlob } from "../../crypto/crypto";
+import { decryptSyncBlob } from "../../test-support/crypto";
 import {
   collectConflicts,
   conflictTimestamp,

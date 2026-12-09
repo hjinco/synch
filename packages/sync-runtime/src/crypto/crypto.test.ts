@@ -6,7 +6,7 @@ import {
   decryptSyncMetadata,
   encryptSyncBlob,
   encryptSyncMetadata,
-} from "./crypto";
+} from "../test-support/crypto";
 
 const TEST_VAULT_KEY = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
 const WRONG_VAULT_KEY = new Uint8Array(Array.from({ length: 32 }, (_, index) => 255 - index));

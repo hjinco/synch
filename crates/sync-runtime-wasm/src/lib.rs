@@ -29,6 +29,7 @@ mod config;
 mod connection;
 mod coordinator;
 mod crypto;
+mod crypto_host;
 mod diagnostics;
 mod history;
 mod lifecycle;

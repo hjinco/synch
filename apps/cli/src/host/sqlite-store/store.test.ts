@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { InMemorySyncStore, clearLocalState, clearRemoteState, getLocalStateById, getLocalStateByPath, getRemoteStateById, listLocalStates, listRemoteStates, markEntryDirty } from "@synch/sync-runtime/testing";
-import { encryptSyncMetadata } from "@synch/sync-runtime/core";
+import { encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import type {
   PendingMutationRow,
   TextMergeIntent,

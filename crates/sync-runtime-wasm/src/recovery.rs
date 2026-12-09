@@ -97,7 +97,6 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
 pub struct RecoveryContext {
     policy: crate::rules::Policy,
     tables: Store,
-    budget: crate::memory::ByteBudget,
 }
 pub type JsRecovery = Platform<RecoveryHost, RecoveryContext>;
 
@@ -112,7 +111,6 @@ impl JsRecovery {
             context: RecoveryContext {
                 policy,
                 tables: store,
-                budget: js.memory(),
             },
             js,
         })
@@ -143,7 +141,7 @@ impl Host for JsRecovery {
         crate::rules::local_time(timestamp)
     }
     async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
-        self.context.budget.exclusive().await
+        self.context.policy.host.budget.exclusive().await
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, JsValue> {
         decode(wait(self.js.kind(path)).await?)

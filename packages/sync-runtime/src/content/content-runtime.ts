@@ -7,6 +7,9 @@ import {
 } from "./content";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./sha256-worker-pool";
 
+// Only the host wiring needs the borrowed Wasm handle. Keep it off the package API.
+export const runtimeBudget = Symbol("runtimeBudget");
+
 export function createBytesInFlightBudget(limit?: number): ByteBudget {
   return new ByteBudget(limit);
 }
@@ -35,7 +38,7 @@ export interface SyncContentRuntimeOptions {
 export class SyncContentRuntime {
   private readonly nativeFiles: SyncContentRuntimeOptions["nativeFiles"];
   private readonly hasher: SyncContentHasher;
-  private readonly byteBudget: ByteBudget;
+  readonly [runtimeBudget]: ByteBudget;
   private readonly ownsHasher: boolean;
   private readonly ownsByteBudget: boolean;
   private disposed = false;
@@ -45,12 +48,7 @@ export class SyncContentRuntime {
     this.ownsByteBudget = !options.byteBudget;
     this.nativeFiles = options.nativeFiles;
     this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
-    this.byteBudget = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
-  }
-
-  /** The receiving Wasm operation takes ownership of this handle. */
-  shareBudget(): ByteBudget {
-    return this.byteBudget.share();
+    this[runtimeBudget] = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
   }
 
   async hash(bytes: Uint8Array): Promise<string> {
@@ -67,7 +65,6 @@ export class SyncContentRuntime {
 
   fileAccess() {
     return {
-      memory: () => this.shareBudget(),
       native: () => this.openNativeReader(),
       hashStream: hashNativeFile,
     };
@@ -81,7 +78,7 @@ export class SyncContentRuntime {
   }
 
   async hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
-    return hashLocalFile(this.localReader(readBytes), wasmPath(path), size);
+    return hashLocalFile(this[runtimeBudget], this.localReader(readBytes), wasmPath(path), size);
   }
 
   async dispose(): Promise<void> {
@@ -90,7 +87,7 @@ export class SyncContentRuntime {
     }
 
     this.disposed = true;
-    if (this.ownsByteBudget) this.byteBudget.dispose();
+    if (this.ownsByteBudget) this[runtimeBudget].dispose();
     if (this.ownsHasher) {
       await this.hasher.dispose?.();
     }

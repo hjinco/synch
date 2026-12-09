@@ -1,5 +1,5 @@
 import { localStateErrors } from "../errors";
-import { SyncContentRuntime } from "../content/content-runtime";
+import { runtimeBudget, SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { pullHost } from "../host/downloads";
 import { scanHost, eventIO, type EventSource } from "../host/local";
@@ -12,7 +12,7 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { wasmPath } from "../rules/wasm-path";
 import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
-import { SyncRuntime } from "../bindings.js";
+import { SyncRuntime as WasmRuntime } from "../bindings.js";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
@@ -35,6 +35,23 @@ export interface RuntimeHost extends ReturnType<typeof socketIO>, ReturnType<typ
   base?: number;
   max?: number;
 }
+
+// Only application operations belong here. Host callbacks and wasm-bindgen
+// memory management stay internal even when the generated class gains methods.
+export type SyncRuntime = Pick<WasmRuntime,
+  | "setStore" | "hasStore" | "detachStore" | "closeStore" | "dispose"
+  | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
+  | "startAutoSync" | "stopAutoSync" | "resumeAutoSyncConnection" | "syncNow" | "pullOnlyOnce"
+  | "notifyLocalChange" | "waitForLocalMutationWork" | "flushDebouncedPushAndWaitForInFlight"
+  | "hasInFlightSyncWork" | "hasPendingMutations" | "refreshSyncProgress" | "listBlockedSyncFiles"
+  | "reconcileOnce" | "hasPolledReconcileSources" | "refreshHiddenFolderReconcileTimer"
+  | "invalidateDeviceFileRules" | "shouldSyncPath" | "reapplyAllowedRemoteVaultConfig"
+  | "getEntryIdForPath" | "getPathForEntryId" | "listEntryVersionsForPath" | "listDeletedEntries"
+  | "previewEntryVersionForPath" | "restoreEntryVersionForPath" | "previewDeletedEntry"
+  | "restoreDeletedEntries" | "purgeDeletedEntries"
+  | "setPresenceWatching" | "setPresenceWatchEntryIds" | "updatePresence" | "clearPresence"
+  | "setStorageStatusWatching"
+>;
 
 // Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
@@ -134,6 +151,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
       if (ownsContent) await content.dispose();
     },
   };
-  const runtime: SyncRuntime = new SyncRuntime(io);
+  const runtime: WasmRuntime = new WasmRuntime(io, content[runtimeBudget]);
   return runtime;
 }

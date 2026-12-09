@@ -3,7 +3,7 @@
 The Obsidian plugin and the TypeScript CLI each pass one
 [SyncRuntimeDeps](src/host/platform.ts) object to
 [createSyncRuntime](src/runtime/host.ts). The factory registers one host with Wasm and
-returns the generated `SyncRuntime` instance. The host keeps the original
+returns the generated instance typed with the application operations in `SyncRuntime`. The host keeps the original
 application callbacks and reuses the platform adapters across operations.
 
 Rust selects the attached store and active socket for each operation. It
@@ -92,7 +92,9 @@ Each Rust runtime keeps its upload retry cache across reconnects and releases
 it on disposal, even when several runtimes share a content runtime. Cached
 ciphertext stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
 same `createBytesInFlightBudget()` result to each content runtime and dispose
-it after all borrowers finish. Rust owns individual reservations and releases
+it after all borrowers finish. Rust borrows the budget at construction and keeps
+a shared reference for scans, local events, uploads, downloads and recovery.
+Rust owns individual reservations and releases
 them when the operation finishes or fails.
 
 ## Native CLI
@@ -119,7 +121,9 @@ End-to-end tests exercise the server protocol.
 ## Build and verify
 
 Install `wasm-bindgen-cli` 0.2.130. Run these commands from the repository root
-and commit the generated `bindings.js` and `bindings.d.ts` with Rust changes.
+and commit both generated JS modules and their declarations with Rust changes.
+`bindings.js` ships with the apps. Only tests import `crypto-fixtures.js` through
+`@synch/sync-runtime/testing/crypto`. Both modules use the same Rust envelope code.
 This lets contributors run the TypeScript tests without installing Rust.
 CI checks that both application bundles contain the current Wasm module.
 

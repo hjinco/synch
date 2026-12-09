@@ -92,7 +92,7 @@ impl SyncRuntime {
             let result = events::observe(
                 state,
                 runtime.io.owners(&store),
-                Io::new(source.open(file)?, store.into()),
+                Io::new(source.open(file)?, store.into(), &runtime.budget),
                 path,
                 change,
                 source.local_only(),

@@ -4,7 +4,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { decryptSyncBlob } from "../../crypto/crypto";
+import { decryptSyncBlob } from "../../test-support/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
@@ -170,7 +170,8 @@ describe("interrupted download recovery", () => {
     });
     try {
       await loop.startAutoSync();
-      await loop.requestPull();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       if (change === "store") {
         expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during recovery."));
       } else {

@@ -172,7 +172,8 @@ describe("device file selection", () => {
     });
     try {
       await loop.startAutoSync();
-      await loop.requestPull();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during pull."));
       expect(vault.text("note.md")).toBeNull();
       expect(await store.getCursor()).toBe(0);
@@ -340,7 +341,8 @@ describe("device file selection", () => {
     const loop = service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
     try {
       await loop.startAutoSync();
-      await loop.requestPull();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(onRetryScheduled).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
       expect(vault.text("paper.pdf")).toBeNull();
@@ -391,12 +393,15 @@ describe("device file selection", () => {
     loop.invalidateDeviceFileRules();
     try {
       await loop.startAutoSync();
-      await loop.requestPull();
-      await loop.requestPull();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(list).toHaveBeenCalledTimes(1);
       fileRules.includePdf = true;
       loop.invalidateDeviceFileRules();
-      await loop.requestPull();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
       expect(await store.deferredFiles.list()).toEqual([]);
       expect(onError).not.toHaveBeenCalled();
     } finally {

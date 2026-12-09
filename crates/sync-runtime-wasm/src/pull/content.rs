@@ -43,7 +43,6 @@ extern "C" {
 }
 
 pub struct Download {
-    budget: crate::memory::ByteBudget,
     store: Store,
     vault: String,
     policy: crate::rules::Policy,
@@ -63,7 +62,7 @@ impl Host for JsHost {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.budget.request(bytes).await
+        self.context.policy.host.budget.request(bytes).await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<JsValue, JsValue> {
         self.js.transfer(path, size)
@@ -135,7 +134,6 @@ pub(super) fn open(
 ) -> Content {
     Rc::new(Payloads::new(JsHost {
         context: Download {
-            budget: host.memory(),
             store,
             vault,
             policy,

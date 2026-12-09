@@ -1,9 +1,9 @@
 import type { SyncedEntryMetadata } from "../entries";
 import type { NativeFileAccess } from "../content/native-files";
-import { SyncCipher } from "../bindings.js";
-import { webCryptoHost } from "./web-crypto";
+import { SyncCipher } from "../crypto-fixtures.js";
+import { webCryptoHost } from "../crypto/web-crypto";
 
-export { encryptedBlobSize as encryptedSyncBlobSize } from "../bindings.js";
+export { encryptedBlobSize as encryptedSyncBlobSize } from "../crypto-fixtures.js";
 
 export type SyncCryptoErrorCode = "disposed";
 

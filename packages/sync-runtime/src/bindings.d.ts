@@ -5,7 +5,6 @@ export class ByteBudget {
     [Symbol.dispose](): void;
     dispose(reason?: Error | null): void;
     constructor(limit?: number | null);
-    share(): ByteBudget;
 }
 
 export class RealtimeSession {
@@ -20,24 +19,9 @@ export class RealtimeSession {
     timeout(id: string, serial: bigint): void;
 }
 
-/**
- * One vault key. Derived keys stay in the host and are cached per format.
- */
-export class SyncCipher {
-    free(): void;
-    [Symbol.dispose](): void;
-    decryptBlob(envelope: Uint8Array, blob_id: string): Promise<Uint8Array>;
-    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('./entries').SyncedEntryMetadata>;
-    encryptBlob(plaintext: Uint8Array, blob_id: string): Promise<Uint8Array>;
-    encryptFile(reader: import('./content/native-files').NativeFileAccess, path: string, size: number, blob_id: string): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
-    encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;
-    constructor(host: import('./crypto/web-crypto').CryptoHost, secret: Uint8Array);
-}
-
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
-    active(): boolean;
     clearPresence(): void;
     closeStore(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
@@ -55,7 +39,7 @@ export class SyncRuntime {
     listBlockedSyncFiles(): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
-    constructor(io: import('./runtime/host').RuntimeHost);
+    constructor(io: import('./runtime/host').RuntimeHost, budget: ByteBudget);
     notifyLocalChange(): void;
     previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
@@ -67,7 +51,6 @@ export class SyncRuntime {
     refreshHiddenFolderReconcileTimer(): void;
     refreshSyncProgress(): Promise<void>;
     registerVaultEvents(): void;
-    requestPull(): Promise<void>;
     restoreDeletedEntries(entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
     resumeAutoSyncConnection(): Promise<void>;
@@ -83,7 +66,6 @@ export class SyncRuntime {
     updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     readonly disposed: boolean;
-    readonly store: import('./store/ports').SyncStore | undefined;
 }
 
 /**
@@ -98,11 +80,6 @@ export function connectVault(store: import('./store/ports').SyncConnectionStore,
 
 export function countEntryProgress(rows: import('./store/entry-record').EntryRecord[]): import('./store/records').SyncProgressCounts;
 
-/**
- * Exact v2 envelope size. Sizes are JavaScript numbers, which exceed `usize` here.
- */
-export function encryptedBlobSize(plaintext: number): number;
-
 export function fileChunkBytes(): number;
 
 export function formatDiagnosticError(phase: string, classification: string | null | undefined, name: string, code: string, status: number | null | undefined, message: string, timestamp: string): import('./diagnostics/types').SyncDiagnosticRecord;
@@ -113,7 +90,7 @@ export function formatDiagnosticText(version: string, records: readonly import('
 
 export function getConflictOriginalPath(path: string): string | null;
 
-export function hashLocalFile(io: import('./content/content-runtime').LocalReader, path: string, size: number): Promise<string>;
+export function hashLocalFile(budget: ByteBudget, io: import('./content/content-runtime').LocalReader, path: string, size: number): Promise<string>;
 
 export function isForbiddenVaultPath(path: string, dir: string): boolean;
 
@@ -151,22 +128,19 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
-    readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly bytebudget_dispose: (a: number, b: number) => void;
     readonly bytebudget_new: (a: number, b: number) => [number, number, number];
-    readonly bytebudget_share: (a: number) => number;
     readonly classifySyncPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
-    readonly encryptedBlobSize: (a: number) => number;
     readonly fileChunkBytes: () => number;
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
     readonly formatDiagnosticText: (a: number, b: number, c: unknown) => [number, number, number, number];
     readonly getConflictOriginalPath: (a: unknown) => [number, number, number];
-    readonly hashLocalFile: (a: unknown, b: number, c: number, d: number) => unknown;
+    readonly hashLocalFile: (a: number, b: unknown, c: number, d: number, e: number) => unknown;
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
@@ -186,13 +160,6 @@ export interface InitOutput {
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
-    readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
-    readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
-    readonly synccipher_encryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
-    readonly synccipher_encryptFile: (a: number, b: unknown, c: number, d: number, e: number, f: number, g: number) => unknown;
-    readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
-    readonly synccipher_new: (a: unknown, b: unknown) => number;
-    readonly syncruntime_active: (a: number) => number;
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
@@ -211,7 +178,7 @@ export interface InitOutput {
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly syncruntime_new: (a: unknown) => number;
+    readonly syncruntime_new: (a: unknown, b: number) => number;
     readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
@@ -223,7 +190,6 @@ export interface InitOutput {
     readonly syncruntime_refreshHiddenFolderReconcileTimer: (a: number) => [number, number];
     readonly syncruntime_refreshSyncProgress: (a: number) => unknown;
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
-    readonly syncruntime_requestPull: (a: number) => [number, number, number];
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeAutoSyncConnection: (a: number) => unknown;
@@ -234,7 +200,6 @@ export interface InitOutput {
     readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
-    readonly syncruntime_store: (a: number) => unknown;
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];

@@ -1,4 +1,3 @@
-import type { ByteBudget } from "../bindings.js";
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile, type NativeFileAccess } from "../content/native-files";
 import { keySource } from "../crypto/web-crypto";
@@ -47,7 +46,6 @@ export interface EventSource {
 }
 
 export interface EventIO extends PathIO, ReturnType<typeof keySource> {
-  memory(): ByteBudget;
   native(): Promise<NativeFileAccess | undefined>;
   suppressed(path: string): boolean;
   initialSize: number;
@@ -139,7 +137,6 @@ export function eventIO(
     ...mutationIO(deps),
     same: pathAccess(deps).same,
     suppressed: path => !!deps.eventGate?.isSuppressed(path),
-    memory: () => runtime.shareBudget(),
     initialSize: initial?.size ?? 0,
     native: async () => currentFile ? runtime.openNativeReader() : undefined,
     async readFile(native) {

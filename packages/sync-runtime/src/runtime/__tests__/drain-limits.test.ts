@@ -5,7 +5,7 @@ import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { it } from "../../test-support/memory/store-test";
 import { decryptPendingMetadata, queueMutation, queueNewFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { encryptedSyncBlobSize } from "../../crypto/crypto";
+import { encryptedSyncBlobSize } from "../../test-support/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import { createPushService, createPushSession, readFiles } from "./helpers";
 import { applyLocalState, getLocalStateById } from "../../test-support/entries";

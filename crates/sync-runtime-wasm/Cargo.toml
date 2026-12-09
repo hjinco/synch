@@ -16,3 +16,7 @@ js-sys = "=0.3.107"
 # Distinct fractional file mtimes must remain distinct when checking the hash cache.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = "1"
+
+[[example]]
+name = "crypto_fixtures"
+crate-type = ["cdylib"]

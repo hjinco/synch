@@ -1,7 +1,7 @@
 import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
-import { decryptSyncBlob } from "../../crypto/crypto";
+import { decryptSyncBlob } from "../../test-support/crypto";
 import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createVaultAdapter, hashText, seedPendingEdit } from "../../test-support/scenarios/pull";

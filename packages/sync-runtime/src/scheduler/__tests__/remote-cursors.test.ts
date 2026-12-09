@@ -73,7 +73,7 @@ describe("SyncRuntime remote cursors", () => {
     });
 
     await autoLoop.startAutoSync();
-    autoLoop.requestPull();
+    autoLoop.advanceCursor();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(onPull).toHaveBeenCalledTimes(1);

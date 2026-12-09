@@ -1,7 +1,7 @@
 import { createAutoLoop, createRealtimeClient, pushNow } from "../scheduler";
 import { hashBytes } from "../../content/content";
 import { SyncContentRuntime } from "../../content/content-runtime";
-import { encryptSyncMetadata } from "../../crypto/crypto";
+import { encryptSyncMetadata } from "../../test-support/crypto";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEntryStateRow } from "../../store/records";
 import { createToken } from "./sync";

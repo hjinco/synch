@@ -59,7 +59,8 @@ describe("SyncRealtimeClient connection health", () => {
     socket.send = () => socket.emitMessage({ type: "presence_cleared", presenceId: "peer" });
     await expect(session.detachLocalVaultFromServer()).rejects.toBeInstanceOf(SyncRealtimeConnectionError);
     expect(vi.getTimerCount()).toBe(0);
-    expect(session.active()).toBe(false);
+    session.notifyLocalChange();
+    expect(session.hasInFlightSyncWork()).toBe(false);
   });
 
   it("rejects all pending work and detaches on a mismatched heartbeat reply", async () => {

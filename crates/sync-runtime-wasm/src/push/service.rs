@@ -496,10 +496,11 @@ impl Io {
                             async || store.cursor().await,
                         )
                         .await?;
-                    let writer = local::Io::new(self.writer(), store.clone().into());
+                    let writer =
+                        local::Io::new(self.writer(), store.clone().into(), &runtime.budget);
                     let cache = runtime
                         .resources
-                        .retry_cache(|| self.files().memory().create_retry_cache())?;
+                        .retry_cache(|| runtime.budget.create_retry_cache())?;
                     let uploads = JsUploads {
                         js: self.clone(),
                         cipher: writer.cipher()?,

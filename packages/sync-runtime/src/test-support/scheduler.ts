@@ -32,7 +32,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   onTerminalStop?: SyncRuntimeDeps["onSyncTerminalStop"];
 }
 
-export type Pipeline = Partial<Pick<RuntimeHost,
+export type Pipeline = Pick<SyncRuntimeDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
   "rules" | "resolvePath" | "scan" | "pull" | "push" | "release">>;
 
 export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
@@ -48,7 +48,9 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
     if (event.type === "work_scheduled" && event.mode === "deferred") deps.onSyncDeferred?.();
     if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });
   };
-  return testSessionRuntime({
+  let callbacks: SyncRealtimeCallbacks | undefined;
+  let cursor = 0;
+  const runtime = testSessionRuntime({
     ...pipeline,
     base: deps.reconnectDelayMs,
     max: deps.reconnectMaxDelayMs,
@@ -58,8 +60,15 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   }, platform, {
     async openSession(url, token, cursor) {
       const events = scriptedEvents();
+      callbacks = events.callbacks;
       const peer = await deps.realtimeClient.openSession(url, token, cursor, events.callbacks);
       return { transport: () => events.bind(peer.transport()) };
+    },
+  });
+  return Object.assign(runtime, {
+    advanceCursor() {
+      if (!callbacks) throw new Error("No open test socket");
+      callbacks.onCursorAdvanced(++cursor);
     },
   });
 }
@@ -150,6 +159,7 @@ export function createAutoLoop(
       },
     },
   }, {
+    contentRuntime: (pushDeps ?? shared).contentRuntime,
     ...testSelection({ vaultConfigRules: { enabled: !!poll } }),
     ...(release && { release }),
     ...(scanner && { scan: scanHost({ ...shared, scanner }) }),

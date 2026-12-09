@@ -14,7 +14,7 @@ export interface LocalEventDeps extends EventDeps {
 // Deliver vault events through the same Rust entry point and local queue as SyncRuntime.
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
-  const ops = testSessionRuntime();
+  const ops = testSessionRuntime({ contentRuntime: deps.contentRuntime });
   const send = async (event: LocalChangeEvent) => {
     attachTestStore(ops, deps.getSyncStore());
     const source: EventSource = {

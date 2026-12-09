@@ -39,14 +39,16 @@ it("opens and closes an isolated socket for deleted history", async ({ store }) 
   socket.emitMessage({ type: "deleted_entries_listed", requestId: request.requestId, entries: [], hasMore: false, nextBefore: null });
   await expect(page).resolves.toMatchObject({ entries: [], hasMore: false });
   expect(socket.closed).toBe(true);
-  expect(runtime.active()).toBe(false);
+  runtime.notifyLocalChange();
+  expect(runtime.hasInFlightSyncWork()).toBe(false);
 });
 
 it("pulls a delta page over the live socket", async ({ store }) => {
   const { runtime, sockets } = wireRuntime(store);
   await runtime.startAutoSync();
   const socket = sockets[0]!;
-  const pull = runtime.requestPull();
+  socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
+  const pull = runtime.flushDebouncedPushAndWaitForInFlight();
   await expect.poll(() => socket.sent.length).toBe(2);
   const request = socket.sentMessageAt(1);
   expect(request).toMatchObject({ type: "list_entry_states", sinceCursor: 0 });
@@ -65,7 +67,8 @@ it("rejects an overflowing blob size before advancing the cursor", async ({ stor
   });
   await runtime.startAutoSync();
   const socket = sockets[0]!;
-  const pull = runtime.requestPull();
+  socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
+  const pull = runtime.flushDebouncedPushAndWaitForInFlight();
   await waitForSentMessage(socket, 1);
   const { requestId } = socket.sentMessageAt(1);
   // JSON.stringify would replace Infinity with null.

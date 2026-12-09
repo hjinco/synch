@@ -134,7 +134,8 @@ describe("continuous push", () => {
     try {
       await loop.startAutoSync();
       expect(await loop.syncNow()).toBe(false);
-      expect(loop.active()).toBe(false);
+      loop.notifyLocalChange();
+      expect(loop.hasInFlightSyncWork()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
       expect(uploadBlob).toHaveBeenCalledTimes(2);
       const pending = await store.listDirtyEntries();
@@ -185,7 +186,7 @@ describe("continuous push", () => {
       try {
         // Twelve files can be prepared, but only eight HTTP requests start initially.
         await vi.waitFor(() => expect(started).toBe(8));
-        if (action === "pull") loop.requestPull();
+        if (action === "pull") loop.advanceCursor();
         else loop.stopAutoSync();
         expect(pulled).toBe(false);
         uploads.resolve();

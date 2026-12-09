@@ -8,7 +8,7 @@ import { failEntryOp } from "../test-support/memory/entry-ops";
 import * as journal from "../host/journal";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { syncedEntry } from "../test-support/fixtures/sync";
-import { decryptSyncBlob, decryptSyncMetadata } from "../crypto/crypto";
+import { decryptSyncBlob, decryptSyncMetadata } from "../test-support/crypto";
 import { testEvents } from "../test-support/events";
 import {
   createBlobClient,

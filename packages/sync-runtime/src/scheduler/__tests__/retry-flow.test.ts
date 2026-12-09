@@ -105,7 +105,8 @@ describe("SyncRuntime retry flow", () => {
       await vi.advanceTimersByTimeAsync(300_000);
 
       expect(callbacks).toHaveLength(1);
-      expect(autoLoop.active()).toBe(false);
+      autoLoop.notifyLocalChange();
+      expect(autoLoop.hasInFlightSyncWork()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
         type: "sync_paused",
         error: expect.any(Error),
@@ -173,7 +174,7 @@ describe("SyncRuntime retry flow", () => {
     });
 
     await autoLoop.startAutoSync();
-    autoLoop.requestPull();
+    await autoLoop.syncNow();
     autoLoop.notifyLocalChange();
 
     await vi.advanceTimersByTimeAsync(100);
@@ -215,7 +216,8 @@ describe("server pause terminal handling", () => {
     expect(getSyncToken).toHaveBeenCalledTimes(1);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-    expect(autoLoop.active()).toBe(false);
+    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
     await store.close();
   });
 
@@ -266,7 +268,8 @@ describe("server pause terminal handling", () => {
     await vi.advanceTimersByTimeAsync(300_000);
     expect([onPush.mock.calls.length, onPull.mock.calls.length]).toEqual(calls);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
-    expect(autoLoop.active()).toBe(false);
+    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
     expect(await store.getDirtyEntryMutation("note")).toEqual(mutation);
     await store.close();
   });

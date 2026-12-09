@@ -86,10 +86,6 @@ impl ByteBudget {
         })
     }
 
-    pub fn share(&self) -> Self {
-        self.clone()
-    }
-
     pub fn dispose(&self, reason: Option<js_sys::Error>) {
         let reason =
             reason.unwrap_or_else(|| js_sys::Error::new("Bytes-in-flight budget was disposed."));

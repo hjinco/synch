@@ -1,5 +1,5 @@
 import { hashBytes } from "../../content/content";
-import { encryptSyncBlob } from "../../crypto/crypto";
+import { encryptSyncBlob } from "../../test-support/crypto";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { TEST_VAULT_KEY } from "../fixtures/sync";
 

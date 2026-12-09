@@ -43,10 +43,11 @@ extern "C" {
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(constructor)]
-    pub fn new(io: crate::connection::Io) -> Self {
+    pub fn new(io: crate::connection::Io, budget: &crate::memory::ByteBudget) -> Self {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
+            budget: budget.clone(),
             transfers: Default::default(),
             resources: Default::default(),
             connections: Default::default(),
@@ -67,11 +68,6 @@ impl SyncRuntime {
         let state = crate::coordinator::for_store(&store);
         self.engine.set_store(store, state);
         Ok(())
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn store(&self) -> Option<Store> {
-        self.engine.store()
     }
 
     #[wasm_bindgen(js_name=hasStore)]
@@ -139,8 +135,17 @@ impl SyncRuntime {
         self.assert_open()?;
         self.engine
             .core
-            .reapply(&self.run()?, || self.request_pull().map(drop))
+            .reapply(&self.run()?, || {
+                drop(self.run()?.request_pull());
+                Ok(())
+            })
             .await
+    }
+}
+
+impl SyncRuntime {
+    pub(crate) fn store(&self) -> Option<Store> {
+        self.engine.store()
     }
 }
 

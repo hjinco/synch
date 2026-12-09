@@ -34,27 +34,27 @@ impl Scan {
         let store = runtime.store()?;
         let policy = crate::rules::Policy::new(runtime, store.deferred_files().is_some());
         let cipher = crate::crypto::open_cipher(self)?;
-        let result =
-            runtime
-                .engine
-                .core
-                .reconcile(
-                    state,
-                    decode(self.options())?,
-                    || runtime.changed(),
-                    || runtime.store_changed("local work"),
-                    async || {
-                        let listing = self.list().await?;
-                        Ok(crate::local::Io::with_cipher(
-                            listing,
-                            store.clone().into(),
-                            cipher.clone(),
-                        )
-                        .scan(policy.clone()))
-                    },
-                    |error| self.stale(error),
-                )
-                .await?;
+        let result = runtime
+            .engine
+            .core
+            .reconcile(
+                state,
+                decode(self.options())?,
+                || runtime.changed(),
+                || runtime.store_changed("local work"),
+                async || {
+                    let listing = self.list().await?;
+                    Ok(crate::local::Io::with_cipher(
+                        listing,
+                        store.clone().into(),
+                        cipher.clone(),
+                        &runtime.budget,
+                    )
+                    .scan(policy.clone()))
+                },
+                |error| self.stale(error),
+            )
+            .await?;
         let summary = ScanResult {
             files_scanned: result.files_scanned,
             files_queued_for_upsert: result.files_queued_for_upsert,

@@ -1,4 +1,4 @@
-import { decryptSyncMetadata } from "@synch/sync-runtime/core";
+import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
 import { SyncRuntime } from "@synch/sync-runtime/testing";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "vitest";

@@ -1,8 +1,5 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
-use crate::{
-    crypto::JsBytes,
-    memory::{ByteBudget, ContentReservation},
-};
+use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -44,8 +41,6 @@ extern "C" {
     pub(crate) fn exists(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method)]
-    pub(crate) fn memory(this: &NativeSource) -> ByteBudget;
     #[wasm_bindgen(method, catch)]
     fn native(this: &NativeSource) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashStream)]

@@ -4,7 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { decryptSyncMetadata, SyncContentRuntime } from "@synch/sync-runtime/core";
+import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncContentRuntime } from "@synch/sync-runtime/core";
 import {
   createBlobClient, createCommit, createRealtimeSession, createToken,
   encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,

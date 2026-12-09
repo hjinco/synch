@@ -1,7 +1,7 @@
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
-import { decryptSyncBlob, encryptedSyncBlobSize } from "../../crypto/crypto";
+import { decryptSyncBlob, encryptedSyncBlobSize } from "../../test-support/crypto";
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";

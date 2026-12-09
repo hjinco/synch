@@ -6,7 +6,7 @@ import * as vaultCrypto from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createSyncCryptoContext, decryptSyncBlob, decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata,
-} from "./crypto";
+} from "../test-support/crypto";
 import { deriveNativeUsageKey, deriveUsageKey } from "./usage-key";
 import vectors from "../../fixtures/crypto.json";
 

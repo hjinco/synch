@@ -3,7 +3,7 @@ import { createTestContentRuntime } from "../../test-support/fixtures/content-ru
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { it } from "../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { decryptSyncBlob } from "../../crypto/crypto";
+import { decryptSyncBlob } from "../../test-support/crypto";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
 import { testEvents } from "../../test-support/events";

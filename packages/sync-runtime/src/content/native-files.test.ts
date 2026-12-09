@@ -8,7 +8,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../crypto/crypto";
+import { createSyncCryptoContext, decryptSyncBlob, encryptedSyncBlobSize } from "../test-support/crypto";
 import { SyncContentRuntime } from "./content-runtime";
 import { hashNativeFile } from "./native-files";
 

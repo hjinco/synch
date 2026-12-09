@@ -348,7 +348,7 @@ host_methods!(Host, Io::host, Workspace {
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
             let owners = self.policy.host.io.owners(&self.store);
-            let io = crate::local::Io::with_cipher(self.session.host.observe_path()?, self.store.clone().into(), self.cipher()?);
+            let io = crate::local::Io::with_cipher(self.session.host.observe_path()?, self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
             let hash = self.payloads()?.hash(slot, path);
             let outcome = sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash)?.await?;
             if matches!(outcome, Outcome::Queued { .. }) {

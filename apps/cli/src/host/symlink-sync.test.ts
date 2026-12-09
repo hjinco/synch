@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime, encryptSyncBlob, encryptSyncMetadata, hashBytes } from "@synch/sync-runtime/core";
+import { encryptSyncBlob, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/core";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
 import { getLocalStateById, getRemoteStateById, markEntryDirty } from "@synch/sync-runtime/testing";

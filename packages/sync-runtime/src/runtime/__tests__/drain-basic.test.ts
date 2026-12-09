@@ -3,7 +3,7 @@ import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { decryptSyncBlob, decryptSyncMetadata } from "../../crypto/crypto";
+import { decryptSyncBlob, decryptSyncMetadata } from "../../test-support/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
 import {
