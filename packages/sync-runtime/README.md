@@ -19,7 +19,9 @@ Runtimes attached to the same JavaScript store object share entry and path
 locks. The Wasm adapter uses a WeakMap to identify each object. Rust keeps a
 weak reference to its coordinator so outstanding operations retain their
 locks across detachment without keeping idle queues alive. Separate store
-objects have independent queues even if their vault IDs match.
+objects have independent queues even if their vault IDs match. The same
+coordinator serializes initial vault bindings in call order, independently
+of file operations.
 
 Detaching and reattaching the same store changes its generation. Rust checks
 the generation during preparation, before sending mutations and before
@@ -75,6 +77,9 @@ handles duplicate uploads, quota failures, retries and transfer diagnostics.
 Rust also owns entry queries and write plans. The host reads its indexes and
 calls the Rust write decision synchronously inside the database transaction.
 Obsidian can recount progress from records without opening another transaction.
+Rust reads and writes recovery journals through the attached store. The
+[reader](src/store/journal.ts) separates binary ciphertext from metadata
+and decodes older Base64 records before Rust inspects the intent.
 
 Rust publishes progress for the first active push or pull. Once all work
 finishes, it publishes counts from the attached store and ignores stale reads.

@@ -82,8 +82,12 @@ export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
   runtime.setStore(store);
 }
 
+export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
+  blobs?: Partial<VaultPlatform["blobs"]>;
+};
+
 type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncRuntimeDeps, "contentRuntime"> & {
-  vault?: Partial<VaultPlatform>;
+  vault?: TestVault;
 };
 
 export function testSessionRuntime(
@@ -93,6 +97,8 @@ export function testSessionRuntime(
 ): SyncRuntime {
   const socket = socketIO(app, client);
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
+  const platform = vaultPlatform(app, content, new SyncEventGate());
+  const blobs = vault?.blobs;
   const runtime: SyncRuntime = new SyncRuntime({
     app,
     ...localStateErrors,
@@ -100,12 +106,18 @@ export function testSessionRuntime(
     timer(kind, delay, fire) {
       // Pull fixtures leave local edits queued for inspection. Only arm uploads
       // when the scripted session provides a push host.
-      if (kind === "push" && !vault?.upload) return;
+      if (kind === "push" && !blobs?.uploadBlob) return;
       socket.timer(kind, delay, fire);
     },
     rules: io.rules ?? testSelection().rules,
     scanning() {},
-    vault: { ...vaultPlatform(app, content, new SyncEventGate()), ...vault },
+    vault: {
+      ...platform, ...vault,
+      blobs: blobs ? {
+        uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
+        downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
+      } : platform.blobs,
+    },
     changed: () => new DeviceFileRulesChangedError(),
     registerVaultEvents() {},
     async release() {},

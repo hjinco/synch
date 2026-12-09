@@ -1,5 +1,5 @@
-import { queryEntries, runEntryOp } from "../persistence/entry-store";
-import type { SyncEntryTables } from "../store/ports";
+import { queryEntries as query, runEntryOp as run } from "../bindings.js";
+import type { EntryQueryInput, EntryOp, SyncEntryTables } from "../store/ports";
 import type {
   CachedSyncBlobRow,
   LocalSyncEntryRow,
@@ -17,6 +17,14 @@ import type {
  * Entry operations that only tests call. Production code reaches these
  * operations through Rust, so stores do not expose them.
  */
+
+async function queryEntries<T>(tables: SyncEntryTables, input: EntryQueryInput): Promise<T> {
+  return query(tables, input) as Promise<T>;
+}
+
+async function runEntryOp(tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = []) {
+  return run(tables, op, blobs);
+}
 
 export async function applyRemoteState(tables: SyncEntryTables, entry: RemoteSyncEntryRow): Promise<void> {
   await runEntryOp(tables, { applyRemote: entry });

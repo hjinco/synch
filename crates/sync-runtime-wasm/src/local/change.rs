@@ -10,8 +10,6 @@ use wasm_bindgen_futures::future_to_promise;
 extern "C" {
     #[wasm_bindgen(method, catch, js_name=openEvent)]
     fn open_event(this: &crate::platform::Vault, file: JsValue) -> Result<EventFile, JsValue>;
-    #[wasm_bindgen(method, getter, js_name=checkHidden)]
-    fn local_only(this: &crate::platform::Vault) -> bool;
 
     #[wasm_bindgen(typescript_type = "import('./host/local').LocalChangeEvent")]
     pub type Event;
@@ -100,7 +98,7 @@ impl SyncRuntime {
                     .with_source(source.open_event(file)?),
                 path,
                 change,
-                source.local_only(),
+                source.check_hidden(),
             )?
             .await?;
             match result {

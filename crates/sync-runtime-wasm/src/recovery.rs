@@ -23,7 +23,12 @@ use crate::{
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = VaultFiles, extends = Files, extends = crate::crypto::KeySource)]
+    #[wasm_bindgen(
+        extends = VaultFiles,
+        extends = Primitives,
+        extends = Files,
+        extends = crate::crypto::KeySource
+    )]
     #[derive(Clone)]
     pub type RecoveryHost;
     #[wasm_bindgen(method, catch)]
@@ -49,42 +54,39 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn write(this: &RecoveryHost, path: &str, bytes: &Uint8Array) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn rename(this: &RecoveryHost, from: &str, to: &str) -> Result<Promise, JsValue>;
+    pub(crate) fn rename(this: &RecoveryHost, from: &str, to: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = discardStaged)]
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
     fn restore_files(this: &RecoveryHost) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=hidden)]
-    fn excluded(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = journalIds)]
-    fn journal_ids(this: &RecoveryHost, store: &Store) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=splitJournal)]
+    fn split_journal(this: &RecoveryHost, record: JsValue) -> Result<JsValue, JsValue>;
+
+    type JournalTable;
+    #[wasm_bindgen(method, getter, catch, js_name=textMerges)]
+    fn journals(this: &Store) -> Result<JournalTable, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=listEntryIds)]
+    async fn ids(this: &JournalTable) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn journal(this: &RecoveryHost, store: &Store, id: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = putJournal)]
-    fn put_journal(
-        this: &RecoveryHost,
-        store: &Store,
-        intent: JsValue,
-        source: &JsValue,
-        target: &JsValue,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = removeJournal)]
-    pub(crate) fn remove_journal(
-        this: &RecoveryHost,
-        store: &Store,
-        id: &str,
-    ) -> Result<Promise, JsValue>;
+    async fn get(this: &JournalTable, id: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn put(this: &JournalTable, intent: JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn remove(this: &JournalTable, id: &str) -> Result<(), JsValue>;
+
     #[wasm_bindgen(method, catch)]
     pub(crate) fn conflict(this: &RecoveryHost, event: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn uuid(this: &RecoveryHost) -> Result<String, JsValue>;
-    #[wasm_bindgen(method)]
-    fn now(this: &RecoveryHost) -> f64;
     #[wasm_bindgen(method)]
     pub(crate) fn changed(this: &RecoveryHost, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, js_name = isChanged)]
     fn is_changed(this: &RecoveryHost, error: &JsValue) -> bool;
 
+}
+
+impl Store {
+    pub(crate) async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
+        self.journals()?.remove(id).await
+    }
 }
 
 fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
@@ -125,7 +127,7 @@ impl Host for JsRecovery {
         Ok(self)
     }
 
-    type Crypto = crypto::Host;
+    type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
@@ -136,7 +138,7 @@ impl Host for JsRecovery {
     fn is_changed(&self, error: &JsValue) -> bool {
         self.js.is_changed(error)
     }
-    fn cipher(&self) -> &Cipher<crypto::Host> {
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
     fn local_time(&self, timestamp: f64) -> Result<LocalTime, JsValue> {
@@ -206,16 +208,17 @@ impl Host for JsRecovery {
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
         Ok(self.context.policy.excludes_recovery(path).await?
-            || wait(self.js.excluded(path)).await?.is_truthy())
+            || Primitives::hidden(self.js.as_ref(), path).await?)
     }
     async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
-        decode(wait(self.js.journal_ids(&self.context.tables)).await?)
+        decode(self.context.tables.journals()?.ids().await?)
     }
     async fn journal(&self, id: &str) -> Result<Option<Stored<JsBytes>>, JsValue> {
-        let stored = wait(self.js.journal(&self.context.tables, id)).await?;
+        let stored = self.context.tables.journals()?.get(id).await?;
         if stored.is_null() || stored.is_undefined() {
             return Ok(None);
         }
+        let stored = self.js.split_journal(stored)?;
         let intent: Intent = decode(get(&stored, "intent")?)?;
         Ok(Some(Stored {
             intent,
@@ -224,34 +227,23 @@ impl Host for JsRecovery {
         }))
     }
     async fn put_journal(&self, journal: &Stored<JsBytes>) -> Result<(), JsValue> {
-        let ciphertext = |bytes: &Option<JsBytes>| {
-            bytes
-                .as_ref()
-                .map_or(JsValue::UNDEFINED, |b| b.0.clone().into())
-        };
-        wait(self.js.put_journal(
-            &self.context.tables,
-            encode(&journal.intent)?,
-            &ciphertext(&journal.source),
-            &ciphertext(&journal.target),
-        ))
-        .await
-        .map(drop)
+        // Only mutate the freshly encoded metadata. Ciphertext stays in JS buffers.
+        let intent = encode(&journal.intent)?;
+        for (field, bytes) in [("source", &journal.source), ("target", &journal.target)] {
+            if let Some(bytes) = bytes {
+                let blob = get(&intent, field)?;
+                if !js_sys::Reflect::set(&blob, &"ciphertext".into(), &bytes.0)? {
+                    return Err(Error::new("Cannot attach journal ciphertext").into());
+                }
+            }
+        }
+        self.context.tables.journals()?.put(intent).await
     }
     async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
-        wait(self.js.remove_journal(&self.context.tables, id))
-            .await
-            .map(drop)
+        self.context.tables.remove_journal(id).await
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
-        let row = wait(self.context.tables.cached(blob_id)).await?;
-        if row.is_null() || row.is_undefined() {
-            return Ok(None);
-        }
-        Ok(Some((
-            get(&row, "hash")?.as_string(),
-            bytes(get(&row, "encryptedBytes")?)?,
-        )))
+        self.context.tables.cached_blob(blob_id).await
     }
     async fn cache(
         &self,
@@ -260,8 +252,10 @@ impl Host for JsRecovery {
         bytes: &JsBytes,
         entry_id: &str,
     ) -> Result<(), JsValue> {
-        let row = crate::blob::remote_blob(blob_id, hash, entry_id, bytes, self.now())?;
-        wait(self.context.tables.cache(row)).await.map(drop)
+        self.context
+            .tables
+            .cache_blob(blob_id, hash, entry_id, bytes, self.now())
+            .await
     }
     async fn run(&self, op: Op) -> Result<(), JsValue> {
         self.context.tables.run(op).await.map(drop)
@@ -276,10 +270,10 @@ impl Host for JsRecovery {
         self.context.policy.host.notify_local()
     }
     fn uuid(&self) -> Result<String, JsValue> {
-        self.js.uuid()
+        Primitives::uuid(self.js.as_ref())
     }
     fn now(&self) -> f64 {
-        self.js.now()
+        Primitives::now(self.js.as_ref())
     }
 }
 

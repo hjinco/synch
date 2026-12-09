@@ -6,10 +6,11 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('./crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
     #[wasm_bindgen(method, catch, js_name = sealFile)]
-    fn seal_file(
+    fn js_seal_file(
         this: &CryptoHost,
         secret: &JsValue,
         reader: &JsValue,
@@ -18,9 +19,13 @@ extern "C" {
         frame: JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
-    fn derive_aes_key(this: &CryptoHost, secret: &JsValue, info: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn seal(
+    fn js_derive_aes_key(
+        this: &CryptoHost,
+        secret: &JsValue,
+        info: &str,
+    ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = seal)]
+    fn js_seal(
         this: &CryptoHost,
         key: &JsValue,
         nonce: Uint8Array,
@@ -28,8 +33,8 @@ extern "C" {
         header: Uint8Array,
         plaintext: &Uint8Array,
     ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn open(
+    #[wasm_bindgen(method, catch, js_name = open)]
+    fn js_open(
         this: &CryptoHost,
         key: &JsValue,
         nonce: Uint8Array,
@@ -37,8 +42,8 @@ extern "C" {
         sealed: &Uint8Array,
         start: u32,
     ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn random(this: &CryptoHost, length: u32) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = random)]
+    fn js_random(this: &CryptoHost, length: u32) -> Result<JsValue, JsValue>;
 }
 
 #[derive(Clone)]
@@ -74,9 +79,7 @@ async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
         .map_err(|_| Error::new("Crypto host returned invalid bytes").into())
 }
 
-pub struct Host(pub CryptoHost);
-
-impl crypto::StreamCrypto for Host {
+impl crypto::StreamCrypto for CryptoHost {
     type Reader = JsValue;
     async fn seal_file(
         &self,
@@ -93,7 +96,7 @@ impl crypto::StreamCrypto for Host {
             ("info", BLOB_USAGE.into()),
             ("outputSize", encrypted_blob_size(size).into()),
         ])?;
-        let sealed = JsFuture::from(self.0.seal_file(secret, reader, path, size, frame)?).await?;
+        let sealed = JsFuture::from(self.js_seal_file(secret, reader, path, size, frame)?).await?;
         Ok((
             Reflect::get(&sealed, &"hash".into())?
                 .as_string()
@@ -107,14 +110,14 @@ impl crypto::StreamCrypto for Host {
     }
 }
 
-impl Crypto for Host {
+impl Crypto for CryptoHost {
     type Error = JsValue;
     type Bytes = JsBytes;
     type Secret = JsValue;
     type Key = JsValue;
 
     async fn derive_aes_key(&self, secret: &JsValue, info: &str) -> Result<JsValue, JsValue> {
-        JsFuture::from(self.0.derive_aes_key(secret, info)?).await
+        JsFuture::from(self.js_derive_aes_key(secret, info)?).await
     }
     async fn seal(
         &self,
@@ -124,11 +127,7 @@ impl Crypto for Host {
         header: &[u8],
         plaintext: &JsBytes,
     ) -> Result<JsBytes, JsValue> {
-        bytes(
-            self.0
-                .seal(key, array(nonce), array(aad), array(header), &plaintext.0),
-        )
-        .await
+        bytes(self.js_seal(key, array(nonce), array(aad), array(header), &plaintext.0)).await
     }
     async fn open(
         &self,
@@ -138,16 +137,11 @@ impl Crypto for Host {
         sealed: &JsBytes,
         start: usize,
     ) -> Result<JsBytes, JsValue> {
-        bytes(
-            self.0
-                .open(key, array(nonce), array(aad), &sealed.0, start as u32),
-        )
-        .await
+        bytes(self.js_open(key, array(nonce), array(aad), &sealed.0, start as u32)).await
     }
     fn random(&self, out: &mut [u8]) -> Result<(), JsValue> {
         let bytes: Uint8Array = self
-            .0
-            .random(out.len() as u32)?
+            .js_random(out.len() as u32)?
             .dyn_into()
             .map_err(|_| Error::new("Crypto host returned invalid random bytes"))?;
         if bytes.length() as usize != out.len() {

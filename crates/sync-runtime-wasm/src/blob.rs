@@ -1,7 +1,8 @@
 //! Verified blob downloads on JavaScript primitives.
 
-use crate::platform::hashed;
-use js_sys::{Error, Promise, Reflect, Uint8Array};
+use crate::operations::Store;
+use crate::platform::{Files, bytes, get, hashed, wait};
+use js_sys::{Error, Promise, Reflect};
 use sync_runtime::{blob::Fetch, crypto::Cipher};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -10,22 +11,63 @@ use crate::crypto::{self, JsBytes, SyncCipher};
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(method, catch, js_name=getBlob)]
+    fn get_blob(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=putBlob)]
+    fn put_blob(this: &Store, blob: JsValue) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(extends = Files)]
     #[derive(Clone)]
     pub type BlobFetch;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn authorize(this: &BlobFetch, direction: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn download(this: &BlobFetch, vault: &str, blob_id: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn hash(this: &BlobFetch, bytes: &Uint8Array) -> Result<Promise, JsValue>;
+    pub(crate) type BlobClient;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn blobs(this: &BlobFetch) -> BlobClient;
+    #[wasm_bindgen(method, catch, js_name=downloadBlob)]
+    pub(crate) fn download(
+        this: &BlobClient,
+        vault: &str,
+        blob_id: &str,
+        check: Option<&js_sys::Function>,
+    ) -> Result<Promise, JsValue>;
 }
 
 impl BlobFetch {
     pub(crate) async fn vault_id(&self, direction: &str) -> Result<String, JsValue> {
-        crate::platform::wait(self.authorize(direction))
+        wait(self.authorize(direction))
             .await?
             .as_string()
             .ok_or_else(|| Error::new(&format!("Missing {direction} vault")).into())
+    }
+}
+
+impl Store {
+    pub(crate) async fn cached_blob(
+        &self,
+        id: &str,
+    ) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
+        let row = wait(self.get_blob(id)).await?;
+        if row.is_null() || row.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some((
+            get(&row, "hash")?.as_string(),
+            bytes(get(&row, "encryptedBytes")?)?,
+        )))
+    }
+
+    pub(crate) async fn cache_blob(
+        &self,
+        id: &str,
+        hash: &str,
+        entry: &str,
+        bytes: &JsBytes,
+        now: f64,
+    ) -> Result<(), JsValue> {
+        wait(self.put_blob(remote_blob(id, hash, entry, bytes, now)?))
+            .await
+            .map(drop)
     }
 }
 
@@ -57,12 +99,12 @@ pub(crate) struct JsFetch {
 impl Fetch for JsFetch {
     type Error = JsValue;
     type Bytes = JsBytes;
-    type Crypto = crypto::Host;
+    type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
-    fn cipher(&self) -> &Cipher<crypto::Host> {
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
     async fn download(&self, blob_id: &str) -> Result<JsBytes, JsValue> {
@@ -70,15 +112,16 @@ impl Fetch for JsFetch {
             .await?
             .as_string()
             .ok_or_else(|| Error::new("Missing download vault"))?;
-        let js = self.js.clone();
+        let js = self.js.blobs();
         let id = blob_id.to_owned();
         self.transfers
-            .download(None, async move {
-                JsFuture::from(js.download(&vault, &id)?).await
-            })
+            .download(
+                None,
+                async move { wait(js.download(&vault, &id, None)).await },
+            )
             .await
     }
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
-        hashed(JsFuture::from(self.js.hash(&input.0)?).await?)
+        hashed(wait(self.js.hash(&input.0)).await?)
     }
 }

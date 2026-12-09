@@ -32,7 +32,6 @@ interface EventIO {
 type Listed = LocalFileStat & { path: string; handle: number };
 type ScanIO = LocalReader & {
   files(offset: number, count: number): Promise<Listed[]>;
-  hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
 }
 export interface ScanResult {
@@ -50,9 +49,8 @@ export type ReconcileOnceResult = ScanResult;
 
 export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile[]>) {
   const { scanner } = deps;
-  const paths = pathAccess(scanner);
   return {
-    ...paths,
+    ...pathAccess(scanner),
     lookup: !!scanner.lookupFile,
     hashConcurrency: deps.hashConcurrency,
     deleted(paths: string[]) {
@@ -72,7 +70,6 @@ export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile
       });
       const listing = Array.from(files.values(), describe);
       return {
-        hidden: paths.hidden,
         files: async (offset, count) => listing.slice(offset, offset + count),
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);

@@ -5,8 +5,8 @@ use sync_runtime::recovery::host::{
     Download, InstallPlan, commit_merge, install_download, preserve_merge, replace_text,
 };
 
-use super::{decode, encode};
-use crate::platform::FileEvents;
+use super::encode;
+use crate::platform::{FileEvents, Primitives, boolean};
 use js_sys::{Error, Function, Reflect, Uint8Array};
 use sync_runtime::{
     pull::{
@@ -19,9 +19,13 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::recovery::RecoveryHost)]
+    #[wasm_bindgen(extends = crate::recovery::RecoveryHost, extends = Primitives)]
     #[derive(Clone)]
     pub type Host;
+    #[wasm_bindgen(method, catch, js_name=onlyChild)]
+    async fn only_child(this: &Host, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn respell(this: &Host, from: &str, to: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=downloadEvents)]
     fn events(this: &Host) -> FileEvents;
     #[wasm_bindgen(method, catch, js_name = writeCopy)]
@@ -48,10 +52,6 @@ pub(super) struct Io {
 }
 
 impl Io {
-    fn host(&self) -> &Host {
-        &self.host
-    }
-
     async fn run(&self, op: Op) -> Result<(), JsValue> {
         self.store.run(op).await.map(drop)
     }
@@ -79,28 +79,40 @@ impl Io {
     }
 }
 
-host_methods!(Host, Io::host, Apply {
-    hidden(path: &str) -> bool;
-    remove(path: &str) -> bool;
-    move_file => rename(from: &str, to: &str) -> ();
-    only_child => onlyChild(path: &str) -> bool;
-    respell(from: &str, to: &str) -> ();
-}
-    async fn cleanup(&self, id: &str) -> Result<(), JsValue> { crate::platform::wait(self.host.remove_journal(&self.store, id)).await.map(drop) }
+impl Apply for Io {
+    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
+        Primitives::hidden(self.host.as_ref(), path).await
+    }
+    async fn remove(&self, path: &str) -> Result<bool, JsValue> {
+        Primitives::remove(self.host.as_ref(), path).await
+    }
+    async fn move_file(&self, from: &str, to: &str) -> Result<(), JsValue> {
+        crate::platform::wait(self.host.rename(from, to))
+            .await
+            .map(drop)
+    }
+    async fn only_child(&self, path: &str) -> Result<bool, JsValue> {
+        boolean(self.host.only_child(path).await?)
+    }
+    async fn respell(&self, from: &str, to: &str) -> Result<(), JsValue> {
+        self.host.respell(from, to).await
+    }
+    async fn cleanup(&self, id: &str) -> Result<(), JsValue> {
+        self.store.remove_journal(id).await
+    }
     type Error = JsValue;
     type Remote = RemoteRow;
     type Local = Row;
     type Dirty = Mutation;
     type Suppression = Function;
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
-        let (intent, merged, reservation) = self.with_blob(id, |payload, blob| match &blob.merge {
-            Some(Prepared::KeepSource { bytes, intent }) => Ok((
-                intent.clone(),
-                bytes.clone(),
-                payload.reservation.clone(),
-            )),
-            _ => Err(Error::new("Missing preserved merge").into()),
-        })?;
+        let (intent, merged, reservation) =
+            self.with_blob(id, |payload, blob| match &blob.merge {
+                Some(Prepared::KeepSource { bytes, intent }) => {
+                    Ok((intent.clone(), bytes.clone(), payload.reservation.clone()))
+                }
+                _ => Err(Error::new("Missing preserved merge").into()),
+            })?;
         preserve_merge(&self.recovery_host()?, reservation, &intent, merged).await
     }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
@@ -108,7 +120,11 @@ host_methods!(Host, Io::host, Apply {
     }
     async fn install(&self, id: &str) -> Result<(), JsValue> {
         let (path, bytes, transfer) = self.with_blob(id, |_, blob| {
-            Ok((blob.path.clone(), blob.bytes.0.clone(), blob.transfer.clone().unwrap_or(JsValue::UNDEFINED)))
+            Ok((
+                blob.path.clone(),
+                blob.bytes.0.clone(),
+                blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
+            ))
         })?;
         self.host.write_file(&path, &bytes, &transfer).await
     }
@@ -120,25 +136,37 @@ host_methods!(Host, Io::host, Apply {
         local_path: Option<&str>,
         text: bool,
     ) -> Result<(), JsValue> {
-        let (plan, bytes, transfer, ciphertext, source, reservation) = self.with_blob(id, |payload, blob| {
-            let source = match &blob.merge {
-                Some(Prepared::RemoteText { source }) => Some(source.clone()),
-                _ => None,
-            };
-            Ok((
-                blob.plan.clone(),
-                blob.bytes.clone(),
-                blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
-                blob.journal.clone(),
-                source,
-                payload.reservation.clone(),
-            ))
-        })?;
+        let (plan, bytes, transfer, ciphertext, source, reservation) =
+            self.with_blob(id, |payload, blob| {
+                let source = match &blob.merge {
+                    Some(Prepared::RemoteText { source }) => Some(source.clone()),
+                    _ => None,
+                };
+                Ok((
+                    blob.plan.clone(),
+                    blob.bytes.clone(),
+                    blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
+                    blob.journal.clone(),
+                    source,
+                    payload.reservation.clone(),
+                ))
+            })?;
         let recovery = self.recovery_host()?;
         install_download(
             &recovery,
-            Download { plan: &plan, bytes: &bytes, transfer: &transfer, ciphertext: ciphertext.as_ref() },
-            InstallPlan { expected, pending, text, merge_source: source.as_ref(), local_path },
+            Download {
+                plan: &plan,
+                bytes: &bytes,
+                transfer: &transfer,
+                ciphertext: ciphertext.as_ref(),
+            },
+            InstallPlan {
+                expected,
+                pending,
+                text,
+                merge_source: source.as_ref(),
+                local_path,
+            },
             &reservation,
         )
         .await
@@ -148,16 +176,39 @@ host_methods!(Host, Io::host, Apply {
         let (path, source, bytes, intent, transfer) = self.with_blob(id, |_, blob| {
             let transfer = blob.transfer.clone().unwrap_or(JsValue::UNDEFINED);
             match (&blob.merge, local) {
-                (Some(Prepared::Local { source, bytes, intent }), true) => {
-                    Ok((blob.path.clone(), source.clone(), bytes.clone(), Some(intent.clone()), transfer))
-                }
-                (Some(Prepared::RemoteText { source }), false) => {
-                    Ok((blob.path.clone(), source.clone(), blob.bytes.clone(), None, transfer))
-                }
+                (
+                    Some(Prepared::Local {
+                        source,
+                        bytes,
+                        intent,
+                    }),
+                    true,
+                ) => Ok((
+                    blob.path.clone(),
+                    source.clone(),
+                    bytes.clone(),
+                    Some(intent.clone()),
+                    transfer,
+                )),
+                (Some(Prepared::RemoteText { source }), false) => Ok((
+                    blob.path.clone(),
+                    source.clone(),
+                    blob.bytes.clone(),
+                    None,
+                    transfer,
+                )),
                 _ => Err(Error::new("Missing conditional pull write").into()),
             }
         })?;
-        replace_text(&self.recovery_host()?, &path, &source, &bytes, &transfer, intent.as_deref()).await
+        replace_text(
+            &self.recovery_host()?,
+            &path,
+            &source,
+            &bytes,
+            &transfer,
+            intent.as_deref(),
+        )
+        .await
     }
     async fn commit_merge(&self, id: &str) -> Result<(), JsValue> {
         let intent = self.with_blob(id, |_, blob| match &blob.merge {
@@ -170,7 +221,10 @@ host_methods!(Host, Io::host, Apply {
         let bytes = {
             let payload = self.content.slot(self.slot)?;
             let copies = payload.copies.borrow();
-            copies.get(path).map(|bytes| bytes.0.clone()).ok_or_else(|| Error::new("Missing conflict copy"))?
+            copies
+                .get(path)
+                .map(|bytes| bytes.0.clone())
+                .ok_or_else(|| Error::new("Missing conflict copy"))?
         };
         self.host.write_copy(path, &bytes).await
     }
@@ -190,7 +244,11 @@ host_methods!(Host, Io::host, Apply {
         self.run(Op::ApplyLocal(row.clone())).await
     }
     async fn restore_dirty(&self, row: &Mutation) -> Result<(), JsValue> {
-        self.run(Op::MarkDirty { mutation: row.clone(), require_base_blob: false }).await
+        self.run(Op::MarkDirty {
+            mutation: row.clone(),
+            require_base_blob: false,
+        })
+        .await
     }
     fn local_path(&self, row: &Row) -> Result<Option<String>, JsValue> {
         Ok(row.path.clone())
@@ -216,13 +274,19 @@ host_methods!(Host, Io::host, Apply {
     /// A moved file no longer occupies its old remote path. A tombstone keeps it.
     async fn release_remote_path(&self, row: &RemoteRow) -> Result<(), JsValue> {
         let path = if row.deleted { row.path.clone() } else { None };
-        self.run(Op::ApplyRemote(RemoteRow { path, ..row.clone() })).await
+        self.run(Op::ApplyRemote(RemoteRow {
+            path,
+            ..row.clone()
+        }))
+        .await
     }
     async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<(), JsValue> {
         let entry = EntryRow {
             entry_id: row.entry_id.clone(),
             path: row.path.clone(),
-            revision: row.revision.ok_or_else(|| Error::new("Missing pulled revision"))?,
+            revision: row
+                .revision
+                .ok_or_else(|| Error::new("Missing pulled revision"))?,
             blob_id: row.blob_id.clone(),
             hash: row.hash.clone(),
             deleted: row.deleted,
@@ -230,29 +294,65 @@ host_methods!(Host, Io::host, Apply {
             local_mtime: row.local_mtime,
             local_size: row.local_size,
         };
-        self.run(Op::Upsert { entry, local_path: local_path.map(Into::into), with_blob: false }).await
+        self.run(Op::Upsert {
+            entry,
+            local_path: local_path.map(Into::into),
+            with_blob: false,
+        })
+        .await
     }
 
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
-        self.with_blob(id, |_, blob| Ok(ExpectedFile { path: blob.path.clone(), hash: Some(blob.hash.clone()) }))
+        self.with_blob(id, |_, blob| {
+            Ok(ExpectedFile {
+                path: blob.path.clone(),
+                hash: Some(blob.hash.clone()),
+            })
+        })
     }
-    fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.host.suppress(paths.to_vec()) }
-    fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
+    fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> {
+        self.host.suppress(paths.to_vec())
+    }
+    fn release(&self, scope: Function) -> Result<(), JsValue> {
+        scope.call0(&JsValue::UNDEFINED).map(drop)
+    }
     fn check(&self) -> Result<(), JsValue> {
         self.policy.check("pull")
     }
-    fn writable(&self, path: &str) -> Result<(), JsValue> { self.host.writable(path) }
-    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().started( encode(&file.operation)?, &file.path) }
-    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().completed( encode(&file.operation)?, &file.path, file.revision as f64) }
-    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.host.conflict(encode(event)?) }
-    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { self.host.events().failed( encode(&file.operation)?, &file.path, "apply_failed") }
-    fn changed(&self, paths: Vec<String>) -> JsValue { self.host.changed(paths) }
+    fn writable(&self, path: &str) -> Result<(), JsValue> {
+        self.host.writable(path)
+    }
+    fn started(&self, file: &FileEvent) -> Result<(), JsValue> {
+        self.host
+            .events()
+            .started(encode(&file.operation)?, &file.path)
+    }
+    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> {
+        self.host
+            .events()
+            .completed(encode(&file.operation)?, &file.path, file.revision as f64)
+    }
+    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> {
+        self.host.conflict(encode(event)?)
+    }
+    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> {
+        self.host
+            .events()
+            .failed(encode(&file.operation)?, &file.path, "apply_failed")
+    }
+    fn changed(&self, paths: Vec<String>) -> JsValue {
+        self.host.changed(paths)
+    }
     fn notification_error(&self, error: JsValue, notification: JsValue) -> JsValue {
         let combined = Error::new("Pull application and failure notification both failed");
         let _ = Reflect::set(&combined, &"cause".into(), &error);
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.policy.host.resources.invalidate_replay(&self.policy) }
-    fn queued(&self) -> Result<(), JsValue> { self.policy.host.notify_local() }
-);
+    fn invalidate(&self) {
+        self.policy.host.resources.invalidate_replay(&self.policy)
+    }
+    fn queued(&self) -> Result<(), JsValue> {
+        self.policy.host.notify_local()
+    }
+}

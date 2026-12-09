@@ -40,7 +40,7 @@ fn congested(error: &JsValue) -> bool {
 
 // Only HTTP upload rejections can become quota or size decisions. A thrown
 // host error with a similar status must retain its original identity.
-enum Failure {
+pub(crate) enum Failure {
     Upload(JsValue),
     Host(JsValue),
 }
@@ -177,19 +177,16 @@ impl BlobTransfers {
         &self,
         log: Transfer,
         size: f64,
-        work: impl Future<Output = Result<JsValue, JsValue>> + 'static,
+        work: impl Future<Output = Result<(), Failure>> + 'static,
     ) -> Result<Option<JsValue>, JsValue> {
         let result = self
             .submit(Direction::Upload, Some(log), async move {
-                let response = work.await?;
-                let transferred = if response.is_undefined() {
-                    size
-                } else if let Some(bytes) =
-                    status(&response).and_then(transfer::rejected_upload_bytes)
-                {
-                    bytes
-                } else {
-                    return Err(Failure::Upload(response));
+                let transferred = match work.await {
+                    Ok(()) => size,
+                    Err(Failure::Upload(error)) => status(&error)
+                        .and_then(transfer::rejected_upload_bytes)
+                        .ok_or(Failure::Upload(error))?,
+                    Err(error) => return Err(error),
                 };
                 Ok((JsValue::UNDEFINED, transferred))
             })

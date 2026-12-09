@@ -1,5 +1,4 @@
 import type { SyncRealtimeSession } from "./remote/session-contracts";
-import { keySource } from "../crypto/web-crypto";
 import { testSession } from "./remote/realtime-session";
 import { uploadFixture, downloadFixture, type PushDeps as Uploads, type PullDeps as Downloads } from "./vault";
 import { listing, type ScanDeps as Scan } from "../host/local";
@@ -124,7 +123,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
 export function testScan(deps: ScanDeps) {
   const ops = testSessionRuntime({
     contentRuntime: deps.contentRuntime,
-    vault: { ...keySource(deps), ...listing(deps) },
+    vault: { getRemoteVaultKey: () => deps.getRemoteVaultKey(), ...listing(deps) },
     ...testSelection(deps, deps.scanner.lookupFile?.bind(deps.scanner)),
   });
   return {

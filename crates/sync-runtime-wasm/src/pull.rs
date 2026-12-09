@@ -48,17 +48,17 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 // text merge callback reads file bytes. Preserve original JS exceptions.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = execute::Host,
-        extends = content::ContentHost, extends = crate::recovery::RecoveryHost,
-        extends = crate::local::Host, extends = crate::blob::BlobFetch)]
+    #[wasm_bindgen(
+        extends = crate::platform::Primitives,
+        extends = crate::crypto::KeySource,
+        extends = execute::Host,
+        extends = content::ContentHost,
+        extends = crate::recovery::RecoveryHost,
+        extends = crate::local::Host,
+        extends = crate::blob::BlobFetch
+    )]
     #[derive(Clone)]
     pub type Host;
-    #[wasm_bindgen(method, getter, js_name=atomicWrites)]
-    fn atomic(this: &Host) -> bool;
-    #[wasm_bindgen(method, getter, js_name=checkHidden)]
-    fn exclusions(this: &Host) -> bool;
-    #[wasm_bindgen(method, getter)]
-    fn concurrency(this: &Host) -> Option<f64>;
     #[wasm_bindgen(method, getter, js_name=windowSize)]
     fn window(this: &Host) -> Option<f64>;
     #[wasm_bindgen(method)]
@@ -67,9 +67,6 @@ extern "C" {
     fn waiting(this: &Host, ids: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn rollback(this: &Host, event: JsValue) -> Result<(), JsValue>;
-    /// Milliseconds since the epoch, for naming conflict copies.
-    #[wasm_bindgen(method)]
-    fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
@@ -136,8 +133,8 @@ impl Host {
         activity: u64,
     ) -> Result<(Io, Options), JsValue> {
         let options = Options::new(
-            self.atomic(),
-            self.exclusions(),
+            self.atomic_writes(),
+            self.check_hidden(),
             self.concurrency(),
             self.window(),
         );
@@ -151,12 +148,6 @@ impl Host {
         };
         let io = Selection::new(policy, store, session);
         Ok((io, options))
-    }
-}
-
-impl Io {
-    fn host(&self) -> &Host {
-        &self.session.host
     }
 }
 
@@ -254,27 +245,44 @@ impl Store for Io {
     }
 }
 
-host_methods!(Host, Io::host, Listing {
-    hidden(path: &str) -> bool;
-    same(a: &str, b: &str) -> bool;
-}
+impl Listing for Io {
+    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
+        self.session.host.hidden(path).await
+    }
+    async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
+        self.session.host.same(a, b).await
+    }
     async fn authorize(&self) -> Result<(), JsValue> {
         let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
-        let vault = self.policy.checked("pull", async || blobs.vault_id("download").await).await?;
-        self.session.vault.set(vault).map_err(|_| Error::new("Pull already authorized").into())
+        let vault = self
+            .policy
+            .checked("pull", async || blobs.vault_id("download").await)
+            .await?;
+        self.session
+            .vault
+            .set(vault)
+            .map_err(|_| Error::new("Pull already authorized").into())
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
         self.policy.host.progress(self.session.activity, progress)
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
-        let page = self.policy.checked("pull", async || {
-            self.session.socket.request(SocketRequest::States, encode(request)?).await
-        }).await?;
+        let page = self
+            .policy
+            .checked("pull", async || {
+                self.session
+                    .socket
+                    .request(SocketRequest::States, encode(request)?)
+                    .await
+            })
+            .await?;
         check_sizes(&page)?;
         decode(page)
     }
     async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
-        self.cipher()?.open(&state.encrypted_metadata, &state.context()).await
+        self.cipher()?
+            .open(&state.encrypted_metadata, &state.context())
+            .await
     }
     fn behind(&self) -> JsValue {
         self.session.host.behind()
@@ -297,11 +305,12 @@ host_methods!(Host, Io::host, Listing {
     fn managed(&self, path: &str) -> Result<bool, JsValue> {
         Ok(self.policy.select(path, false)?.prefer_remote)
     }
-);
-
-host_methods!(Host, Io::host, Workspace {
-    exists(path: &str) -> bool;
 }
+
+impl Workspace for Io {
+    async fn exists(&self, path: &str) -> Result<bool, JsValue> {
+        self.session.host.exists(path).await
+    }
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
         crate::rules::local_time(self.session.host.now())
     }
@@ -321,8 +330,12 @@ host_methods!(Host, Io::host, Workspace {
         self.payloads()?.copy(slot, path, destination).await
     }
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
-        let context = pending.context().ok_or_else(|| Error::new("Invalid pending revision"))?;
-        self.cipher()?.open(&pending.encrypted_metadata, &context).await
+        let context = pending
+            .context()
+            .ok_or_else(|| Error::new("Invalid pending revision"))?;
+        self.cipher()?
+            .open(&pending.encrypted_metadata, &context)
+            .await
     }
     async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
         self.policy.check_store("pull")?;
@@ -344,18 +357,41 @@ host_methods!(Host, Io::host, Workspace {
     ) -> Result<Option<Merge>, JsValue> {
         self.payloads()?.merge(slot, id, pending, base).await
     }
-    async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
+    async fn record(
+        &self,
+        state: &Coordinator,
+        slot: usize,
+        paths: &[String],
+    ) -> Result<(), JsValue> {
         for path in paths {
             let owners = self.policy.host.io.owners(&self.store);
-            let io = crate::local::Io::with_cipher(self.session.host.clone().into(), self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
+            let io = crate::local::Io::with_cipher(
+                self.session.host.clone().into(),
+                self.store.clone().into(),
+                self.cipher()?,
+                &self.policy.host.budget,
+            );
             let hash = self.payloads()?.hash(slot, path);
-            if sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash).await? {
+            if sync_runtime::local::events::observe_pull(
+                state.clone(),
+                owners,
+                io,
+                path.clone(),
+                hash,
+            )
+            .await?
+            {
                 self.policy.host.notify_local()?;
             }
         }
         Ok(())
     }
-    async fn record_changed(&self, state: &Coordinator, slot: usize, error: &JsValue) -> Result<(), JsValue> {
+    async fn record_changed(
+        &self,
+        state: &Coordinator,
+        slot: usize,
+        error: &JsValue,
+    ) -> Result<(), JsValue> {
         let paths: Vec<String> = decode(self.session.host.changed_paths(error)?)?;
         self.record(state, slot, &paths).await
     }
@@ -376,4 +412,4 @@ host_methods!(Host, Io::host, Workspace {
     fn failed(&self, error: &JsValue, files: &[FileEvent]) -> Result<(), JsValue> {
         self.session.host.failed(error, encode(files)?)
     }
-);
+}

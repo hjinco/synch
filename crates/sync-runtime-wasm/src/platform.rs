@@ -9,6 +9,7 @@ extern "C" {
     // One host object. Each Rust operation borrows only the primitives it uses.
     // wasm-bindgen extends provides typed views without JS wrappers or copies.
     #[wasm_bindgen(
+        extends = Primitives,
         extends = crate::local::Host,
         extends = crate::pull::Host,
         extends = crate::push::PushHost,
@@ -22,6 +23,30 @@ extern "C" {
     pub type Vault;
     #[wasm_bindgen(method, getter)]
     pub(crate) fn vault(this: &crate::connection::Io) -> Vault;
+
+    // All operation views share these imports on the same vault object.
+    #[derive(Clone)]
+    pub type Primitives;
+    #[wasm_bindgen(method, catch, js_name=hidden)]
+    async fn js_hidden(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=same)]
+    async fn js_same(this: &Primitives, a: &str, b: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=exists)]
+    async fn js_exists(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=remove)]
+    async fn js_remove(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub(crate) fn uuid(this: &Primitives) -> Result<String, JsValue>;
+    #[wasm_bindgen(method)]
+    pub(crate) fn now(this: &Primitives) -> f64;
+    #[wasm_bindgen(method, getter, js_name=checkHidden)]
+    pub(crate) fn check_hidden(this: &Primitives) -> bool;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn aliases(this: &Primitives) -> bool;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn concurrency(this: &Primitives) -> Option<f64>;
+    #[wasm_bindgen(method, getter, js_name=atomicWrites)]
+    pub(crate) fn atomic_writes(this: &Primitives) -> bool;
 
     #[derive(Clone)]
     pub type FileEvents;
@@ -55,8 +80,6 @@ extern "C" {
     #[derive(Clone)]
     pub type VaultFiles;
     #[wasm_bindgen(method, catch)]
-    pub(crate) fn exists(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn native(this: &NativeSource) -> Result<Promise, JsValue>;
@@ -82,6 +105,27 @@ extern "C" {
     pub(crate) fn end(this: &Transfer, stage: &str, ok: bool);
     #[wasm_bindgen(method, js_name = observeFileSize)]
     pub(crate) fn observe_file_size(this: &Transfer, bytes: f64);
+}
+
+pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
+    value
+        .as_bool()
+        .ok_or_else(|| Error::new("Expected a boolean from the vault").into())
+}
+
+impl Primitives {
+    pub(crate) async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
+        boolean(self.js_hidden(path).await?)
+    }
+    pub(crate) async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
+        boolean(self.js_same(a, b).await?)
+    }
+    pub(crate) async fn exists(&self, path: &str) -> Result<bool, JsValue> {
+        boolean(self.js_exists(path).await?)
+    }
+    pub(crate) async fn remove(&self, path: &str) -> Result<bool, JsValue> {
+        boolean(self.js_remove(path).await?)
+    }
 }
 
 pub(crate) async fn wait(promise: Result<Promise, JsValue>) -> Result<JsValue, JsValue> {
@@ -167,11 +211,11 @@ impl NativeSource {
     }
 }
 
-impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files>, T> sync_platform::VaultContent
-    for Platform<J, T>
+impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>, T>
+    sync_platform::VaultContent for Platform<J, T>
 {
     async fn exists(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(wait(self.js.exists(path)).await?.is_truthy())
+        Primitives::exists(self.js.as_ref(), path).await
     }
     async fn size(&self, path: &str) -> Result<f64, JsValue> {
         wait(self.js.size(path))

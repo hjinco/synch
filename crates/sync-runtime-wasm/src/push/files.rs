@@ -66,7 +66,7 @@ impl Vault {
             .and_then(|s| s.get(&crate::rules::fold(path)).cloned())
             .unwrap_or_default();
         for candidate in candidates {
-            if decode::<bool>(&self.io.same(path, &candidate).await?)? {
+            if self.io.same(path, &candidate).await? {
                 return Ok(Some(candidate));
             }
         }
@@ -125,10 +125,10 @@ impl Files for Vault {
         Ok(self.policy.alias(path).await?.excluded())
     }
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
-        decode(&self.io.hidden(path).await?)
+        self.io.hidden(path).await
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        decode(&self.io.same(a, b).await?)
+        self.io.same(a, b).await
     }
     async fn lookup(&self, path: &str) -> Result<Presence, JsValue> {
         let Some(found) = decode::<Option<String>>(&self.io.present(path).await?)? else {
@@ -152,7 +152,7 @@ impl Files for Vault {
         let at = crate::rules::local_time(self.io.now())?;
         let copy =
             sync_runtime::rules::available_conflict_copy(path, at, &(), async |name: &str| {
-                decode::<bool>(&self.io.exists(name).await?)
+                self.io.exists(name).await
             })
             .await?;
         self.io.write_copy(path, &copy).await?;

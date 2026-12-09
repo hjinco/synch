@@ -11,11 +11,12 @@ use sync_runtime::coordinator::Coordinators;
 
 thread_local! {
     // An opaque token preserves JS object identity without rooting the store in Wasm.
-    static IDS: WeakMap<SyncStore, Object> = WeakMap::new_typed();
+    static IDS: WeakMap<Object, Object> = WeakMap::new_typed();
     static QUEUES: RefCell<Coordinators<Object>> = RefCell::default();
 }
 
-pub(crate) fn for_store(store: &SyncStore) -> Coordinator {
+pub(crate) fn for_store(store: &impl JsCast) -> Coordinator {
+    let store = store.unchecked_ref::<Object>();
     let id = IDS.with(|ids| {
         ids.get_checked(store).unwrap_or_else(|| {
             let id = Object::new();

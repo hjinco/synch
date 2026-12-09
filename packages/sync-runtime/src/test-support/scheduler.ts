@@ -7,7 +7,7 @@ import { uploadFixture, type PushDeps } from "./vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
-import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost } from "./platform";
+import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
@@ -32,7 +32,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
 }
 
 export type Pipeline = Pick<SyncRuntimeDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
-  "rules" | "resolvePath" | "release">> & { vault?: Partial<RuntimeHost["vault"]> };
+  "rules" | "resolvePath" | "release">> & { vault?: TestVault };
 
 export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   const platform = testPlatform({

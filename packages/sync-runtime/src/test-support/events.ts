@@ -1,5 +1,4 @@
 import { fileReads, pathAccess, vaultFiles } from "../host/files";
-import { keySource } from "../crypto/web-crypto";
 import type { SyncVaultAccess, SyncVaultPathAliases } from "../vault/ports";
 import type { LocalFileStat } from "../entries";
 import { openEvent, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
@@ -20,7 +19,7 @@ export function testEvents(deps: LocalEventDeps) {
   const ops = testSessionRuntime({
     contentRuntime: deps.contentRuntime,
     vault: {
-      ...keySource(deps),
+      getRemoteVaultKey: () => deps.getRemoteVaultKey(),
       ...(vault && { ...fileReads(vault, deps.contentRuntime, vault), ...vaultFiles(vault) }),
       ...pathAccess(vault ?? deps),
       checkHidden: deps.requireLocalStateForDelete ?? !!vault?.isExcludedPath,

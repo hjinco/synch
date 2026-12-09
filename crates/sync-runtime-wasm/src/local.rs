@@ -40,21 +40,19 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource)]
+    #[wasm_bindgen(extends = crate::platform::Primitives, extends = crate::crypto::KeySource)]
     #[derive(Clone)]
     pub type Host;
     #[wasm_bindgen(extends = NativeSource)]
     pub type Listing;
+    #[wasm_bindgen(method, catch)]
+    async fn files(this: &Listing, offset: f64, count: f64) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn lookup(this: &Listing, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(extends = NativeSource)]
     pub type EventFile;
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    fn uuid(this: &Host) -> Result<String, JsValue>;
-    #[wasm_bindgen(method)]
-    fn now(this: &Host) -> f64;
-    #[wasm_bindgen(method, catch)]
-    async fn same(this: &Host, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
 
 pub(crate) struct Io<P = ()> {
@@ -132,7 +130,7 @@ impl<P> Writer for Io<P> {
 
 impl<P> Paths for Io<P> {
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
-        decode(self.host.same(a, b).await?)
+        self.host.same(a, b).await
     }
     async fn decrypt(&self, pending: &Pending) -> Result<String, JsValue> {
         let context = pending
@@ -160,22 +158,35 @@ pub(crate) struct ScanSource {
     pub policy: crate::rules::Policy,
 }
 type Scanner = Io<ScanSource>;
-impl Scanner {
-    fn listing(&self) -> &Listing {
-        &self.source.listing
+impl Scan for Scanner {
+    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, JsValue> {
+        decode(
+            self.source
+                .listing
+                .files(offset as f64, count as f64)
+                .await?,
+        )
     }
-}
-host_methods!(Listing, Scanner::listing, Scan {
-    files(offset: usize, count: usize) -> Vec<Listed>;
-    hidden(path: &str) -> bool;
-    lookup(path: &str) -> Option<Listed>;
-}
+    async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
+        self.host.hidden(path).await
+    }
+    async fn lookup(&self, path: &str) -> Result<Option<Listed>, JsValue> {
+        decode(self.source.listing.lookup(path).await?)
+    }
     type Budget = ByteBudget;
-    fn budget(&self) -> ByteBudget { self.budget.clone() }
-    async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
-        self.source.listing.hash_local(budget, file.handle, &file.path, file.stat.size).await
+    fn budget(&self) -> ByteBudget {
+        self.budget.clone()
     }
-    async fn excluded_alias(&self, path: &str) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
+    async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
+        self.source
+            .listing
+            .hash_local(budget, file.handle, &file.path, file.stat.size)
+            .await
+    }
+    async fn excluded_alias(
+        &self,
+        path: &str,
+    ) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
         self.source.policy.alias(path).await.map(Some)
     }
     async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
@@ -183,20 +194,35 @@ host_methods!(Listing, Scanner::listing, Scan {
     }
     type Batch = Vec<Reconcile>;
     fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
-        updates.iter().map(|update| Reconcile::try_from(update).map_err(|_| Error::new("Invalid sync update").into())).collect()
+        updates
+            .iter()
+            .map(|update| {
+                Reconcile::try_from(update).map_err(|_| Error::new("Invalid sync update").into())
+            })
+            .collect()
     }
     async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
         self.tables.run(Op::ClearLocal(id.into())).await.map(drop)
     }
     async fn apply_batch(&self, batch: Vec<Reconcile>) -> Result<(), JsValue> {
-        if batch.is_empty() { return Ok(()); }
+        if batch.is_empty() {
+            return Ok(());
+        }
         self.tables.run(Op::Reconcile(batch)).await.map(drop)
     }
-    fn stale(&self) -> JsValue { self.host.stale() }
-    fn included(&self, path: &str) -> Result<bool, JsValue> { Ok(self.source.policy.select(path, false)?.included) }
-    fn device(&self, path: &str) -> Result<bool, JsValue> { self.source.policy.device(path) }
-    fn fold(&self, path: &str) -> Result<String, JsValue> { Ok(crate::rules::fold(path)) }
-);
+    fn stale(&self) -> JsValue {
+        self.host.stale()
+    }
+    fn included(&self, path: &str) -> Result<bool, JsValue> {
+        Ok(self.source.policy.select(path, false)?.included)
+    }
+    fn device(&self, path: &str) -> Result<bool, JsValue> {
+        self.source.policy.device(path)
+    }
+    fn fold(&self, path: &str) -> Result<String, JsValue> {
+        Ok(crate::rules::fold(path))
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {

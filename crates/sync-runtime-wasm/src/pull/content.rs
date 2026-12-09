@@ -4,7 +4,7 @@ use crate::operations::Store;
 use std::rc::Rc;
 
 use crate::platform::*;
-use js_sys::{Error, Promise};
+use js_sys::Error;
 use sync_runtime::{
     crypto::Cipher,
     pull::payload::{Cached, Host, Payloads},
@@ -15,28 +15,16 @@ use crate::crypto::{self, JsBytes, SyncCipher};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = VaultFiles, extends = Files)]
+    #[wasm_bindgen(
+        extends = VaultFiles,
+        extends = Primitives,
+        extends = Files,
+        extends = crate::blob::BlobFetch
+    )]
     #[derive(Clone)]
     pub type ContentHost;
     #[wasm_bindgen(method, catch, js_name=downloadTransfer)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn download(
-        this: &ContentHost,
-        vault: &str,
-        blob_id: &str,
-        check: &js_sys::Function,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=getBlob)]
-    pub(crate) fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=putBlob)]
-    pub(crate) fn cache(this: &Store, blob: JsValue) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, getter, js_name = atomicWrites)]
-    fn atomic_writes(this: &ContentHost) -> bool;
-    #[wasm_bindgen(method, catch)]
-    fn uuid(this: &ContentHost) -> Result<String, JsValue>;
-    #[wasm_bindgen(method)]
-    fn now(this: &ContentHost) -> f64;
     #[wasm_bindgen(method, js_name = snapshotChanged)]
     fn snapshot_changed(this: &ContentHost, path: &str) -> JsValue;
 
@@ -50,7 +38,7 @@ pub struct Download {
 pub type JsHost = Platform<ContentHost, Download>;
 
 impl Host for JsHost {
-    type Crypto = crypto::Host;
+    type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
@@ -58,7 +46,7 @@ impl Host for JsHost {
     fn snapshot_changed(&self, path: &str) -> JsValue {
         self.js.snapshot_changed(path)
     }
-    fn cipher(&self) -> &Cipher<crypto::Host> {
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
@@ -76,7 +64,7 @@ impl Host for JsHost {
         self.check()?;
         let policy = self.context.policy.clone();
         let transfers = policy.host.transfers.clone();
-        let js = self.js.clone();
+        let js = crate::blob::BlobFetch::blobs(self.js.as_ref());
         let vault = self.context.vault.clone();
         let id = blob_id.to_owned();
         let log = transfer.clone().unchecked_into::<Transfer>();
@@ -85,7 +73,7 @@ impl Host for JsHost {
                 let check =
                     Closure::wrap(Box::new(move || policy.check("pull"))
                         as Box<dyn Fn() -> Result<(), JsValue>>);
-                wait(js.download(&vault, &id, check.as_ref().unchecked_ref())).await
+                wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await
             })
             .await
     }
@@ -93,33 +81,28 @@ impl Host for JsHost {
         self.context.policy.check("pull")
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
-        let row = wait(self.context.store.cached(blob_id)).await?;
-        if row.is_null() || row.is_undefined() {
-            return Ok(None);
-        }
-        Ok(Some((
-            get(&row, "hash")?.as_string(),
-            bytes(get(&row, "encryptedBytes")?)?,
-        )))
+        self.context.store.cached_blob(blob_id).await
     }
     async fn cache(&self, blob: Cached<'_, JsBytes>) -> Result<(), JsValue> {
-        let row = crate::blob::remote_blob(
-            blob.blob_id,
-            blob.hash,
-            blob.entry_id,
-            blob.bytes,
-            self.now(),
-        )?;
-        wait(self.context.store.cache(row)).await.map(drop)
+        self.context
+            .store
+            .cache_blob(
+                blob.blob_id,
+                blob.hash,
+                blob.entry_id,
+                blob.bytes,
+                self.now(),
+            )
+            .await
     }
     fn atomic_writes(&self) -> bool {
-        self.js.atomic_writes()
+        Primitives::atomic_writes(self.js.as_ref())
     }
     fn uuid(&self) -> Result<String, JsValue> {
-        self.js.uuid()
+        Primitives::uuid(self.js.as_ref())
     }
     fn now(&self) -> f64 {
-        self.js.now()
+        Primitives::now(self.js.as_ref())
     }
 }
 

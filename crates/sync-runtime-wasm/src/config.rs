@@ -12,15 +12,15 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = crate::blob::BlobFetch)]
+    #[wasm_bindgen(
+        extends = crate::platform::Primitives,
+        extends = crate::crypto::KeySource,
+        extends = crate::blob::BlobFetch
+    )]
     #[derive(Clone)]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     fn suppress(this: &Io, paths: Vec<String>) -> Result<Function, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn remove(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn uuid(this: &Io) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch, js_name=writeIfAbsent)]
     async fn create(
         this: &Io,

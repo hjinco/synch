@@ -15,14 +15,16 @@ use crate::crypto::{self, JsBytes};
 extern "C" {
     #[wasm_bindgen(method, catch, js_name=uploadTransfer)]
     pub(super) fn transfer(this: &Io, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn upload(
-        this: &Io,
+    #[wasm_bindgen(method, catch, js_name=uploadBlob)]
+    fn upload_blob(
+        this: &crate::blob::BlobClient,
         vault: &str,
-        check: &js_sys::Function,
         blob_id: &str,
         bytes: &Uint8Array,
+        check: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, js_name=isUploadError)]
+    fn is_upload_error(this: &Io, error: &JsValue) -> bool;
 }
 
 #[derive(Clone)]
@@ -41,12 +43,12 @@ impl Io {
 }
 
 impl Host for JsUploads {
-    type Crypto = crypto::Host;
+    type Crypto = crypto::CryptoHost;
 
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
-    fn cipher(&self) -> &Cipher<crypto::Host> {
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
@@ -105,7 +107,21 @@ impl Host for JsUploads {
                 let check =
                     Closure::wrap(Box::new(move || policy.upload(&path))
                         as Box<dyn Fn() -> Result<(), JsValue>>);
-                wait(js.upload(&vault, check.as_ref().unchecked_ref(), &id, &bytes)).await
+                wait(crate::blob::BlobFetch::blobs(js.as_ref()).upload_blob(
+                    &vault,
+                    &id,
+                    &bytes,
+                    check.as_ref().unchecked_ref(),
+                ))
+                .await
+                .map(drop)
+                .map_err(|error| {
+                    if js.is_upload_error(&error) {
+                        crate::transfer::Failure::Upload(error)
+                    } else {
+                        crate::transfer::Failure::Host(error)
+                    }
+                })
             })
             .await;
         let Some(failure) = result? else {

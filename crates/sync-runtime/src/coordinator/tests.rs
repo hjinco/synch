@@ -14,6 +14,23 @@ fn lock(c: &Coordinator, r: &Resources) -> Guard {
 }
 
 #[test]
+fn bindings_reserve_in_call_order_without_blocking_files_or_other_stores() {
+    let store = Coordinator::default();
+    let first = store.binding();
+    let cancelled = store.binding();
+    let mut next = Box::pin(store.binding());
+    assert!(next.as_mut().now_or_never().is_none());
+    drop(lock(&store, &keys(&["id"], &["note.md"])));
+    drop(Coordinator::default().binding().now_or_never().unwrap());
+    drop(cancelled);
+    let active = first.now_or_never().unwrap();
+    assert!(next.as_mut().now_or_never().is_none());
+    drop(active);
+    drop(next.now_or_never().unwrap());
+    assert!(store.0.borrow().queues.is_empty());
+}
+
+#[test]
 fn overlapping_renames_queue_atomically_while_unrelated_work_runs() {
     let c = Coordinator::default();
     let first = lock(&c, &keys(&["a"], &["old", "new"]));

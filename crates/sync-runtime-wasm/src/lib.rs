@@ -1,28 +1,3 @@
-// A port that keeps per-operation state can wrap its imported host.
-macro_rules! host_methods {
-    ($host:ident, $adapter:ident::$access:ident, $port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
-        #[wasm_bindgen]
-        extern "C" {
-            $(
-                #[wasm_bindgen(method, catch $(, js_name = $js)?)]
-                fn $name(this: &$host, $($arg: JsValue),*) -> Result<js_sys::Promise, JsValue>;
-            )*
-        }
-
-        impl $port for $adapter {
-            $(
-                async fn $name(&self, $($arg: $ty),*) -> Result<$result, JsValue> {
-                    let promise = $adapter::$access(self).$name($(encode(&$arg)?),*)?;
-                    decode(wasm_bindgen_futures::JsFuture::from(promise).await?)
-                }
-            )*
-            $($extra)*
-        }
-    };
-}
-
-#[macro_use]
-mod platform;
 mod app;
 mod blob;
 mod config;
@@ -36,6 +11,7 @@ mod lifecycle;
 mod local;
 mod memory;
 mod operations;
+mod platform;
 mod pull;
 mod push;
 mod realtime;

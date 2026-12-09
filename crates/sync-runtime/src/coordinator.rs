@@ -16,6 +16,7 @@ pub struct Resources {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
+    Connection,
     Entry(String),
     Path(String),
 }
@@ -168,10 +169,16 @@ impl Coordinator {
         }
     }
 
-    pub async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
-        let mut guard = Guard {
+    // Reserve before returning the future so two opens keep their call order.
+    // Connection binding is independent of file locks and path watches.
+    pub(crate) fn binding(&self) -> impl Future<Output = Guard> + use<> {
+        self.enqueue(HashSet::from([Key::Connection]))
+    }
+
+    fn enqueue(&self, keys: HashSet<Key>) -> impl Future<Output = Guard> + use<> {
+        let guard = Guard {
             coordinator: self.clone(),
-            keys: resources.keys(),
+            keys,
             ticket: Default::default(),
             active: false,
         };
@@ -185,20 +192,27 @@ impl Coordinator {
                     .push_back(guard.ticket.clone());
             }
         }
-        poll_fn(|cx| {
-            let state = self.0.borrow();
-            if guard
-                .keys
-                .iter()
-                .all(|k| Rc::ptr_eq(&state.queues[k][0], &guard.ticket))
-            {
-                Poll::Ready(())
-            } else {
-                *guard.ticket.borrow_mut() = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await;
+        async move {
+            poll_fn(|cx| {
+                let state = guard.coordinator.0.borrow();
+                if guard
+                    .keys
+                    .iter()
+                    .all(|k| Rc::ptr_eq(&state.queues[k][0], &guard.ticket))
+                {
+                    Poll::Ready(())
+                } else {
+                    *guard.ticket.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            guard
+        }
+    }
+
+    pub async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
+        let mut guard = self.enqueue(resources.keys()).await;
         if watches.iter().any(|w| {
             !Rc::ptr_eq(&self.0, &w.coordinator.0) || !w.changed.borrow().is_disjoint(&guard.keys)
         }) {

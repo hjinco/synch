@@ -1,7 +1,7 @@
 //! Test peers use the same envelope implementation and JS primitives as production.
 #[path = "../src/crypto_host.rs"]
 mod crypto_host;
-use crypto_host::{CryptoHost, Host, JsBytes, error, object};
+use crypto_host::{CryptoHost, JsBytes, error, object};
 use js_sys::{Error, Uint8Array};
 use sync_runtime::{Operation, crypto::Cipher, mutation::Context, pull::Metadata};
 use wasm_bindgen::prelude::*;
@@ -12,7 +12,7 @@ pub fn encrypted_blob_size(plaintext: f64) -> f64 {
 }
 
 #[wasm_bindgen]
-pub struct SyncCipher(Cipher<Host>);
+pub struct SyncCipher(Cipher<CryptoHost>);
 
 fn operation(op: &str) -> Result<Operation, JsValue> {
     match op {
@@ -34,7 +34,7 @@ fn revision(revision: f64) -> Result<u64, JsValue> {
 impl SyncCipher {
     #[wasm_bindgen(constructor)]
     pub fn new(host: CryptoHost, secret: Uint8Array) -> Self {
-        Self(Cipher::new(Host(host), secret.into()))
+        Self(Cipher::new(host, secret.into()))
     }
 
     #[wasm_bindgen(js_name = encryptMetadata)]

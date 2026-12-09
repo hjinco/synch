@@ -4,15 +4,15 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::crypto::KeySource, extends = crate::local::Host)]
+    #[wasm_bindgen(
+        extends = crate::platform::Primitives,
+        extends = crate::crypto::KeySource,
+        extends = crate::local::Host
+    )]
     #[derive(Clone)]
     pub type Scan;
     #[wasm_bindgen(method, getter)]
     fn lookup(this: &Scan) -> bool;
-    #[wasm_bindgen(method, getter)]
-    fn aliases(this: &Scan) -> bool;
-    #[wasm_bindgen(method, getter, js_name=checkHidden)]
-    fn exclusions(this: &Scan) -> bool;
     #[wasm_bindgen(method, getter, js_name=hashConcurrency)]
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
@@ -48,7 +48,7 @@ impl Scan {
                 sync_runtime::reconcile::Options::new(
                     self.lookup(),
                     self.aliases(),
-                    self.exclusions(),
+                    self.check_hidden(),
                     self.workers(),
                 ),
                 || runtime.changed(),

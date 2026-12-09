@@ -28,29 +28,21 @@ use wasm_bindgen_futures::JsFuture;
 // session and diagnostic primitives. File bytes stay in host buffers.
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = crate::platform::Files, extends = local::Host, extends = crate::blob::BlobFetch)]
+    #[wasm_bindgen(
+        extends = crate::platform::Primitives,
+        extends = crate::platform::Files,
+        extends = local::Host,
+        extends = crate::blob::BlobFetch
+    )]
     #[derive(Clone)]
     pub type Io;
     #[wasm_bindgen(method, getter, js_name=uploadEvents)]
     fn events(this: &Io) -> FileEvents;
-    #[wasm_bindgen(method,getter,js_name=checkHidden)]
-    fn check_hidden(this: &Io) -> bool;
-    #[wasm_bindgen(method, catch)]
-    pub(super) async fn hidden(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(super) async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
     /// The stored spelling of a file at `path`, or null.
     #[wasm_bindgen(method, catch)]
     pub(super) async fn present(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    /// Whether the host can tell two spellings name one file.
-    #[wasm_bindgen(method, getter)]
-    pub(super) fn aliases(this: &Io) -> bool;
-    #[wasm_bindgen(method, catch)]
-    pub(super) async fn exists(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=copyFile)]
     pub(super) async fn write_copy(this: &Io, from: &str, to: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    pub(super) fn now(this: &Io) -> f64;
     #[wasm_bindgen(method, catch)]
     pub(super) fn conflict(this: &Io, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
@@ -437,12 +429,6 @@ fn merge_base(file: &File, cached_at: f64) -> Result<JsValue, JsValue> {
 }
 
 use crate::scheduler::Run;
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(method, getter)]
-    fn concurrency(this: &Io) -> Option<f64>;
-}
 
 struct PendingTimer(Timer);
 impl Drop for PendingTimer {

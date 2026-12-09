@@ -242,15 +242,15 @@ impl connection::Store for ConnectionStore {
     }
 }
 
-#[wasm_bindgen(js_name = connectVault)]
-pub async fn connect_vault(
-    store: ConnectionStore,
-    remote: js_sys::JsString,
-) -> Result<String, JsValue> {
+#[wasm_bindgen(js_name = connectVault, unchecked_return_type="Promise<string>")]
+pub fn connect_vault(store: ConnectionStore, remote: js_sys::JsString) -> Promise {
     if !remote.is_valid_utf16() {
-        return Err(js_sys::Error::new("Invalid Unicode in remote vault ID").into());
+        return Promise::reject(&js_sys::Error::new("Invalid Unicode in remote vault ID"));
     }
-    connection::connect(&store, &String::from(remote)).await
+    // Reserve the binding before yielding to the JS executor.
+    let coordinator = crate::coordinator::for_store(&store);
+    let binding = connection::connect(&coordinator, store, remote.into());
+    wasm_bindgen_futures::future_to_promise(async move { binding.await.map(Into::into) })
 }
 
 use crate::operations::SyncRuntime;

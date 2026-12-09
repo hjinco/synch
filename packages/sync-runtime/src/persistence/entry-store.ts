@@ -15,7 +15,7 @@ import type {
   SyncEntryRow,
   SyncProgressCounts,
 } from "../store/records";
-import { queryEntries as wasmQueryEntries, runEntryOp as wasmRunEntryOp } from "../bindings.js";
+import { queryEntries, runEntryOp } from "../bindings.js";
 
 /**
  * Every entry operation of a sync store, decided in Rust. A store supplies
@@ -28,11 +28,11 @@ export abstract class EntryStore implements SyncEntryTables {
     decide: (entries: EntryRecord[][], blobHashes: (string | null)[]) => EntryWrites | null,
   ): Promise<boolean>;
 
-  protected query<T>(input: EntryQueryInput): Promise<T> {
-    return queryEntries(this, input);
+  protected async query<T>(input: EntryQueryInput): Promise<T> {
+    return queryEntries(this, input) as Promise<T>;
   }
 
-  protected run(op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = []): Promise<boolean> {
+  protected async run(op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = []): Promise<boolean> {
     return runEntryOp(this, op, blobs);
   }
 
@@ -69,18 +69,6 @@ export abstract class EntryStore implements SyncEntryTables {
   listBlockedDirtyEntriesByReason(reason: PendingMutationBlockedReason): Promise<PendingMutationRow[]> {
     return this.query({ blocked: reason });
   }
-}
-
-/** Answers `input` from a store's records. */
-export async function queryEntries<T>(tables: SyncEntryTables, input: EntryQueryInput): Promise<T> {
-  return wasmQueryEntries(tables, input) as Promise<T>;
-}
-
-/** Runs one entry operation in a store transaction. The host keeps blob bytes. Rust selects which ones to write. */
-export async function runEntryOp(
-  tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = [],
-): Promise<boolean> {
-  return wasmRunEntryOp(tables, op, blobs);
 }
 
 export { countEntryProgress } from "../bindings.js";

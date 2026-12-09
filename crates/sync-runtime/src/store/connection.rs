@@ -18,7 +18,19 @@ pub trait Store {
     async fn write(&self, connection: &Connection) -> Result<(), Self::Error>;
 }
 
-pub async fn connect<S: Store>(store: &S, remote: &str) -> Result<String, S::Error> {
+pub fn connect<S: Store>(
+    coordinator: &crate::coordinator::Coordinator,
+    store: S,
+    remote: String,
+) -> impl Future<Output = Result<String, S::Error>> + use<S> {
+    let binding = coordinator.binding();
+    async move {
+        let _guard = binding.await;
+        bind(&store, &remote).await
+    }
+}
+
+async fn bind<S: Store>(store: &S, remote: &str) -> Result<String, S::Error> {
     let remote = crate::trim_js(remote);
     if remote.is_empty() {
         return Err(S::invalid("Remote vault ID is required."));

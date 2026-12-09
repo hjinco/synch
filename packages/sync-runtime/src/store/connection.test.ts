@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { getOrCreateStoredLocalVaultId } from "./connection";
+import { getOrCreateStoredLocalVaultId } from "../store";
 import type { SyncConnection } from "./records";
 import type { SyncConnectionStore } from "./ports";
 
@@ -12,6 +12,17 @@ describe("local vault id storage", () => {
     await expect(competing).rejects.toThrow("different remote vault");
     await expect(getOrCreateStoredLocalVaultId(store, "remote-a")).resolves.toBe(await first);
     expect((await store.readSyncConnection())?.remoteVaultId).toBe("remote-a");
+  });
+
+  it("releases a failed binding to the next caller and preserves the storage error", async () => {
+    const store = createStore();
+    const failure = new Error("write failed");
+    vi.spyOn(store, "writeSyncConnection").mockRejectedValueOnce(failure);
+    const first = getOrCreateStoredLocalVaultId(store, "remote-a");
+    const next = getOrCreateStoredLocalVaultId(store, "remote-b");
+    await expect(first).rejects.toBe(failure);
+    await expect(next).resolves.toBe(await store.readLocalVaultId());
+    expect((await store.readSyncConnection())?.remoteVaultId).toBe("remote-b");
   });
 
   it("creates and persists a local vault id once", async () => {

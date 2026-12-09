@@ -2,11 +2,6 @@ import { randomBytes, toArrayBuffer } from "@synch/vault-crypto";
 import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
 import { deriveNativeUsageKey, deriveUsageKey } from "./usage-key";
 
-/** Rust chooses when to capture the current key and how long to keep it. */
-export function keySource(deps: { getRemoteVaultKey(): Uint8Array }) {
-  return { webCrypto: webCryptoHost, getRemoteVaultKey: () => deps.getRemoteVaultKey() };
-}
-
 function aesGcm(nonce: Uint8Array, additionalData: Uint8Array): AesGcmParams {
   return { name: "AES-GCM", iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(additionalData) };
 }

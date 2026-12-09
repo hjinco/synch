@@ -3,8 +3,8 @@
 
 use std::rc::Rc;
 
-use crate::crypto_host::{CryptoHost, error};
-pub(crate) use crate::crypto_host::{Host, JsBytes};
+use crate::crypto_host::error;
+pub(crate) use crate::crypto_host::{CryptoHost, JsBytes};
 use js_sys::Uint8Array;
 use sync_runtime::{
     crypto::{self, Cipher},
@@ -16,16 +16,15 @@ use wasm_bindgen::prelude::*;
 
 /// One vault key. Derived keys stay in the host and are cached per format.
 #[derive(Clone)]
-pub struct SyncCipher(Rc<Cipher<Host>>);
+pub struct SyncCipher(Rc<Cipher<CryptoHost>>);
 
 pub(crate) type OperationCipher = crypto::OperationCipher<SyncCipher>;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(extends = CryptoHost)]
     #[derive(Clone)]
     pub type KeySource;
-    #[wasm_bindgen(method, getter, js_name = webCrypto)]
-    fn web_crypto(this: &KeySource) -> CryptoHost;
     #[wasm_bindgen(method, catch, js_name = getRemoteVaultKey)]
     fn key(this: &KeySource) -> Result<Uint8Array, JsValue>;
 }
@@ -33,7 +32,7 @@ extern "C" {
 pub(crate) fn open_cipher(source: &impl AsRef<KeySource>) -> Result<SyncCipher, JsValue> {
     let source = source.as_ref();
     Ok(SyncCipher(Rc::new(Cipher::new(
-        Host(source.web_crypto()),
+        source.clone().into(),
         source.key()?.into(),
     ))))
 }
@@ -51,7 +50,7 @@ impl SyncCipher {
             .await
             .map_err(error)
     }
-    pub(crate) fn inner(&self) -> &Cipher<Host> {
+    pub(crate) fn inner(&self) -> &Cipher<CryptoHost> {
         &self.0
     }
     pub(crate) async fn seal(
