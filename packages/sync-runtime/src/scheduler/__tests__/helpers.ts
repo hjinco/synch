@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { markEntryDirty } from "../../test-support/entries";
 import type { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { it as storeTest } from "../../test-support/memory/store-test";
@@ -8,8 +9,7 @@ import type {
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
 } from "../../realtime-contracts";
-import type { SyncAutoLoopDeps } from "../contracts";
-import { SyncAutoLoop } from "./loop";
+import { SyncAutoLoop, type LoopHooks } from "./loop";
 import type { SyncStore } from "../../store/ports";
 import { bindScan, type ScanDeps } from "../../host/local";
 import { bindPull } from "../../host/downloads";
@@ -18,7 +18,34 @@ import { isolatedHost } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createVaultAdapter } from "../../test-support/memory/recording-vault";
 
-export type LoopOptions = Partial<SyncAutoLoopDeps> & {
+export async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>, encryptedBytes = 200) {
+  await markEntryDirty(store, {
+    entryId: "entry-blocked",
+    mutationId: "mutation-blocked",
+    op: "upsert",
+    status: "blocked",
+    blockedReason: "file_too_large",
+    blockedEncryptedSizeBytes: encryptedBytes,
+    blockedMaxFileSizeBytes: 100,
+    baseRevision: 0,
+    blobId: "blob-blocked",
+    hash: "hash-blocked",
+    encryptedMetadata: "encrypted-metadata",
+    createdAt: 1,
+  });
+}
+
+export function beforeBlockedRead(store: SyncStore, before: () => Promise<void>) {
+  const read = store.readEntries.bind(store);
+  vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
+    if (lookups.some(q => typeof q === "object" && "blocked" in q && q.blocked === "file_too_large")) {
+      await before();
+    }
+    return read(lookups);
+  });
+}
+
+export type LoopOptions = Partial<LoopHooks> & {
   scanner?: ScanDeps["scanner"];
   pushDeps?: PushDeps;
   onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
@@ -29,7 +56,7 @@ export function createRealtimeClient(
   onOpen?: (callbacks: SyncRealtimeCallbacks) => void,
   onSession?: (session: SyncRealtimeSession) => void,
   serverCursor = 0,
-): SyncAutoLoopDeps["realtimeClient"] {
+): LoopHooks["realtimeClient"] {
   return {
     async openSession(_apiBaseUrl, _token, _lastKnownCursor, callbacks) {
       onOpen?.(callbacks);
@@ -64,7 +91,6 @@ export function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
-  const ops = (): SyncAutoLoop["schedule"] => loop.schedule;
   const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
   const vault = createVaultAdapter();
   const shared = {
@@ -76,29 +102,27 @@ export function createAutoLoop(
     ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
     blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
   });
-  const push = pushDeps && bindPush(ops, pushDeps);
+  const push = pushDeps && bindPush(pushDeps);
   const loop = new SyncAutoLoop({
-    getSyncStore: () => store,
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
     realtimeClient: createRealtimeClient(),
-    runtime: {
-      ...isolatedHost,
-      selection: pull.selection,
-      prepareScan: scanner ? bindScan({ ...shared, scanner, shouldSyncPath: () => true }) : isolatedHost.prepareScan,
-      preparePull: (session, report) => pull.preparePull({
-        async listEntryStates(request) {
-          await onPull?.(session);
-          return session.listEntryStates(request);
-        },
-      }, report),
-      preparePush: push?.preparePush ?? ((session, report) => bindPush(ops, {
-        ...shared, fileReader: vault,
-        getSyncToken: async () => { await onPush?.(session); return createToken(); },
-        blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
-      }).preparePush(session, report)),
-    },
     ...overrides,
+  }, {
+    ...isolatedHost,
+    selection: pull.selection,
+    prepareScan: scanner ? bindScan({ ...shared, scanner, shouldSyncPath: () => true }) : isolatedHost.prepareScan,
+    preparePull: (session, report) => pull.preparePull({
+      async listEntryStates(request) {
+        await onPull?.(session);
+        return session.listEntryStates(request);
+      },
+    }, report),
+    preparePush: push ?? ((session, report) => bindPush({
+      ...shared, fileReader: vault,
+      getSyncToken: async () => { await onPush?.(session); return createToken(); },
+      blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
+    })(session, report)),
   });
   if (store) loop.schedule.setStore(store);
   return loop;

@@ -11,12 +11,36 @@ import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { wasmPath } from "../rules/wasm-path";
-import { historyIO, schedulerConnection } from "../scheduler/connection";
+import { historyIO, socketIO, type HistoryIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
 import { foldVaultPath } from "../vault/path-aliases";
+import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
-import type { SyncRuntimeDeps } from "./contracts";
-import { statusCallbacks } from "./status";
+import type { SyncRuntimeDeps } from "../host/platform";
+import type { RuntimeIO } from "../host/remote";
+import type { OpenPull, SelectionIO } from "../host/downloads";
+import type { PushWork } from "../host/uploads";
+import type { SyncRealtimeSession } from "../realtime-contracts";
+import type { SyncOperationProgress } from "../diagnostics/types";
+
+type Report = (progress: SyncOperationProgress) => Promise<void>;
+
+// Per-instance JS resources. Application callbacks stay on the original platform.
+export interface SessionIO extends RuntimeIO, ReturnType<typeof socketIO> {
+  selection(): SelectionIO | undefined;
+  preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
+  preparePush(session: SyncRealtimeSession, report: Report): PushWork;
+  owners: typeof stateStore;
+  history(): HistoryIO;
+  registerVaultEvents(): void;
+  refreshSyncProgress(): Promise<void>;
+  release(): Promise<void>;
+  debounce?: number;
+  retryBase?: number;
+  retryMax?: number;
+  base?: number;
+  max?: number;
+}
 
 // Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
@@ -35,7 +59,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
-  const hasPolledSources = () => runtime.hasPolledReconcileSources();
   const includes = (path: string) => runtime.shouldSyncPath(path);
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
@@ -105,7 +128,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     },
   };
 
-  const push = bindPush(() => runtime, {
+  const preparePush = bindPush({
     ...shared,
     getDeviceFileRulesVersion: () => runtime.version,
     fileReader: vaultAdapter,
@@ -114,42 +137,23 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
-  const host = schedulerConnection({
-    isDeferredEntry: async (id) => !!await getStore()?.deferredFiles?.get(id),
-    runtime: {
-      ...pull, rules, prepareScan,
-      begin: kind => activity.begin(kind),
-      scanning: active => deps.onReconcileStatusChange?.(active),
-      changed: () => new DeviceFileRulesChangedError(),
-      requestPull: () => { void runtime.requestPull(); },
-      config: () => configIO(requireStore(), rules, shared),
-      preparePush: push.preparePush,
-    },
-    unblockFileSizeBlockedMutations: session => activity.run("local", async () => {
-      const count = await push.unblockFileSizeBlockedMutations(session.maxFileSizeBytes);
-      if (count > 0) notifyBlocked();
-      return count;
-    }),
-    getApiBaseUrl: () => deps.getApiBaseUrl(),
-    getSyncToken: shared.getSyncToken,
-    getSyncStore: getStore,
-    realtimeClient: new SyncRealtimeClient({
-      create: (url, protocols) =>
-        deps.createWebSocket
-          ? deps.createWebSocket(url, protocols)
-          : new WebSocket(url, protocols),
-    }),
-    shouldDeferSyncWork: () => deps.shouldDeferSyncWork(),
-    polling: {
-      enabled: hasPolledSources,
-      ready: () => deps.hasActiveRemoteVaultSession() && !!getStore(),
-      notify: notifyLocalChange,
-      onError: error => { void deps.onSyncError(error, "hidden_folder_scan"); },
-    },
-    ...statusCallbacks(deps),
-  }, () => runtime, {
+  const client = new SyncRealtimeClient({
+    create: (url, protocols) => deps.createWebSocket
+      ? deps.createWebSocket(url, protocols)
+      : new WebSocket(url, protocols),
+  });
+  const io: SessionIO = {
+    ...socketIO(deps, () => runtime, client),
+    ...pull,
+    rules,
+    prepareScan,
+    preparePush,
+    begin: kind => activity.begin(kind),
+    scanning: active => deps.onReconcileStatusChange?.(active),
+    changed: () => new DeviceFileRulesChangedError(),
+    config: () => configIO(requireStore(), rules, shared),
+    owners: stateStore,
     history: () => historyIO({ ...shared, getStore: requireStore }),
-    localQueued: () => deps.onLocalChangeQueued?.(),
     refreshSyncProgress: () => activity.refreshBaseline(),
     registerVaultEvents() {
       deps.changeSource.start({
@@ -170,8 +174,8 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
         if (ownsContent) await content.dispose();
       }
     },
-  });
+  };
   const { SyncRuntime } = wasmRuntime();
-  const runtime: WasmSyncRuntime = new SyncRuntime(host);
+  const runtime: WasmSyncRuntime = new SyncRuntime(deps, io);
   return runtime;
 }

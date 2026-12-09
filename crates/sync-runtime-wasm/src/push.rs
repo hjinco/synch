@@ -1,5 +1,6 @@
 mod acceptance;
 mod blocked;
+pub(crate) use blocked::unblock;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 

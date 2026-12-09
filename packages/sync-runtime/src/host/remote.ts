@@ -18,7 +18,6 @@ export interface RuntimeIO {
   journal(): import("./journal").Journal | undefined;
   changed(): Error;
   config(): ConfigIO;
-  requestPull(): void;
 }
 
 export type BlobFetch = ReturnType<typeof blobFetch>;

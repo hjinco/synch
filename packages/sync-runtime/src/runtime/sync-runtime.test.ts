@@ -1,3 +1,5 @@
+import { createSyncRuntime } from "./host";
+import { testPlatform } from "../test-support/platform";
 import { testPull } from "../test-support/operations";
 import { DEFAULT_SYNC_FILE_RULES } from "../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
@@ -31,6 +33,20 @@ import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
+  it("calls the current callback on the original application object", async () => {
+    const app = testPlatform();
+    const runtime = createSyncRuntime(app);
+    try {
+      const queued = vi.fn();
+      app.onLocalChangeQueued = queued;
+      runtime.notifyLocalChange();
+      expect(queued).toHaveBeenCalledOnce();
+      expect(queued.mock.contexts[0]).toBe(app);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
     const replacement = createTestSyncStore();
     const session = singlePageSession(0, []);

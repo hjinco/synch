@@ -3,6 +3,7 @@ mod drain;
 pub mod errors;
 pub mod lifecycle;
 mod runner;
+pub mod status;
 pub use crate::push::service::{PushResult, StopReason};
 pub use drain::{Driver, Runtime, drain};
 pub use runner::{Control, Timer};

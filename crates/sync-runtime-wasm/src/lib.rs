@@ -28,6 +28,7 @@ macro_rules! host_methods {
 
 #[macro_use]
 mod platform;
+mod app;
 mod blob;
 mod config;
 mod connection;

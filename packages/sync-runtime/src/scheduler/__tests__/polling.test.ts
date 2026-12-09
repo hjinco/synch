@@ -16,12 +16,9 @@ it("shares a single polling timer, skips overlapping scans and stops cleanly", a
   const notify = vi.fn(() => notified.resolve());
   const loop = createAutoLoop(store, {
     scanner: { listFiles },
-    polling: {
-      enabled: () => true,
-      ready: () => true,
-      notify,
-      onError: notified.reject,
-    },
+    poll: true,
+    onLocalChangeQueued: notify,
+    onSyncError: error => notified.reject(error),
   });
   await loop.start();
   await loop.start();

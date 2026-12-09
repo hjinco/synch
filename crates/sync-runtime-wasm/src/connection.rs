@@ -36,7 +36,7 @@ extern "C" {
     fn clear_presence(this: &Socket) -> Result<(), JsValue>;
 
     #[derive(Clone)]
-    #[wasm_bindgen(extends = RuntimeHost, typescript_type = "import('./scheduler/connection').SessionHost")]
+    #[wasm_bindgen(extends = RuntimeHost, typescript_type = "import('./runtime/host').SessionIO")]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
@@ -51,27 +51,19 @@ extern "C" {
     /// The host's classification of `error`, or undefined.
     #[wasm_bindgen(method, catch)]
     fn classify(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    /// Shows an error to the user.
-    #[wasm_bindgen(method, catch)]
-    fn failed(this: &Io, error: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=terminalStop)]
-    fn terminal_stop(this: &Io, reason: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn unavailable(this: &Io, error: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn state(this: &Io, state: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn base(this: &Io) -> f64;
+    fn base(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, getter)]
-    fn max(this: &Io) -> f64;
+    fn max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter, js_name=maxFileSizeBytes)]
+    fn file_limit(this: &Socket) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn availability(this: &Io, enabled: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=resetPresence)]
-    fn reset_presence(this: &Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn unblock(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
+    fn owners(
+        this: &Io,
+        store: &crate::operations::Store,
+    ) -> Result<crate::coordinator::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn selection(this: &Io) -> Result<Option<crate::pull::Host>, JsValue>;
 }
@@ -116,11 +108,12 @@ impl Run {
         }
         self.stop(true)?;
         if stop.surfaces() {
-            self.io.failed(error)?;
+            self.app.error(error, "auto_sync")?;
         }
-        self.io.terminal_stop(&reason(stop, error)?)?;
+        self.app
+            .send(self.app.terminal_stop(), &reason(stop, error)?)?;
         if stop == Stop::Unavailable {
-            self.io.unavailable(error)?;
+            self.app.send(self.app.unavailable(), error)?;
         }
         Ok(())
     }
@@ -133,7 +126,7 @@ impl Run {
         match response {
             Response::Stop(stop) => self.terminate(stop, error),
             Response::Ignore => Ok(()),
-            Response::Surface => self.io.failed(error),
+            Response::Surface => self.app.error(error, "auto_sync"),
         }
     }
 
@@ -188,13 +181,18 @@ impl connection::Host for Run {
         self.report_with(error, errors::report)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
-        self.io.state(name)
+        self.publish(
+            sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
+        )
     }
     fn retrying(&self) -> bool {
         self.armed(Timer::Reconnect)
     }
     fn delays(&self) -> (f64, f64) {
-        (self.io.base(), self.io.max())
+        (
+            self.io.base().unwrap_or(3_000.),
+            self.io.max().unwrap_or(30_000.),
+        )
     }
     fn retry(&self, delay: f64) {
         self.timer(Timer::Reconnect, Some(delay))
@@ -207,13 +205,31 @@ impl connection::Host for Run {
             .storage(socket.map(AsRef::as_ref).unwrap_or(&JsValue::NULL))
     }
     fn availability(&self, enabled: bool) -> Result<(), JsValue> {
-        self.io.availability(enabled)
+        self.app.send(self.app.availability(), &enabled.into())
     }
     fn reset_presence(&self) -> Result<(), JsValue> {
-        self.io.reset_presence()
+        self.app.signal(self.app.reset_presence())
     }
     async fn unblock(&self, socket: &Socket) -> Result<bool, JsValue> {
-        decode(self.io.unblock(socket).await?)
+        let runtime = self.runtime();
+        runtime
+            .activity("local", async |_| {
+                let store = self.store()?;
+                let state = runtime.state()?;
+                let owners = self.io.owners(&store)?;
+                let count = crate::push::unblock(
+                    &state,
+                    &owners,
+                    store.unchecked_ref(),
+                    socket.file_limit(),
+                )
+                .await?;
+                if count > 0 {
+                    self.app.signal(self.app.blocked_changed())?;
+                }
+                Ok(count > 0)
+            })
+            .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
         if self.engine.core.pending_config(&self.runtime())? {

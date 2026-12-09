@@ -11,16 +11,22 @@ use js_sys::{Function, Promise};
 use std::rc::Rc;
 use sync_runtime::{
     operations,
-    scheduler::{self, Control, Driver, PushResult, Timer},
+    scheduler::{
+        self, Control, Driver, PushResult, Timer,
+        status::{Mode, Notice},
+    },
 };
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    type Markers;
+    #[wasm_bindgen(method, getter, js_name=deferredFiles)]
+    fn deferred_files(this: &crate::operations::Store) -> Option<Markers>;
+    #[wasm_bindgen(method, catch)]
+    async fn get(this: &Markers, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
     pub type StopScope;
-    #[wasm_bindgen(method,catch,js_name=localQueued)]
-    fn local_queued(this: &Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method,js_name=cancelReplica)]
     fn cancel_replica(this: &Io);
     #[wasm_bindgen(method,js_name=cancelHistory)]
@@ -35,39 +41,14 @@ extern "C" {
     fn retry_base(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method,getter,js_name=retryMax)]
     fn retry_max(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method)]
-    fn defer(this: &Io) -> bool;
-    #[wasm_bindgen(method, catch)]
-    fn notify(this: &Io, deferred: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn idle(this: &Io) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    fn polling(this: &Io) -> bool;
-    #[wasm_bindgen(method,js_name=pollReady)]
-    fn poll_ready(this: &Io) -> bool;
-    #[wasm_bindgen(method, js_name = pollChanged)]
-    fn poll_changed(this: &Io);
-    #[wasm_bindgen(method,js_name=scanError)]
-    fn scan_error(this: &Io, error: JsValue);
     #[wasm_bindgen(method,catch,js_name=preparePull)]
     fn prepare_pull(this: &Io, socket: &Socket, report: Function) -> Result<Function, JsValue>;
     #[wasm_bindgen(method,catch,js_name=preparePush)]
     fn prepare_push(this: &Io, socket: &Socket, report: Function) -> Result<PushWork, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn quota(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=stopQuota)]
-    fn stop_quota(this: &Io) -> Result<(), JsValue>;
-    /// The current store's entry records.
-    #[wasm_bindgen(method, catch)]
-    fn tables(this: &Io) -> Result<crate::store::Tables, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn deferred(this: &Io, id: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn priority(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=retryScheduled)]
-    fn retry_scheduled(this: &Io, retry: JsValue) -> Result<(), JsValue>;
 }
 
 fn name(timer: Timer) -> &'static str {
@@ -82,10 +63,18 @@ fn name(timer: Timer) -> &'static str {
 #[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) engine: Rc<Engine>,
+    pub(crate) app: crate::app::App,
     pub(crate) io: Io,
 }
 
 impl Run {
+    pub(crate) fn store(&self) -> Result<crate::operations::Store, JsValue> {
+        self.engine
+            .store()
+            .flatten()
+            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
+    }
+
     pub(crate) fn request_pull(&self) -> Promise {
         let run = self.clone();
         start(async move {
@@ -134,19 +123,31 @@ impl Control for Run {
         (self.io.retry_base(), self.io.retry_max())
     }
     fn defer(&self) -> bool {
-        self.io.defer()
+        self.app.defer()
     }
     fn scheduled(&self, deferred: bool) -> Result<(), JsValue> {
-        self.io.notify(deferred)
+        self.publish(Notice::WorkScheduled {
+            mode: if deferred {
+                Mode::Deferred
+            } else {
+                Mode::Immediate
+            },
+        })
     }
     fn idle(&self) -> Result<(), JsValue> {
-        self.io.idle()
+        self.app.status("up_to_date")
     }
     fn polling(&self) -> bool {
-        self.io.polling()
+        match self.runtime().current_rules() {
+            Ok(selection) => selection.rules.needs_polling(),
+            Err(error) => {
+                self.scan_error(error);
+                false
+            }
+        }
     }
     fn ready_to_poll(&self) -> bool {
-        self.io.poll_ready()
+        self.app.active_vault() && self.engine.store().flatten().is_some()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
         let result = self.runtime().reconcile()?.await?;
@@ -156,10 +157,12 @@ impl Control for Run {
         })
     }
     fn changed(&self) {
-        self.io.poll_changed()
+        if let Err(error) = self.notify_local() {
+            self.scan_error(error);
+        }
     }
     fn scan_error(&self, error: JsValue) {
-        self.io.scan_error(error)
+        let _ = self.app.error(&error, "hidden_folder_scan");
     }
 }
 
@@ -223,23 +226,27 @@ impl Driver for Run {
             .await
     }
     async fn quota(&self, run: u64) -> Result<(), JsValue> {
-        let result = self.io.quota().await;
+        let result = self.quota_exceeded().await;
         if self.engine.core.schedule.borrow().is_current(run) {
             self.stop(true)?;
-            self.io.stop_quota()?;
+            let reason = encode(&serde_json::json!({"type": "storage_quota_exceeded"}))?;
+            self.app.send(self.app.terminal_stop(), &reason)?;
         }
-        result.map(drop)
+        result
     }
     async fn base(&self, id: &str) -> Result<Option<u64>, JsValue> {
         let pending: Option<sync_runtime::mutation::Pending> = self
-            .io
-            .tables()?
+            .store()?
+            .unchecked_ref::<crate::store::Tables>()
             .query(sync_runtime::store::Query::Dirty(id.into()))
             .await?;
         Ok(pending.map(|pending| pending.base_revision))
     }
     async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
-        decode(self.io.deferred(id).await?)
+        let Some(markers) = self.store()?.deferred_files() else {
+            return Ok(false);
+        };
+        Ok(markers.get(id).await?.is_truthy())
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
         let runtime = self.runtime();
@@ -271,7 +278,7 @@ impl scheduler::Runtime for Run {
         self.report_with(error, sync_runtime::scheduler::errors::report_sync)
     }
     fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
-        self.io.retry_scheduled(encode(&retry)?)
+        self.publish(Notice::RetryScheduled(retry))
     }
 }
 
@@ -287,8 +294,8 @@ impl SyncRuntime {
     }
 
     pub(crate) fn run(&self) -> Result<Run, JsValue> {
-        let io = match self.platform.borrow().as_ref() {
-            Some(Platform::Session(io)) => io.clone(),
+        let (app, io) = match self.platform.borrow().as_ref() {
+            Some(Platform::Session(app, io)) => (app.clone(), io.clone()),
             Some(Platform::Local(_)) => {
                 return Err(js_sys::Error::new("A session host is required.").into());
             }
@@ -296,6 +303,7 @@ impl SyncRuntime {
         };
         Ok(Run {
             engine: self.engine.clone(),
+            app,
             io,
         })
     }
@@ -334,9 +342,7 @@ impl SyncRuntime {
         if self.disposed() {
             return Ok(());
         }
-        let run = self.run()?;
-        run.io.local_queued()?;
-        self.engine.core.notify_local(&run)
+        self.run()?.notify_local()
     }
 
     #[wasm_bindgen(js_name=flushDebouncedPushAndWaitForInFlight, unchecked_return_type="Promise<void>")]

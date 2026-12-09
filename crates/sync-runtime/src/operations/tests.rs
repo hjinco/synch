@@ -71,10 +71,6 @@ impl Runtime for Host {
         assert!(ids.is_none());
         Err("offline")
     }
-    fn request_pull(&self) -> Result<()> {
-        self.requested.set(true);
-        Ok(())
-    }
 }
 
 #[test]
@@ -139,7 +135,15 @@ fn failed_restore_retains_candidates_and_manual_retry_uses_live_rules() {
         .unwrap();
     for enabled in [false, true] {
         host.enabled.set(enabled);
-        assert_eq!(host.ops.reapply(&host).now_or_never(), Some(Err("offline")));
+        assert_eq!(
+            host.ops
+                .reapply(&host, || {
+                    host.requested.set(true);
+                    Ok(())
+                })
+                .now_or_never(),
+            Some(Err("offline"))
+        );
         assert_eq!(host.requested.get(), enabled);
     }
 }

@@ -4,8 +4,8 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
-import { createAutoLoop, createRealtimeClient, createToken, observeSessions } from "./helpers";
-import { clearDirtyEntryByMutationId, markEntryDirty, unblockDirtyEntriesByReason } from "../../test-support/entries";
+import { createAutoLoop, createRealtimeClient, createToken, observeSessions, beforeBlockedRead, seedSizeBlockedMutation } from "./helpers";
+import { clearDirtyEntryByMutationId } from "../../test-support/entries";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -48,21 +48,17 @@ function createLoop(overrides: LoopOptions = {}) {
   };
 }
 
-async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>) {
-  await markEntryDirty(store, {
-    entryId: "entry-blocked",
-    mutationId: "mutation-blocked",
-    op: "upsert",
-    status: "blocked",
-    blockedReason: "file_too_large",
-    blockedEncryptedSizeBytes: 200,
-    blockedMaxFileSizeBytes: 100,
-    baseRevision: 0,
-    blobId: "blob-blocked",
-    hash: "hash-blocked",
-    encryptedMetadata: "encrypted-metadata",
-    createdAt: 1,
+function holdNextWrite(store: ReturnType<typeof createTestSyncStore>) {
+  const saved = createDeferred<void>();
+  const resume = createDeferred<void>();
+  const write = store.transactEntries.bind(store);
+  vi.spyOn(store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
+    const result = await write(reads, decide);
+    saved.resolve();
+    await resume.promise;
+    return result;
   });
+  return { saved: saved.promise, resume: () => resume.resolve() };
 }
 
 describe("SyncAutoLoop lifecycle", () => {
@@ -144,12 +140,6 @@ describe("SyncAutoLoop lifecycle", () => {
     const uploaded: string[] = [];
     const context = createLoop({
       shouldDeferSyncWork: () => true,
-      unblockFileSizeBlockedMutations: async () => {
-        enteredUnblock.resolve();
-        await finishUnblock.promise;
-        await unblockDirtyEntriesByReason(context.store, "file_too_large");
-        return 1;
-      },
       onPush: async () => {
         for (const mutation of await context.store.listDirtyEntries()) {
           uploaded.push(mutation.entryId);
@@ -158,6 +148,10 @@ describe("SyncAutoLoop lifecycle", () => {
       },
     });
     await seedSizeBlockedMutation(context.store);
+    beforeBlockedRead(context.store, async () => {
+      enteredUnblock.resolve();
+      await finishUnblock.promise;
+    });
     const starting = context.autoLoop.start();
     await enteredUnblock.promise;
     let syncSettled = false;
@@ -182,20 +176,9 @@ describe("SyncAutoLoop lifecycle", () => {
   it.each(["initialization", "policy update"])(
     "keeps durable unblock notifications across reconnect during %s",
     async (phase) => {
-      const changedStore = createDeferred<void>();
-      const finishUnblock = createDeferred<void>();
       const uploaded: string[] = [];
       const context = createLoop({
         syncRetryBaseDelayMs: 10,
-        unblockFileSizeBlockedMutations: async () => {
-          const blocked = await context.store.listBlockedDirtyEntriesByReason("file_too_large");
-          await unblockDirtyEntriesByReason(context.store, "file_too_large");
-          if (blocked.length > 0) {
-            changedStore.resolve();
-            await finishUnblock.promise;
-          }
-          return blocked.length;
-        },
         onPush: async () => {
           for (const mutation of await context.store.listDirtyEntries()) {
             uploaded.push(mutation.entryId);
@@ -203,22 +186,22 @@ describe("SyncAutoLoop lifecycle", () => {
           }
         },
       });
-      if (phase === "initialization") await seedSizeBlockedMutation(context.store);
-      const starting = context.autoLoop.start();
+      if (phase === "policy update") await context.autoLoop.start();
+      await seedSizeBlockedMutation(context.store);
+      const hold = holdNextWrite(context.store);
+      const starting = phase === "initialization" ? context.autoLoop.start() : Promise.resolve();
       if (phase === "policy update") {
-        await starting;
-        await seedSizeBlockedMutation(context.store);
         context.callbacks[0]!.onPolicyUpdated(
           { storageLimitBytes: 1_000, maxFileSizeBytes: 300 },
           { storageUsedBytes: 0, storageLimitBytes: 1_000 },
         );
       }
-      await changedStore.promise;
+      await hold.saved;
       try {
         expect(await context.store.listDirtyEntries()).toHaveLength(1);
         context.autoLoop.reconnectNow();
         const reconnected = context.autoLoop.ensureRealtimeSession();
-        finishUnblock.resolve();
+        hold.resume();
         await Promise.all([starting, reconnected]);
         await context.autoLoop.resumeConnection();
         await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
@@ -226,7 +209,7 @@ describe("SyncAutoLoop lifecycle", () => {
         expect(await context.store.listDirtyEntries()).toEqual([]);
         expect(context.sessions).toHaveLength(2);
       } finally {
-        finishUnblock.resolve();
+        hold.resume();
         await starting;
       }
     },
@@ -330,14 +313,13 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("stays stopped when connection initialization finishes after stop", async () => {
-    const unblocked = createDeferred<number>();
-    const unblockFileSizeBlockedMutations = vi.fn(() => unblocked.promise);
-    const { autoLoop, onIdle, onPush } = createLoop({ unblockFileSizeBlockedMutations });
+    const { store, autoLoop, onIdle, onPush } = createLoop();
+    await seedSizeBlockedMutation(store);
+    const hold = holdNextWrite(store);
     const start = autoLoop.start();
-    await vi.waitFor(() => expect(unblockFileSizeBlockedMutations).toHaveBeenCalledTimes(1));
-
+    await hold.saved;
     autoLoop.stop();
-    unblocked.resolve(1);
+    hold.resume();
     await start;
 
     expect(autoLoop.isActive()).toBe(false);
@@ -402,8 +384,9 @@ describe("SyncAutoLoop lifecycle", () => {
   it("ignores events from a replaced connection", async () => {
     const onPresenceUpdated = vi.fn();
     const onPresenceCleared = vi.fn();
-    const unblockFileSizeBlockedMutations = vi.fn(async () => 0);
-    const context = createLoop({ onPresenceUpdated, onPresenceCleared, unblockFileSizeBlockedMutations });
+    const blockedRead = vi.fn(async () => {});
+    const context = createLoop({ onPresenceUpdated, onPresenceCleared });
+    beforeBlockedRead(context.store, blockedRead);
     const { autoLoop, callbacks, sessions } = context;
     await autoLoop.start();
     autoLoop.reconnectNow();
@@ -429,7 +412,7 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(sessions[1]!.close).not.toHaveBeenCalled();
     expect(context.onPull).not.toHaveBeenCalled();
     expect(context.onStorageStatusChange).not.toHaveBeenCalled();
-    expect(unblockFileSizeBlockedMutations).not.toHaveBeenCalled();
+    expect(blockedRead).not.toHaveBeenCalled();
     expect(onPresenceUpdated).not.toHaveBeenCalled();
     expect(onPresenceCleared).not.toHaveBeenCalled();
     expect(context.onPresenceAvailabilityChanged).not.toHaveBeenCalled();
@@ -473,20 +456,21 @@ describe("SyncAutoLoop lifecycle", () => {
   });
 
   it("does not schedule work when an obsolete policy update finishes", async () => {
-    const unblocked = createDeferred<number>();
-    const unblockFileSizeBlockedMutations = vi.fn(async () => 0);
-    const context = createLoop({ unblockFileSizeBlockedMutations });
-    const { autoLoop, callbacks } = context;
+    const notified = createDeferred<void>();
+    const context = createLoop({ onBlockedSyncFilesChange: () => notified.resolve() });
+    const { autoLoop, callbacks, store } = context;
     await autoLoop.start();
-    unblockFileSizeBlockedMutations.mockImplementationOnce(() => unblocked.promise);
+    await seedSizeBlockedMutation(store);
+    const hold = holdNextWrite(store);
     callbacks[0]!.onPolicyUpdated(
-      { storageLimitBytes: 200, maxFileSizeBytes: 100 },
-      { storageUsedBytes: 50, storageLimitBytes: 200 },
+      { storageLimitBytes: 500, maxFileSizeBytes: 300 },
+      { storageUsedBytes: 50, storageLimitBytes: 500 },
     );
+    await hold.saved;
     autoLoop.stop();
     await autoLoop.start();
-    unblocked.resolve(1);
-    await unblocked.promise;
+    hold.resume();
+    await notified.promise;
     await autoLoop.waitForInFlightDrain();
 
     expect(context.onPush).not.toHaveBeenCalled();

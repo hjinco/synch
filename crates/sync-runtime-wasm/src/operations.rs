@@ -19,7 +19,7 @@ pub(crate) type Engine =
     sync_runtime::SyncRuntime<crate::connection::Socket, Option<Store>, (JsValue, f64)>;
 
 pub(crate) enum Platform {
-    Session(crate::connection::Io),
+    Session(crate::app::App, crate::connection::Io),
     Local(Host),
 }
 
@@ -65,15 +65,13 @@ extern "C" {
     fn changed(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn config(this: &Host) -> Result<crate::config::Io, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=requestPull)]
-    fn request_pull(this: &Host) -> Result<(), JsValue>;
 }
 
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(constructor)]
-    pub fn new(host: crate::connection::Io) -> Self {
-        Self::with_platform(Platform::Session(host))
+    pub fn new(app: crate::app::App, io: crate::connection::Io) -> Self {
+        Self::with_platform(Platform::Session(app, io))
     }
 
     /// For callers that only run individual local operations.
@@ -262,7 +260,10 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
     pub async fn reapply(&self) -> Result<usize, JsValue> {
         self.assert_open()?;
-        self.engine.core.reapply(&self.bind()?).await
+        self.engine
+            .core
+            .reapply(&self.bind()?, || self.request_pull().map(drop))
+            .await
     }
 }
 
@@ -283,7 +284,7 @@ impl SyncRuntime {
 
     pub(crate) fn bind(&self) -> Result<RuntimeContext, JsValue> {
         let host = match self.platform.borrow().as_ref() {
-            Some(Platform::Session(io)) => io.clone().into(),
+            Some(Platform::Session(_, io)) => io.clone().into(),
             Some(Platform::Local(host)) => host.clone(),
             None => return Err(js_sys::Error::new("Sync runtime is disposed.").into()),
         };
@@ -401,9 +402,6 @@ impl Runtime for RuntimeContext {
             })
             .await
     }
-    fn request_pull(&self) -> Result<(), JsValue> {
-        self.host.request_pull()
-    }
 }
 
 pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
@@ -424,7 +422,13 @@ pub(crate) fn open_pull(
 
 impl SyncRuntime {
     fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
-        let key = self.bind()?.host.rules()?.as_string().unwrap_or_default();
+        self.bind()?.current_rules()
+    }
+}
+
+impl RuntimeContext {
+    pub(crate) fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
+        let key = self.host.rules()?.as_string().unwrap_or_default();
         Ok(self
             .engine
             .rules(key)

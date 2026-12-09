@@ -1,5 +1,5 @@
 import { createSyncCryptoContext } from "../crypto/crypto";
-import { syncStateCoordinator } from "../state/coordination";
+import { stateStore, syncStateCoordinator } from "../state/coordination";
 import type { PullMode } from "../pull-contracts";
 import { bindPush, type PushDeps } from "../host/uploads";
 import { bindPull } from "../host/downloads";
@@ -20,7 +20,6 @@ export const isolatedHost: RuntimeIO = {
   journal: () => undefined,
   changed: () => new Error("Unexpected rules change"),
   config: () => { throw new Error("Unexpected config restore"); },
-  requestPull: () => {},
 };
 
 function attach(runtime: import("../bindings.js").SyncRuntime, store: object | null) {
@@ -43,7 +42,7 @@ export function replayJournal(store: object, journal: Journal) {
 export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   const host = deps.scan ? { ...isolatedHost, prepareScan: bindScan(deps.scan) } : isolatedHost;
   const ops = wasmRuntime().SyncRuntime.isolated(host);
-  const { preparePush, ...other } = bindPush(() => ops, deps);
+  const preparePush = bindPush(deps);
   async function listBlockedSyncFiles() {
     const store = deps.getSyncStore();
     if (!store) return [];
@@ -56,8 +55,12 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   }
 
   return {
-    ...other,
     listBlockedSyncFiles,
+    async unblockFileSizeBlockedMutations(limit: number) {
+      const store = deps.getSyncStore();
+      if (!store) throw new Error("Sync store is not initialized.");
+      return ops.unblockUploads(syncStateCoordinator(store), stateStore(store), store, limit);
+    },
     async pushPendingMutations(
       session: Parameters<typeof preparePush>[0], progress = deps.onProgress,
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },

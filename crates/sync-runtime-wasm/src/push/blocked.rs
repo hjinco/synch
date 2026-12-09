@@ -74,11 +74,20 @@ impl SyncRuntime {
         store: Tables,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
     ) -> Result<usize, JsValue> {
-        let limit = super::exact(&limit)?;
-        let rows: Vec<Value> = store
-            .query(Query::Blocked(reason_name(Reason::FileTooLarge)?))
-            .await?;
-        let versions = rows.into_iter().map(from).collect::<Result<Vec<_>, _>>()?;
-        sync_runtime::push::workspace::unblock(&state.0, &owners, &store, versions, limit).await
+        unblock(&state.0, &owners, &store, limit).await
     }
+}
+
+pub(crate) async fn unblock(
+    state: &sync_runtime::coordinator::Coordinator,
+    owners: &crate::coordinator::Io,
+    store: &Tables,
+    limit: JsValue,
+) -> Result<usize, JsValue> {
+    let limit = super::exact(&limit)?;
+    let rows: Vec<Value> = store
+        .query(Query::Blocked(reason_name(Reason::FileTooLarge)?))
+        .await?;
+    let versions = rows.into_iter().map(from).collect::<Result<Vec<_>, _>>()?;
+    sync_runtime::push::workspace::unblock(state, owners, store, versions, limit).await
 }

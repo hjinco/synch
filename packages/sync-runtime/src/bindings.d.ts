@@ -194,7 +194,7 @@ export class SyncRuntime {
     listBlockedSyncFiles(): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
-    constructor(host: import('./scheduler/connection').SessionHost);
+    constructor(app: import('./host/platform').SyncRuntimeDeps, io: import('./runtime/host').SessionIO);
     notifyLocalChange(): void;
     preferRemote(path: string): boolean;
     presenceAvailable(enabled: boolean): void;
@@ -459,7 +459,7 @@ export interface InitOutput {
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly syncruntime_new: (a: unknown) => number;
+    readonly syncruntime_new: (a: unknown, b: unknown) => number;
     readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
     readonly syncruntime_preferRemote: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];

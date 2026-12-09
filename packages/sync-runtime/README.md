@@ -1,8 +1,10 @@
 # Rust sync runtime
 
-The Obsidian plugin and the TypeScript CLI call the generated Wasm
-`SyncRuntime` directly. [createSyncRuntime](src/runtime/host.ts) initializes
-Wasm, connects the host callbacks and returns the instance.
+The Obsidian plugin and the TypeScript CLI each pass one
+[SyncRuntimeDeps](src/host/platform.ts) object to
+[createSyncRuntime](src/runtime/host.ts). The factory passes that same object
+to Wasm alongside per-session JavaScript resources such as sockets and
+timers. It returns the generated `SyncRuntime` instance.
 
 The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
 queues and attached store. It schedules work, resolves conflicts, recovers
@@ -24,7 +26,7 @@ Both platforms use the same encrypted wire format and local recovery rules.
 
 ## Native CLI
 
-The next migration is to port the CLI to Rust. Implement the
+When porting the CLI to Rust, implement the
 [sync-platform](../../crates/sync-platform) interfaces in
 [sync-native](../../crates/sync-native) so the CLI can call the Rust runtime
 directly. Obsidian will continue to use Wasm.

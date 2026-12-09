@@ -1,7 +1,8 @@
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
-import { it } from "./helpers";
+import { clearDirtyEntryByMutationId } from "../../test-support/entries";
+import { beforeBlockedRead, it, seedSizeBlockedMutation } from "./helpers";
 
 describe("SyncAutoLoop local changes", () => {
   it("waits for a debounced upload before reporting idle after a pull", async ({ sync }) => {
@@ -114,54 +115,41 @@ describe("SyncAutoLoop local changes", () => {
     expect(sync.onPull).toHaveBeenCalledTimes(1);
   });
 
-  it("pushes file-size blocked mutations unblocked by the current session policy", async ({ sync }) => {
-    const unblockFileSizeBlockedMutations = vi.fn(async () => 1);
-
-    const autoLoop = sync.create({ unblockFileSizeBlockedMutations });
-
-    await autoLoop.start();
-    await vi.waitFor(() => expect(sync.onPush).toHaveBeenCalled());
-
-    expect(unblockFileSizeBlockedMutations).toHaveBeenCalledWith(sync.sessions[0]);
-    expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
-  });
-
-  it("retries file-size blocked mutations after policy updates", async ({ sync }) => {
-    const unblockFileSizeBlockedMutations = vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1);
-
-    const autoLoop = sync.create({ unblockFileSizeBlockedMutations });
-
-    await autoLoop.start();
-    sync.callbacks[0]?.onPolicyUpdated(
-      { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 },
-      { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
-    );
-    await vi.waitFor(() => {
-      expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
+  it.for(["initialization", "policy update"])("pushes newly eligible files on %s", async (phase, { sync, store }) => {
+    const onBlockedSyncFilesChange = vi.fn();
+    const onPush = vi.fn(async () => {
+      await clearDirtyEntryByMutationId(store, "mutation-blocked");
     });
-
-    expect(unblockFileSizeBlockedMutations).toHaveBeenCalledTimes(2);
-    expect(unblockFileSizeBlockedMutations).toHaveBeenLastCalledWith(sync.sessions[0]);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
+    const autoLoop = sync.create({ onPush, onBlockedSyncFilesChange });
+    await seedSizeBlockedMutation(store, phase === "initialization" ? 200 : 4_000_000);
+    await autoLoop.start();
+    if (phase === "policy update") {
+      expect(onBlockedSyncFilesChange).not.toHaveBeenCalled();
+      expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(1);
+      // The realtime client updates the session before dispatching the policy event.
+      Object.assign(sync.sessions[0]!, { maxFileSizeBytes: 5_000_000 });
+      sync.callbacks[0]!.onPolicyUpdated(
+        { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 },
+        { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
+      );
+    }
+    await vi.waitFor(() => expect(onPush).toHaveBeenCalledWith(sync.sessions[0]));
+    expect(onBlockedSyncFilesChange).toHaveBeenCalledOnce();
+    expect(sync.onPull).not.toHaveBeenCalled();
   });
 
-  it("reopens the realtime session after file-size unblock initialization fails", async ({ sync }) => {
+  it("reopens the realtime session after file-size unblock initialization fails", async ({ sync, store }) => {
     useTestTimers();
-
-    const unblockFileSizeBlockedMutations = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("transient unblock failure"))
-      .mockResolvedValueOnce(0);
-
+    const blockedRead = vi.fn(async () => {}).mockRejectedValueOnce(new Error("transient unblock failure"));
+    beforeBlockedRead(store, blockedRead);
     const onError = vi.fn();
-    const autoLoop = sync.create({ unblockFileSizeBlockedMutations, reconnectDelayMs: 100, onError });
+    const autoLoop = sync.create({ reconnectDelayMs: 100, onError });
 
     await autoLoop.start();
     await vi.advanceTimersByTimeAsync(100);
 
     expect(sync.callbacks).toHaveLength(2);
-    expect(unblockFileSizeBlockedMutations).toHaveBeenCalledTimes(2);
+    expect(blockedRead).toHaveBeenCalledTimes(2);
     expect(sync.closed).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
   });

@@ -4,7 +4,7 @@ import { syncStateCoordinator } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import { wasmPath } from "../rules/wasm-path";
 import type { EventSource, LocalChangeEvent } from "../host/local";
-import type { ChangedFile } from "../runtime/change-source";
+import type { ChangedFile } from "../host/local";
 import { isolatedHost } from "./operations";
 
 export interface LocalEventDeps extends EventDeps {

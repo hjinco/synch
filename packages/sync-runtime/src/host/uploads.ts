@@ -1,7 +1,6 @@
 import { wasmRuntime } from "../wasm";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { SyncRuntime } from "../bindings.js";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -14,7 +13,7 @@ import type { LocalFileStat } from "../entries";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import { SyncBlobUploadError, type SyncBlobClient } from "../remote/transfer/blob-client";
 import { captureDeviceFileRulesVersion, DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { checkpoints, entryStore, stateStore, syncStateCoordinator } from "../state/coordination";
+import { checkpoints, entryStore } from "../state/coordination";
 import type { SyncEntryTables, SyncStore } from "../store/ports";
 import type { PendingMutationRow } from "../store/records";
 import { foldVaultPath } from "../vault/path-aliases";
@@ -180,10 +179,10 @@ export interface PushDeps extends FileSyncCallbacks, SyncContentRuntimeDeps {
   onBlockedSyncFilesChange?: () => void;
 }
 
-export function bindPush(ops: () => SyncRuntime, deps: PushDeps) {
+export function bindPush(deps: PushDeps) {
   const blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
 
-  function preparePush(
+  return function preparePush(
     session: Pick<SyncRealtimeSession, "commitMutations" | "maxFileSizeBytes">,
     onProgress = deps.onProgress ?? (async (_progress: SyncOperationProgress) => {}),
   ): PushWork {
@@ -213,14 +212,7 @@ export function bindPush(ops: () => SyncRuntime, deps: PushDeps) {
     };
     const report = (progress: Omit<SyncOperationProgress, "direction">) => onProgress({ direction: "push", ...progress });
     return { open, finish, report, limit: session.maxFileSizeBytes, concurrency: deps.prepareConcurrency };
-  }
-
-  async function unblockFileSizeBlockedMutations(maxFileSizeBytes: number): Promise<number> {
-    const store = deps.getSyncStore();
-    if (!store) throw new Error("Sync store is not initialized.");
-    return ops().unblockUploads(syncStateCoordinator(store), stateStore(store), store, maxFileSizeBytes);
-  }
-  return { preparePush, unblockFileSizeBlockedMutations };
+  };
 }
 
 class PushNoProgressError extends Error {

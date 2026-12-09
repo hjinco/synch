@@ -87,7 +87,6 @@ pub trait Runtime {
     async fn scan(&self) -> Result<(), Self::Error>;
     async fn recover(&self) -> Result<(), Self::Error>;
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, Self::Error>;
-    fn request_pull(&self) -> Result<(), Self::Error>;
 }
 
 impl Operations {
@@ -202,10 +201,14 @@ impl Operations {
             .await
     }
 
-    pub async fn reapply<R: Runtime>(&self, host: &R) -> Result<usize, R::Error> {
+    pub async fn reapply<R: Runtime>(
+        &self,
+        host: &R,
+        request_pull: impl FnOnce() -> Result<(), R::Error>,
+    ) -> Result<usize, R::Error> {
         let result = host.restore(None).await;
         if result.is_err() && self.pending_config(host)? {
-            host.request_pull()?;
+            request_pull()?;
         }
         result
     }
