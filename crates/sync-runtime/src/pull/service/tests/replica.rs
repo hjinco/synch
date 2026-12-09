@@ -161,11 +161,12 @@ fn encrypted(path: &str, change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Devic
         .unwrap();
     change(&mut entry, &mut blob);
     let mut vault = Vault::live(vec![page(5, false, vec![entry])], &[]);
-    vault.encrypted = Some(payload::Payloads::new(encrypted::Host {
-        cipher: Cipher::new(Default::default(), key()),
-        blobs: Rc::new(RefCell::new(HashMap::from([("note".into(), blob)]))),
-        cached: RefCell::default(),
-    }));
+    vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
+        encrypted::Downloads {
+            cipher: Cipher::new(Default::default(), key()),
+            blobs: Rc::new(RefCell::new(HashMap::from([("note".into(), blob)]))),
+        },
+    )));
     vault.cursor.set(4);
     Device::new(vault, 5)
 }
@@ -191,7 +192,10 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     assert_eq!(*d.vault.checkpoints.borrow(), [5]);
     assert_eq!(d.vault.recoveries.get(), 0);
     let host = &d.vault.encrypted.as_ref().unwrap().host;
-    assert_eq!(host.cached.borrow()["note"].1, host.blobs.borrow()["note"]);
+    assert_eq!(
+        host.cached.borrow()["note"].1,
+        host.context.blobs.borrow()["note"]
+    );
     d.vault.drained();
     assert!(!d.engine.core.sync_busy());
     assert_eq!(d.engine.core.schedule.borrow_mut().start(), Ok(true));

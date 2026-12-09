@@ -1,17 +1,12 @@
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { decryptSyncBlob } from "../../test-support/crypto";
+import { testFile } from "../../test-support/fixtures/sync";
 import {
   collectConflicts,
   conflictTimestamp,
-  createBlobClient,
   createPullService,
   createVaultAdapter,
-  hashText,
-  remotePage,
   servePage,
-  TEST_VAULT_KEY,
   type PullConflictSummary,
 } from "../../test-support/scenarios/pull";
 import { SyncStateChangedError } from "../../errors";
@@ -27,7 +22,15 @@ describe("Pull path conflicts", () => {
       { ...testFile("a", sharedPath), cursor: 2, body: "first" },
       { ...testFile("b", sharedPath), cursor: 3, body: "second" },
     ]);
-    await createPullService(store, adapter, { blobClient, now: conflictTimestamp }).pullOnce(session);
+    const conflicts: PullConflictSummary[] = [];
+    await createPullService(store, adapter, {
+      blobClient,
+      now: conflictTimestamp,
+      onConflict: collectConflicts(conflicts),
+    }).pullOnce(session);
+    expect(conflicts).toEqual([
+      { entryId: "entry-b", reason: "remote_path_collision", originalPath: sharedPath, conflictPath },
+    ]);
     expect(adapter.text(sharedPath)).toBe("first");
     expect(adapter.text(conflictPath)).toBe("second");
     expect(adapter.text(conflictPath.replace(".md", "-2.md"))).toBeNull();
@@ -52,77 +55,5 @@ describe("Pull path conflicts", () => {
     expect(interrupted).toBe(true);
     expect(adapter.text(sharedPath)).toBe("first");
     expect(adapter.text(conflictPath)).toBe("second");
-  });
-
-  it("adopts an unpushed local entry when the same remote path has identical content", async ({ store }) => {
-    const body = "same body";
-    const hash = await hashText(body);
-    const adapter = createVaultAdapter({ [sharedPath]: body });
-    const file = testFile("local", sharedPath);
-    await store.upsertEntry(
-      syncedEntry({ ...file, revision: 0, hash, localMtime: 123, localSize: body.length }),
-    );
-    await queueMutation(store, { ...file, hash, mutationId: "mutation-local", createdAt: 2 });
-
-    const conflicts: PullConflictSummary[] = [];
-    const session = await remotePage(2, [{ ...testFile("remote", sharedPath), hash }]);
-    const client = createBlobClient({});
-
-    const service = createPullService(store, adapter, {
-      blobClient: client,
-      onConflict: collectConflicts(conflicts),
-      now: conflictTimestamp,
-    });
-
-    await service.pullOnce(session);
-    expect(await store.getCursor()).toBe(2);
-    expect(adapter.text(sharedPath)).toBe(body);
-    expect(adapter.text(conflictPath)).toBeNull();
-    expect(await store.getEntryById("entry-local")).toBeNull();
-    expect(await store.getEntryById("entry-remote")).toMatchObject({
-      entryId: "entry-remote",
-      path: sharedPath,
-      revision: 1,
-      hash,
-      localMtime: 123,
-      localSize: body.length,
-    });
-    const cachedRemote = await store.getBlob("blob-remote");
-    expect(cachedRemote).toMatchObject({ blobId: "blob-remote", hash });
-    expect(
-      await decryptSyncBlob(TEST_VAULT_KEY, cachedRemote!.encryptedBytes, { blobId: "blob-remote" }),
-    ).toEqual(new TextEncoder().encode(body));
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(conflicts).toEqual([]);
-  });
-
-  it("materializes same-path remote entries as conflict copies", async ({ store }) => {
-    const adapter = createVaultAdapter();
-    const conflicts: PullConflictSummary[] = [];
-    const { session, blobClient } = await servePage(2, [
-      { ...testFile("a", sharedPath), cursor: 1, body: "first body" },
-      { ...testFile("b", sharedPath), body: "second body" },
-    ]);
-
-    const service = createPullService(store, adapter, {
-      blobClient,
-      onConflict: collectConflicts(conflicts),
-      now: conflictTimestamp,
-    });
-
-    await service.pullOnce(session);
-    expect(adapter.text(sharedPath)).toBe("first body");
-    expect(adapter.text(conflictPath)).toBe("second body");
-    expect((await store.getEntryById("entry-a"))?.path).toBe(sharedPath);
-    expect((await store.getEntryById("entry-b"))?.path).toBe(conflictPath);
-    expect(await store.getCursor()).toBe(2);
-    expect(conflicts).toEqual([
-      {
-        entryId: "entry-b",
-        reason: "remote_path_collision",
-        originalPath: sharedPath,
-        conflictPath: conflictPath,
-      },
-    ]);
   });
 });

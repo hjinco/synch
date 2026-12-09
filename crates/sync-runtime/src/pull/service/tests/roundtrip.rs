@@ -116,11 +116,12 @@ impl Device {
             cipher: cipher(),
         });
         vault.remote = Some(remote.clone());
-        vault.encrypted = Some(payload::Payloads::new(encrypted::Host {
-            cipher: cipher(),
-            blobs: remote.blobs.clone(),
-            cached: Default::default(),
-        }));
+        vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
+            encrypted::Downloads {
+                cipher: cipher(),
+                blobs: remote.blobs.clone(),
+            },
+        )));
         let vault = Rc::new(vault);
         let engine = SyncRuntime::default();
         engine.set_store(vault.clone(), Default::default());
@@ -331,6 +332,152 @@ fn failed_write_keeps_the_cursor_for_the_next_pull() {
         assert_eq!(b.disk().text(PATH), None);
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry the download"));
+        assert_eq!(b.vault.cursor.get(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base() {
+    async {
+        let (a, b) = pair();
+        let path = "Folder/shared.md";
+        let body = "same body";
+        a.edit(path, body).await;
+        b.edit(path, body).await;
+        let stat = b.disk().stat_for(path).unwrap();
+        let draft = b.vault.mutations().await.unwrap().pop().unwrap().entry_id;
+        a.push().await.unwrap();
+        let entry = a.remote.entries.borrow().values().next().unwrap().clone();
+        let blob = entry.blob_id.as_deref().unwrap();
+        // Adoption must work even when the server cannot serve the blob.
+        a.remote.blobs.borrow_mut().remove(blob);
+        b.pull(PullMode::Scheduled).await.unwrap();
+
+        assert_eq!(b.vault.cursor.get(), 1);
+        assert!(b.vault.downloads.borrow().is_empty());
+        assert!(b.disk().conflicts.borrow().is_empty());
+        assert_eq!(b.disk().files.borrow().len(), 1);
+        assert_eq!(b.disk().text(path).as_deref(), Some(body));
+        assert!(b.disk().state(&draft).is_null());
+        assert!(b.vault.mutations().await.unwrap().is_empty());
+        let row: store::EntryRow =
+            store::query(&b.disk().tables, Query::Entry(entry.entry_id.clone()))
+                .await
+                .unwrap();
+        assert_eq!(row.entry_id, entry.entry_id);
+        assert_eq!(row.path.as_deref(), Some(path));
+        assert_eq!(row.revision, 1);
+        assert_eq!(row.blob_id.as_deref(), Some(blob));
+        assert_eq!(row.hash, Some(disk::hash(body.as_bytes())));
+        assert_eq!(row.local_mtime, Some(stat.mtime));
+        assert_eq!(row.local_size, Some(stat.size));
+        let host = &b.vault.encrypted.as_ref().unwrap().host;
+        let (hash, bytes) = host.cached.borrow()[blob].clone();
+        assert_eq!(hash, disk::hash(body.as_bytes()));
+        assert_eq!(
+            host.context
+                .cipher
+                .decrypt_blob(&bytes, blob)
+                .await
+                .unwrap(),
+            body.as_bytes()
+        );
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
+    for interrupt in [false, true] {
+        async {
+            let (a, b) = pair();
+            let c = Device::new("c", &a.remote);
+            let path = "Folder/shared.md";
+            let copy = "Folder/shared.sync-conflict-20260102-030405.md";
+            a.edit(path, "first").await;
+            b.edit(path, "second").await;
+            a.push().await.unwrap();
+            b.push().await.unwrap();
+            let first = a.vault.owner(path).await.unwrap().unwrap().entry_id;
+            let second = b.vault.owner(path).await.unwrap().unwrap().entry_id;
+            if interrupt {
+                c.disk().fail_write.set(Some(copy));
+                assert_eq!(
+                    c.pull(PullMode::Scheduled).await.unwrap_err(),
+                    "write failed"
+                );
+                assert_eq!(c.disk().text(path).as_deref(), Some("first"));
+                assert_eq!(c.disk().text(copy), None);
+                assert_eq!(c.vault.cursor.get(), 0);
+                assert_eq!(c.disk().journals.borrow().len(), 2);
+                assert!(c.disk().gate.is_empty());
+            }
+
+            c.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(c.vault.cursor.get(), 2);
+            assert!(c.disk().journals.borrow().is_empty());
+            assert_eq!(c.disk().files.borrow().len(), 2);
+            assert_eq!(c.disk().text(path).as_deref(), Some("first"));
+            assert_eq!(c.disk().text(copy).as_deref(), Some("second"));
+            assert_eq!(
+                c.vault
+                    .entry(&first)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .path
+                    .as_deref(),
+                Some(path)
+            );
+            assert_eq!(
+                c.vault
+                    .entry(&second)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .path
+                    .as_deref(),
+                Some(copy)
+            );
+            let conflicts = c.disk().conflicts.borrow();
+            assert_eq!(conflicts.len(), 1);
+            assert_eq!(conflicts[0].entry_id, second);
+            assert_eq!(conflicts[0].reason, "remote_path_collision");
+            assert_eq!(conflicts[0].original_path, path);
+            assert_eq!(conflicts[0].conflict_path.as_deref(), Some(copy));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn replay_preserves_an_edit_made_after_an_interrupted_download() {
+    async {
+        let (a, b) = pair();
+        a.edit(PATH, "base").await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.disk().journals.borrow().is_empty());
+        a.edit(PATH, "remote").await;
+        a.push().await.unwrap();
+        b.disk().fail_write.set(Some(PATH));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "write failed"
+        );
+        assert_eq!(b.vault.cursor.get(), 1);
+        assert_eq!(b.disk().journals.borrow().len(), 1);
+        b.disk().put(PATH, "independent edit");
+        b.vault
+            .recover(&b.engine.coordinator().unwrap())
+            .await
+            .unwrap();
+        assert!(b.disk().journals.borrow().is_empty());
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("independent edit"));
         assert_eq!(b.vault.cursor.get(), 1);
     }
     .now_or_never()

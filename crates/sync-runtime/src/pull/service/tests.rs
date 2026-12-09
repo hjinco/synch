@@ -1,6 +1,7 @@
 mod disk;
 mod encrypted;
 mod failures;
+mod journal;
 mod paths;
 mod recovery;
 mod replica;
@@ -15,6 +16,15 @@ use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
+};
+
+const TEST_TIME: crate::rules::LocalTime = crate::rules::LocalTime {
+    year: 2026,
+    month: 1,
+    day: 2,
+    hour: 3,
+    minute: 4,
+    second: 5,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -36,7 +46,7 @@ struct Vault {
     fail_checkpoint: Option<u64>,
     fail_apply: bool,
     fail_decode: bool,
-    encrypted: Option<payload::Payloads<encrypted::Host>>,
+    encrypted: Option<payload::Payloads<encrypted::Host<encrypted::Downloads>>>,
     fail_content: Option<String>,
     first: Gate,
     next_page: Gate,
@@ -243,7 +253,11 @@ impl Store for Vault {
             .retain(|m| !ids.contains(&m.entry_id));
         Ok(())
     }
-    async fn recover(&self, _: &crate::coordinator::Coordinator) -> Result<()> {
+    async fn recover(&self, state: &crate::coordinator::Coordinator) -> Result<()> {
+        if self.disk.identity.is_some() {
+            let journals = crate::recovery::host::Journals::new(self.disk.host(&self.disk));
+            crate::recovery::recover(state, &window::Owners(self), &&journals).await?;
+        }
         self.recoveries.set(self.recoveries.get() + 1);
         Ok(())
     }
@@ -273,6 +287,7 @@ impl Listing for Vault {
         if let Some(payloads) = &self.encrypted {
             return payloads
                 .host
+                .context
                 .cipher
                 .decrypt_metadata(&s.encrypted_metadata, &s.context())
                 .await
@@ -340,6 +355,7 @@ impl Workspace for Vault {
         if let Some(payloads) = &self.encrypted {
             return payloads
                 .host
+                .context
                 .cipher
                 .decrypt_metadata(
                     &p.encrypted_metadata,
@@ -357,14 +373,7 @@ impl Workspace for Vault {
         Ok(self.disk.files.borrow().contains_key(path))
     }
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
-        Ok(crate::rules::LocalTime {
-            year: 2026,
-            month: 1,
-            day: 2,
-            hour: 3,
-            minute: 4,
-            second: 5,
-        })
+        Ok(TEST_TIME)
     }
     async fn record_changed(
         &self,
@@ -423,6 +432,11 @@ impl Workspace for Vault {
     async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
         assert!(self.reserved.borrow().contains(&slot));
         let id = &r.state.entry_id;
+        if r.content == Content::Adopt
+            && let Some(payloads) = &self.encrypted
+        {
+            return payloads.content(slot, r).await;
+        }
         if !matches!(r.content, Content::Download) {
             return Ok(());
         }
@@ -434,21 +448,20 @@ impl Workspace for Vault {
             return Err("download".into());
         }
         if self.execution.is_some() {
-            let bytes = if let Some(payloads) = &self.encrypted {
+            let (bytes, journal) = if let Some(payloads) = &self.encrypted {
                 payloads.content(slot, r).await?;
-                payloads
-                    .slot(slot)?
-                    .blobs
-                    .borrow_mut()
-                    .remove(id)
-                    .unwrap()
-                    .bytes
+                let loaded = payloads.slot(slot)?.blobs.borrow_mut().remove(id).unwrap();
+                let journal = self.disk.identity.as_ref().map(|_| disk::JournalInput {
+                    plan: loaded.plan,
+                    ciphertext: loaded.journal,
+                });
+                (loaded.bytes, journal)
             } else {
                 let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
                 assert_eq!(disk::hash(&bytes), r.hash);
-                bytes
+                (bytes, None)
             };
-            self.disk.prepare(r, bytes);
+            self.disk.prepare(r, bytes, journal);
         }
         Ok(())
     }

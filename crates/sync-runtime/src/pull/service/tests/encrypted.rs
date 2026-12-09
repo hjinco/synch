@@ -1,15 +1,45 @@
-//! Native buffer and transfer primitives for encrypted replica downloads.
+//! Native buffer and transfer primitives for encrypted pulls.
 //! The production Payloads implementation authenticates, verifies and caches them.
 use super::*;
 use crate::{crypto::Cipher, test_support::TestCrypto};
 
-pub(super) struct Host {
+pub(super) struct Downloads {
     pub cipher: Cipher<TestCrypto>,
     pub blobs: std::rc::Rc<RefCell<HashMap<String, Vec<u8>>>>,
-    pub cached: RefCell<HashMap<String, (String, Vec<u8>)>>,
 }
 
-impl sync_platform::Content for Host {
+// Downloads and journal replay see the same local files and encrypted base cache.
+pub(super) struct Host<T> {
+    pub context: T,
+    pub files: disk::Files,
+    pub cached: disk::Cache,
+}
+
+impl Disk {
+    pub fn host<T>(&self, context: T) -> Host<T> {
+        Host {
+            context,
+            files: self.files.clone(),
+            cached: self.cached.clone(),
+        }
+    }
+}
+
+impl<T> Host<T> {
+    pub fn cached_blob(&self, id: &str) -> Option<(Option<String>, Vec<u8>)> {
+        self.cached
+            .borrow()
+            .get(id)
+            .map(|(hash, bytes)| (Some(hash.clone()), bytes.clone()))
+    }
+    pub fn cache_blob(&self, id: &str, hash: &str, bytes: &[u8]) {
+        self.cached
+            .borrow_mut()
+            .insert(id.into(), (hash.into(), bytes.to_vec()));
+    }
+}
+
+impl<T> sync_platform::Content for Host<T> {
     type Error = String;
     type Bytes = Vec<u8>;
     type Reservation = ();
@@ -30,8 +60,12 @@ impl sync_platform::Content for Host {
         Ok(())
     }
     fn release(&self, _: &()) {}
-    async fn read(&self, _: &str) -> Result<Vec<u8>> {
-        unreachable!("replica downloads do not merge local edits")
+    async fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.files
+            .borrow()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("Missing file {path}"))
     }
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&bytes), bytes))
@@ -44,19 +78,23 @@ impl sync_platform::Content for Host {
     }
 }
 
-impl sync_platform::VaultContent for Host {
-    async fn exists(&self, _: &str) -> Result<bool> {
-        unreachable!()
+impl<T> sync_platform::VaultContent for Host<T> {
+    async fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.files.borrow().contains_key(path))
     }
-    async fn size(&self, _: &str) -> Result<f64> {
-        unreachable!()
+    async fn size(&self, path: &str) -> Result<f64> {
+        self.files
+            .borrow()
+            .get(path)
+            .map(|bytes| bytes.len() as f64)
+            .ok_or_else(|| format!("Missing file {path}"))
     }
-    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool> {
-        unreachable!()
+    fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool> {
+        Ok(path.ends_with(".md"))
     }
 }
 
-impl payload::Host for Host {
+impl payload::Host for Host<Downloads> {
     type Crypto = TestCrypto;
     fn invalid(message: &str) -> String {
         message.into()
@@ -65,7 +103,7 @@ impl payload::Host for Host {
         "stale".into()
     }
     fn cipher(&self) -> &Cipher<TestCrypto> {
-        &self.cipher
+        &self.context.cipher
     }
     async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
@@ -75,7 +113,8 @@ impl payload::Host for Host {
     }
     fn observe(&self, _: &(), _: f64) {}
     async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
-        self.blobs
+        self.context
+            .blobs
             .borrow()
             .get(id)
             .cloned()
@@ -85,16 +124,10 @@ impl payload::Host for Host {
         Ok(())
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
-        Ok(self
-            .cached
-            .borrow()
-            .get(id)
-            .map(|(hash, bytes)| (Some(hash.clone()), bytes.clone())))
+        Ok(self.cached_blob(id))
     }
     async fn cache(&self, blob: payload::Cached<'_, Vec<u8>>) -> Result<()> {
-        self.cached
-            .borrow_mut()
-            .insert(blob.blob_id.into(), (blob.hash.into(), blob.bytes.clone()));
+        self.cache_blob(blob.blob_id, blob.hash, blob.bytes);
         Ok(())
     }
     fn atomic_writes(&self) -> bool {

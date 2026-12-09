@@ -1,13 +1,28 @@
 //! Exercise the real pull executor and store transactions with in-memory files.
-//! Journal encryption and crash replay are tested by recovery::host.
 use super::*;
+use crate::recovery::host;
 use crate::store::fixture::{Memory, apply, ask};
 use sha2::{Digest, Sha256};
+use std::rc::Rc;
 
 pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub(super) type Files = Rc<RefCell<HashMap<String, Vec<u8>>>>;
+
+pub(super) type Cache = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
+
+struct Prepared {
+    path: String,
+    bytes: Vec<u8>,
+    journal: Option<JournalInput>,
+}
+
+pub(super) struct JournalInput {
+    pub plan: Value,
+    pub ciphertext: Option<Vec<u8>>,
+}
 #[derive(Default)]
 pub(super) struct Disk {
     pub tables: Memory,
@@ -15,9 +30,11 @@ pub(super) struct Disk {
     next: Cell<usize>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
-    pub files: RefCell<HashMap<String, Vec<u8>>>,
+    pub files: Files,
     pub blobs: HashMap<String, Vec<u8>>,
-    prepared: RefCell<HashMap<String, (String, Vec<u8>)>>,
+    pub cached: Cache,
+    pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
+    prepared: RefCell<HashMap<String, Rc<Prepared>>>,
     copies: RefCell<HashMap<String, Vec<u8>>>,
     pub conflicts: RefCell<Vec<Conflict>>,
     pub gate: crate::local::events::EventGate,
@@ -80,17 +97,22 @@ impl Disk {
         )
         .unwrap();
     }
-    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>) {
-        self.prepared
-            .borrow_mut()
-            .insert(r.state.entry_id.clone(), (r.final_path.into(), bytes));
+    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>, journal: Option<JournalInput>) {
+        self.prepared.borrow_mut().insert(
+            r.state.entry_id.clone(),
+            Rc::new(Prepared {
+                path: r.final_path.into(),
+                bytes,
+                journal,
+            }),
+        );
     }
     pub fn copy(&self, from: &str, to: &str) {
         self.copies
             .borrow_mut()
             .insert(to.into(), self.files.borrow()[from].clone());
     }
-    fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
+    pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         if self.fail_write.get() == Some(path.as_str()) {
             self.fail_write.set(None);
             return Err("write failed".into());
@@ -134,20 +156,42 @@ impl Apply for Disk {
         unreachable!("case-sensitive disk")
     }
     async fn install(&self, id: &str) -> Result<()> {
-        let (path, bytes) = self.prepared.borrow()[id].clone();
-        assert!(self.gate.contains(&path), "unsuppressed download to {path}");
-        self.write(path, bytes)
+        let blob = self.prepared.borrow()[id].clone();
+        let path = &blob.path;
+        assert!(self.gate.contains(path), "unsuppressed download to {path}");
+        self.write(path.clone(), blob.bytes.clone())
     }
     async fn journal(
         &self,
         id: &str,
         expected: Option<&str>,
-        _: Option<&str>,
-        _: Option<&str>,
-        _: bool,
+        pending: Option<&str>,
+        local_path: Option<&str>,
+        text: bool,
     ) -> Result<()> {
-        let path = self.prepared.borrow()[id].0.clone();
-        assert_eq!(self.hash(&path).await?.as_deref(), expected);
+        let blob = self.prepared.borrow()[id].clone();
+        if let Some(journal) = &blob.journal {
+            assert!(self.gate.contains(&blob.path));
+            return host::install_download(
+                &self.host(self),
+                host::Download {
+                    plan: &journal.plan,
+                    bytes: &blob.bytes,
+                    transfer: &(),
+                    ciphertext: journal.ciphertext.as_ref(),
+                },
+                host::InstallPlan {
+                    expected,
+                    pending,
+                    local_path,
+                    text,
+                    merge_source: None,
+                },
+                &(),
+            )
+            .await;
+        }
+        assert_eq!(self.hash(&blob.path).await?.as_deref(), expected);
         self.install(id).await
     }
     async fn replace(&self, _: &str, _: bool) -> Result<()> {
@@ -171,7 +215,7 @@ impl Apply for Disk {
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
         let prepared = self.prepared.borrow();
-        let (path, bytes) = &prepared[id];
+        let Prepared { path, bytes, .. } = prepared[id].as_ref();
         Ok(ExpectedFile {
             path: path.clone(),
             hash: Some(hash(bytes)),
@@ -213,10 +257,11 @@ impl Apply for Disk {
     fn invalidate(&self) {
         self.invalidated.set(true)
     }
-    async fn cleanup(&self, _: &str) -> Result<()> {
+    async fn cleanup(&self, id: &str) -> Result<()> {
         if self.fail_cleanup.replace(false) {
             Err("cleanup failed".into())
         } else {
+            self.journals.borrow_mut().remove(id);
             Ok(())
         }
     }
