@@ -1,17 +1,8 @@
 import { describe, expect } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
+import { syncPage } from "./sync-session";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import {
-  collectConflicts,
-  conflictTimestamp,
-  createPullService,
-  createVaultAdapter,
-  hashText,
-  pullResult,
-  servePage,
-  type PullConflictSummary,
-} from "../../test-support/scenarios/pull";
+import { createVaultAdapter, hashText } from "../../test-support/scenarios/pull";
 
 describe("Pull pending upsert conflict resolution", () => {
   it("lets the latest remote vault config replace a pending local version without a conflict copy", async ({
@@ -23,7 +14,6 @@ describe("Pull pending upsert conflict resolution", () => {
       isProtectedVaultPath: (candidate: string) => candidate.includes(".sync-conflict-"),
     };
     const localHash = await hashText('{"local":true}');
-    const remoteHash = await hashText('{"remote":true}');
     await store.upsertEntry(
       syncedEntry({ entryId: "entry-graph", path, revision: 2, blobId: "blob-current", hash: localHash }),
     );
@@ -37,31 +27,15 @@ describe("Pull pending upsert conflict resolution", () => {
       path,
     });
 
-    const conflicts: PullConflictSummary[] = [];
-    const { session, blobClient } = await servePage(3, [
-      {
-        entryId: "entry-graph",
-        revision: 3,
-        blobId: "blob-remote",
-        path,
-        hash: remoteHash,
-        body: '{"remote":true}',
-      },
+    const { errors, conflict } = await syncPage(store, adapter, 3, [
+      { entryId: "entry-graph", revision: 3, blobId: "blob-remote", path, text: '{"remote":true}' },
     ]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      blobClient,
-      onConflict: (event) => conflicts.push(event),
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 3, entriesApplied: 1, filesWritten: 1 }),
-    );
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(3);
     expect(adapter.text(path)).toBe('{"remote":true}');
-    expect(adapter.text(".obsidian/graph.sync-conflict-20260422-101112.json")).toBeNull();
+    expect(adapter.conflictPaths()).toEqual([]);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(conflicts).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
   });
 
   it("clears a same-entry pending upsert when the pulled remote state has identical content", async ({
@@ -80,24 +54,15 @@ describe("Pull pending upsert conflict resolution", () => {
       createdAt: 2,
     });
 
-    const conflicts: Array<{ originalPath: string; conflictPath: string | null }> = [];
-    const { session, blobClient } = await servePage(3, [
-      { ...testFile("note"), revision: 3, blobId: "blob-remote", hash, body },
+    const { errors, conflict } = await syncPage(store, adapter, 3, [
+      { ...testFile("note"), revision: 3, blobId: "blob-remote", text: body },
     ]);
-
-    const service = createPullService(store, adapter, {
-      blobClient,
-      onConflict(event) {
-        conflicts.push({ originalPath: event.originalPath, conflictPath: event.conflictPath });
-      },
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 3, entriesApplied: 1 }));
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(3);
     expect(adapter.text("Folder/note.md")).toBe(body);
     expect(adapter.writes).toEqual([]);
-    expect(adapter.text("Folder/note.sync-conflict-20260422-101112.md")).toBeNull();
-    expect(conflicts).toEqual([]);
+    expect(adapter.conflictPaths()).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getEntryById("entry-note")).toMatchObject({
       revision: 3,
@@ -121,37 +86,29 @@ describe("Pull pending upsert conflict resolution", () => {
       createdAt: 2,
     });
 
-    const conflicts: PullConflictSummary[] = [];
-    const { session, blobClient } = await servePage(3, [
-      { ...testFile("note"), revision: 3, blobId: "blob-remote", hash, body: queuedBody },
+    const { errors, conflict } = await syncPage(store, adapter, 3, [
+      { ...testFile("note"), revision: 3, blobId: "blob-remote", text: queuedBody },
     ]);
-
-    const service = createPullService(store, adapter, {
-      blobClient,
-      onConflict: collectConflicts(conflicts),
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 3, entriesApplied: 1, filesWritten: 1, conflictsCreated: 1 }),
-    );
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(3);
     expect(adapter.text("Folder/note.md")).toBe(queuedBody);
-    expect(adapter.text("Folder/note.sync-conflict-20260422-101112.md")).toBe(currentBody);
+    expect(adapter.conflictPaths()).toHaveLength(1);
+    const conflictPath = adapter.conflictPaths()[0]!;
+    expect(adapter.text(conflictPath)).toBe(currentBody);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(conflicts).toEqual([
-      {
+    expect(conflict).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
         entryId: "entry-note",
         reason: "local_pending_mutation",
         originalPath: "Folder/note.md",
-        conflictPath: "Folder/note.sync-conflict-20260422-101112.md",
-      },
-    ]);
+        conflictPath,
+      }),
+    );
   });
 
-  it.each([undefined, "prefer-remote"] as const)(
+  it.for([undefined, "prefer-remote"] as const)(
     "resolves pending upserts without a cached base using policy %s",
-    async (policy) => {
-      const store = createTestSyncStore();
+    async (policy, { store }) => {
       const adapter = createVaultAdapter({ "Folder/note.md": "local body" });
       await store.upsertEntry(
         syncedEntry({ ...testFile("note"), revision: 2, blobId: "blob-current", hash: "local-hash" }),
@@ -165,42 +122,27 @@ describe("Pull pending upsert conflict resolution", () => {
         createdAt: 2,
       });
 
-      const conflicts: Array<{ originalPath: string; conflictPath: string | null }> = [];
-      const { session, blobClient } = await servePage(3, [
-        { ...testFile("note"), revision: 3, blobId: "blob-remote", body: "remote body" },
-      ]);
-
-      const service = createPullService(store, adapter, {
-        getConflictPolicy: policy === undefined ? undefined : () => policy,
-        blobClient,
-        onConflict(event) {
-          conflicts.push({ originalPath: event.originalPath, conflictPath: event.conflictPath });
-        },
-        now: conflictTimestamp,
-      });
-
-      await expect(service.pullOnce(session)).resolves.toEqual(
-        pullResult({
-          cursor: 3,
-          entriesApplied: 1,
-          filesWritten: 1,
-          conflictsCreated: policy === "prefer-remote" ? 0 : 1,
+      const { errors, conflict } = await syncPage(
+        store,
+        adapter,
+        3,
+        [{ ...testFile("note"), revision: 3, blobId: "blob-remote", text: "remote body" }],
+        policy,
+      );
+      expect(errors).toEqual([]);
+      expect(await store.getCursor()).toBe(3);
+      expect(adapter.text("Folder/note.md")).toBe("remote body");
+      const paths = adapter.conflictPaths();
+      expect(paths).toHaveLength(policy === "prefer-remote" ? 0 : 1);
+      if (paths.length) expect(adapter.text(paths[0]!)).toBe("local body");
+      expect(conflict).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          originalPath: "Folder/note.md",
+          conflictPath: paths[0] ?? null,
         }),
       );
-      expect(adapter.text("Folder/note.md")).toBe("remote body");
-      expect(adapter.text("Folder/note.sync-conflict-20260422-101112.md")).toBe(
-        policy === "prefer-remote" ? null : "local body",
-      );
-      expect(conflicts).toEqual([
-        {
-          originalPath: "Folder/note.md",
-          conflictPath: policy === "prefer-remote" ? null : "Folder/note.sync-conflict-20260422-101112.md",
-        },
-      ]);
       expect(await store.listDirtyEntries()).toEqual([]);
       expect((await store.getEntryById("entry-note"))?.revision).toBe(3);
-
-      await store.close();
     },
   );
 });

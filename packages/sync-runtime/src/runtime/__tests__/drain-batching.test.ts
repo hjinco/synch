@@ -29,9 +29,6 @@ describe("Push drain: batching", () => {
         return { cursor: 2, results: results.reverse() };
       },
     );
-    session.listEntryStates = async request => ({
-      targetCursor: request.sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [],
-    });
     const { runtime, errors } = await syncOnce(store, createVaultAdapter(), {}, session);
     expect(errors[0]).toMatchObject({ message: expect.stringContaining("Invalid accepted push cursor") });
     expect(await store.listDirtyEntries()).toEqual(before);

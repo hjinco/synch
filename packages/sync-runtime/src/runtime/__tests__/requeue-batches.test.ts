@@ -4,11 +4,12 @@ import { queueMutation, syncedEntry, testFile } from "../../test-support/fixture
 import { it } from "../../test-support/memory/store-test";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { decryptSyncBlob } from "../../crypto/crypto";
-import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
+import { createVaultAdapter } from "../../test-support/scenarios/pull";
+import { syncOnce } from "./sync-session";
 import { testEvents } from "../../test-support/events";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { SyncRealtimeError } from "../../realtime-contracts";
-import { createPushService, createPushSession, pushResult, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
+import { createPushSession, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push requeue and batches", () => {
@@ -29,7 +30,7 @@ describe("Push requeue and batches", () => {
     });
     await recorder.edit(path, encodeUtf8("pushed body"));
 
-    let currentBody = "pushed body";
+    const vault = createVaultAdapter({ [path]: "pushed body" });
     let firstCommitAccepted = false;
     let nextCursor = 0;
     const committed: CommitMutationPayload[] = [];
@@ -41,27 +42,16 @@ describe("Push requeue and batches", () => {
 
       if (!firstCommitAccepted) {
         firstCommitAccepted = true;
-        currentBody = "newer body";
+        await vault.writeText(path, "newer body");
         await recorder.edit(path, encodeUtf8("newer body"));
       }
 
       nextCursor += 1;
       return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
-    const service = createPushService(store, {
-      fileReader: {
-        async readBytes(readPath) {
-          expect(readPath).toBe(path);
-          return encodeUtf8(currentBody);
-        },
-      },
-      blobClient: { async uploadBlob() {} },
-    });
-
-    const result = await service.pushPendingMutations(session);
-
-    expect(result.conflictsCreated).toBe(0);
-    expect(result.mutationsPushed).toBe(2);
+    const { errors, conflict } = await syncOnce(store, vault, {}, session);
+    expect(errors).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
     expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
     expect(committed[0]?.blobId).not.toBe(committed[1]?.blobId);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -89,8 +79,7 @@ describe("Push requeue and batches", () => {
     });
     await recorder.edit(oldPath, body);
 
-    const uploads: string[] = [];
-    let currentPath = oldPath;
+    const vault = createVaultAdapter({ [oldPath]: body });
     let firstCommitAccepted = false;
     let nextCursor = 0;
     const committed: CommitMutationPayload[] = [];
@@ -98,28 +87,17 @@ describe("Push requeue and batches", () => {
       committed.push(mutation);
       if (!firstCommitAccepted) {
         firstCommitAccepted = true;
-        currentPath = nextPath;
+        await vault.rename(oldPath, nextPath);
         await recorder.rename(oldPath, nextPath, body);
       }
 
       nextCursor += 1;
       return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
-    const service = createPushService(store, {
-      fileReader: {
-        async readBytes(readPath) {
-          expect(readPath).toBe(currentPath);
-          return body;
-        },
-      },
-      blobClient: { async uploadBlob(_vault, blobId) { uploads.push(blobId); } },
-    });
-
-    const result = await service.pushPendingMutations(session);
-
-    expect(result.conflictsCreated).toBe(0);
-    expect(result.mutationsPushed).toBe(2);
-    expect(uploads).toEqual([committed[0]?.blobId]);
+    const { errors, conflict, upload } = await syncOnce(store, vault, {}, session);
+    expect(errors).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
+    expect(upload.mock.calls.map(([, id]) => id)).toEqual([committed[0]?.blobId]);
     expect(committed[1]?.blobId).toBe(committed[0]?.blobId);
     expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -141,31 +119,15 @@ describe("Push requeue and batches", () => {
     });
 
     const committed: Array<CommitMutationPayload> = [];
-    const uploaded: Array<{ blobId: string; bytes: Uint8Array }> = [];
     let nextCursor = 0;
     const session = createPushSession(async (mutation) => {
       committed.push(mutation);
       nextCursor += 1;
       return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
-    const logs = new InMemorySyncDiagnostics("test");
-    const service = createPushService(store, {
-      diagnostics: logs,
-      fileReader: {
-        async readBytes(path) {
-          expect(path).toBe("Folder/note.md");
-          return new TextEncoder().encode("current body");
-        },
-      },
-      blobClient: {
-        async uploadBlob(_vaultId, blobId, bytes) {
-          uploaded.push({ blobId, bytes });
-        },
-      },
-    });
-
-    const result = await service.pushPendingMutations(session);
-
+    const vault = createVaultAdapter({ "Folder/note.md": "current body" });
+    const { errors, diagnostics: logs, upload } = await syncOnce(store, vault, {}, session);
+    expect(errors).toEqual([]);
     const verification = logs
       .getSnapshot()
       .text.split("\n")
@@ -173,20 +135,14 @@ describe("Push requeue and batches", () => {
     expect(verification.map((line) => line.match(/status="(\w+)"/)?.[1])).toEqual([
       "started", "failed", "started", "completed",
     ]);
-    expect(result).toEqual(
-      pushResult({ cursor: 1, mutationsPushed: 1, mutationsRequeued: 1, filesCreatedOrUpdated: 1 }),
-    );
     expect(committed).toHaveLength(1);
     expect(committed[0]?.mutationId).not.toBe("mutation-stale");
     expect(committed[0]?.blobId).not.toBe("blob-stale");
-    expect(uploaded).toHaveLength(1);
-    expect(uploaded[0]?.blobId).toBe(committed[0]?.blobId);
+    expect(upload).toHaveBeenCalledOnce();
+    const [, blobId, bytes] = upload.mock.calls[0]!;
+    expect(blobId).toBe(committed[0]?.blobId);
     expect(await store.getCursor()).toBe(1);
-    await expect(
-      decryptSyncBlob(TEST_VAULT_KEY, uploaded[0]?.bytes ?? new Uint8Array(), {
-        blobId: uploaded[0]?.blobId ?? "",
-      }),
-    ).resolves.toEqual(new TextEncoder().encode("current body"));
+    await expect(decryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId })).resolves.toEqual(encodeUtf8("current body"));
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getEntryByPath("Folder/note.md")).toEqual({
       entryId: "entry-note",

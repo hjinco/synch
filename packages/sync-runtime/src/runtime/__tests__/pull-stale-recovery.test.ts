@@ -6,8 +6,7 @@ import { applyLocalState, applyRemoteState } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";
 import type { SyncStore } from "../../store/ports";
-import { testSession } from "../../test-support/remote/realtime-session";
-import { syncOnce } from "./sync-session";
+import { syncOnce, syncPage } from "./sync-session";
 import { createPushSession, staleRevision } from "./helpers";
 import {
   createCommit,
@@ -30,10 +29,8 @@ async function syncStale(
 ) {
   const session = createPushSession(commit);
   const requests = vi.fn(targeted);
-  session.listEntryStates = async (request) =>
-    request.entryIds
-      ? requests(request)
-      : { targetCursor: request.sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+  const list = session.listEntryStates;
+  session.listEntryStates = request => request.entryIds ? requests(request) : list(request);
   return { ...(await syncOnce(store, vault, blobs, { ...session, serverCursor: 100 })), requests };
 }
 
@@ -44,24 +41,9 @@ it("reports an authenticated rollback without overwriting the current file", asy
   await store.setCursor(4);
   await store.upsertEntry(syncedEntry({ entryId: "note", path, revision: 5, blobId: "current", hash }));
   const vault = createVaultAdapter({ [path]: "current" });
-  const replay = await remoteCommit({
-    cursor: 5,
-    entryId: "note",
-    revision: 2,
-    blobId: "old",
-    path,
-    text: "old",
-  });
-  const { rollback, errors, download } = await syncOnce(
-    store,
-    vault,
-    { old: "old" },
-    testSession({
-      listEntryStates: (request) =>
-        singlePageSession(5, request.sinceCursor < 5 ? [replay] : []).listEntryStates(request),
-      serverCursor: 5,
-    }),
-  );
+  const { rollback, errors, download } = await syncPage(store, vault, 5, [
+    { entryId: "note", revision: 2, blobId: "old", path, text: "old" },
+  ]);
   expect(errors).toEqual([]);
   expect(rollback).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

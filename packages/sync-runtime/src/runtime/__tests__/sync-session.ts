@@ -1,11 +1,13 @@
 import { onTestFinished, vi } from "vitest";
-import { encryptedBlobs, type createVaultAdapter } from "../../test-support/scenarios/pull";
+import type { SyncConflictPolicy } from "../../rules/types";
+import { encryptedBlobs, remotePage, type createVaultAdapter } from "../../test-support/scenarios/pull";
 import type { SyncRealtimeSession } from "../../realtime-contracts";
 import { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import type { SyncStore } from "../../store/ports";
 import { testPlatform } from "../../test-support/platform";
+import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createSyncRuntime } from "../host";
 
 export async function syncOnce(
@@ -13,10 +15,13 @@ export async function syncOnce(
   vault: ReturnType<typeof createVaultAdapter>,
   blobs: Record<string, string>,
   session: SyncRealtimeSession,
+  { uploadBlob, policy }: { uploadBlob?: SyncBlobClient["uploadBlob"]; policy?: SyncConflictPolicy } = {},
 ) {
   const downloads = await encryptedBlobs(blobs);
   const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-  const upload = vi.spyOn(SyncBlobClient.prototype, "uploadBlob").mockResolvedValue(undefined);
+  const upload = vi
+    .spyOn(SyncBlobClient.prototype, "uploadBlob")
+    .mockImplementation(uploadBlob ?? (async () => {}));
   const download = vi
     .spyOn(SyncBlobClient.prototype, "downloadBlob")
     .mockImplementation(downloads.downloadBlob);
@@ -27,6 +32,8 @@ export async function syncOnce(
   });
   const errors: unknown[] = [];
   const rollback = vi.fn();
+  const conflict = vi.fn();
+  const diagnostics = new InMemorySyncDiagnostics("test");
   const runtime = createSyncRuntime(
     testPlatform({
       vaultAdapter: {
@@ -43,6 +50,9 @@ export async function syncOnce(
       onSyncError: (error) => {
         errors.push(error);
       },
+      diagnostics,
+      getConflictPolicy: policy === undefined ? undefined : () => policy,
+      notifySyncConflict: conflict,
       notifyRollbackDetected: rollback,
     }),
   );
@@ -50,5 +60,33 @@ export async function syncOnce(
   runtime.setStore(store);
   await runtime.startAutoSync();
   await runtime.syncNow();
-  return { runtime, errors, rollback, download, upload };
+  return { runtime, errors, rollback, conflict, diagnostics, download, upload };
+}
+
+export async function syncPage(
+  store: SyncStore,
+  vault: ReturnType<typeof createVaultAdapter>,
+  cursor: number,
+  changes: Parameters<typeof remotePage>[1],
+  policy?: SyncConflictPolicy,
+) {
+  const blobs: Record<string, string> = {};
+  for (const change of changes) {
+    if (change.blobId && change.text !== undefined) blobs[change.blobId] = change.text;
+  }
+  const session = await remotePage(cursor, changes);
+  return syncOnce(
+    store,
+    vault,
+    blobs,
+    {
+      ...session,
+      serverCursor: cursor,
+      async listEntryStates(request) {
+        if (request.sinceCursor < cursor) return session.listEntryStates(request);
+        return { targetCursor: cursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+      },
+    },
+    { policy },
+  );
 }

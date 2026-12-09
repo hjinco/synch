@@ -1,15 +1,8 @@
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import {
-  conflictTimestamp,
-  createEventGate,
-  createPullService,
-  createVaultAdapter,
-  encryptedBlobs,
-  pullResult,
-  remotePage,
-} from "../../test-support/scenarios/pull";
+import { createVaultAdapter } from "../../test-support/scenarios/pull";
+import { syncPage } from "./sync-session";
 
 describe("Pull tombstones", () => {
   it("applies retained delete tombstones for old clients without a full rebuild", async ({ store }) => {
@@ -17,7 +10,6 @@ describe("Pull tombstones", () => {
       "Folder/note.md": "local stale body",
       "Local/orphan.md": "local orphan",
     });
-    const suppressionCalls: string[][] = [];
     await store.setCursor(1);
     await store.upsertEntry(
       syncedEntry({ entryId: "entry-stale", path: "Folder/note.md", blobId: "old-blob", hash: "old-hash" }),
@@ -32,7 +24,7 @@ describe("Pull tombstones", () => {
       path: "Folder/note.md",
     });
 
-    const session = await remotePage(11, [
+    const { errors, conflict } = await syncPage(store, adapter, 11, [
       {
         cursor: 10,
         entryId: "entry-stale",
@@ -43,21 +35,13 @@ describe("Pull tombstones", () => {
       },
       { ...testFile("catchup"), text: "catchup body" },
     ]);
-    const client = await encryptedBlobs({ "blob-catchup": "catchup body" });
-
-    const service = createPullService(store, adapter, {
-      eventGate: createEventGate(suppressionCalls),
-      blobClient: client,
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 11, entriesApplied: 2, filesWritten: 1, filesDeleted: 1, conflictsCreated: 1 }),
-    );
+    expect(errors).toEqual([]);
+    expect(conflict).toHaveBeenCalledOnce();
     expect(adapter.text("Folder/note.md")).toBeNull();
     expect(adapter.text("Folder/catchup.md")).toBe("catchup body");
     expect(adapter.text("Local/orphan.md")).toBe("local orphan");
-    expect(adapter.text("Folder/note.sync-conflict-20260422-101112.md")).toBe("local stale body");
+    expect(adapter.conflictPaths()).toHaveLength(1);
+    expect(adapter.text(adapter.conflictPaths()[0]!)).toBe("local stale body");
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await store.getCursor()).toBe(11);
     expect(await store.getEntryById("entry-stale")).toMatchObject({

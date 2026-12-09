@@ -16,6 +16,9 @@ export function createPushSession(
 ): SyncRealtimeSession {
   return testSession({
     commitMutation,
+    async listEntryStates({ sinceCursor }) {
+      return { targetCursor: sinceCursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+    },
     async commitMutations(mutations): Promise<CommitMutationsResult> {
       if (commitMutations) {
         return await commitMutations(mutations);
