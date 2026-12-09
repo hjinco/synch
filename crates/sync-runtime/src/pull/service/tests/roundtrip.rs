@@ -2,6 +2,7 @@
 mod live;
 mod merge;
 mod scan;
+mod selection;
 mod upload;
 use super::*;
 use crate::{
@@ -19,6 +20,7 @@ use zeroize::Zeroizing;
 
 pub(super) struct Identity {
     modified: Cell<u32>,
+    rules: RefCell<Rc<operations::FileSelection>>,
     pub name: &'static str,
     pub cipher: Cipher<TestCrypto>,
 }
@@ -102,7 +104,7 @@ impl crate::SessionStore for Rc<Vault> {
         "missing store".into()
     }
     fn deferred(&self) -> bool {
-        false
+        true
     }
     async fn cursor(&self) -> Result<u64> {
         self.as_ref().cursor().await
@@ -113,7 +115,6 @@ struct Device {
     engine: SyncRuntime<Rc<replica::Server>, Rc<Vault>>,
     vault: Rc<Vault>,
     remote: Rc<Remote>,
-    rules: Rc<operations::FileSelection>,
 }
 impl Device {
     fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
@@ -123,6 +124,7 @@ impl Device {
         vault.disk.schedule = Some(engine.core.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
+            rules: RefCell::new(selection::DeviceRules::All.build()),
             name,
             cipher: cipher(),
         });
@@ -135,14 +137,11 @@ impl Device {
         )));
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
-        let mut rules = crate::test_support::rules(false);
-        rules.file_rules.include_other_files = true;
         Self {
             interrupted: Cell::new(false),
             engine,
             vault,
             remote: remote.clone(),
-            rules: Rc::new(operations::FileSelection::new(rules)),
         }
     }
     fn disk(&self) -> &Disk {
@@ -181,6 +180,9 @@ impl Device {
     async fn pull(&self, mode: PullMode) -> Result<()> {
         self.engine
             .pull::<_, Vault, _>(&self, mode, |store| {
+                store.selection.replace(Some(
+                    operations::FileOperation::new(&self, true).selection(),
+                ));
                 (
                     store,
                     Options {
@@ -279,10 +281,17 @@ fn stale_push_recovers_both_edits_without_skipping_the_regular_pull() {
         assert_eq!(b.vault.cursor.get(), 2);
         assert_eq!(b.disk().conflicts.borrow().len(), 1);
         (&b).scan().await.unwrap();
+        assert!(b.vault.mutations().await.unwrap().is_empty());
+        // Conflict copies stay local until the user gives them a regular name.
+        b.rename(&copy, "recovered.bin").await;
         b.push().await.unwrap();
         a.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(a.disk().text(PATH).as_deref(), Some("first edit"));
-        assert_eq!(a.disk().text(&copy).as_deref(), Some("second edit"));
+        assert_eq!(a.disk().text(&copy), None);
+        assert_eq!(
+            a.disk().text("recovered.bin").as_deref(),
+            Some("second edit")
+        );
     }
     .now_or_never()
     .unwrap()
@@ -495,4 +504,12 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
     }
     .now_or_never()
     .unwrap()
+}
+
+impl Disk {
+    pub(super) fn selection(&self, path: &str, deleted: bool) -> Option<crate::rules::Selection> {
+        self.identity
+            .as_ref()
+            .map(|i| i.rules.borrow().rules.select(path, deleted))
+    }
 }

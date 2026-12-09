@@ -75,7 +75,11 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(())
     }
     async fn excluded(&self, path: &str) -> Result<bool> {
-        self.context.hidden(path).await
+        Ok(self
+            .context
+            .selection(path, false)
+            .is_some_and(|s| s.excluded_by_device || !s.accept_remote)
+            || self.context.hidden(path).await?)
     }
     async fn journal_ids(&self) -> Result<Vec<String>> {
         Ok(self.context.journals.borrow().keys().cloned().collect())

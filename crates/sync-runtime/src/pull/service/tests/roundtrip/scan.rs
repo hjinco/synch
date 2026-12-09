@@ -2,7 +2,14 @@ use super::*;
 impl Runtime for &Device {
     type Error = String;
     fn current_rules(&self) -> Result<Rc<operations::FileSelection>> {
-        Ok(self.rules.clone())
+        Ok(self
+            .disk()
+            .identity
+            .as_ref()
+            .unwrap()
+            .rules
+            .borrow()
+            .clone())
     }
     fn changed(&self) -> String {
         "stale".into()
@@ -67,7 +74,13 @@ impl reconcile::Scan for &Disk {
         if source == reconcile::FileSource::Config {
             return Ok(vec![]);
         }
-        let mut paths: Vec<_> = self.files.borrow().keys().cloned().collect();
+        let mut paths: Vec<_> = self
+            .files
+            .borrow()
+            .keys()
+            .filter(|p| self.selection(p, false).unwrap().included)
+            .cloned()
+            .collect();
         paths.sort();
         Ok(paths
             .into_iter()
@@ -84,11 +97,11 @@ impl reconcile::Scan for &Disk {
     async fn entries(&self) -> Result<Vec<reconcile::Entry>> {
         store::query(self.tables(), Query::ReconcileStates).await
     }
-    fn included(&self, _: &str) -> Result<bool> {
-        Ok(true)
+    fn included(&self, path: &str) -> Result<bool> {
+        Ok(self.selection(path, false).unwrap().included)
     }
-    fn device(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    fn device(&self, path: &str) -> Result<bool> {
+        Ok(self.selection(path, false).unwrap().excluded_by_device)
     }
     fn fold(&self, p: &str) -> Result<String> {
         Ok(p.into())

@@ -40,12 +40,15 @@ function setup() {
   const pull = (resolvePath?: (path: string) => Promise<string>) => testPull({
     ...common, scan, resolvePath, getSyncToken: async () => createToken(), vaultAdapter: vault, blobClient: client,
   });
-  async function commit(path: string, entryId: string, cursor: number, revision: number, contents: string | null) {
-    const blobId = contents === null ? null : entryId + "-" + revision;
-    if (blobId && contents !== null) blobs[blobId] = await encryptTestBlob(blobId, new TextEncoder().encode(contents));
-    return createCommit({ entryId, revision, cursor, blobId, op: contents === null ? "delete" : "upsert",
-      encryptedMetadata: await encryptRemoteMetadata({ path, entryId, revision, blobId,
-        deleted: contents === null, hash: contents === null ? undefined : await hashText(contents) }),
+  async function commit(path: string, entryId: string, cursor: number, contents: string) {
+    const revision = 1;
+    const blobId = entryId + "-" + revision;
+    blobs[blobId] = await encryptTestBlob(blobId, new TextEncoder().encode(contents));
+    return createCommit({
+      entryId, revision, cursor, blobId, op: "upsert",
+      encryptedMetadata: await encryptRemoteMetadata({
+        path, entryId, revision, blobId, deleted: false, hash: await hashText(contents),
+      }),
     });
   }
   const uploadBlob = vi.fn<SyncBlobClient["uploadBlob"]>(async () => {});
@@ -79,24 +82,6 @@ async function expectRulesRetry(
 }
 
 describe("device file selection", () => {
-  it.each(["remote", "independent local file"])(
-    "preserves edits at both ends of a returning rename (%s)",
-    async (destination) => {
-      const { commit, pull, reconcile, vault, store } = setup();
-      await pull().pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
-      await pull().pullOnce(session(2, [await commit("Archive/a.md", "x", 2, 2, "archived")]));
-      await vault.writeText("a.md", "local source edit");
-      await vault.writeText("b.md", destination);
-      await reconcile();
-      await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "remote")]));
-      expect(vault.text("b.md")).toBe("remote");
-      const copies = vault.conflictPaths().map((path) => vault.text(path));
-      const expected = destination === "remote" ? ["local source edit"] : [destination, "local source edit"];
-      expect(copies.sort()).toEqual(expected.sort());
-      expect(await store.listDirtyEntries()).toEqual([]);
-    },
-  );
-
   it.each(["read", "upload"])(
     "rechecks selection after %s before sending the next request",
     async (phase) => {
@@ -157,7 +142,7 @@ describe("device file selection", () => {
 
   it.each(["HTTP retry", "write"])("discards a download if the store is reattached before %s", async phase => {
     const { commit, pull, download, store, vault } = setup();
-    const remote = await commit("note.md", "x", 1, 1, "remote");
+    const remote = await commit("note.md", "x", 1, "remote");
     const onError = vi.fn();
     const loop = pull().openLoop(session(1, [remote]), { onError });
     download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
@@ -207,124 +192,11 @@ describe("device file selection", () => {
     expect(await store.getCursor()).toBe(0);
   });
 
-  it.each(["edit", "delete"] as const)(
-    "protects a local edit across an excluded remote %s",
-    async (operation) => {
-      const { commit, pull, reconcile, download, store, vault, fileRules } = setup();
-      fileRules.includePdf = true;
-      const path = "report.pdf";
-      await pull().pullOnce(session(1, [await commit(path, "pdf", 1, 1, "base")]));
-      fileRules.includePdf = false;
-      await vault.writeText(path, "local edit");
-      const remote = await commit(path, "pdf", 2, 2, operation === "delete" ? null : "remote edit");
-      await reconcile();
-      await pull().pullOnce(session(2, [remote]));
-      expect(await store.listDirtyEntries()).toEqual([]);
-      expect(vault.text(path)).toBe("local edit");
-      expect(download).toHaveBeenCalledTimes(1);
-      fileRules.includePdf = true;
-      await reconcile();
-      expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ baseRevision: 1 });
-      await pull().pullOnce(session(2, [], [remote]));
-      expect(vault.text(path)).toBe(operation === "delete" ? null : "remote edit");
-      expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["local edit"]);
-      expect(await store.listDirtyEntries()).toEqual([]);
-    },
-  );
-
-  it.each(["upsert", "delete"] as const)("discards a queued %s on exclusion and rediscovers the local change on inclusion", async (op) => {
-    const { commit, pull, push, reconcile, store, vault, fileRules, uploadBlob } = setup();
-    const path = "report.pdf";
-    fileRules.includePdf = true;
-    await pull().pullOnce(session(1, [await commit(path, "pdf", 1, 1, "base")]));
-    if (op === "delete") await vault.remove(path);
-    else await vault.writeText(path, "edited");
-    await reconcile();
-    expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ op });
-    fileRules.includePdf = false;
-    await push().pushNow(session(0));
-    expect(uploadBlob).not.toHaveBeenCalled();
-    await reconcile();
-    expect(await store.listDirtyEntries()).toEqual([]);
-    fileRules.includePdf = true;
-    await reconcile();
-    expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ op, baseRevision: 1 });
-  });
-
-  it("keeps a never-downloaded local namesake when first including a remote file", async () => {
-    const { commit, pull, store, reconcile, vault, fileRules } = setup();
-    const remote = await commit("new.pdf", "pdf", 1, 1, "remote");
-    await pull().pullOnce(session(1, [remote]));
-    await vault.writeText("new.pdf", "my file");
-    fileRules.includePdf = true;
-    await reconcile();
-    await pull().pullOnce(session(1, [], [remote]));
-    expect(vault.text("new.pdf")).toBe("remote");
-    expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["my file"]);
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
-
-  it("parks edits to an included source until a remotely excluded entry comes back", async () => {
-    const { commit, pull, push, reconcile, store, vault, uploadBlob } = setup();
-    await pull().pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
-    await pull().pullOnce(session(2, [await commit("Archive/a.md", "x", 2, 2, "desktop")]));
-    await vault.writeText("a.md", "phone-only edit");
-    await reconcile();
-    const pending = await store.getDirtyEntryMutation("x");
-    expect(pending).toMatchObject({ baseRevision: 1 });
-    await push().pushNow(session(0));
-    expect(uploadBlob).not.toHaveBeenCalled();
-    expect(await store.getDirtyEntryMutation("x")).toEqual(pending);
-    await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "desktop moved again")]));
-    expect(vault.text("b.md")).toBe("desktop moved again");
-    expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["phone-only edit"]);
-  });
-
-  it.each(["unchanged", "queued", "watcher pending"])(
-    "hands a vacated included path to its new owner (%s)",
-    async (edit) => {
-      const { commit, pull, store, vault, fileRules, reconcile } = setup();
-      const service = pull();
-      await service.pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
-      const moved = await commit("Archive/a.md", "x", 2, 2, "moved");
-      await service.pullOnce(session(2, [moved]));
-      if (edit !== "unchanged") {
-        await vault.writeText("a.md", "local edit");
-        if (edit === "queued") await reconcile();
-      }
-      await service.pullOnce(session(3, [await commit("a.md", "y", 3, 1, "replacement")]));
-      expect(vault.text("a.md")).toBe("replacement");
-      expect(await store.getEntryByPath("a.md")).toMatchObject({ entryId: "y" });
-      fileRules.excludedFolders = [];
-      await service.pullOnce(session(3, [], [moved]));
-      expect(vault.text("Archive/a.md")).toBe("moved");
-      expect(vault.text("a.md")).toBe("replacement");
-      expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(
-        edit === "unchanged" ? [] : ["local edit"],
-      );
-    },
-  );
-
-  it("preserves edits to both files when a remote rename replaces a deferred owner", async () => {
-    const { commit, pull, vault, reconcile } = setup();
-    await pull().pullOnce(
-      session(2, [await commit("a.md", "x", 1, 1, "a"), await commit("b.md", "y", 2, 1, "b")]),
-    );
-    await pull().pullOnce(session(3, [await commit("Archive/a.md", "x", 3, 2, "archived")]));
-    await vault.writeText("a.md", "phone edit A");
-    await vault.writeText("b.md", "phone edit B");
-    await reconcile();
-    await pull().pullOnce(session(4, [await commit("a.md", "y", 4, 2, "replacement")]));
-    expect(vault.text("a.md")).toBe("replacement");
-    const copies = vault.conflictPaths();
-    expect(copies.map((p) => vault.text(p)).sort()).toEqual(["phone edit A", "phone edit B"]);
-  });
-
   it.each(["HTTP retry", "write"])("rechecks the rules during a PDF download before %s", async phase => {
     const { commit, pull, store, vault, fileRules, download } = setup();
     fileRules.includePdf = true;
     const service = pull();
-    const pdf = await commit("paper.pdf", "x", 1, 1, "remote");
+    const pdf = await commit("paper.pdf", "x", 1, "remote");
     download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
       beforeRequest!();
       fileRules.includePdf = false;
@@ -367,8 +239,8 @@ describe("device file selection", () => {
       return "Café/note.md";
     });
     await pull(resolve).pullOnce(session(2, [
-      await commit(path, "a", 1, 1, "included"),
-      await commit("Other/note.md", "b", 2, 1, "other"),
+      await commit(path, "a", 1, "included"),
+      await commit("Other/note.md", "b", 2, "other"),
     ]));
     expect(resolve.mock.calls).toEqual([[path]]);
     expect(vault.text(path)).toBe("included");
@@ -377,7 +249,7 @@ describe("device file selection", () => {
 
   it("rejects invalid UTF-16 from storage before downloading an alias", async () => {
     const { commit, pull, store, download } = setup();
-    const page = session(1, [await commit("archive/note.md", "x", 1, 1, "remote")]);
+    const page = session(1, [await commit("archive/note.md", "x", 1, "remote")]);
     await expect(pull(async () => "Archive/\uD800.md").pullOnce(page)).rejects.toThrow("Invalid Unicode in vault path");
     expect(download).not.toHaveBeenCalled();
     expect(await store.getCursor()).toBe(0);
@@ -387,7 +259,7 @@ describe("device file selection", () => {
     const { commit, pull, store, fileRules } = setup();
     const list = vi.spyOn(store.deferredFiles, "list");
     const service = pull();
-    const pdf = await commit("paper.pdf", "x", 1, 1, "doc");
+    const pdf = await commit("paper.pdf", "x", 1, "doc");
     const onError = vi.fn();
     const loop = service.openLoop(session(1, [pdf], [], [], [pdf]), { onError });
     loop.invalidateDeviceFileRules();

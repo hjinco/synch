@@ -116,8 +116,14 @@ impl coordinator::Store for Disk {
 }
 impl workspace::Files for Disk {
     type Error = String;
-    fn device(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    fn device(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .identity
+            .as_ref()
+            .unwrap()
+            .rules
+            .borrow()
+            .excludes_upload(path, true))
     }
     async fn excluded(&self, _: &str) -> Result<bool> {
         Ok(false)
@@ -196,7 +202,14 @@ impl<'a> adapter::Host for Session<'a> {
         false
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
-        Ok(vec![false; ids.len()])
+        Ok(self
+            .device
+            .vault
+            .lookup_markers(ids)
+            .await?
+            .into_iter()
+            .map(|m| m.is_some())
+            .collect())
     }
     fn delay(&self, _: u32) -> futures_util::future::LocalBoxFuture<'_, ()> {
         Box::pin(std::future::pending())

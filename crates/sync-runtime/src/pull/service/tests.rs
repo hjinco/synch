@@ -53,7 +53,7 @@ struct Vault {
     decode_first: Gate,
     write: Gate,
     markers: RefCell<Vec<Marker>>,
-    selection: Option<SelectionCheck<u32>>,
+    selection: RefCell<Option<SelectionCheck<(u64, u32)>>>,
     scans: Cell<usize>,
     lookups: RefCell<Vec<Vec<String>>>,
     excluded: HashSet<String>,
@@ -168,17 +168,22 @@ impl SelectionStore for Vault {
     }
     fn needs_scan(&self) -> bool {
         self.selection
+            .borrow()
             .as_ref()
             .is_none_or(SelectionCheck::needs_scan)
     }
     fn remember(&self, clear: bool) {
-        if let Some(check) = &self.selection {
+        if let Some(check) = self.selection.borrow().as_ref() {
             check.remember(clear);
         }
         self.remember.set(Some(clear))
     }
     async fn excluded(&self, path: &str) -> Result<bool> {
-        Ok(self.excluded.contains(path))
+        Ok(self
+            .disk
+            .selection(path, false)
+            .is_some_and(|s| s.excluded_by_device)
+            || self.excluded.contains(path))
     }
 }
 impl Store for Vault {
@@ -244,7 +249,10 @@ impl Store for Vault {
             .collect())
     }
     async fn save_markers(&self, files: &[Marker]) -> Result<()> {
-        self.markers.borrow_mut().extend_from_slice(files);
+        let mut markers = self.markers.borrow_mut();
+        let ids: HashSet<_> = files.iter().map(|m| &m.entry_id).collect();
+        markers.retain(|m| !ids.contains(&m.entry_id));
+        markers.extend_from_slice(files);
         Ok(())
     }
     async fn remove_markers(&self, ids: &[String]) -> Result<()> {
@@ -341,10 +349,16 @@ impl Listing for Vault {
         Ok(self.disk.hidden.contains(path))
     }
     fn allowed(&self, path: &str, deleted: bool) -> Result<bool> {
-        Ok(deleted || !self.denied.contains(path))
+        Ok(self.disk.selection(path, deleted).map_or_else(
+            || deleted || !self.denied.contains(path),
+            |s| s.accept_remote,
+        ))
     }
     fn managed(&self, path: &str) -> Result<bool> {
-        Ok(path.starts_with(".obsidian/"))
+        Ok(self
+            .disk
+            .selection(path, false)
+            .map_or_else(|| path.starts_with(".obsidian/"), |s| s.prefer_remote))
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(a == b)
@@ -845,19 +859,19 @@ fn cached_exclusions_lookup_only_changed_ids_until_rules_change() {
             revision: 1,
         });
     }
-    v.selection = Some(cache.begin(Some(1)));
+    v.selection.replace(Some(cache.begin(Some((0, 1)))));
     assert!(
         !has_newly_included_files(&v)
             .now_or_never()
             .unwrap()
             .unwrap()
     );
-    v.selection = Some(cache.begin(Some(1)));
+    v.selection.replace(Some(cache.begin(Some((0, 1)))));
     assert_eq!(v.pull().unwrap().totals.entries_applied, 1);
     assert_eq!(v.scans.get(), 1);
     assert_eq!(*v.lookups.borrow(), [vec!["note"]]);
     v.excluded.remove("Archive/1.md");
-    v.selection = Some(cache.begin(Some(2)));
+    v.selection.replace(Some(cache.begin(Some((0, 2)))));
     assert!(
         has_newly_included_files(&v)
             .now_or_never()
