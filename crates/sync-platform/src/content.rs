@@ -21,6 +21,23 @@ pub trait Content {
 pub trait VaultContent: Content {
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     async fn size(&self, path: &str) -> Result<f64, Self::Error>;
+    /// Charge local bytes and merge working space before reading. A file can
+    /// grow between the stat and the read, so charge the difference as well.
+    async fn read_for_merge(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &Self::Reservation,
+    ) -> Result<Self::Bytes, Self::Error> {
+        self.retain(reservation, size * 8.0)?;
+        let bytes = self.read(path).await?;
+        let extra = bytes.len() as f64 - size;
+        if extra > 0.0 {
+            self.retain(reservation, extra * 8.0)?;
+        }
+        Ok(bytes)
+    }
+
     /// Hashes a vault file, streaming large files where the host can.
     async fn hash_file(
         &self,

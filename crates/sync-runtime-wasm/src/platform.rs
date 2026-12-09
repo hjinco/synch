@@ -1,5 +1,8 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
-use crate::crypto::JsBytes;
+use crate::{
+    crypto::JsBytes,
+    memory::{ByteBudget, ContentReservation},
+};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
@@ -37,12 +40,16 @@ extern "C" {
     pub(crate) fn exists(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = hashFile)]
-    pub(crate) fn hash_file(
+    #[wasm_bindgen(method)]
+    pub(crate) fn memory(this: &VaultFiles) -> ByteBudget;
+    #[wasm_bindgen(method, catch)]
+    fn native(this: &VaultFiles) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hashStream)]
+    fn hash_stream(
         this: &VaultFiles,
+        native: &JsValue,
         path: &str,
         size: f64,
-        reservation: &JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn comparable(
@@ -50,12 +57,6 @@ extern "C" {
         text: &Uint8Array,
         path: &str,
     ) -> Result<bool, JsValue>;
-    pub(crate) type Reservation;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn retain(this: &Reservation, bytes: f64) -> Result<(), JsValue>;
-    #[wasm_bindgen(method)]
-    pub(crate) fn release(this: &Reservation);
-
     pub(crate) type Transfer;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
@@ -96,13 +97,13 @@ pub struct Platform<J, T = ()> {
 impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     type Error = JsValue;
     type Bytes = JsBytes;
-    type Reservation = JsValue;
+    type Reservation = ContentReservation;
     type Transfer = JsValue;
-    fn retain(&self, reservation: &JsValue, bytes: f64) -> Result<(), JsValue> {
-        reservation.unchecked_ref::<Reservation>().retain(bytes)
+    fn retain(&self, reservation: &ContentReservation, bytes: f64) -> Result<(), JsValue> {
+        reservation.retain(bytes)
     }
-    fn release(&self, reservation: &JsValue) {
-        reservation.unchecked_ref::<Reservation>().release()
+    fn release(&self, reservation: &ContentReservation) {
+        reservation.release()
     }
     async fn read(&self, path: &str) -> Result<JsBytes, JsValue> {
         bytes(wait(self.js.as_ref().read(path)).await?)
@@ -125,6 +126,16 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     }
 }
 
+impl VaultFiles {
+    pub(crate) async fn reader(&self, size: f64) -> Result<Option<JsValue>, JsValue> {
+        if !sync_runtime::memory::should_stream(size) {
+            return Ok(None);
+        }
+        let reader = wait(self.native()).await?;
+        Ok((!reader.is_undefined()).then_some(reader))
+    }
+}
+
 impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files>, T> sync_platform::VaultContent
     for Platform<J, T>
 {
@@ -141,9 +152,15 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files>, T> sync_platform::V
         &self,
         path: &str,
         size: f64,
-        reservation: &JsValue,
+        reservation: &ContentReservation,
     ) -> Result<String, JsValue> {
-        wait(self.js.hash_file(path, size, reservation))
+        use sync_platform::Content;
+        let Some(native) = self.js.reader(size).await? else {
+            let bytes = self.read_for_merge(path, size, reservation).await?;
+            return self.hash(bytes).await.map(|(hash, _)| hash);
+        };
+        reservation.retain(sync_runtime::memory::FILE_CHUNK_BYTES.into())?;
+        wait(self.js.hash_stream(&native, path, size))
             .await?
             .as_string()
             .ok_or_else(|| Error::new("Expected a file hash").into())

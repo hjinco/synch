@@ -47,6 +47,11 @@ export class SyncContentRuntime {
     this.byteBudget = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
   }
 
+  /** The receiving Wasm operation takes ownership of this handle. */
+  shareBudget(): ByteBudget {
+    return this.byteBudget.share();
+  }
+
   get hasWaitingReservations(): boolean {
     return this.byteBudget.pendingReservations > 0;
   }
@@ -86,46 +91,20 @@ export class SyncContentRuntime {
     return await this.hasher.hashAndReturnBytes(bytes);
   }
 
-  async nativeReader(size: number): Promise<NativeFileAccess | undefined> {
-    if (!this.nativeFiles || !wasmRuntime().shouldStream(size)) return undefined;
+  async openNativeReader(): Promise<NativeFileAccess | undefined> {
     return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
   }
 
-  async hashFile(path: string, size: number, read: () => Promise<Uint8Array>, reservation?: ContentReservation) {
+  async nativeReader(size: number): Promise<NativeFileAccess | undefined> {
+    return wasmRuntime().shouldStream(size) ? this.openNativeReader() : undefined;
+  }
+
+  async hashFile(path: string, size: number, read: () => Promise<Uint8Array>) {
     const native = await this.nativeReader(size);
-    if (!native) return (await this.readAndHash(size, read, reservation)).hash;
-    const run = () => hashNativeFile(native, path, size);
-    if (!reservation) return this.withReservation(wasmRuntime().fileChunkBytes(), run);
-    reservation.retain(wasmRuntime().fileChunkBytes());
-    return run();
-  }
-
-  async readAndHash(
-    size: number,
-    readBytes: () => Promise<Uint8Array>,
-    reservation?: ContentReservation,
-  ): Promise<HashedBytes> {
-    return await this.withReadBytes(size, readBytes, async (bytes) =>
-      await this.hashAndReturnBytes(bytes), reservation);
-  }
-
-  async withReadBytes<T>(
-    size: number,
-    readBytes: () => Promise<Uint8Array>,
-    work: (bytes: Uint8Array) => Promise<T>,
-    reservation?: ContentReservation,
-  ): Promise<T> {
-    if (reservation) {
-      // Local conflict/merge input and UTF-16/intermediate working space. This
-      // is an estimate, not a bound on the merge algorithm or process heap.
-      reservation.retain(size * 8);
-      const bytes = await readBytes();
-      if (bytes.byteLength > size) reservation.retain((bytes.byteLength - size) * 8);
-      return await work(bytes);
+    if (native) {
+      return this.withReservation(wasmRuntime().fileChunkBytes(), () => hashNativeFile(native, path, size));
     }
-    return await this.withReservation(size, async () => {
-      return await work(await readBytes());
-    });
+    return this.withReservation(size, async () => (await this.hashAndReturnBytes(await read())).hash);
   }
 
   async dispose(): Promise<void> {

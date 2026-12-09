@@ -1,5 +1,6 @@
 import { decodeBase64 } from "@synch/vault-crypto";
-import type { ContentReservation, SyncContentRuntimeDeps } from "../content/content-runtime";
+import type { NativeFileAccess } from "../content/native-files";
+import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../errors";
 import type { PullConflictEvent } from "../pull-contracts";
 import { stateStore } from "../state/coordination";
@@ -62,16 +63,10 @@ export class WriteRecovery {
     return {
       cipher,
       tables: store,
-      reserveExclusive: () => runtime.reserveExclusive(),
       kind,
       folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
       ...vaultContent(runtime, vault, store),
-      async sealFile(path, size, blobId, reservation) {
-        const native = await runtime.nativeReader(size);
-        if (!native) return null;
-        reservation.retain(size * 2);
-        return await context().encryptFile(native, path, size, { blobId });
-      },
+      sealFile: (path, size, blobId, native) => context().encryptFile(native, path, size, { blobId }),
       writeIfAbsent: writes.create,
       createsAtomically: !!vault.writeBytesIfAbsent,
       replaceIfUnchanged: (path, expected, bytes) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),
@@ -121,13 +116,11 @@ export interface RecoveryHost extends ReturnType<typeof vaultContent> {
   /** A fresh handle each call. Rust takes ownership of it. */
   cipher(): import("../bindings.js").SyncCipher;
   readonly tables: SyncEntryTables;
-  reserveExclusive(): Promise<ContentReservation>;
   kind(path: string): Promise<"file" | "folder" | null>;
   /** Hosts that cannot tell folders from files report true. */
   folder(path: string): Promise<boolean>;
-  /** Hashes and encrypts a large file while streaming it. Null when the host cannot. */
-  sealFile(path: string, size: number, blobId: string, reservation: ContentReservation):
-    Promise<{ hash: string; encryptedBytes: Uint8Array } | null>;
+  sealFile(path: string, size: number, blobId: string, native: NativeFileAccess):
+    Promise<{ hash: string; encryptedBytes: Uint8Array }>;
   writeIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
   readonly createsAtomically: boolean;
   replaceIfUnchanged(path: string, expected: Uint8Array, bytes: Uint8Array): Promise<boolean>;

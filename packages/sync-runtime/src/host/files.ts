@@ -1,4 +1,5 @@
-import type { ContentReservation, SyncContentRuntime } from "../content/content-runtime";
+import { hashNativeFile } from "../content/native-files";
+import type { SyncContentRuntime } from "../content/content-runtime";
 import type { SyncStore } from "../store/ports";
 import { FileTransferLog } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics, SyncDiagnosticFileDirection } from "../diagnostics/types";
@@ -14,13 +15,8 @@ export function pathAccess(vault: SyncVaultPathAliases & SyncVaultPathExclusions
   };
 }
 
-export function transfers(
-  runtime: SyncContentRuntime, diagnostics: SyncDiagnostics | undefined, direction: SyncDiagnosticFileDirection,
-) {
-  return {
-    reserve: (bytes: number) => runtime.reserve(bytes),
-    transfer: (path: string, size?: number) => new FileTransferLog(diagnostics, direction, path, size ?? null),
-  };
+export function transfers(diagnostics: SyncDiagnostics | undefined, direction: SyncDiagnosticFileDirection) {
+  return (path: string, size?: number) => new FileTransferLog(diagnostics, direction, path, size ?? null);
 }
 
 export function fileContent(runtime: SyncContentRuntime, vault: Pick<SyncVaultAccess, "readBytes">) {
@@ -39,8 +35,9 @@ export function vaultContent(
     ...files,
     exists: (path: string) => vault.exists(path),
     size: (path: string) => vault.getFileSize(path),
-    hashFile: (path: string, size: number, reservation: ContentReservation) =>
-      runtime.hashFile(path, size, () => files.read(path), reservation),
+    memory: () => runtime.shareBudget(),
+    native: () => runtime.openNativeReader(),
+    hashStream: hashNativeFile,
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     cached: (id: string) => store.getBlob(id),
     cache: (blob: CachedSyncBlobRow) => store.putBlob(blob),

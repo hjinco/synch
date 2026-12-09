@@ -16,8 +16,6 @@ extern "C" {
     #[derive(Clone)]
     pub type UploadHost;
     #[wasm_bindgen(method, catch)]
-    fn reserve(this: &UploadHost, bytes: f64) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn chunked(this: &UploadHost, size: f64) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashStream)]
     fn hash_stream(this: &UploadHost, path: &str, size: f64) -> Result<Promise, JsValue>;
@@ -86,8 +84,8 @@ impl Host for JsUploads {
     fn cipher(&self) -> &Cipher<crypto::Host> {
         self.cipher.inner()
     }
-    async fn reserve(&self, bytes: f64) -> Result<JsValue, JsValue> {
-        wait(self.js.reserve(bytes)).await
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
+        self.context.budget.request(bytes).await
     }
     async fn chunked(&self, size: f64) -> Result<Option<f64>, JsValue> {
         Ok(wait(self.js.chunked(size)).await?.as_f64())

@@ -311,12 +311,10 @@ impl<H: Host> Files<'_, H> {
     /// The bytes and hash of a regular file, charging its working memory.
     pub async fn read_file(&self, path: &str) -> Result<Option<(String, H::Bytes)>, H::Error> {
         self.read_existing(path, async |size| {
-            self.host.retain(&self.reservation, size * 8.0)?;
-            let bytes = self.host.read(path).await?;
-            let extra = bytes.len() as f64 - size;
-            if extra > 0.0 {
-                self.host.retain(&self.reservation, extra * 8.0)?;
-            }
+            let bytes = self
+                .host
+                .read_for_merge(path, size, &self.reservation)
+                .await?;
             self.host.hash(bytes).await
         })
         .await

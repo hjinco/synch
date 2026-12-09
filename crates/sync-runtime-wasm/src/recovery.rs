@@ -30,8 +30,6 @@ extern "C" {
     fn cipher(this: &RecoveryHost) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &RecoveryHost) -> Tables;
-    #[wasm_bindgen(method, catch, js_name = reserveExclusive)]
-    fn reserve_exclusive(this: &RecoveryHost) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn kind(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -42,7 +40,7 @@ extern "C" {
         path: &str,
         size: f64,
         blob_id: &str,
-        reservation: &JsValue,
+        native: &JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeIfAbsent)]
     fn write_if_absent(
@@ -117,13 +115,20 @@ fn string(value: JsValue, what: &str) -> Result<String, JsValue> {
 }
 
 /// One recovery host with its cipher and tables resolved.
-pub type JsRecovery = Platform<RecoveryHost, Tables>;
+pub struct RecoveryContext {
+    tables: Tables,
+    budget: crate::memory::ByteBudget,
+}
+pub type JsRecovery = Platform<RecoveryHost, RecoveryContext>;
 
 impl JsRecovery {
     pub fn new(js: RecoveryHost) -> Result<Self, JsValue> {
         Ok(Self {
             cipher: js.cipher()?,
-            context: js.tables(),
+            context: RecoveryContext {
+                tables: js.tables(),
+                budget: js.memory(),
+            },
             js,
         })
     }
@@ -147,8 +152,8 @@ impl Host for JsRecovery {
     fn local_time(&self, timestamp: f64) -> Result<LocalTime, JsValue> {
         crate::rules::local_time(timestamp)
     }
-    async fn reserve_exclusive(&self) -> Result<JsValue, JsValue> {
-        wait(self.js.reserve_exclusive()).await
+    async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
+        self.context.budget.exclusive().await
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, JsValue> {
         decode(wait(self.js.kind(path)).await?)
@@ -161,12 +166,13 @@ impl Host for JsRecovery {
         path: &str,
         size: f64,
         blob_id: &str,
-        reservation: &JsValue,
+        reservation: &Self::Reservation,
     ) -> Result<Option<(String, JsBytes)>, JsValue> {
-        let sealed = wait(self.js.seal_file(path, size, blob_id, reservation)).await?;
-        if sealed.is_null() || sealed.is_undefined() {
+        let Some(native) = self.js.reader(size).await? else {
             return Ok(None);
-        }
+        };
+        reservation.retain(size * 2.0)?;
+        let sealed = wait(self.js.seal_file(path, size, blob_id, &native)).await?;
         Ok(Some((
             string(get(&sealed, "hash")?, "a file hash")?,
             bytes(get(&sealed, "encryptedBytes")?)?,
@@ -265,10 +271,10 @@ impl Host for JsRecovery {
         wait(self.js.cache(row)).await.map(drop)
     }
     async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.context.run(op).await.map(drop)
+        self.context.tables.run(op).await.map(drop)
     }
     async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
-        self.context.query(query).await
+        self.context.tables.query(query).await
     }
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
         self.js.conflict(encode(event)?)

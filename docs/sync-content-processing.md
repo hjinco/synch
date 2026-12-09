@@ -1,7 +1,5 @@
 # Sync content processing
 
-Last reviewed on 2026-12-04.
-
 This document describes how the sync client reads file content, computes
 SHA-256 hashes, and limits concurrent content work. The design keeps CPU
 concurrency and byte-based backpressure separate, while giving one
@@ -13,20 +11,24 @@ SyncRuntime a single content runtime shared by push and pull.
 flowchart TD
     engine[SyncRuntime] --> runtime[SyncContentRuntime]
     runtime --> pool[SHA-256 worker pool]
-    runtime --> budget[Bytes-in-flight budget]
+    runtime --> budget[Rust byte budget]
     engine --> reconcile[Local reconciliation]
     engine --> push[Push preparation]
     engine --> pull[Pull preparation and local merge]
     engine --> recorder[Event recording and version history]
     reconcile --> runtime
-    push --> runtime
-    pull --> runtime
+    push --> budget
+    pull --> budget
+    recovery[Journal recovery] --> budget
+    push --> pool
+    pull --> pool
     recorder --> runtime
 ~~~
 
-For one SyncRuntime, push and pull use the same SyncContentRuntime instance.
-That means they share both the SHA-256 worker pool and the byte budget; a
-pull-specific or push-specific hash pool is not created.
+Push, pull and journal recovery use the same [Rust reservation queue](../crates/sync-runtime/src/memory/admission.rs).
+They acquire, grow and release reservations directly. JavaScript callers
+such as local reconciliation join the same queue through Wasm. Dropping a
+pending Rust request removes it from the queue and lets the next file proceed.
 
 The runtime is defined in
 packages/sync-runtime/src/content/content-runtime.ts. Its default components
@@ -40,13 +42,14 @@ WebCrypto implementation otherwise.
 | `hash(bytes)` | Hash bytes that the caller must keep unchanged. | Copies the input before sending it to a worker. It does not create a byte-budget reservation. |
 | `hashAndReturnBytes(bytes)` | Hash bytes while continuing with the same byte buffer. | The browser worker may transfer an exact input buffer and return it with the digest. Callers should use the returned bytes and treat the input as consumed. |
 | `hashFile(path, size, readBytes)` | Compute only a digest. | Uses a reusable 4 MiB buffer for large desktop files and the supplied whole-file reader elsewhere. |
-| `readAndHash(size, readBytes)` | Read a local file and hash it. | Acquires `size` before invoking the reader and releases it after hashing succeeds or fails. |
-| `withReadBytes(size, readBytes, work)` | Read local bytes for a merge or conflict operation without necessarily hashing them. | Holds the reservation through the callback, then releases it in a `finally` path. |
+| `withReservation(size, work)` | Run host work under the shared budget. | Releases the reservation when the callback finishes or throws. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
-Use `hashFile` when only the digest is needed. Event recording uses
-`fileHash` to reserve the estimated input before locking paths and start
-the read inside the lock. Pull can charge an existing group reservation.
+Local reconciliation uses `hashFile` when only the digest is needed. Event
+recording reserves the estimated input before locking paths and starts the
+read inside the lock. Pull and recovery use
+[`read_for_merge`](../crates/sync-platform/src/content.rs) to charge whole-file
+reads against an existing reservation, including growth since the last stat.
 
 ## SHA-256 worker pool
 
@@ -114,7 +117,8 @@ the last consumer finishes.
 - A request larger than the limit is admitted exclusively when no other
   reservation is active. This prevents a single large file from waiting
   forever, while keeping it isolated from other reads.
-- Reservations are released in `finally`, including reader and hash errors.
+- Rust releases a reservation when its last owner drops it. Both Rust and
+  JavaScript callers can release it explicitly as soon as work finishes.
 - The queue admits requests in arrival order. An oversized waiter can
   therefore delay smaller files.
 - Each upload binding can retain up to 8 MiB of ciphertext for retries.

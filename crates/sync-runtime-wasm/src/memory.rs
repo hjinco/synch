@@ -1,10 +1,11 @@
-use js_sys::{Function, JsString, Promise, Uint8Array};
+use js_sys::{JsString, Promise, Uint8Array};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
 };
 use sync_runtime::memory;
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen(js_name = memoryBudget)]
 pub fn memory_budget(total: Option<f64>, mobile: bool) -> f64 {
@@ -25,55 +26,43 @@ pub fn should_stream(size: f64) -> bool {
     memory::should_stream(size)
 }
 
-struct Waiter {
-    resolve: Function,
-    reject: Function,
-}
+type Scope = (JsString, String);
 
-// Keep ciphertext in JS. The cache holds a handle and the original JS vault
-// identity. Blob IDs and authenticated metadata already come from Rust.
-type Shared = Rc<RefCell<memory::Budget<Waiter, (JsString, String), Uint8Array>>>;
-
-fn wake(budget: &Shared, ready: Vec<(Waiter, memory::Reservation)>) {
-    for (waiter, allocation) in ready {
-        let value = JsValue::from(ContentReservation {
-            held: Some((budget.clone(), allocation)),
-        });
-        let _ = waiter.resolve.call1(&JsValue::UNDEFINED, &value);
-    }
-}
-
+// Rust owns admission and cache policy. Ciphertext stays in JS.
 #[wasm_bindgen]
+#[derive(Clone)]
 pub struct ByteBudget {
-    inner: Shared,
-    disposed: OnceCell<JsValue>,
+    inner: memory::SharedBudget<Scope, Uint8Array>,
+    disposed: Rc<OnceCell<JsValue>>,
 }
 
 impl ByteBudget {
     fn check(&self) -> Result<(), JsValue> {
-        match self.disposed.get() {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
+        self.disposed.get().cloned().map_or(Ok(()), Err)
+    }
+
+    // Enqueue before returning. JS callers can inspect pressure immediately.
+    pub(crate) fn request(
+        &self,
+        bytes: f64,
+    ) -> impl Future<Output = Result<ContentReservation, JsValue>> + use<> {
+        let request = self
+            .check()
+            .and_then(|()| memory::Budget::request(&self.inner, bytes).map_err(invalid));
+        let disposed = self.disposed.clone();
+        async move {
+            request?
+                .await
+                .map(ContentReservation)
+                .ok_or_else(|| disposed.get().expect("cancelled budget").clone())
         }
     }
 
-    fn request(&self, bytes: f64) -> Promise {
-        if let Err(error) = self.check() {
-            return Promise::reject(&error);
-        }
-        Promise::new(&mut |resolve, reject| {
-            let waiter = Waiter {
-                resolve,
-                reject: reject.clone(),
-            };
-            let result = self.inner.borrow_mut().acquire(bytes, waiter);
-            match result {
-                Ok(ready) => wake(&self.inner, ready),
-                Err(message) => {
-                    let _ = reject.call1(&JsValue::UNDEFINED, &invalid(message));
-                }
-            }
-        })
+    pub(crate) fn exclusive(
+        &self,
+    ) -> impl Future<Output = Result<ContentReservation, JsValue>> + use<> {
+        let bytes = self.inner.borrow().exclusive_size();
+        self.request(bytes)
     }
 }
 
@@ -84,8 +73,12 @@ impl ByteBudget {
         let limit = limit.unwrap_or_else(|| memory::budget(None, false));
         Ok(Self {
             inner: Rc::new(RefCell::new(memory::Budget::new(limit).map_err(invalid)?)),
-            disposed: OnceCell::new(),
+            disposed: Rc::new(OnceCell::new()),
         })
+    }
+
+    pub fn share(&self) -> Self {
+        self.clone()
     }
 
     #[wasm_bindgen(getter, js_name = bytesInFlight)]
@@ -100,13 +93,14 @@ impl ByteBudget {
 
     #[wasm_bindgen(unchecked_return_type = "Promise<ContentReservation>")]
     pub fn reserve(&self, bytes: f64) -> Promise {
-        self.request(bytes)
+        let request = self.request(bytes);
+        future_to_promise(async move { request.await.map(Into::into) })
     }
 
     #[wasm_bindgen(js_name = reserveExclusive, unchecked_return_type = "Promise<ContentReservation>")]
     pub fn reserve_exclusive(&self) -> Promise {
-        let bytes = self.inner.borrow().exclusive_size();
-        self.request(bytes)
+        let request = self.exclusive();
+        future_to_promise(async move { request.await.map(Into::into) })
     }
 
     #[wasm_bindgen(js_name = createRetryCache)]
@@ -117,7 +111,7 @@ impl ByteBudget {
             .borrow_mut()
             .open_cache(memory::RETRY_CACHE_BYTES);
         Ok(RetryCache {
-            budget: self.inner.clone(),
+            budget: self.clone(),
             id,
         })
     }
@@ -128,47 +122,28 @@ impl ByteBudget {
         if self.disposed.set(reason.clone().into()).is_err() {
             return;
         }
-        let waiting = self.inner.borrow_mut().cancel();
-        for waiter in waiting {
-            let _ = waiter.reject.call1(&JsValue::UNDEFINED, &reason);
-        }
+        memory::Budget::cancel_pending(&self.inner);
     }
 }
 
 #[wasm_bindgen]
-pub struct ContentReservation {
-    held: Option<(Shared, memory::Reservation)>,
-}
-
-// wasm-bindgen also exposes free() and Symbol.dispose. Both must return the
-// allocation and wake waiters just like an explicit release.
-impl Drop for ContentReservation {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
+#[derive(Clone)]
+pub struct ContentReservation(Rc<memory::Lease<Scope, Uint8Array>>);
 
 #[wasm_bindgen]
 impl ContentReservation {
-    pub fn retain(&mut self, bytes: f64) -> Result<(), JsValue> {
-        let (budget, held) = self
-            .held
-            .as_mut()
-            .ok_or_else(|| invalid("Content reservation was released."))?;
-        budget.borrow_mut().retain(held, bytes).map_err(invalid)
+    pub fn retain(&self, bytes: f64) -> Result<(), JsValue> {
+        self.0.retain(bytes).map_err(invalid)
     }
 
-    pub fn release(&mut self) {
-        if let Some((budget, held)) = self.held.take() {
-            let ready = budget.borrow_mut().release(held);
-            wake(&budget, ready);
-        }
+    pub fn release(&self) {
+        self.0.release();
     }
 }
 
 #[wasm_bindgen]
 pub struct RetryCache {
-    budget: Shared,
+    budget: ByteBudget,
     id: memory::CacheId,
 }
 
@@ -183,14 +158,14 @@ impl RetryCache {
     }
 
     pub fn dispose(&self) {
-        self.budget.borrow_mut().close_cache(self.id);
+        self.budget.inner.borrow_mut().close_cache(self.id);
     }
 }
 
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct UploadCache {
-    budget: Shared,
+    pub(crate) budget: ByteBudget,
     id: memory::CacheId,
     vault: JsString,
 }
@@ -198,6 +173,7 @@ pub struct UploadCache {
 impl UploadCache {
     pub(crate) fn get(&self, id: &str, metadata: &str) -> Option<Uint8Array> {
         self.budget
+            .inner
             .borrow()
             .cached(self.id, id, &(self.vault.clone(), metadata.into()))
             .cloned()
@@ -205,7 +181,7 @@ impl UploadCache {
 
     pub(crate) fn put(&self, id: &str, metadata: &str, bytes: &Uint8Array) {
         let size = u64::from(bytes.byte_length());
-        self.budget.borrow_mut().cache(
+        self.budget.inner.borrow_mut().cache(
             self.id,
             id.into(),
             (self.vault.clone(), metadata.into()),
@@ -215,6 +191,6 @@ impl UploadCache {
     }
 
     pub(crate) fn forget(&self, id: &str) {
-        self.budget.borrow_mut().forget(self.id, id);
+        self.budget.inner.borrow_mut().forget(self.id, id);
     }
 }

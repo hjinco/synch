@@ -190,13 +190,9 @@ impl<H: Host> Payloads<H> {
     /// Reads a local file, charging its size and the merge working space.
     async fn read(&self, payload: &Payload<H>, path: &str) -> Result<H::Bytes, H::Error> {
         let size = self.host.size(path).await?;
-        self.host.retain(&payload.reservation, size * 8.0)?;
-        let bytes = self.host.read(path).await?;
-        let extra = bytes.len() as f64 - size;
-        if extra > 0.0 {
-            self.host.retain(&payload.reservation, extra * 8.0)?;
-        }
-        Ok(bytes)
+        self.host
+            .read_for_merge(path, size, &payload.reservation)
+            .await
     }
 
     /// Keeps the current bytes at `path` for a conflict copy at `destination`.

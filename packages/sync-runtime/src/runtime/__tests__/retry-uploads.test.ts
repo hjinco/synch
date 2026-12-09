@@ -13,6 +13,32 @@ import { createPushService, createPushSession, pushAcrossReconnects, TEST_VAULT_
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push retry uploads", () => {
+  it("cancels a Rust upload waiting behind a JavaScript reservation before reading the vault", async ({ store }) => {
+    const { bytes } = await arrangePendingUpsert(store);
+    const budget = createBytesInFlightBudget(4096);
+    const contentRuntime = createTestContentRuntime({ byteBudget: budget });
+    const readBytes = vi.fn(async () => bytes);
+    const service = createPushService(store, {
+      contentRuntime,
+      fileReader: { readBytes },
+      blobClient: { uploadBlob: async () => {} },
+    });
+    const held = await budget.reserveExclusive();
+    const reason = new Error("vault closed");
+    try {
+      const push = service.pushNow(createPushSession(accept));
+      await vi.waitFor(() => expect(budget.pendingReservations).toBe(1));
+      budget.dispose(reason);
+      await expect(push).rejects.toBe(reason);
+      expect(readBytes).not.toHaveBeenCalled();
+      expect(budget.pendingReservations).toBe(0);
+      expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ mutationId: "mutation-note" });
+    } finally {
+      held.release();
+    }
+    expect(budget.bytesInFlight).toBe(0);
+  });
+
   it("does not re-upload a blob after a failed commit", async () => {
     const { store, hash, blobId, bytes } = await arrangePendingUpsert();
     const uploadedBlobIds: string[] = [];

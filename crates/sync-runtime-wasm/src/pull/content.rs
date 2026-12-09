@@ -17,8 +17,6 @@ extern "C" {
     #[wasm_bindgen(extends = VaultFiles, extends = Files, typescript_type = "import('./host/downloads').ContentHost")]
     pub type ContentHost;
     #[wasm_bindgen(method, catch)]
-    fn reserve(this: &ContentHost, bytes: f64) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn download(this: &ContentHost, blob_id: &str, transfer: &JsValue) -> Result<Promise, JsValue>;
@@ -39,7 +37,7 @@ extern "C" {
 
 }
 
-pub type JsHost = Platform<ContentHost>;
+pub type JsHost = Platform<ContentHost, crate::memory::ByteBudget>;
 
 impl Host for JsHost {
     type Crypto = crypto::Host;
@@ -53,8 +51,8 @@ impl Host for JsHost {
     fn cipher(&self) -> &Cipher<crypto::Host> {
         self.cipher.inner()
     }
-    async fn reserve(&self, bytes: f64) -> Result<JsValue, JsValue> {
-        wait(self.js.reserve(bytes)).await
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
+        self.context.request(bytes).await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<JsValue, JsValue> {
         self.js.transfer(path, size)
@@ -110,9 +108,9 @@ impl PullContent {
     #[wasm_bindgen(constructor)]
     pub fn new(host: ContentHost, cipher: SyncCipher) -> Self {
         Self(Rc::new(Payloads::new(JsHost {
+            context: host.memory(),
             js: host,
             cipher,
-            context: (),
         })))
     }
 

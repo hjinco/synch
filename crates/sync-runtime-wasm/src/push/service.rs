@@ -73,8 +73,6 @@ extern "C" {
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn uploads(this: &Io) -> UploadHost;
-    #[wasm_bindgen(method,catch,js_name=memoryWaiting)]
-    fn pressure(this: &Io) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch, js_name=lookupMarkers)]
     async fn markers(this: &Io, ids: Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
@@ -315,7 +313,7 @@ impl QueueIo for Adapter<'_> {
             .should_yield_push(self.generation))
     }
     fn memory_waiting(&self) -> Result<bool, JsValue> {
-        self.io().pressure()
+        Ok(self.uploads.context.budget.pending() != 0)
     }
     async fn deferred(&self, id: &str) -> Result<bool, JsValue> {
         Ok(self.markers(&[id.to_owned()]).await?.first() == Some(&true))

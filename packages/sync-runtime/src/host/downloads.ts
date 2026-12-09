@@ -74,7 +74,7 @@ function contentHost(deps: PullDeps, store: SyncPullStore, vaultId: () => string
   const vault = deps.vaultAdapter;
   const runtime = deps.contentRuntime;
   return {
-    ...transfers(runtime, deps.diagnostics, "download"),
+    transfer: transfers(deps.diagnostics, "download"),
     ...vaultContent(runtime, vault, store),
     download: (blobId: string, transfer: Transfer) => deps.blobClient.downloadBlob(vaultId(), blobId, transfer, check),
     check,

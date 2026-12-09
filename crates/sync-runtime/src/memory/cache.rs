@@ -35,7 +35,7 @@ impl<K, V> Cache<K, V> {
     }
 }
 
-impl<W, K: PartialEq, V> Budget<W, K, V> {
+impl<K: PartialEq, V> Budget<K, V> {
     pub fn open_cache(&mut self, limit: u64) -> CacheId {
         let id = CacheId(self.next);
         self.next += 1;

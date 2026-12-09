@@ -1,123 +1,202 @@
 use super::*;
-use std::rc::Rc;
+use futures_util::FutureExt;
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
+};
 
-type Memory = Budget<u8, (&'static str, &'static str), Rc<u8>>;
-const SCOPE: (&str, &str) = ("vault", "metadata");
+type Scope = (&'static str, &'static str);
+type Memory = SharedBudget<Scope, Rc<u8>>;
+const SCOPE: Scope = ("vault", "metadata");
 
-fn acquire(b: &mut Memory, bytes: f64) -> Reservation {
-    let mut ready = b.acquire(bytes, 0).unwrap();
-    assert_eq!(ready.len(), 1);
-    ready.pop().unwrap().1
+fn memory() -> Memory {
+    Rc::new(RefCell::new(Budget::new(10.).unwrap()))
+}
+
+fn acquire(b: &Memory, bytes: f64) -> Rc<Lease<Scope, Rc<u8>>> {
+    Budget::request(b, bytes)
+        .unwrap()
+        .now_or_never()
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
 fn oversized_waiter_blocks_smaller_requests_even_with_a_zero_byte_holder() {
-    let mut b = Memory::new(10.).unwrap();
-    let held = acquire(&mut b, 0.);
-    assert!(b.acquire(11., 2).unwrap().is_empty());
-    assert!(b.acquire(1., 3).unwrap().is_empty());
-    assert!(b.acquire(f64::NAN, 4).is_err());
-    assert_eq!(b.pending(), 2);
-    let (id, large) = b.release(held).pop().unwrap();
-    assert_eq!(id, 2);
-    assert_eq!(b.reserved(), 11.);
-    let (id, small) = b.release(large).pop().unwrap();
-    assert_eq!(id, 3);
-    assert!(b.release(small).is_empty());
-    assert_eq!(b.reserved(), 0.);
+    let b = memory();
+    let held = acquire(&b, 0.);
+    let large = Budget::request(&b, 11.).unwrap();
+    let small = Budget::request(&b, 1.).unwrap();
+    assert!(Budget::request(&b, f64::NAN).is_err());
+    assert_eq!(b.borrow().pending(), 2);
+    held.release();
+    let large = large.now_or_never().unwrap().unwrap();
+    assert_eq!(b.borrow().reserved(), 11.);
+    assert_eq!(b.borrow().pending(), 1);
+    drop(large);
+    let small = small.now_or_never().unwrap().unwrap();
+    assert_eq!(b.borrow().reserved(), 1.);
+    drop(small);
+    assert_eq!(b.borrow().reserved(), 0.);
 }
 
 #[test]
-fn release_wakes_the_fitting_prefix_and_cancel_returns_only_waiters() {
-    let mut b = Memory::new(10.).unwrap();
-    let held = acquire(&mut b, 10.);
-    for id in 1..=5 {
-        assert!(b.acquire(3., id).unwrap().is_empty());
+fn release_wakes_the_fitting_prefix_and_disposal_cancels_only_waiters() {
+    let b = memory();
+    let held = acquire(&b, 10.);
+    let requests: Vec<_> = (0..5).map(|_| Budget::request(&b, 3.).unwrap()).collect();
+    held.release();
+    assert_eq!(b.borrow().pending(), 2);
+    Budget::cancel_pending(&b);
+    assert_eq!(b.borrow().reserved(), 9.);
+    for (i, request) in requests.into_iter().enumerate() {
+        assert_eq!(request.now_or_never().unwrap().is_some(), i < 3);
     }
-    let ready = b.release(held);
-    assert_eq!(
-        ready.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    assert_eq!(b.cancel(), [4, 5]);
-    assert_eq!(b.reserved(), 9.);
-    for (_, held) in ready {
-        assert!(b.release(held).is_empty());
+    assert_eq!(b.borrow().reserved(), 0.);
+}
+
+#[derive(Default)]
+struct Counter(AtomicUsize);
+impl Wake for Counter {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
-    assert_eq!(b.reserved(), 0.);
+}
+
+#[test]
+fn dropping_the_head_wakes_a_fitting_waiter_and_dropping_its_grant_returns_bytes() {
+    let b = memory();
+    let held = acquire(&b, 5.);
+    let large = Budget::request(&b, 11.).unwrap();
+    let mut small = Box::pin(Budget::request(&b, 5.).unwrap());
+    let wakes = Arc::new(Counter::default());
+    let waker = Waker::from(wakes.clone());
+    assert!(matches!(
+        small.as_mut().poll(&mut Context::from_waker(&waker)),
+        Poll::Pending
+    ));
+    drop(large);
+    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(b.borrow().reserved(), 10.);
+    drop(small);
+    assert_eq!(b.borrow().reserved(), 5.);
+    drop(held);
+    assert_eq!(b.borrow().reserved(), 0.);
+}
+
+#[test]
+fn clones_share_growth_and_release_once() {
+    let b = memory();
+    let held = acquire(&b, 5.);
+    let other = held.clone();
+    drop(held);
+    other.retain(8.).unwrap();
+    assert_eq!(b.borrow().reserved(), 8.);
+    let stale = other.clone();
+    other.release();
+    assert!(stale.retain(1.).is_err());
+    stale.release();
+    assert_eq!(b.borrow().reserved(), 0.);
 }
 
 #[test]
 fn retained_inputs_use_the_estimate_first_then_reclaim_idle_bytes_without_waiting() {
-    let mut b = Memory::new(10.).unwrap();
-    let cache = b.open_cache(8);
-    b.cache(cache, "a".into(), SCOPE, Rc::new(1), 4);
-    let mut held = acquire(&mut b, 6.);
-    b.retain(&mut held, 5.).unwrap();
-    assert!(b.retain(&mut held, 0.5).is_err());
-    assert!(b.retain(&mut held, f64::NAN).is_err());
-    assert_eq!(b.reserved(), 10.);
-    b.retain(&mut held, 6.).unwrap();
-    assert_eq!(b.reserved(), 11.);
-    assert!(b.cached(cache, "a", &SCOPE).is_none());
-    assert!(b.release(held).is_empty());
+    let b = memory();
+    let cache = b.borrow_mut().open_cache(8);
+    b.borrow_mut()
+        .cache(cache, "a".into(), SCOPE, Rc::new(1), 4);
+    let held = acquire(&b, 6.);
+    held.retain(5.).unwrap();
+    assert!(held.retain(0.5).is_err());
+    assert!(held.retain(f64::NAN).is_err());
+    assert_eq!(b.borrow().reserved(), 10.);
+    held.retain(6.).unwrap();
+    assert_eq!(b.borrow().reserved(), 11.);
+    assert!(b.borrow().cached(cache, "a", &SCOPE).is_none());
+    held.release();
 }
 
 #[test]
 fn cache_matches_binding_vault_and_metadata_and_keeps_the_original_handle() {
-    let mut b = Memory::new(10.).unwrap();
-    let a = b.open_cache(8);
-    let other = b.open_cache(8);
+    let b = memory();
+    let a = b.borrow_mut().open_cache(8);
+    let other = b.borrow_mut().open_cache(8);
     let bytes = Rc::new(1);
-    b.cache(a, "blob".into(), SCOPE, bytes.clone(), 4);
-    assert!(Rc::ptr_eq(b.cached(a, "blob", &SCOPE).unwrap(), &bytes));
-    assert!(b.cached(other, "blob", &SCOPE).is_none());
-    assert!(b.cached(a, "blob", &("other", "metadata")).is_none());
-    assert!(b.cached(a, "blob", &("vault", "changed")).is_none());
-    b.forget(a, "blob");
-    b.forget(a, "blob");
+    b.borrow_mut()
+        .cache(a, "blob".into(), SCOPE, bytes.clone(), 4);
+    assert!(Rc::ptr_eq(
+        b.borrow().cached(a, "blob", &SCOPE).unwrap(),
+        &bytes
+    ));
+    assert!(b.borrow().cached(other, "blob", &SCOPE).is_none());
+    assert!(
+        b.borrow()
+            .cached(a, "blob", &("other", "metadata"))
+            .is_none()
+    );
+    assert!(
+        b.borrow()
+            .cached(a, "blob", &("vault", "changed"))
+            .is_none()
+    );
+    b.borrow_mut().forget(a, "blob");
+    b.borrow_mut().forget(a, "blob");
     assert_eq!(Rc::strong_count(&bytes), 1);
-    assert_eq!(b.reserved(), 0.);
+    assert_eq!(b.borrow().reserved(), 0.);
 }
 
 #[test]
 fn active_work_reclaims_only_the_oldest_required_entries_across_bindings() {
-    let mut b = Memory::new(10.).unwrap();
-    let a = b.open_cache(8);
-    let other = b.open_cache(8);
-    b.cache(other, "blob".into(), SCOPE, Rc::new(1), 5);
-    b.cache(a, "blob".into(), SCOPE, Rc::new(2), 5);
-    let held = acquire(&mut b, 5.);
-    assert!(b.cached(other, "blob", &SCOPE).is_none());
-    assert!(b.cached(a, "blob", &SCOPE).is_some());
-    assert_eq!(b.reserved(), 10.);
-    assert!(b.acquire(20., 2).unwrap().is_empty());
-    assert_eq!(b.reserved(), 5.);
-    let large = b.release(held).pop().unwrap().1;
-    assert!(b.release(large).is_empty());
-    assert_eq!(b.reserved(), 0.);
+    let b = memory();
+    let a = b.borrow_mut().open_cache(8);
+    let other = b.borrow_mut().open_cache(8);
+    b.borrow_mut()
+        .cache(other, "blob".into(), SCOPE, Rc::new(1), 5);
+    b.borrow_mut().cache(a, "blob".into(), SCOPE, Rc::new(2), 5);
+    let held = acquire(&b, 5.);
+    assert!(b.borrow().cached(other, "blob", &SCOPE).is_none());
+    assert!(b.borrow().cached(a, "blob", &SCOPE).is_some());
+    assert_eq!(b.borrow().reserved(), 10.);
+    let large = Budget::request(&b, 20.).unwrap();
+    assert_eq!(b.borrow().reserved(), 5.);
+    held.release();
+    let large = large.now_or_never().unwrap().unwrap();
+    large.release();
+    assert_eq!(b.borrow().reserved(), 0.);
 }
 
 #[test]
 fn replacement_obeys_both_limits_and_never_waits_or_resurrects_a_closed_cache() {
-    let mut b = Memory::new(10.).unwrap();
-    let cache = b.open_cache(6);
-    b.cache(cache, "a".into(), SCOPE, Rc::new(1), 3);
-    b.cache(cache, "b".into(), SCOPE, Rc::new(2), 4);
-    assert!(b.cached(cache, "a", &SCOPE).is_none());
-    assert_eq!(b.reserved(), 4.);
-    b.cache(cache, "b".into(), SCOPE, Rc::new(3), 7);
-    assert_eq!(b.reserved(), 0.);
-    let held = acquire(&mut b, 9.);
-    b.cache(cache, "b".into(), SCOPE, Rc::new(4), 2);
-    assert_eq!(b.pending(), 0);
-    assert_eq!(b.reserved(), 9.);
-    b.acquire(2., 2).unwrap();
-    b.cache(cache, "b".into(), SCOPE, Rc::new(5), 1);
-    let next = b.release(held).pop().unwrap().1;
-    assert_eq!(b.reserved(), 2.);
-    assert!(b.release(next).is_empty());
-    b.close_cache(cache);
-    b.cache(cache, "b".into(), SCOPE, Rc::new(6), 1);
-    assert!(b.cached(cache, "b", &SCOPE).is_none());
+    let b = memory();
+    let cache = b.borrow_mut().open_cache(6);
+    b.borrow_mut()
+        .cache(cache, "a".into(), SCOPE, Rc::new(1), 3);
+    b.borrow_mut()
+        .cache(cache, "b".into(), SCOPE, Rc::new(2), 4);
+    assert!(b.borrow().cached(cache, "a", &SCOPE).is_none());
+    assert_eq!(b.borrow().reserved(), 4.);
+    b.borrow_mut()
+        .cache(cache, "b".into(), SCOPE, Rc::new(3), 7);
+    assert_eq!(b.borrow().reserved(), 0.);
+    let held = acquire(&b, 9.);
+    b.borrow_mut()
+        .cache(cache, "b".into(), SCOPE, Rc::new(4), 2);
+    assert_eq!(b.borrow().pending(), 0);
+    assert_eq!(b.borrow().reserved(), 9.);
+    let next = Budget::request(&b, 2.).unwrap();
+    b.borrow_mut()
+        .cache(cache, "b".into(), SCOPE, Rc::new(5), 1);
+    held.release();
+    let next = next.now_or_never().unwrap().unwrap();
+    assert_eq!(b.borrow().reserved(), 2.);
+    next.release();
+    b.borrow_mut().close_cache(cache);
+    b.borrow_mut()
+        .cache(cache, "b".into(), SCOPE, Rc::new(6), 1);
+    assert!(b.borrow().cached(cache, "b", &SCOPE).is_none());
 }

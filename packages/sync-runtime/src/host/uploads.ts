@@ -78,7 +78,7 @@ function uploadHost(deps: Run) {
     return host;
   };
   return {
-    ...transfers(runtime, deps.diagnostics, "upload"),
+    transfer: transfers(deps.diagnostics, "upload"),
     chunked: async (size: number) => await runtime.nativeReader(size) ? wasmRuntime().fileChunkBytes() : null,
     ...fileContent(runtime, fileReader),
     hashStream: async (path: string, size: number) => hashNativeFile(await native(size), path, size),
@@ -115,7 +115,6 @@ function createPushIO(deps: Run) {
     ...fileEvents(deps),
     stat: async (path: string) => await fileReader.statFile?.(path) ?? null,
     fileSize: async (path: string) => fileReader.getFileSize ? await fileReader.getFileSize(path) : null,
-    memoryWaiting: () => deps.contentRuntime.hasWaitingReservations,
     timer: (ms: number) => new Promise<void>(resolve => {
       const timer = timers.setTimeout(resolve, ms);
       cancelTimer = () => { timers.clearTimeout(timer); resolve(); };
