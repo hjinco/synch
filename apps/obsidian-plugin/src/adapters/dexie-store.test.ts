@@ -92,6 +92,18 @@ describe("DexieSyncStore", () => {
     expect(await store.countSyncProgress()).toEqual({ completedEntries: 0, totalEntries: 1 });
   });
 
+  it("rolls back the remote path change when the deferred marker cannot be stored", async () => {
+    const store = await openTestStore();
+    const entry = storedEntry({ entryId: "original", path: "a.md", revision: 1 });
+    await store.upsertEntry(entry);
+    const before = await getEntryStateById(store, entry.entryId);
+    // IndexedDB cannot clone a function. Fail the final write after the entry decision.
+    const marker = { entryId: entry.entryId, path: "Archive/a.md", revision: 2, invalid: () => {} };
+    await expect(store.deferredFiles!.put([marker])).rejects.toMatchObject({ name: "DataCloneError" });
+    expect(await getEntryStateById(store, entry.entryId)).toEqual(before);
+    expect(await store.deferredFiles!.list()).toEqual([]);
+  });
+
   it("releases a deferred move's remote path while preserving an offline local rename", async () => {
     const store = await openTestStore();
     const original = {

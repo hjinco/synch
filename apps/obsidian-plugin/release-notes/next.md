@@ -4,6 +4,7 @@
 
 ## Changed
 
+- When you close the plugin, Synch cancels queued file transfers immediately and waits for transfers already in progress.
 - Synch rejects paths with malformed Unicode so they cannot be mistaken for a different file.
 - You can now connect a personal vault that already contains files without an extra confirmation.
 - Sync uses less memory when a note has too many lines to merge automatically.

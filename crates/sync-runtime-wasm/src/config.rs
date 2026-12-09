@@ -77,6 +77,7 @@ impl Vault for Adapter {
             }
         };
         let fetch = crate::blob::JsFetch {
+            transfers: self.runtime.transfers.clone(),
             js,
             authorization,
             cipher,

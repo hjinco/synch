@@ -73,35 +73,21 @@ export abstract class EntryStore implements SyncEntryTables {
 
 /** Answers `input` from a store's records. */
 export async function queryEntries<T>(tables: SyncEntryTables, input: EntryQueryInput): Promise<T> {
-  const query = new (wasmRuntime().EntryQuery)(input);
-  try {
-    return query.answer(await tables.readEntries(query.lookups())) as T;
-  } finally {
-    query.free();
-  }
+  return wasmRuntime().queryEntries(tables, input) as Promise<T>;
 }
 
 /** Runs one entry operation in a store transaction. The host keeps blob bytes. Rust selects which ones to write. */
 export async function runEntryOp(
   tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = [],
 ): Promise<boolean> {
-  const plan = new (wasmRuntime().EntryPlan)(op);
-  try {
-    return await tables.transactEntries(plan.reads(), (entries, hashes) => {
-      const writes = plan.decide(entries, hashes);
-      return writes && { ...writes, blobs: writes.blobs.map(index => toBlobRecord(blobs[index]!)) };
-    });
-  } finally {
-    plan.free();
-  }
+  return wasmRuntime().runEntryOp(tables, op, index => {
+    const blob = blobs[index];
+    if (!blob) throw new Error("Missing transaction blob");
+    return toBlobRecord(blob);
+  });
 }
 
 /** Sync progress over records, for stores that recount them. */
 export function countEntryProgress(records: EntryRecord[]): SyncProgressCounts {
-  const query = new (wasmRuntime().EntryQuery)("progress");
-  try {
-    return query.answer([records]) as SyncProgressCounts;
-  } finally {
-    query.free();
-  }
+  return wasmRuntime().countEntryProgress(records);
 }

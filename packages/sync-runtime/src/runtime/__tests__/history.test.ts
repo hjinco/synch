@@ -219,6 +219,71 @@ describe("Version history", () => {
     ]);
   });
 
+  it("cancels waiting previews on disposal and joins admitted downloads", async ({ store }) => {
+    await store.upsertEntry(activeEntry);
+    const version = await createEntryVersion();
+    const blobs = await encryptedBlobs({ "blob-old": "old body" });
+    const release = createDeferred();
+    const downloadBlob = vi.fn(async (vault: string, id: string) => {
+      await release.promise;
+      return blobs.downloadBlob(vault, id);
+    });
+    const service = createService(store, { blobClient: { downloadBlob } });
+    const jobs = Array.from({ length: 9 }, () => service.previewEntryVersionForPath("Folder/active.md", version));
+    const results = Promise.allSettled(jobs);
+    try {
+      await vi.waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(8));
+      const closing = service.dispose();
+      expect(service.dispose()).toBe(closing);
+      const drained = vi.fn();
+      void closing.then(drained);
+      await expect(Promise.race(jobs)).rejects.toThrow(/closed|disposed/);
+      expect(drained).not.toHaveBeenCalled();
+      release.resolve();
+      await closing;
+      const settled = await results;
+      expect(settled.filter(job => job.status === "fulfilled")).toHaveLength(8);
+      expect(downloadBlob).toHaveBeenCalledTimes(8);
+      expect(drained).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await results;
+    }
+  });
+
+  it.for([
+    { error: Object.assign(new Error("busy"), { status: 503 }), reduced: true },
+    { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), reduced: true },
+    { error: new SyntaxError("bad response"), reduced: false },
+  ])("preserves the download error and adjusts admission for $error", async ({ error, reduced }, { store }) => {
+    await store.upsertEntry(activeEntry);
+    const version = await createEntryVersion();
+    const bytes = await (await encryptedBlobs({ "blob-old": "old body" })).downloadBlob("v", "blob-old");
+    const pending = Array.from({ length: 9 }, () => createDeferred<Uint8Array>());
+    let started = 0;
+    const service = createService(store, { blobClient: { downloadBlob: () => pending[started++]!.promise } });
+    const jobs = Array.from({ length: 9 }, () => service.previewEntryVersionForPath("Folder/active.md", version));
+    let completed = 0;
+    const results = Promise.allSettled(jobs.map(job => job.finally(() => { completed++; })));
+    try {
+      await vi.waitFor(() => expect(started).toBe(8));
+      pending[0]!.reject(error);
+      await expect(Promise.race(jobs)).rejects.toBe(error);
+      for (const job of pending.slice(1, 4)) job.resolve(bytes);
+      if (!reduced) await vi.waitFor(() => expect(started).toBe(9));
+      else {
+        // Four downloads remain active at the reduced limit.
+        await vi.waitFor(() => expect(completed).toBe(4));
+        expect(started).toBe(8);
+        pending[4]!.resolve(bytes);
+        await vi.waitFor(() => expect(started).toBe(9));
+      }
+    } finally {
+      for (const job of pending) job.resolve(bytes);
+      await results;
+    }
+  });
+
   it("previews an active upsert version as verified text", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const body = "old body\nwith two lines";

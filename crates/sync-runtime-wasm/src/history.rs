@@ -218,7 +218,7 @@ struct DeletedPage<T> {
     next_before: Option<DeletedCursor>,
 }
 
-async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
+async fn render(run: &Run, io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
     let Preview::Download {
         path,
         reason,
@@ -231,6 +231,7 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
     };
     let js = io.host.blobs();
     let fetch = crate::blob::JsFetch {
+        transfers: run.transfers.clone(),
         cipher: io.cipher()?,
         authorization: js.authorize()?,
         js,
@@ -301,6 +302,7 @@ impl SyncRuntime {
         let io = run.io.history();
         let entry = active(io.store(&run)?.entry(&path).await?).map_err(Error::new)?;
         render(
+            &run,
             &io,
             preview(&io, &entry.entry_id, Some(decode(version)?), path).await?,
         )
@@ -315,7 +317,7 @@ impl SyncRuntime {
             let version = run
                 .with_session(async |session| latest(&session, &id).await)
                 .await?;
-            render(&io, preview(&io, &id, version, fallback).await?).await
+            render(&run, &io, preview(&io, &id, version, fallback).await?).await
         })
     }
 

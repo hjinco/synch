@@ -63,18 +63,13 @@ export interface EntryReads {
   blobs: string[];
 }
 
-/** Rust's decision. `blobs` indexes the blobs supplied with the operation. */
-export interface PlannedEntryWrites {
+/** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
+export interface EntryWrites {
   remove: string[];
   put: EntryRecord[];
-  blobs: number[];
+  blobs: BlobRecord[];
   /** Change in sync progress counts, for stores that cache them. */
   progress: SyncProgressCounts;
-}
-
-/** Delete `remove`, then put `put` and `blobs`. A record may be in both when it releases a unique path. */
-export interface EntryWrites extends Omit<PlannedEntryWrites, "blobs"> {
-  blobs: BlobRecord[];
 }
 
 export type EntryOp =

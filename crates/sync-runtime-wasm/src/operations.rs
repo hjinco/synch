@@ -47,6 +47,7 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
+            transfers: Default::default(),
             resources: Default::default(),
             connections: Default::default(),
             engine: engine.clone(),

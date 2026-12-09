@@ -51,6 +51,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) transfers: crate::transfer::BlobTransfers,
     pub(crate) resources:
         Rc<sync_runtime::operations::SessionResources<crate::memory::RetryCache, Promise>>,
     pub(crate) connections: Rc<crate::connection::Lifetimes>,

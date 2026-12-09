@@ -4,17 +4,9 @@
 mod queue;
 pub use queue::{Direction, Transfers};
 
-pub fn download_succeeded(status: u16) -> bool {
-    (200..300).contains(&status)
-}
-
-/// An existing blob is a successful upload with no new bytes transferred.
-pub fn uploaded_bytes(status: u16, size: f64) -> Option<f64> {
-    match status {
-        200..=299 => Some(size),
-        409 => Some(0.0),
-        _ => None,
-    }
+/// A duplicate upload needs no retry and contributes no new bytes to throughput.
+pub fn rejected_upload_bytes(status: u16) -> Option<f64> {
+    (status == 409).then_some(0.)
 }
 
 pub fn congested(status: Option<u16>, name: Option<&str>, code: Option<&str>) -> bool {

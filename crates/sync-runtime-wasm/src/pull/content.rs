@@ -16,6 +16,7 @@ use crate::crypto::{self, JsBytes, SyncCipher};
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(extends = VaultFiles, extends = Files)]
+    #[derive(Clone)]
     pub type ContentHost;
     #[wasm_bindgen(method, catch)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
@@ -25,7 +26,6 @@ extern "C" {
         vault: &str,
         check: &js_sys::Function,
         blob_id: &str,
-        transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=getBlob)]
     pub(crate) fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
@@ -76,18 +76,19 @@ impl Host for JsHost {
     async fn download(&self, blob_id: &str, transfer: &JsValue) -> Result<JsBytes, JsValue> {
         self.check()?;
         let policy = self.context.policy.clone();
-        let check = Closure::wrap(
-            Box::new(move || policy.check("pull")) as Box<dyn Fn() -> Result<(), JsValue>>
-        );
-        bytes(
-            wait(self.js.download(
-                &self.context.vault,
-                check.as_ref().unchecked_ref(),
-                blob_id,
-                transfer,
-            ))
-            .await?,
-        )
+        let transfers = policy.host.transfers.clone();
+        let js = self.js.clone();
+        let vault = self.context.vault.clone();
+        let id = blob_id.to_owned();
+        let log = transfer.clone().unchecked_into::<Transfer>();
+        transfers
+            .download(Some(log), async move {
+                let check =
+                    Closure::wrap(Box::new(move || policy.check("pull"))
+                        as Box<dyn Fn() -> Result<(), JsValue>>);
+                wait(js.download(&vault, check.as_ref().unchecked_ref(), &id)).await
+            })
+            .await
     }
     fn check(&self) -> Result<(), JsValue> {
         self.context.policy.check("pull")

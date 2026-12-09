@@ -85,15 +85,9 @@ fn request_frame(request: Request, id: &str, input: &JsValue) -> Result<Object, 
     Ok(obj)
 }
 
-// A WebSocket may reply inside send(). Store the result until the Rust caller
-// polls, and wake outside the borrow so callbacks can re-enter the session.
-#[derive(Default)]
-struct Reply {
-    result: Option<Result<JsValue, JsValue>>,
-    waiter: Option<std::task::Waker>,
-}
+use crate::reply::Reply;
 struct Pending {
-    reply: Option<Rc<RefCell<Reply>>>,
+    reply: Option<Rc<Reply<Result<JsValue, JsValue>>>>,
     cancel: Option<Function>,
 }
 impl Pending {
@@ -103,14 +97,7 @@ impl Pending {
             .map(|f| f.call0(&JsValue::UNDEFINED))
             .transpose();
         if let Some(reply) = self.reply {
-            let waiter = {
-                let mut reply = reply.borrow_mut();
-                reply.result = Some(result);
-                reply.waiter.take()
-            };
-            if let Some(w) = waiter {
-                w.wake();
-            }
+            reply.settle(result);
         }
         cancelled.map(drop)
     }
@@ -174,25 +161,15 @@ impl RealtimeSession {
         request: Request,
         input: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let reply = Rc::new(RefCell::new(Reply::default()));
+        let reply = Rc::new(Reply::default());
         self.send_request(request, &input, Some(reply.clone()))?;
-        std::future::poll_fn(|cx| {
-            let mut reply = reply.borrow_mut();
-            match reply.result.take() {
-                Some(result) => std::task::Poll::Ready(result),
-                None => {
-                    reply.waiter = Some(cx.waker().clone());
-                    std::task::Poll::Pending
-                }
-            }
-        })
-        .await
+        reply.wait().await
     }
     fn send_request(
         &self,
         request: Request,
         input: &JsValue,
-        reply: Option<Rc<RefCell<Reply>>>,
+        reply: Option<Rc<Reply<Result<JsValue, JsValue>>>>,
     ) -> Result<(), JsValue> {
         let io = if request == Request::Hello {
             self.0.socket.borrow().clone()?.io.clone()

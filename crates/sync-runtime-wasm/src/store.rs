@@ -12,6 +12,10 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    type ReadPromise;
+    #[wasm_bindgen(method,catch,js_name=then)]
+    fn answer(this: &ReadPromise, callback: js_sys::Function) -> Result<Promise, JsValue>;
+
     /// A host store. Rust reads and writes its records directly.
     #[wasm_bindgen(typescript_type = "import('./store/ports').SyncEntryTables")]
     #[derive(Clone)]
@@ -50,7 +54,10 @@ impl store::Tables for Tables {
         decode(JsFuture::from(promise).await.map_err(Failure)?).map_err(Failure)
     }
     async fn transact(&self, plan: Plan) -> Result<bool, Failure> {
-        self.transact_with(plan, Vec::new()).await
+        self.transact_with(plan, |_| {
+            Err(js_sys::Error::new("Missing transaction blob").into())
+        })
+        .await
     }
 }
 
@@ -77,10 +84,16 @@ fn blob_record(blob: &JsValue) -> Result<JsValue, JsValue> {
     Ok(record.into())
 }
 
+type Decision = Closure<dyn FnMut(JsValue, JsValue) -> Result<JsValue, JsValue>>;
+
 impl Tables {
-    /// `blobs` are host blob rows. The plan selects which to write by index.
-    async fn transact_with(&self, plan: Plan, blobs: Vec<JsValue>) -> Result<bool, Failure> {
-        let reads = encode(&plan.reads()).map_err(Failure)?;
+    /// Resolve only the blob indexes selected by the transaction decision.
+    fn begin_transaction(
+        &self,
+        plan: Plan,
+        record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
+    ) -> Result<(Promise, Decision), JsValue> {
+        let reads = encode(&plan.reads())?;
         // The host calls this once, synchronously, inside its transaction.
         let decide = Closure::once(
             move |entries: JsValue, hashes: JsValue| -> Result<JsValue, JsValue> {
@@ -92,19 +105,23 @@ impl Tables {
                 };
                 let selected = Array::new();
                 for index in &writes.blobs {
-                    let blob = blobs
-                        .get(*index)
-                        .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?;
-                    selected.push(&blob_record(blob)?);
+                    selected.push(&record(*index)?);
                 }
                 let value = encode(&writes)?;
                 js_sys::Reflect::set(&value, &"blobs".into(), &selected)?;
                 Ok(value)
             },
         );
-        let promise = self
-            .transact_entries(reads, decide.as_ref().unchecked_ref())
-            .map_err(Failure)?;
+        let promise = self.transact_entries(reads, decide.as_ref().unchecked_ref())?;
+        Ok((promise, decide))
+    }
+
+    async fn transact_with(
+        &self,
+        plan: Plan,
+        record: impl Fn(usize) -> Result<JsValue, JsValue> + 'static,
+    ) -> Result<bool, Failure> {
+        let (promise, _decision) = self.begin_transaction(plan, record)?;
         let written = JsFuture::from(promise).await.map_err(Failure)?;
         Ok(written.as_bool().unwrap_or(false))
     }
@@ -118,9 +135,15 @@ impl Tables {
         store::run(self, op).await.map_err(|Failure(error)| error)
     }
     pub(crate) async fn run_with(&self, op: Op, blobs: Vec<JsValue>) -> Result<bool, JsValue> {
-        self.transact_with(Plan::new(op), blobs)
-            .await
-            .map_err(|Failure(error)| error)
+        self.transact_with(Plan::new(op), move |index| {
+            blob_record(
+                blobs
+                    .get(index)
+                    .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?,
+            )
+        })
+        .await
+        .map_err(|Failure(error)| error)
     }
 }
 
@@ -128,65 +151,49 @@ fn invalid(error: sync_runtime::store::Invalid) -> JsValue {
     js_sys::Error::new(&error.0).into()
 }
 
-#[wasm_bindgen]
-pub struct EntryPlan(Plan);
-
-#[wasm_bindgen]
-impl EntryPlan {
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryOp")] op: JsValue,
-    ) -> Result<EntryPlan, JsValue> {
-        Ok(Self(Plan::new(decode(op)?)))
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').EntryReads")]
-    pub fn reads(&self) -> Result<JsValue, JsValue> {
-        encode(&self.0.reads())
-    }
-
-    /// `null` means write nothing.
-    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').PlannedEntryWrites | null")]
-    pub fn decide(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[][]")]
-        entries: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "(string | null)[]")] blob_hashes: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        let writes = self
-            .0
-            .decide(decode(entries)?, decode(blob_hashes)?)
-            .map_err(invalid)?;
-        encode(&writes)
-    }
+// Keep the database promise chain in the host. Resuming through the Wasm
+// executor can let IndexedDB commit an enclosing Dexie transaction early.
+// The host owns these single-use callbacks, including when a read rejects.
+#[wasm_bindgen(js_name=queryEntries,unchecked_return_type="Promise<unknown>")]
+pub fn query_entries(
+    tables: Tables,
+    #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryQueryInput")]
+    query: JsValue,
+) -> Result<Promise, JsValue> {
+    let query: Query = decode(query)?;
+    let rows = tables.read_entries(encode(&query.lookups())?)?;
+    let answer =
+        Closure::once(move |rows: JsValue| encode(&query.answer(decode(rows)?).map_err(invalid)?));
+    rows.unchecked_ref::<ReadPromise>()
+        .answer(answer.into_js_value().unchecked_into())
 }
 
-#[wasm_bindgen]
-pub struct EntryQuery(Query);
+#[wasm_bindgen(js_name=runEntryOp,unchecked_return_type="Promise<boolean>")]
+pub fn run_entry_op(
+    tables: Tables,
+    #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryOp")] op: JsValue,
+    #[wasm_bindgen(
+        unchecked_param_type = "(index: number) => import('./store/entry-record').BlobRecord"
+    )]
+    blob_at: js_sys::Function,
+) -> Result<Promise, JsValue> {
+    let (promise, decision) = tables.begin_transaction(Plan::new(decode(op)?), move |index| {
+        blob_at.call1(&JsValue::UNDEFINED, &JsValue::from_f64(index as f64))
+    })?;
+    drop(decision.into_js_value());
+    Ok(promise)
+}
 
-#[wasm_bindgen]
-impl EntryQuery {
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryQueryInput")]
-        query: JsValue,
-    ) -> Result<EntryQuery, JsValue> {
-        Ok(Self(decode(query)?))
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "import('./store/ports').EntryLookup[]")]
-    pub fn lookups(&self) -> Result<JsValue, JsValue> {
-        encode(&self.0.lookups())
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "unknown")]
-    pub fn answer(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[][]")]
-        rows: JsValue,
-    ) -> Result<JsValue, JsValue> {
-        encode(&self.0.answer(decode(rows)?).map_err(invalid)?)
-    }
+#[wasm_bindgen(js_name=countEntryProgress,unchecked_return_type="import('./store/records').SyncProgressCounts")]
+pub fn count_entry_progress(
+    #[wasm_bindgen(unchecked_param_type = "import('./store/entry-record').EntryRecord[]")]
+    rows: JsValue,
+) -> Result<JsValue, JsValue> {
+    encode(
+        &Query::Progress
+            .answer(vec![decode(rows)?])
+            .map_err(invalid)?,
+    )
 }
 
 #[wasm_bindgen]

@@ -1,48 +1,36 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
 import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
-import { wasmRuntime } from "../../wasm";
-import type { TransferLog } from "../../diagnostics/types";
 
 function blobPath(vaultId: string, blobId: string): string {
   return `/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
 }
 
-export class SyncBlobClient {
-  private readonly transfers = new (wasmRuntime().BlobTransfers)(transferError);
+function successful(status: number) {
+  return Number.isInteger(status) && status >= 200 && status < 300;
+}
 
+/** Authenticated HTTP only. Rust admits requests and handles duplicate uploads. */
+export class SyncBlobClient {
   constructor(private readonly requestClient: AuthorizedRequests) {}
 
-  dispose(): Promise<void> {
-    return this.transfers.dispose();
-  }
-
-  uploadBlob(
-    vaultId: string,
-    blobId: string,
-    bytes: Uint8Array,
-    transfer?: TransferLog,
-    beforeRequest?: () => void,
-  ): Promise<void> {
-    return this.transfers.upload(bytes.byteLength, () => this.requestClient.request({
+  async uploadBlob(vaultId: string, blobId: string, bytes: Uint8Array, beforeRequest?: () => void): Promise<void> {
+    const response = await this.requestClient.request({
       beforeRequest,
       path: blobPath(vaultId, blobId),
       method: "PUT",
       body: toArrayBuffer(bytes),
       headers: { "x-blob-size": String(bytes.byteLength) },
-    }), transfer);
+    });
+    if (!successful(response.status)) throw transferError("upload", response);
   }
 
-  downloadBlob(
-    vaultId: string,
-    blobId: string,
-    transfer?: TransferLog,
-    beforeRequest?: () => void,
-  ): Promise<Uint8Array> {
-    return this.transfers.download(() => this.requestClient.request({
-      beforeRequest,
-      path: blobPath(vaultId, blobId),
-    }), transfer);
+  async downloadBlob(vaultId: string, blobId: string, beforeRequest?: () => void): Promise<Uint8Array> {
+    const response = await this.requestClient.request({ beforeRequest, path: blobPath(vaultId, blobId) });
+    if (!successful(response.status)) throw transferError("download", response);
+    const buffer = response.arrayBuffer;
+    if (!(buffer instanceof ArrayBuffer)) throw new Error("blob download response did not include an ArrayBuffer body");
+    return new Uint8Array(buffer);
   }
 }
 

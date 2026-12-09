@@ -14,7 +14,6 @@ import { fileContent, pathAccess, transfers } from "./files";
 import { mutationIO } from "./local";
 
 type Operation = PendingMutationRow["op"];
-type Transfer = import("../diagnostics/types").TransferLog;
 
 /** Vault, session and diagnostic primitives for push. Rust holds every file and upload. */
 export type PushIO = ReturnType<typeof pushHost>;
@@ -88,9 +87,9 @@ export function pushHost(deps: PushDeps) {
     },
     transfer: transfers(deps.diagnostics, "upload"),
     ...fileContent(deps.contentRuntime, fileReader),
-    async upload(vaultId: string, beforeRequest: () => void, blobId: string, bytes: Uint8Array, transfer: Transfer) {
+    async upload(vaultId: string, beforeRequest: () => void, blobId: string, bytes: Uint8Array) {
       try {
-        await deps.blobClient.uploadBlob(vaultId, blobId, bytes, transfer, beforeRequest);
+        await deps.blobClient.uploadBlob(vaultId, blobId, bytes, beforeRequest);
       } catch (error) {
         if (error instanceof SyncBlobUploadError) return error;
         throw error;

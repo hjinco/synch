@@ -134,7 +134,7 @@ describe("device file selection", () => {
     const send = vi.spyOn(realtime, "commitMutations");
     const onError = vi.fn();
     const loop = push().openLoop(realtime, { onError });
-    uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, _log, beforeRequest) => {
+    uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
       beforeRequest!();
       loop.detachStore();
       loop.setStore(store);
@@ -160,7 +160,7 @@ describe("device file selection", () => {
     const remote = await commit("note.md", "x", 1, 1, "remote");
     const onError = vi.fn();
     const loop = pull().openLoop(session(1, [remote]), { onError });
-    download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
+    download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
       beforeRequest!();
       loop.detachStore();
       loop.setStore(store);
@@ -190,7 +190,7 @@ describe("device file selection", () => {
     const realtime = session(0);
     const send = vi.spyOn(realtime, "commitMutations");
     await expectRulesRetry(push(), realtime, runtime => {
-      uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, _log, beforeRequest) => {
+      uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
         beforeRequest!();
         fileRules.includePdf = true;
         runtime.invalidateDeviceFileRules();
@@ -324,7 +324,7 @@ describe("device file selection", () => {
     fileRules.includePdf = true;
     const service = pull();
     const pdf = await commit("paper.pdf", "x", 1, 1, "remote");
-    download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
+    download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
       beforeRequest!();
       fileRules.includePdf = false;
       loop.invalidateDeviceFileRules();

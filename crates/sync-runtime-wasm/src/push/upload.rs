@@ -22,7 +22,6 @@ extern "C" {
         check: &js_sys::Function,
         blob_id: &str,
         bytes: &Uint8Array,
-        transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
 }
 
@@ -93,25 +92,26 @@ impl Host for JsUploads {
     ) -> Result<Uploaded, JsValue> {
         self.context.policy.upload(path)?;
         let policy = self.context.policy.clone();
+        let transfers = policy.host.transfers.clone();
+        let js = self.js.clone();
+        let vault = self.context.vault.clone();
         let path = path.to_owned();
-        let check = Closure::wrap(
-            Box::new(move || policy.upload(&path)) as Box<dyn Fn() -> Result<(), JsValue>>
-        );
-        let failure = wait(self.js.upload(
-            &self.context.vault,
-            check.as_ref().unchecked_ref(),
-            blob_id,
-            &bytes.0,
-            transfer,
-        ))
-        .await?;
-        if failure.is_undefined() {
+        let id = blob_id.to_owned();
+        let size = f64::from(bytes.0.byte_length());
+        let bytes = bytes.0.clone();
+        let log = transfer.clone().unchecked_into::<Transfer>();
+        let result = transfers
+            .upload(log, size, async move {
+                let check =
+                    Closure::wrap(Box::new(move || policy.upload(&path))
+                        as Box<dyn Fn() -> Result<(), JsValue>>);
+                wait(js.upload(&vault, check.as_ref().unchecked_ref(), &id, &bytes)).await
+            })
+            .await;
+        let Some(failure) = result? else {
             return Ok(Uploaded::Ready);
-        }
-        let Some(status) = get(&failure, "status")?
-            .as_f64()
-            .and_then(crate::transfer::status_code)
-        else {
+        };
+        let Some(status) = crate::transfer::status(&failure) else {
             return Err(failure);
         };
         let code = get(&failure, "code")?.as_string().unwrap_or_default();

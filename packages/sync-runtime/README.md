@@ -58,10 +58,15 @@ Before admitting uploads, Rust checks that the store returned one deferred
 file result per requested ID. A count mismatch leaves that batch pending.
 
 TypeScript supplies vault access, storage, cryptography, networking and UI
-callbacks. Rust queues uploads and downloads independently and adjusts
-concurrency from completed requests. The Wasm adapter checks HTTP status and
-download bodies before recording success. TypeScript builds the HTTP request
-and maps server errors to the existing JavaScript error types.
+callbacks. Each Rust runtime shares its transfer queues across push, pull,
+history previews and vault configuration. Uploads and downloads have independent
+limits that adapt to completed requests. TypeScript sends authenticated HTTP
+requests, checks status and response buffers, and builds host errors. Rust
+handles duplicate uploads, quota failures, retries and transfer diagnostics.
+
+Rust also owns entry queries and write plans. The host reads its indexes and
+calls the Rust write decision synchronously inside the database transaction.
+Obsidian can recount progress from records without opening another transaction.
 
 Rust publishes progress for the first active push or pull. Once all work
 finishes, it publishes counts from the attached store and ignores stale reads.

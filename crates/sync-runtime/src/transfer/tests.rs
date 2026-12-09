@@ -168,12 +168,8 @@ fn only_busy_successes_count_and_both_window_thresholds_must_be_met() {
 
 #[test]
 fn duplicate_uploads_succeed_without_counting_transferred_bytes() {
-    assert_eq!(uploaded_bytes(201, 50.0), Some(50.0));
-    assert_eq!(uploaded_bytes(409, 50.0), Some(0.0));
-    assert_eq!(uploaded_bytes(413, 50.0), None);
-    assert!(!download_succeeded(409));
-    assert!(download_succeeded(206));
-    assert!(!download_succeeded(300));
+    assert_eq!(rejected_upload_bytes(409), Some(0.));
+    assert_eq!(rejected_upload_bytes(413), None);
 }
 
 #[test]

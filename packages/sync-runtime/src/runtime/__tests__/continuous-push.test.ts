@@ -183,7 +183,8 @@ describe("continuous push", () => {
       loop.notifyLocalChange();
       const drain = loop.flushDebouncedPushAndWaitForInFlight();
       try {
-        await vi.waitFor(() => expect(started).toBe(12));
+        // Twelve files can be prepared, but only eight HTTP requests start initially.
+        await vi.waitFor(() => expect(started).toBe(8));
         if (action === "pull") loop.requestPull();
         else loop.stopAutoSync();
         expect(pulled).toBe(false);

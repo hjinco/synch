@@ -132,11 +132,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
       });
     },
     async release() {
-      try {
-        await blobClient.dispose();
-      } finally {
-        if (ownsContent) await content.dispose();
-      }
+      if (ownsContent) await content.dispose();
     },
   };
   const { SyncRuntime } = wasmRuntime();

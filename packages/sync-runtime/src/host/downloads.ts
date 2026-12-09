@@ -57,8 +57,8 @@ function pullWrites(deps: PullDeps, { writes, paths }: VaultIO) {
 export function pullHost(deps: PullDeps, io = vaultIO(deps)) {
   const vault = deps.vaultAdapter;
   const files = {
-    download(vaultId: string, beforeRequest: () => void, id: string, log: Transfer) {
-      return deps.blobClient.downloadBlob(vaultId, id, log, beforeRequest);
+    download(vaultId: string, beforeRequest: () => void, id: string) {
+      return deps.blobClient.downloadBlob(vaultId, id, beforeRequest);
     },
     ...io.content,
     transfer: transfers(deps.diagnostics, "download"),

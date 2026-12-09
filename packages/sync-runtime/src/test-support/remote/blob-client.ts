@@ -1,6 +1,5 @@
 import { hashBytes } from "../../content/content";
 import { encryptSyncBlob } from "../../crypto/crypto";
-import type { FileTransferLog } from "../../diagnostics/file-transfer";
 import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { TEST_VAULT_KEY } from "../fixtures/sync";
 
@@ -8,14 +7,13 @@ export function createBlobClient(input: {
   blobs?: Record<string, string | Uint8Array>;
 }): Pick<SyncBlobClient, "downloadBlob"> {
   return {
-    async downloadBlob(_vaultId: string, blobId: string, transfer?: FileTransferLog): Promise<Uint8Array> {
+    async downloadBlob(_vaultId: string, blobId: string): Promise<Uint8Array> {
       const value = input.blobs?.[blobId];
       if (value === undefined) {
         throw new Error(`missing blob fixture for ${blobId}`);
       }
 
-      const read = async () => (typeof value === "string" ? new TextEncoder().encode(value) : value);
-      return transfer ? transfer.run("download", read) : read();
+      return typeof value === "string" ? new TextEncoder().encode(value) : value;
     },
   };
 }

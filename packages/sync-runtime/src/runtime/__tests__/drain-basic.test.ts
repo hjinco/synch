@@ -1,3 +1,4 @@
+import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
@@ -33,7 +34,7 @@ describe("Push drain: basic queue", () => {
     expect(read).toContain(`sizeBytes=${body.byteLength}`);
   });
 
-  it("flushes queued mutations and updates the local store", async ({ store }) => {
+  it.for([false, true])("commits an upload and records its stages (duplicate: %s)", async (duplicate, { store }) => {
     const upsertHash = await hashBytes(encodeUtf8("new body"));
     const upsertBlobId = "blob-upsert-uuid";
     await queueMutation(store, {
@@ -69,8 +70,9 @@ describe("Push drain: basic queue", () => {
       diagnostics,
       fileReader: readFiles({ "Folder/new.md": encodeUtf8("new body") }),
       blobClient: {
-        async uploadBlob(_vaultId, blobId, bytes, transfer) {
-          await transfer?.run("upload", async () => { uploaded.push({ blobId, bytes }); });
+        async uploadBlob(_vaultId, blobId, bytes) {
+          uploaded.push({ blobId, bytes });
+          if (duplicate) throw new SyncBlobUploadError(409, "exists", "already stored");
         },
       },
       setSyncProgress: progress => {
