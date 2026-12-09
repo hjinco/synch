@@ -1,5 +1,3 @@
-export type PullMode = "bidirectional" | "read-only";
-
 export interface PullConflictEvent {
   entryId: string;
   op: "upsert" | "delete";

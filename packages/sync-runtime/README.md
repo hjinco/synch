@@ -39,13 +39,13 @@ same transaction plans as the platform stores. Use controlled futures to
 exercise concurrent edits and interrupted writes.
 
 Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
-platform I/O. Most suites load the production module. Tests that need to drive a single
-push or pull import `test-support/adapter` first (`@synch/sync-runtime/testing/adapter`
-in apps). Vitest then loads the adapter build for that suite. Every handle in
-a suite must come from the same Wasm instance.
+platform I/O. Pull tests use the Rust scheduler and check the vault, persisted
+cursor and callbacks. Both applications use the production Wasm module in tests.
 
-The Cargo feature `adapter-tests` adds only `testPush` and `testPull`.
-Remove the setup import when a suite no longer needs those operations.
+Only runtime suites that inspect individual upload batches or interrupt a push
+import `test-support/adapter` first. This selects the build with the Cargo feature
+`adapter-tests`, which adds `testPush`. Every handle in a suite must come from
+the same Wasm instance.
 End-to-end tests exercise the server protocol.
 
 ## Build and verify

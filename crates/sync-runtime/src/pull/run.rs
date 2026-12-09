@@ -1,8 +1,6 @@
 use crate::checkpoint;
-use serde::Serialize;
 
-#[derive(Default, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Clone)]
 pub struct Totals {
     pub entries_applied: u64,
     pub files_written: u64,
@@ -42,10 +40,8 @@ pub struct PullRun {
     totals: Totals,
 }
 
-#[derive(Serialize)]
 pub struct ResultSummary {
     pub cursor: u64,
-    #[serde(flatten)]
     pub totals: Totals,
 }
 
@@ -170,6 +166,28 @@ mod tests {
         let result = run.finish(None).unwrap();
         assert_eq!(result.cursor, 12);
         assert_eq!(result.totals.entries_applied, 4);
+    }
+
+    #[test]
+    fn counts_file_effects_once_when_a_deferred_entry_returns() {
+        let mut run = PullRun::new(0, 2, false);
+        run.page(3, true, 2).unwrap();
+        let mut first = applied(&[1, 2], &[2]);
+        first.totals.files_written = 1;
+        first.totals.conflicts_created = 1;
+        assert_eq!(run.applied(first), Ok(Some(1)));
+
+        run.page(3, false, 2).unwrap();
+        let mut last = applied(&[2, 3], &[]);
+        last.totals.files_written = 1;
+        last.totals.files_deleted = 1;
+        assert_eq!(run.applied(last), Ok(Some(3)));
+
+        let totals = run.finish(None).unwrap().totals;
+        assert_eq!(totals.entries_applied, 3);
+        assert_eq!(totals.files_written, 2);
+        assert_eq!(totals.files_deleted, 1);
+        assert_eq!(totals.conflicts_created, 1);
     }
 
     #[test]

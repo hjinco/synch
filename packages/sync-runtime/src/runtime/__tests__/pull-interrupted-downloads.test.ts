@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { wasmRuntime } from "../../wasm";
 import { testPull } from "../../test-support/operations";
 import * as crypto from "node:crypto";
@@ -152,7 +151,7 @@ describe("interrupted download recovery", () => {
     Object.assign(t.adapter, { recoverInterruptedWrites: recover });
     const journalWrite = vi.spyOn(t.store.textMerges, "put");
 
-    await t.service().pullOnce(t.session(), undefined, "read-only");
+    await t.service().pullOnlyOnce(t.session());
 
     expect(recover).not.toHaveBeenCalled();
     expect(journalWrite).not.toHaveBeenCalled();

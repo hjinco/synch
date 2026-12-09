@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { syncPage } from "./sync-session";
 import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -14,7 +13,6 @@ import {
   createPullService,
   createVaultAdapter,
   hashText,
-  pullResult,
   remotePage,
   servePage,
   TEST_VAULT_KEY,
@@ -152,12 +150,10 @@ describe("Pull path conflicts", () => {
       shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
     });
 
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      entriesApplied: 1,
-      filesWritten: 0,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-    });
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(4);
+    expect(adapter.writes).toEqual([]);
+    expect(adapter.removes).toEqual([]);
     expect(adapter.text(path)).toBe(winnerBody);
     expect(await store.getEntryById("entry-winner")).toMatchObject({ path, deleted: false });
     expect(await store.listDirtyEntries()).toEqual([
@@ -289,7 +285,8 @@ describe("Pull path conflicts", () => {
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 2, entriesApplied: 1 }));
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.text(sharedPath)).toBe(body);
     expect(adapter.text(conflictPath)).toBeNull();
     expect(await store.getEntryById("entry-local")).toBeNull();
@@ -341,7 +338,8 @@ describe("Pull path conflicts", () => {
     ]);
     const service = createPullService(store, adapter, { blobClient });
 
-    await expect(service.pullOnce(session)).resolves.toMatchObject({ conflictsCreated: 1, cursor: 2 });
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(2);
     const copies = adapter.conflictPaths();
     expect(copies.map((name) => adapter.text(name))).toEqual([currentBody]);
     expect(adapter.text(path)).toBe(recordedBody);
@@ -367,9 +365,8 @@ describe("Pull path conflicts", () => {
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 3, entriesApplied: 2, filesWritten: 1, conflictsCreated: 1 }),
-    );
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(3);
     expect(adapter.text(sharedPath)).toBe(body);
     expect(adapter.text(conflictPath)).toBe(body);
     expect((await store.getEntryById("entry-remote-a"))?.path).toBe(sharedPath);
@@ -427,9 +424,8 @@ describe("Pull path conflicts", () => {
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 2, entriesApplied: 1, filesWritten: 1, conflictsCreated: 1 }),
-    );
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.text(sharedPath)).toBe("remote body");
     expect(adapter.text(conflictPath)).toBe("local body");
     expect(await store.getEntryById("entry-local")).toBeNull();
@@ -466,9 +462,7 @@ describe("Pull path conflicts", () => {
       now: conflictTimestamp,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 2, entriesApplied: 2, filesWritten: 2, conflictsCreated: 1 }),
-    );
+    await service.pullOnce(session);
     expect(adapter.text(sharedPath)).toBe("first body");
     expect(adapter.text(conflictPath)).toBe("second body");
     expect((await store.getEntryById("entry-a"))?.path).toBe(sharedPath);
@@ -513,9 +507,8 @@ describe("Pull path conflicts", () => {
         now: conflictTimestamp,
       });
 
-      await expect(service.pullOnce(session)).resolves.toEqual(
-        pullResult({ cursor: 2, entriesApplied: 1, filesWritten: 1, conflictsCreated: 1 }),
-      );
+      await service.pullOnce(session);
+      expect(await store.getCursor()).toBe(2);
       expect(adapter.text(sharedPath)).toBe("local pending body");
       expect(adapter.text(conflictPath)).toBe("remote body");
       expect(await store.listDirtyEntries()).toMatchObject([

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import * as production from "../packages/sync-runtime/src/bindings.js";
 import * as adapter from "../packages/sync-runtime/src/adapter-bindings.js";
 
-const drivers = ["testPull", "testPush"];
+const drivers = ["testPush"];
 function wasmExports(bindings) {
   const module = new WebAssembly.Module(Buffer.from(bindings.wasmBase64, "base64"));
   return WebAssembly.Module.exports(module).map(item => item.name);

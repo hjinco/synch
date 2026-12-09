@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { failEntryOp } from "../../test-support/memory/entry-ops";
@@ -83,6 +82,8 @@ describe("Pull failure rollback: apply", () => {
       ...previous, status: "blocked", blockedReason: "file_too_large",
       blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
     });
+    // Keep the mutation blocked when the scheduler negotiates the file limit.
+    session.maxFileSizeBytes = 512;
     const original = await store.getDirtyEntryMutation("entry-note");
     const eventGate = new SyncEventGate();
     failEntryOp(store, "markDirty", () => {

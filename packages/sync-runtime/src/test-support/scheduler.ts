@@ -93,7 +93,7 @@ export class SyncAutoLoop {
   waitForInFlightDrain() { return this.schedule.waitSync(); }
   notifyLocalChange() { this.schedule.notifyLocalChange(); }
   syncNow() { return this.schedule.syncNow(); }
-  requestPull() { void this.schedule.requestPull(); }
+  requestPull() { return this.schedule.requestPull(); }
   async pullOnlyOnce() { await this.schedule.pullOnlyOnce(); }
   ensureRealtimeSession() { return this.schedule.connect(); }
   detachLocalVault() {

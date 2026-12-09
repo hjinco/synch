@@ -24,14 +24,6 @@ import { eventIO } from "./local";
 
 export type OpenPull = () => [PullIO, PullOptions];
 
-export interface PullOnceResult {
-  cursor: number;
-  entriesApplied: number;
-  filesWritten: number;
-  filesDeleted: number;
-  conflictsCreated: number;
-}
-
 export interface PullOptions {
   atomicWrites: boolean;
   selection: boolean;

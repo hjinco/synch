@@ -1,5 +1,6 @@
 import "../../test-support/adapter";
 import { testScan, testPull, testPush } from "../../test-support/operations";
+import { useTestTimers } from "../../test-support/clock/timers";
 import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
@@ -104,8 +105,7 @@ describe("device file selection", () => {
     fileRules.includePdf = true;
     await reconcile();
     await vault.writeText("paper.pdf", "local only");
-    const result = await pull().pullOnce(session(1, [], [remote]));
-    expect(result.conflictsCreated).toBe(1);
+    await pull().pullOnce(session(1, [], [remote]));
     expect(vault.text("paper.pdf")).toBe("remote");
     const copies = vault.conflictPaths();
     expect(copies.map((path) => vault.text(path))).toEqual(["local only"]);
@@ -202,8 +202,7 @@ describe("device file selection", () => {
       fileRules.includePdf = true;
       await reconcile();
       expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ baseRevision: 1 });
-      const result = await pull().pullOnce(session(2, [], [remote]));
-      expect(result.conflictsCreated).toBe(1);
+      await pull().pullOnce(session(2, [], [remote]));
       expect(vault.text(path)).toBe(operation === "delete" ? null : "remote edit");
       expect(vault.conflictPaths().map((p) => vault.text(p))).toEqual(["local edit"]);
       expect(await store.listDirtyEntries()).toEqual([]);
@@ -286,7 +285,8 @@ describe("device file selection", () => {
     const replacement = await commit("paper.pdf", "y", 3, 1, "replacement");
     const replay = session(3, [replacement], [deleted]);
     const pages = vi.spyOn(replay, "listEntryStates");
-    expect(await pull().pullOnce(replay)).toMatchObject({ conflictsCreated: 0, cursor: 3 });
+    await pull().pullOnce(replay);
+    expect(await store.getCursor()).toBe(3);
     expect(pages.mock.calls[1]?.[0]).toMatchObject({ entryIds: ["x"], targetCursor: 3 });
     expect([...vault.files.keys()]).toEqual(["paper.pdf"]);
     expect(vault.text("paper.pdf")).toBe("replacement");
@@ -329,9 +329,8 @@ describe("device file selection", () => {
     await vault.writeText("a.md", "phone edit A");
     await vault.writeText("b.md", "phone edit B");
     await reconcile();
-    const result = await pull().pullOnce(session(4, [await commit("a.md", "y", 4, 2, "replacement")]));
+    await pull().pullOnce(session(4, [await commit("a.md", "y", 4, 2, "replacement")]));
     expect(vault.text("a.md")).toBe("replacement");
-    expect(result.conflictsCreated).toBe(2);
     const copies = vault.conflictPaths();
     expect(copies.map((p) => vault.text(p)).sort()).toEqual(["phone edit A", "phone edit B"]);
   });
@@ -362,12 +361,26 @@ describe("device file selection", () => {
       version++;
       return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
     });
-    await expect(service.pullOnce(session(1, [pdf]))).rejects.toThrow("rules changed");
-    expect(vault.text("paper.pdf")).toBeNull();
-    expect(await store.getCursor()).toBe(0);
-    await service.pullOnce(session(1, [pdf]));
-    expect(download).toHaveBeenCalledTimes(1);
-    expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
+    const onError = vi.fn();
+    useTestTimers();
+    const onRetryScheduled = vi.fn();
+    const loop = service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
+    try {
+      await loop.start();
+      await loop.requestPull();
+      expect(onRetryScheduled).toHaveBeenCalledOnce();
+      expect(onError).not.toHaveBeenCalled();
+      expect(vault.text("paper.pdf")).toBeNull();
+      expect(await store.getCursor()).toBe(0);
+      await vi.advanceTimersToNextTimerAsync();
+      await loop.waitForInFlightDrain();
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
+      expect(await store.getCursor()).toBe(1);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      await loop.schedule.dispose();
+    }
   });
 
   it("does not reread excluded markers on empty polls until the rules change", async () => {
@@ -376,13 +389,21 @@ describe("device file selection", () => {
     let version = 1;
     const service = pull(() => version);
     const pdf = await commit("paper.pdf", "x", 1, 1, "doc");
-    await service.pullOnce(session(1, [pdf]));
-    await service.pullOnce(session(1, []));
-    expect(list).toHaveBeenCalledTimes(1);
-    fileRules.includePdf = true;
-    version++;
-    await service.pullOnce(session(1, [], [pdf]));
-    expect(await store.deferredFiles.list()).toEqual([]);
+    const onError = vi.fn();
+    const loop = service.openLoop(session(1, [pdf], [], [], [pdf]), { onError });
+    try {
+      await loop.start();
+      await loop.requestPull();
+      await loop.requestPull();
+      expect(list).toHaveBeenCalledTimes(1);
+      fileRules.includePdf = true;
+      version++;
+      await loop.requestPull();
+      expect(await store.deferredFiles.list()).toEqual([]);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      await loop.schedule.dispose();
+    }
   });
 
   it("keeps the excluded source on a remote rename into an included folder", async () => {

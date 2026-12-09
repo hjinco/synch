@@ -1,4 +1,3 @@
-import "@synch/sync-runtime/testing/adapter";
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
 import { testPull } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs/promises";
@@ -234,7 +233,8 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
       vi.spyOn(fs, "link").mockRejectedValueOnce(Object.assign(new Error("unsupported"), { code: "ENOTSUP" }));
       expected = local;
     }
-    await expect(pull(2, remote)).resolves.toMatchObject({ cursor: 2 });
+    await pull(2, remote);
+    expect(await store.getCursor()).toBe(2);
     expect(await fs.readFile(note, "utf8")).toBe(expected);
     expect(await store.getDirtyEntryMutation("note")).toMatchObject({
       baseRevision: 2, hash: await hashText(expected),

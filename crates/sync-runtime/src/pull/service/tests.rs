@@ -924,6 +924,21 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
 }
 
 #[test]
+fn two_remote_entries_sharing_a_path_create_one_conflict() {
+    let v = Vault::new(vec![page(
+        2,
+        false,
+        vec![at("a", "shared.md", 1, 1), at("b", "shared.md", 2, 1)],
+    )]);
+    let result = v.pull().unwrap();
+    assert_eq!(v.cursor.get(), 2);
+    assert_eq!(result.totals.entries_applied, 2);
+    assert_eq!(result.totals.files_written, 2);
+    assert_eq!(result.totals.files_deleted, 0);
+    assert_eq!(result.totals.conflicts_created, 1);
+}
+
+#[test]
 fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
     for cycle in [false, true] {
         let second = if cycle {

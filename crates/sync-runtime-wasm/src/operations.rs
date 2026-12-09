@@ -216,20 +216,6 @@ impl Run {
         Ok(())
     }
 
-    pub(crate) async fn apply_pull(
-        &self,
-        state: Coordinator,
-        open: Function,
-        mode: operations::PullMode,
-    ) -> Result<sync_runtime::pull::ResultSummary, JsValue> {
-        self.engine
-            .core
-            .pull(self, state, mode, || {
-                open_pull(&open, &self.engine.selection)
-            })
-            .await
-    }
-
     pub fn state(&self) -> Result<Coordinator, JsValue> {
         self.engine
             .coordinator()

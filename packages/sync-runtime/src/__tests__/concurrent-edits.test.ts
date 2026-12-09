@@ -124,8 +124,8 @@ describe("local edits overlapping remote sync", () => {
       path: "Note.md",
       text: base,
     });
-    const result = await service.pullOnce(singlePageSession(90, [commit]));
-    expect(result).toMatchObject({ filesDeleted: 0, conflictsCreated: 0 });
+    await service.pullOnce(singlePageSession(90, [commit]));
+    expect(adapter.conflictPaths()).toEqual([]);
     expect(adapter.text("note.md")).toBe(base);
     expect(await store.getEntryById("note")).toMatchObject({ path: "Note.md", revision: 3 });
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -195,11 +195,11 @@ describe("local edits overlapping remote sync", () => {
       const service = testPull({ ...deps, getSyncToken: async () => createToken(),
         vaultAdapter: adapter, blobClient: createBlobClient({ blobs }), prepareConcurrency: concurrency });
       const session = singlePageSession(count, commits);
-      const result = await service.pullOnce(session);
-      expect(result).toMatchObject({ entriesApplied: count, conflictsCreated: count });
+      await service.pullOnce(session);
       expect(await store.getCursor()).toBe(count);
       expect(await store.listDirtyEntries()).toEqual([]);
       const copies = adapter.conflictPaths();
+      expect(copies).toHaveLength(count);
       for (let index = 1; index <= count; index++) {
         expect(adapter.text(index + ".txt")).toBe("remote " + index);
         expect(copies.map((path) => adapter.text(path))).toContain("local " + index);
@@ -429,8 +429,8 @@ describe("local edits overlapping remote sync", () => {
         getConflictPolicy: () => policy,
         vaultAdapter: { ...test.adapter, canCompareTextForWrite: () => false },
       });
-      const result = await pull.pullOnce(test.session());
-      expect(result).toMatchObject({ cursor: 90, filesWritten: 0, conflictsCreated: 1 });
+      await pull.pullOnce(test.session());
+      expect(await test.store.getCursor()).toBe(90);
       expect(test.adapter.bytes("note.md")).toEqual(malformed);
       const copies = [...test.adapter.files.keys()].filter((path) => path.includes("sync-conflict"));
       expect(copies.map((path) => test.adapter.text(path))).toEqual([merged]);
@@ -828,8 +828,8 @@ describe("local edits overlapping remote sync", () => {
       return await download(vaultId, blobId);
     });
     const service = test.createPull({ prepareConcurrency: 1 });
-    const result = await service.pullOnce(singlePageSession(90, [firstCommit, test.commit]));
-    expect(result).toMatchObject({ entriesApplied: 2, filesWritten: 2 });
+    await service.pullOnce(singlePageSession(90, [firstCommit, test.commit]));
+    expect(await test.store.getCursor()).toBe(90);
     expect(test.adapter.writes.filter((path) => path === "a.txt")).toHaveLength(1);
     expect(test.adapter.text("a.txt")).toBe("new local a");
     expect(await test.store.getDirtyEntryMutation("a")).toMatchObject({

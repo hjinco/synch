@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
@@ -18,7 +17,6 @@ import {
   encryptRemoteMetadata,
   hashText,
   type PullConflictSummary,
-  pullResult,
   remoteCommit,
   remotePage,
   servePage,
@@ -151,7 +149,8 @@ describe("Pull path operations", () => {
       shouldApplyRemotePath: (path) => path !== ".obsidian/app.json",
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 2 }));
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.text(".obsidian/app.json")).toBe('{"theme":"local"}');
     expect(adapter.writes).toEqual([]);
     expect(await getRemoteStateById(store, "entry-config")).toMatchObject({
@@ -181,7 +180,7 @@ describe("Pull path operations", () => {
       onProgress: undefined,
     });
 
-    await expect(service.pullOnce(singlePageSession(4, commits))).resolves.toEqual(pullResult({ cursor: 4 }));
+    await service.pullOnce(singlePageSession(4, commits));
     expect(await store.getCursor()).toBe(4);
     expect(await listRemoteStates(store)).toHaveLength(4);
     expect(await listLocalStates(store)).toEqual([]);
@@ -210,11 +209,7 @@ describe("Pull path operations", () => {
       });
       const service = createPullService(store, adapter, { onProgress: undefined });
 
-      await expect(service.pullOnce(singlePageSession(2, [commit]))).resolves.toMatchObject({
-        cursor: 2,
-        filesWritten: 0,
-        filesDeleted: 0,
-      });
+      await service.pullOnce(singlePageSession(2, [commit]));
       expect(await store.getCursor()).toBe(2);
       expect(await getRemoteStateById(store, "old-file")).toMatchObject({ revision: 2, deleted: true });
       expect(await adapter.exists("folder")).toBe(true);
@@ -241,11 +236,8 @@ describe("Pull path operations", () => {
     ]);
     const service = createPullService(store, adapter, { shouldApplyRemotePath: (_path, deleted) => deleted });
 
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      cursor: 2,
-      entriesApplied: 1,
-      filesDeleted: 1,
-    });
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.files.has(path)).toBe(false);
     expect(await getRemoteStateById(store, "entry-incompatible")).toMatchObject({
       revision: 2, deleted: true,
@@ -279,9 +271,9 @@ describe("Pull path operations", () => {
       blobClient,
     });
 
-    const result = await service.pullOnce(session);
+    await service.pullOnce(session);
 
-    expect(result).toEqual(pullResult({ cursor: 2, entriesApplied: 1, filesWritten: 1 }));
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.renames).toEqual([{ oldPath: "Old/path.md", newPath: "New/path.md" }]);
     expect(adapter.removes).toEqual([]);
     expect(adapter.text("Old/path.md")).toBeNull();
@@ -330,9 +322,8 @@ describe("Pull path operations", () => {
       blobClient: client,
     });
 
-    const result = await service.pullOnce(session);
+    await service.pullOnce(session);
 
-    expect(result).toEqual(pullResult({ cursor: 3, entriesApplied: 1, filesDeleted: 1 }));
     expect(adapter.files.size).toBe(0);
     expect(await store.getCursor()).toBe(3);
     expect(await store.getEntryById("entry-1")).toEqual({
@@ -376,9 +367,8 @@ describe("Pull path operations", () => {
       blobClient,
     });
 
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 3, entriesApplied: 2, filesWritten: 2, filesDeleted: 2 }),
-    );
+    await service.pullOnce(session);
+    expect(await store.getCursor()).toBe(3);
     expect(adapter.text("Folder/a.md")).toBe("new b");
     expect(adapter.text("Folder/b.md")).toBe("new a");
     expect((await store.getEntryById("entry-a"))?.path).toBe("Folder/b.md");

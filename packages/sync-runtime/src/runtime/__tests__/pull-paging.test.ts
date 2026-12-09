@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { syncOnce } from "./sync-session";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { describe, expect } from "vitest";
@@ -13,7 +12,6 @@ import {
   createVaultAdapter,
   encryptedBlobs,
   hashText,
-  pullResult,
   remotePage,
   remotePages,
   servePage,
@@ -108,7 +106,7 @@ describe("Pull paging", () => {
       },
     });
 
-    const result = await service.pullOnce(session);
+    await service.pullOnce(session);
     const steps = diagnostics.getSnapshot().text.split("\n")
       .filter((line) => line.includes("file_transfer_stage"));
     const ids = new Set(steps.map((line) => line.match(/operationId=(\d+)/)?.[1]));
@@ -121,7 +119,6 @@ describe("Pull paging", () => {
       );
     }
 
-    expect(result).toEqual(pullResult({ cursor: 2, entriesApplied: 2, filesWritten: 2 }));
     expect(adapter.text("Folder/note-a.md")).toBe("hello world");
     expect(adapter.text("Folder/note-b.md")).toBe("blob content");
     expect(await store.getCursor()).toBe(2);
@@ -164,7 +161,8 @@ describe("Pull paging", () => {
     const session = await remotePage(8, [{ entryId: "entry-current", revision: 3, blobId, path, hash }]);
     const service = createPullService(store, adapter);
 
-    await expect(service.pullOnce(session)).resolves.toEqual(pullResult({ cursor: 8, entriesApplied: 1 }));
+    await service.pullOnce(session);
+    expect(adapter.writes).toEqual([]);
     expect(adapter.text(path)).toBe(body);
     expect(await store.getCursor()).toBe(8);
     expect(await store.getEntryById("entry-current")).toMatchObject({
@@ -187,9 +185,9 @@ describe("Pull paging", () => {
 
     const service = createPullService(store, adapter, { blobClient });
 
-    const result = await service.pullOnce(session);
+    await service.pullOnce(session);
 
-    expect(result).toEqual(pullResult({ cursor: 1, entriesApplied: 1, filesWritten: 1 }));
+    expect(await store.getCursor()).toBe(1);
     expect(adapter.bytes("Attachments/image.png")).toEqual(binaryBlob);
     expect((await store.getEntryById("entry-image"))?.hash).toBeTruthy();
   });

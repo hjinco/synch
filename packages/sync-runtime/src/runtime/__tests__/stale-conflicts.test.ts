@@ -13,7 +13,6 @@ import {
   createVaultAdapter,
   encryptedBlobs,
   encryptRemoteMetadata,
-  pullResult,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
 import {
@@ -337,9 +336,8 @@ describe("Push stale revisions", () => {
       onProgress: ignoreProgress,
     });
 
-    await expect(pullService.pullOnce(pullSession)).resolves.toEqual(
-      pullResult({ cursor: 9, entriesApplied: 1, filesWritten: 1 }),
-    );
+    await pullService.pullOnce(pullSession);
+    expect(await store.getCursor()).toBe(9);
 
     const rebased = await store.getDirtyEntryMutation(entryId);
     expect(adapter.text(path)).toBe(mergedText);

@@ -9,7 +9,6 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 
 
 
-import type { PullOnceResult } from "../../host/downloads";
 import type { SyncStore } from "../../store/ports";
 import type { SyncEventGateLike } from "../../vault/event-gate";
 import { applyLocalState } from "../entries";
@@ -116,10 +115,6 @@ export function collectConflicts(conflicts: PullConflictSummary[]) {
 }
 
 export { createToken, TEST_VAULT_KEY };
-
-export function pullResult(changes: Partial<PullOnceResult> = {}): PullOnceResult {
-  return { cursor: 0, entriesApplied: 0, filesWritten: 0, filesDeleted: 0, conflictsCreated: 0, ...changes };
-}
 
 export async function seedPendingEdit(
   store: SyncStore,
