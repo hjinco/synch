@@ -4,77 +4,72 @@ import { createSyncRuntime } from "../../../runtime/host";
 import type { SyncStore } from "../../../store/ports";
 import { expect, onTestFinished } from "vitest";
 import { SyncRealtimeClient } from "../client";
-import type { SyncRealtimeCallbacks } from "../../../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../../../test-support/remote/session-contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "../protocol";
-
-export function realtimeCallbacks(overrides: Partial<SyncRealtimeCallbacks> = {}): SyncRealtimeCallbacks {
-  return {
-    onCursorAdvanced() {},
-    onStorageStatusUpdated() {},
-    onPolicyUpdated() {},
-    onPresenceUpdated() {},
-    onPresenceCleared() {},
-    onPresenceAvailabilityChanged() {},
-    onClose() {},
-    onError(error) { throw error; },
-    ...overrides,
-  };
-}
 
 export async function openRealtimeSession(
   input: {
     socket?: MockWebSocket;
     afterHello?: (socket: MockWebSocket) => void;
     callbacks?: Partial<SyncRealtimeCallbacks>;
+    closeBeforeHello?: { phase: "connecting" | "open"; code: number; reason: string };
     clientOptions?: Partial<SyncRealtimeClientOptions>;
     helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
     helloPresenceSupported?: boolean | "omitted";
   } = {},
 ) {
   const socket = input.socket ?? new MockWebSocket();
-  const client = new SyncRealtimeClient(
-    { create: () => socket },
-    { heartbeatIntervalMs: 0, ...input.clientOptions },
-  );
-
-  const openPromise = client.openSession(
-    "http://127.0.0.1:8787",
-    { token: "token-1", expiresAt: 100, vaultId: "vault-1", localVaultId: "local-vault-1" },
-    0,
-    realtimeCallbacks(input.callbacks),
-  );
-
-  socket.emit("open", undefined);
-  await waitForSentMessage(socket, 0);
-  const hello = socket.sentMessageAt(0);
-  socket.emitMessage({
-    type: "hello_ack",
-    requestId: hello.requestId,
-    cursor: 0,
-    policy:
-      input.helloPolicy === "omitted"
-        ? undefined
-        : (input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 }),
-    storageStatus: {
-      storageUsedBytes: 24_300_000,
-      storageLimitBytes: 100_000_000,
-    },
-    ...(input.helloPresenceSupported === "omitted"
-      ? {}
-      : { presenceSupported: input.helloPresenceSupported ?? true }),
-  });
-
-  input.afterHello?.(socket);
-  const transport = await openPromise;
   const store = createTestSyncStore();
+  const errors: unknown[] = [];
+  const states: string[] = [];
   let status: { storageUsedBytes: number; storageLimitBytes: number } | null = null;
-  const session = testSessionRuntime({}, testPlatform({ setStorageStatus: value => { status = value; } }), {
-    openSession: async () => transport,
+  const app = testPlatform({
+    onSyncError(error) { errors.push(error); input.callbacks?.onError?.(error as Error); },
+    onPresenceUpdated: input.callbacks?.onPresenceUpdated,
+    onPresenceCleared: input.callbacks?.onPresenceCleared,
+    onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged,
+    setStorageStatus(value) { status = value; if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
   });
+  app.diagnostics.record = event => { if (event.type === "connection_state_changed") states.push(event.state); };
+  const client = new SyncRealtimeClient({
+    create() {
+      queueMicrotask(() => {
+        const close = input.closeBeforeHello;
+        if (close?.phase !== "connecting") socket.emit("open", undefined);
+        if (close) socket.emit("close", { code: close.code, reason: close.reason });
+      });
+      return socket;
+    },
+  }, { heartbeatIntervalMs: 0, ...input.clientOptions });
+  const session = testSessionRuntime({}, app, client);
   session.setStore(store);
   onTestFinished(async () => { await session.dispose(); await store.close(); });
-  await session.startAutoSync();
-  return { socket, session, storage() { session.setStorageStatusWatching(true); return status; } };
+  const opening = session.startAutoSync();
+  if (!input.closeBeforeHello) {
+    await waitForSentMessage(socket, 0);
+    const hello = socket.sentMessageAt(0);
+    socket.emitMessage({
+      type: "hello_ack",
+      requestId: hello.requestId,
+      cursor: 0,
+      policy:
+        input.helloPolicy === "omitted"
+          ? undefined
+          : (input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 }),
+      storageStatus: {
+        storageUsedBytes: 24_300_000,
+        storageLimitBytes: 100_000_000,
+      },
+      ...(input.helloPresenceSupported === "omitted"
+        ? {}
+        : { presenceSupported: input.helloPresenceSupported ?? true }),
+    });
+
+    input.afterHello?.(socket);
+  }
+  await opening;
+
+  return { socket, session, states, errors, storage() { session.setStorageStatusWatching(true); return status; } };
 }
 
 export async function waitForSentMessage(socket: MockWebSocket, index: number): Promise<void> {

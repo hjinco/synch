@@ -2,9 +2,9 @@ use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
 use crate::{local::decode, operations::SyncRuntime};
-use isolated::IsolatedEvents;
 pub(crate) use isolated::Lifetimes;
 use js_sys::Promise;
+use std::rc::Rc;
 use sync_runtime::scheduler::connection::{self, Change};
 use sync_runtime::scheduler::errors::{self, Kind, Stopped};
 use sync_runtime::scheduler::{Control, Timer};
@@ -23,8 +23,13 @@ extern "C" {
         this: &Io,
         token: JsValue,
         cursor: f64,
-        signal: &Signal,
-        events: Option<IsolatedEvents>,
+    ) -> Result<crate::realtime::Io, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=unavailableClose)]
+    fn unavailable_close(
+        this: &Io,
+        code: u16,
+        reason: &str,
+        vault: &JsValue,
     ) -> Result<JsValue, JsValue>;
     type AbortController;
     #[wasm_bindgen(constructor)]
@@ -33,7 +38,7 @@ extern "C" {
     fn abort(this: &AbortController);
     #[wasm_bindgen(method, getter)]
     fn signal(this: &AbortController) -> Signal;
-    type Signal;
+    pub type Signal;
     #[wasm_bindgen(method)]
     fn mismatch(this: &Io, message: &str) -> JsValue;
     /// The host's classification of `error`, or undefined.
@@ -44,10 +49,79 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
+    pub(crate) fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
 }
 
 pub(crate) use crate::realtime::RealtimeSession as Socket;
+
+pub(crate) enum Events {
+    Auto {
+        run: Run,
+        epoch: u64,
+        vault: JsValue,
+    },
+    Isolated(Rc<connection::Events<Socket>>),
+}
+
+impl Events {
+    fn active(&self) -> Option<&Run> {
+        match self {
+            Self::Auto { run, epoch, .. }
+                if run.engine.links.epoch() == *epoch
+                    && run.engine.core.schedule.borrow().active() =>
+            {
+                Some(run)
+            }
+            _ => None,
+        }
+    }
+    pub(crate) fn with_active(
+        &self,
+        f: impl FnOnce(&Run) -> Result<(), JsValue>,
+    ) -> Result<(), JsValue> {
+        self.active().map_or(Ok(()), f)
+    }
+    pub(crate) fn error(&self, error: &JsValue) -> Result<(), JsValue> {
+        if let Self::Isolated(events) = self {
+            events.fail(error.clone());
+        }
+        self.with_active(|run| errors::realtime_error(run, error))
+    }
+    pub(crate) fn closed(
+        &self,
+        code: u16,
+        reason: &str,
+        fault: Option<&JsValue>,
+    ) -> Result<(), JsValue> {
+        if let Some(run) = self.active()
+            && let Self::Auto { vault, .. } = self
+        {
+            let unavailable = run.io.unavailable_close(code, reason, vault)?;
+            let error = if unavailable.is_null() || unavailable.is_undefined() {
+                fault
+            } else {
+                Some(&unavailable)
+            };
+            run.engine.links.closed(&run.engine.core, run, error)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn policy(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
+        if let Some(run) = self.active()
+            && run.engine.links.watching_storage()
+        {
+            run.io.storage(&crate::local::encode(status)?)?;
+        }
+        // The storage callback can stop or replace this connection.
+        if let Some(run) = self.active().cloned() {
+            drop(start(async move {
+                run.engine.apply_policy(&run).await?;
+                Ok(JsValue::UNDEFINED)
+            }));
+        }
+        Ok(())
+    }
+}
 
 impl Io {
     async fn open(
@@ -55,11 +129,10 @@ impl Io {
         token: JsValue,
         cursor: f64,
         signal: &Signal,
-        events: Option<IsolatedEvents>,
+        events: Events,
     ) -> Result<Socket, JsValue> {
-        use wasm_bindgen::convert::TryFromJsValue;
-        Socket::try_from_js_value(self.open_session(token, cursor, signal, events).await?)
-            .map_err(|_| js_sys::Error::new("Expected a realtime session").into())
+        let io = self.open_session(token, cursor).await?;
+        Socket::open(io, events, signal, cursor).await
     }
 }
 
@@ -94,6 +167,7 @@ pub(crate) struct Credentials {
     store: crate::operations::Store,
     token: JsValue,
     signal: Signal,
+    connection_epoch: u64,
     epoch: u64,
 }
 
@@ -106,6 +180,7 @@ impl connection::Host for Run {
             store: self.store()?,
             epoch: self.engine.core.store_epoch(),
             signal: self.connections.signal(),
+            connection_epoch: self.engine.links.epoch(),
             token: self.app.token().await?,
         })
     }
@@ -117,7 +192,16 @@ impl connection::Host for Run {
         self.check_store_for(auth.epoch, "connection")?;
         let socket = self
             .io
-            .open(auth.token, cursor as f64, &auth.signal, None)
+            .open(
+                auth.token.clone(),
+                cursor as f64,
+                &auth.signal,
+                Events::Auto {
+                    run: self.clone(),
+                    epoch: auth.connection_epoch,
+                    vault: js_sys::Reflect::get(&auth.token, &"vaultId".into())?,
+                },
+            )
             .await?;
         if let Err(error) = self.check_store_for(auth.epoch, "connection") {
             socket.close()?;
@@ -233,37 +317,6 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         })
     }
-    pub fn closed(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "Error | undefined")] error: JsValue,
-    ) -> Result<(), JsValue> {
-        let run = self.run()?;
-        self.engine.links.closed(
-            &self.engine.core,
-            &run,
-            (!error.is_undefined()).then_some(&error),
-        )
-    }
-    /// An error the realtime session raised.
-    #[wasm_bindgen(js_name=realtimeError)]
-    pub fn realtime_error(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "unknown")] error: JsValue,
-    ) -> Result<(), JsValue> {
-        errors::realtime_error(&self.run()?, &error)
-    }
-    #[wasm_bindgen(getter,js_name=watchingStorage)]
-    pub fn watching_storage(&self) -> bool {
-        self.engine.links.watching_storage()
-    }
-    #[wasm_bindgen(js_name=applyPolicy,unchecked_return_type="Promise<void>")]
-    pub fn apply_policy(&self) -> Result<Promise, JsValue> {
-        let run = self.run()?;
-        Ok(start(async move {
-            run.engine.apply_policy(&run).await?;
-            Ok(JsValue::UNDEFINED)
-        }))
-    }
     #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine
@@ -279,12 +332,6 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
     pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
         self.engine.links.change(&self.run()?, Change::Entries(ids))
-    }
-    #[wasm_bindgen(js_name=presenceAvailable)]
-    pub fn presence_available(&self, enabled: bool) -> Result<(), JsValue> {
-        self.engine
-            .links
-            .change(&self.run()?, Change::Availability(enabled))
     }
     #[wasm_bindgen(js_name=updatePresence)]
     pub fn publish_presence(

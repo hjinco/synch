@@ -1,7 +1,6 @@
-import { testSession } from "./remote/realtime-session";
+import { scriptedEvents, testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
-import type { SyncRealtimeCallbacks } from "../realtime-contracts";
-import type { SyncRealtimeSession } from "./remote/session-contracts";
+import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "./remote/session-contracts";
 import type { SyncStore } from "../store/ports";
 import { scanHost, type ScanDeps } from "../host/local";
 import { pullHost } from "../host/downloads";
@@ -10,7 +9,6 @@ import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
 import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost } from "./platform";
-import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { SyncRuntimeDeps } from "../host/platform";
 
 export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
@@ -19,7 +17,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
   getApiBaseUrl?: SyncRuntimeDeps["getApiBaseUrl"];
   getSyncToken?: SyncRuntimeDeps["getSyncToken"];
-  realtimeClient: { openSession(...args: Parameters<SyncRealtimeClient["openSession"]>): Promise<SyncRealtimeSession> };
+  realtimeClient: { openSession(url: string, token: ReturnType<typeof createToken>, cursor: number, callbacks: SyncRealtimeCallbacks): Promise<SyncRealtimeSession> };
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
   reconnectMaxDelayMs?: number;
@@ -57,7 +55,13 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
     debounce: deps.pushDebounceMs,
     retryBase: deps.syncRetryBaseDelayMs,
     retryMax: deps.syncRetryMaxDelayMs,
-  }, platform, deps.realtimeClient);
+  }, platform, {
+    async openSession(url, token, cursor) {
+      const events = scriptedEvents();
+      const peer = await deps.realtimeClient.openSession(url, token, cursor, events.callbacks);
+      return { transport: () => events.bind(peer.transport()) };
+    },
+  });
 }
 
 export async function pushNow(runtime: SyncRuntime) {

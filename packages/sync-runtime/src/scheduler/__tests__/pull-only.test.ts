@@ -1,6 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
@@ -66,7 +66,6 @@ describe("SyncRuntime pull-only", () => {
       expect.objectContaining({ vaultId: "vault-1" }),
       4,
       expect.any(Object),
-      expect.any(AbortSignal),
     );
     expect(sync.onPull).toHaveBeenCalledTimes(1);
     expect(sync.onPush).not.toHaveBeenCalled();

@@ -1,4 +1,6 @@
-import { wasmRuntime } from "../../wasm";
+import type { RealtimeSession } from "../../bindings.js";
+import type { SocketIO } from "../../remote/realtime/socket";
+import type { SyncRealtimeCallbacks } from "./session-contracts";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncRealtimeSession } from "./session-contracts";
 
@@ -7,7 +9,7 @@ export function testSession(overrides: Partial<SyncRealtimeSession> = {}): SyncR
     throw new Error("unexpected realtime request");
   };
   return {
-    share: openScriptedSession,
+    transport: scriptedTransport,
     serverCursor: 0,
     storageUsedBytes: 0,
     storageLimitBytes: 100_000_000,
@@ -53,17 +55,14 @@ function payload<T extends Frame>({ type: _type, requestId: _id, ...input }: T) 
 
 // Script the peer at the frame boundary. The scheduler uses the same Rust
 // session, request IDs, reply routing and cancellation as a real connection.
-async function openScriptedSession(this: SyncRealtimeSession) {
+function scriptedTransport(this: SyncRealtimeSession): SocketIO {
   const peer = this;
   const noop = () => {};
   let rejection: unknown;
-  const session = new (wasmRuntime().RealtimeSession)({
-    callbacks: {
-      onCursorAdvanced: noop, onStorageStatusUpdated: noop, onPolicyUpdated: noop,
-      onPresenceUpdated: noop, onPresenceCleared: noop, onPresenceAvailabilityChanged: noop,
-      onClose: noop, onError: noop,
-    },
-    start: noop, deadline: () => undefined, detach: noop, disconnect: () => peer.close(),
+  let session: RealtimeSession;
+  return {
+    async connect(listener) { session = listener; },
+    start: noop, deadline: () => undefined, detach: () => peer.close(), disconnect: noop,
     send(value) {
       const frame = value as Frame;
       const deliver = (type: string, body: object = {}) =>
@@ -111,10 +110,49 @@ async function openScriptedSession(this: SyncRealtimeSession) {
         default: throw new Error("Unexpected realtime frame");
       }
     },
-  }, {
-    connection: message => new SyncRealtimeConnectionError(message),
-    server: (code, message) => code === "scripted_failure" ? rejection as SyncRealtimeError : new SyncRealtimeError(code, message),
-  });
-  await session.hello(0);
-  return session.share();
+    errors: {
+      connection: message => new SyncRealtimeConnectionError(message),
+      server: (code, message) => code === "scripted_failure" ? rejection : new SyncRealtimeError(code, message),
+    },
+  };
+}
+
+// Scheduler tests can queue server events before the socket opens.
+export function scriptedEvents() {
+  let listener: RealtimeSession | undefined;
+  const pending: Array<(session: RealtimeSession) => void> = [];
+  function send(event: (session: RealtimeSession) => void) {
+    if (listener) event(listener);
+    else pending.push(event);
+  }
+  const frame = (body: object) => send(session => session.receive(JSON.stringify(body)));
+  let failure: Error | undefined;
+  const callbacks: SyncRealtimeCallbacks = {
+    onCursorAdvanced: cursor => frame({ type: "cursor_advanced", cursor }),
+    onStorageStatusUpdated: storageStatus => frame({ type: "storage_status_updated", storageStatus }),
+    onPolicyUpdated: (policy, storageStatus) => frame({ type: "policy_updated", policy, storageStatus }),
+    onPresenceUpdated: update => frame({ type: "presence_updated", ...update }),
+    onPresenceCleared: presenceId => frame({ type: "presence_cleared", presenceId }),
+    onPresenceAvailabilityChanged: enabled => frame({ type: "presence_availability", enabled }),
+    onClose: event => send(session => session.disconnected(event.code, event.reason)),
+    onError: error => send(session => {
+      failure = error;
+      session.receive(JSON.stringify({ type: "session_error", code: "test_error", message: error.message }));
+    }),
+  };
+  return {
+    callbacks,
+    bind(io: SocketIO): SocketIO {
+      const server = io.errors.server;
+      io.errors.server = (code, message) => code === "test_error" ? failure : server(code, message);
+      return {
+        ...io,
+        async connect(session, signal) {
+          await io.connect(session, signal);
+          listener = session;
+          for (const event of pending.splice(0)) event(session);
+        },
+      };
+    },
+  };
 }

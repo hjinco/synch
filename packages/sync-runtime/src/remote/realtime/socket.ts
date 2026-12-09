@@ -1,17 +1,17 @@
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { RealtimeSession } from "../../bindings.js";
-import { type SyncRealtimeCallbacks, SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
-import { wasmRuntime } from "../../wasm";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./protocol";
 
 export interface SocketErrors {
   connection(message: string): SyncRealtimeConnectionError;
-  server(code: string, message: string): SyncRealtimeError;
+  server(code: string, message: string): unknown;
 }
 
 export interface SocketIO {
-  callbacks: SyncRealtimeCallbacks;
+  errors: SocketErrors;
+  connect(session: RealtimeSession, signal: AbortSignal): Promise<void | SyncSocketEvents["close"]>;
   send(frame: object): void;
   start(): void;
   deadline(id: string, serial: bigint, heartbeat: boolean): (() => void) | undefined;
@@ -25,16 +25,33 @@ const errors = {
     new SyncRealtimeError(code, message),
 };
 
-function attach(socket: SyncSocket, callbacks: SyncRealtimeCallbacks, options: SyncRealtimeClientOptions): RealtimeSession {
-  const { RealtimeSession } = wasmRuntime();
+export function socketTransport(create: () => SyncSocket, vaultId: string, options: SyncRealtimeClientOptions): SocketIO {
+  let socket: SyncSocket | undefined;
+  let session: RealtimeSession;
+  let signal: AbortSignal;
+  const cancel = () => session.close();
   let interval: ReturnType<typeof setInterval> | undefined;
   const message = (event: SyncSocketEvents["message"]) => session.receive(event.data);
   const error = () => session.failedConnection();
   const close = (event: SyncSocketEvents["close"]) => session.disconnected(event.code, event.reason);
-  const session: RealtimeSession = new RealtimeSession({
-    callbacks,
+  return {
+    errors,
+    connect(listener, abort) {
+      session = listener;
+      signal = abort;
+      if (signal.aborted) throw new SyncRealtimeConnectionError("sync websocket connection canceled");
+      const opened = create();
+      socket = opened;
+      return waitForOpen(opened, vaultId, signal, cancel, () => {
+        opened.addEventListener("message", message);
+        opened.addEventListener("error", error);
+        opened.addEventListener("close", close);
+        signal.addEventListener("abort", cancel);
+      });
+    },
     send(frame) {
       try {
+        if (!socket) throw new SyncRealtimeConnectionError("sync websocket is not connected");
         socket.send(JSON.stringify(frame));
       } catch (cause) {
         if (cause instanceof SyncRealtimeConnectionError) throw cause;
@@ -42,6 +59,7 @@ function attach(socket: SyncSocket, callbacks: SyncRealtimeCallbacks, options: S
       }
     },
     start() {
+      signal.removeEventListener("abort", cancel);
       if (interval === undefined && options.heartbeatIntervalMs > 0) {
         interval = hostTimers().setInterval(() => session.heartbeat(), options.heartbeatIntervalMs);
       }
@@ -53,17 +71,15 @@ function attach(socket: SyncSocket, callbacks: SyncRealtimeCallbacks, options: S
       return () => hostTimers().clearTimeout(timer);
     },
     detach() {
+      signal.removeEventListener("abort", cancel);
       if (interval !== undefined) hostTimers().clearInterval(interval);
+      if (!socket) return;
       socket.removeEventListener("message", message);
       socket.removeEventListener("error", error);
       socket.removeEventListener("close", close);
     },
-    disconnect: () => closeSocket(socket),
-  }, errors);
-  socket.addEventListener("message", message);
-  socket.addEventListener("error", error);
-  socket.addEventListener("close", close);
-  return session;
+    disconnect() { if (socket) closeSocket(socket); },
+  };
 }
 
 function closeSocket(socket: SyncSocket): void {
@@ -74,34 +90,29 @@ function closeSocket(socket: SyncSocket): void {
   }
 }
 
-export function socketCloseError(event: SyncSocketEvents["close"], vaultId: string) {
-  return remoteVaultUnavailableFromWebSocketClose(event, vaultId) ??
-    wasmRuntime().socketCloseError(event.code, event.reason, errors);
-}
-
-export function openSocketSession(
+function waitForOpen(
   socket: SyncSocket,
   remoteVaultId: string,
-  callbacks: SyncRealtimeCallbacks,
-  options: SyncRealtimeClientOptions,
-  signal?: AbortSignal,
-): Promise<RealtimeSession> {
-  return new Promise<RealtimeSession>((resolve, reject) => {
+  signal: AbortSignal,
+  cancel: () => void,
+  attach: () => void,
+): Promise<void | SyncSocketEvents["close"]> {
+  return new Promise<void | SyncSocketEvents["close"]>((resolve, reject) => {
     const onAbort = () => {
       // Node's ws emits an error when closed during connection. Keep its
       // error and close listeners until either event cleans them up.
       socket.removeEventListener("open", onOpen);
       reject(new SyncRealtimeConnectionError("sync websocket connection canceled"));
-      closeSocket(socket);
+      cancel();
     };
     const onOpen = () => {
       cleanup();
       // Attach the session listeners before returning control to the socket.
       try {
-        resolve(attach(socket, callbacks, options));
+        attach();
+        resolve();
       } catch (error) {
         reject(error instanceof Error ? error : new SyncRealtimeConnectionError(String(error), { cause: error }));
-        closeSocket(socket);
       }
     };
     const onError = () => {
@@ -110,14 +121,13 @@ export function openSocketSession(
     };
     const onClose = (event: SyncSocketEvents["close"]) => {
       cleanup();
-      reject(
-        socketCloseError(event, remoteVaultId) ??
-        new SyncRealtimeConnectionError("sync websocket closed before the session started"),
-      );
+      const unavailable = remoteVaultUnavailableFromWebSocketClose(event, remoteVaultId);
+      if (unavailable) reject(unavailable);
+      else resolve(event);
     };
 
     const cleanup = () => {
-      signal?.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
       socket.removeEventListener("open", onOpen);
       socket.removeEventListener("error", onError);
       socket.removeEventListener("close", onClose);
@@ -126,7 +136,7 @@ export function openSocketSession(
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
-    if (signal?.aborted) return onAbort();
-    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) return onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }

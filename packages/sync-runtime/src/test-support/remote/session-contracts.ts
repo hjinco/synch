@@ -1,4 +1,4 @@
-import type { SessionHandle } from "../../remote/realtime/client";
+import type { SocketSource } from "../../remote/realtime/client";
 import type {
   RestoreEntryVersionPayload,
   PurgeDeletedEntryPayload,
@@ -11,7 +11,7 @@ import type {
   DeletedEntriesPurgedResponse,
 } from "../../history-contracts";
 import type { ListEntryStatesRequest, ListEntryStatesResponse } from "../../pull-contracts";
-import type { PresenceSelection } from "../../realtime-contracts";
+import type { PresenceSelection, PresenceUpdatedPush, SocketClose, SyncPolicy, SyncStorageStatus } from "../../realtime-contracts";
 
 export interface CommitMutationPayload {
   mutationId: string;
@@ -48,7 +48,7 @@ export interface CommitMutationsResult {
   results: CommitMutationBatchResult[];
 }
 
-export interface SyncRealtimeSession extends SessionHandle {
+export interface SyncRealtimeSession extends SocketSource {
   serverCursor: number;
   storageUsedBytes: number;
   storageLimitBytes: number;
@@ -83,4 +83,15 @@ export interface SyncRealtimeSession extends SessionHandle {
   detachLocalVault(): Promise<void>;
   commitMutations(mutations: CommitMutationPayload[]): Promise<CommitMutationsResult>;
   close(): void;
+}
+
+export interface SyncRealtimeCallbacks {
+  onCursorAdvanced: (cursor: number) => void;
+  onStorageStatusUpdated: (status: SyncStorageStatus) => void;
+  onPolicyUpdated: (policy: SyncPolicy, storageStatus: SyncStorageStatus) => void;
+  onPresenceUpdated: (update: PresenceUpdatedPush) => void;
+  onPresenceCleared: (presenceId: string) => void;
+  onPresenceAvailabilityChanged: (enabled: boolean) => void;
+  onClose: (event: SocketClose) => void;
+  onError: (error: Error) => void;
 }

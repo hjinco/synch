@@ -1,6 +1,5 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
-import { openSocketSession } from "./socket";
-import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
+import { socketTransport, type SocketIO } from "./socket";
 import type { SyncRealtimeClientOptions, WebSocketFactory } from "./protocol";
 import { toWebSocketUrl } from "./url";
 import {
@@ -12,11 +11,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
 
-type Session = import("../../bindings.js").RealtimeSession;
-
-/** Rust consumes the returned handle. Socket listeners retain their own handle. */
-export interface SessionHandle {
-  share(): Session | Promise<Session>;
+export interface SocketSource {
+  transport(): SocketIO;
 }
 
 export class SyncRealtimeClient {
@@ -36,29 +32,14 @@ export class SyncRealtimeClient {
   async openSession(
     apiBaseUrl: string,
     token: SyncTokenResponse,
-    lastKnownCursor: number,
-    callbacks: SyncRealtimeCallbacks,
-    signal?: AbortSignal,
-  ): Promise<SessionHandle> {
-    const socket = this.webSocketFactory.create(
-      toWebSocketUrl(apiBaseUrl, token.vaultId),
-      [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],
-    );
-
-    const transport = await openSocketSession(socket, token.vaultId, callbacks, this.options, signal);
-    const cancel = () => transport.close();
-    signal?.addEventListener("abort", cancel);
-    try {
-      if (signal?.aborted) throw new Error("Sync session was stopped.");
-      await transport.hello(lastKnownCursor);
-      if (signal?.aborted) throw new Error("Sync session was stopped.");
-      transport.startHeartbeat();
-      return transport;
-    } catch (error) {
-      transport.close();
-      throw error;
-    } finally {
-      signal?.removeEventListener("abort", cancel);
-    }
+    // Scripted peers observe the starting cursor. Rust sends it in hello.
+    _lastKnownCursor: number,
+  ): Promise<SocketSource> {
+    return {
+      transport: () => socketTransport(() => this.webSocketFactory.create(
+        toWebSocketUrl(apiBaseUrl, token.vaultId),
+        [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],
+      ), token.vaultId, this.options),
+    };
   }
 }

@@ -23,7 +23,8 @@ describe("SyncRuntime local changes", () => {
 
     expect(sync.onPull).not.toHaveBeenCalled();
     expect(sync.onPush).not.toHaveBeenCalled();
-    expect(onStorageStatusChange).toHaveBeenLastCalledWith({ storageUsedBytes: 123, storageLimitBytes: 456 });
+    // The negotiated policy wins over a stale limit in a usage update.
+    expect(onStorageStatusChange).toHaveBeenLastCalledWith({ storageUsedBytes: 123, storageLimitBytes: 100_000_000 });
 
     await autoLoop.syncNow();
 

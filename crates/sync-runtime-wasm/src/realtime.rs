@@ -1,7 +1,8 @@
 mod api;
 use crate::local::{decode, encode};
 
-use js_sys::{Error, Function, Object, Promise, Reflect};
+use crate::connection::{Events, Signal};
+use js_sys::{Error, Function, Object, Reflect};
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::realtime::{self, Event, Fault, Input, Request, Session, Subscription};
 use wasm_bindgen::prelude::*;
@@ -28,24 +29,18 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn disconnect(this: &Io);
     #[wasm_bindgen(method, getter)]
-    fn callbacks(this: &Io) -> Callbacks;
-    type Callbacks;
-    #[wasm_bindgen(method,catch,js_name=onError)]
-    fn error(this: &Callbacks, error: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onClose)]
-    fn closed(this: &Callbacks, event: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onCursorAdvanced)]
-    fn cursor(this: &Callbacks, cursor: f64) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onStorageStatusUpdated)]
-    fn storage(this: &Callbacks, status: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onPolicyUpdated)]
-    fn policy(this: &Callbacks, policy: JsValue, status: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onPresenceUpdated)]
-    fn presence(this: &Callbacks, update: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onPresenceCleared)]
-    fn cleared(this: &Callbacks, id: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method,catch,js_name=onPresenceAvailabilityChanged)]
-    fn availability(this: &Callbacks, enabled: bool) -> Result<(), JsValue>;
+    fn errors(this: &Io) -> Errors;
+    #[wasm_bindgen(method, catch)]
+    async fn connect(
+        this: &Io,
+        session: RealtimeSession,
+        signal: &Signal,
+    ) -> Result<Option<OpeningClose>, JsValue>;
+    type OpeningClose;
+    #[wasm_bindgen(method, getter)]
+    fn code(this: &OpeningClose) -> u16;
+    #[wasm_bindgen(method, getter)]
+    fn reason(this: &OpeningClose) -> String;
     pub type Errors;
     #[wasm_bindgen(method)]
     fn connection(this: &Errors, message: &str) -> JsValue;
@@ -125,10 +120,15 @@ impl Pending {
 #[derive(Clone)]
 pub struct RealtimeSession(Rc<Channel>);
 
+struct Live {
+    io: Io,
+    events: Events,
+}
+
 struct Channel {
     state: RefCell<Session<Pending>>,
     // Taking the socket on close also breaks the host listener -> WASM cycle.
-    socket: RefCell<Result<Io, JsValue>>,
+    socket: RefCell<Result<Rc<Live>, JsValue>>,
     errors: Errors,
 }
 
@@ -138,38 +138,35 @@ impl RealtimeSession {
             .socket
             .borrow()
             .clone()
+            .map(|live| live.io.clone())
             .map_err(|_| self.0.errors.connection("sync websocket is not connected"))
     }
-    fn finish(&self, error: &JsValue) -> Result<Option<Io>, JsValue> {
+    fn finish(&self, error: &JsValue) -> Result<Option<Rc<Live>>, JsValue> {
         if self.0.socket.borrow().is_err() {
             return Ok(None);
         }
-        let Ok(io) = self.0.socket.replace(Err(error.clone())) else {
+        let Ok(live) = self.0.socket.replace(Err(error.clone())) else {
             unreachable!()
         };
         let pending = self.0.state.borrow_mut().drain();
-        io.detach();
+        live.io.detach();
         for p in pending {
             p.settle(Err(error.clone()))?;
         }
-        Ok(Some(io))
+        Ok(Some(live))
     }
     fn failed(&self, error: JsValue, report: bool) -> Result<(), JsValue> {
-        let Some(io) = self.finish(&error)? else {
+        let Some(live) = self.finish(&error)? else {
             return Ok(());
         };
-        let callbacks = io.callbacks();
-        let notify = || {
+        let events = &live.events;
+        let result = (|| {
             if report {
-                callbacks.error(&error)?;
+                events.error(&error)?;
             }
-            let event = Object::new();
-            put(&event, "code", &0.into())?;
-            put(&event, "reason", &get(&error, "message"))?;
-            callbacks.closed(event.into())
-        };
-        let result = notify();
-        io.disconnect();
+            events.closed(0, "", None)
+        })();
+        live.io.disconnect();
         result
     }
     pub(crate) async fn request(
@@ -198,7 +195,7 @@ impl RealtimeSession {
         reply: Option<Rc<RefCell<Reply>>>,
     ) -> Result<(), JsValue> {
         let io = if request == Request::Hello {
-            self.0.socket.borrow().clone()?
+            self.0.socket.borrow().clone()?.io.clone()
         } else {
             self.live()?
         };
@@ -263,37 +260,47 @@ impl RealtimeSession {
     }
 }
 
+impl RealtimeSession {
+    pub(crate) async fn open(
+        io: Io,
+        events: Events,
+        signal: &Signal,
+        cursor: f64,
+    ) -> Result<Self, JsValue> {
+        let session = Self(Rc::new(Channel {
+            state: RefCell::default(),
+            socket: RefCell::new(Ok(Rc::new(Live {
+                io: io.clone(),
+                events,
+            }))),
+            errors: io.errors(),
+        }));
+        let result = async {
+            if let Some(close) = io.connect(session.clone(), signal).await? {
+                return Err(realtime::close_error(close.code(), &close.reason())
+                    .map(|fault| session.0.errors.fault(fault))
+                    .unwrap_or_else(|| {
+                        session
+                            .0
+                            .errors
+                            .connection("sync websocket closed before the session started")
+                    }));
+            }
+            session.request(Request::Hello, cursor.into()).await?;
+            let live = session.0.socket.borrow().clone()?;
+            live.io.start()
+        }
+        .await;
+        if let Err(error) = result {
+            session.close()?;
+            return Err(error);
+        }
+        Ok(session)
+    }
+}
+
 #[wasm_bindgen]
 impl RealtimeSession {
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketIO")]
-        io: Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketErrors")]
-        errors: Errors,
-    ) -> Self {
-        Self(Rc::new(Channel {
-            state: RefCell::default(),
-            socket: RefCell::new(Ok(io)),
-            errors,
-        }))
-    }
-    // JS keeps its listener handle. Rust consumes this second handle once at open.
-    pub fn share(&self) -> Self {
-        self.clone()
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
-    pub fn hello(&self, cursor: f64) -> Promise {
-        let session = self.clone();
-        crate::connection::start(
-            async move { session.request(Request::Hello, cursor.into()).await },
-        )
-    }
-    #[wasm_bindgen(js_name=startHeartbeat)]
-    pub fn start_heartbeat(&self) -> Result<(), JsValue> {
-        let io = self.0.socket.borrow().clone()?;
-        io.start()
-    }
     pub fn heartbeat(&self) -> Result<(), JsValue> {
         if self.0.socket.borrow().is_err() {
             return Ok(());
@@ -315,17 +322,16 @@ impl RealtimeSession {
         let report = fault
             .as_ref()
             .is_some_and(|e| self.0.state.borrow().report_close(e));
-        let error = fault
-            .map(|e| self.0.errors.fault(e))
-            .unwrap_or_else(|| self.closed_error());
-        let Some(io) = self.finish(&error)? else {
+        let fault = fault.map(|e| self.0.errors.fault(e));
+        let error = fault.clone().unwrap_or_else(|| self.closed_error());
+        let Some(live) = self.finish(&error)? else {
             return Ok(());
         };
-        let callbacks = io.callbacks();
+        let events = &live.events;
         if report {
-            callbacks.error(&error)?;
+            events.error(&error)?;
         }
-        callbacks.closed(encode(&serde_json::json!({"code":code,"reason":reason}))?)
+        events.closed(code, reason, fault.as_ref())
     }
     #[wasm_bindgen(js_name=failedConnection)]
     pub fn failed_connection(&self) -> Result<(), JsValue> {
@@ -335,8 +341,8 @@ impl RealtimeSession {
         )
     }
     pub fn close(&self) -> Result<(), JsValue> {
-        if let Some(io) = self.finish(&self.closed_error())? {
-            io.disconnect();
+        if let Some(live) = self.finish(&self.closed_error())? {
+            live.io.disconnect();
         }
         Ok(())
     }
@@ -344,16 +350,16 @@ impl RealtimeSession {
         &self,
         #[wasm_bindgen(unchecked_param_type = "unknown")] data: JsValue,
     ) -> Result<(), JsValue> {
-        let Ok(io) = self.0.socket.borrow().clone() else {
+        let Ok(live) = self.0.socket.borrow().clone() else {
             return Ok(());
         };
-        let callbacks = io.callbacks();
+        let events = &live.events;
         let Some(body) = data
             .dyn_ref::<js_sys::JsString>()
             .and_then(|text| parse(text).ok())
             .filter(JsValue::is_object)
         else {
-            return callbacks.error(&Error::new("sync websocket returned invalid JSON"));
+            return events.error(&Error::new("sync websocket returned invalid JSON"));
         };
         let kind = get(&body, "type").as_string().unwrap_or_default();
         let id = get(&body, "requestId").as_string();
@@ -362,20 +368,32 @@ impl RealtimeSession {
         });
         match event {
             Event::Ignore => Ok(()),
-            Event::Error(e) => callbacks.error(&self.0.errors.fault(e)),
+            Event::Error(e) => events.error(&self.0.errors.fault(e)),
             Event::SessionError(pending, e) => {
                 let error = self.0.errors.fault(e);
                 for p in pending {
                     p.settle(Err(error.clone()))?;
                 }
-                callbacks.error(&error)
+                events.error(&error)
             }
-            Event::Cursor(n) => callbacks.cursor(n as f64),
-            Event::Storage(s) => callbacks.storage(encode(&s)?),
-            Event::Policy(p, s) => callbacks.policy(encode(&p)?, encode(&s)?),
-            Event::Presence(v) => callbacks.presence(encode(&v)?),
-            Event::Cleared(id) => callbacks.cleared(&id),
-            Event::Availability(enabled) => callbacks.availability(enabled),
+            Event::Policy(_, s) => events.policy(&s),
+            Event::Cursor(_) => events.with_active(|run| {
+                drop(run.request_pull());
+                Ok(())
+            }),
+            Event::Storage(s) => events.with_active(|run| run.io.storage(&encode(&s)?)),
+            Event::Presence(v) => {
+                events.with_active(|run| run.app.send(run.app.presence(), &encode(&v)?))
+            }
+            Event::Cleared(id) => {
+                events.with_active(|run| run.app.send(run.app.cleared(), &id.into()))
+            }
+            Event::Availability(enabled) => events.with_active(|run| {
+                run.engine.links.change(
+                    run,
+                    sync_runtime::scheduler::connection::Change::Availability(enabled),
+                )
+            }),
             Event::Heartbeat(p, result) => {
                 p.settle(Ok(JsValue::UNDEFINED))?;
                 if let Err(message) = result {
@@ -390,14 +408,4 @@ impl RealtimeSession {
             ),
         }
     }
-}
-
-#[wasm_bindgen(js_name=socketCloseError,unchecked_return_type="Error | undefined")]
-pub fn close_error(
-    code: u16,
-    reason: &str,
-    #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/socket').SocketErrors")]
-    errors: &Errors,
-) -> Option<JsValue> {
-    realtime::close_error(code, reason).map(|e| errors.fault(e))
 }

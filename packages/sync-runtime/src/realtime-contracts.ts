@@ -13,17 +13,6 @@ export interface SocketClose {
   reason: string;
 }
 
-export interface SyncRealtimeCallbacks {
-  onCursorAdvanced: (cursor: number) => void;
-  onStorageStatusUpdated: (status: SyncStorageStatus) => void;
-  onPolicyUpdated: (policy: SyncPolicy, storageStatus: SyncStorageStatus) => void;
-  onPresenceUpdated: (update: PresenceUpdatedPush) => void;
-  onPresenceCleared: (presenceId: string) => void;
-  onPresenceAvailabilityChanged: (enabled: boolean) => void;
-  onClose: (event: SocketClose) => void;
-  onError: (error: Error) => void;
-}
-
 export type PresenceUpdatedPush = {
   presenceId: string;
   entryId: string;

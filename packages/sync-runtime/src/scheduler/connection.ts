@@ -1,11 +1,10 @@
 import type { SyncRuntimeDeps } from "../host/platform";
-import { isRemoteVaultUnavailableError, type SyncTokenResponse } from "@synch/sync-transport/access";
+import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { isSyncPausedError } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeError, type SyncRealtimeCallbacks, type SyncStorageStatus } from "../realtime-contracts";
-import type { IsolatedEvents, SyncRuntime } from "../bindings.js";
-import { socketCloseError } from "../remote/realtime/socket";
+import { SyncRealtimeError, type SyncStorageStatus } from "../realtime-contracts";
+import type { SyncRuntime } from "../bindings.js";
 import type { ErrorKind, Timer } from "./contracts";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
@@ -25,42 +24,13 @@ export function socketIO(
 ) {
   const timers = new AutoSyncTimers(timer => { void runtime().tick(timer); });
 
-  function socketCallbacks(signal: AbortSignal, vaultId: string): SyncRealtimeCallbacks {
-    const guard = <Args extends unknown[]>(callback: (...args: Args) => void) =>
-      (...args: Args) => {
-        if (!signal.aborted && runtime().active()) callback(...args);
-      };
-    return {
-      onCursorAdvanced: guard(() => { void runtime().requestPull(); }),
-      onStorageStatusUpdated: guard(status => deps.setStorageStatus(status)),
-      onPolicyUpdated: guard((_policy, status) => {
-        if (runtime().watchingStorage) deps.setStorageStatus(status);
-        if (signal.aborted) return;
-        void runtime().applyPolicy();
-      }),
-      onPresenceUpdated: guard(update => deps.onPresenceUpdated?.(update)),
-      onPresenceCleared: guard(id => deps.onPresenceCleared?.(id)),
-      onPresenceAvailabilityChanged: guard(enabled => runtime().presenceAvailable(enabled)),
-      onClose: guard(event => runtime().closed(socketCloseError(event, vaultId))),
-      onError: guard(error => runtime().realtimeError(error)),
-    };
-  }
-
   return {
-    async open(token: SyncTokenResponse, cursor: number, signal: AbortSignal, events?: IsolatedEvents) {
-      const callbacks: SyncRealtimeCallbacks = events ? {
-        onCursorAdvanced() {},
-        onStorageStatusUpdated() {},
-        onPolicyUpdated() {},
-        onPresenceUpdated() {},
-        onPresenceCleared() {},
-        onPresenceAvailabilityChanged() {},
-        onClose() {},
-        onError: error => events.fail(error),
-      } : socketCallbacks(signal, token.vaultId);
-      const session = await client.openSession(deps.getApiBaseUrl(), token, cursor, callbacks, signal);
-      return session.share();
+    async open(token: SyncTokenResponse, cursor: number) {
+      const source = await client.openSession(deps.getApiBaseUrl(), token, cursor);
+      return source.transport();
     },
+    unavailableClose: (code: number, reason: string, vault: string) =>
+      remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),
     mismatch,
     classify(error: unknown): ErrorKind | undefined {
       if (isCursorAheadOfServerError(error)) return "history";

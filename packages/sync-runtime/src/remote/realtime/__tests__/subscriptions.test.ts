@@ -16,6 +16,7 @@ describe("Realtime subscriptions", () => {
     session.setStorageStatusWatching(true);
     expect(socket.sentMessageAt(1)).toMatchObject({ type: "watch_storage_status" });
 
+    storageStatuses.length = 0;
     socket.emitMessage({
       type: "storage_status_updated",
       storageStatus: { storageUsedBytes: 12_000_000, storageLimitBytes: 50_000_000 },
@@ -52,7 +53,7 @@ describe("Realtime subscriptions", () => {
 
     session.setPresenceWatchEntryIds(["entry-1", "entry-2"]);
     session.setPresenceWatching(true);
-    session.presenceAvailable(true);
+    socket.emitMessage({ type: "presence_availability", enabled: true });
     session.updatePresence("entry-1", { anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 2 } });
     expect(socket.sentMessageAt(1)).toMatchObject({
       type: "watch_presence",
@@ -75,7 +76,6 @@ describe("Realtime subscriptions", () => {
       selection: { anchor: { line: 3, ch: 4 }, head: { line: 3, ch: 4 } },
     });
     socket.emitMessage({ type: "presence_cleared", presenceId: "peer-1" });
-    socket.emitMessage({ type: "presence_availability", enabled: true });
 
     expect(updates).toEqual([
       {

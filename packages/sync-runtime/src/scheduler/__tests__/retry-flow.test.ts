@@ -1,3 +1,4 @@
+import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
 import { ApiRequestError } from "@synch/sync-transport/http";
@@ -6,7 +7,6 @@ import { SyncBlobDownloadError, SyncBlobUploadError } from "../../remote/transfe
 import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
-  type SyncRealtimeCallbacks,
 } from "../../realtime-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";

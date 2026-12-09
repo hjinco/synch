@@ -43,9 +43,11 @@ interrupted writes and decides when to advance the
 [sync cursor](../../docs/sync-cursor-checkpointing.md).
 
 The scheduler and history operations call the Rust realtime session directly.
-JavaScript opens the WebSocket, forwards frames and drives timers. After the
-handshake it transfers one session handle to Rust and keeps another for socket
-events. Rust matches replies to waiting requests and cancels them on close.
+Rust creates the session, performs the handshake and routes incoming events.
+JavaScript receives a listener handle to forward WebSocket frames and timers.
+Closing a session releases the listener and rejects pending requests. The
+scheduler ignores events from replaced connections. Isolated history and
+pull sessions report failures only to their own operation.
 Tests script the peer at the frame boundary and use the same session code.
 
 The Rust scheduler decides when to stop, reconnect and notify the app.

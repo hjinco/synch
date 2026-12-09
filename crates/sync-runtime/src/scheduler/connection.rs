@@ -81,6 +81,10 @@ impl<S: Socket> Connections<S> {
     pub fn session(&self) -> Option<S> {
         self.session.borrow().clone()
     }
+    /// Captured by socket listeners. Detach invalidates it before calling the host.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.get()
+    }
     pub fn connecting(&self) -> bool {
         self.attempt.borrow().is_some()
     }

@@ -29,6 +29,10 @@ extern "C" {
     pub(crate) fn terminal_stop(this: &App) -> Option<Function>;
     #[wasm_bindgen(method, getter, js_name=onRemoteVaultUnavailable)]
     pub(crate) fn unavailable(this: &App) -> Option<Function>;
+    #[wasm_bindgen(method,getter,js_name=onPresenceUpdated)]
+    pub(crate) fn presence(this: &App) -> Option<Function>;
+    #[wasm_bindgen(method,getter,js_name=onPresenceCleared)]
+    pub(crate) fn cleared(this: &App) -> Option<Function>;
     #[wasm_bindgen(method, getter, js_name=onPresenceAvailabilityChanged)]
     pub(crate) fn availability(this: &App) -> Option<Function>;
     #[wasm_bindgen(method, getter, js_name=onPresenceSessionReset)]

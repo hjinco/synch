@@ -10,16 +10,6 @@ use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-#[wasm_bindgen]
-pub struct IsolatedEvents(Rc<Events<Socket>>);
-
-#[wasm_bindgen]
-impl IsolatedEvents {
-    pub fn fail(&self, #[wasm_bindgen(unchecked_param_type = "Error")] error: JsValue) {
-        self.0.fail(error)
-    }
-}
-
 impl Default for AbortController {
     fn default() -> Self {
         Self::new()
@@ -122,7 +112,7 @@ impl Isolated for Session {
                 token,
                 cursor as f64,
                 &self.lifetime.controller.signal(),
-                Some(IsolatedEvents(events)),
+                super::Events::Isolated(events),
             )
             .await
     }

@@ -3,7 +3,7 @@ import { vi } from "vitest";
 import { markEntryDirty } from "../../test-support/entries";
 import type { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it as storeTest } from "../../test-support/memory/store-test";
-import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
+import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import type { SyncStore } from "../../store/ports";
 import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../test-support/scheduler";

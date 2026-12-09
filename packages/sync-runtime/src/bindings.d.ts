@@ -36,25 +36,15 @@ export class EntryQuery {
     constructor(query: import('./store/ports').EntryQueryInput);
 }
 
-export class IsolatedEvents {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    fail(error: Error): void;
-}
-
 export class RealtimeSession {
+    private constructor();
     free(): void;
     [Symbol.dispose](): void;
     close(): void;
     disconnected(code: number, reason: string): void;
     failedConnection(): void;
     heartbeat(): void;
-    hello(cursor: number): Promise<void>;
-    constructor(io: import('./remote/realtime/socket').SocketIO, errors: import('./remote/realtime/socket').SocketErrors);
     receive(data: unknown): void;
-    share(): RealtimeSession;
-    startHeartbeat(): void;
     timeout(id: string, serial: bigint): void;
 }
 
@@ -76,10 +66,8 @@ export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
     active(): boolean;
-    applyPolicy(): Promise<void>;
     clearPresence(): void;
     closeStore(): Promise<void>;
-    closed(error: Error | undefined): void;
     detachLocalVaultFromServer(): Promise<void>;
     detachStore(): import('./store/ports').SyncStore | null;
     dispose(): Promise<void>;
@@ -97,16 +85,11 @@ export class SyncRuntime {
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
     constructor(io: import('./runtime/host').RuntimeHost);
     notifyLocalChange(): void;
-    presenceAvailable(enabled: boolean): void;
     previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
     pullOnlyOnce(): Promise<void>;
     purgeDeletedEntries(entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
-    /**
-     * An error the realtime session raised.
-     */
-    realtimeError(error: unknown): void;
     reapplyAllowedRemoteVaultConfig(): Promise<number>;
     reconcileOnce(): Promise<import('./host/local').ScanResult>;
     refreshHiddenFolderReconcileTimer(): void;
@@ -129,7 +112,6 @@ export class SyncRuntime {
     waitForLocalMutationWork(): Promise<void>;
     readonly disposed: boolean;
     readonly store: import('./store/ports').SyncStore | undefined;
-    readonly watchingStorage: boolean;
 }
 
 /**
@@ -183,8 +165,6 @@ export function shouldSyncPath(path: string, rules: import('./rules/types').Sync
 
 export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/types').VaultConfigSyncRules, dir: string): boolean;
 
-export function socketCloseError(code: number, reason: string, errors: import('./remote/realtime/socket').SocketErrors): Error | undefined;
-
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -195,7 +175,6 @@ export interface InitOutput {
     readonly __wbg_bytebudget_free: (a: number, b: number) => void;
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
-    readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
@@ -225,7 +204,6 @@ export interface InitOutput {
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
-    readonly isolatedevents_fail: (a: number, b: unknown) => void;
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
@@ -235,15 +213,10 @@ export interface InitOutput {
     readonly realtimesession_disconnected: (a: number, b: number, c: number, d: number) => [number, number];
     readonly realtimesession_failedConnection: (a: number) => [number, number];
     readonly realtimesession_heartbeat: (a: number) => [number, number];
-    readonly realtimesession_hello: (a: number, b: number) => unknown;
-    readonly realtimesession_new: (a: unknown, b: unknown) => number;
     readonly realtimesession_receive: (a: number, b: unknown) => [number, number];
-    readonly realtimesession_share: (a: number) => number;
-    readonly realtimesession_startHeartbeat: (a: number) => [number, number];
     readonly realtimesession_timeout: (a: number, b: number, c: number, d: bigint) => [number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
-    readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
@@ -252,10 +225,8 @@ export interface InitOutput {
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
     readonly syncruntime_active: (a: number) => number;
-    readonly syncruntime_applyPolicy: (a: number) => [number, number, number];
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
-    readonly syncruntime_closed: (a: number, b: unknown) => [number, number];
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
@@ -274,13 +245,11 @@ export interface InitOutput {
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly syncruntime_new: (a: unknown) => number;
     readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
-    readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_pullOnlyOnce: (a: number) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
-    readonly syncruntime_realtimeError: (a: number, b: unknown) => [number, number];
     readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
     readonly syncruntime_refreshHiddenFolderReconcileTimer: (a: number) => [number, number];
@@ -302,8 +271,8 @@ export interface InitOutput {
     readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
-    readonly syncruntime_watchingStorage: (a: number) => number;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___option__Option_sync_runtime_wasm_a5f99f2abadd921e___realtime__OpeningClose___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number) => [number, number];
