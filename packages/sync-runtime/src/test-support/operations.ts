@@ -1,5 +1,6 @@
 import type { SyncRuntime } from "../bindings.js";
-import { wasmRuntime } from "../wasm";
+import type { SyncRealtimeSession } from "../realtime-contracts";
+import { createVaultAdapter } from "./memory/recording-vault";
 import { testSession } from "./remote/realtime-session";
 import { bindPush, type PushDeps as Uploads } from "../host/uploads";
 import { bindPull, type PullDeps as Downloads } from "../host/downloads";
@@ -14,21 +15,6 @@ type WithStore<T> = Omit<T, "getSyncStore"> & { getSyncStore(): SyncStore | null
 export type PushDeps = WithStore<Uploads>;
 export type PullDeps = WithStore<Downloads>;
 export type ScanDeps = WithStore<Scan>;
-
-type Bindings = ReturnType<typeof wasmRuntime>;
-type Drivers = Pick<typeof import("../adapter-bindings.js"), "testPush">;
-
-function hasDrivers(module: Bindings): module is Bindings & Drivers {
-  return "testPush" in module && typeof module.testPush === "function";
-}
-
-// Always use the module that created the runtime. A handle from another
-// Wasm instance refers to unrelated memory, even with identical declarations.
-function drivers() {
-  const module = wasmRuntime();
-  if (!hasDrivers(module)) throw new Error("Import the adapter test setup before the runtime in this suite.");
-  return module;
-}
 
 function attach(runtime: SyncRuntime, store: SyncStore | null) {
   if (!store) throw new Error("Sync store is not initialized.");
@@ -47,20 +33,77 @@ export function replayJournal(store: SyncStore, journal: Journal) {
   }, { operation: "delete", path: "" }, () => false);
 }
 
-export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
-  const ops = testSessionRuntime(deps.scan ? { prepareScan: bindScan(deps.scan) } : {});
-  const preparePush = bindPush(deps);
-  return {
-    async pushPendingMutations(
-      session: Parameters<typeof preparePush>[0], progress = deps.onProgress,
-      shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
-    ) {
-      attach(ops, deps.getSyncStore());
-      return drivers().testPush(
-        ops, preparePush(session, progress),
-        [...(options?.priorityEntryIds ?? [])], shouldYield,
-      );
+type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;
+
+// Use the stored cursor at handshake. Tests deliver remote changes through
+// listEntryStates, so connecting must not consume the first scripted page.
+function sessionLoop(
+  store: SyncStore | null,
+  session: () => Partial<SyncRealtimeSession>,
+  pipeline: ConstructorParameters<typeof SyncAutoLoop>[1],
+  hooks: Hooks,
+) {
+  const loop = new SyncAutoLoop({
+    getApiBaseUrl: () => "http://127.0.0.1:8787",
+    getSyncToken: async () => createToken(),
+    ...hooks,
+    realtimeClient: {
+      async openSession(_url, _token, cursor) {
+        return testSession({ ...session(), serverCursor: cursor });
+      },
     },
+  }, pipeline);
+  attach(loop.schedule, store);
+  return loop;
+}
+
+async function runSync(
+  open: (hooks: Hooks) => SyncAutoLoop,
+  work: (loop: SyncAutoLoop) => Promise<void>,
+) {
+  const errors: unknown[] = [];
+  const loop = open({
+    onError: error => { errors.push(error); },
+    onRetryScheduled: () => { errors.push(new Error("Unexpected sync retry")); },
+    onTerminalStop: reason => { errors.push(new Error(reason.type)); },
+  });
+  try {
+    await work(loop);
+    if (errors.length) throw errors[0];
+  } finally {
+    await loop.schedule.dispose();
+  }
+}
+
+export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
+  const preparePush = bindPush(deps);
+  const pull = bindPull({
+    getSyncStore: deps.getSyncStore,
+    getSyncToken: deps.getSyncToken,
+    getRemoteVaultKey: deps.getRemoteVaultKey,
+    contentRuntime: deps.contentRuntime,
+    vaultAdapter: createVaultAdapter(),
+    blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
+  });
+  function openLoop(session: SyncRealtimeSession, hooks: Hooks) {
+    return sessionLoop(deps.getSyncStore(), () => ({
+      maxFileSizeBytes: session.maxFileSizeBytes,
+      storageLimitBytes: session.storageLimitBytes,
+      storageUsedBytes: session.storageUsedBytes,
+      commitMutations: batch => session.commitMutations(batch),
+      listEntryStates: request => session.listEntryStates(request),
+    }), {
+      ...(deps.scan && { prepareScan: bindScan(deps.scan) }),
+      preparePush: socket => preparePush(socket),
+      preparePull: socket => pull.preparePull(socket),
+    }, hooks);
+  }
+  return {
+    openLoop,
+    pushNow: (session: SyncRealtimeSession) => runSync(hooks => openLoop(session, hooks), async loop => {
+      await loop.start();
+      await loop.pushNow();
+    }),
   };
 }
 
@@ -68,40 +111,8 @@ export function testPull(deps: PullDeps) {
   const { preparePull, journal } = bindPull(deps);
   type Session = Parameters<typeof preparePull>[0] & { maxFileSizeBytes?: number };
 
-  function openLoop(session: Session, hooks: Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">) {
-    // Match the handshake cursor so only the explicit request consumes a page.
-    const loop = new SyncAutoLoop({
-      getApiBaseUrl: () => "http://127.0.0.1:8787",
-      getSyncToken: async () => createToken(),
-      ...hooks,
-      realtimeClient: {
-        async openSession(_url, _token, cursor) {
-          return testSession({ ...session, serverCursor: cursor });
-        },
-      },
-    }, { preparePull: socket => preparePull(socket) });
-    attach(loop.schedule, deps.getSyncStore());
-    return loop;
-  }
-
-  async function pull(session: Session, readOnly: boolean) {
-    const errors: unknown[] = [];
-    const loop = openLoop(session, {
-      onError: error => { errors.push(error); },
-      onRetryScheduled: () => { errors.push(new Error("Unexpected pull retry")); },
-      onTerminalStop: reason => { errors.push(new Error(reason.type)); },
-    });
-    try {
-      if (readOnly) {
-        await loop.pullOnlyOnce();
-      } else {
-        await loop.start();
-        await loop.requestPull();
-        if (errors.length) throw errors[0];
-      }
-    } finally {
-      await loop.schedule.dispose();
-    }
+  function openLoop(session: Session, hooks: Hooks) {
+    return sessionLoop(deps.getSyncStore(), () => session, { preparePull: socket => preparePull(socket) }, hooks);
   }
 
   return {
@@ -111,8 +122,11 @@ export function testPull(deps: PullDeps) {
       const store = deps.getSyncStore();
       if (pending && store) await replayJournal(store, pending);
     },
-    pullOnce: (session: Session) => pull(session, false),
-    pullOnlyOnce: (session: Session) => pull(session, true),
+    pullOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), async loop => {
+      await loop.start();
+      await loop.requestPull();
+    }),
+    pullOnlyOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), loop => loop.pullOnlyOnce()),
   };
 }
 

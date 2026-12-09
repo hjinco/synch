@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { syncOnce } from "./sync-session";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
@@ -8,7 +7,7 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import type { CommitMutationPayload } from "../../realtime-contracts";
-import { createPushService, createPushSession, staleRevision } from "./helpers";
+import { createPushService, createPushSession, pushAcrossReconnects, staleRevision } from "./helpers";
 
 describe("Push drain: batching", () => {
   it("rejects unsafe JS cursors and accepts a reordered replay", async ({ store }) => {
@@ -75,10 +74,9 @@ describe("Push drain: batching", () => {
       },
     });
 
-    const result = await service.pushPendingMutations(session);
+    await service.pushNow(session);
 
-    expect(result.mutationsPushed).toBe(mutationCount);
-    expect(result.hasMore).toBe(false);
+    expect(await store.listDirtyEntries()).toEqual([]);
     expect(progressUpdates[0]).toEqual({
       direction: "push", totalKnown: false,
       completedEntries: 0,
@@ -86,8 +84,8 @@ describe("Push drain: batching", () => {
     });
     expect(progressUpdates[progressUpdates.length - 1]).toEqual({
       direction: "push", totalKnown: true,
-      completedEntries: result.mutationsPushed,
-      totalEntries: result.mutationsPushed,
+      completedEntries: mutationCount,
+      totalEntries: mutationCount,
     });
   });
 
@@ -144,7 +142,7 @@ describe("Push drain: batching", () => {
       },
     });
 
-    const pushPromise = service.pushPendingMutations(session);
+    const pushPromise = service.pushNow(session);
     await waitFor(() => uploadStarts.length === 2);
     expect(uploadStarts).toHaveLength(2);
     expect(new Set(uploadStarts)).toEqual(new Set(["blob-0", "blob-1"]));
@@ -219,7 +217,8 @@ describe("Push drain: batching", () => {
         onProgress: undefined,
       });
       // Attach the rejection handler before releasing either operation.
-      const push = service.pushPendingMutations(session).then(
+      const attempt = pushAcrossReconnects(service, session);
+      const push = attempt().then(
         () => { settled = true; return null; },
         (error: unknown) => { settled = true; return error; },
       );
@@ -232,7 +231,7 @@ describe("Push drain: batching", () => {
         failureStage === "prepare" ? ["entry-1"] : ["entry-0", "entry-1"],
       );
       shouldFail = false;
-      await service.pushPendingMutations(session);
+      await attempt();
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(uploads.filter((id) => id === "blob-0")).toHaveLength(1);
       expect(uploads.filter((id) => id === "blob-1")).toHaveLength(failureStage === "prepare" ? 2 : 1);
@@ -275,21 +274,13 @@ describe("Push drain: batching", () => {
     });
     const service = createPushService(firstStore, { getSyncStore: () => currentStore });
 
-    const firstPush = service.pushPendingMutations(firstSession);
+    const firstPush = service.pushNow(firstSession);
     await waitFor(() => firstCommitStarted);
     currentStore = secondStore;
-    await expect(service.pushPendingMutations(secondSession)).resolves.toMatchObject({
-      mutationsPushed: 0,
-      shouldPullAfterPush: false,
-      hasMore: false,
-    });
+    await service.pushNow(secondSession);
 
     firstCommit.resolve();
-    await expect(firstPush).resolves.toMatchObject({
-      mutationsPushed: 0,
-      shouldPullAfterPush: false,
-      hasMore: false,
-    });
+    await firstPush;
     expect(await firstStore.listDirtyEntries()).toEqual([]);
     expect(await secondStore.listDirtyEntries()).toEqual([]);
 

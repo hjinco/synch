@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { testScan, testPull, testPush } from "../../test-support/operations";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { pathRules } from "../../test-support/rules";
@@ -53,15 +52,29 @@ function setup() {
     });
   }
   const uploadBlob = vi.fn(async () => {});
-  const push = (realtime = session(0), getDeviceFileRulesVersion?: () => number, priority?: string[]) => testPush({
+  const push = (getDeviceFileRulesVersion?: () => number) => testPush({
     getDeviceFileRulesVersion,
     ...common, getSyncToken: async () => createToken(), fileReader: vault, blobClient: { uploadBlob },
-  }).pushPendingMutations(realtime, undefined, undefined, { priorityEntryIds: priority });
+  });
   return { fileRules, pull, push, reconcile, commit, download, uploadBlob, store, vault };
 }
 
 function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) {
   return createRealtimeSession({ pages: pages.map((commits) => ({ cursor, hasMore: false, commits })) });
+}
+
+async function expectRulesRetry(push: ReturnType<typeof testPush>, realtime: ReturnType<typeof session>) {
+  const onError = vi.fn();
+  const onRetryScheduled = vi.fn();
+  const loop = push.openLoop(realtime, { onError, onRetryScheduled });
+  try {
+    await loop.start();
+    await loop.pushNow();
+    expect(onRetryScheduled).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    await loop.schedule.dispose();
+  }
 }
 
 describe("device file selection", () => {
@@ -129,7 +142,7 @@ describe("device file selection", () => {
       }
       const realtime = session(0);
       const send = vi.spyOn(realtime, "commitMutations");
-      await expect(push(realtime)).rejects.toThrow("rules changed");
+      await expectRulesRetry(push(), realtime);
       expect(uploadBlob).toHaveBeenCalledTimes(phase === "read" ? 0 : 1);
       expect(send).not.toHaveBeenCalled();
       expect(await store.listDirtyEntries()).toHaveLength(1);
@@ -152,7 +165,7 @@ describe("device file selection", () => {
     });
     const realtime = session(0);
     const send = vi.spyOn(realtime, "commitMutations");
-    await expect(push(realtime, () => version)).rejects.toThrow("rules changed");
+    await expectRulesRetry(push(() => version), realtime);
     expect(uploadBlob).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual(pending);
@@ -219,7 +232,7 @@ describe("device file selection", () => {
     await reconcile();
     expect(await store.getDirtyEntryMutation("pdf")).toMatchObject({ op });
     fileRules.includePdf = false;
-    expect(await push()).toMatchObject({ mutationsPushed: 0, hasMore: false });
+    await push().pushNow(session(0));
     expect(uploadBlob).not.toHaveBeenCalled();
     await reconcile();
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -264,9 +277,7 @@ describe("device file selection", () => {
     await reconcile();
     const pending = await store.getDirtyEntryMutation("x");
     expect(pending).toMatchObject({ baseRevision: 1 });
-    expect(await push()).toMatchObject({ mutationsPushed: 0, hasMore: false });
-    // A priority push of the entry, as after its own edit event, also waits.
-    expect(await push(undefined, undefined, ["x"])).toMatchObject({ mutationsPushed: 0 });
+    await push().pushNow(session(0));
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(await store.getDirtyEntryMutation("x")).toEqual(pending);
     await pull().pullOnce(session(3, [await commit("b.md", "x", 3, 3, "desktop moved again")]));

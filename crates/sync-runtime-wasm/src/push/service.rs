@@ -177,7 +177,7 @@ struct Adapter<'a> {
     runtime: &'a Run,
     vault: String,
     state: &'a sync_runtime::coordinator::Coordinator,
-    interrupt: &'a dyn Fn() -> Result<bool, JsValue>,
+    generation: u64,
     owners: crate::coordinator::Io,
     store: crate::store::Tables,
     files: Vault,
@@ -306,7 +306,13 @@ impl Upload for Adapter<'_> {
 
 impl QueueIo for Adapter<'_> {
     fn interrupted(&self) -> Result<bool, JsValue> {
-        (self.interrupt)()
+        Ok(self
+            .runtime
+            .engine
+            .core
+            .schedule
+            .borrow()
+            .should_yield_push(self.generation))
     }
     fn memory_waiting(&self) -> Result<bool, JsValue> {
         self.io().pressure()
@@ -521,7 +527,7 @@ impl PushWork {
         runtime: &Run,
         state: &sync_runtime::coordinator::Coordinator,
         priority: Vec<String>,
-        interrupt: impl Fn() -> Result<bool, JsValue>,
+        generation: u64,
     ) -> Result<PushResult, JsValue> {
         let workers = self
             .concurrency()
@@ -543,7 +549,7 @@ impl PushWork {
                         runtime,
                         vault: io.vault(),
                         state,
-                        interrupt: &interrupt,
+                        generation,
                         owners: io.owners(),
                         store: io.tables(),
                         files: Vault::new(io),

@@ -1,6 +1,5 @@
-import "../../test-support/adapter";
 import { testPull } from "../../test-support/operations";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { it } from "../../test-support/memory/store-test";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -20,7 +19,6 @@ import {
   createPushSession,
   createToken,
   ignoreProgress,
-  pushResult,
   staleRevision,
   TEST_VAULT_KEY,
 } from "./helpers";
@@ -36,7 +34,7 @@ describe("Push stale revisions", () => {
     });
     const { socket, session } = await openRealtimeSession();
     try {
-      const push = createPushService(store).pushPendingMutations(session);
+      const push = createPushService(store).pushNow(session);
       await expect.poll(() => socket.sent.length).toBe(2);
       await replyToRequest(socket, {
         type: "commit_mutations_committed", cursor: 0,
@@ -65,7 +63,7 @@ describe("Push stale revisions", () => {
         message: "Invalid revisions", expectedBaseRevision: 2 ** 53, receivedBaseRevision: 9,
       }],
     }));
-    await expect(createPushService(store).pushPendingMutations(session)).rejects.toMatchObject({ code: "stale_revision" });
+    await expect(createPushService(store).pushNow(session)).rejects.toMatchObject({ code: "stale_revision" });
     expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
   });
 
@@ -76,7 +74,7 @@ describe("Push stale revisions", () => {
       baseRevision: 9, blobId: null, hash: null,
     });
     const session = createPushSession(async () => { throw new Error("must not commit"); });
-    await expect(createPushService(store).pushPendingMutations(session)).rejects.toThrow("Invalid unsigned integer");
+    await expect(createPushService(store).pushNow(session)).rejects.toThrow("Invalid unsigned integer");
   });
 
   it.each([
@@ -108,7 +106,7 @@ describe("Push stale revisions", () => {
       },
       now: conflictTimestamp,
     });
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ conflictsCreated: 1 });
+    await service.pushNow(session);
     expect(written).toEqual(["Welcomed.sync-conflict-20260422-101112-2.md"]);
     expect(await store.listDirtyEntries()).toEqual([]);
     await store.close();
@@ -162,9 +160,7 @@ describe("Push stale revisions", () => {
       now: conflictTimestamp,
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual(
-      pushResult({ cursor: 17, conflictsCreated: 1 }),
-    );
+    await service.pushNow(session);
     expect(committed.map(({ baseRevision }) => baseRevision)).toEqual([1]);
     expect(written).toEqual([{ path: "Welcomed.sync-conflict-20260422-101112.md", bytes: "local body" }]);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -201,14 +197,9 @@ describe("Push stale revisions", () => {
       blobClient: { async uploadBlob() {} },
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual(
-      pushResult({
-        mutationsRequeued: 1,
-        shouldPullAfterPush: true,
-        hasMore: true,
-        staleMutations: [{ entryId: "entry-note", baseRevision: 2 }],
-      }),
-    );
+    const poll = vi.spyOn(session, "listEntryStates");
+    await expect(service.pushNow(session)).rejects.toMatchObject({ code: "stale_revision" });
+    expect(poll).toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toMatchObject([
       { mutationId: "mutation-note", entryId: "entry-note", op: "upsert", baseRevision: 2 },
     ]);
@@ -267,7 +258,7 @@ describe("Push stale revisions", () => {
       blobClient: { async uploadBlob() {} },
     });
 
-    await expect(service.pushPendingMutations(session)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(service.pushNow(session)).rejects.toMatchObject({ code: "unavailable" });
     expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
       revision: 2,
       blobId: "blob-note-next",
@@ -379,9 +370,7 @@ describe("Push stale revisions", () => {
       blobClient: { async uploadBlob() {} },
     });
 
-    await expect(pushService.pushPendingMutations(pushSession)).resolves.toEqual(
-      pushResult({ cursor: 10, mutationsPushed: 1, filesCreatedOrUpdated: 1 }),
-    );
+    await pushService.pushNow(pushSession);
     expect(committed).toHaveLength(1);
     expect(committed[0]).toMatchObject({
       mutationId: rebased?.mutationId,

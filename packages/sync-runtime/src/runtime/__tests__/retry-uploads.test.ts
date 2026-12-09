@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
@@ -10,7 +9,7 @@ import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
-import { createPushService, createPushSession, TEST_VAULT_KEY } from "./helpers";
+import { createPushService, createPushSession, pushAcrossReconnects, TEST_VAULT_KEY } from "./helpers";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push retry uploads", () => {
@@ -33,13 +32,11 @@ describe("Push retry uploads", () => {
       uploadedBytes,
     );
 
-    await expect(service.pushPendingMutations(session)).rejects.toThrow("socket closed");
+    const attempt = pushAcrossReconnects(service, session);
+    await expect(attempt()).rejects.toThrow("socket closed");
     expect(uploadedBlobIds).toEqual([blobId]);
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-      mutationsPushed: 1,
-      filesCreatedOrUpdated: 1,
-    });
+    await attempt();
     expect(uploadedBlobIds).toEqual([blobId]);
     expect(await store.listDirtyEntries()).toEqual([]);
     expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(uploadedBytes[0]);
@@ -55,10 +52,11 @@ describe("Push retry uploads", () => {
     const service = createPushService(store, {
       contentRuntime: runtime, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
     });
-    await expect(service.pushPendingMutations(createPushSession(async () => { throw new Error("offline"); })))
-      .rejects.toThrow("offline");
+    const commit = vi.fn(accept).mockRejectedValueOnce(new Error("offline"));
+    const attempt = pushAcrossReconnects(service, createPushSession(commit));
+    await expect(attempt()).rejects.toThrow("offline");
     (await runtime.reserveExclusive()).release();
-    await service.pushPendingMutations(createPushSession(accept));
+    await attempt();
     expect(uploadBlob).toHaveBeenCalledOnce();
     const base = await store.getBlob(blobId);
     if (!base) throw new Error("Missing merge base");
@@ -85,12 +83,13 @@ describe("Push retry uploads", () => {
       throw new Error("commit failed");
     });
     session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
-    await expect(service.pushPendingMutations(session)).rejects.toThrow("upload failed");
+    const attempt = pushAcrossReconnects(service, session);
+    await expect(attempt()).rejects.toThrow("upload failed");
     expect(budget.bytesInFlight).toBe(0);
-    await expect(service.pushPendingMutations(session)).rejects.toThrow("commit failed");
+    await expect(attempt()).rejects.toThrow("commit failed");
     expect(budget.bytesInFlight).toBe(0);
     session.maxFileSizeBytes--;
-    await service.pushPendingMutations(session);
+    await attempt();
     expect(await store.getDirtyEntryMutation("binary")).toMatchObject({ status: "blocked" });
     expect(await store.getBlob(blobId)).toBeNull();
     expect(uploadBlob).toHaveBeenCalledTimes(2);
@@ -116,11 +115,12 @@ describe("Push retry uploads", () => {
       return await transact(reads, decide);
     });
 
-    await expect(service.pushPendingMutations(session)).rejects.toThrow("local write failed");
+    const attempt = pushAcrossReconnects(service, session);
+    await expect(attempt()).rejects.toThrow("local write failed");
     expect(await store.getCursor()).toBe(7);
     expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ mutationId: "mutation-note" });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ mutationsPushed: 1 });
+    await attempt();
     expect(attempts).toEqual(["mutation-note", "mutation-note"]);
     expect(await store.getCursor()).toBe(8);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -129,7 +129,7 @@ describe("Push retry uploads", () => {
   it("reuses the committed Markdown blob after restarting the push service", async ({ store }) => {
     const { blobId, hash, files, uploads } = await arrangeMovedNote(store);
     const restarted = createRetryUploadService(store, files, uploads);
-    await expect(restarted.pushPendingMutations(createPushSession(accept))).resolves.toMatchObject({ mutationsPushed: 1 });
+    await restarted.pushNow(createPushSession(accept));
     expect(uploads).toEqual([blobId]);
     expect((await store.getBlob(blobId))?.hash).toBe(hash);
   });
@@ -141,9 +141,7 @@ describe("Push retry uploads", () => {
       if (mutation.blobId === blobId) throw new SyncRealtimeError(code, "missing original blob");
       return accept(mutation);
     });
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-      mutationsPushed: 1, mutationsRequeued: 1,
-    });
+    await service.pushNow(session);
     expect(uploads).toHaveLength(2);
     expect(uploads[1]).not.toBe(blobId);
     expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ revision: 2, blobId: uploads[1], hash });
@@ -155,7 +153,7 @@ describe("Push retry uploads", () => {
     const { blobId, files, uploads } = await arrangeMovedNote(store);
     files["moved.md"] = encodeUtf8("edited after rename");
     const service = createRetryUploadService(store, files, uploads);
-    await service.pushPendingMutations(createPushSession(accept));
+    await service.pushNow(createPushSession(accept));
     expect(uploads).toHaveLength(2);
     expect(uploads[1]).not.toBe(blobId);
     expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
@@ -176,7 +174,7 @@ describe("Push retry uploads", () => {
       }
       return accept(mutation);
     });
-    await service.pushPendingMutations(session);
+    await service.pushNow(session);
     expect(uploads).toEqual([blobId, editedBlobId]);
     expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
       hash: await hashBytes(files["moved.md"]), blobId: editedBlobId,
@@ -196,10 +194,12 @@ describe("Push retry uploads", () => {
     });
     const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploadedBlobIds);
 
-    await expect(service.pushPendingMutations(session)).rejects.toMatchObject({ code: "blob_not_staged" });
+    const attempt = pushAcrossReconnects(service, session);
+    await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
     expect(uploadedBlobIds).toEqual([blobId]);
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ mutationsPushed: 1 });
+    await attempt();
+    expect(await store.listDirtyEntries()).toEqual([]);
     expect(uploadedBlobIds).toEqual([blobId, blobId]);
 
     await store.close();
@@ -238,12 +238,14 @@ describe("Push retry uploads", () => {
       uploadedBlobIds,
     );
 
-    await expect(service.pushPendingMutations(session)).rejects.toMatchObject({ code: "blob_not_staged" });
+    const attempt = pushAcrossReconnects(service, session);
+    await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
     expect(uploadedBlobIds).toHaveLength(2);
     expect(new Set(uploadedBlobIds)).toEqual(new Set([note.blobId, task.blobId]));
 
     rejectAsMissing = false;
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({ mutationsPushed: 2 });
+    await attempt();
+    expect(await store.listDirtyEntries()).toEqual([]);
     expect(uploadedBlobIds.filter((blobId) => blobId === note.blobId)).toHaveLength(2);
     expect(uploadedBlobIds.filter((blobId) => blobId === task.blobId)).toHaveLength(2);
   });
@@ -257,7 +259,7 @@ async function arrangeMovedNote(store: SyncStore) {
   const { hash, blobId, bytes } = await arrangePendingUpsert(store);
   const uploads: string[] = [];
   const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploads);
-  await service.pushPendingMutations(createPushSession(accept));
+  await service.pushNow(createPushSession(accept));
   const recorder = testEvents({
     contentRuntime: createTestContentRuntime(),
     getSyncStore: () => store,

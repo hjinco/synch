@@ -31,21 +31,6 @@ export type UploadHost = ReturnType<typeof uploadHost>;
 /** Vault, session and diagnostic primitives for push. Rust holds every file and upload. */
 export type PushIO = ReturnType<typeof createPushIO>;
 
-export type StalePushMutation = Pick<PendingMutationRow, "entryId" | "baseRevision">;
-
-export interface PushPendingMutationsResult {
-  cursor: number;
-  mutationsPushed: number;
-  mutationsRequeued: number;
-  filesCreatedOrUpdated: number;
-  filesDeleted: number;
-  conflictsCreated: number;
-  shouldPullAfterPush: boolean;
-  hasMore: boolean;
-  staleMutations?: StalePushMutation[];
-  stopReason?: "storage_quota_exceeded";
-}
-
 export type OpenPush = () => Promise<[number, PushIO]>;
 
 export interface PushWork {

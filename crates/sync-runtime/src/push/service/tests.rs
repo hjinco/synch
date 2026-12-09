@@ -49,6 +49,7 @@ struct Vault {
     errors: RefCell<Vec<(usize, String)>>,
     cursor: Cell<u64>,
     interrupt: Cell<bool>,
+    deferred: Option<usize>,
     pressure: bool,
     gap: u64,
     reject: Option<usize>,
@@ -149,8 +150,8 @@ impl QueueIo for Vault {
     fn memory_waiting(&self) -> Result<bool, String> {
         Ok(self.pressure)
     }
-    async fn deferred(&self, _: &str) -> Result<bool, String> {
-        Ok(false)
+    async fn deferred(&self, id: &str) -> Result<bool, String> {
+        Ok(self.deferred.is_some_and(|n| id == n.to_string()))
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, usize)>, String> {
         self.read.wait().await;
@@ -186,7 +187,7 @@ impl QueueIo for Vault {
             .collect();
         Ok(Page {
             rows,
-            deferred: vec![],
+            deferred: self.deferred.map(|id| id.to_string()).into_iter().collect(),
         })
     }
     fn delay(&self, ms: u32) -> LocalBoxFuture<'_, ()> {
@@ -297,6 +298,23 @@ fn empty_queue_never_contacts_session() {
     let v = Vault::new(0);
     assert!(!v.finish().result.has_more);
     assert!(v.sent.borrow().is_empty());
+}
+
+#[test]
+fn priority_does_not_override_a_deferred_remote_path() {
+    let v = Vault {
+        deferred: Some(0),
+        ..Vault::new(2)
+    };
+    let done = PushService::new(0, vec!["0".into()], None)
+        .push_pending(&v)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(*v.opened.borrow(), [1]);
+    assert_eq!(*v.pending.borrow(), BTreeSet::from([0]));
+    assert_eq!(done.result.mutations_pushed, 1);
+    assert!(!done.result.has_more);
 }
 
 #[test]

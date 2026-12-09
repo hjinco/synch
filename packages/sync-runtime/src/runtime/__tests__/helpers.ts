@@ -1,3 +1,4 @@
+import { onTestFinished } from "vitest";
 import { testPush, type PushDeps } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
@@ -8,7 +9,6 @@ import {
   type CommitMutationsResult,
   type SyncRealtimeSession,
 } from "../../realtime-contracts";
-import type { PushPendingMutationsResult } from "../../host/uploads";
 
 export function createPushSession(
   commitMutation: SyncRealtimeSession["commitMutation"],
@@ -95,23 +95,30 @@ export function createPushService(
   });
 }
 
+// Reconnect the same runtime so Rust retains staged blob IDs between attempts.
+export function pushAcrossReconnects(service: ReturnType<typeof testPush>, session: SyncRealtimeSession) {
+  let failure: { error: unknown } | undefined;
+  const loop = service.openLoop(session, {
+    onError: error => { failure = { error }; },
+    onRetryScheduled: () => { failure ??= { error: new Error("Unexpected sync retry") }; },
+    onTerminalStop: reason => { failure ??= { error: new Error(reason.type) }; },
+  });
+  onTestFinished(() => loop.schedule.dispose());
+  return async () => {
+    try {
+      await loop.start();
+      await loop.pushNow();
+      if (failure) throw failure.error;
+    } finally {
+      failure = undefined;
+      loop.stop();
+    }
+  };
+}
+
 export { createToken, TEST_VAULT_KEY };
 
 export { putTestBaseBlob } from "../../test-support/fixtures/sync";
-
-export function pushResult(changes: Partial<PushPendingMutationsResult> = {}): PushPendingMutationsResult {
-  return {
-    cursor: 0,
-    mutationsPushed: 0,
-    mutationsRequeued: 0,
-    filesCreatedOrUpdated: 0,
-    filesDeleted: 0,
-    conflictsCreated: 0,
-    shouldPullAfterPush: false,
-    hasMore: false,
-    ...changes,
-  };
-}
 
 export function readFiles(files: Record<string, Uint8Array>) {
   return {

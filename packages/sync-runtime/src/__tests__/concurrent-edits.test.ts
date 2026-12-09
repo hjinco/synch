@@ -1,4 +1,3 @@
-import "../test-support/adapter";
 import { testScan, testPull, type PullDeps, testPush } from "../test-support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -298,8 +297,11 @@ describe("local edits overlapping remote sync", () => {
       expect(baseRevision).toBe(3);
       return { cursor: 91, entryId, revision: 4 };
     });
-    expect((await push.pushPendingMutations(session)).mutationsPushed).toBe(1);
-    expect((await push.pushPendingMutations(session)).mutationsPushed).toBe(0);
+    const commit = vi.spyOn(session, "commitMutations");
+    await push.pushNow(session);
+    await push.pushNow(session);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(await test.store.listDirtyEntries()).toEqual([]);
   });
 
   it.each([0, 2, 8])(
@@ -743,17 +745,24 @@ describe("local edits overlapping remote sync", () => {
       ...test.deps, getSyncToken: async () => createToken(), fileReader: test.adapter,
       blobClient: { async uploadBlob() {} },
     });
-    let yieldPush = false;
-    const pushing = push.pushPendingMutations(session, undefined, () => yieldPush);
-    await sent.promise;
+    const onError = vi.fn();
+    const loop = push.openLoop(session, { onError });
     const newer = "Title\n\nnewest local line\n";
     try {
-      await test.recordEdit(newer);
-      yieldPush = true;
+      await loop.start();
+      const pushing = loop.pushNow();
+      try {
+        await sent.promise;
+        await test.recordEdit(newer);
+        loop.stop();
+      } finally {
+        release.resolve();
+        await pushing;
+      }
+      expect(onError).not.toHaveBeenCalled();
     } finally {
-      release.resolve();
+      await loop.schedule.dispose();
     }
-    await pushing;
     const pending = await test.store.getDirtyEntryMutation("note");
     expect(pending).toMatchObject({ baseRevision: 3, hash: await hashText(newer) });
     expect(test.adapter.text("note.md")).toBe(newer);

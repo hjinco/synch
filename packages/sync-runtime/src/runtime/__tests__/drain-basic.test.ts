@@ -1,5 +1,4 @@
-import "../../test-support/adapter";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -10,7 +9,6 @@ import {
   createPushService,
   createPushSession,
   metadataContextFromPayload,
-  pushResult,
   TEST_VAULT_KEY,
 } from "./helpers";
 
@@ -28,7 +26,7 @@ describe("Push drain: basic queue", () => {
       diagnostics,
       fileReader: { readBytes: async () => body },
       blobClient: { async uploadBlob() {} },
-    }).pushPendingMutations(session);
+    }).pushNow(session);
     const read = diagnostics.getSnapshot().text.split("\n")
       .find((line) => line.includes('stage="read" status="started"'));
     expect(read).toContain(`sizeBytes=${body.byteLength}`);
@@ -93,7 +91,8 @@ describe("Push drain: basic queue", () => {
       },
     });
 
-    const result = await service.pushPendingMutations(session);
+    const poll = vi.spyOn(session, "listEntryStates");
+    await service.pushNow(session);
     const steps = diagnostics.getSnapshot().text.split("\n")
       .filter((line) => line.includes("file_transfer_stage"));
     const ids = new Set(steps.map((line) => line.match(/operationId=(\d+)/)?.[1]));
@@ -106,15 +105,7 @@ describe("Push drain: basic queue", () => {
       );
     }
 
-    expect(result).toEqual(
-      pushResult({
-        cursor: 12,
-        mutationsPushed: 2,
-        filesCreatedOrUpdated: 1,
-        filesDeleted: 1,
-        shouldPullAfterPush: true,
-      }),
-    );
+    expect(poll).toHaveBeenCalledOnce();
     expect(progressUpdates[progressUpdates.length - 1]).toEqual({
       direction: "push",
       totalKnown: true,

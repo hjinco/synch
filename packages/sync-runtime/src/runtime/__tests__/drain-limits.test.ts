@@ -1,4 +1,3 @@
-import "../../test-support/adapter";
 import { describe, expect, vi } from "vitest";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
@@ -10,8 +9,24 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../realtime-contracts";
-import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
+import { createPushService, createPushSession, readFiles } from "./helpers";
 import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../../test-support/entries";
+
+async function expectQuotaStop(
+  service: ReturnType<typeof createPushService>,
+  session: ReturnType<typeof createPushSession>,
+) {
+  const onTerminalStop = vi.fn();
+  const loop = service.openLoop(session, { onTerminalStop });
+  try {
+    await loop.start();
+    await loop.pushNow();
+    expect(onTerminalStop).toHaveBeenCalledWith({ type: "storage_quota_exceeded" });
+    expect(loop.isActive()).toBe(false);
+  } finally {
+    await loop.schedule.dispose();
+  }
+}
 
 describe("Push drain: limits", () => {
   it("blocks upserts whose encrypted blob exceeds the server file size limit", async ({ store }) => {
@@ -30,7 +45,7 @@ describe("Push drain: limits", () => {
       onBlockedSyncFilesChange,
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toEqual(pushResult());
+    await service.pushNow(session);
     expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(1);
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -61,7 +76,7 @@ describe("Push drain: limits", () => {
     });
     const session = createPushSession(async mutation => ({ cursor: 1, entryId: mutation.entryId, revision: 1 }));
     session.maxFileSizeBytes = bytes.length;
-    await service.pushPendingMutations(session);
+    await service.pushNow(session);
     expect(readBytes).not.toHaveBeenCalled();
     expect(await store.getDirtyEntryMutation("entry-preflight")).toMatchObject({
       status: "blocked", blockedReason: "file_too_large", blockedEncryptedSizeBytes: encryptedSyncBlobSize(bytes.length),
@@ -77,7 +92,8 @@ describe("Push drain: limits", () => {
       open.mockRestore();
       await runtime.dispose();
     }
-    expect((await service.pushPendingMutations(session)).mutationsPushed).toBe(1);
+    await service.pushNow(session);
+    expect(await store.listDirtyEntries()).toEqual([]);
     expect(readBytes).toHaveBeenCalledOnce();
   });
 
@@ -99,7 +115,7 @@ describe("Push drain: limits", () => {
     });
     const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
     session.maxFileSizeBytes = bytes.length;
-    await service.pushPendingMutations(session);
+    await service.pushNow(session);
     const blocked = await store.getDirtyEntryMutation("entry-edited");
     expect(blocked).toMatchObject({ hash, status: "blocked", blockedReason: "file_too_large" });
     expect(await decryptPendingMetadata(blocked)).toEqual({ path: "Folder/edited.md", hash });
@@ -118,7 +134,7 @@ describe("Push drain: limits", () => {
     });
     const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
     session.maxFileSizeBytes = encryptedSyncBlobSize(3);
-    await service.pushPendingMutations(session);
+    await service.pushNow(session);
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(await store.getDirtyEntryMutation("entry-grown")).toMatchObject({
       hash: await hashBytes(updated), status: "blocked", blockedEncryptedSizeBytes: encryptedSyncBlobSize(updated.length),
@@ -146,11 +162,7 @@ describe("Push drain: limits", () => {
         onBlockedSyncFilesChange,
       });
 
-      await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-        mutationsPushed: 0,
-        mutationsRequeued: 0,
-        hasMore: false,
-      });
+      await service.pushNow(session);
       expect(uploadBlob).toHaveBeenCalledTimes(1);
       expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(1);
       expect(await store.listDirtyEntries()).toEqual([]);
@@ -205,13 +217,10 @@ describe("Push drain: limits", () => {
       blobClient: { uploadBlob },
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-      cursor: 1,
-      mutationsPushed: 1,
-      hasMore: false,
-    });
+    await service.pushNow(session);
     expect(uploadBlob).toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getCursor()).toBe(1);
     expect(await store.getDirtyEntryMutation("entry-unlimited-size")).toBeNull();
   });
 
@@ -257,14 +266,11 @@ describe("Push drain: limits", () => {
       blobClient: { uploadBlob },
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-      cursor: 1,
-      mutationsPushed: 1,
-      hasMore: false,
-    });
+    await service.pushNow(session);
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(committed).toHaveLength(1);
     expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getCursor()).toBe(1);
     expect(await getRemoteStateById(store, "entry-rename")).toMatchObject({
       path: "Folder/new.md",
       revision: 5,
@@ -294,12 +300,7 @@ describe("Push drain: limits", () => {
       },
     });
 
-    await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-      mutationsPushed: 0,
-      mutationsRequeued: 0,
-      hasMore: true,
-      stopReason: "storage_quota_exceeded",
-    });
+    await expectQuotaStop(service, session);
     expect(new Set(uploadAttempts)).toEqual(new Set(["blob-server-quota", "blob-after-quota"]));
     const pending = await store.listDirtyEntries();
     expect(pending.map((mutation) => mutation.mutationId)).toEqual([
@@ -343,12 +344,7 @@ describe("Push drain: limits", () => {
         blobClient: { uploadBlob },
       });
 
-      await expect(service.pushPendingMutations(session)).resolves.toMatchObject({
-        mutationsPushed: 0,
-        mutationsRequeued: 0,
-        hasMore: true,
-        stopReason: "storage_quota_exceeded",
-      });
+      await expectQuotaStop(service, session);
       expect(uploadBlob).toHaveBeenCalledTimes(1);
       const pending = await store.listDirtyEntries();
       expect(pending.map((mutation) => mutation.mutationId)).toEqual([mutationId]);
@@ -365,6 +361,6 @@ it("blocks incompatible paths before reading content", async ({ store }) => {
     entryId: "entry", mutationId: "mutation", path: "Notes/a:b.md", blobId: "blob", hash: "hash",
   });
   const service = createPushService(store);
-  await service.pushPendingMutations(createPushSession(async () => { throw new Error("Unexpected commit"); }));
+  await service.pushNow(createPushSession(async () => { throw new Error("Unexpected commit"); }));
   expect(await store.getDirtyEntryMutation("entry")).toMatchObject({ status: "blocked", blockedReason: "incompatible_path" });
 });

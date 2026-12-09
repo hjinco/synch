@@ -39,22 +39,18 @@ same transaction plans as the platform stores. Use controlled futures to
 exercise concurrent edits and interrupted writes.
 
 Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
-platform I/O. Pull tests use the Rust scheduler and check the vault, persisted
-cursor and callbacks. Both applications use the production Wasm module in tests.
-
-Only runtime suites that inspect individual upload batches or interrupt a push
-import `test-support/adapter` first. This selects the build with the Cargo feature
-`adapter-tests`, which adds `testPush`. Every handle in a suite must come from
-the same Wasm instance.
+platform I/O. All suites load the same Wasm module as the applications.
+Drive uploads and downloads through the Rust scheduler. Check the vault,
+persisted cursor and callbacks. Reuse the runtime across reconnects to
+exercise upload retries with the same staged blobs.
 End-to-end tests exercise the server protocol.
 
 ## Build and verify
 
 Install `wasm-bindgen-cli` 0.2.130. Run these commands from the repository root
-and commit both generated binding pairs with Rust changes. Keeping
-`bindings` and `adapter-bindings` in source control lets contributors run
-the TypeScript tests without installing Rust. CI checks both application bundles
-with `scripts/check-sync-bundle.mjs` to ensure they contain only the production module.
+and commit the generated `bindings.js` and `bindings.d.ts` with Rust changes.
+This lets contributors run the TypeScript tests without installing Rust.
+CI checks that both application bundles contain the current Wasm module.
 
 ```sh
 cargo test --workspace --locked

@@ -203,9 +203,7 @@ impl Driver for Run {
             let state = self.state()?;
             self.io
                 .prepare_push(session, report)?
-                .execute(self, &state, priority, || {
-                    Ok(self.engine.core.schedule.borrow().should_yield_push(run))
-                })
+                .execute(self, &state, priority, run)
                 .await
         })
         .await

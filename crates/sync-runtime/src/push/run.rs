@@ -1,5 +1,4 @@
 use crate::{checkpoint::PushCheckpoint, push::queue::Queue};
-use serde::Serialize;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,15 +29,12 @@ pub enum Rejected {
     },
 }
 
-#[derive(Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Stale {
     pub entry_id: String,
     pub base_revision: u64,
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct PushResult {
     pub cursor: u64,
     pub mutations_pushed: usize,
@@ -48,19 +44,15 @@ pub struct PushResult {
     pub conflicts_created: u64,
     pub should_pull_after_push: bool,
     pub has_more: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stale_mutations: Vec<Stale>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, PartialEq)]
 pub enum StopReason {
     StorageQuotaExceeded,
 }
 
-#[derive(Serialize)]
 pub struct PushReport {
     pub blocked: bool,
     pub result: PushResult,

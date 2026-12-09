@@ -47,6 +47,4 @@ mod recovery;
 mod rules;
 mod scheduler;
 mod store;
-#[cfg(feature = "adapter-tests")]
-mod testing;
 mod transfer;
