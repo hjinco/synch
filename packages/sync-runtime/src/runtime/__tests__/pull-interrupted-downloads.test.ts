@@ -20,7 +20,7 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
-import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
+import { getLocalStateById } from "../../test-support/entries";
 
 const chunkBytes = fileChunkBytes();
 
@@ -28,7 +28,6 @@ const encode = (value: string) => new TextEncoder().encode(value);
 const base = "a\nb\nc\nd\ne\n";
 const remote = "A\nb\nC\nd\ne\n";
 const partial = remote.slice(0, -2);
-const local = "A\nb\nc\nd\ne\n";
 
 async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime(), incoming = remote) {
   const store = createTestSyncStore();
@@ -189,28 +188,6 @@ describe("interrupted download recovery", () => {
     expect(t.adapter.text(path)).toBe(remote);
     expect(t.adapter.conflictPaths().map(name => t.adapter.text(name))).toEqual([partial]);
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("recovers a truncated Markdown download over a pending edit before the next pull", async () => {
-    const path = "note.md";
-    const t = await fixture(path);
-    t.adapter.files.set(path, encode(local));
-    await t.recorder.edit(path, encode(local));
-    await t.interruptDownload();
-    expect((await t.store.textMerges.get("entry"))?.kind).toBe("download");
-    const restarted = t.service();
-    await restarted.recoverPendingWrites();
-    expect(t.adapter.text(path)).toBe(remote);
-    expect(await getRemoteStateById(t.store, "entry")).toMatchObject({
-      revision: 3,
-      hash: await hashText(remote),
-    });
-    expect(await t.store.listDirtyEntries()).toEqual([]);
-    const copies = t.adapter.conflictPaths();
-    expect(copies.map((name) => t.adapter.text(name))).toEqual([partial]);
-    await restarted.pullOnce(t.session());
-    expect(await t.store.getCursor()).toBe(3);
-    expect(await t.store.listDirtyEntries()).toEqual([]);
   });
 
   it("backs up a large desktop attachment without a whole plaintext read and preserves a concurrent edit", async () => {

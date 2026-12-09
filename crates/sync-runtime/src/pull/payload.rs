@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use crate::recovery::host::{MergeIntent, MergeMutation, Staged};
+use crate::recovery::host::{self as recovery, MergeIntent, MergeMutation, Staged};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sync_platform::{Bytes, Crypto};
@@ -71,34 +71,131 @@ fn plaintext_hint(stored: f64) -> f64 {
 }
 
 /// A merge ready to install.
-pub enum Prepared<B> {
+enum Prepared<B> {
     /// Replace the unchanged local text with the merge and upload it.
     Local {
         source: B,
         bytes: B,
-        intent: Rc<MergeIntent>,
+        intent: Box<MergeIntent>,
     },
     /// The merge equals the remote file. Install it if the local text is unchanged.
     RemoteText { source: B },
     /// Keep the local file and install the merge beside it.
-    KeepSource { bytes: B, intent: Rc<MergeIntent> },
+    KeepSource { bytes: B, intent: Box<MergeIntent> },
 }
 
 pub struct Loaded<H: Host> {
     /// The download plan, as journals record it.
-    pub plan: Value,
+    plan: Value,
     pub path: String,
     pub hash: String,
-    pub transfer: Option<H::Transfer>,
+    pub transfer: H::Transfer,
     pub bytes: H::Bytes,
-    pub journal: Option<H::Bytes>,
-    pub merge: Option<Prepared<H::Bytes>>,
+    ciphertext: Option<H::Bytes>,
+    // Snapshot the prepared merge before awaiting host I/O without copying file buffers.
+    merge: RefCell<Option<Rc<Prepared<H::Bytes>>>>,
 }
 
 pub struct Payload<H: Host> {
     pub reservation: H::Reservation,
-    pub blobs: RefCell<HashMap<String, Loaded<H>>>,
+    blobs: RefCell<HashMap<String, Rc<Loaded<H>>>>,
     pub copies: RefCell<HashMap<String, H::Bytes>>,
+}
+
+impl<H: Host> Payload<H> {
+    pub fn blob(&self, id: &str) -> Result<Rc<Loaded<H>>, H::Error> {
+        self.blobs
+            .borrow()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| H::invalid("Missing prepared pull content"))
+    }
+}
+
+impl<H: Host> Loaded<H> {
+    pub async fn journal<R>(
+        &self,
+        host: &R,
+        reservation: &H::Reservation,
+        expected: Option<&str>,
+        pending: Option<&str>,
+        local_path: Option<&str>,
+        text: bool,
+    ) -> Result<(), H::Error>
+    where
+        R: recovery::Host<
+                Error = H::Error,
+                Bytes = H::Bytes,
+                Transfer = H::Transfer,
+                Reservation = H::Reservation,
+            >,
+    {
+        let merge = self.merge.borrow().clone();
+        let merge_source = match merge.as_deref() {
+            Some(Prepared::RemoteText { source }) => Some(source),
+            _ => None,
+        };
+        recovery::install_download(
+            host,
+            recovery::Download {
+                plan: &self.plan,
+                bytes: &self.bytes,
+                transfer: &self.transfer,
+                ciphertext: self.ciphertext.as_ref(),
+            },
+            recovery::InstallPlan {
+                expected,
+                pending,
+                local_path,
+                text,
+                merge_source,
+            },
+            reservation,
+        )
+        .await
+    }
+
+    pub async fn replace<R>(&self, host: &R, local: bool) -> Result<(), H::Error>
+    where
+        R: recovery::Host<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
+    {
+        let merge = self.merge.borrow().clone();
+        let (source, bytes, intent) = match (merge.as_deref(), local) {
+            (
+                Some(Prepared::Local {
+                    source,
+                    bytes,
+                    intent,
+                }),
+                true,
+            ) => (source, bytes, Some(intent.as_ref())),
+            (Some(Prepared::RemoteText { source }), false) => (source, &self.bytes, None),
+            _ => return Err(H::invalid("Missing conditional pull write")),
+        };
+        recovery::replace_text(host, &self.path, source, bytes, &self.transfer, intent).await
+    }
+
+    pub async fn preserve<R>(&self, host: &R, reservation: H::Reservation) -> Result<bool, H::Error>
+    where
+        R: recovery::Host<Error = H::Error, Bytes = H::Bytes, Reservation = H::Reservation>,
+    {
+        let merge = self.merge.borrow().clone();
+        let Some(Prepared::KeepSource { bytes, intent }) = merge.as_deref() else {
+            return Err(H::invalid("Missing preserved merge"));
+        };
+        recovery::preserve_merge(host, reservation, intent, bytes.clone()).await
+    }
+
+    pub async fn commit_merge<R: recovery::Host<Error = H::Error>>(
+        &self,
+        host: &R,
+    ) -> Result<(), H::Error> {
+        let merge = self.merge.borrow().clone();
+        let Some(Prepared::Local { intent, .. }) = merge.as_deref() else {
+            return Err(H::invalid("Missing local merge"));
+        };
+        recovery::commit_merge(host, intent).await
+    }
 }
 
 /// The slots of one pull. Each slot owns its reservation and content.
@@ -252,20 +349,20 @@ impl<H: Host> Payloads<H> {
             })
             .await?;
         }
-        let journal = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
+        let ciphertext = (!plan.cache_base && !host.atomic_writes()).then_some(encrypted);
         let loaded = Loaded {
             plan: serde_json::to_value(plan).map_err(|_| H::invalid("Invalid pull plan"))?,
             path: plan.final_path.into(),
             hash: plan.hash.into(),
-            transfer: Some(transfer),
+            transfer,
             bytes,
-            journal,
-            merge: None,
+            ciphertext,
+            merge: RefCell::default(),
         };
         payload
             .blobs
             .borrow_mut()
-            .insert(state.entry_id.clone(), loaded);
+            .insert(state.entry_id.clone(), Rc::new(loaded));
         Ok(())
     }
 
@@ -331,18 +428,11 @@ impl<H: Host> Payloads<H> {
         base: &Base,
     ) -> Result<Option<Merge>, H::Error> {
         let payload = self.slot(slot)?;
-        let (path, remote_hash, remote, state) = {
-            let blobs = payload.blobs.borrow();
-            let blob = blobs
-                .get(id)
-                .ok_or_else(|| H::invalid("Missing prepared pull content"))?;
-            (
-                blob.path.clone(),
-                blob.hash.clone(),
-                blob.bytes.clone(),
-                blob.plan["state"].clone(),
-            )
-        };
+        let blob = payload.blob(id)?;
+        let path = blob.path.as_str();
+        let remote_hash = blob.hash.as_str();
+        let remote = &blob.bytes;
+        let state = &blob.plan["state"];
         let (Some(base_blob), Some(base_hash)) = (&base.blob_id, &base.hash) else {
             return Err(H::invalid("Incomplete pull merge plan"));
         };
@@ -350,7 +440,7 @@ impl<H: Host> Payloads<H> {
         let Some((Some(cached_hash), cached)) = host.cached(base_blob).await? else {
             return Ok(None);
         };
-        if &cached_hash != base_hash || !host.exists(&path).await? {
+        if &cached_hash != base_hash || !host.exists(path).await? {
             return Ok(None);
         }
         host.retain(&payload.reservation, cached.len() as f64 * 8.0)?;
@@ -359,7 +449,7 @@ impl<H: Host> Payloads<H> {
             .decrypt_blob(&cached, base_blob)
             .await
             .map_err(cipher_error::<H>)?;
-        let local = self.read(&payload, &path).await?;
+        let local = self.read(&payload, path).await?;
         let local_text = local.to_vec();
         let Some(merged) = merge_bytes(&base_bytes.to_vec(), &local_text, &remote.to_vec()) else {
             return Ok(None);
@@ -368,7 +458,7 @@ impl<H: Host> Payloads<H> {
             return Err(H::invalid("Invalid UTF-8 in clean merge source"));
         }
         let (merged_hash, merged) = host.hash(H::Bytes::from_vec(merged)).await?;
-        let keep_source = !host.comparable(&local, &path)?;
+        let keep_source = !host.comparable(&local, path)?;
         let prepared = if merged_hash == remote_hash && !keep_source {
             Prepared::RemoteText { source: local }
         } else {
@@ -378,9 +468,9 @@ impl<H: Host> Payloads<H> {
                     &payload,
                     Intent {
                         dirty,
-                        path: &path,
-                        remote_hash: &remote_hash,
-                        state: &state,
+                        path,
+                        remote_hash,
+                        state,
                         keep_source,
                         local: &local,
                         merged: &merged,
@@ -407,9 +497,7 @@ impl<H: Host> Payloads<H> {
             Prepared::RemoteText { .. } => Merge::RemoteText,
             Prepared::KeepSource { .. } => Merge::KeepSource,
         };
-        if let Some(blob) = payload.blobs.borrow_mut().get_mut(id) {
-            blob.merge = Some(prepared);
-        }
+        blob.merge.replace(Some(Rc::new(prepared)));
         Ok(Some(kind))
     }
 
@@ -418,7 +506,7 @@ impl<H: Host> Payloads<H> {
         &self,
         payload: &Payload<H>,
         input: Intent<'_, H::Bytes>,
-    ) -> Result<Rc<MergeIntent>, H::Error> {
+    ) -> Result<Box<MergeIntent>, H::Error> {
         let host = &self.host;
         let cipher = host.cipher();
         let invalid = || H::invalid("Invalid pull merge plan");
@@ -456,7 +544,7 @@ impl<H: Host> Payloads<H> {
             .encrypt_metadata(&metadata, &context)
             .await
             .map_err(cipher_error::<H>)?;
-        Ok(Rc::new(MergeIntent {
+        Ok(Box::new(MergeIntent {
             entry_id: input.dirty.entry_id.clone(),
             path: input.path.into(),
             keep_source: Some(input.keep_source),

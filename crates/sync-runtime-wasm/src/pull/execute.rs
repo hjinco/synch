@@ -1,19 +1,12 @@
 use super::content::JsHost;
-use crate::operations::Store;
-use crate::recovery::JsRecovery;
-use sync_runtime::recovery::host::{
-    Download, InstallPlan, commit_merge, install_download, preserve_merge, replace_text,
-};
-
 use super::encode;
+use crate::operations::Store;
 use crate::platform::{Primitives, boolean};
+use crate::recovery::JsRecovery;
 use js_sys::{Error, Reflect};
 use sync_platform::Content as _;
 use sync_runtime::diagnostics::files::FileStatus::*;
-use sync_runtime::pull::{
-    Apply, Conflict, ExpectedFile, FileEvent,
-    payload::{Loaded, Payload, Prepared},
-};
+use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, payload::Loaded};
 use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
@@ -44,18 +37,8 @@ impl Io {
         )
     }
 
-    /// Reads the prepared content of `id` in this port's slot.
-    fn with_blob<T>(
-        &self,
-        id: &str,
-        read: impl FnOnce(&Payload<JsHost>, &Loaded<JsHost>) -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        let payload = self.content.slot(self.slot)?;
-        let blobs = payload.blobs.borrow();
-        let blob = blobs
-            .get(id)
-            .ok_or_else(|| Error::new("Missing prepared pull content"))?;
-        read(&payload, blob)
+    fn blob(&self, id: &str) -> Result<std::rc::Rc<Loaded<JsHost>>, JsValue> {
+        self.content.slot(self.slot)?.blob(id)
     }
 }
 
@@ -84,30 +67,26 @@ impl Apply for Io {
         &self.store
     }
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
-        let (intent, merged, reservation) =
-            self.with_blob(id, |payload, blob| match &blob.merge {
-                Some(Prepared::KeepSource { bytes, intent }) => {
-                    Ok((intent.clone(), bytes.clone(), payload.reservation.clone()))
-                }
-                _ => Err(Error::new("Missing preserved merge").into()),
-            })?;
-        preserve_merge(&self.recovery_host()?, reservation, &intent, merged).await
+        let payload = self.content.slot(self.slot)?;
+        payload
+            .blob(id)?
+            .preserve(&self.recovery_host()?, payload.reservation.clone())
+            .await
     }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
         self.content.hash(self.slot, path).await
     }
     async fn install(&self, id: &str) -> Result<(), JsValue> {
-        let (path, bytes, transfer) = self.with_blob(id, |_, blob| {
-            Ok((
-                blob.path.clone(),
-                blob.bytes.clone(),
-                blob.transfer.clone().unwrap_or_default(),
-            ))
-        })?;
+        let blob = self.blob(id)?;
         let host = &self.content.host;
-        host.begin(&transfer, "write").await?;
-        let result = vault::write(&Primitives::writer(self.host.as_ref()), &path, &bytes).await;
-        host.finish_stage(&transfer, "write", result, |_| true)
+        host.begin(&blob.transfer, "write").await?;
+        let result = vault::write(
+            &Primitives::writer(self.host.as_ref()),
+            &blob.path,
+            &blob.bytes,
+        )
+        .await;
+        host.finish_stage(&blob.transfer, "write", result, |_| true)
     }
     async fn journal(
         &self,
@@ -117,86 +96,24 @@ impl Apply for Io {
         local_path: Option<&str>,
         text: bool,
     ) -> Result<(), JsValue> {
-        let (plan, bytes, transfer, ciphertext, source, reservation) =
-            self.with_blob(id, |payload, blob| {
-                let source = match &blob.merge {
-                    Some(Prepared::RemoteText { source }) => Some(source.clone()),
-                    _ => None,
-                };
-                Ok((
-                    blob.plan.clone(),
-                    blob.bytes.clone(),
-                    blob.transfer.clone().unwrap_or_default(),
-                    blob.journal.clone(),
-                    source,
-                    payload.reservation.clone(),
-                ))
-            })?;
-        let recovery = self.recovery_host()?;
-        install_download(
-            &recovery,
-            Download {
-                plan: &plan,
-                bytes: &bytes,
-                transfer: &transfer,
-                ciphertext: ciphertext.as_ref(),
-            },
-            InstallPlan {
+        let payload = self.content.slot(self.slot)?;
+        payload
+            .blob(id)?
+            .journal(
+                &self.recovery_host()?,
+                &payload.reservation,
                 expected,
                 pending,
-                text,
-                merge_source: source.as_ref(),
                 local_path,
-            },
-            &reservation,
-        )
-        .await
+                text,
+            )
+            .await
     }
-    /// Writes the merge or remote text only while the local text is unchanged.
     async fn replace(&self, id: &str, local: bool) -> Result<(), JsValue> {
-        let (path, source, bytes, intent, transfer) = self.with_blob(id, |_, blob| {
-            let transfer = blob.transfer.clone().unwrap_or_default();
-            match (&blob.merge, local) {
-                (
-                    Some(Prepared::Local {
-                        source,
-                        bytes,
-                        intent,
-                    }),
-                    true,
-                ) => Ok((
-                    blob.path.clone(),
-                    source.clone(),
-                    bytes.clone(),
-                    Some(intent.clone()),
-                    transfer,
-                )),
-                (Some(Prepared::RemoteText { source }), false) => Ok((
-                    blob.path.clone(),
-                    source.clone(),
-                    blob.bytes.clone(),
-                    None,
-                    transfer,
-                )),
-                _ => Err(Error::new("Missing conditional pull write").into()),
-            }
-        })?;
-        replace_text(
-            &self.recovery_host()?,
-            &path,
-            &source,
-            &bytes,
-            &transfer,
-            intent.as_deref(),
-        )
-        .await
+        self.blob(id)?.replace(&self.recovery_host()?, local).await
     }
     async fn commit_merge(&self, id: &str) -> Result<(), JsValue> {
-        let intent = self.with_blob(id, |_, blob| match &blob.merge {
-            Some(Prepared::Local { intent, .. }) => Ok(intent.clone()),
-            _ => Err(Error::new("Missing local merge").into()),
-        })?;
-        commit_merge(&self.recovery_host()?, &intent).await
+        self.blob(id)?.commit_merge(&self.recovery_host()?).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {
         let bytes = {
@@ -216,11 +133,10 @@ impl Apply for Io {
         .await
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
-        self.with_blob(id, |_, blob| {
-            Ok(ExpectedFile {
-                path: blob.path.clone(),
-                hash: Some(blob.hash.clone()),
-            })
+        let blob = self.blob(id)?;
+        Ok(ExpectedFile {
+            path: blob.path.clone(),
+            hash: Some(blob.hash.clone()),
         })
     }
     fn event_gate(&self) -> &sync_runtime::local::events::EventGate {

@@ -1,4 +1,5 @@
 //! Two independent vaults share only the server's encrypted protocol state.
+mod merge;
 mod scan;
 mod upload;
 use super::*;
@@ -17,7 +18,6 @@ use zeroize::Zeroizing;
 
 pub(super) struct Identity {
     modified: Cell<u32>,
-    bases: RefCell<HashMap<String, Vec<u8>>>,
     pub name: &'static str,
     pub cipher: Cipher<TestCrypto>,
 }
@@ -111,7 +111,6 @@ impl Device {
         let mut vault = Vault::live(vec![], &[]);
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
-            bases: Default::default(),
             name,
             cipher: cipher(),
         });
@@ -222,12 +221,12 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         a.remote.lose_reply.set(true);
         assert_eq!(a.push().await.err().as_deref(), Some("reply lost"));
         assert_eq!(a.vault.cursor.get(), 0);
-        assert!(store::has_local_changes(&a.disk().tables).await.unwrap());
+        assert!(store::has_local_changes(a.disk().tables()).await.unwrap());
         assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
         assert_eq!(a.remote.uploads.get(), 1);
         assert_eq!(a.remote.cursor.get(), 1);
         assert_eq!(a.vault.cursor.get(), 1);
-        assert!(!store::has_local_changes(&a.disk().tables).await.unwrap());
+        assert!(!store::has_local_changes(a.disk().tables()).await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
     }
@@ -297,7 +296,7 @@ fn acknowledgement_rebinds_an_edit_made_while_the_commit_is_in_flight() {
         let state = a.disk().state(&id);
         let base = state["remote"]["blobId"].as_str().unwrap();
         assert_eq!(
-            a.disk().identity.as_ref().unwrap().bases.borrow()[base],
+            a.disk().cached.borrow()[base].1,
             a.remote.blobs.borrow()[base]
         );
         let dirty = &state["dirty"];
@@ -363,7 +362,7 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
         assert!(b.disk().state(&draft).is_null());
         assert!(b.vault.mutations().await.unwrap().is_empty());
         let row: store::EntryRow =
-            store::query(&b.disk().tables, Query::Entry(entry.entry_id.clone()))
+            store::query(b.disk().tables(), Query::Entry(entry.entry_id.clone()))
                 .await
                 .unwrap();
         assert_eq!(row.entry_id, entry.entry_id);

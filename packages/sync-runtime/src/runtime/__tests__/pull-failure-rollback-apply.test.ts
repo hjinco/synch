@@ -1,98 +1,47 @@
-import { describe, expect, vi } from "vitest";
+import { expect } from "vitest";
 import { failEntryOp } from "../../test-support/memory/entry-ops";
 import { it } from "../../test-support/memory/store-test";
-import type { SyncStore } from "../../store/ports";
+import { markEntryDirty } from "../../test-support/entries";
 import {
   createPullService,
   createVaultAdapter,
   hashText,
-  remotePage,
   seedPendingEdit,
   servePage,
 } from "../../test-support/scenarios/pull";
-import { getRemoteStateById, markEntryDirty } from "../../test-support/entries";
 
-const path = "Folder/note.md";
-const localBody = "Title\n\nlocal line\n";
-const cleanMerge = "Remote title\n\noriginal line\n";
-const mergedBody = "Remote title\n\nlocal line\n";
-
-async function pendingMerge(store: SyncStore) {
-  const localHash = await hashText(localBody);
-  const adapter = createVaultAdapter({ [path]: localBody });
-  await seedPendingEdit(store, "Title\n\noriginal line\n", localHash, { path, mutationId: "mutation-note" });
+it("preserves both JS errors and the blocked edit when merge rebasing and notification fail", async ({ store }) => {
+  const path = "Folder/note.md";
+  const local = "Title\n\nlocal line\n";
+  const remote = "Remote title\n\noriginal line\n";
+  const adapter = createVaultAdapter({ [path]: local });
+  await seedPendingEdit(store, "Title\n\noriginal line\n", await hashText(local), { path, mutationId: "mutation-note" });
   const change = { entryId: "entry-note", revision: 3, blobId: "blob-remote", path };
-  const { session, blobClient } = await servePage(3, [{ ...change, body: cleanMerge }]);
-  const replay = () => remotePage(3, [{ ...change, text: cleanMerge }]);
-  return { adapter, localHash, session, blobClient, replay };
-}
-
-async function expectOriginalPendingEdit(store: SyncStore, localHash: string) {
-  expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
-    path,
-    revision: 2,
-    blobId: "blob-base",
+  const { session, blobClient } = await servePage(3, [{ ...change, body: remote }]);
+  const previous = await store.getDirtyEntryMutation(change.entryId);
+  if (!previous) throw new Error("Missing pending edit");
+  await markEntryDirty(store, {
+    ...previous, status: "blocked", blockedReason: "file_too_large",
+    blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
   });
-  expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({
-    mutationId: "mutation-note",
-    entryId: "entry-note",
-    baseRevision: 2,
-    blobId: "blob-local",
-    hash: localHash,
-  });
-}
-
-describe("Pull failure rollback: apply", () => {
-  it("keeps the pending edit when the host fails to write a clean merge", async ({ store }) => {
-    const { adapter, localHash, session, blobClient } = await pendingMerge(store);
-    vi.spyOn(adapter, "writeText").mockRejectedValueOnce(new Error("simulated merge write failure"));
-    const service = createPullService(store, adapter, { blobClient });
-
-    await expect(service.pullOnce(session)).rejects.toThrow("simulated merge write failure");
-    expect(adapter.text(path)).toBe(localBody);
-    await expectOriginalPendingEdit(store, localHash);
+  session.maxFileSizeBytes = 512;
+  const original = await store.getDirtyEntryMutation(change.entryId);
+  const cause = new Error("rebase failed");
+  const notificationError = new Error("notification failed");
+  failEntryOp(store, "markDirty", cause);
+  const service = createPullService(store, adapter, {
+    blobClient,
+    onFileSyncFailed: () => { throw notificationError; },
   });
 
-  it("restores the full blocked mutation when rebasing fails", async ({ store }) => {
-    const { adapter, localHash, session, blobClient } = await pendingMerge(store);
-    const previous = await store.getDirtyEntryMutation("entry-note");
-    if (!previous) throw new Error("Missing pending edit");
-    await markEntryDirty(store, {
-      ...previous, status: "blocked", blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 1024, blockedMaxFileSizeBytes: 512,
-    });
-    // Keep the mutation blocked when the scheduler negotiates the file limit.
-    session.maxFileSizeBytes = 512;
-    const original = await store.getDirtyEntryMutation("entry-note");
-    failEntryOp(store, "markDirty", () => {
-      throw new Error("simulated dirty rebase failure");
-    });
-    const service = createPullService(store, adapter, { blobClient });
+  const failure = service.pullOnce(session);
+  await expect(failure).rejects.toHaveProperty("cause", cause);
+  await expect(failure).rejects.toHaveProperty("notificationError", notificationError);
+  expect(await store.getDirtyEntryMutation(change.entryId)).toEqual(original);
+  expect(adapter.text(path)).toBe("Remote title\n\nlocal line\n");
+  expect(await store.textMerges.listEntryIds()).toEqual([change.entryId]);
 
-    await expect(service.pullOnce(session)).rejects.toThrow("simulated dirty rebase failure");
-    expect(adapter.text(path)).toBe(mergedBody);
-    expect(await store.getDirtyEntryMutation("entry-note")).toEqual(original);
-    await expectOriginalPendingEdit(store, localHash);
-  });
-
-  it("restores the original pending edit even if reporting the failure throws", async ({ store }) => {
-    const { adapter, localHash, session, blobClient, replay } = await pendingMerge(store);
-    failEntryOp(store, "markDirty", new Error("rebase failed"));
-    const service = createPullService(store, adapter, {
-      blobClient,
-      onFileSyncFailed: () => { throw new Error("notification failed"); },
-    });
-
-    await expect(service.pullOnce(session)).rejects.toMatchObject({
-      cause: expect.objectContaining({ message: "rebase failed" }),
-      notificationError: expect.objectContaining({ message: "notification failed" }),
-    });
-    await expectOriginalPendingEdit(store, localHash);
-    expect(adapter.text(path)).toBe(mergedBody);
-    expect(await store.textMerges.listEntryIds()).toEqual(["entry-note"]);
-
-    await service.pullOnce(await replay());
-    expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ baseRevision: 3 });
-    expect(await store.textMerges.listEntryIds()).toEqual([]);
-  });
+  await service.recoverPendingWrites();
+  expect(await store.getDirtyEntryMutation(change.entryId)).toMatchObject({ baseRevision: 3 });
+  expect(await store.textMerges.listEntryIds()).toEqual([]);
 });

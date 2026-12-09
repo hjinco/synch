@@ -72,16 +72,8 @@ impl push::storage::Backend for Disk {
             .transact_with(store::Plan::new(Op::CommitPush(batch)), |indices| {
                 for &i in indices {
                     let base = blobs[i].as_ref().unwrap();
-                    self.tables
-                        .blobs
-                        .borrow_mut()
-                        .insert(base.blob_id.clone(), Some(base.hash.clone()));
-                    self.identity
-                        .as_ref()
-                        .unwrap()
-                        .bases
-                        .borrow_mut()
-                        .insert(base.blob_id.clone(), base.bytes.clone());
+                    self.host(self)
+                        .cache_blob(&base.blob_id, &base.hash, &base.bytes);
                 }
             })
     }
@@ -90,24 +82,27 @@ impl push::storage::Backend for Disk {
         m.into()
     }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
-        store::query(&self.tables, q).await
+        store::query(self.tables(), q).await
     }
     async fn run(&self, op: Op) -> Result<bool> {
-        store::run(&self.tables, op).await
+        store::run(self.tables(), op).await
     }
 }
 impl coordinator::Store for Disk {
     type Error = String;
     async fn owner(&self, p: &str) -> Result<Option<String>> {
         Ok(
-            store::query::<_, Option<crate::mutation::Row>>(&self.tables, Query::EntryAt(p.into()))
-                .await?
-                .map(|r| r.entry_id),
+            store::query::<_, Option<crate::mutation::Row>>(
+                self.tables(),
+                Query::EntryAt(p.into()),
+            )
+            .await?
+            .map(|r| r.entry_id),
         )
     }
     async fn path(&self, id: &str) -> Result<Option<String>> {
         Ok(
-            store::query::<_, Option<crate::mutation::Row>>(&self.tables, Query::Entry(id.into()))
+            store::query::<_, Option<crate::mutation::Row>>(self.tables(), Query::Entry(id.into()))
                 .await?
                 .and_then(|r| r.path),
         )

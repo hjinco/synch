@@ -197,32 +197,32 @@ impl Store for Vault {
         Ok(())
     }
     async fn entry(&self, id: &str) -> Result<Option<Row>> {
-        store::query(&self.disk.tables, Query::Entry(id.into())).await
+        store::query(self.disk.tables(), Query::Entry(id.into())).await
     }
     async fn owner(&self, path: &str) -> Result<Option<Row>> {
-        store::query(&self.disk.tables, Query::EntryAt(path.into())).await
+        store::query(self.disk.tables(), Query::EntryAt(path.into())).await
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>> {
-        store::query(&self.disk.tables, Query::Remote(id.into())).await
+        store::query(self.disk.tables(), Query::Remote(id.into())).await
     }
     async fn remotes(&self) -> Result<Vec<Row>> {
-        store::query(&self.disk.tables, Query::Remotes).await
+        store::query(self.disk.tables(), Query::Remotes).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>> {
-        store::query(&self.disk.tables, Query::Local(id.into())).await
+        store::query(self.disk.tables(), Query::Local(id.into())).await
     }
     async fn local_at(&self, path: &str) -> Result<Option<Row>> {
-        store::query(&self.disk.tables, Query::LocalAt(path.into())).await
+        store::query(self.disk.tables(), Query::LocalAt(path.into())).await
     }
     async fn stored(&self, id: &str) -> Result<Option<StoredEntry>> {
-        store::query(&self.disk.tables, Query::State(id.into())).await
+        store::query(self.disk.tables(), Query::State(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>> {
-        store::query(&self.disk.tables, Query::Dirty(id.into())).await
+        store::query(self.disk.tables(), Query::Dirty(id.into())).await
     }
     async fn mutations(&self) -> Result<Vec<Pending>> {
         store::query(
-            &self.disk.tables,
+            self.disk.tables(),
             Query::Pending {
                 limit: None,
                 exclude: vec![],
@@ -448,25 +448,28 @@ impl Workspace for Vault {
             return Err("download".into());
         }
         if self.execution.is_some() {
-            let (bytes, journal) = if let Some(payloads) = &self.encrypted {
+            if let Some(payloads) = &self.encrypted {
                 payloads.content(slot, r).await?;
-                let loaded = payloads.slot(slot)?.blobs.borrow_mut().remove(id).unwrap();
-                let journal = self.disk.identity.as_ref().map(|_| disk::JournalInput {
-                    plan: loaded.plan,
-                    ciphertext: loaded.journal,
-                });
-                (loaded.bytes, journal)
+                self.disk.encrypted(id, &payloads.slot(slot)?.blob(id)?);
             } else {
                 let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
                 assert_eq!(disk::hash(&bytes), r.hash);
-                (bytes, None)
-            };
-            self.disk.prepare(r, bytes, journal);
+                self.disk.prepare(r, bytes);
+            }
         }
         Ok(())
     }
-    async fn merge(&self, _: usize, _: &str, _: &Pending, _: &Base) -> Result<Option<Merge>> {
-        Ok(None)
+    async fn merge(
+        &self,
+        slot: usize,
+        id: &str,
+        dirty: &Pending,
+        base: &Base,
+    ) -> Result<Option<Merge>> {
+        match &self.encrypted {
+            Some(payloads) => payloads.merge(slot, id, dirty, base).await,
+            None => Ok(None),
+        }
     }
     fn policy(&self) -> Result<String> {
         Ok(if self.prefer_remote {

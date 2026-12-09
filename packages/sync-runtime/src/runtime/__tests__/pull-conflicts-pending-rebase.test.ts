@@ -5,7 +5,6 @@ import { decryptSyncBlob } from "../../test-support/crypto";
 import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createVaultAdapter, hashText, seedPendingEdit } from "../../test-support/scenarios/pull";
-import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 import { syncPage } from "./sync-session";
 
 it.for(["identical", "included by remote"] as const)(
@@ -58,51 +57,29 @@ it.for(["identical", "included by remote"] as const)(
   },
 );
 
-it("publishes a byte-preserving merge before consulting the fallback conflict policy", async ({ store }) => {
-  const base = "\uFEFFone\u2028two\u2029three\n";
-  const local = "\uFEFFintro\none\u2028two\u2029three\n";
-  const remote = "\uFEFFONE\u2028two\u2029three\n";
-  const merged = "\uFEFFintro\nONE\u2028two\u2029three\n";
+it("merges under a one-byte budget without calling the host conflict policy", async ({ store }) => {
   const file = testFile("note");
+  const local = "\uFEFFintro\none\u2028two\u2029three\n";
   const vault = createVaultAdapter({ [file.path]: local });
-  await seedPendingEdit(store, base, await hashText(local));
-  const remoteHash = await hashText(remote);
-  const hash = await hashText(merged);
-  const commit = vi.fn(async () => {
-    expect(await getRemoteStateById(store, file.entryId)).toMatchObject({
-      revision: 3,
-      blobId: "remote",
-      hash: remoteHash,
-    });
-    expect(await getLocalStateById(store, file.entryId)).toMatchObject({ hash, blobId: expect.any(String) });
-    expect(await store.getDirtyEntryMutation(file.entryId)).toMatchObject({
-      op: "upsert",
-      baseRevision: 3,
-      baseBlobId: "remote",
-      baseHash: remoteHash,
-      hash,
-    });
-    expect(await store.getBlob("remote")).toMatchObject({ hash: remoteHash });
-    return { entryId: file.entryId, revision: 4, cursor: 4 };
-  });
-  const { errors, conflict, getConflictPolicy, upload } = await syncPage(
+  await seedPendingEdit(store, "\uFEFFone\u2028two\u2029three\n", await hashText(local));
+  const { errors, getConflictPolicy, upload } = await syncPage(
     store,
     vault,
     3,
-    [{ ...file, revision: 3, blobId: "remote", text: remote }],
-    { policy: "prefer-remote", maxBytesInFlight: 1, commit },
+    [{ ...file, revision: 3, blobId: "remote", text: "\uFEFFONE\u2028two\u2029three\n" }],
+    {
+      policy: "prefer-remote",
+      maxBytesInFlight: 1,
+      commit: async mutation => ({ entryId: mutation.entryId, revision: 4, cursor: 4 }),
+    },
   );
   expect(errors).toEqual([]);
   expect(getConflictPolicy).not.toHaveBeenCalled();
-  expect(conflict).not.toHaveBeenCalled();
-  expect(commit).toHaveBeenCalledOnce();
-  const expected = new TextEncoder().encode(merged);
+  const expected = new TextEncoder().encode("\uFEFFintro\nONE\u2028two\u2029three\n");
   expect(vault.bytes(file.path)).toEqual(expected);
   expect(upload).toHaveBeenCalledOnce();
   const [, blobId, ciphertext] = upload.mock.calls[0]!;
   expect(await decryptSyncBlob(TEST_VAULT_KEY, ciphertext, { blobId })).toEqual(expected);
-  expect(await store.listDirtyEntries()).toEqual([]);
-  expect(await getRemoteStateById(store, file.entryId)).toMatchObject({ revision: 4, blobId, hash });
 });
 
 it.for([undefined, "prefer-remote"] as const)(

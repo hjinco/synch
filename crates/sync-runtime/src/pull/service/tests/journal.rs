@@ -102,10 +102,20 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(())
     }
     async fn run(&self, op: store::Op) -> Result<()> {
-        store::run(&self.context.tables, op).await.map(drop)
+        if matches!(
+            op,
+            store::Op::MarkDirty {
+                require_base_blob: true,
+                ..
+            }
+        ) && self.context.fail_rebase.replace(false)
+        {
+            return Err("rebase failed".into());
+        }
+        store::run(self.context.tables(), op).await.map(drop)
     }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
-        store::query(&self.context.tables, q).await
+        store::query(self.context.tables(), q).await
     }
     fn conflict(&self, e: &host::Conflict<'_>) -> Result<()> {
         Apply::conflict(

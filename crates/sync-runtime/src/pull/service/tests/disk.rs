@@ -3,7 +3,7 @@ use super::*;
 use crate::recovery::host;
 use crate::store::fixture::{Memory, apply, ask};
 use sha2::{Digest, Sha256};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -13,28 +13,43 @@ pub(super) type Files = Rc<RefCell<HashMap<String, Vec<u8>>>>;
 
 pub(super) type Cache = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
-struct Prepared {
-    path: String,
-    bytes: Vec<u8>,
-    journal: Option<JournalInput>,
+type Loaded = payload::Loaded<encrypted::Host<encrypted::Downloads>>;
+enum Prepared {
+    Plain(String, Vec<u8>),
+    // The pull slot owns the buffers and releases them with its reservation.
+    Encrypted(Weak<Loaded>),
 }
-
-pub(super) struct JournalInput {
-    pub plan: Value,
-    pub ciphertext: Option<Vec<u8>>,
+impl Prepared {
+    fn loaded(&self) -> Rc<Loaded> {
+        let Self::Encrypted(blob) = self else {
+            panic!("expected encrypted download")
+        };
+        blob.upgrade().expect("active pull slot")
+    }
+    fn read<T>(&self, f: impl FnOnce(&str, &[u8]) -> T) -> T {
+        match self {
+            Self::Plain(path, bytes) => f(path, bytes),
+            Self::Encrypted(_) => {
+                let blob = self.loaded();
+                f(&blob.path, &blob.bytes)
+            }
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Disk {
-    pub tables: Memory,
+    pub tables: Rc<Memory>,
     pub identity: Option<roundtrip::Identity>,
-    next: Cell<usize>,
+    pub next: Rc<Cell<usize>>,
+    pub fail_rebase: Cell<bool>,
+    pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
     pub files: Files,
     pub blobs: HashMap<String, Vec<u8>>,
     pub cached: Cache,
     pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
-    prepared: RefCell<HashMap<String, Rc<Prepared>>>,
+    prepared: RefCell<HashMap<String, Prepared>>,
     copies: RefCell<HashMap<String, Vec<u8>>>,
     pub conflicts: RefCell<Vec<Conflict>>,
     pub gate: crate::local::events::EventGate,
@@ -53,7 +68,7 @@ impl Disk {
             self.put(path, body);
         }
         apply(
-            &self.tables,
+            self.tables(),
             json!({"upsert":{"entry":{
                 "entryId":id, "path":path, "revision":revision, "blobId":id,
                 "hash":hash, "deleted":false, "updatedAt":1,
@@ -74,14 +89,14 @@ impl Disk {
             .map(|b| String::from_utf8(b.clone()).unwrap())
     }
     pub fn state(&self, id: &str) -> Value {
-        ask(&self.tables, json!({"state":id}))
+        ask(self.tables(), json!({"state":id}))
     }
     pub fn edit(&self, id: &str, path: &str, body: &str, revision: u64) {
         self.put(path, body);
         let hash = hash(body.as_bytes());
         let blob = format!("local-{id}");
         apply(
-            &self.tables,
+            self.tables(),
             json!({"reconcile":[{
                 "entryId":id,
                 "local":{
@@ -97,15 +112,19 @@ impl Disk {
         )
         .unwrap();
     }
-    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>, journal: Option<JournalInput>) {
+    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>) {
         self.prepared.borrow_mut().insert(
             r.state.entry_id.clone(),
-            Rc::new(Prepared {
-                path: r.final_path.into(),
-                bytes,
-                journal,
-            }),
+            Prepared::Plain(r.final_path.into(), bytes),
         );
+    }
+    pub fn encrypted(&self, id: &str, blob: &Rc<Loaded>) {
+        self.prepared
+            .borrow_mut()
+            .insert(id.into(), Prepared::Encrypted(Rc::downgrade(blob)));
+    }
+    fn loaded(&self, id: &str) -> Rc<Loaded> {
+        self.prepared.borrow()[id].loaded()
     }
     pub fn copy(&self, from: &str, to: &str) {
         self.copies
@@ -113,6 +132,10 @@ impl Disk {
             .insert(to.into(), self.files.borrow()[from].clone());
     }
     pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
+        if let Some(len) = self.truncate_write.take() {
+            self.files.borrow_mut().insert(path, bytes[..len].to_vec());
+            return Err("interrupted write".into());
+        }
         if self.fail_write.get() == Some(path.as_str()) {
             self.fail_write.set(None);
             return Err("write failed".into());
@@ -156,10 +179,10 @@ impl Apply for Disk {
         unreachable!("case-sensitive disk")
     }
     async fn install(&self, id: &str) -> Result<()> {
-        let blob = self.prepared.borrow()[id].clone();
-        let path = &blob.path;
-        assert!(self.gate.contains(path), "unsuppressed download to {path}");
-        self.write(path.clone(), blob.bytes.clone())
+        self.prepared.borrow()[id].read(|path, bytes| {
+            assert!(self.gate.contains(path), "unsuppressed download to {path}");
+            self.write(path.into(), bytes.to_vec())
+        })
     }
     async fn journal(
         &self,
@@ -169,39 +192,25 @@ impl Apply for Disk {
         local_path: Option<&str>,
         text: bool,
     ) -> Result<()> {
-        let blob = self.prepared.borrow()[id].clone();
-        if let Some(journal) = &blob.journal {
+        if self.identity.is_some() {
+            let blob = self.loaded(id);
             assert!(self.gate.contains(&blob.path));
-            return host::install_download(
-                &self.host(self),
-                host::Download {
-                    plan: &journal.plan,
-                    bytes: &blob.bytes,
-                    transfer: &(),
-                    ciphertext: journal.ciphertext.as_ref(),
-                },
-                host::InstallPlan {
-                    expected,
-                    pending,
-                    local_path,
-                    text,
-                    merge_source: None,
-                },
-                &(),
-            )
-            .await;
+            return blob
+                .journal(&self.host(self), &(), expected, pending, local_path, text)
+                .await;
         }
-        assert_eq!(self.hash(&blob.path).await?.as_deref(), expected);
+        let path = self.prepared.borrow()[id].read(|path, _| path.to_owned());
+        assert_eq!(self.hash(&path).await?.as_deref(), expected);
         self.install(id).await
     }
-    async fn replace(&self, _: &str, _: bool) -> Result<()> {
-        unreachable!("no text merge prepared")
+    async fn replace(&self, id: &str, local: bool) -> Result<()> {
+        self.loaded(id).replace(&self.host(self), local).await
     }
-    async fn preserve(&self, _: &str) -> Result<bool> {
-        unreachable!("no text merge prepared")
+    async fn preserve(&self, id: &str) -> Result<bool> {
+        self.loaded(id).preserve(&self.host(self), ()).await
     }
-    async fn commit_merge(&self, _: &str) -> Result<()> {
-        unreachable!("no text merge prepared")
+    async fn commit_merge(&self, id: &str) -> Result<()> {
+        self.loaded(id).commit_merge(&self.host(self)).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
@@ -214,12 +223,10 @@ impl Apply for Disk {
         Ok(true)
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
-        let prepared = self.prepared.borrow();
-        let Prepared { path, bytes, .. } = prepared[id].as_ref();
-        Ok(ExpectedFile {
-            path: path.clone(),
+        Ok(self.prepared.borrow()[id].read(|path, bytes| ExpectedFile {
+            path: path.into(),
             hash: Some(hash(bytes)),
-        })
+        }))
     }
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
@@ -327,10 +334,10 @@ impl crate::local::Paths for &Disk {
 }
 impl crate::local::events::Events for &Disk {
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
-        store::query(&self.tables, q).await
+        store::query(self.tables(), q).await
     }
     async fn commit(&self, op: store::Op) -> Result<()> {
-        store::run(&self.tables, op).await.map(drop)
+        store::run(self.tables(), op).await.map(drop)
     }
 }
 impl crate::local::events::Observer for &Disk {

@@ -13,6 +13,9 @@ pub(super) struct Host<T> {
     pub context: T,
     pub files: disk::Files,
     pub cached: disk::Cache,
+    tables: std::rc::Rc<store::fixture::Memory>,
+    next: std::rc::Rc<Cell<usize>>,
+    device: &'static str,
 }
 
 impl Disk {
@@ -21,6 +24,9 @@ impl Disk {
             context,
             files: self.files.clone(),
             cached: self.cached.clone(),
+            tables: self.tables.clone(),
+            next: self.next.clone(),
+            device: self.identity.as_ref().map_or("replica", |i| i.name),
         }
     }
 }
@@ -33,6 +39,10 @@ impl<T> Host<T> {
             .map(|(hash, bytes)| (Some(hash.clone()), bytes.clone()))
     }
     pub fn cache_blob(&self, id: &str, hash: &str, bytes: &[u8]) {
+        self.tables
+            .blobs
+            .borrow_mut()
+            .insert(id.into(), Some(hash.into()));
         self.cached
             .borrow_mut()
             .insert(id.into(), (hash.into(), bytes.to_vec()));
@@ -134,7 +144,8 @@ impl payload::Host for Host<Downloads> {
         false
     }
     fn uuid(&self) -> Result<String> {
-        unreachable!()
+        self.next.set(self.next.get() + 1);
+        Ok(format!("{}-{}", self.device, self.next.get()))
     }
     fn now(&self) -> f64 {
         0.

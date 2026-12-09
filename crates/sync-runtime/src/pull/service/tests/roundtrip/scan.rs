@@ -82,7 +82,7 @@ impl reconcile::Scan for &Disk {
             .collect())
     }
     async fn entries(&self) -> Result<Vec<reconcile::Entry>> {
-        store::query(&self.tables, Query::ReconcileStates).await
+        store::query(self.tables(), Query::ReconcileStates).await
     }
     fn included(&self, _: &str) -> Result<bool> {
         Ok(true)
@@ -119,12 +119,12 @@ impl reconcile::Scan for &Disk {
             .collect()
     }
     async fn clear_local(&self, id: &str) -> Result<()> {
-        store::run(&self.tables, Op::ClearLocal(id.into()))
+        store::run(self.tables(), Op::ClearLocal(id.into()))
             .await
             .map(drop)
     }
     async fn apply_batch(&self, batch: Self::Batch) -> Result<()> {
-        store::run(&self.tables, Op::Reconcile(batch))
+        store::run(self.tables(), Op::Reconcile(batch))
             .await
             .map(drop)
     }
