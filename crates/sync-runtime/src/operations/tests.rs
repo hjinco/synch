@@ -1,4 +1,5 @@
 mod config_restore;
+mod events;
 mod local_work;
 use super::*;
 use crate::{local_fixture::Result, test_support::rules};
@@ -10,6 +11,7 @@ const PATH: &str = ".obsidian/app.json";
 struct Host {
     ops: Operations,
     events: RefCell<Vec<&'static str>>,
+    detach_on_record: Cell<bool>,
     detach_during_scan: Cell<bool>,
     fail_scan: Cell<bool>,
     fail_status: Cell<bool>,

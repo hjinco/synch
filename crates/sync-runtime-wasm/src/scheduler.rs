@@ -127,6 +127,9 @@ impl Control for Run {
     fn delays(&self) -> (Option<f64>, Option<f64>) {
         (self.io.retry_base(), self.io.retry_max())
     }
+    fn local_queued(&self) -> Result<(), JsValue> {
+        self.app.signal(self.app.local_queued())
+    }
     fn defer(&self) -> bool {
         self.app.defer()
     }

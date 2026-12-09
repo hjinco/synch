@@ -1,3 +1,4 @@
+pub mod dispatch;
 mod gate;
 use super::*;
 use crate::Operation;

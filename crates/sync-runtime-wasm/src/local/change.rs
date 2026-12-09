@@ -2,8 +2,10 @@ use super::{EventFile, Io};
 use crate::rules::path as valid_path;
 use crate::scheduler::Run;
 use js_sys::{Error, Function, Promise};
+use sync_runtime::local::events::dispatch::{
+    self, EventHost, Inspection, Kind, QueuedEvent, Rename, Source,
+};
 use sync_runtime::local::events::{self, Change, Outcome};
-use sync_runtime::operations::LocalHost;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -28,88 +30,93 @@ extern "C" {
 
 }
 
-#[derive(serde::Serialize)]
-struct QueuedEvent<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    source: &'static str,
-    #[serde(flatten)]
-    change: &'a Outcome,
+struct Incoming {
+    event: Event,
+    current: Option<Function>,
+}
+
+impl Source for Incoming {
+    type Error = JsValue;
+    type File = JsValue;
+
+    fn kind(&self) -> Result<Kind, JsValue> {
+        Ok(match self.event.operation().as_str() {
+            "create" => Kind::Create,
+            "modify" => Kind::Modify,
+            "delete" => Kind::Delete,
+            "rename" => Kind::Rename,
+            "watch" => Kind::Watch,
+            _ => return Err(Error::new("Invalid local change event").into()),
+        })
+    }
+    fn current(&self) -> Result<bool, JsValue> {
+        match &self.current {
+            Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
+            None => Ok(true),
+        }
+    }
+    fn path(&self) -> Result<String, JsValue> {
+        valid_path(&self.event.event_path())
+    }
+    fn file(&self) -> JsValue {
+        self.event.file()
+    }
+    fn rename(&self) -> Result<Rename<JsValue>, JsValue> {
+        let file = self.event.file();
+        Ok(Rename {
+            old_path: valid_path(&self.event.old_path())?,
+            from_included: self.event.from_included(),
+            file: file.is_object().then_some(file),
+        })
+    }
+    async fn inspect(&self) -> Result<Inspection<JsValue>, JsValue> {
+        let file = self.event.inspect().await?;
+        Ok(if file.is_null() {
+            Inspection::Ignore
+        } else if file.as_string().as_deref() == Some("missing") {
+            Inspection::Missing
+        } else {
+            Inspection::File(file)
+        })
+    }
+}
+
+impl EventHost for Run {
+    type File = JsValue;
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        file: Option<JsValue>,
+    ) -> Result<Outcome, JsValue> {
+        let state = self.state()?;
+        let store = self.store()?;
+        let source = &self.vault;
+        events::observe(
+            state,
+            self.io.owners(&store),
+            Io::new(source.clone().into(), store.into(), &self.budget)
+                .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
+            path,
+            change,
+            source.check_hidden(),
+            &self.engine.core.event_gate,
+        )
+        .await
+    }
+    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), JsValue> {
+        self.app.record(event)
+    }
+    fn notify(&self) -> Result<(), JsValue> {
+        self.notify_local()
+    }
 }
 
 impl Run {
     pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
-        if let Err(error) = crate::lifecycle::check_open(&self.engine.core) {
-            return Promise::reject(&error);
+        match dispatch::submit(self, Incoming { event, current }) {
+            Ok(work) => future_to_promise(async move { work.await.map(JsValue::from) }),
+            Err(error) => Promise::reject(&error),
         }
-        let operation = event.operation();
-        let rename = operation == "rename";
-        let epoch = self.engine.core.store_epoch();
-        let work = self.local(rename, async move |runtime| {
-            if let Some(current) = current
-                && !current.call0(&JsValue::UNDEFINED)?.is_truthy()
-            {
-                return Ok("ignored".into());
-            }
-            let path = event.event_path();
-            let (change, file) = match operation.as_str() {
-                "create" => (Change::Create, event.file()),
-                "modify" => (Change::Modify, event.file()),
-                "delete" => (Change::Delete, JsValue::NULL),
-                "rename" => {
-                    let file = event.file();
-                    (
-                        Change::Rename {
-                            old_path: valid_path(&event.old_path())?,
-                            from_included: event.from_included(),
-                            has_file: file.is_object(),
-                        },
-                        file,
-                    )
-                }
-                "watch" => {
-                    let file = event.inspect().await?;
-                    if file.is_null() {
-                        return Ok("ignored".into());
-                    }
-                    if file.as_string().as_deref() == Some("missing") {
-                        (Change::Delete, JsValue::NULL)
-                    } else {
-                        (Change::Modify, file)
-                    }
-                }
-                _ => return Err(Error::new("Invalid local change event").into()),
-            };
-            let path = valid_path(&path)?;
-            runtime.check_store(epoch)?;
-            let state = runtime.state()?;
-            let store = runtime.store()?;
-            let source = &runtime.vault;
-            let result = events::observe(
-                state,
-                runtime.io.owners(&store),
-                Io::new(source.clone().into(), store.into(), &runtime.budget)
-                    .with_source(source.open_event(file)?),
-                path,
-                change,
-                source.check_hidden(),
-                &runtime.engine.core.event_gate,
-            )
-            .await?;
-            match result {
-                Outcome::Skipped(reason) => Ok(reason.into()),
-                queued @ Outcome::Queued { .. } => {
-                    runtime.check_store(epoch)?;
-                    runtime.app.record(&QueuedEvent {
-                        kind: "local_file_queued",
-                        source: "event",
-                        change: &queued,
-                    })?;
-                    runtime.notify_local()?;
-                    Ok("queued".into())
-                }
-            }
-        });
-        future_to_promise(work)
     }
 }

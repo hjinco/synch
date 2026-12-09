@@ -5,7 +5,10 @@ use crate::{
     test_support::Gate,
 };
 use futures_util::FutureExt;
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
 
@@ -22,6 +25,8 @@ struct Host {
     calls: RefCell<Vec<&'static str>>,
     retries: RefCell<Vec<(u32, f64)>>,
     deferred: Cell<bool>,
+    notifications: Cell<usize>,
+    switch_on_notification: RefCell<Option<Rc<Operations>>>,
     offline: Cell<bool>,
     fail_push: Cell<bool>,
     fail_pull: Cell<bool>,
@@ -53,6 +58,13 @@ impl Control for Host {
         if let Some(delay) = delay {
             timers.push((t, delay))
         }
+    }
+    fn local_queued(&self) -> Result {
+        self.notifications.set(self.notifications.get() + 1);
+        if let Some(ops) = self.switch_on_notification.take() {
+            ops.change_store();
+        }
+        Ok(())
     }
     fn defer(&self) -> bool {
         self.deferred.get()
@@ -458,4 +470,21 @@ fn stopping_during_backoff_cancels_old_work_and_resets_the_next_delay() {
     run(ops.push_due(&io));
     assert_eq!(io.delay(Timer::SyncRetry), Some(1000.));
     assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
+}
+
+#[test]
+fn local_callbacks_run_while_stopped_but_cannot_schedule_for_a_replacement_store() {
+    let ops = Rc::new(Operations::default());
+    let io = Host::default();
+    ops.notify_local(&io).unwrap();
+    assert_eq!(io.notifications.get(), 1);
+    assert!(!io.armed(Timer::Push));
+    start(&ops);
+    io.switch_on_notification.replace(Some(ops.clone()));
+    ops.notify_local(&io).unwrap();
+    assert_eq!(io.notifications.get(), 2);
+    assert!(!io.armed(Timer::Push));
+    ops.schedule.borrow_mut().dispose();
+    ops.notify_local(&io).unwrap();
+    assert_eq!(io.notifications.get(), 2);
 }

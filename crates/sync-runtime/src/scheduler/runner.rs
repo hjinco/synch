@@ -22,6 +22,9 @@ pub trait Control {
     fn delays(&self) -> (Option<f64>, Option<f64>) {
         (None, None)
     }
+    fn local_queued(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn defer(&self) -> bool;
     fn scheduled(&self, deferred: bool) -> Result<(), Self::Error>;
     fn idle(&self) -> Result<(), Self::Error>;
@@ -68,20 +71,30 @@ impl Operations {
         }
     }
     pub fn notify_local<I: Control>(&self, io: &I) -> Result<(), I::Error> {
+        if self.schedule.borrow().disposed() {
+            return Ok(());
+        }
+        // Report edits even while stopped. The callback can switch vaults.
+        let epoch = self.store_epoch();
+        io.local_queued()?;
         let run = self.schedule.borrow().generation;
-        if !self.current(run) {
+        let current = || self.store_epoch() == epoch && self.current(run);
+        if !current() {
             return Ok(());
         }
         let deferred = io.defer();
-        if !self.current(run) {
+        if !current() {
             return Ok(());
         }
         if deferred {
             self.schedule.borrow_mut().queue(Work::Push);
         }
         io.scheduled(deferred)?;
-        if !deferred && self.current(run) {
-            io.timer(Timer::Push, Some(io.debounce().unwrap_or(100.)));
+        if !deferred && current() {
+            let delay = io.debounce().unwrap_or(100.);
+            if current() {
+                io.timer(Timer::Push, Some(delay));
+            }
         }
         Ok(())
     }

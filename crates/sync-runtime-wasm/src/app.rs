@@ -87,10 +87,6 @@ impl Run {
     }
 
     pub(crate) fn notify_local(&self) -> Result<(), JsValue> {
-        if self.engine.core.schedule.borrow().disposed() {
-            return Ok(());
-        }
-        self.app.signal(self.app.local_queued())?;
         self.engine.core.notify_local(self)
     }
 }
