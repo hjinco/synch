@@ -8,8 +8,6 @@ import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import {
-  collectConflicts,
-  createBlobClient,
   createCommit,
   createEventGate,
   createPullService,
@@ -17,7 +15,6 @@ import {
   createVaultAdapter,
   encryptedBlobs,
   encryptRemoteMetadata,
-  encryptTestBlob,
   hashText,
   type PullConflictSummary,
   pullResult,
@@ -386,96 +383,5 @@ describe("Pull path operations", () => {
     expect((await store.getEntryById("entry-a"))?.path).toBe("Folder/b.md");
     expect((await store.getEntryById("entry-b"))?.path).toBe("Folder/a.md");
     expect(suppressionCalls).toEqual([["Folder/a.md", "Folder/b.md"]]);
-  });
-
-  it("applies path swaps split across pull pages as one manifest", async ({ store }) => {
-    const adapter = createVaultAdapter({ "Folder/a.md": "old a", "Folder/b.md": "old b" });
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("a"), blobId: "blob-a-old", hash: await hashText("old a") }),
-    );
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("b"), blobId: "blob-b-old", hash: await hashText("old b") }),
-    );
-
-    const fillerCommits = await Promise.all(
-      Array.from({ length: 49 }, async (_, index) => {
-        const id = index + 1;
-        const body = `filler ${id}`;
-        return await remoteCommit({
-          cursor: id + 1,
-          entryId: `entry-filler-${id}`,
-          blobId: `blob-filler-${id}`,
-          path: `Folder/filler-${id}.md`,
-          text: body,
-        });
-      }),
-    );
-    const session = createRealtimeSession({
-      pages: [
-        {
-          cursor: 50,
-          hasMore: true,
-          commits: [
-            await remoteCommit({
-              cursor: 1,
-              entryId: "entry-a",
-              revision: 2,
-              blobId: "blob-a-new",
-              path: "Folder/b.md",
-              text: "new a",
-            }),
-            ...fillerCommits,
-          ],
-        },
-        {
-          cursor: 51,
-          hasMore: false,
-          commits: [
-            await remoteCommit({
-              cursor: 51,
-              entryId: "entry-b",
-              revision: 2,
-              blobId: "blob-b-new",
-              path: "Folder/a.md",
-              text: "new b",
-            }),
-          ],
-        },
-      ],
-    });
-    const client = createBlobClient({
-      blobs: {
-        "blob-a-new": await encryptTestBlob("blob-a-new", new TextEncoder().encode("new a")),
-        "blob-b-new": await encryptTestBlob("blob-b-new", new TextEncoder().encode("new b")),
-        ...Object.fromEntries(
-          await Promise.all(
-            Array.from({ length: 49 }, async (_, index) => {
-              const id = index + 1;
-              return [
-                `blob-filler-${id}`,
-                await encryptTestBlob(`blob-filler-${id}`, new TextEncoder().encode(`filler ${id}`)),
-              ] as const;
-            }),
-          ),
-        ),
-      },
-    });
-    const conflicts: PullConflictSummary[] = [];
-
-    const service = createPullService(store, adapter, {
-      blobClient: client,
-      onConflict: collectConflicts(conflicts),
-    });
-
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      cursor: 51,
-      entriesApplied: 51,
-      filesWritten: 51,
-      filesDeleted: 2,
-      conflictsCreated: 0,
-    });
-    expect(adapter.text("Folder/a.md")).toBe("new b");
-    expect(adapter.text("Folder/b.md")).toBe("new a");
-    expect(conflicts).toEqual([]);
   });
 });

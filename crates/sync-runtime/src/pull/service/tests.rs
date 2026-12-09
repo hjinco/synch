@@ -914,3 +914,74 @@ fn current_and_newer_revisions_are_allowed_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn moving_owners_wait_for_the_whole_chain_before_reassigning_paths() {
+    for cycle in [false, true] {
+        let moved = |id: &str, path: &str, seq| State {
+            revision: 2,
+            encrypted_metadata: path.into(),
+            ..state(id, seq)
+        };
+        let second = if cycle {
+            state("filler", 2)
+        } else {
+            moved("c", "a.md", 2)
+        };
+        let last_path = if cycle { "a.md" } else { "d.md" };
+        let mut v = Vault::new(vec![
+            page(3, true, vec![moved("a", "b.md", 1), second]),
+            page(3, false, vec![moved("b", last_path, 3)]),
+        ]);
+        for id in ["a", "b", "c"] {
+            v.rows.insert(id.into(), owner(id, &format!("{id}.md"), 1));
+        }
+        v.next_page.close();
+        let service = PullService::new(
+            Default::default(),
+            &v,
+            Options {
+                window_size: 2,
+                ..options()
+            },
+        );
+        let mut run = std::pin::pin!(service.pull_once());
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(v.cursor.get(), 0);
+        assert!(
+            v.applied
+                .borrow()
+                .iter()
+                .all(|app| app.locks.entry_ids == ["filler"])
+        );
+        v.next_page.open();
+        let result = run.now_or_never().unwrap().unwrap();
+        assert_eq!(result.cursor, 3);
+        assert_eq!(v.cursor.get(), 3);
+        assert_eq!(result.totals.entries_applied, 3);
+        assert_eq!(result.totals.files_written, 3);
+        assert_eq!(result.totals.conflicts_created, 0);
+        let applied = v.applied.borrow();
+        let group = applied
+            .iter()
+            .find(|app| app.locks.entry_ids.iter().any(|id| id == "a"))
+            .unwrap();
+        let mut paths = group
+            .writes
+            .iter()
+            .filter_map(|write| match write {
+                Write::Upsert { row } => {
+                    Some((row.entry_id.as_str(), row.path.as_deref().unwrap()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        let mut expected = vec![("a", "b.md"), ("b", last_path)];
+        if !cycle {
+            expected.push(("c", "a.md"));
+        }
+        assert_eq!(paths, expected);
+        v.drained();
+    }
+}

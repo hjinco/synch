@@ -1,3 +1,4 @@
+import { syncPage } from "./sync-session";
 import { describe, expect } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
@@ -11,7 +12,6 @@ import {
   createEventGate,
   createPullService,
   createVaultAdapter,
-  encryptedBlobs,
   hashText,
   pullResult,
   remotePage,
@@ -97,23 +97,15 @@ describe("Pull path conflicts", () => {
       ...createVaultAdapter(),
       isProtectedVaultPath: (candidate: string) => candidate.includes(".sync-conflict-"),
     };
-    const conflicts: PullConflictSummary[] = [];
-    const { session, blobClient } = await servePage(2, [
-      { ...testFile("old", path), cursor: 1, body: '{"version":"old"}' },
-      { ...testFile("latest", path), body: '{"version":"latest"}' },
+    const { errors, conflict, download } = await syncPage(store, adapter, 2, [
+      { ...testFile("old", path), cursor: 1, text: '{"version":"old"}' },
+      { ...testFile("latest", path), text: '{"version":"latest"}' },
     ]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      blobClient,
-      onConflict: (event) => conflicts.push(event),
-      now: conflictTimestamp,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toEqual(
-      pullResult({ cursor: 2, entriesApplied: 2, filesWritten: 1 }),
-    );
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(2);
+    expect(download.mock.calls.map(([, id]) => id)).toEqual(["blob-latest"]);
     expect(adapter.text(path)).toBe('{"version":"latest"}');
-    expect(adapter.text(".obsidian/graph.sync-conflict-20260422-101112.json")).toBeNull();
+    expect(adapter.conflictPaths()).toEqual([]);
     expect(await getRemoteStateById(store, "entry-old")).toMatchObject({
       path: null,
       revision: 1,
@@ -124,7 +116,7 @@ describe("Pull path conflicts", () => {
       revision: 1,
       blobId: "blob-latest",
     });
-    expect(conflicts).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
   });
 
   it("keeps the live vault config owner when a previous loser is deleted", async ({ store }) => {
@@ -179,21 +171,13 @@ describe("Pull path conflicts", () => {
     const path = ".obsidian/graph.json";
     const liveBody = '{"version":"live"}';
     const adapter = createVaultAdapter();
-    const session = await remotePage(2, [
+    const { errors, conflict } = await syncPage(store, adapter, 2, [
       { ...testFile("live", path), cursor: 1, text: liveBody },
       { entryId: "entry-deleted", op: "delete", revision: 2, baseRevision: 1, path },
     ]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      blobClient: await encryptedBlobs({ "blob-live": liveBody }),
-    });
-
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      entriesApplied: 2,
-      filesWritten: 1,
-      filesDeleted: 0,
-      conflictsCreated: 0,
-    });
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(2);
+    expect(conflict).not.toHaveBeenCalled();
     expect(adapter.text(path)).toBe(liveBody);
     expect(await store.getEntryById("entry-live")).toMatchObject({ path, deleted: false });
     expect(await getRemoteStateById(store, "entry-deleted")).toMatchObject({
@@ -208,32 +192,24 @@ describe("Pull path conflicts", () => {
     const body = '{"version":"current"}';
     const adapter = createVaultAdapter({ [path]: body });
     await store.upsertEntry(syncedEntry({ ...testFile("current", path), hash: await hashText(body) }));
-    const session = await remotePage(2, [
+    const { errors, conflict } = await syncPage(store, adapter, 2, [
       { entryId: "entry-current", op: "delete", revision: 2, baseRevision: 1, path },
     ]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-    });
-
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      entriesApplied: 1,
-      filesWritten: 0,
-      filesDeleted: 1,
-      conflictsCreated: 0,
-    });
+    expect(errors).toEqual([]);
+    expect(await store.getCursor()).toBe(2);
+    expect(conflict).not.toHaveBeenCalled();
     expect(adapter.text(path)).toBeNull();
     expect(await store.getEntryById("entry-current")).toMatchObject({ path, revision: 2, deleted: true });
   });
 
-  it.each([
+  it.for([
     { previousPath: ".obsidian/old-graph.json", edit: null, policy: undefined, copies: 0 },
     { previousPath: ".obsidian/old-graph.json", edit: "local settings", policy: undefined, copies: 0 },
     { previousPath: "work.md", edit: "offline edit", policy: undefined, copies: 1 },
     { previousPath: "work.md", edit: "offline edit", policy: "prefer-remote" as const, copies: 0 },
   ])(
     "releases a superseded $previousPath with edit $edit under policy $policy",
-    async ({ previousPath, edit, policy, copies }) => {
-      const store = createTestSyncStore();
+    async ({ previousPath, edit, policy, copies }, { store }) => {
       const sharedPath = ".obsidian/graph.json";
       const previousBody = '{"version":"previous"}';
       const supersededBody = '{"version":"superseded"}';
@@ -248,30 +224,19 @@ describe("Pull path conflicts", () => {
         }),
       );
 
-      const session = await remotePage(3, [
+      const { errors, download } = await syncPage(store, adapter, 3, [
         { ...testFile("superseded", sharedPath), cursor: 2, revision: 2, text: supersededBody },
         { ...testFile("latest", sharedPath), text: latestBody },
-      ]);
-      const service = createPullService(store, adapter, {
-        shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-        blobClient: await encryptedBlobs({ "blob-latest": latestBody }),
-        getConflictPolicy: policy ? () => policy : undefined,
-      });
-
-      await expect(service.pullOnce(session)).resolves.toMatchObject({
-        entriesApplied: 2,
-        filesWritten: 1,
-        filesDeleted: 1,
-        conflictsCreated: copies,
-      });
+      ], policy);
+      expect(errors).toEqual([]);
+      expect(await store.getCursor()).toBe(3);
+      expect(download.mock.calls.map(([, id]) => id)).toEqual(["blob-latest"]);
       expect(adapter.text(previousPath)).toBeNull();
       expect(adapter.text(sharedPath)).toBe(latestBody);
       const conflictPaths = adapter.conflictPaths();
       expect(conflictPaths.map((path) => adapter.text(path))).toEqual(copies ? [edit] : []);
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(await getRemoteStateById(store, "entry-superseded")).toMatchObject({ path: null, revision: 2 });
-
-      await store.close();
     },
   );
 
@@ -279,15 +244,11 @@ describe("Pull path conflicts", () => {
     const path = ".obsidian/graph.json";
     const latestBody = '{"version":"latest"}';
     const adapter = createVaultAdapter();
-    const session = await remotePage(2, [
+    const { errors } = await syncPage(store, adapter, 2, [
       { cursor: 1, entryId: "entry-invalid", path, text: '{"version":"invalid"}' },
       { ...testFile("latest", path), text: latestBody },
     ]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-    });
-
-    await expect(service.pullOnce(session)).rejects.toThrow();
+    expect(errors[0]).toMatchObject({ message: "Entry state entry-invalid@1 is missing a blob." });
     expect(adapter.text(path)).toBeNull();
     expect(await getRemoteStateById(store, "entry-invalid")).toBeNull();
     expect(await store.getCursor()).toBe(0);
@@ -300,17 +261,12 @@ describe("Pull path conflicts", () => {
     const adapter = createVaultAdapter({ [path]: oldBody });
     await store.upsertEntry(syncedEntry({ ...testFile("old", path), hash: await hashText(oldBody) }));
 
-    const { session, blobClient } = await servePage(2, [{ ...testFile("latest", path), body: latestBody }]);
-    const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
-      blobClient,
-    });
-
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      entriesApplied: 1,
-      filesWritten: 1,
-      conflictsCreated: 0,
-    });
+    const { errors, conflict } = await syncPage(store, adapter, 2, [
+      { ...testFile("latest", path), text: latestBody },
+    ]);
+    expect(errors).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
+    expect(await store.getCursor()).toBe(2);
     expect(adapter.text(path)).toBe(latestBody);
     expect(await getRemoteStateById(store, "entry-old")).toMatchObject({ path: null });
     expect(await store.getEntryById("entry-latest")).toMatchObject({ path });

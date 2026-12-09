@@ -1,6 +1,6 @@
 import { onTestFinished, vi } from "vitest";
 import type { SyncConflictPolicy } from "../../rules/types";
-import { encryptedBlobs, remotePage, type createVaultAdapter } from "../../test-support/scenarios/pull";
+import { encryptedBlobs, remotePages, type createVaultAdapter } from "../../test-support/scenarios/pull";
 import type { SyncRealtimeSession } from "../../realtime-contracts";
 import { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
@@ -10,12 +10,18 @@ import { testPlatform } from "../../test-support/platform";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createSyncRuntime } from "../host";
 
+type SessionOptions = {
+  maxBytesInFlight?: number;
+  uploadBlob?: SyncBlobClient["uploadBlob"];
+  policy?: SyncConflictPolicy;
+};
+
 export async function syncOnce(
   store: SyncStore,
   vault: ReturnType<typeof createVaultAdapter>,
   blobs: Record<string, string>,
   session: SyncRealtimeSession,
-  { uploadBlob, policy }: { uploadBlob?: SyncBlobClient["uploadBlob"]; policy?: SyncConflictPolicy } = {},
+  { uploadBlob, policy, maxBytesInFlight }: SessionOptions = {},
 ) {
   const downloads = await encryptedBlobs(blobs);
   const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
@@ -50,6 +56,7 @@ export async function syncOnce(
       onSyncError: (error) => {
         errors.push(error);
       },
+      maxBytesInFlight,
       diagnostics,
       getConflictPolicy: policy === undefined ? undefined : () => policy,
       notifySyncConflict: conflict,
@@ -63,18 +70,30 @@ export async function syncOnce(
   return { runtime, errors, rollback, conflict, diagnostics, download, upload };
 }
 
-export async function syncPage(
+type Changes = Parameters<typeof remotePages>[0][number]["changes"];
+
+export function syncPage(
   store: SyncStore,
   vault: ReturnType<typeof createVaultAdapter>,
   cursor: number,
-  changes: Parameters<typeof remotePage>[1],
+  changes: Changes,
   policy?: SyncConflictPolicy,
 ) {
+  return syncPages(store, vault, cursor, [changes], { policy });
+}
+
+export async function syncPages(
+  store: SyncStore,
+  vault: ReturnType<typeof createVaultAdapter>,
+  cursor: number,
+  pages: Changes[],
+  options: SessionOptions = {},
+) {
   const blobs: Record<string, string> = {};
-  for (const change of changes) {
+  for (const change of pages.flat()) {
     if (change.blobId && change.text !== undefined) blobs[change.blobId] = change.text;
   }
-  const session = await remotePage(cursor, changes);
+  const session = await remotePages(pages.map((changes) => ({ cursor, changes })));
   return syncOnce(
     store,
     vault,
@@ -87,6 +106,6 @@ export async function syncPage(
         return { targetCursor: cursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
       },
     },
-    { policy },
+    options,
   );
 }

@@ -1,148 +1,73 @@
-import { describe, expect } from "vitest";
-import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
+import { expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { createPullService, createVaultAdapter, encryptedBlobs, hashText, remotePages } from "../../test-support/scenarios/pull";
+import { createVaultAdapter, hashText } from "../../test-support/scenarios/pull";
+import { syncPages } from "./sync-session";
 
-describe("Pull deferred path dependencies", () => {
-  it.each([undefined, 1])(
-    "defers cross-window path swaps and completes oversized groups (budget %s)",
-    async (maxBytesInFlight) => {
-      const store = createTestSyncStore();
-      const adapter = createVaultAdapter({ "Folder/a.md": "old a", "Folder/b.md": "old b" });
-      await store.upsertEntry(
-        syncedEntry({ ...testFile("a"), blobId: "blob-a-old", hash: await hashText("old a") }),
-      );
-      await store.upsertEntry(
-        syncedEntry({ ...testFile("b"), blobId: "blob-b-old", hash: await hashText("old b") }),
-      );
-
-      const session = await remotePages([
-        {
-          cursor: 2,
-          changes: [
-            {
-              cursor: 1,
-              entryId: "entry-a",
-              revision: 2,
-              blobId: "blob-a-new",
-              blobSize: 38,
-              path: "Folder/b.md",
-              text: "new a",
-            },
-            { ...testFile("filler"), text: "filler" },
-          ],
-        },
-        {
-          cursor: 3,
-          changes: [
-            {
-              entryId: "entry-b",
-              revision: 2,
-              blobId: "blob-b-new",
-              blobSize: 38,
-              path: "Folder/a.md",
-              text: "new b",
-            },
-          ],
-        },
-      ]);
-      const client = await encryptedBlobs({
-        "blob-a-new": "new a",
-        "blob-b-new": "new b",
-        "blob-filler": "filler",
-      });
-      const conflicts: Array<{ entryId: string; conflictPath: string | null }> = [];
-
-      const service = createPullService(store, adapter, {
-        contentRuntime: createTestContentRuntime({ maxBytesInFlight }),
-        blobClient: client,
-        applyWindowSize: 2,
-        onConflict(event) {
-          conflicts.push({ entryId: event.entryId, conflictPath: event.conflictPath });
-        },
-      });
-
-      await expect(service.pullOnce(session)).resolves.toMatchObject({
-        cursor: 3,
-        entriesApplied: 3,
-        filesWritten: 3,
-        filesDeleted: 2,
-        conflictsCreated: 0,
-      });
-      expect(adapter.text("Folder/a.md")).toBe("new b");
-      expect(adapter.text("Folder/b.md")).toBe("new a");
-      expect(adapter.text("Folder/filler.md")).toBe("filler");
-      expect(conflicts).toEqual([]);
-
-      await store.close();
-    },
-  );
-
-  it("defers entries that target a deferred owner's current path", async ({ store }) => {
-    const adapter = createVaultAdapter({
-      "Folder/a.md": "old a",
-      "Folder/b.md": "old b",
-      "Folder/c.md": "old c",
-    });
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("a"), blobId: "blob-a-old", hash: await hashText("old a") }),
-    );
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("b"), blobId: "blob-b-old", hash: await hashText("old b") }),
-    );
-    await store.upsertEntry(
-      syncedEntry({ ...testFile("c"), blobId: "blob-c-old", hash: await hashText("old c") }),
-    );
-
-    const session = await remotePages([
-      {
-        cursor: 2,
-        changes: [
+it.for([undefined, 1])(
+  "swaps paths across pages even when the group exceeds the byte budget (%s)",
+  async (maxBytesInFlight, { store }) => {
+    const vault = createVaultAdapter({ "Folder/a.md": "old a", "Folder/b.md": "old b" });
+    for (const id of ["a", "b"]) {
+      await store.upsertEntry(syncedEntry({ ...testFile(id), hash: await hashText("old " + id) }));
+    }
+    const filler = Array.from({ length: 49 }, (_, i) => ({
+      ...testFile("filler-" + i),
+      cursor: i + 2,
+      text: "filler " + i,
+    }));
+    const { errors, conflict } = await syncPages(
+      store,
+      vault,
+      51,
+      [
+        [
           {
-            cursor: 1,
-            entryId: "entry-a",
+            ...testFile("a", "Folder/b.md"),
+            blobId: "new-a",
             revision: 2,
-            blobId: "blob-a-new",
-            path: "Folder/b.md",
+            cursor: 1,
+            blobSize: 38,
             text: "new a",
           },
-          { entryId: "entry-c", revision: 2, blobId: "blob-c-new", path: "Folder/a.md", text: "new c" },
+          ...filler,
         ],
-      },
-      {
-        cursor: 3,
-        changes: [
-          { entryId: "entry-b", revision: 2, blobId: "blob-b-new", path: "Folder/d.md", text: "new b" },
-        ],
-      },
-    ]);
-    const client = await encryptedBlobs({
-      "blob-a-new": "new a",
-      "blob-b-new": "new b",
-      "blob-c-new": "new c",
-    });
-    const conflicts: Array<{ entryId: string; conflictPath: string | null }> = [];
+        [{ ...testFile("b", "Folder/a.md"), blobId: "new-b", revision: 2, blobSize: 38, text: "new b" }],
+      ],
+      { maxBytesInFlight },
+    );
+    expect(errors).toEqual([]);
+    expect(conflict).not.toHaveBeenCalled();
+    expect(await store.getCursor()).toBe(51);
+    expect(vault.text("Folder/a.md")).toBe("new b");
+    expect(vault.text("Folder/b.md")).toBe("new a");
+    for (const file of filler) expect(vault.text(file.path)).toBe(file.text);
+    expect((await store.getEntryById("entry-a"))?.path).toBe("Folder/b.md");
+    expect((await store.getEntryById("entry-b"))?.path).toBe("Folder/a.md");
+  },
+);
 
-    const service = createPullService(store, adapter, {
-      blobClient: client,
-      applyWindowSize: 2,
-      onConflict(event) {
-        conflicts.push({ entryId: event.entryId, conflictPath: event.conflictPath });
-      },
-    });
-
-    await expect(service.pullOnce(session)).resolves.toMatchObject({
-      cursor: 3,
-      entriesApplied: 3,
-      filesWritten: 3,
-      filesDeleted: 2,
-      conflictsCreated: 0,
-    });
-    expect(adapter.text("Folder/a.md")).toBe("new c");
-    expect(adapter.text("Folder/b.md")).toBe("new a");
-    expect(adapter.text("Folder/d.md")).toBe("new b");
-    expect(conflicts).toEqual([]);
+it("moves a chain of owners without losing the last file", async ({ store }) => {
+  const vault = createVaultAdapter({
+    "Folder/a.md": "old a",
+    "Folder/b.md": "old b",
+    "Folder/c.md": "old c",
   });
+  for (const id of ["a", "b", "c"]) {
+    await store.upsertEntry(syncedEntry({ ...testFile(id), hash: await hashText("old " + id) }));
+  }
+  const { errors, conflict } = await syncPages(store, vault, 3, [
+    [
+      { ...testFile("a", "Folder/b.md"), blobId: "new-a", revision: 2, cursor: 1, text: "new a" },
+      { ...testFile("c", "Folder/a.md"), blobId: "new-c", revision: 2, cursor: 2, text: "new c" },
+    ],
+    [{ ...testFile("b", "Folder/d.md"), blobId: "new-b", revision: 2, text: "new b" }],
+  ]);
+  expect(errors).toEqual([]);
+  expect(conflict).not.toHaveBeenCalled();
+  expect(await store.getCursor()).toBe(3);
+  expect(vault.text("Folder/a.md")).toBe("new c");
+  expect(vault.text("Folder/b.md")).toBe("new a");
+  expect(vault.text("Folder/c.md")).toBeNull();
+  expect(vault.text("Folder/d.md")).toBe("new b");
 });
