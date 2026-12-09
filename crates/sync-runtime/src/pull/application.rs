@@ -118,18 +118,7 @@ pub enum Write {
         mutation_id: String,
     },
 }
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(Clone))]
-pub struct Remote {
-    pub entry_id: String,
-    pub path: Option<String>,
-    pub revision: u64,
-    pub blob_id: Option<String>,
-    pub hash: Option<String>,
-    pub deleted: bool,
-    pub updated_at: f64,
-}
+pub use crate::store::RemoteRow as Remote;
 impl Entry {
     fn remote(&self, path: Option<String>) -> Remote {
         let s = &self.state;

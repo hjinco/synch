@@ -10,6 +10,7 @@
 
 ## Fixed
 
+- Sync no longer stops when multiple skipped remote files share the same path, such as a settings file with sync turned off.
 - If you switch vaults or change file selection during recovery, Synch stops before the next write and keeps the unfinished recovery record for the next sync.
 - When you switch vaults, pending file events from the previous vault can no longer queue changes in the new one.
 - If you disconnect and reconnect a vault during a file transfer, Synch checks that the transfer still belongs to the current vault before retrying a request, committing an upload or applying a download.

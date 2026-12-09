@@ -65,6 +65,9 @@ pub enum Op {
     CommitPush(Vec<PushWrite>),
     Ensure(String),
     ApplyRemote(RemoteRow),
+    /// A skipped pull records the revision but cannot displace another path owner.
+    #[serde(skip)]
+    RecordSkipped(RemoteRow),
     ClearRemote(String),
     ApplyLocal(Row),
     ClearLocal(String),
@@ -138,6 +141,15 @@ impl Draft {
             .unwrap_or_else(|| Record::empty(id.to_owned()));
         change(&mut record);
         self.set(id, Some(record));
+    }
+
+    fn apply_remote(&mut self, row: &RemoteRow) {
+        self.update(&row.entry_id, |record| {
+            record.set_remote(row);
+            if !record.dirty {
+                record.copy_remote_to_base();
+            }
+        });
     }
 
     /// Releases each unique path a write claims from an earlier owner first.
@@ -225,6 +237,14 @@ impl Plan {
             | Op::Delete(entry_id)
             | Op::MarkClean(entry_id) => entry(id(entry_id)),
             Op::ApplyRemote(row) => entry(id(&row.entry_id)),
+            Op::RecordSkipped(row) => {
+                entry(id(&row.entry_id));
+                if !row.deleted
+                    && let Some(path) = &row.path
+                {
+                    entry(Lookup::RemotePath(path.clone()));
+                }
+            }
             Op::ApplyLocal(row) => entry(id(&row.entry_id)),
             Op::Upsert { entry: row, .. } => entry(id(&row.entry_id)),
             Op::MarkDirty { mutation, .. } => entry(id(&mutation.entry_id)),
@@ -244,7 +264,7 @@ impl Plan {
             Op::Reconcile(_) => "reconcile",
             Op::CommitPush(_) => "commitPush",
             Op::Ensure(_) => "ensure",
-            Op::ApplyRemote(_) => "applyRemote",
+            Op::ApplyRemote(_) | Op::RecordSkipped(_) => "applyRemote",
             Op::ClearRemote(_) => "clearRemote",
             Op::ApplyLocal(_) => "applyLocal",
             Op::ClearLocal(_) => "clearLocal",
@@ -345,13 +365,24 @@ impl Plan {
                     draft.set(id, Some(Record::empty(id.clone())));
                 }
             }
-            Op::ApplyRemote(row) => draft.update(&row.entry_id, |record| {
-                let dirty = record.dirty;
-                record.set_remote(row);
-                if !dirty {
-                    record.copy_remote_to_base();
+            Op::ApplyRemote(row) => draft.apply_remote(row),
+            Op::RecordSkipped(row) => {
+                // Check ownership in the same transaction as the write. Only this
+                // entry is locked for rollback, so leave the other entry intact.
+                if !row.deleted
+                    && row.path.is_some()
+                    && draft.before.values().flatten().any(|other| {
+                        other.entry_id != row.entry_id && other.remote_path_key == row.path
+                    })
+                {
+                    draft.apply_remote(&RemoteRow {
+                        path: None,
+                        ..row.clone()
+                    });
+                } else {
+                    draft.apply_remote(row);
                 }
-            }),
+            }
             Op::ClearRemote(id) => {
                 if let Some(mut record) = draft.get(id).cloned() {
                     let keep = record.local_known || record.dirty;

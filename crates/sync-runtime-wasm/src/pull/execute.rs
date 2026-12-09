@@ -44,18 +44,6 @@ extern "C" {
     fn queued(this: &Host) -> Result<(), JsValue>;
 }
 
-fn remote(row: &Remote) -> RemoteRow {
-    RemoteRow {
-        entry_id: row.entry_id.clone(),
-        path: row.path.clone(),
-        revision: row.revision,
-        blob_id: row.blob_id.clone(),
-        hash: row.hash.clone(),
-        deleted: row.deleted,
-        updated_at: row.updated_at,
-    }
-}
-
 pub(super) struct Io {
     pub host: Host,
     pub recovery: crate::recovery::RecoveryHost,
@@ -229,7 +217,7 @@ host_methods!(Host, Io::host, Apply {
         self.run(Op::Delete(id.into())).await
     }
     async fn save_remote(&self, row: &Remote) -> Result<(), JsValue> {
-        self.run(Op::ApplyRemote(remote(row))).await
+        self.run(Op::RecordSkipped(row.clone())).await
     }
     /// A moved file no longer occupies its old remote path. A tombstone keeps it.
     async fn release_remote_path(&self, row: &RemoteRow) -> Result<(), JsValue> {

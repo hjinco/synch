@@ -1,4 +1,5 @@
 import { pushWithConcurrentEdit } from "@synch/sync-runtime/testing/engine";
+import { createPullService, createVaultAdapter, remotePage } from "@synch/sync-runtime/testing/scenarios";
 import { testSyncStore } from "@synch/sync-runtime/testing/contracts";
 import Dexie from "dexie/dist/dexie.mjs";
 import { getOrCreateLocalVaultId } from "./dexie-store/local-vault";
@@ -32,6 +33,25 @@ async function openTestStore() {
 }
 
 describe("DexieSyncStore", () => {
+  it("records skipped settings revisions without claiming the same unique remote path twice", async () => {
+    const store = await openTestStore();
+    await store.writeSyncConnection(connection(await store.readLocalVaultId()));
+    const path = ".obsidian/app.json";
+    const vault = createVaultAdapter({ [path]: "local settings" });
+    const session = await remotePage(2, [
+      { cursor: 1, entryId: "a", blobId: "first", path, text: "first" },
+      { cursor: 2, entryId: "b", blobId: "second", path, text: "second" },
+    ]);
+
+    await createPullService(store, vault).pullOnce(session);
+
+    expect(await store.getCursor()).toBe(2);
+    expect(await getRemoteStateById(store, "a")).toMatchObject({ path, revision: 1 });
+    expect(await getRemoteStateById(store, "b")).toMatchObject({ path: null, revision: 1 });
+    expect(vault.text(path)).toBe("local settings");
+    expect(vault.writes).toEqual([]);
+  });
+
   it("reopens a download journal with binary ciphertext intact", async () => {
     const plugin = createPlugin();
     const store = await createDexieSyncStore(plugin);
