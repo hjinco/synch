@@ -25,12 +25,22 @@ pub struct Operations {
     pub(crate) drains: queue::SerialQueue,
     session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
+    store_epoch: Cell<u64>,
     version: Cell<u32>,
     scanned: Cell<u32>,
     candidates: RefCell<Rc<config::Candidates>>,
 }
 
 impl Operations {
+    pub fn store_epoch(&self) -> u64 {
+        self.store_epoch.get()
+    }
+
+    pub(crate) fn change_store(&self) {
+        self.store_epoch.set(self.store_epoch.get().wrapping_add(1));
+        self.candidates.take();
+    }
+
     pub fn version(&self) -> u32 {
         self.version.get()
     }
@@ -89,6 +99,7 @@ impl Operations {
         open: impl AsyncFn() -> Result<I, I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
+        let store = self.store_epoch();
         // Watch before listing files. A failed commit may already have persisted
         // part of the batch, so only rebuild snapshots before the first write.
         let version = self.version();
@@ -109,7 +120,9 @@ impl Operations {
             |error| !writing.get() && changed(error),
         )
         .await?;
-        self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
+        if self.store_epoch() == store {
+            self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
+        }
         Ok(summary)
     }
 

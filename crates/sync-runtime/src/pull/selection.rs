@@ -30,7 +30,7 @@ impl<K> SelectionCache<K> {
         }
     }
 
-    fn invalidate(&self) {
+    pub(crate) fn invalidate(&self) {
         self.checked.take();
         // An overlapping check must not reinstate a result invalidated by storage.
         self.generation.set(self.generation.get().wrapping_add(1));

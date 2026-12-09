@@ -3,7 +3,7 @@ use crate::{
     connection::{Io as Connection, Socket, start},
     crypto::SyncCipher,
     local::{decode, encode},
-    operations::Operations,
+    operations::SyncRuntime,
     scheduler::Run,
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
@@ -16,7 +16,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('./scheduler/connection').HistoryIO")]
     pub type Io;
     #[wasm_bindgen(method, getter)]
-    fn connection(this: &Io) -> Connection;
+    fn history(this: &Connection) -> Io;
     #[wasm_bindgen(method, catch, js_name=store)]
     fn store_io(this: &Io) -> Result<crate::store::Tables, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -160,7 +160,7 @@ impl Restore for Session {
     }
 
     async fn recover(&self) -> Result<(), JsValue> {
-        if self.run.core.schedule.borrow().active() {
+        if self.run.engine.core.schedule.borrow().active() {
             // The scheduled pull may itself need the local queue held by this restore.
             drop(self.run.request_pull());
             Ok(())
@@ -245,34 +245,34 @@ async fn render(io: &Io, plan: Preview) -> Result<JsValue, JsValue> {
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name=listEntryVersionsForPath,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionsPage | null>")]
     pub fn list_versions_for_path(
         &self,
-        io: Io,
         path: JsString,
         #[wasm_bindgen(
             unchecked_param_type = "import('./history-contracts').EntryVersionPageCursor | null"
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
-    ) -> Promise {
-        let run = self.run(io.connection());
-        start(async move {
+    ) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        let io = run.io.history();
+        Ok(start(async move {
             let path = valid(&path)?;
             encode(&list_versions(&io.store()?, &run, path, decode(before)?, decode(limit)?).await?)
-        })
+        }))
     }
 
     #[wasm_bindgen(js_name=previewEntryVersionForPath,unchecked_return_type="import('./history-contracts').SyncEntryVersionPreview")]
     pub async fn preview_version(
         &self,
-        io: Io,
         path: JsString,
         #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').EntryVersion")]
         version: JsValue,
     ) -> Result<JsValue, JsValue> {
         let path = valid(&path)?;
+        let io = self.run()?.io.history();
         let entry = active(io.store()?.entry(&path).await?).map_err(Error::new)?;
         render(
             &io,
@@ -282,29 +282,30 @@ impl Operations {
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
-    pub fn preview_deleted(&self, io: Io, id: String, fallback: JsString) -> Promise {
-        let run = self.run(io.connection());
-        start(async move {
+    pub fn preview_deleted(&self, id: String, fallback: JsString) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        let io = run.io.history();
+        Ok(start(async move {
             let fallback = valid(&fallback)?;
             let version = run
                 .with_session(async |session| latest(&session, &id).await)
                 .await?;
             render(&io, preview(&io, &id, version, fallback).await?).await
-        })
+        }))
     }
 
     #[wasm_bindgen(js_name=listDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPage>")]
     pub fn list_deleted(
         &self,
-        io: Io,
         #[wasm_bindgen(
             unchecked_param_type = "import('./history-contracts').DeletedEntryPageCursor | null"
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
-    ) -> Promise {
-        let run = self.run(io.connection());
-        start(async move {
+    ) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        let io = run.io.history();
+        Ok(start(async move {
             run.session(true, async |socket| {
                 let request = serde_json::json!({"before": decode::<Option<DeletedCursor>>(before)?, "limit": decode::<u32>(limit)?});
                 let page: DeletedPage<Deleted> = decode(socket.deleted_page(encode(&request)?).await?)?;
@@ -314,19 +315,19 @@ impl Operations {
                     next_before: page.next_before,
                 })
             }).await
-        })
+        }))
     }
 
     #[wasm_bindgen(js_name=restoreEntryVersionForPath)]
     pub async fn restore_version_for_path(
         &self,
-        io: Io,
         path: JsString,
         #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').EntryVersion")]
         version: JsValue,
     ) -> Result<(), JsValue> {
         let path = valid(&path)?;
-        let run = self.run(io.connection());
+        let run = self.run()?;
+        let io = run.io.history();
         run.runtime()
             .history_mutation(async || {
                 restore_version(&io.store()?, &run, &path, decode(version)?).await
@@ -337,11 +338,11 @@ impl Operations {
     #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('./history-contracts').SyncDeletedEntriesRestoreResult")]
     pub async fn restore_deleted_entries(
         &self,
-        io: Io,
         #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').RestorableEntry[]")]
         entries: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let run = self.run(io.connection());
+        let run = self.run()?;
+        let io = run.io.history();
         run.runtime()
             .history_mutation(async || {
                 encode(&restore_entries(&io.store()?, &run, decode(entries)?).await?)
@@ -352,14 +353,13 @@ impl Operations {
     #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>")]
     pub fn purge_deleted_entries(
         &self,
-        io: Io,
         #[wasm_bindgen(
             unchecked_param_type = "import('./history-contracts').PurgeDeletedEntryPayload[]"
         )]
         entries: JsValue,
-    ) -> Promise {
-        let run = self.run(io.connection());
-        start(async move {
+    ) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        Ok(start(async move {
             run.session(true, async |socket| {
                 let requested = decode::<Vec<Entry>>(entries.clone())?;
                 let reply = socket.purge(entries).await?;
@@ -369,6 +369,6 @@ impl Operations {
                 encode(&purged(&requested, replies).map_err(Error::new)?)
             })
             .await
-        })
+        }))
     }
 }

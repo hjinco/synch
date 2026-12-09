@@ -1,7 +1,7 @@
 import type { LocalFileStat } from "../entries";
 import { eventIO, type EventDeps, type LocalEventStore } from "../host/local";
 import { syncStateCoordinator } from "../state/coordination";
-import { lazyOperations } from "../wasm";
+import { wasmRuntime } from "../wasm";
 import { wasmPath } from "../rules/wasm-path";
 import type { EventSource, LocalChangeEvent } from "../host/local";
 import type { ChangedFile } from "../runtime/change-source";
@@ -15,18 +15,18 @@ export interface LocalEventDeps extends EventDeps {
 // Deliver vault events through the same Rust entry point and local queue as SyncRuntime.
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
-  const ops = lazyOperations();
+  const ops = wasmRuntime().SyncRuntime.isolated(isolatedHost);
   const send = async (event: LocalChangeEvent) => {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
-    ops().attachState(syncStateCoordinator(store));
+    ops.setLocalState(syncStateCoordinator(store));
     const source: EventSource = {
       path: wasmPath,
       localOnly: !!deps.requireLocalStateForDelete,
       open: file => eventIO(deps, store, file),
       queued: () => {},
     };
-    return await ops().handleLocalChange(isolatedHost, source, event, undefined) === "queued";
+    return await ops.handleLocalChange(source, event, undefined) === "queued";
   };
   function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {
     return { readBytes: typeof content === "function" ? content : async () => content, stat: stat ?? undefined, currentFile };

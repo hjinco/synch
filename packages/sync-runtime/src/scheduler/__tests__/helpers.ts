@@ -15,7 +15,6 @@ import type { SyncStore } from "../../store/ports";
 import { bindScan, type ScanDeps } from "../../host/local";
 import { bindPull } from "../../host/downloads";
 import { bindPush, type PushDeps } from "../../host/uploads";
-import { lazyOperations } from "../../wasm";
 import { isolatedHost } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createVaultAdapter } from "../../test-support/memory/recording-vault";
@@ -66,9 +65,8 @@ export function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
-  const ops = lazyOperations();
+  const ops = (): SyncAutoLoop["schedule"] => loop.schedule;
   const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
-  if (store) ops().attachState(syncStateCoordinator(store));
   const vault = createVaultAdapter();
   const shared = {
     getSyncStore: () => store,
@@ -80,7 +78,7 @@ export function createAutoLoop(
     blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
   });
   const push = pushDeps && bindPush(ops, pushDeps);
-  return new SyncAutoLoop({
+  const loop = new SyncAutoLoop({
     getSyncStore: () => store,
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
@@ -102,7 +100,9 @@ export function createAutoLoop(
       }).preparePush(session, report)),
     },
     ...overrides,
-  }, ops);
+  });
+  if (store) loop.schedule.setStore(store, syncStateCoordinator(store));
+  return loop;
 }
 
 export { createToken };

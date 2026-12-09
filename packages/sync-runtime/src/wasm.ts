@@ -10,12 +10,3 @@ export function wasmRuntime() {
   }
   return bindings;
 }
-
-// One handle per runtime, shared by scheduled work, history and vault events.
-export function lazyOperations() {
-  let handle: bindings.Operations | undefined;
-  return () => {
-    const { Operations } = wasmRuntime();
-    return handle ??= new Operations();
-  };
-}

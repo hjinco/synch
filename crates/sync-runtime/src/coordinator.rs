@@ -49,6 +49,12 @@ struct State {
 #[derive(Default, Clone)]
 pub struct Coordinator(Rc<RefCell<State>>);
 
+impl Coordinator {
+    pub(crate) fn same_store(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct Watch {
     coordinator: Coordinator,

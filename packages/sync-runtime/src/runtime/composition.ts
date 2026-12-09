@@ -1,3 +1,4 @@
+import type { SyncRuntime as WasmSyncRuntime } from "../bindings.js";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
@@ -11,35 +12,34 @@ import { TransferScheduler } from "../remote/transfer/transfer-scheduler";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { wasmPath } from "../rules/wasm-path";
 import { historyIO, schedulerConnection } from "../scheduler/connection";
-import type { SyncStore } from "../store/ports";
 import { SyncEventGate } from "../vault/event-gate";
 import { foldVaultPath } from "../vault/path-aliases";
-import { lazyOperations } from "../wasm";
+import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "./contracts";
 import { statusCallbacks } from "./status";
 
-export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncStore | null) {
+export function createSyncServices(deps: SyncRuntimeDeps) {
+  const getStore = () => runtime.store ?? null;
   function requireStore() {
     const store = getStore();
     if (!store) throw new Error("Local sync store is not initialized.");
     return store;
   }
   function notifyLocalChange() {
-    if (ops().disposed) return;
+    if (runtime.disposed) return;
     deps.onLocalChangeQueued?.();
-    ops().notifyLocal(scheduler.connection);
+    runtime.notifyLocal();
   }
 
   const transfers = new TransferScheduler();
   const eventGate = new SyncEventGate();
-  const ops = lazyOperations();
   const rules = () => JSON.stringify({
     fileRules: deps.getSyncFileRules(),
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
-  const hasPolledSources = () => ops().needsPolling(rules());
-  const includes = (path: string) => ops().includes(path, rules());
+  const hasPolledSources = () => runtime.needsPolling(rules());
+  const includes = (path: string) => runtime.includes(path, rules());
   const activity = new SyncActivityReporter({
     setProgress: (progress) => deps.setSyncProgress(progress),
     getBaselineProgress: async () => await getStore()?.countSyncProgress() ?? { completedEntries: 0, totalEntries: 0 },
@@ -52,12 +52,12 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
   const isExcludedAlias = (path: string) => {
     if (!resolvePath) return false;
-    return ops().aliasExclusion(path, rules(), foldVaultPath)
+    return runtime.aliasExclusion(path, rules(), foldVaultPath)
       ?? resolvePath(path).then(stored => !includes(stored));
   };
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!getStore()?.deferredFiles &&
-    ops().excludedByDevice(path, rules());
+    runtime.excludedByDevice(path, rules());
   const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
   const shared = {
     getSyncStore: getStore,
@@ -77,12 +77,12 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     ...shared,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: notifyLocalChange,
-    getDeviceFileRulesVersion: () => ops().version || undefined,
+    getDeviceFileRulesVersion: () => runtime.version || undefined,
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
     shouldApplyRemotePath: (path, deleted) =>
-      ops().acceptRemote(path, rules(), deleted),
-    shouldUseLatestRemoteVersion: path => ops().preferRemote(path, rules()),
+      runtime.acceptRemote(path, rules(), deleted),
+    shouldUseLatestRemoteVersion: path => runtime.preferRemote(path, rules()),
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
@@ -108,23 +108,24 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
     },
   };
 
-  const push = bindPush(ops, {
+  const push = bindPush(() => runtime, {
     ...shared,
-    getDeviceFileRulesVersion: () => ops().version,
+    getDeviceFileRulesVersion: () => runtime.version,
     fileReader: vaultAdapter,
-    isDeviceFileExcluded: path => ops().excludesUpload(path, rules(), !!getStore()?.deferredFiles),
+    isDeviceFileExcluded: path => runtime.excludesUpload(path, rules(), !!getStore()?.deferredFiles),
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
   });
-  const scheduler = schedulerConnection({
+  const history = historyIO({ ...shared, getStore: requireStore });
+  const host = schedulerConnection({
     isDeferredEntry: async (id) => !!await getStore()?.deferredFiles?.get(id),
     runtime: {
       ...pull, rules, prepareScan,
       begin: kind => activity.begin(kind),
       scanning: active => deps.onReconcileStatusChange?.(active),
       changed: () => new DeviceFileRulesChangedError(),
-      requestPull: () => { void ops().requestPull(connection); },
+      requestPull: () => { void runtime.requestPull(); },
       config: () => configIO(requireStore(), rules, shared),
       preparePush: push.preparePush,
     },
@@ -150,16 +151,16 @@ export function createSyncServices(deps: SyncRuntimeDeps, getStore: () => SyncSt
       onError: error => { void deps.onSyncError(error, "hidden_folder_scan"); },
     },
     ...statusCallbacks(deps),
-  }, ops);
-  const { connection } = scheduler;
-  const history = historyIO({ ...shared, connection, getStore: requireStore });
+  }, () => runtime, () => history);
+  const { SyncRuntime } = wasmRuntime();
+  const runtime: WasmSyncRuntime = new SyncRuntime(host);
 
   return {
-    activity, history, scheduler, connection, includes, events,
+    activity, includes, events, getStore,
     requireStore, notifyLocalChange, hasPolledSources,
-    get ops() { return ops(); },
+    runtime,
     listBlockedSyncFiles: push.listBlockedSyncFiles,
-    dispose: () => ops().shutdown(connection, async () => {
+    dispose: () => runtime.shutdown(async () => {
       try {
         await transfers.dispose();
       } finally {

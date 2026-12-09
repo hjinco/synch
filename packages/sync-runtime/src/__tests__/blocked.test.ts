@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createEmptyEntryRecord, type EntryRecord } from "../store/entry-record";
 import type { SyncEntryTables } from "../store/ports";
+import { isolatedHost } from "../test-support/operations";
 import { wasmRuntime } from "../wasm";
 
 // Records any use of the key. These cases must not decrypt metadata.
@@ -28,8 +29,8 @@ it("keeps warning order and deduplicates remote paths", async () => {
   const rows = Array.from({ length: 256 }, (_, i) => remote(i ? i + ".md" : "한글:1.md", i));
   rows.push(remote("한글:1.md", 256), remote("CON.txt", 257), { ...remote("gone:2.md", 258), remoteDeleted: true });
   const { host, cipher: key } = cipher();
-  const { Operations } = wasmRuntime();
-  const files = await new Operations().listBlockedFiles(tables(rows), key);
+  const { SyncRuntime } = wasmRuntime();
+  const files = await SyncRuntime.isolated(isolatedHost).listBlockedFiles(tables(rows), key);
   expect(files.map(file => file.path)).toEqual(["한글:1.md", "CON.txt"]);
   expect(host.deriveAesKey).not.toHaveBeenCalled();
   expect(host.open).not.toHaveBeenCalled();
@@ -37,6 +38,6 @@ it("keeps warning order and deduplicates remote paths", async () => {
 
 it("rejects an unpaired surrogate before it can turn into another vault path", async () => {
   const store = tables([remote("bad:" + String.fromCharCode(0xd800) + ".md", 1)]);
-  const { Operations } = wasmRuntime();
-  await expect(new Operations().listBlockedFiles(store, cipher().cipher)).rejects.toThrow();
+  const { SyncRuntime } = wasmRuntime();
+  await expect(SyncRuntime.isolated(isolatedHost).listBlockedFiles(store, cipher().cipher)).rejects.toThrow();
 });

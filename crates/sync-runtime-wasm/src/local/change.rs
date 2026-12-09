@@ -1,8 +1,5 @@
 use super::{Io, encode};
-use crate::{
-    coordinator::StateCoordinator,
-    operations::{Host, Operations},
-};
+use crate::{coordinator::StateCoordinator, operations::SyncRuntime};
 use js_sys::{Error, Function, Promise};
 use sync_runtime::{
     coordinator::Coordinator,
@@ -64,11 +61,10 @@ pub(crate) fn observe(
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name=handleLocalChange,unchecked_return_type="Promise<import('./host/local').LocalChangeResult>")]
     pub fn handle_local_change(
         &self,
-        host: &Host,
         source: Source,
         event: Event,
         #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] current: Option<
@@ -78,7 +74,8 @@ impl Operations {
         self.assert_open()?;
         let operation = event.operation();
         let rename = operation == "rename";
-        let work = self.bind(host).local(rename, async move |runtime| {
+        let epoch = self.engine.core.store_epoch();
+        let work = self.bind()?.local(rename, async move |runtime| {
             if let Some(current) = current
                 && !current.call0(&JsValue::UNDEFINED)?.is_truthy()
             {
@@ -114,12 +111,14 @@ impl Operations {
                 _ => return Err(Error::new("Invalid local change event").into()),
             };
             let path = source.path(path)?;
+            runtime.check_store(epoch)?;
             let state = runtime.state()?;
             let io = source.open(file)?;
             let result = observe(state, io, path, change, source.local_only()).await?;
             match result {
                 Outcome::Skipped(reason) => Ok(reason.into()),
                 queued @ Outcome::Queued { .. } => {
+                    runtime.check_store(epoch)?;
                     source.queued(encode(&queued)?)?;
                     Ok("queued".into())
                 }
@@ -131,7 +130,7 @@ impl Operations {
 
 /// Pull observes paths outside the local event queue and claims them
 /// synchronously. Tests use this to reproduce that timing against push and
-/// scans. Vault events must go through `Operations.handleLocalChange`.
+/// scans. Vault events must go through `SyncRuntime.handleLocalChange`.
 #[wasm_bindgen(js_name=observePull,unchecked_return_type="Promise<import('./host/local').Observed>")]
 pub fn observe_pull(
     state: &StateCoordinator,

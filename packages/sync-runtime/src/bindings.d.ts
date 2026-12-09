@@ -67,75 +67,6 @@ export class IsolatedEvents {
     fail(error: Error): void;
 }
 
-export class Operations {
-    free(): void;
-    [Symbol.dispose](): void;
-    acceptRemote(path: string, rules: string, deleted: boolean): boolean;
-    active(): boolean;
-    /**
-     * Undefined asks the host to resolve the stored spelling.
-     */
-    aliasExclusion(path: string, rules: string, fold: (path: string) => string): boolean | undefined;
-    applyPolicy(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
-    assertOpen(): void;
-    attachState(state: StateCoordinator): void;
-    clearPresence(io: import('./scheduler/contracts').ConnectionIO): void;
-    closed(io: import('./scheduler/contracts').ConnectionIO, error: Error | undefined): void;
-    connect(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
-    detachLocalVault(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
-    detachState(): void;
-    excludedByDevice(path: string, rules: string): boolean;
-    excludesUpload(path: string, rules: string, deferred: boolean): boolean;
-    flushPush(io: import('./scheduler/contracts').ConnectionIO): void;
-    handleLocalChange(host: import('./host/remote').RuntimeIO, source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
-    hasNewlyIncludedFiles(io: import('./host/downloads').SelectionIO): Promise<boolean>;
-    includes(path: string, rules: string): boolean;
-    invalidate(): void;
-    listBlockedFiles(store: import('./store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('./store/records').SyncBlockedSyncFile[]>;
-    listDeletedEntries(io: import('./scheduler/connection').HistoryIO, before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
-    listEntryVersionsForPath(io: import('./scheduler/connection').HistoryIO, path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
-    needsPolling(rules: string): boolean;
-    constructor();
-    notifyLocal(io: import('./scheduler/contracts').ConnectionIO): void;
-    preferRemote(path: string, rules: string): boolean;
-    presenceAvailable(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
-    presenceEntries(io: import('./scheduler/contracts').ConnectionIO, ids: string[]): void;
-    previewDeletedEntry(io: import('./scheduler/connection').HistoryIO, id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
-    previewEntryVersionForPath(io: import('./scheduler/connection').HistoryIO, path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
-    publishPresence(io: import('./scheduler/contracts').ConnectionIO, id: string, selection: import('./realtime-contracts').PresenceSelection): void;
-    pullOnce(host: import('./host/remote').RuntimeIO, state: StateCoordinator, open: import('./host/downloads').OpenPull, mode: 'scheduled' | 'readOnly' | 'history'): Promise<import('./host/downloads').PullOnceResult>;
-    purgeDeletedEntries(io: import('./scheduler/connection').HistoryIO, entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
-    pushPending(host: import('./host/remote').RuntimeIO, state: StateCoordinator, work: import('./host/uploads').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./host/uploads').PushPendingMutationsResult>;
-    readOnly(connection: import('./scheduler/contracts').ConnectionIO, io: import('./scheduler/contracts').ReplicaIO): Promise<void>;
-    /**
-     * An error the realtime session raised.
-     */
-    realtimeError(io: import('./scheduler/contracts').ConnectionIO, error: unknown): void;
-    reapply(host: import('./host/remote').RuntimeIO): Promise<number>;
-    reconcile(host: import('./host/remote').RuntimeIO): Promise<import('./host/local').ScanResult>;
-    recoverEntryStates(host: import('./host/remote').RuntimeIO, state: StateCoordinator, open: import('./host/downloads').OpenPull, ids: string[]): Promise<void>;
-    refreshPolling(io: import('./scheduler/contracts').ConnectionIO): void;
-    requestPull(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
-    restoreDeletedEntries(io: import('./scheduler/connection').HistoryIO, entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
-    restoreEntryVersionForPath(io: import('./scheduler/connection').HistoryIO, path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
-    resumeConnection(io: import('./scheduler/contracts').ConnectionIO, replace: boolean): Promise<void>;
-    shutdown(io: import('./scheduler/contracts').ConnectionIO, release: () => Promise<void>): Promise<void>;
-    start(io: import('./scheduler/contracts').ConnectionIO): Promise<boolean>;
-    stop(io: import('./scheduler/contracts').ConnectionIO, all: boolean): void;
-    syncBusy(io: import('./scheduler/contracts').ConnectionIO): boolean;
-    syncNow(io: import('./scheduler/contracts').ConnectionIO): Promise<boolean>;
-    tick(io: import('./scheduler/contracts').ConnectionIO, timer: import('./scheduler/contracts').Timer): Promise<void>;
-    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('./store/ports').SyncEntryTables, limit: number): Promise<number>;
-    waitSync(io: import('./scheduler/contracts').ConnectionIO): Promise<void>;
-    wait(): Promise<void>;
-    watchPresence(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
-    watchStorage(io: import('./scheduler/contracts').ConnectionIO, enabled: boolean): void;
-    readonly busy: boolean;
-    readonly disposed: boolean;
-    readonly version: number;
-    readonly watchingStorage: boolean;
-}
-
 /**
  * The content of one pull. Hosts pass a `share()` to each port.
  */
@@ -224,6 +155,84 @@ export class SyncCipher {
     share(): SyncCipher;
 }
 
+export class SyncRuntime {
+    free(): void;
+    [Symbol.dispose](): void;
+    acceptRemote(path: string, rules: string, deleted: boolean): boolean;
+    active(): boolean;
+    /**
+     * Undefined asks the host to resolve the stored spelling.
+     */
+    aliasExclusion(path: string, rules: string, fold: (path: string) => string): boolean | undefined;
+    applyPolicy(): Promise<void>;
+    clearPresence(): void;
+    closeStore(): Promise<void>;
+    closed(error: Error | undefined): void;
+    connect(): Promise<void>;
+    detachLocalVault(): Promise<void>;
+    detachStore(): import('./store/ports').SyncStore | undefined;
+    excludedByDevice(path: string, rules: string): boolean;
+    excludesUpload(path: string, rules: string, deferred: boolean): boolean;
+    flushPush(): void;
+    handleLocalChange(source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
+    hasNewlyIncludedFiles(io: import('./host/downloads').SelectionIO): Promise<boolean>;
+    includes(path: string, rules: string): boolean;
+    invalidate(): void;
+    /**
+     * For callers that only run individual local operations.
+     */
+    static isolated(host: import('./host/remote').RuntimeIO): SyncRuntime;
+    listBlockedFiles(store: import('./store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('./store/records').SyncBlockedSyncFile[]>;
+    listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
+    listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
+    needsPolling(rules: string): boolean;
+    constructor(host: import('./scheduler/connection').SessionHost);
+    notifyLocal(): void;
+    preferRemote(path: string, rules: string): boolean;
+    presenceAvailable(enabled: boolean): void;
+    presenceEntries(ids: string[]): void;
+    previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
+    previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
+    publishPresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
+    pullOnce(open: import('./host/downloads').OpenPull, mode: 'scheduled' | 'readOnly' | 'history'): Promise<import('./host/downloads').PullOnceResult>;
+    purgeDeletedEntries(entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
+    pushPending(work: import('./host/uploads').PushWork, priority: string[], interrupt: (() => boolean) | undefined): Promise<import('./host/uploads').PushPendingMutationsResult>;
+    readOnly(): Promise<void>;
+    /**
+     * An error the realtime session raised.
+     */
+    realtimeError(error: unknown): void;
+    reapply(): Promise<number>;
+    reconcile(): Promise<import('./host/local').ScanResult>;
+    recoverEntryStates(open: import('./host/downloads').OpenPull, ids: string[]): Promise<void>;
+    refreshPolling(): void;
+    requestPull(): Promise<void>;
+    restoreDeletedEntries(entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
+    restoreEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
+    resumeConnection(replace: boolean): Promise<void>;
+    /**
+     * Individual operations can share locks without owning a closable store.
+     */
+    setLocalState(state: StateCoordinator): void;
+    setStore(store: import('./store/ports').SyncStore, state: StateCoordinator): void;
+    shutdown(release: () => Promise<void>): Promise<void>;
+    start(): Promise<boolean>;
+    stop(all: boolean): void;
+    syncBusy(): boolean;
+    syncNow(): Promise<boolean>;
+    tick(timer: import('./scheduler/contracts').Timer): Promise<void>;
+    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('./store/ports').SyncEntryTables, limit: number): Promise<number>;
+    waitSync(): Promise<void>;
+    wait(): Promise<void>;
+    watchPresence(enabled: boolean): void;
+    watchStorage(enabled: boolean): void;
+    readonly busy: boolean;
+    readonly disposed: boolean;
+    readonly store: import('./store/ports').SyncStore | undefined;
+    readonly version: number;
+    readonly watchingStorage: boolean;
+}
+
 export class TransferLane {
     free(): void;
     [Symbol.dispose](): void;
@@ -281,7 +290,7 @@ export function normalizeVaultPath(path: string): string;
 /**
  * Pull observes paths outside the local event queue and claims them
  * synchronously. Tests use this to reproduce that timing against push and
- * scans. Vault events must go through `Operations.handleLocalChange`.
+ * scans. Vault events must go through `SyncRuntime.handleLocalChange`.
  */
 export function observePull(state: StateCoordinator, io: import('./host/local').EventIO, path: string): Promise<import('./host/local').Observed>;
 
@@ -311,12 +320,12 @@ export interface InitOutput {
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
-    readonly __wbg_operations_free: (a: number, b: number) => void;
     readonly __wbg_pullcontent_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
     readonly __wbg_retrycache_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
+    readonly __wbg_syncruntime_free: (a: number, b: number) => void;
     readonly __wbg_transferlane_free: (a: number, b: number) => void;
     readonly activities_begin: (a: number, b: number) => number;
     readonly activities_finish: (a: number, b: number) => unknown;
@@ -358,64 +367,6 @@ export interface InitOutput {
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
     readonly observePull: (a: number, b: unknown, c: number, d: number) => unknown;
-    readonly operations_acceptRemote: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
-    readonly operations_active: (a: number) => number;
-    readonly operations_aliasExclusion: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number, number];
-    readonly operations_applyPolicy: (a: number, b: unknown) => unknown;
-    readonly operations_assertOpen: (a: number) => [number, number];
-    readonly operations_attachState: (a: number, b: number) => void;
-    readonly operations_busy: (a: number) => number;
-    readonly operations_clearPresence: (a: number, b: unknown) => [number, number];
-    readonly operations_closed: (a: number, b: unknown, c: unknown) => [number, number];
-    readonly operations_connect: (a: number, b: unknown) => unknown;
-    readonly operations_detachLocalVault: (a: number, b: unknown) => unknown;
-    readonly operations_detachState: (a: number) => void;
-    readonly operations_disposed: (a: number) => number;
-    readonly operations_excludedByDevice: (a: number, b: unknown, c: number, d: number) => [number, number, number];
-    readonly operations_excludesUpload: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
-    readonly operations_flushPush: (a: number, b: unknown) => [number, number];
-    readonly operations_handleLocalChange: (a: number, b: unknown, c: unknown, d: unknown, e: number) => [number, number, number];
-    readonly operations_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
-    readonly operations_includes: (a: number, b: unknown, c: number, d: number) => [number, number, number];
-    readonly operations_invalidate: (a: number) => void;
-    readonly operations_listBlockedFiles: (a: number, b: unknown, c: number) => unknown;
-    readonly operations_listDeletedEntries: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly operations_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown, e: unknown) => unknown;
-    readonly operations_needsPolling: (a: number, b: number, c: number) => [number, number, number];
-    readonly operations_new: () => number;
-    readonly operations_notifyLocal: (a: number, b: unknown) => [number, number];
-    readonly operations_preferRemote: (a: number, b: unknown, c: number, d: number) => [number, number, number];
-    readonly operations_presenceAvailable: (a: number, b: unknown, c: number) => [number, number];
-    readonly operations_presenceEntries: (a: number, b: unknown, c: number, d: number) => [number, number];
-    readonly operations_previewDeletedEntry: (a: number, b: unknown, c: number, d: number, e: unknown) => unknown;
-    readonly operations_previewEntryVersionForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly operations_publishPresence: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number];
-    readonly operations_pullOnce: (a: number, b: unknown, c: number, d: unknown, e: unknown) => unknown;
-    readonly operations_purgeDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
-    readonly operations_pushPending: (a: number, b: unknown, c: number, d: unknown, e: number, f: number, g: number) => unknown;
-    readonly operations_readOnly: (a: number, b: unknown, c: unknown) => [number, number, number];
-    readonly operations_realtimeError: (a: number, b: unknown, c: unknown) => [number, number];
-    readonly operations_reapply: (a: number, b: unknown) => unknown;
-    readonly operations_reconcile: (a: number, b: unknown) => [number, number, number];
-    readonly operations_recoverEntryStates: (a: number, b: unknown, c: number, d: unknown, e: number, f: number) => unknown;
-    readonly operations_refreshPolling: (a: number, b: unknown) => void;
-    readonly operations_requestPull: (a: number, b: unknown) => unknown;
-    readonly operations_restoreDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
-    readonly operations_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly operations_resumeConnection: (a: number, b: unknown, c: number) => unknown;
-    readonly operations_shutdown: (a: number, b: unknown, c: unknown) => [number, number, number];
-    readonly operations_start: (a: number, b: unknown) => unknown;
-    readonly operations_stop: (a: number, b: unknown, c: number) => [number, number];
-    readonly operations_syncBusy: (a: number, b: unknown) => number;
-    readonly operations_syncNow: (a: number, b: unknown) => unknown;
-    readonly operations_tick: (a: number, b: unknown, c: unknown) => [number, number, number];
-    readonly operations_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
-    readonly operations_version: (a: number) => number;
-    readonly operations_wait: (a: number) => unknown;
-    readonly operations_waitSync: (a: number, b: unknown) => unknown;
-    readonly operations_watchPresence: (a: number, b: unknown, c: number) => [number, number];
-    readonly operations_watchStorage: (a: number, b: unknown, c: number) => [number, number];
-    readonly operations_watchingStorage: (a: number) => number;
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly pullcontent_diskHash: (a: number, b: number, c: number, d: number) => unknown;
     readonly pullcontent_new: (a: unknown, b: number) => number;
@@ -467,6 +418,67 @@ export interface InitOutput {
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
     readonly synccipher_share: (a: number) => number;
+    readonly syncruntime_acceptRemote: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
+    readonly syncruntime_active: (a: number) => number;
+    readonly syncruntime_aliasExclusion: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number, number];
+    readonly syncruntime_applyPolicy: (a: number) => [number, number, number];
+    readonly syncruntime_busy: (a: number) => number;
+    readonly syncruntime_clearPresence: (a: number) => [number, number];
+    readonly syncruntime_closeStore: (a: number) => unknown;
+    readonly syncruntime_closed: (a: number, b: unknown) => [number, number];
+    readonly syncruntime_connect: (a: number) => [number, number, number];
+    readonly syncruntime_detachLocalVault: (a: number) => [number, number, number];
+    readonly syncruntime_detachStore: (a: number) => unknown;
+    readonly syncruntime_disposed: (a: number) => number;
+    readonly syncruntime_excludedByDevice: (a: number, b: unknown, c: number, d: number) => [number, number, number];
+    readonly syncruntime_excludesUpload: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
+    readonly syncruntime_flushPush: (a: number) => [number, number];
+    readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: unknown, d: number) => [number, number, number];
+    readonly syncruntime_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
+    readonly syncruntime_includes: (a: number, b: unknown, c: number, d: number) => [number, number, number];
+    readonly syncruntime_invalidate: (a: number) => void;
+    readonly syncruntime_isolated: (a: unknown) => number;
+    readonly syncruntime_listBlockedFiles: (a: number, b: unknown, c: number) => unknown;
+    readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => [number, number, number];
+    readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => [number, number, number];
+    readonly syncruntime_needsPolling: (a: number, b: number, c: number) => [number, number, number];
+    readonly syncruntime_new: (a: unknown) => number;
+    readonly syncruntime_notifyLocal: (a: number) => [number, number];
+    readonly syncruntime_preferRemote: (a: number, b: unknown, c: number, d: number) => [number, number, number];
+    readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];
+    readonly syncruntime_presenceEntries: (a: number, b: number, c: number) => [number, number];
+    readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => [number, number, number];
+    readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
+    readonly syncruntime_publishPresence: (a: number, b: number, c: number, d: unknown) => [number, number];
+    readonly syncruntime_pullOnce: (a: number, b: unknown, c: unknown) => unknown;
+    readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => [number, number, number];
+    readonly syncruntime_pushPending: (a: number, b: unknown, c: number, d: number, e: number) => unknown;
+    readonly syncruntime_readOnly: (a: number) => [number, number, number];
+    readonly syncruntime_realtimeError: (a: number, b: unknown) => [number, number];
+    readonly syncruntime_reapply: (a: number) => unknown;
+    readonly syncruntime_reconcile: (a: number) => [number, number, number];
+    readonly syncruntime_recoverEntryStates: (a: number, b: unknown, c: number, d: number) => unknown;
+    readonly syncruntime_refreshPolling: (a: number) => [number, number];
+    readonly syncruntime_requestPull: (a: number) => [number, number, number];
+    readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
+    readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
+    readonly syncruntime_resumeConnection: (a: number, b: number) => [number, number, number];
+    readonly syncruntime_setLocalState: (a: number, b: number) => [number, number];
+    readonly syncruntime_setStore: (a: number, b: unknown, c: number) => [number, number];
+    readonly syncruntime_shutdown: (a: number, b: unknown) => [number, number, number];
+    readonly syncruntime_start: (a: number) => [number, number, number];
+    readonly syncruntime_stop: (a: number, b: number) => [number, number];
+    readonly syncruntime_store: (a: number) => unknown;
+    readonly syncruntime_syncBusy: (a: number) => number;
+    readonly syncruntime_syncNow: (a: number) => [number, number, number];
+    readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
+    readonly syncruntime_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
+    readonly syncruntime_version: (a: number) => number;
+    readonly syncruntime_wait: (a: number) => unknown;
+    readonly syncruntime_waitSync: (a: number) => [number, number, number];
+    readonly syncruntime_watchPresence: (a: number, b: number) => [number, number];
+    readonly syncruntime_watchStorage: (a: number, b: number) => [number, number];
+    readonly syncruntime_watchingStorage: (a: number) => number;
     readonly transferlane_admit: (a: number, b: number, c: number, d: number) => number;
     readonly transferlane_failed: (a: number, b: number, c: unknown) => void;
     readonly transferlane_new: () => number;
@@ -475,7 +487,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__157: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__160: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

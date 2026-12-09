@@ -1,7 +1,7 @@
 import { wasmRuntime } from "../wasm";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { Operations } from "../bindings.js";
+import type { SyncRuntime } from "../bindings.js";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import { PushBlobRetryCache } from "../content-storage/retry-cache";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
@@ -180,7 +180,7 @@ export interface PushDeps extends FileSyncCallbacks, SyncContentRuntimeDeps {
   onBlockedSyncFilesChange?: () => void;
 }
 
-export function bindPush(ops: () => Operations, deps: PushDeps) {
+export function bindPush(ops: () => SyncRuntime, deps: PushDeps) {
   const blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
 
   function preparePush(

@@ -1,4 +1,4 @@
-use super::{Io as Connection, Operations, Run, Socket, decode};
+use super::{Io as Connection, Run, Socket, SyncRuntime, decode};
 use js_sys::{Error, Promise};
 use sync_runtime::scheduler::{
     connection::{Events, Isolated, isolated},
@@ -111,19 +111,14 @@ impl Replica for ReadOnly {
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name=readOnly,unchecked_return_type="Promise<void>")]
-    pub fn read_only(
-        &self,
-        connection: super::Io,
-        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').ReplicaIO")] io: Io,
-    ) -> Result<Promise, JsValue> {
-        let work = self.core.read_only(
-            self.links.connecting() || self.core.sockets.busy(),
-            ReadOnly {
-                io,
-                run: self.run(connection),
-            },
+    pub fn read_only(&self) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        let io = run.io.replica()?;
+        let work = self.engine.core.read_only(
+            self.engine.links.connecting() || self.engine.core.sockets.busy(),
+            ReadOnly { io, run },
         )?;
         Ok(future_to_promise(async move {
             work.await?;
@@ -133,6 +128,8 @@ impl Operations {
 }
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(method, catch)]
+    fn replica(this: &Connection) -> Result<Io, JsValue>;
     #[wasm_bindgen(method, catch, js_name=isolatedHistory)]
     fn isolated_history(this: &Connection) -> Result<Io, JsValue>;
     #[wasm_bindgen(method, catch, js_name=detachLocalVault)]
@@ -146,21 +143,20 @@ impl Run {
         work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
         let open = history.then_some(|| self.io.isolated_history());
-        self.core
-            .track_session(self.links.with_session(&self.core, self, open, work))
-            .await
+        self.engine.with_session(self, open, work).await
     }
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name=detachLocalVault,unchecked_return_type="Promise<void>")]
-    pub fn detach_local_vault(&self, io: Connection) -> Promise {
-        let run = self.run(io);
-        super::start(async move {
+    pub fn detach_local_vault(&self) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        sync_runtime::SessionHost::cancel_history(&run);
+        Ok(super::start(async move {
             run.session(false, async |socket| socket.detach_local_vault().await)
                 .await?;
             Ok(JsValue::UNDEFINED)
-        })
+        }))
     }
 }

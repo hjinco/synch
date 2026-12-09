@@ -1,7 +1,7 @@
 use crate::{
     connection::{Io, Socket, start},
     local::{decode, encode},
-    operations::Operations,
+    operations::{Engine, Platform, SyncRuntime},
 };
 use crate::{
     operations::{RuntimeContext, open_pull},
@@ -11,7 +11,7 @@ use js_sys::{Function, Promise};
 use std::rc::Rc;
 use sync_runtime::{
     operations,
-    scheduler::{self, Control, Driver, PushResult, Timer, connection::Connections},
+    scheduler::{self, Control, Driver, PushResult, Timer},
 };
 use wasm_bindgen::prelude::*;
 
@@ -77,10 +77,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
-    pub(crate) selection: crate::pull::Cache,
-    pub(crate) core: Rc<operations::Operations>,
-    state: Rc<std::cell::RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
-    pub(crate) links: Rc<Connections<Socket>>,
+    pub(crate) engine: Rc<Engine>,
     pub(crate) io: Io,
 }
 
@@ -88,7 +85,7 @@ impl Run {
     pub(crate) fn request_pull(&self) -> Promise {
         let run = self.clone();
         start(async move {
-            run.core.request_pull(&run).await?;
+            run.engine.core.request_pull(&run).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -97,20 +94,24 @@ impl Run {
         // let it join that handshake asynchronously.
         let run = self.clone();
         drop(start(async move {
-            run.core.connected(&run).await?;
+            run.engine.core.connected(&run).await?;
             Ok(JsValue::UNDEFINED)
         }));
     }
-    pub(crate) fn close(&self) -> Result<(), JsValue> {
-        self.io.cancel_replica();
-        self.stop(true)
-    }
     pub(crate) fn stop(&self, all: bool) -> Result<(), JsValue> {
-        self.core.stop_sync(self);
-        if all {
-            self.io.cancel_history();
-        }
-        self.links.stop(self)
+        self.engine.stop(self, all)
+    }
+}
+
+impl sync_runtime::SessionHost<Socket> for Run {
+    fn invalid(message: &'static str) -> JsValue {
+        js_sys::Error::new(message).into()
+    }
+    fn cancel_history(&self) {
+        self.io.cancel_history();
+    }
+    fn cancel_replica(&self) {
+        self.io.cancel_replica();
     }
 }
 
@@ -161,8 +162,7 @@ impl Control for Run {
 impl Run {
     pub(crate) fn runtime(&self) -> RuntimeContext {
         RuntimeContext {
-            core: self.core.clone(),
-            state: self.state.clone(),
+            engine: self.engine.clone(),
             host: self.io.clone().into(),
         }
     }
@@ -177,8 +177,11 @@ impl Run {
             .activity("pull", async |report| {
                 let state = runtime.state()?;
                 let open = self.io.prepare_pull(session, report)?;
-                self.core
-                    .pull(&runtime, state, mode, || open_pull(&open, &self.selection))
+                self.engine
+                    .core
+                    .pull(&runtime, state, mode, || {
+                        open_pull(&open, &self.engine.selection)
+                    })
                     .await
                     .map(drop)
             })
@@ -189,8 +192,8 @@ impl Run {
 impl Driver for Run {
     type Session = Socket;
     async fn connect(&self) -> Result<Option<Socket>, JsValue> {
-        self.links.ensure(&self.core, self).await?;
-        Ok(self.links.session())
+        self.engine.links.ensure(&self.engine.core, self).await?;
+        Ok(self.engine.links.session())
     }
     async fn pull(&self, session: &Socket) -> Result<(), JsValue> {
         self.pull_session(session, operations::PullMode::Scheduled)
@@ -209,7 +212,7 @@ impl Driver for Run {
                 self.io
                     .prepare_push(session, report)?
                     .execute(&runtime, &state, priority, || {
-                        Ok(self.core.schedule.borrow().should_yield_push(run))
+                        Ok(self.engine.core.schedule.borrow().should_yield_push(run))
                     })
                     .await
             })
@@ -217,7 +220,7 @@ impl Driver for Run {
     }
     async fn quota(&self, run: u64) -> Result<(), JsValue> {
         let result = self.io.quota().await;
-        if self.core.schedule.borrow().is_current(run) {
+        if self.engine.core.schedule.borrow().is_current(run) {
             self.stop(true)?;
             self.io.stop_quota()?;
         }
@@ -240,8 +243,11 @@ impl Driver for Run {
             .activity("pull", async |report| {
                 let state = runtime.state()?;
                 let open = self.io.prepare_pull(session, report)?;
-                self.core
-                    .recover_entries(&runtime, state, ids, || open_pull(&open, &self.selection))
+                self.engine
+                    .core
+                    .recover_entries(&runtime, state, ids, || {
+                        open_pull(&open, &self.engine.selection)
+                    })
                     .await
             })
             .await
@@ -265,92 +271,94 @@ impl scheduler::Runtime for Run {
     }
 }
 
-impl Operations {
-    pub(crate) fn run(&self, io: Io) -> Run {
-        Run {
-            selection: self.selection.clone(),
-            core: self.core.clone(),
-            state: self.state.clone(),
-            links: self.links.clone(),
+impl SyncRuntime {
+    pub(crate) fn run(&self) -> Result<Run, JsValue> {
+        let io = match self.platform.borrow().as_ref() {
+            Some(Platform::Session(io)) => io.clone(),
+            Some(Platform::Local(_)) => {
+                return Err(js_sys::Error::new("A session host is required.").into());
+            }
+            None => return Err(js_sys::Error::new("Sync runtime is disposed.").into()),
+        };
+        Ok(Run {
+            engine: self.engine.clone(),
             io,
-        }
+        })
     }
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     pub fn active(&self) -> bool {
-        self.core.schedule.borrow().active()
+        self.engine.core.schedule.borrow().active()
     }
     #[wasm_bindgen(js_name=syncBusy)]
-    pub fn sync_busy(&self, io: &Io) -> bool {
-        self.core.sync_busy() || io.armed(name(Timer::Push))
+    pub fn sync_busy(&self) -> bool {
+        self.engine.core.sync_busy() || self.run().is_ok_and(|r| r.armed(Timer::Push))
     }
     #[wasm_bindgen(js_name=refreshPolling)]
-    pub fn refresh_polling(&self, io: Io) {
-        self.core.refresh_polling(&self.run(io))
+    pub fn refresh_polling(&self) -> Result<(), JsValue> {
+        self.engine.core.refresh_polling(&self.run()?);
+        Ok(())
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<boolean>")]
-    pub fn start(&self, io: Io) -> Promise {
-        let run = self.run(io);
-        start(async move {
-            let started = run
-                .core
-                .schedule
-                .borrow_mut()
-                .start()
-                .map_err(js_sys::Error::new)?;
-            if started {
-                run.links.ensure(&run.core, &run).await?;
-            }
-            run.core.refresh_polling(&run);
+    pub fn start(&self) -> Result<Promise, JsValue> {
+        let run = self.run()?;
+        Ok(start(async move {
+            let started = run.engine.start(&run).await?;
             Ok(started.into())
-        })
+        }))
     }
-    pub fn stop(&self, io: Io, all: bool) -> Result<(), JsValue> {
-        self.run(io).stop(all)
+    pub fn stop(&self, all: bool) -> Result<(), JsValue> {
+        if self.disposed() {
+            return Ok(());
+        }
+        self.run()?.stop(all)
     }
     #[wasm_bindgen(js_name=notifyLocal)]
-    pub fn notify_local(&self, io: Io) -> Result<(), JsValue> {
-        self.core.notify_local(&self.run(io))
+    pub fn notify_local(&self) -> Result<(), JsValue> {
+        self.engine.core.notify_local(&self.run()?)
     }
     #[wasm_bindgen(js_name=flushPush)]
-    pub fn flush_push(&self, io: Io) -> Result<(), JsValue> {
-        self.core.flush_push(&self.run(io))
+    pub fn flush_push(&self) -> Result<(), JsValue> {
+        if self.disposed() {
+            return Ok(());
+        }
+        self.engine.core.flush_push(&self.run()?)
     }
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
-    pub fn sync_now(&self, io: Io) -> Promise {
-        let r = self.run(io);
-        start(async move { Ok(r.core.sync_now(&r).await?.into()) })
+    pub fn sync_now(&self) -> Result<Promise, JsValue> {
+        let r = self.run()?;
+        Ok(start(async move {
+            Ok(r.engine.core.sync_now(&r).await?.into())
+        }))
     }
     #[wasm_bindgen(js_name=waitSync,unchecked_return_type="Promise<void>")]
-    pub fn wait_sync(&self, io: Io) -> Promise {
-        let r = self.run(io);
-        start(async move {
-            r.core.wait_sync(&r).await?;
+    pub fn wait_sync(&self) -> Result<Promise, JsValue> {
+        if self.platform.borrow().is_none() {
+            // Shutdown releases the host only after the drain queue is empty.
+            return Ok(Promise::resolve(&JsValue::UNDEFINED));
+        }
+        let r = self.run()?;
+        Ok(start(async move {
+            r.engine.core.wait_sync(&r).await?;
             Ok(JsValue::UNDEFINED)
-        })
+        }))
     }
     #[wasm_bindgen(js_name=requestPull,unchecked_return_type="Promise<void>")]
-    pub fn request_pull(&self, io: Io) -> Promise {
-        self.run(io).request_pull()
+    pub fn request_pull(&self) -> Result<Promise, JsValue> {
+        Ok(self.run()?.request_pull())
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn tick(
         &self,
-        io: Io,
         #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').Timer")]
         timer: JsValue,
     ) -> Result<Promise, JsValue> {
         let timer = decode(timer)?;
-        let r = self.run(io);
+        let r = self.run()?;
         Ok(start(async move {
-            match timer {
-                Timer::Push => r.core.push_due(&r).await?,
-                Timer::SyncRetry => r.core.retry_due(&r).await?,
-                Timer::Reconnect => r.links.ensure(&r.core, &r).await?,
-                Timer::Poll => r.core.track_session(r.core.poll_sources(&r)).await,
-            }
+            r.engine.tick(&r, timer).await?;
             Ok(JsValue::UNDEFINED)
         }))
     }

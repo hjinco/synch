@@ -1,5 +1,5 @@
 use super::{encode, storage::from};
-use crate::{crypto::SyncCipher, operations::Operations, store::Tables};
+use crate::{crypto::SyncCipher, operations::SyncRuntime, store::Tables};
 use js_sys::Error;
 use serde_json::Value;
 use sync_runtime::push::{
@@ -40,7 +40,7 @@ fn reason_name(reason: Reason) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name = listBlockedFiles)]
     pub async fn list_blocked_files(
         &self,

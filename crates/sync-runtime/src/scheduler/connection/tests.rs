@@ -308,3 +308,29 @@ fn isolated_preserves_first_error_even_if_work_succeeds() {
     assert_eq!(result, Some(Err("first")));
     assert_eq!(io.take(), ["token", "open", "close", "detach"]);
 }
+
+#[test]
+fn runtime_keeps_store_and_locks_together_across_detach_and_reattach() {
+    use crate::{SyncRuntime, coordinator::Coordinator};
+
+    let runtime = SyncRuntime::<Rc<Device>, &str>::default();
+    let first = Coordinator::default();
+    runtime.set_store("first", first.clone());
+    let epoch = runtime.core.store_epoch();
+    runtime.set_store("first", first.clone());
+    assert_eq!(runtime.core.store_epoch(), epoch);
+    assert!(runtime.coordinator().unwrap().same_store(&first));
+
+    let second = Coordinator::default();
+    runtime.set_store("second", second.clone());
+    assert_ne!(runtime.core.store_epoch(), epoch);
+    assert_eq!(runtime.store(), Some("second"));
+    assert!(runtime.coordinator().unwrap().same_store(&second));
+
+    let epoch = runtime.core.store_epoch();
+    assert_eq!(runtime.detach_store(), Some("second"));
+    assert!(runtime.coordinator().is_none());
+    assert_eq!(runtime.detach_store(), None);
+    runtime.set_store("second", second);
+    assert_ne!(runtime.core.store_epoch(), epoch);
+}

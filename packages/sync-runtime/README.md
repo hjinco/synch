@@ -25,16 +25,16 @@ needs to inspect, such as text for a merge. Batch metadata and account for
 copies in the [memory budget](../../docs/sync-memory-safety.md).
 Both platforms use the same encrypted wire format and local recovery rules.
 
-## Migration order
+## Migration status
 
-1. Move session construction and ownership from the current
-   [TypeScript runtime](src/runtime/sync-runtime.ts) into
-   [Rust](../../crates/sync-runtime). Expose it through
-   [sync-runtime-wasm](../../crates/sync-runtime-wasm).
-2. Switch Obsidian and the TypeScript CLI to that API. Remove the TypeScript
-   runtime once both callers use the bindings directly.
-3. Port the CLI to Rust and supply native platform implementations through
-   [sync-native](../../crates/sync-native). The CLI can then drop Wasm.
+The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
+queues and attached store. The [TypeScript adapter](src/runtime/composition.ts)
+constructs the Wasm runtime with one host. Obsidian and the CLI still call the
+[TypeScript wrapper](src/runtime/sync-runtime.ts).
+
+1. Switch both callers to the Wasm API and remove the wrapper.
+2. Port the CLI to Rust with native platform implementations in
+   [sync-native](../../crates/sync-native).
 
 ## Build and verify
 

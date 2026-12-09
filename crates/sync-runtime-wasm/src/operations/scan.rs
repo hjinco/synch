@@ -33,6 +33,7 @@ impl Scan {
         state: &Coordinator,
     ) -> Result<ScanResult, JsValue> {
         let result = runtime
+            .engine
             .core
             .reconcile(
                 state,

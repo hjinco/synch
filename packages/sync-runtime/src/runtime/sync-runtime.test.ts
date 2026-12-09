@@ -246,6 +246,55 @@ describe("SyncRuntime", () => {
     }
   });
 
+  it("keeps queued and inspecting watcher events out of a replacement store", async ({ store }) => {
+    const replacement = createTestSyncStore();
+    const notify = vi.fn();
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
+    syncRuntime.setStore(store);
+    syncRuntime.registerVaultEvents();
+    const events = changeSource.requireContext();
+    const started = createDeferred();
+    const resume = createDeferred();
+    const readBytes = vi.fn(async () => encodeUtf8("old vault"));
+    try {
+      const watching = events.handleLocalChange({
+        operation: "watch", path: "old.md",
+        inspect: async () => {
+          started.resolve();
+          await resume.promise;
+          return { readBytes };
+        },
+      });
+      await started.promise;
+      const queued = events.handleLocalChange({ operation: "modify", path: "queued.md", file: { readBytes } });
+      syncRuntime.setStore(replacement);
+      const rejected = Promise.all([watching, queued].map(work => expect(work).rejects.toThrow("Sync store changed")));
+      resume.resolve();
+      await rejected;
+      expect(readBytes).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      expect(await replacement.listDirtyEntries()).toEqual([]);
+    } finally {
+      resume.resolve();
+      await syncRuntime.dispose();
+      await syncRuntime.closeStore();
+    }
+  });
+
+  it("allows the owner to close the attached store once after shutdown", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+    const close = vi.spyOn(store, "close");
+    syncRuntime.setStore(store);
+    await syncRuntime.dispose();
+    expect(syncRuntime.hasStore()).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
+    await Promise.all([syncRuntime.closeStore(), syncRuntime.closeStore()]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(syncRuntime.detachStore()).toBeNull();
+    close.mockRestore();
+  });
+
   it("rejects late watcher events after disposal", async () => {
     const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.registerVaultEvents();
@@ -421,9 +470,9 @@ describe("SyncRuntime", () => {
     syncRuntime.setStore(store);
     syncRuntime.registerVaultEvents();
     const context = changeSource.requireContext();
-    const { Operations } = wasmRuntime();
-    const flush = vi.spyOn(Operations.prototype, "flushPush");
-    const waitDrain = vi.spyOn(Operations.prototype, "waitSync").mockResolvedValue();
+    const { SyncRuntime } = wasmRuntime();
+    const flush = vi.spyOn(SyncRuntime.prototype, "flushPush");
+    const waitDrain = vi.spyOn(SyncRuntime.prototype, "waitSync").mockResolvedValue();
 
     try {
       void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });

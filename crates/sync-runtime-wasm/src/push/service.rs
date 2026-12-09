@@ -283,11 +283,13 @@ impl Upload for Adapter<'_> {
         };
         let upload = Rc::new(Content::reserve(self.uploads.clone(), request, transfer).await?);
         *file.upload.borrow_mut() = Some(upload.clone());
-        let staged =
-            self.runtime
-                .core
-                .uploads
-                .stage(upload.as_ref(), &self.vault, blob, reuse, retain);
+        let staged = self.runtime.engine.core.uploads.stage(
+            upload.as_ref(),
+            &self.vault,
+            blob,
+            reuse,
+            retain,
+        );
         self.workspace()
             .stage(input, staged, || self.release(file))
             .await
@@ -414,7 +416,7 @@ impl Commit for Adapter<'_> {
         self.files.headers(results)
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
-        self.runtime.core.uploads.forget(&self.vault, id);
+        self.runtime.engine.core.uploads.forget(&self.vault, id);
         self.io().forget(id)
     }
     fn end_transfer(&self, file: &Rc<File>, accepted: bool) -> Result<(), JsValue> {
@@ -490,7 +492,7 @@ fn merge_base(file: &File, cached_at: f64) -> Result<JsValue, JsValue> {
     Ok(row.into())
 }
 
-use crate::operations::{Host, Operations, RuntimeContext};
+use crate::operations::{RuntimeContext, SyncRuntime};
 use js_sys::Function;
 
 #[wasm_bindgen]
@@ -527,6 +529,7 @@ impl PushWork {
             .map(|n| if n.is_finite() { n as usize } else { 1 });
         let progress = Progress::default();
         let result = runtime
+            .engine
             .core
             .push(runtime, priority, workers, async || {
                 self.report(&progress.snapshot()).await?;
@@ -566,21 +569,20 @@ impl PushWork {
 }
 
 #[wasm_bindgen]
-impl Operations {
+impl SyncRuntime {
     #[wasm_bindgen(js_name=pushPending,unchecked_return_type="import('./host/uploads').PushPendingMutationsResult")]
     pub async fn push_pending(
         &self,
-        host: &Host,
-        state: &crate::coordinator::StateCoordinator,
         work: PushWork,
         priority: Vec<String>,
         #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] interrupt: Option<
             Function,
         >,
     ) -> Result<JsValue, JsValue> {
+        let runtime = self.bind()?;
         encode(
             &work
-                .execute(&self.bind(host), &state.0, priority, || match &interrupt {
+                .execute(&runtime, &runtime.state()?, priority, || match &interrupt {
                     Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
                     None => Ok(false),
                 })
