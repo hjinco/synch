@@ -2,8 +2,9 @@
 //! recovery step. File bytes stay in `Uint8Array`s.
 
 use crate::platform::*;
-use js_sys::{Error, Promise, Uint8Array};
+use js_sys::{Error, Promise};
 use serde::de::DeserializeOwned;
+use sync_runtime::vault;
 use sync_runtime::{
     crypto::Cipher,
     recovery::{
@@ -35,26 +36,8 @@ extern "C" {
     fn kind(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn folder(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = writeIfAbsent)]
-    fn write_if_absent(
-        this: &RecoveryHost,
-        path: &str,
-        bytes: &Uint8Array,
-        operation: &str,
-    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, getter, js_name = createsAtomically)]
     fn creates_atomically(this: &RecoveryHost) -> bool;
-    #[wasm_bindgen(method, catch, js_name = replaceIfUnchanged)]
-    fn replace_if_unchanged(
-        this: &RecoveryHost,
-        path: &str,
-        expected: &Uint8Array,
-        bytes: &Uint8Array,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn write(this: &RecoveryHost, path: &str, bytes: &Uint8Array) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn rename(this: &RecoveryHost, from: &str, to: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = discardStaged)]
     fn discard_staged(this: &RecoveryHost, operation: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = restoreFiles)]
@@ -175,9 +158,13 @@ impl Host for JsRecovery {
         bytes: &JsBytes,
         operation: &str,
     ) -> Result<bool, JsValue> {
-        Ok(wait(self.js.write_if_absent(path, &bytes.0, operation))
-            .await?
-            .is_truthy())
+        vault::create(
+            &Primitives::writer(self.js.as_ref()),
+            path,
+            bytes,
+            operation,
+        )
+        .await
     }
     fn creates_atomically(&self) -> bool {
         self.js.creates_atomically()
@@ -188,17 +175,19 @@ impl Host for JsRecovery {
         expected: &JsBytes,
         bytes: &JsBytes,
     ) -> Result<bool, JsValue> {
-        Ok(
-            wait(self.js.replace_if_unchanged(path, &expected.0, &bytes.0))
-                .await?
-                .is_truthy(),
+        vault::replace(
+            &Primitives::writer(self.js.as_ref()),
+            path,
+            vault::Expected::Bytes(expected),
+            bytes,
         )
+        .await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        wait(self.js.write(path, &bytes.0)).await.map(drop)
+        vault::write(&Primitives::writer(self.js.as_ref()), path, bytes).await
     }
     async fn rename(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        wait(self.js.rename(from, to)).await.map(drop)
+        vault::rename(&Primitives::writer(self.js.as_ref()), from, to).await
     }
     async fn discard_staged(&self, operation: &str) -> Result<(), JsValue> {
         wait(self.js.discard_staged(operation)).await.map(drop)

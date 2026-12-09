@@ -46,6 +46,8 @@ export class SyncRuntime {
     waitForLocalMutationWork(): Promise<void>;
 }
 
+export function assertWritableVaultPath(writer: Pick<import('./vault/ports').SyncVaultWriter, 'isProtectedVaultPath'>, name: string): void;
+
 /**
  * Names a conflict copy beside `path` using the host's local time. `taken`
  * reports whether a candidate is unavailable and may claim it on disk.
@@ -59,6 +61,8 @@ export function connectVault(store: import('./store/ports').SyncConnectionStore,
 export function countEntryProgress(rows: import('./store/entry-record').EntryRecord[]): import('./store/records').SyncProgressCounts;
 
 export function createEmptyEntryRecord(entry_id: string): import('./store/entry-record').EntryRecord;
+
+export function ensureParentDirectories(writer: Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir'>, name: string): Promise<void>;
 
 export function fileChunkBytes(): number;
 
@@ -94,6 +98,12 @@ export function pathHasHiddenSegment(path: string): boolean;
 
 export function queryEntries(tables: import('./store/ports').SyncEntryTables, query: import('./store/ports').EntryQueryInput): Promise<unknown>;
 
+export function removeVaultPathIfExists(writer: Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'remove' | 'isProtectedVaultPath'>, name?: string | null): Promise<boolean>;
+
+export function renameVaultPath(writer: Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'rename'>, from: string, to: string): Promise<void>;
+
+export function replaceVaultTextIfUnchanged(writer: import('./vault/ports').SyncVaultAccess, name: string, expected: string | Uint8Array, data: Uint8Array): Promise<boolean>;
+
 export function runEntryOp(tables: import('./store/ports').SyncEntryTables, op: import('./store/ports').EntryOp, blobs: readonly (import('./store/records').CachedSyncBlobRow | null)[]): Promise<boolean>;
 
 export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir?: string | null): boolean;
@@ -102,16 +112,24 @@ export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/t
 
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
+export function writeVaultBinary(writer: Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeBinary'>, name: string, data: Uint8Array): Promise<void>;
+
+export function writeVaultBinaryIfAbsent(writer: import('./vault/ports').SyncVaultAccess, name: string, data: Uint8Array, id: string): Promise<boolean>;
+
+export function writeVaultBytes(writer: Pick<import('./vault/ports').SyncVaultWriter, 'exists' | 'mkdir' | 'isProtectedVaultPath' | 'writeText' | 'writeBinary'>, name: string, data: Uint8Array): Promise<void>;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
+    readonly assertWritableVaultPath: (a: unknown, b: unknown) => [number, number];
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly cancelSharedReads: (a: unknown) => void;
     readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
+    readonly ensureParentDirectories: (a: unknown, b: unknown) => unknown;
     readonly fileChunkBytes: () => number;
     readonly formatDiagnosticError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => [number, number, number];
     readonly formatDiagnosticEvent: (a: unknown, b: number, c: number) => [number, number, number];
@@ -129,6 +147,9 @@ export interface InitOutput {
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
     readonly queryEntries: (a: unknown, b: unknown) => [number, number, number];
+    readonly removeVaultPathIfExists: (a: unknown, b: number) => unknown;
+    readonly renameVaultPath: (a: unknown, b: unknown, c: unknown) => unknown;
+    readonly replaceVaultTextIfUnchanged: (a: unknown, b: unknown, c: unknown, d: unknown) => unknown;
     readonly runEntryOp: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
@@ -174,6 +195,9 @@ export interface InitOutput {
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
+    readonly writeVaultBinary: (a: unknown, b: unknown, c: unknown) => unknown;
+    readonly writeVaultBinaryIfAbsent: (a: unknown, b: unknown, c: unknown, d: number, e: number) => unknown;
+    readonly writeVaultBytes: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___u16__alloc_98d089680bbbc9df___string__String__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___alloc_98d089680bbbc9df___string__String__u64__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];

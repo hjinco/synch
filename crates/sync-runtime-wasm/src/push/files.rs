@@ -150,13 +150,16 @@ impl Files for Vault {
     }
     async fn copy(&self, path: &str) -> Result<String, JsValue> {
         let at = crate::rules::local_time(self.io.now())?;
-        let copy =
-            sync_runtime::rules::available_conflict_copy(path, at, &(), async |name: &str| {
-                self.io.exists(name).await
-            })
-            .await?;
-        self.io.write_copy(path, &copy).await?;
-        Ok(copy)
+        let writer = self
+            .io
+            .copy_writer()
+            .ok_or_else(|| Error::new("Conflict file writer is not configured."))?;
+        sync_runtime::vault::conflict_copy(&writer, path, at, &self.io.uuid()?, async || {
+            crate::platform::bytes(
+                crate::platform::wait(crate::platform::Files::read(self.io.as_ref(), path)).await?,
+            )
+        })
+        .await
     }
     fn conflict(
         &self,

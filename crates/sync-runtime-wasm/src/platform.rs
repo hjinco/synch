@@ -33,8 +33,8 @@ extern "C" {
     async fn js_same(this: &Primitives, a: &str, b: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=exists)]
     async fn js_exists(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=remove)]
-    async fn js_remove(this: &Primitives, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    pub(crate) fn writer(this: &Primitives) -> crate::vault::Writer;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn uuid(this: &Primitives) -> Result<String, JsValue>;
     #[wasm_bindgen(method)]
@@ -122,9 +122,6 @@ impl Primitives {
     }
     pub(crate) async fn exists(&self, path: &str) -> Result<bool, JsValue> {
         boolean(self.js_exists(path).await?)
-    }
-    pub(crate) async fn remove(&self, path: &str) -> Result<bool, JsValue> {
-        boolean(self.js_remove(path).await?)
     }
 }
 

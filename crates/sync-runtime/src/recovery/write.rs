@@ -1,34 +1,15 @@
 use serde::Deserialize;
 
-/// Journal payloads can exceed the WASM heap. Compare bounded windows of the
-/// host buffers without retaining another copy of any file.
-pub trait Bytes {
-    fn size(&self) -> usize;
-    fn read(&self, offset: usize, dest: &mut [u8]);
-}
-
-fn common_end(a: &impl Bytes, b: &impl Bytes, mut offset: usize) -> usize {
-    let end = a.size().min(b.size());
-    let (mut left, mut right) = ([0; 8192], [0; 8192]);
-    while offset < end {
-        let count = (end - offset).min(left.len());
-        a.read(offset, &mut left[..count]);
-        b.read(offset, &mut right[..count]);
-        if let Some(i) = left[..count].iter().zip(&right).position(|(x, y)| x != y) {
-            return offset + i;
-        }
-        offset += count;
-    }
-    offset
-}
+use crate::vault::matching_end;
+use sync_platform::Bytes;
 
 /// A write may truncate the destination first or overwrite a prefix in place.
 pub fn interrupted(disk: &impl Bytes, source: &impl Bytes, target: &impl Bytes) -> bool {
-    let prefix = common_end(disk, target, 0);
-    if prefix == disk.size() {
-        return prefix < target.size();
+    let prefix = matching_end(disk, target, 0);
+    if prefix == disk.len() {
+        return prefix < target.len();
     }
-    prefix > 0 && disk.size() == source.size() && common_end(disk, source, prefix) == disk.size()
+    prefix > 0 && disk.len() == source.len() && matching_end(disk, source, prefix) == disk.len()
 }
 
 #[derive(Deserialize)]
@@ -72,17 +53,9 @@ mod tests {
     use super::*;
     use futures_util::FutureExt;
     use std::cell::Cell;
-    impl Bytes for &[u8] {
-        fn size(&self) -> usize {
-            self.len()
-        }
-        fn read(&self, offset: usize, dest: &mut [u8]) {
-            dest.copy_from_slice(&self[offset..offset + dest.len()]);
-        }
-    }
     #[test]
     fn distinguishes_truncation_and_overwritten_prefixes_from_independent_edits() {
-        let check = |disk: &[u8]| interrupted(&disk, &b"abcd".as_slice(), &b"wxyz".as_slice());
+        let check = |disk: &[u8]| interrupted(&disk.to_vec(), &b"abcd".to_vec(), &b"wxyz".to_vec());
         assert!(check(b"wx"));
         assert!(check(b"wxcd"));
         assert!(!check(b"wxed"));
@@ -92,17 +65,9 @@ mod tests {
         let target = vec![2; 20_000];
         let mut disk = source.clone();
         disk[..9000].fill(2);
-        assert!(interrupted(
-            &disk.as_slice(),
-            &source.as_slice(),
-            &target.as_slice()
-        ));
+        assert!(interrupted(&disk, &source, &target));
         disk[19_999] = 3;
-        assert!(!interrupted(
-            &disk.as_slice(),
-            &source.as_slice(),
-            &target.as_slice()
-        ));
+        assert!(!interrupted(&disk, &source, &target));
     }
 
     struct File {

@@ -158,6 +158,5 @@ export interface SyncOperationProgress {
 export interface TransferLog {
   start(stage: TransferStage): Promise<void>;
   end(stage: TransferStage, success: boolean): void;
-  run<T>(stage: TransferStage, work: () => Promise<T>, succeeded?: (result: T) => boolean): Promise<T>;
   observeFileSize(bytes: number): void;
 }

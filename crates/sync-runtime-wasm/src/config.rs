@@ -1,7 +1,7 @@
 use crate::coordinator::Owners;
 use crate::crypto::JsBytes;
-use js_sys::Uint8Array;
 use std::rc::Rc;
+use sync_runtime::vault;
 use sync_runtime::{
     blob::Verified,
     operations::config::{self, Vault},
@@ -19,15 +19,7 @@ extern "C" {
     )]
     #[derive(Clone)]
     pub type Io;
-    #[wasm_bindgen(method, catch, js_name=writeIfAbsent)]
-    async fn create(
-        this: &Io,
-        path: &str,
-        bytes: &Uint8Array,
-        id: &str,
-    ) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn write(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
+
 }
 
 struct Adapter {
@@ -84,19 +76,15 @@ impl Vault for Adapter {
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
         self.runtime.check_store(self.epoch)?;
-        self.io.remove(path).await.map(drop)
+        vault::remove(&self.io.writer(), path).await.map(drop)
     }
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
         self.runtime.check_store(self.epoch)?;
-        self.io
-            .create(path, &bytes.0, &self.io.uuid()?)
-            .await?
-            .as_bool()
-            .ok_or_else(|| js_sys::Error::new("Invalid conditional write result").into())
+        vault::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
         self.runtime.check_store(self.epoch)?;
-        self.io.write(path, &bytes.0).await.map(drop)
+        vault::write(&self.io.writer(), path, bytes).await
     }
     async fn commit(&self, entry: EntryRow, ciphertext: Option<JsBytes>) -> Result<(), JsValue> {
         let mut blobs = Vec::new();

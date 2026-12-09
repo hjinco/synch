@@ -221,12 +221,15 @@ impl Apply for Disk {
     async fn commit_merge(&self, _: &str) -> Result<()> {
         unreachable!("no text merge prepared")
     }
-    async fn conflict_copy(&self, path: &str) -> Result<()> {
+    async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
         assert!(!self.gate.contains(path));
         let bytes = self.copies.borrow_mut().remove(path).unwrap();
-        assert!(!self.files.borrow().contains_key(path));
-        self.write(path.into(), bytes)
+        if self.files.borrow().contains_key(path) {
+            return Ok(false);
+        }
+        self.write(path.into(), bytes)?;
+        Ok(true)
     }
     fn destination(&self, id: &str) -> Result<ExpectedFile> {
         let prepared = self.prepared.borrow();

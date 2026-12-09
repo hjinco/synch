@@ -7,7 +7,9 @@ use sync_runtime::recovery::host::{
 
 use super::encode;
 use crate::platform::{FileEvents, Primitives, boolean};
-use js_sys::{Error, Reflect, Uint8Array};
+use js_sys::{Error, Reflect};
+use sync_platform::Content as _;
+use sync_runtime::vault;
 use sync_runtime::{
     pull::{
         Apply, Conflict, ExpectedFile, FileEvent, Remote, Row,
@@ -24,21 +26,9 @@ extern "C" {
     pub type Host;
     #[wasm_bindgen(method, catch, js_name=onlyChild)]
     async fn only_child(this: &Host, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn respell(this: &Host, from: &str, to: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=downloadEvents)]
     fn events(this: &Host) -> FileEvents;
-    #[wasm_bindgen(method, catch, js_name = writeCopy)]
-    async fn write_copy(this: &Host, path: &str, bytes: &Uint8Array) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name = writeFile)]
-    async fn write_file(
-        this: &Host,
-        path: &str,
-        bytes: &Uint8Array,
-        transfer: &JsValue,
-    ) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn writable(this: &Host, path: &str) -> Result<(), JsValue>;
+
 }
 
 pub(super) struct Io {
@@ -82,18 +72,16 @@ impl Apply for Io {
         Primitives::hidden(self.host.as_ref(), path).await
     }
     async fn remove(&self, path: &str) -> Result<bool, JsValue> {
-        Primitives::remove(self.host.as_ref(), path).await
+        vault::remove(&Primitives::writer(self.host.as_ref()), path).await
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        crate::platform::wait(self.host.rename(from, to))
-            .await
-            .map(drop)
+        vault::rename(&Primitives::writer(self.host.as_ref()), from, to).await
     }
     async fn only_child(&self, path: &str) -> Result<bool, JsValue> {
         boolean(self.host.only_child(path).await?)
     }
     async fn respell(&self, from: &str, to: &str) -> Result<(), JsValue> {
-        self.host.respell(from, to).await
+        vault::respell(&Primitives::writer(self.host.as_ref()), from, to).await
     }
     async fn cleanup(&self, id: &str) -> Result<(), JsValue> {
         self.store.remove_journal(id).await
@@ -119,11 +107,15 @@ impl Apply for Io {
         let (path, bytes, transfer) = self.with_blob(id, |_, blob| {
             Ok((
                 blob.path.clone(),
-                blob.bytes.0.clone(),
+                blob.bytes.clone(),
                 blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
             ))
         })?;
-        self.host.write_file(&path, &bytes, &transfer).await
+        let host = &self.content.host;
+        host.begin(&transfer, "write").await?;
+        let result = vault::write(&Primitives::writer(self.host.as_ref()), &path, &bytes).await;
+        host.end(&transfer, "write", result.is_ok());
+        result
     }
     async fn journal(
         &self,
@@ -214,16 +206,22 @@ impl Apply for Io {
         })?;
         commit_merge(&self.recovery_host()?, &intent).await
     }
-    async fn conflict_copy(&self, path: &str) -> Result<(), JsValue> {
+    async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {
         let bytes = {
             let payload = self.content.slot(self.slot)?;
             let copies = payload.copies.borrow();
             copies
                 .get(path)
-                .map(|bytes| bytes.0.clone())
+                .cloned()
                 .ok_or_else(|| Error::new("Missing conflict copy"))?
         };
-        self.host.write_copy(path, &bytes).await
+        vault::create(
+            &Primitives::writer(self.host.as_ref()),
+            path,
+            &bytes,
+            &Primitives::uuid(self.host.as_ref())?,
+        )
+        .await
     }
     async fn remote(&self, id: &str) -> Result<Option<RemoteRow>, JsValue> {
         self.store.query(Query::Remote(id.into())).await
@@ -314,7 +312,7 @@ impl Apply for Io {
         self.policy.check("pull")
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> {
-        self.host.writable(path)
+        vault::writable(&Primitives::writer(self.host.as_ref()), path)
     }
     fn started(&self, file: &FileEvent) -> Result<(), JsValue> {
         self.host

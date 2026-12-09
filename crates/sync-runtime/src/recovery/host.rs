@@ -242,17 +242,6 @@ fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
     }
 }
 
-/// Windows over host buffers for the partial-write check.
-struct View<'a, B>(&'a B);
-impl<B: Bytes> super::Bytes for View<'_, B> {
-    fn size(&self) -> usize {
-        self.0.len()
-    }
-    fn read(&self, offset: usize, dest: &mut [u8]) {
-        self.0.read(offset, dest)
-    }
-}
-
 fn utf8<B: Bytes>(bytes: &B) -> bool {
     std::str::from_utf8(&bytes.to_vec()).is_ok()
 }
@@ -1096,9 +1085,9 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         *replay.replacement.borrow_mut() = Some(replacement.clone());
         let disk = replay.disk.borrow().clone();
         if check {
-            let partial = disk.as_ref().is_some_and(|(_, disk)| {
-                interrupted(&View(disk), &View(&previous), &View(&received))
-            });
+            let partial = disk
+                .as_ref()
+                .is_some_and(|(_, disk)| interrupted(disk, &previous, &received));
             if !partial {
                 return Ok(Repair::IndependentEdit);
             }
@@ -1253,11 +1242,7 @@ impl<H: Host> MergeIo for Replaying<'_, H> {
                 &intent.source_hash,
             )
             .await?;
-        Ok(interrupted(
-            &View(&disk),
-            &View(&previous),
-            &View(&received),
-        ))
+        Ok(interrupted(&disk, &previous, &received))
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {
         let replay = self.merge()?;

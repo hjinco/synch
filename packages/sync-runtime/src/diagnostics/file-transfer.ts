@@ -62,19 +62,6 @@ export class FileTransferLog implements TransferLog {
     this.emit(stage, success ? "completed" : "failed");
   }
 
-  async run<T>(stage: TransferStage, work: () => Promise<T>, succeeded?: (result: T) => boolean): Promise<T> {
-    if (!this.diagnostics) return work();
-    await this.start(stage);
-    try {
-      const result = await work();
-      this.end(stage, succeeded?.(result) ?? true);
-      return result;
-    } catch (error) {
-      this.end(stage, false);
-      throw error;
-    }
-  }
-
   private emit(stage: TransferStage, status: "started" | "completed" | "failed"): void {
     this.diagnostics?.record({
       type: "file_transfer_stage",

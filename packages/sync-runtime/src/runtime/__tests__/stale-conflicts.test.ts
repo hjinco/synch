@@ -92,12 +92,19 @@ describe("Push stale revisions", () => {
       conflictFileWriter: {
         exists: async (path) => path === taken,
         async mkdir() {},
-        async writeBinary(path) { written.push(path); },
+        async writeBinary() { throw new Error("unexpected unconditional write"); },
+        async writeBytesIfAbsent(path) {
+          written.push(path);
+          return written.length > 1;
+        },
       },
       now: conflictTimestamp,
     });
     await service.pushNow(session);
-    expect(written).toEqual(["Welcomed.sync-conflict-20260422-101112-2.md"]);
+    expect(written).toEqual([
+      "Welcomed.sync-conflict-20260422-101112-2.md",
+      "Welcomed.sync-conflict-20260422-101112-3.md",
+    ]);
     expect(await store.listDirtyEntries()).toEqual([]);
     await store.close();
   });

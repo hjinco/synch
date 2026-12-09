@@ -52,7 +52,7 @@ pub trait Apply {
     async fn replace(&self, id: &str, local: bool) -> Result<(), Self::Error>;
     async fn preserve(&self, id: &str) -> Result<bool, Self::Error>;
     async fn commit_merge(&self, id: &str) -> Result<(), Self::Error>;
-    async fn conflict_copy(&self, path: &str) -> Result<(), Self::Error>;
+    async fn conflict_copy(&self, path: &str) -> Result<bool, Self::Error>;
     fn destination(&self, id: &str) -> Result<ExpectedFile, Self::Error>;
 
     fn event_gate(&self) -> &crate::local::events::EventGate;
@@ -207,8 +207,10 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
     for write in writes {
         match write {
             Write::Conflict { event, mutation_id } => {
-                if let Some(path) = &event.conflict_path {
-                    io.conflict_copy(path).await?;
+                if let Some(path) = &event.conflict_path
+                    && !io.conflict_copy(path).await?
+                {
+                    return Err(io.changed(vec![path.clone()]));
                 }
                 io.clear_dirty(mutation_id).await?;
                 io.conflict(event)?;

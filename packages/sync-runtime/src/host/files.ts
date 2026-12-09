@@ -1,12 +1,7 @@
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntime } from "../content/content-runtime";
 import type { LocalFileStat } from "../entries";
-import type { TransferLog } from "../diagnostics/types";
 import type { SyncVaultAccess, SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
-import {
-  assertWritableVaultPath, ensureParentDirectories, removeVaultPathIfExists, renameVaultPath,
-  replaceVaultTextIfUnchanged, writeVaultBinary, writeVaultBinaryIfAbsent, writeVaultBytes,
-} from "../vault/vault-writer";
 
 export function pathAccess(vault: SyncVaultPathAliases & SyncVaultPathExclusions) {
   return {
@@ -32,17 +27,11 @@ export function fileReads(
     read: (path: string) => vault.readBytes(path),
     // Hashing may transfer the buffer to a worker. Rust uses the returned bytes.
     hash: (bytes: Uint8Array) => runtime.hashAndReturnBytes(bytes),
-    async copyFile(from: string, to: string) {
-      if (!writer) throw new Error("Conflict file writer is not configured.");
-      const bytes = await vault.readBytes(from);
-      await ensureParentDirectories(writer, to);
-      await writer.writeBinary(to, bytes);
-    },
+    copyWriter: writer,
   };
 }
 
 export function vaultFiles(vault: SyncVaultAccess) {
-  const write = (path: string, bytes: Uint8Array) => writeVaultBytes(vault, path, bytes);
   const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" as const : null;
   return {
     kind,
@@ -52,21 +41,9 @@ export function vaultFiles(vault: SyncVaultAccess) {
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
     atomicWrites: !!vault.atomicWrites,
     createsAtomically: !!vault.writeBytesIfAbsent,
-    remove: (path: string) => removeVaultPathIfExists(vault, path),
-    rename: (from: string, to: string) => renameVaultPath(vault, from, to),
-    write,
-    writeIfAbsent: (path: string, bytes: Uint8Array, id: string) => writeVaultBinaryIfAbsent(vault, path, bytes, id),
-    replaceIfUnchanged: (path: string, expected: Uint8Array, bytes: Uint8Array) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),
+    writer: vault,
     discardStaged: async (id: string) => { await vault.discardStagedWrite?.(id); },
     restoreFiles: async () => { await vault.recoverInterruptedWrites?.(); },
-    writable: (path: string) => assertWritableVaultPath(vault, path),
     onlyChild: async (path: string) => !!await vault.isOnlyChild?.(path),
-    async respell(from: string, to: string) {
-      assertWritableVaultPath(vault, from);
-      assertWritableVaultPath(vault, to);
-      await vault.rename(from, to);
-    },
-    writeCopy: (path: string, bytes: Uint8Array) => writeVaultBinary(vault, path, bytes),
-    writeFile: (path: string, bytes: Uint8Array, transfer: TransferLog) => transfer.run("write", () => write(path, bytes)),
   };
 }

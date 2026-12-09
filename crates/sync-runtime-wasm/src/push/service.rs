@@ -32,8 +32,8 @@ extern "C" {
     /// The stored spelling of a file at `path`, or null.
     #[wasm_bindgen(method, catch)]
     pub(super) async fn present(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=copyFile)]
-    pub(super) async fn write_copy(this: &Io, from: &str, to: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method,getter,js_name=copyWriter)]
+    pub(super) fn copy_writer(this: &Io) -> Option<crate::vault::Writer>;
     #[wasm_bindgen(method, catch)]
     pub(super) fn conflict(this: &Io, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]

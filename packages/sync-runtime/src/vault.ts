@@ -1,2 +1,11 @@
 export * from "./vault/ports";
-export * from "./vault/vault-writer";
+export {
+  assertWritableVaultPath,
+  ensureParentDirectories,
+  removeVaultPathIfExists,
+  renameVaultPath,
+  replaceVaultTextIfUnchanged,
+  writeVaultBinary,
+  writeVaultBinaryIfAbsent,
+  writeVaultBytes,
+} from "./bindings.js";

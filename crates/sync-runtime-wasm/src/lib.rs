@@ -21,3 +21,4 @@ mod rules;
 mod scheduler;
 mod store;
 mod transfer;
+mod vault;

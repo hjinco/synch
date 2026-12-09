@@ -9,12 +9,14 @@ it("persists a large file's start before work and records a failed stage", async
   const transfer = new FileTransferLog(Object.assign(diagnostics, {
     flush: () => checkpoint,
   }), "download", "attachment.pdf", 40 * 1024 ** 2);
-  const work = vi.fn(async () => { throw new Error("interrupted"); });
-  const pending = transfer.run("download", work);
+  const work = vi.fn();
+  const pending = transfer.start("download").then(work);
+  await Promise.resolve();
   expect(work).not.toHaveBeenCalled();
   expect(diagnostics.getSnapshot().text).toContain('status="started"');
   release();
-  await expect(pending).rejects.toThrow("interrupted");
+  await pending;
+  transfer.end("download", false);
   expect(diagnostics.getSnapshot().text).toContain('status="failed"');
 });
 
