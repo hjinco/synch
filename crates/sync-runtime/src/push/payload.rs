@@ -20,15 +20,6 @@ pub trait Host: sync_platform::Content {
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
-    /// Resolve the reader once, before reserving its chunk buffer.
-    type Reader;
-    async fn reader(&self, size: f64) -> Result<Option<(Self::Reader, f64)>, Self::Error>;
-    async fn hash_stream(
-        &self,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-    ) -> Result<String, Self::Error>;
     /// Hashes and encrypts a streamed file in one pass.
     async fn seal_stream(
         &self,
@@ -84,11 +75,12 @@ pub fn sizes(plaintext_bytes: f64) -> Sizes {
 /// Working memory for one upload. Both paths allow for an HTTP body copy.
 /// Streaming holds two chunk buffers. A whole read can hold the input,
 /// ciphertext and envelope together.
-pub fn working_bytes(sizes: &Sizes, chunk: Option<f64>) -> f64 {
+fn working_bytes(sizes: &Sizes, streaming: bool) -> f64 {
     let stored = sizes.stored_bytes as f64;
-    match chunk {
-        Some(chunk) => 2.0 * stored + 2.0 * chunk,
-        None => sizes.plaintext_bytes + 3.0 * stored,
+    if streaming {
+        2.0 * stored + 2.0 * f64::from(crate::memory::FILE_CHUNK_BYTES)
+    } else {
+        sizes.plaintext_bytes + 3.0 * stored
     }
 }
 
@@ -131,11 +123,10 @@ impl<H: Host> Upload<H> {
     ) -> Result<Self, H::Error> {
         let known = request.plaintext_bytes.map(sizes);
         let stream = match &known {
-            Some(sizes) => host.reader(sizes.plaintext_bytes).await?,
+            Some(sizes) => crate::local::read::open_stream(&host, sizes.plaintext_bytes).await?,
             None => None,
         };
-        let chunk = stream.as_ref().map(|(_, bytes)| *bytes);
-        let estimate = working_bytes(known.as_ref().unwrap_or(&sizes(0.0)), chunk);
+        let estimate = working_bytes(known.as_ref().unwrap_or(&sizes(0.0)), stream.is_some());
         let reservation = host.reserve(estimate).await?;
         Ok(Self {
             host,
@@ -144,7 +135,7 @@ impl<H: Host> Upload<H> {
             hash: request.hash.into(),
             metadata: request.metadata.into(),
             limit: request.limit,
-            stream: stream.map(|(reader, _)| reader).zip(known),
+            stream: stream.zip(known),
             reservation,
             transfer,
             bytes: RefCell::default(),
@@ -223,7 +214,7 @@ impl<H: Host> Upload<H> {
                     let bytes = host.read(path).await?;
                     let sizes = sizes(bytes.len() as f64);
                     host.observe(&self.transfer, sizes.plaintext_bytes);
-                    host.retain(&self.reservation, working_bytes(&sizes, None))?;
+                    host.retain(&self.reservation, working_bytes(&sizes, false))?;
                     Ok((bytes, sizes))
                 },
                 |_| true,

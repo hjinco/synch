@@ -81,12 +81,14 @@ fn files_over_the_server_limit_are_reported_after_verification() {
         })
     );
 
-    let streamed = fake(b"0123456789", true);
-    let up = upload(&streamed, &hash, Some(10.0), limit);
+    let size = crate::memory::FILE_CHUNK_BYTES as usize + 1;
+    let streamed = fake(&vec![0; size], true);
+    let hash = sha(&streamed.file);
+    let up = upload(&streamed, &hash, Some(size as f64), limit);
     assert_eq!(
         run(up.verify(true)),
         Ok(UploadResult::TooLarge {
-            stored_bytes: encrypted_blob_size(10) as u64
+            stored_bytes: encrypted_blob_size(size) as u64
         })
     );
     // An oversized file is hashed, never sealed.
@@ -96,12 +98,12 @@ fn files_over_the_server_limit_are_reported_after_verification() {
 
 #[test]
 fn large_files_stream_through_one_hash_and_seal_pass() {
-    let host = fake(b"0123456789", true);
-    let hash = sha(b"0123456789");
-    let up = upload(&host, &hash, Some(10.0), 0);
-
+    let size = crate::memory::FILE_CHUNK_BYTES as usize + 1;
+    let host = fake(&vec![0; size], true);
+    let hash = sha(&host.file);
+    let up = upload(&host, &hash, Some(size as f64), 0);
     assert_eq!(run(up.verify(true)), Ok(UploadResult::Ready));
-    let stored = encrypted_blob_size(10) as f64;
+    let stored = encrypted_blob_size(size) as f64;
     assert_eq!(*host.reserved.borrow(), [2.0 * stored + 2.0 * CHUNK]);
     assert!(host.retained.borrow().is_empty());
     assert_eq!(
@@ -164,13 +166,10 @@ fn sizes_count_past_4_gib_and_change_only_working_memory_between_readers() {
     );
     let stored = large.stored_bytes as f64;
     assert_eq!(
-        working_bytes(&large, None),
+        working_bytes(&large, false),
         large.plaintext_bytes + 3.0 * stored
     );
-    assert_eq!(
-        working_bytes(&large, Some(CHUNK)),
-        2.0 * stored + 2.0 * CHUNK
-    );
+    assert_eq!(working_bytes(&large, true), 2.0 * stored + 2.0 * CHUNK);
     for plaintext in [0usize, 1, 64] {
         assert_eq!(
             sizes(plaintext as f64).stored_bytes,

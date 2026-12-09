@@ -9,9 +9,9 @@ use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
     local::{
-        Paths, Stat,
+        Paths,
         events::{self, Events, Observer},
-        read::Reader,
+        read::{self, EventRead},
     },
     mutation::*,
     pull::Metadata,
@@ -255,12 +255,6 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
 }
 
-pub struct FileRead {
-    _reservation: ContentReservation,
-    reader: Reader<JsValue>,
-    initial: Option<Stat>,
-}
-
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
     value
         .as_string()
@@ -288,37 +282,35 @@ impl Listing {
         path: &str,
         size: f64,
     ) -> Result<String, JsValue> {
-        let reader = self.reader(size).await?;
-        let _reservation = budget.request(reader.bytes()).await?;
-        match reader {
-            Reader::Stream(native) => self.stream_hash(&native, path, size).await,
-            Reader::Buffered(_) => local_hash(self.hash_listed(handle).await?),
-        }
+        read::hash_listed(
+            size,
+            async || self.open_native().await,
+            async |bytes| budget.request(bytes).await,
+            async || local_hash(self.hash_listed(handle).await?),
+            async |native| self.stream_hash(&native, path, size).await,
+        )
+        .await
     }
 }
 
 impl Observer for Io<EventFile> {
-    type FileRead = FileRead;
-    async fn reserve(&self) -> Result<FileRead, JsValue> {
-        let initial = decode(self.source.initial())?;
-        let reader = Reader::for_event(initial, self.source.tracks_path(), async || {
-            self.source.open_native().await
-        })
-        .await?;
-        Ok(FileRead {
-            _reservation: self.budget.request(reader.bytes()).await?,
-            reader,
-            initial,
-        })
+    type FileRead = EventRead<JsValue, ContentReservation>;
+    async fn reserve(&self) -> Result<Self::FileRead, JsValue> {
+        EventRead::reserve(
+            decode(self.source.initial())?,
+            self.source.tracks_path(),
+            async || self.source.open_native().await,
+            async |bytes| self.budget.request(bytes).await,
+        )
+        .await
     }
-    async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {
-        read.reader
-            .event(
-                read.initial,
-                decode(self.source.current()?)?,
-                async || local_hash(self.source.hash_buffered().await?),
-                async |native, path| decode(self.source.read_stream(native, path).await?),
-            )
-            .await
+    async fn read_file(&self, read: &Self::FileRead) -> Result<events::Content, JsValue> {
+        read.read(
+            decode(self.source.current()?)?,
+            |message| Error::new(message).into(),
+            async || local_hash(self.source.hash_buffered().await?),
+            async |native, path| decode(self.source.read_stream(native, path).await?),
+        )
+        .await
     }
 }

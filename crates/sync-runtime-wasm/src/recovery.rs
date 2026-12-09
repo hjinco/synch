@@ -136,21 +136,14 @@ impl Host for JsRecovery {
     async fn folder(&self, path: &str) -> Result<bool, JsValue> {
         Ok(wait(self.js.folder(path)).await?.is_truthy())
     }
-    async fn seal_file(
+    async fn seal_stream(
         &self,
+        reader: &JsValue,
         path: &str,
         size: f64,
         blob_id: &str,
-        reservation: &Self::Reservation,
-    ) -> Result<Option<(String, JsBytes)>, JsValue> {
-        let sync_runtime::local::read::Reader::Stream(native) = self.js.reader(size).await? else {
-            return Ok(None);
-        };
-        reservation.retain(size * 2.0)?;
-        self.cipher
-            .seal_file(&native, path, size, blob_id)
-            .await
-            .map(Some)
+    ) -> Result<(String, JsBytes), JsValue> {
+        self.cipher.seal_file(reader, path, size, blob_id).await
     }
     async fn write_if_absent(
         &self,

@@ -7,7 +7,7 @@ use crate::test_support::TestCrypto;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sync_platform::Content as _;
+
 use zeroize::Zeroizing;
 
 use super::*;
@@ -35,6 +35,7 @@ struct Fake {
     journals: RefCell<BTreeMap<String, Journal>>,
     cached: RefCell<BTreeMap<String, Vec<u8>>>,
     fail_replace: Cell<bool>,
+    reject_reservation: bool,
     fail_remote: Cell<bool>,
     fail_cleanup: Cell<bool>,
     journal_saved: crate::test_support::Gate,
@@ -63,6 +64,7 @@ impl Fake {
             journals: RefCell::default(),
             cached: RefCell::default(),
             fail_replace: Cell::default(),
+            reject_reservation: false,
             fail_remote: Cell::default(),
             fail_cleanup: Cell::default(),
             journal_saved: Default::default(),
@@ -122,7 +124,22 @@ impl sync_platform::Content for Fake {
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
-    fn retain(&self, _: &(), _: f64) -> Result<(), Error> {
+    type Reader = ();
+    async fn open_reader(&self) -> Result<Option<()>, Error> {
+        Ok(Some(()))
+    }
+    async fn hash_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+    ) -> std::result::Result<String, Self::Error> {
+        unreachable!()
+    }
+    fn retain(&self, _: &(), bytes: f64) -> Result<(), Error> {
+        if self.reject_reservation {
+            return Err(Error::Invalid(format!("reservation denied: {bytes}")));
+        }
         Ok(())
     }
     fn release(&self, _: &()) {}
@@ -148,9 +165,6 @@ impl sync_platform::VaultContent for Fake {
         let files = self.files.borrow();
         let bytes = files.get(path).ok_or_else(|| Self::missing(path))?;
         Ok(bytes.len() as f64)
-    }
-    async fn hash_file(&self, path: &str, _: f64, _: &()) -> Result<String, Error> {
-        Ok(sha256(&self.read(path).await?))
     }
     fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool, Error> {
         Ok(path.ends_with(".md"))
@@ -199,16 +213,15 @@ impl Host for Fake {
     async fn folder(&self, path: &str) -> Result<bool, Error> {
         Ok(path.is_empty())
     }
-    async fn seal_file(
+    async fn seal_stream(
         &self,
+        _: &(),
         _: &str,
         _: f64,
         _: &str,
-        _: &(),
-    ) -> Result<Option<(String, Vec<u8>)>, Error> {
-        Ok(None)
+    ) -> Result<(String, Vec<u8>), Error> {
+        unreachable!()
     }
-
     async fn write_if_absent(
         &self,
         path: &str,
@@ -797,3 +810,31 @@ fn recovery_keeps_an_edit_saved_over_a_torn_download() {
 }
 
 mod interrupted_merge;
+
+#[test]
+fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
+    let mut host = Fake::new(&[]);
+    let chunk = crate::memory::FILE_CHUNK_BYTES as usize;
+    let size = chunk + 1;
+    host.files
+        .borrow_mut()
+        .insert("large.bin".into(), vec![0; size]);
+    host.reject_reservation = true;
+    let files = Files {
+        host: &host,
+        reservation: (),
+    };
+    let denied = |bytes| Error::Invalid(format!("reservation denied: {bytes}"));
+    assert_eq!(run(files.read_hash("large.bin")), Err(denied(chunk)));
+    assert_eq!(
+        run(capture_source(
+            &files,
+            &Value::Null,
+            "large.bin",
+            Some("expected"),
+            false
+        ))
+        .err(),
+        Some(denied(2 * size))
+    );
+}

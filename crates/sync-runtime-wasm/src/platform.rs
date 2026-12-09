@@ -2,7 +2,7 @@
 pub(crate) use crate::diagnostics::files::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
-use sync_runtime::local::read::Reader;
+
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -134,6 +134,18 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     type Bytes = JsBytes;
     type Reservation = ContentReservation;
     type Transfer = Transfer;
+    type Reader = JsValue;
+    async fn open_reader(&self) -> Result<Option<JsValue>, JsValue> {
+        self.js.as_ref().open_native().await
+    }
+    async fn hash_stream(
+        &self,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+    ) -> Result<String, JsValue> {
+        self.js.as_ref().stream_hash(reader, path, size).await
+    }
     fn retain(&self, reservation: &ContentReservation, bytes: f64) -> Result<(), JsValue> {
         reservation.retain(bytes)
     }
@@ -167,10 +179,6 @@ impl NativeSource {
             .ok_or_else(|| Error::new("Expected a file hash").into())
     }
 
-    pub(crate) async fn reader(&self, size: f64) -> Result<Reader<JsValue>, JsValue> {
-        Reader::open(size, async || self.open_native().await).await
-    }
-
     pub(crate) async fn open_native(&self) -> Result<Option<JsValue>, JsValue> {
         let reader = wait(self.native()).await?;
         Ok((!reader.is_undefined()).then_some(reader))
@@ -188,21 +196,6 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .await?
             .as_f64()
             .ok_or_else(|| Error::new("Expected a file size").into())
-    }
-    async fn hash_file(
-        &self,
-        path: &str,
-        size: f64,
-        reservation: &ContentReservation,
-    ) -> Result<String, JsValue> {
-        use sync_platform::Content;
-        let reader = self.js.reader(size).await?;
-        let Reader::Stream(ref native) = reader else {
-            let bytes = self.read_for_merge(path, size, reservation).await?;
-            return self.hash(bytes).await.map(|(hash, _)| hash);
-        };
-        reservation.retain(reader.bytes())?;
-        self.js.stream_hash(native, path, size).await
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

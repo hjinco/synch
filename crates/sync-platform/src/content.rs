@@ -7,6 +7,15 @@ pub trait Content {
     type Bytes: Bytes + Clone;
     type Reservation: Clone;
     type Transfer: Clone;
+    type Reader;
+    /// Return a streaming handle when the host supports one.
+    async fn open_reader(&self) -> Result<Option<Self::Reader>, Self::Error>;
+    async fn hash_stream(
+        &self,
+        reader: &Self::Reader,
+        path: &str,
+        size: f64,
+    ) -> Result<String, Self::Error>;
     /// Charges more bytes to a reservation without waiting.
     fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
     fn release(&self, reservation: &Self::Reservation);
@@ -53,13 +62,6 @@ pub trait VaultContent: Content {
         Ok(bytes)
     }
 
-    /// Hashes a vault file, streaming large files where the host can.
-    async fn hash_file(
-        &self,
-        path: &str,
-        size: f64,
-        reservation: &Self::Reservation,
-    ) -> Result<String, Self::Error>;
     /// Whether the host can compare `text` before replacing the file.
     fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
 }

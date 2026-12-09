@@ -14,6 +14,18 @@ impl sync_platform::Content for Host {
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
+    type Reader = ();
+    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
+        Ok(None)
+    }
+    async fn hash_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+    ) -> std::result::Result<String, Self::Error> {
+        unreachable!()
+    }
     fn retain(&self, _: &(), _: f64) -> Result<()> {
         Ok(())
     }
@@ -37,9 +49,6 @@ impl sync_platform::VaultContent for Host {
         unreachable!()
     }
     async fn size(&self, _: &str) -> Result<f64> {
-        unreachable!()
-    }
-    async fn hash_file(&self, _: &str, _: f64, _: &()) -> Result<String> {
         unreachable!()
     }
     fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool> {

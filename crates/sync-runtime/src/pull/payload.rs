@@ -173,8 +173,7 @@ impl<H: Host> Payloads<H> {
             return Ok(None);
         }
         let size = self.host.size(path).await?;
-        self.host
-            .hash_file(path, size, &payload.reservation)
+        crate::local::read::hash_file(&self.host, path, size, &payload.reservation)
             .await
             .map(Some)
     }
@@ -291,7 +290,9 @@ impl<H: Host> Payloads<H> {
         }
         if !plan.cache_base {
             let size = host.size(path).await?;
-            if host.hash_file(path, size, &payload.reservation).await? != plan.hash {
+            if crate::local::read::hash_file(host, path, size, &payload.reservation).await?
+                != plan.hash
+            {
                 return Err(host.snapshot_changed(path));
             }
             return Ok(());

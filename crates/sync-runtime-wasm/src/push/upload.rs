@@ -33,12 +33,6 @@ pub(super) struct Uploads {
 
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
-impl Io {
-    pub(super) fn files(&self) -> &Files {
-        self.as_ref()
-    }
-}
-
 impl Host for JsUploads {
     type Crypto = crypto::CryptoHost;
 
@@ -50,24 +44,6 @@ impl Host for JsUploads {
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.cache.budget.request(bytes).await
-    }
-    type Reader = JsValue;
-    async fn reader(&self, size: f64) -> Result<Option<(JsValue, f64)>, JsValue> {
-        use sync_runtime::local::read::Reader;
-        let reader = self.js.files().reader(size).await?;
-        let bytes = reader.bytes();
-        Ok(match reader {
-            Reader::Stream(native) => Some((native, bytes)),
-            Reader::Buffered(_) => None,
-        })
-    }
-    async fn hash_stream(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-    ) -> Result<String, JsValue> {
-        self.js.files().stream_hash(reader, path, size).await
     }
     async fn seal_stream(
         &self,

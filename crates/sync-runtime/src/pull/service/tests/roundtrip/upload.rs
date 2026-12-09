@@ -12,6 +12,13 @@ impl sync_platform::Content for &Device {
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
+    type Reader = ();
+    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
+        Ok(None)
+    }
+    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
+        unreachable!()
+    }
     fn retain(&self, _: &(), _: f64) -> Result<()> {
         Ok(())
     }
@@ -39,13 +46,6 @@ impl Host for &Device {
     }
     async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
-    }
-    type Reader = ();
-    async fn reader(&self, _: f64) -> Result<Option<((), f64)>> {
-        Ok(None)
-    }
-    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
-        unreachable!()
     }
     async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
         unreachable!()

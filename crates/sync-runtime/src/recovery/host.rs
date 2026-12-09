@@ -42,14 +42,13 @@ pub trait Host: sync_platform::VaultContent {
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, Self::Error>;
     /// Hosts that cannot tell folders from files report `true`.
     async fn folder(&self, path: &str) -> Result<bool, Self::Error>;
-    /// Hashes and encrypts a large file while streaming it, where the host can.
-    async fn seal_file(
+    async fn seal_stream(
         &self,
+        reader: &Self::Reader,
         path: &str,
         size: f64,
         blob_id: &str,
-        reservation: &Self::Reservation,
-    ) -> Result<Option<(String, Self::Bytes)>, Self::Error>;
+    ) -> Result<(String, Self::Bytes), Self::Error>;
 
     /// Creates `path` only if nothing exists there, staged under `operation`.
     async fn write_if_absent(
@@ -314,7 +313,7 @@ impl<H: Host> Files<'_, H> {
 
     pub async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
         self.read_existing(path, async |size| {
-            self.host.hash_file(path, size, &self.reservation).await
+            crate::local::read::hash_file(self.host, path, size, &self.reservation).await
         })
         .await
     }
@@ -737,10 +736,9 @@ async fn capture_source<H: Host>(
         }
         let size = host.size(path).await?;
         let blob_id = host.uuid()?;
-        if let Some((hash, sealed)) = host
-            .seal_file(path, size, &blob_id, &files.reservation)
-            .await?
-        {
+        if let Some(reader) = crate::local::read::open_stream(host, size).await? {
+            host.retain(&files.reservation, size * 2.)?;
+            let (hash, sealed) = host.seal_stream(&reader, path, size, &blob_id).await?;
             if hash != expected {
                 return Err(changed());
             }
