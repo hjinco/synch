@@ -49,178 +49,208 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 // text merge callback reads file bytes. Preserve original JS exceptions.
 #[wasm_bindgen]
 extern "C" {
-    pub type Io;
+    pub type Host;
     #[wasm_bindgen(method, catch)]
-    fn application(this: &Io, slot: usize) -> Result<execute::Io, JsValue>;
+    fn application(this: &Host, slot: usize) -> Result<execute::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn journal(this: &Io) -> Result<crate::recovery::Journal, JsValue>;
+    fn journal(this: &Host) -> Result<crate::recovery::Journal, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
+    fn cipher(this: &Host) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
-    fn tables(this: &Io) -> crate::store::Tables;
+    fn tables(this: &Host) -> crate::store::Tables;
     /// A fresh handle each call. Rust takes ownership of it.
     #[wasm_bindgen(method, catch)]
-    fn content(this: &Io) -> Result<content::PullContent, JsValue>;
+    fn content(this: &Host) -> Result<content::PullContent, JsValue>;
     #[wasm_bindgen(method, catch, js_name = cursor)]
-    fn stored_cursor(this: &Io) -> Result<js_sys::Promise, JsValue>;
+    fn stored_cursor(this: &Host) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = list)]
-    fn list_page(this: &Io, request: JsValue) -> Result<js_sys::Promise, JsValue>;
+    fn list_page(this: &Host, request: JsValue) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn version(this: &Host) -> Option<f64>;
+    #[wasm_bindgen(method, catch)]
+    fn excluded(this: &Host, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method)]
-    fn remember(this: &Io, clear: bool);
+    fn behind(this: &Host) -> JsValue;
     #[wasm_bindgen(method)]
-    fn behind(this: &Io) -> JsValue;
-    #[wasm_bindgen(method)]
-    fn waiting(this: &Io, ids: Vec<String>) -> JsValue;
+    fn waiting(this: &Host, ids: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn check(this: &Io) -> Result<(), JsValue>;
+    fn check(this: &Host) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn changed(this: &Io) -> Result<(), JsValue>;
+    fn changed(this: &Host) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn rollback(this: &Io, event: JsValue) -> Result<(), JsValue>;
+    fn rollback(this: &Host, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn allowed(this: &Io, path: &str, deleted: bool) -> Result<bool, JsValue>;
+    fn allowed(this: &Host, path: &str, deleted: bool) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn managed(this: &Io, path: &str) -> Result<bool, JsValue>;
+    fn managed(this: &Host, path: &str) -> Result<bool, JsValue>;
     /// Milliseconds since the epoch, for naming conflict copies.
     #[wasm_bindgen(method)]
-    fn now(this: &Io) -> f64;
+    fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
-    fn changed_paths(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=observePath)]
-    fn observe_path(this: &Io, slot: usize, path: &str) -> Result<crate::local::Io, JsValue>;
+    fn observe_path(this: &Host, slot: usize, path: &str) -> Result<crate::local::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn queued(this: &Io) -> Result<(), JsValue>;
+    fn queued(this: &Host) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
-    fn retry(this: &Io, error: &JsValue) -> bool;
+    fn retry(this: &Host, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
-    fn stale(this: &Io) -> JsValue;
+    fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn policy(this: &Io) -> Result<String, JsValue>;
+    fn policy(this: &Host) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn failed(this: &Io, error: &JsValue, files: JsValue) -> Result<(), JsValue>;
+    fn failed(this: &Host, error: &JsValue, files: JsValue) -> Result<(), JsValue>;
 }
 
-methods!(SelectionStore {
+pub(crate) type Cache = std::rc::Rc<SelectionCache<(JsValue, f64)>>;
+
+pub(crate) struct Io {
+    host: Host,
+    selection: SelectionCheck<(JsValue, f64)>,
+}
+
+impl Io {
+    pub(crate) fn new(host: Host, cache: &Cache) -> Self {
+        let key = host
+            .version()
+            .map(|version| (host.tables().into(), version));
+        Self {
+            host,
+            selection: cache.begin(key),
+        }
+    }
+    fn host(&self) -> &Host {
+        &self.host
+    }
+}
+
+host_methods!(Host, Io::host, SelectionStore {
     markers() -> Vec<Marker>;
-    excluded(path: &str) -> bool;
 }
     type Error = JsValue;
-    fn remember(&self, clear: bool) {
-        self.remember(clear)
+    fn needs_scan(&self) -> bool {
+        self.selection.needs_scan()
+    }
+    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
+        let decision = crate::rules::exclusion(self.host.excluded(path)?).await?;
+        Ok(self.selection.excluded(decision))
+    }
+    fn remember(&self, pending: bool) {
+        self.selection.remember(pending)
     }
 );
 
-methods!(Store {
+host_methods!(Host, Io::host, Store {
     checkpoint(cursor: u64) -> ();
     lookup_markers => lookupMarkers(ids: &[String]) -> Vec<Option<Marker>>;
     save_markers => saveMarkers(files: &[Marker]) -> ();
     remove_markers => removeMarkers(ids: &[String]) -> ();
 }
     async fn entry(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Entry(id.into())).await
+        self.host.tables().query(Query::Entry(id.into())).await
     }
     async fn owner(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::EntryAt(path.into())).await
+        self.host.tables().query(Query::EntryAt(path.into())).await
     }
     async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Remote(id.into())).await
+        self.host.tables().query(Query::Remote(id.into())).await
     }
     async fn remotes(&self) -> Result<Vec<Row>, JsValue> {
-        self.tables().query(Query::Remotes).await
+        self.host.tables().query(Query::Remotes).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Local(id.into())).await
+        self.host.tables().query(Query::Local(id.into())).await
     }
     async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::LocalAt(path.into())).await
+        self.host.tables().query(Query::LocalAt(path.into())).await
     }
     async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, JsValue> {
-        self.tables().query(Query::State(id.into())).await
+        self.host.tables().query(Query::State(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
-        self.tables().query(Query::Dirty(id.into())).await
+        self.host.tables().query(Query::Dirty(id.into())).await
     }
     async fn mutations(&self) -> Result<Vec<Pending>, JsValue> {
-        self.tables().query(Query::Pending { limit: None, exclude: Vec::new() }).await
+        self.host.tables().query(Query::Pending { limit: None, exclude: Vec::new() }).await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
         #[derive(serde::Deserialize)]
         struct Cursor(#[serde(deserialize_with = "sync_runtime::safe_integer")] u64);
-        let Cursor(cursor) = decode(JsFuture::from(self.stored_cursor()?).await?)?;
+        let Cursor(cursor) = decode(JsFuture::from(self.host.stored_cursor()?).await?)?;
         Ok(cursor)
     }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
-        self.journal()?.run(state).await
+        self.host.journal()?.run(state).await
     }
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
 );
 
-methods!(Listing {
+host_methods!(Host, Io::host, Listing {
     authorize() -> ();
     progress(progress: &Progress) -> ();
     hidden(path: &str) -> bool;
     same(a: &str, b: &str) -> bool;
 }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
-        let page = JsFuture::from(self.list_page(encode(request)?)?).await?;
+        let page = JsFuture::from(self.host.list_page(encode(request)?)?).await?;
         check_sizes(&page)?;
         decode(page)
     }
     async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
-        self.cipher()?.open(&state.encrypted_metadata, &state.context()).await
+        self.host.cipher()?.open(&state.encrypted_metadata, &state.context()).await
     }
     fn behind(&self) -> JsValue {
-        self.behind()
+        self.host.behind()
     }
     fn waiting(&self, ids: &[String]) -> JsValue {
-        self.waiting(ids.to_vec())
+        self.host.waiting(ids.to_vec())
     }
     fn check(&self) -> Result<(), JsValue> {
-        self.check()
+        self.host.check()
     }
     fn changed(&self) -> Result<(), JsValue> {
-        self.changed()
+        self.host.changed()
     }
     fn rollback(&self, event: Rollback<'_>) -> Result<(), JsValue> {
-        self.rollback(encode(&event)?)
+        self.host.rollback(encode(&event)?)
     }
     fn allowed(&self, path: &str, deleted: bool) -> Result<bool, JsValue> {
-        self.allowed(path, deleted)
+        self.host.allowed(path, deleted)
     }
     fn managed(&self, path: &str) -> Result<bool, JsValue> {
-        self.managed(path)
+        self.host.managed(path)
     }
 );
 
-methods!(Workspace {
+host_methods!(Host, Io::host, Workspace {
     exists(path: &str) -> bool;
 }
     fn local_time(&self) -> Result<sync_runtime::rules::LocalTime, JsValue> {
-        crate::rules::local_time(self.now())
+        crate::rules::local_time(self.host.now())
     }
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
-        self.content()?.0.estimate(sizes, paths).await
+        self.host.content()?.0.estimate(sizes, paths).await
     }
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
-        self.content()?.0.reserve(slot, bytes).await
+        self.host.content()?.0.reserve(slot, bytes).await
     }
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
-        self.content()?.0.hash(slot, path).await
+        self.host.content()?.0.hash(slot, path).await
     }
     async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), JsValue> {
-        self.content()?.0.content(slot, request).await
+        self.host.content()?.0.content(slot, request).await
     }
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
-        self.content()?.0.copy(slot, path, destination).await
+        self.host.content()?.0.copy(slot, path, destination).await
     }
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
         let context = pending.context().ok_or_else(|| Error::new("Invalid pending revision"))?;
-        self.cipher()?.open(&pending.encrypted_metadata, &context).await
+        self.host.cipher()?.open(&pending.encrypted_metadata, &context).await
     }
     async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
-        sync_runtime::pull::execute(&self.application(slot)?, application).await
+        sync_runtime::pull::execute(&self.host.application(slot)?, application).await
     }
     async fn merge(
         &self,
@@ -229,37 +259,37 @@ methods!(Workspace {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, JsValue> {
-        self.content()?.0.merge(slot, id, pending, base).await
+        self.host.content()?.0.merge(slot, id, pending, base).await
     }
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
-            let io = self.observe_path(slot, path)?;
+            let io = self.host.observe_path(slot, path)?;
             let outcome = crate::local::change::observe(state.clone(), io, path.clone(), Change::Pull, true).await?;
             if matches!(outcome, Outcome::Queued { .. }) {
-                self.queued()?;
+                self.host.queued()?;
             }
         }
         Ok(())
     }
     async fn record_changed(&self, state: &Coordinator, slot: usize, error: &JsValue) -> Result<(), JsValue> {
-        let paths: Vec<String> = decode(self.changed_paths(error)?)?;
+        let paths: Vec<String> = decode(self.host.changed_paths(error)?)?;
         self.record(state, slot, &paths).await
     }
     fn retry(&self, error: &JsValue) -> bool {
-        self.retry(error)
+        self.host.retry(error)
     }
     fn stale(&self) -> JsValue {
-        self.stale()
+        self.host.stale()
     }
     fn release(&self, slot: usize) {
-        if let Ok(content) = self.content() {
+        if let Ok(content) = self.host.content() {
             content.0.release(slot);
         }
     }
     fn policy(&self) -> Result<String, JsValue> {
-        self.policy()
+        self.host.policy()
     }
     fn failed(&self, error: &JsValue, files: &[FileEvent]) -> Result<(), JsValue> {
-        self.failed(error, encode(files)?)
+        self.host.failed(error, encode(files)?)
     }
 );

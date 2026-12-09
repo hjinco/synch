@@ -1,18 +1,23 @@
 // Keep the imported method and its typed Rust implementation together.
 macro_rules! methods {
-    ($port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
+    ($($body:tt)*) => { host_methods!(Io, std::convert::identity, $($body)*); };
+}
+
+// A port that keeps per-operation state can wrap its imported host.
+macro_rules! host_methods {
+    ($host:ident, $access:path, $port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
         #[wasm_bindgen]
         extern "C" {
             $(
                 #[wasm_bindgen(method, catch $(, js_name = $js)?)]
-                fn $name(this: &Io, $($arg: JsValue),*) -> Result<js_sys::Promise, JsValue>;
+                fn $name(this: &$host, $($arg: JsValue),*) -> Result<js_sys::Promise, JsValue>;
             )*
         }
 
         impl $port for Io {
             $(
                 async fn $name(&self, $($arg: $ty),*) -> Result<$result, JsValue> {
-                    let promise = self.$name($(encode(&$arg)?),*)?;
+                    let promise = $access(self).$name($(encode(&$arg)?),*)?;
                     decode(wasm_bindgen_futures::JsFuture::from(promise).await?)
                 }
             )*

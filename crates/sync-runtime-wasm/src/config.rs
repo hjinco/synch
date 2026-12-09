@@ -1,13 +1,13 @@
-use crate::{
-    coordinator::Io as Owners,
-    local::{decode, encode},
-};
+use crate::coordinator::Io as Owners;
+use crate::crypto::JsBytes;
+use js_sys::{Function, Uint8Array};
 use std::rc::Rc;
 use sync_runtime::{
+    blob::Verified,
     mutation::Row,
     operations::config::{self, Vault},
     rules::PathRules,
-    store::Query,
+    store::{EntryRow, Op, Query},
 };
 use wasm_bindgen::prelude::*;
 
@@ -26,12 +26,22 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn install(
-        this: &Io,
-        row: JsValue,
-        content: JsValue,
-        absent: bool,
-    ) -> Result<JsValue, JsValue>;
+    fn suppress(this: &Io, path: &str) -> Result<Function, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn remove(this: &Io, path: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn create(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn write(this: &Io, path: &str, bytes: &Uint8Array) -> Result<JsValue, JsValue>;
+}
+
+struct Suppression(Function);
+
+impl Drop for Suppression {
+    fn drop(&mut self) {
+        // The host release callback only decrements the event gate's hold count.
+        let _ = self.0.call0(&JsValue::UNDEFINED);
+    }
 }
 
 struct Adapter {
@@ -40,7 +50,8 @@ struct Adapter {
 }
 impl Vault for Adapter {
     type Owners = Owners;
-    type Content = JsValue;
+    type Bytes = JsBytes;
+    type Suppression = Suppression;
     fn owners(&self) -> &Owners {
         &self.owners
     }
@@ -54,7 +65,7 @@ impl Vault for Adapter {
             .map(|row| (row.entry_id, row.path))
             .collect())
     }
-    async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
+    async fn remote(&self, id: &str) -> Result<Option<EntryRow>, JsValue> {
         self.io.tables().query(Query::Remote(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<bool, JsValue> {
@@ -68,51 +79,61 @@ impl Vault for Adapter {
     async fn current(&self, id: &str) -> Result<Option<Row>, JsValue> {
         self.io.tables().query(Query::Entry(id.into())).await
     }
-    /// The verified bytes and the envelope, which becomes the merge base.
-    async fn download(&self, row: &Row) -> Result<JsValue, JsValue> {
-        let blob = row
-            .blob_id
-            .as_deref()
-            .ok_or_else(|| js_sys::Error::new("Missing vault config blob"))?;
+    async fn download(&self, row: &EntryRow, blob: &str) -> Result<Verified<JsBytes>, JsValue> {
         let mismatch = format!(
             "Remote vault config {}@{} hash does not match metadata.",
-            row.entry_id,
-            row.revision.unwrap_or_default()
+            row.entry_id, row.revision
         );
         let fetch = crate::blob::JsFetch {
             js: self.io.blobs(),
             cipher: self.io.cipher()?,
         };
-        let verified =
-            sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true)
-                .await?;
-        let content = js_sys::Object::new();
-        let set = |target: &js_sys::Object, key: &str, value: &JsValue| {
-            js_sys::Reflect::set(target, &key.into(), value).map(drop)
-        };
-        set(&content, "bytes", &verified.bytes.0)?;
-        if let Some(ciphertext) = verified.ciphertext {
-            let base = js_sys::Object::new();
-            set(&base, "blobId", &blob.into())?;
-            set(&base, "hash", &verified.hash.into())?;
-            set(&base, "encryptedBytes", &ciphertext.0)?;
-            set(&base, "role", &"remote".into())?;
-            set(&base, "refEntryId", &row.entry_id.as_str().into())?;
-            set(&content, "mergeBase", &base)?;
-        }
-        Ok(content.into())
+        sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
-    async fn install(
-        &self,
-        row: Row,
-        content: Option<JsValue>,
-        absent: bool,
-    ) -> Result<bool, JsValue> {
-        decode(
-            self.io
-                .install(encode(&row)?, content.unwrap_or(JsValue::NULL), absent)
-                .await?,
-        )
+    fn suppress(&self, path: &str) -> Result<Suppression, JsValue> {
+        self.io.suppress(path).map(Suppression)
+    }
+    async fn remove(&self, path: &str) -> Result<(), JsValue> {
+        self.io.remove(path).await.map(drop)
+    }
+    async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
+        self.io
+            .create(path, &bytes.0)
+            .await?
+            .as_bool()
+            .ok_or_else(|| js_sys::Error::new("Invalid conditional write result").into())
+    }
+    async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
+        self.io.write(path, &bytes.0).await.map(drop)
+    }
+    async fn commit(&self, entry: EntryRow, ciphertext: Option<JsBytes>) -> Result<(), JsValue> {
+        let mut blobs = Vec::new();
+        if let Some(bytes) = ciphertext {
+            let id = entry
+                .blob_id
+                .as_deref()
+                .ok_or_else(|| js_sys::Error::new("Missing config blob ID"))?;
+            let hash = entry
+                .hash
+                .as_deref()
+                .ok_or_else(|| js_sys::Error::new("Missing config hash"))?;
+            blobs.push(crate::blob::remote_blob(
+                id,
+                hash,
+                &entry.entry_id,
+                &bytes,
+                js_sys::Date::now(),
+            )?);
+        }
+        let op = Op::Upsert {
+            entry,
+            local_path: None,
+            with_blob: !blobs.is_empty(),
+        };
+        if !self.io.tables().run_with(op, blobs).await? {
+            return Err(js_sys::Error::new("Could not save restored vault config").into());
+        }
+        Ok(())
     }
 }
 

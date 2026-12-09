@@ -9,9 +9,12 @@ describe("local event suppression and binary files", () => {
     const gate = new SyncEventGate();
     const recorder = createRecorder(store, { eventGate: gate });
 
-    await gate.suppressPaths(["Folder/file.md"], async () => {
+    const release = gate.holdPaths(["Folder/file.md"]);
+    try {
       await recorder.edit("Folder/file.md", encodeUtf8("ignored"));
-    });
+    } finally {
+      release();
+    }
 
     expect(await store.getEntryByPath("Folder/file.md")).toBeNull();
     expect(await store.listDirtyEntries()).toEqual([]);

@@ -64,7 +64,6 @@ function createPullIO(
     changedPaths: error => error instanceof LocalFilesChangedError ? error.paths : [],
     cursor: () => store.getCursor(),
     checkpoint: cursor => store.setCursor(cursor),
-    tables: store,
     lookupMarkers: async ids => await store.deferredFiles?.getMany(ids) ?? ids.map(() => undefined),
     saveMarkers: async files => { await store.deferredFiles?.put(files); },
     removeMarkers: async ids => { await store.deferredFiles?.remove(ids); },
@@ -97,7 +96,6 @@ function createPullIO(
 type Session = Pick<SyncRealtimeSession, "listEntryStates">;
 
 export function bindPull(ops: () => Operations, deps: PullDeps) {
-  let checked: { store: SyncPullStore; version: number } | undefined;
   const recovery = new WriteRecovery(deps);
 
   function journal() {
@@ -107,33 +105,15 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
 
   async function hasNewlyIncludedFiles() {
     const store = deps.getSyncStore();
-    const version = deps.getDeviceFileRulesVersion?.();
-    if (!store || cached(store, version)) return false;
-    return ops().hasNewlyIncludedFiles(selection(store, version));
-  }
-
-  function cached(store: SyncPullStore, version?: number) {
-    return version !== undefined && checked?.store === store && checked.version === version;
+    if (!store) return false;
+    return ops().hasNewlyIncludedFiles(selection(store, deps.getDeviceFileRulesVersion?.()));
   }
 
   function selection(store: SyncPullStore, version?: number): SelectionIO {
-    // Storage exclusions can change independently of the device rule version.
-    let storageExcluded = false;
     return {
+      tables: store, version,
       markers: async () => await store.deferredFiles?.list() ?? [],
-      excluded: async path => {
-        const decision = deps.isDeviceFileExcluded?.(path) ?? false;
-        if (typeof decision === "boolean") return decision;
-        const excluded = await decision;
-        if (excluded) {
-          storageExcluded = true;
-          checked = undefined;
-        }
-        return excluded;
-      },
-      remember: clear => {
-        checked = !clear && !storageExcluded && version !== undefined ? { store, version } : undefined;
-      },
+      excluded: path => deps.isDeviceFileExcluded?.(path) ?? false,
     };
   }
 
@@ -146,7 +126,6 @@ export function bindPull(ops: () => Operations, deps: PullDeps) {
       const options: PullOptions = {
         atomicWrites: !!deps.vaultAdapter.atomicWrites,
         selection: !!store.deferredFiles && !!deps.isDeviceFileExcluded,
-        scan: !cached(store, rules.version),
         checkExclusions: !!deps.vaultAdapter.isExcludedPath,
         concurrency: deps.prepareConcurrency,
         windowSize: deps.applyWindowSize,

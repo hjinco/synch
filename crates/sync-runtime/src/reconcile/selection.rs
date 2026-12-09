@@ -1,6 +1,31 @@
 use super::{owners::Files, service::Changes, *};
 use crate::{Operation, mutation::Update};
 
+/// Reuse storage lookups only within this scan attempt. Device rules are live.
+#[derive(Default)]
+pub(super) struct Exclusions(HashMap<String, bool>);
+
+impl Exclusions {
+    pub async fn excluded<S: Scan>(&mut self, io: &S, path: &str) -> Result<bool, S::Error> {
+        if io.device(path)? {
+            return Ok(true);
+        }
+        if let Some(&known) = self.0.get(path) {
+            return Ok(known);
+        }
+        let excluded = match io.excluded_alias(path).await? {
+            Some(Exclusion::Rule(value)) => return Ok(value),
+            Some(Exclusion::Storage(value)) => value,
+            None => match io.lookup(path).await? {
+                Some(file) => io.device(&file.path)?,
+                None => false,
+            },
+        };
+        self.0.insert(path.into(), excluded);
+        Ok(excluded)
+    }
+}
+
 fn cancel(changes: &mut Changes, e: &Entry) {
     if let Some(path) = e
         .remote
@@ -18,6 +43,7 @@ pub(super) async fn select<S: Scan>(
     files: &Files,
     entries: Vec<Entry>,
     changes: &mut Changes,
+    exclusions: &mut Exclusions,
 ) -> Result<Vec<Entry>, S::Error> {
     let mut safe = vec![];
     let mut excluded = HashSet::new();
@@ -56,7 +82,7 @@ pub(super) async fn select<S: Scan>(
                 .or(mutation.as_deref())
                 .filter(|s| !s.is_empty())
             && !files.contains(path)
-            && io.excluded(path).await?
+            && exclusions.excluded(io, path).await?
         {
             excluded.insert(e.entry_id.clone());
         } else if let Some(path) = delete.filter(|s| !s.is_empty())
@@ -115,7 +141,8 @@ pub(super) async fn select<S: Scan>(
             .filter(|r| !r.deleted)
             .and_then(|r| r.path.as_deref())
             .filter(|s| !s.is_empty())
-            && (!io.included(path)? || (!files.contains(path) && io.excluded(path).await?))
+            && (!io.included(path)?
+                || (!files.contains(path) && exclusions.excluded(io, path).await?))
         {
             if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {
                 changes.clear(&e, false)

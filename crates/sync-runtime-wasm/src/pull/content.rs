@@ -177,15 +177,14 @@ impl Host for JsHost {
         )))
     }
     async fn cache(&self, blob: Cached<'_, JsBytes>) -> Result<(), JsValue> {
-        let row = js_sys::Object::new();
-        let set = |key: &str, value: &JsValue| Reflect::set(&row, &key.into(), value);
-        set("blobId", &blob.blob_id.into())?;
-        set("hash", &blob.hash.into())?;
-        set("encryptedBytes", &blob.bytes.0)?;
-        set("role", &"remote".into())?;
-        set("refEntryId", &blob.entry_id.into())?;
-        set("cachedAt", &self.now().into())?;
-        wait(self.js.cache(row.into())).await.map(drop)
+        let row = crate::blob::remote_blob(
+            blob.blob_id,
+            blob.hash,
+            blob.entry_id,
+            blob.bytes,
+            self.now(),
+        )?;
+        wait(self.js.cache(row)).await.map(drop)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

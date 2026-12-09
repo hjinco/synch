@@ -58,8 +58,8 @@ pub trait Scan: Paths {
     fn included(&self, path: &str) -> Result<bool, Self::Error>;
     fn device(&self, path: &str) -> Result<bool, Self::Error>;
     fn fold(&self, path: &str) -> Result<String, Self::Error>;
-    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn excluded_alias(&self, path: &str) -> Result<bool, Self::Error>;
+    /// None asks the scan to check the spelling from lookup instead.
+    async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
     async fn hash(&self, handle: usize) -> Result<String, Self::Error>;
@@ -203,6 +203,7 @@ pub(crate) async fn attempt<S: Scan>(
     watch: Watch,
     before_write: impl FnOnce() -> Result<(), S::Error>,
 ) -> Result<Summary, S::Error> {
+    let mut exclusions = selection::Exclusions::default();
     let mut files = owners::Files::default();
     let mut offset = 0;
     loop {
@@ -212,12 +213,15 @@ pub(crate) async fn attempt<S: Scan>(
         }
         offset += batch.len();
         for file in batch {
-            files.insert(file);
+            if !exclusions.excluded(io, &file.path).await? {
+                files.insert(file);
+            }
         }
     }
     let entries = io.entries().await?;
     let mut changes = Changes::default();
-    let entries = selection::select(io, options, &files, entries, &mut changes).await?;
+    let entries =
+        selection::select(io, options, &files, entries, &mut changes, &mut exclusions).await?;
     let owners = owners::index(io, options, &mut files, &entries, &mut changes).await?;
     let mut summary = Summary::default();
     let mut requested = vec![];

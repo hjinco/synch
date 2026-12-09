@@ -887,6 +887,7 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
             .run(Op::Upsert {
                 entry,
                 local_path: Some(path.into()),
+                with_blob: false,
             })
             .await
     }

@@ -53,8 +53,8 @@ export interface ScanIO extends PathIO {
   included(path: string): boolean;
   device(path: string): boolean;
   fold(path: string): string;
-  excluded(path: string): Promise<boolean>;
-  excludedAlias(path: string): Promise<boolean>;
+  /** Undefined asks Rust to resolve the alias through lookup. */
+  excludedAlias(path: string): boolean | Promise<boolean> | undefined;
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
   hash(handle: number): Promise<string>;

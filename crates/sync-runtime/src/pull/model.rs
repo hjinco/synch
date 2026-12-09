@@ -196,7 +196,6 @@ pub struct Options {
     pub read_only: bool,
     pub atomic_writes: bool,
     pub selection: bool,
-    pub scan: bool,
     pub check_exclusions: bool,
     /// Metadata decryption and preparation workers. Hosts may omit it.
     #[serde(
@@ -250,7 +249,7 @@ mod tests {
 
     fn options(extra: serde_json::Value) -> Options {
         let mut value = json!({
-            "atomicWrites": false, "selection": false, "scan": false, "checkExclusions": false,
+            "atomicWrites": false, "selection": false, "checkExclusions": false,
         });
         value
             .as_object_mut()

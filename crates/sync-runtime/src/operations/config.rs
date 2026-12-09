@@ -1,7 +1,9 @@
 use crate::{
+    blob::Verified,
     coordinator::{self, Coordinator, Resources, Store},
     mutation::Row,
     rules::{PathRules, portable},
+    store::EntryRow,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -50,21 +52,30 @@ impl Candidates {
 #[allow(async_fn_in_trait)]
 pub trait Vault {
     type Owners: Store;
-    type Content;
+    type Bytes;
+    /// Dropping this guard resumes local events, including on failure.
+    type Suppression;
     fn owners(&self) -> &Self::Owners;
     fn rules(&self) -> Result<Rc<PathRules>, Error<Self>>;
     async fn list(&self) -> Result<Vec<(String, Option<String>)>, Error<Self>>;
-    async fn remote(&self, id: &str) -> Result<Option<Row>, Error<Self>>;
+    async fn remote(&self, id: &str) -> Result<Option<EntryRow>, Error<Self>>;
     async fn dirty(&self, id: &str) -> Result<bool, Error<Self>>;
     async fn local(&self, id: &str) -> Result<Option<Row>, Error<Self>>;
     async fn current(&self, id: &str) -> Result<Option<Row>, Error<Self>>;
-    async fn download(&self, row: &Row) -> Result<Self::Content, Error<Self>>;
-    async fn install(
+    async fn download(
         &self,
-        row: Row,
-        content: Option<Self::Content>,
-        only_if_absent: bool,
-    ) -> Result<bool, Error<Self>>;
+        row: &EntryRow,
+        blob: &str,
+    ) -> Result<Verified<Self::Bytes>, Error<Self>>;
+    fn suppress(&self, path: &str) -> Result<Self::Suppression, Error<Self>>;
+    async fn remove(&self, path: &str) -> Result<(), Error<Self>>;
+    async fn create(&self, path: &str, bytes: &Self::Bytes) -> Result<bool, Error<Self>>;
+    async fn write(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Error<Self>>;
+    async fn commit(
+        &self,
+        row: EntryRow,
+        ciphertext: Option<Self::Bytes>,
+    ) -> Result<(), Error<Self>>;
 }
 
 type Error<V> = <<V as Vault>::Owners as Store>::Error;
@@ -132,7 +143,7 @@ async fn restore<V: Vault>(
     if local.is_some()
         && let Some(current) = vault.current(id).await?
         && missing == remote.deleted
-        && current.revision == remote.revision
+        && current.revision == Some(remote.revision)
         && current.blob_id == remote.blob_id
         && current.hash == remote.hash
     {
@@ -142,10 +153,10 @@ async fn restore<V: Vault>(
         remote.blob_id = None;
         None
     } else {
-        if remote.blob_id.as_deref().is_none_or(str::is_empty) {
+        let Some(blob) = remote.blob_id.as_deref().filter(|id| !id.is_empty()) else {
             return Ok(false);
-        }
-        Some(vault.download(&remote).await?)
+        };
+        Some(vault.download(&remote, blob).await?)
     };
     let _guard = watch
         .request(Resources {
@@ -160,5 +171,23 @@ async fn restore<V: Vault>(
     remote.local_mtime = None;
     remote.local_size = None;
     writing.set(true);
-    vault.install(remote, content, missing).await
+    let _events = vault.suppress(path)?;
+    let ciphertext = match content {
+        None => {
+            vault.remove(path).await?;
+            None
+        }
+        Some(file) => {
+            if missing {
+                if !vault.create(path, &file.bytes).await? {
+                    return Ok(false);
+                }
+            } else {
+                vault.write(path, &file.bytes).await?;
+            }
+            file.ciphertext
+        }
+    };
+    vault.commit(remote, ciphertext).await?;
+    Ok(true)
 }

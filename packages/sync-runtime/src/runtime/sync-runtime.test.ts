@@ -633,7 +633,18 @@ describe("SyncRuntime", () => {
     setHttpHandler(async () => ({ status: 200, arrayBuffer: encryptedBytes.slice().buffer }));
     syncRuntime.setStore(store);
 
+    const transact = store.transactEntries.bind(store);
+    const commit = vi.spyOn(store, "transactEntries").mockImplementationOnce((reads, decide) =>
+      transact(reads, (entries, hashes) => {
+        const writes = decide(entries, hashes);
+        expect(writes?.put).toEqual([expect.objectContaining({ entryId: "entry-config" })]);
+        expect(writes?.blobs).toEqual([expect.objectContaining({
+          blobId: "blob-config", hash: remoteHash, encryptedBytes, role: "remote", refEntryId: "entry-config",
+        })]);
+        return writes;
+      }));
     await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).resolves.toBe(1);
+    expect(commit).toHaveBeenCalledTimes(1);
     await syncRuntime.reconcileOnce();
 
     await expect(vault.readBytes(`${CONFIG_DIR}/app.json`)).resolves.toEqual(remoteBytes);

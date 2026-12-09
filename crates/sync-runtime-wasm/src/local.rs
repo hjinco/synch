@@ -51,6 +51,8 @@ extern "C" {
     fn included(this: &Io, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = excludedAlias)]
+    fn alias(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn fold(this: &Io, path: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -162,12 +164,17 @@ fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
 
 methods!(Scan {
     files(offset: usize, count: usize) -> Vec<Listed>;
-    excluded(path: &str) -> bool;
-    excluded_alias => excludedAlias(path: &str) -> bool;
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
     hash(handle: usize) -> String;
 }
+    async fn excluded_alias(&self, path: &str) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
+        let value = self.alias(path)?;
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        crate::rules::exclusion(value).await.map(Some)
+    }
     async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
         self.tables().query(Query::ReconcileStates).await
     }

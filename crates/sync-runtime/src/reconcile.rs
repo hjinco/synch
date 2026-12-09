@@ -6,6 +6,7 @@ mod service;
 mod tests;
 
 use crate::local::{Stat, requires_base, server_backed};
+use crate::rules::Exclusion;
 use baselines::restore_baselines;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};

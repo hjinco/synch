@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
+    blob::Verified,
     coordinator::{Resources, Store},
     local_fixture::{Result, row},
     mutation::Row,
     rules::{ConfigRules, FileRules},
+    store::EntryRow,
 };
 use futures_util::FutureExt;
 
@@ -177,6 +179,7 @@ struct Vault {
     writes: Cell<usize>,
     during_download: Cell<Option<fn(&Vault)>>,
     fail_write: Cell<bool>,
+    create_collision: Cell<bool>,
 }
 
 impl Store for Vault {
@@ -197,7 +200,8 @@ impl Store for Vault {
 
 impl config::Vault for Vault {
     type Owners = Self;
-    type Content = ();
+    type Bytes = ();
+    type Suppression = ();
     fn owners(&self) -> &Self {
         self
     }
@@ -213,11 +217,18 @@ impl config::Vault for Vault {
             ),
         ])
     }
-    async fn remote(&self, id: &str) -> Result<Option<Row>> {
+    async fn remote(&self, id: &str) -> Result<Option<EntryRow>> {
         assert_eq!(id, "a");
-        Ok(Some(Row {
+        Ok(Some(EntryRow {
+            entry_id: id.into(),
+            path: Some(PATH.into()),
+            revision: 2,
             deleted: self.deleted.get(),
-            ..row(id, PATH, Some(2))
+            blob_id: Some("blob-a".into()),
+            hash: Some("same".into()),
+            updated_at: 3.,
+            local_mtime: Some(10.),
+            local_size: Some(5.),
         }))
     }
     async fn dirty(&self, _: &str) -> Result<bool> {
@@ -232,23 +243,42 @@ impl config::Vault for Vault {
     async fn current(&self, id: &str) -> Result<Option<Row>> {
         Ok(Some(row(id, PATH, Some(1))))
     }
-    async fn download(&self, _: &Row) -> Result<()> {
+    async fn download(&self, _: &EntryRow, _: &str) -> Result<Verified<()>> {
         self.downloads.set(self.downloads.get() + 1);
         if let Some(change) = self.during_download.take() {
             change(self)
         }
+        Ok(Verified {
+            bytes: (),
+            hash: "same".into(),
+            ciphertext: Some(()),
+        })
+    }
+    fn suppress(&self, path: &str) -> Result<()> {
+        assert_eq!(path, PATH);
         Ok(())
     }
-    async fn install(&self, row: Row, content: Option<()>, absent: bool) -> Result<bool> {
-        assert_eq!(absent, !self.present.get());
-        assert_eq!(content.is_none(), self.deleted.get());
+    async fn remove(&self, _: &str) -> Result<()> {
+        assert!(self.deleted.get());
+        Ok(())
+    }
+    async fn create(&self, _: &str, _: &()) -> Result<bool> {
+        assert!(!self.present.get());
+        Ok(!self.create_collision.get())
+    }
+    async fn write(&self, _: &str, _: &()) -> Result<()> {
+        assert!(self.present.get());
+        Ok(())
+    }
+    async fn commit(&self, row: EntryRow, ciphertext: Option<()>) -> Result<()> {
+        assert_eq!(ciphertext.is_none(), self.deleted.get());
         assert_eq!(row.blob_id.is_none(), self.deleted.get());
         assert_eq!((row.local_mtime, row.local_size), (None, None));
         self.writes.set(self.writes.get() + 1);
         if self.fail_write.get() {
             Err("stale")
         } else {
-            Ok(true)
+            Ok(())
         }
     }
 }
@@ -273,6 +303,14 @@ fn automatic_only_fills_missing_files_while_manual_can_update_or_delete() {
     assert_eq!(v.apply(false), Ok(1));
     assert_eq!(v.downloads.get(), 2);
     assert_eq!(v.writes.get(), 3);
+}
+
+#[test]
+fn a_file_created_during_restore_keeps_its_entry_and_merge_base() {
+    let v = Vault::default();
+    v.create_collision.set(true);
+    assert_eq!(v.apply(true), Ok(0));
+    assert_eq!(v.writes.get(), 0);
 }
 
 #[test]
@@ -314,8 +352,15 @@ fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
     policy.file_rules.excluded_folders.push("Private".into());
     let selection = FileSelection::new(policy);
     let fold = |s: &str| Ok::<_, ()>(s.to_lowercase());
-    assert!(selection.check_alias("private/note.md", fold).unwrap());
-    assert!(!selection.check_alias("privately/note.md", fold).unwrap());
+    assert_eq!(
+        selection.alias_exclusion("Private/note.md", fold),
+        Ok(Some(true))
+    );
+    assert_eq!(selection.alias_exclusion("private/note.md", fold), Ok(None));
+    assert_eq!(
+        selection.alias_exclusion("privately/note.md", fold),
+        Ok(Some(false))
+    );
     assert!(selection.excludes_upload(PATH, false));
     assert!(!selection.excludes_upload("Private/note.md", false));
     assert!(selection.excludes_upload("Private/note.md", true));

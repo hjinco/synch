@@ -19,6 +19,7 @@
 - Previewing a deleted note stops with an error if the server repeats a page of versions.
 - When cursor sharing ends, Synch now unsubscribes from earlier notes even if the last update to the open notes failed.
 - Restarting sync after a connection error no longer waits for the previous session’s retry timer.
+- When restoring vault settings, Synch saves the file record and the encrypted copy used for future merges together.
 - Reapplying vault settings now skips reserved folders inside themes and snippets so other settings can still sync.
 - Closing the plugin now cancels pending server connections, even when the server stops responding.
 - Sync keeps local changes queued if the server sends an invalid revision, repeats an upload confirmation, or confirms the wrong file.

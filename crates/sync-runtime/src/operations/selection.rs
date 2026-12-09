@@ -23,13 +23,14 @@ impl FileSelection {
         }
     }
 
-    // Storage decides whether two spellings refer to the same file. Only
-    // request that lookup for paths under a potentially excluded directory.
-    pub fn check_alias<E>(
+    /// None requires looking up the actual spelling on disk and checking it
+    /// against the rules in effect when the lookup completes.
+    pub fn alias_exclusion<E>(
         &self,
-        folded: &str,
+        path: &str,
         fold: impl Fn(&str) -> Result<String, E>,
-    ) -> Result<bool, E> {
+    ) -> Result<Option<bool>, E> {
+        let folded = fold(path)?;
         if self.prefixes.get().is_none() {
             let dirs = self
                 .rules
@@ -40,11 +41,15 @@ impl FileSelection {
                 .collect::<Result<Vec<_>, _>>()?;
             let _ = self.prefixes.set(dirs);
         }
-        Ok(self
+        let possible_alias = self
             .prefixes
             .get()
             .unwrap()
             .iter()
-            .any(|dir| folded.starts_with(dir)))
+            .any(|dir| folded.starts_with(dir));
+        if !possible_alias {
+            return Ok(Some(false));
+        }
+        Ok((!self.rules.select(path, false).included).then_some(true))
     }
 }

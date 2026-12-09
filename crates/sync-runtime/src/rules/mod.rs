@@ -9,6 +9,20 @@ pub use files::*;
 pub use portable::*;
 use serde::{Deserialize, Serialize};
 
+/// Storage aliases can change without a device rule version change.
+pub enum Exclusion {
+    Rule(bool),
+    Storage(bool),
+}
+
+impl Exclusion {
+    pub fn excluded(self) -> bool {
+        match self {
+            Self::Rule(value) | Self::Storage(value) => value,
+        }
+    }
+}
+
 pub fn normalize(path: &str) -> &str {
     // Match ECMAScript trim, including BOM but excluding NEXT LINE.
     path.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')

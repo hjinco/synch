@@ -285,7 +285,7 @@ methods!(Apply {
             local_mtime: row.local_mtime,
             local_size: row.local_size,
         };
-        self.run(Op::Upsert { entry, local_path: local_path.map(Into::into) }).await
+        self.run(Op::Upsert { entry, local_path: local_path.map(Into::into), with_blob: false }).await
     }
 
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {

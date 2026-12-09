@@ -88,7 +88,6 @@ fn options() -> Options {
         read_only: false,
         atomic_writes: true,
         selection: true,
-        scan: true,
         check_exclusions: false,
         concurrency: 3,
         window_size: 1,
@@ -130,6 +129,9 @@ impl SelectionStore for Vault {
     type Error = String;
     async fn markers(&self) -> Result<Vec<Marker>> {
         Ok(self.markers.borrow().clone())
+    }
+    fn needs_scan(&self) -> bool {
+        true
     }
     fn remember(&self, clear: bool) {
         self.remember.set(Some(clear))

@@ -17,6 +17,24 @@ extern "C" {
     fn hash(this: &BlobFetch, bytes: &Uint8Array) -> Result<Promise, JsValue>;
 }
 
+pub(crate) fn remote_blob(
+    blob_id: &str,
+    hash: &str,
+    entry_id: &str,
+    bytes: &JsBytes,
+    now: f64,
+) -> Result<JsValue, JsValue> {
+    let row = js_sys::Object::new();
+    let set = |key: &str, value: &JsValue| Reflect::set(&row, &key.into(), value);
+    set("blobId", &blob_id.into())?;
+    set("hash", &hash.into())?;
+    set("encryptedBytes", &bytes.0)?;
+    set("role", &"remote".into())?;
+    set("refEntryId", &entry_id.into())?;
+    set("cachedAt", &now.into())?;
+    Ok(row.into())
+}
+
 fn bytes(value: JsValue) -> Result<JsBytes, JsValue> {
     value
         .dyn_into::<Uint8Array>()

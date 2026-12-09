@@ -49,8 +49,8 @@ export function createSyncServices(deps: SyncRuntimeDeps, host: {
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
   const isExcludedAlias = (path: string) => {
     if (!resolvePath) return false;
-    if (!ops().checkAlias(path, rules(), foldVaultPath)) return false;
-    return !includes(path) || resolvePath(path).then(stored => !includes(stored));
+    return ops().aliasExclusion(path, rules(), foldVaultPath)
+      ?? resolvePath(path).then(stored => !includes(stored));
   };
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
   const isDeviceFileExcluded = (path: string) => !!host.getStore()?.deferredFiles &&

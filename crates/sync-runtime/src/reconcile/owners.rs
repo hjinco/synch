@@ -116,11 +116,17 @@ impl<S: Scan> Lookup<'_, S> {
             self.files.remove(path);
         }
         let Some(file) = file else {
-            return Ok(if io.excluded_alias(path).await? {
-                Excluded
-            } else {
-                Missing
-            });
+            return Ok(
+                if io
+                    .excluded_alias(path)
+                    .await?
+                    .is_some_and(Exclusion::excluded)
+                {
+                    Excluded
+                } else {
+                    Missing
+                },
+            );
         };
         if io.device(&file.path)? {
             return Ok(Excluded);

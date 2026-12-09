@@ -43,13 +43,13 @@ export class Operations {
     [Symbol.dispose](): void;
     acceptRemote(path: string, rules: string, deleted: boolean): boolean;
     active(): boolean;
+    /**
+     * Undefined asks the host to resolve the stored spelling.
+     */
+    aliasExclusion(path: string, rules: string, fold: (path: string) => string): boolean | undefined;
     applyPolicy(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
     assertOpen(): void;
     attachState(state: StateCoordinator): void;
-    /**
-     * Folds `path` with the host's case folding before checking its aliases.
-     */
-    checkAlias(path: string, rules: string, fold: (path: string) => string): boolean;
     clearPresence(io: import('./scheduler-ports').ConnectionIO): void;
     connect(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
     detachLocalVault(io: import('./scheduler-ports').ConnectionIO): Promise<void>;
@@ -284,11 +284,11 @@ export interface InitOutput {
     readonly observePull: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly operations_acceptRemote: (a: number, b: unknown, c: number, d: number, e: number) => [number, number, number];
     readonly operations_active: (a: number) => number;
+    readonly operations_aliasExclusion: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number, number];
     readonly operations_applyPolicy: (a: number, b: unknown) => unknown;
     readonly operations_assertOpen: (a: number) => [number, number];
     readonly operations_attachState: (a: number, b: number) => void;
     readonly operations_busy: (a: number) => number;
-    readonly operations_checkAlias: (a: number, b: unknown, c: number, d: number, e: unknown) => [number, number, number];
     readonly operations_clearPresence: (a: number, b: unknown) => [number, number];
     readonly operations_connect: (a: number, b: unknown) => unknown;
     readonly operations_detachLocalVault: (a: number, b: unknown) => unknown;

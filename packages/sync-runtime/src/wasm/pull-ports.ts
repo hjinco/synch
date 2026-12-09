@@ -13,7 +13,6 @@ export interface PullOnceResult {
 export interface PullOptions {
   atomicWrites: boolean;
   selection: boolean;
-  scan: boolean;
   checkExclusions: boolean;
   /** Rust defaults, floors and bounds these host settings. */
   concurrency?: number;
@@ -63,9 +62,11 @@ export interface ApplyIO {
 }
 
 export interface SelectionIO {
+  readonly tables: SyncEntryTables;
+  readonly version: number | undefined;
   markers(): Promise<DeferredSyncFile[]>;
-  excluded(path: string): Promise<boolean>;
-  remember(clear: boolean): void;
+  /** A promise checks storage aliases that can change independently of the rules. */
+  excluded(path: string): boolean | Promise<boolean>;
 }
 
 type Reservation = import("../content/content-runtime").ContentReservation;
@@ -94,8 +95,6 @@ export interface ContentHost {
 }
 
 export interface PullIO extends SelectionIO {
-  /** Rust reads entry records here directly. */
-  readonly tables: SyncEntryTables;
   cursor(): Promise<number>;
   checkpoint(cursor: number): Promise<void>;
   lookupMarkers(ids: string[]): Promise<(DeferredSyncFile | undefined)[]>;

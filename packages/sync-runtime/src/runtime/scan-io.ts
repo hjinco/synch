@@ -4,6 +4,7 @@ import { SyncStateChangedError } from "../errors";
 import { localIO } from "../state/mutation-io";
 import type { ScanResult, ScanWork } from "../wasm/local-ports";
 import type { SyncEntryTables } from "../store/ports";
+import { wasmPath } from "../rules/wasm-path";
 import { foldVaultPath } from "../vault/path-aliases";
 import type { DeviceFileExclusion, SyncVaultFile, SyncVaultScanner } from "../vault/ports";
 
@@ -45,34 +46,21 @@ export function bindScan(deps: ScanDeps) {
       async open() {
         const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
         const device = (path: string) => !!deps.isDeviceFileExcluded?.(path);
-        const checked = new Map<string, Promise<boolean>>();
-        const excluded = (path: string) => {
-          if (device(path)) return true;
-          const known = checked.get(path);
-          if (known) return known;
-          const decision = deps.isExcludedAlias?.(path) ?? (deps.isDeviceFileExcluded && scanner.lookupFile
-            ? scanner.lookupFile(path).then(file => !!file && device(file.path)) : false);
-          if (typeof decision !== "boolean") checked.set(path, decision);
-          return decision;
-        };
         // Each lookup can return a new file object even when its spelling is unchanged.
         // Keep the exact receiver selected by the scan until hashing completes.
         const handles: SyncVaultFile[] = [];
         const describe = (file: SyncVaultFile) => ({
-          path: file.path, mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
+          path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
         });
-        const listing: ReturnType<typeof describe>[] = [];
-        for (const file of files.values()) {
-          const decision = excluded(file.path);
-          if (!(typeof decision === "boolean" ? decision : await decision)) listing.push(describe(file));
-        }
+        const listing = Array.from(files.values(), describe);
+        const lookupAlias = !!deps.isDeviceFileExcluded && !!scanner.lookupFile;
         return {
           stale: () => new SyncStateChangedError(),
           ...io, device, fold: foldVaultPath,
           files: async (offset, count) => listing.slice(offset, offset + count),
           included: path => deps.shouldSyncPath(path),
-          excluded: async path => excluded(path),
-          excludedAlias: async path => !!await deps.isExcludedAlias?.(path),
+          // Without a dedicated resolver Rust can check the spelling returned by lookup.
+          excludedAlias: path => deps.isExcludedAlias?.(path) ?? (lookupAlias ? undefined : false),
           hidden: async path => !!await scanner.isExcludedPath?.(path),
           async lookup(path) {
             const file = await scanner.lookupFile?.(path);

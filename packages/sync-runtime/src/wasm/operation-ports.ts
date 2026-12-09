@@ -1,5 +1,3 @@
-import type { CachedSyncBlobRow, SyncEntryRow } from "../store/records";
-
 export interface RuntimeIO {
   rules(): string;
   begin(kind: "pull" | "push" | "local"): {
@@ -12,11 +10,6 @@ export interface RuntimeIO {
   changed(): Error;
   config(): ConfigIO;
   requestPull(): void;
-}
-
-interface Content {
-  bytes: Uint8Array;
-  mergeBase?: Omit<CachedSyncBlobRow, "cachedAt">;
 }
 
 /** Remote blobs by ID. Rust decrypts and verifies them. */
@@ -34,7 +27,10 @@ export interface ConfigIO {
   readonly blobs: BlobFetch;
   /** A fresh handle each call. Rust takes ownership of it. */
   cipher(): import("./bindings.js").SyncCipher;
-  install(row: SyncEntryRow & { path: string }, content: Content | null, onlyIfAbsent: boolean): Promise<boolean>;
+  suppress(path: string): () => void;
+  remove(path: string): Promise<boolean>;
+  create(path: string, bytes: Uint8Array): Promise<boolean>;
+  write(path: string, bytes: Uint8Array): Promise<void>;
 }
 
 export type OpenPull = () => [import("./pull-ports").PullIO, import("./pull-ports").PullOptions];

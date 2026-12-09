@@ -69,11 +69,8 @@ impl Scan for Vault {
     fn fold(&self, p: &str) -> Result<String> {
         Ok(p.to_lowercase())
     }
-    async fn excluded(&self, p: &str) -> Result<bool> {
-        self.device(p)
-    }
-    async fn excluded_alias(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn excluded_alias(&self, _: &str) -> Result<Option<Exclusion>> {
+        Ok(Some(Exclusion::Rule(false)))
     }
     async fn hidden(&self, p: &str) -> Result<bool> {
         Ok(self.hidden.contains(p))

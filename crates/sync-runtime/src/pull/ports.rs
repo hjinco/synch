@@ -5,7 +5,8 @@ use crate::coordinator::Coordinator;
 pub trait SelectionStore {
     type Error;
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
-    fn remember(&self, clear: bool);
+    fn needs_scan(&self) -> bool;
+    fn remember(&self, pending: bool);
     async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
 }
 pub trait Store: SelectionStore {

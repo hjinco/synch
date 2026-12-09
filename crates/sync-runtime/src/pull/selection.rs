@@ -1,5 +1,68 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use crate::rules::Exclusion;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+/// Only a complete check with no pending replays can skip the next marker scan.
+pub struct SelectionCache<K> {
+    checked: RefCell<Option<K>>,
+    generation: Cell<u64>,
+}
+
+impl<K> Default for SelectionCache<K> {
+    fn default() -> Self {
+        Self {
+            checked: RefCell::new(None),
+            generation: Cell::new(0),
+        }
+    }
+}
+
+impl<K> SelectionCache<K> {
+    pub fn begin(self: &Rc<Self>, key: Option<K>) -> SelectionCheck<K> {
+        SelectionCheck {
+            cache: self.clone(),
+            key,
+            generation: self.generation.get(),
+        }
+    }
+
+    fn invalidate(&self) {
+        self.checked.take();
+        // An overlapping check must not reinstate a result invalidated by storage.
+        self.generation.set(self.generation.get().wrapping_add(1));
+    }
+}
+
+pub struct SelectionCheck<K> {
+    cache: Rc<SelectionCache<K>>,
+    key: Option<K>,
+    generation: u64,
+}
+
+impl<K: Clone + PartialEq> SelectionCheck<K> {
+    pub fn needs_scan(&self) -> bool {
+        self.key.is_none() || *self.cache.checked.borrow() != self.key
+    }
+
+    pub fn excluded(&self, decision: Exclusion) -> bool {
+        if matches!(decision, Exclusion::Storage(true)) {
+            self.cache.invalidate();
+        }
+        decision.excluded()
+    }
+
+    pub fn remember(&self, pending: bool) {
+        if pending || self.generation != self.cache.generation.get() {
+            self.cache.invalidate();
+        } else {
+            self.cache.checked.replace(self.key.clone());
+        }
+    }
+}
 
 pub(super) struct Selection {
     known: HashMap<String, Option<Marker>>,
@@ -151,7 +214,35 @@ pub(super) async fn needs_replay<I: Listing>(io: &I) -> Result<bool, I::Error> {
 }
 
 pub async fn has_newly_included_files<I: SelectionStore>(io: &I) -> Result<bool, I::Error> {
+    if !io.needs_scan() {
+        return Ok(false);
+    }
     let found = !Selection::load(io, true).await?.included.is_empty();
     io.remember(found);
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_cache_is_scoped_to_store_and_version_and_invalidated_by_live_aliases() {
+        let cache = Rc::new(SelectionCache::default());
+        let key = Some(("vault", 1));
+        let first = cache.begin(key);
+        assert!(first.excluded(Exclusion::Rule(true)));
+        first.remember(false);
+        assert!(!cache.begin(key).needs_scan());
+        assert!(cache.begin(Some(("other", 1))).needs_scan());
+        assert!(cache.begin(Some(("vault", 2))).needs_scan());
+        assert!(cache.begin(None).needs_scan());
+
+        let overlapping = cache.begin(key);
+        let live = cache.begin(key);
+        assert!(live.excluded(Exclusion::Storage(true)));
+        overlapping.remember(false);
+        live.remember(false);
+        assert!(cache.begin(key).needs_scan());
+    }
 }

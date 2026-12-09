@@ -79,6 +79,11 @@ and checks that snapshots still apply before committing changes.
   snapshots, sorts folders with the host locale and checks rule versions.
   The Wasm binding converts conflict copy timestamps to host local time and
   calls the host to check whether each candidate is taken.
+  The [Rust scan](../../crates/sync-runtime/src/reconcile/selection.rs) reuses
+  alias lookups for one scan attempt. [Pull](../../crates/sync-runtime/src/pull/selection.rs)
+  can skip a deferred-file scan for the same store and rule version. An
+  exclusion based on a live storage lookup invalidates that cache because
+  a folder rename can change the result without changing the rules.
   Keep tombstone eligibility separate from local file selection.
 - [Local event handling](../../crates/sync-runtime/src/local/events.rs) decides
   whether to ignore an edit, refresh file stats, queue a mutation or forget
@@ -195,8 +200,11 @@ reconnection, and subscription recovery.
 Each upload holds its memory reservation through commit. The batch releases
 it together with any retained merge base. Vault config restores and version
 previews [download blobs](../../crates/sync-runtime/src/blob.rs) through the
-same decryption and hash check. A config restore keeps the envelope as the
-next merge base.
+same decryption and hash check. During a [config restore](../../crates/sync-runtime/src/operations/config.rs),
+Rust holds the path lock and suppresses local events through the file write
+and store commit. If another writer creates a missing file first, the restore
+skips the entry. The store saves the entry and its encrypted merge base in
+one transaction.
 
 Check the port against the [shared test vectors](fixtures/README.md),
 the [planning tests](src/__tests__/planning.test.ts) and the
@@ -232,35 +240,31 @@ disposes the content runtime it creates itself.
 
 Start at [SyncRuntime](src/runtime/sync-runtime.ts). The
 [composition code](src/runtime/composition.ts) connects the services to
-host adapters. [Runtime operations](src/runtime/operations.ts) sequence
+host adapters. [Runtime operations](../../crates/sync-runtime/src/operations.rs) sequence
 scans, recovery and transfers for the scheduler and version history.
 
-- The [reconcile adapter](src/runtime/local-reconcile.ts) supplies file and store
-  operations to the [Rust scan](../../crates/sync-runtime/src/reconcile/service.rs)
-  and applies updates under the original scan snapshot.
-- [Pull](src/runtime/pull-service.ts) supplies vault, crypto, network and
-  store operations. The [storage adapter](src/runtime/pull-storage.ts)
-  checks the watched snapshot and applies each group under its locks.
+- The [scan adapter](src/runtime/scan-io.ts) supplies file handles and store
+  access. The [Rust scan](../../crates/sync-runtime/src/reconcile/service.rs)
+  applies updates under the original scan snapshot.
+- [Pull](../../crates/sync-runtime/src/pull/service.rs) plans and applies
+  remote changes. The [pull adapter](src/runtime/pull-io.ts) supplies vault,
+  crypto, network and store access, including [file writes](src/runtime/pull-write-io.ts).
 - [Push](../../crates/sync-runtime/src/push/service.rs) runs the workers and
   commits each batch. The [runtime adapter](src/runtime/push-io.ts) supplies
   vault, crypto, network and store operations.
-- The [scheduler](src/scheduler/loop.ts) owns a [schedule handle](src/scheduler/schedule.ts)
-  per runtime. It reserves work with `beginBatch` and passes each result to
-  `advanceBatch`. New notifications wait in the pending queue. A generation
-  check prevents late completions from consuming work after a restart.
+- The [scheduler](../../crates/sync-runtime/src/scheduler/runner.rs) runs
+  queued work and asks the host to arm timers. A generation check prevents
+  late completions from consuming work after a restart.
 
 | Area under `src` | Responsibility |
 | --- | --- |
 | `runtime` | Wire services, manage lifecycle, forward host events and expose status |
-| `scheduler` | Queue and run pull and push work, manage connections and arm retry timers |
-| `local` | Reapply allowed vault configuration files |
+| `scheduler` | Supply connections, timers and cancellation to the Rust scheduler |
+| `wasm` | Bind the Rust runtime to host operations, including vault configuration restores |
 | `state` | Coordinate concurrent work and supply ports for [Rust mutations](../../crates/sync-runtime/src/mutation.rs) |
-| `push` | Execute Rust push requests, hold upload resources and persist acknowledged changes |
-| `pull` | Decode pages, plan dependent changes, prepare content, apply writes and checkpoint progress |
 | `conflict` | Define conflict events, reserve copy paths and write conflict files |
-| `recovery` | Resume interrupted writes from durable journal entries |
-| `history` | List, preview and restore versions and deleted entries |
-| `rules` | Select files, validate paths and apply device settings |
+| `recovery` | Supply journal records and file operations to Rust during write recovery |
+| `rules` | Pass device settings and paths to Rust and detect rule changes |
 | `content`, `crypto` | Bound memory use, hash content and supply crypto primitives to Rust envelopes |
 | `remote` | Manage realtime sessions and transfer blobs |
 | `store`, `vault` | Define persistence records, storage operations and filesystem contracts |

@@ -73,6 +73,9 @@ pub enum Op {
     Upsert {
         entry: EntryRow,
         local_path: Option<String>,
+        /// Include the supplied merge base in the same transaction.
+        #[serde(skip)]
+        with_blob: bool,
     },
     Delete(String),
     #[serde(rename_all = "camelCase")]
@@ -364,7 +367,14 @@ impl Plan {
                     draft.set(id, keep.then_some(record));
                 }
             }
-            Op::Upsert { entry, local_path } => {
+            Op::Upsert {
+                entry,
+                local_path,
+                with_blob,
+            } => {
+                if *with_blob {
+                    blobs.push(0);
+                }
                 let mut record = Record::empty(entry.entry_id.clone());
                 let remote = RemoteRow {
                     entry_id: entry.entry_id.clone(),

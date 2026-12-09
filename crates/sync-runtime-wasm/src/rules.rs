@@ -4,6 +4,18 @@ use wasm_bindgen::prelude::*;
 
 use crate::local::decode;
 
+/// A synchronous decision depends on rules. A promise inspects live storage.
+pub(crate) async fn exclusion(value: JsValue) -> Result<core::Exclusion, JsValue> {
+    if let Some(excluded) = value.as_bool() {
+        return Ok(core::Exclusion::Rule(excluded));
+    }
+    let value = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&value)).await?;
+    value
+        .as_bool()
+        .map(core::Exclusion::Storage)
+        .ok_or_else(|| js_sys::Error::new("Invalid path exclusion result").into())
+}
+
 // wasm-bindgen replaces unpaired UTF-16 surrogates with U+FFFD. Never let
 // that conversion redirect a vault operation to a different file.
 pub(crate) fn path(value: &JsString) -> Result<String, JsValue> {

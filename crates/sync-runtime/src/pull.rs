@@ -27,7 +27,7 @@ pub use model::{
 };
 pub use ports::*;
 pub use run::{ResultSummary, Totals};
-pub use selection::has_newly_included_files;
+pub use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
 pub use service::PullService;
 
 use groups::group_applications;

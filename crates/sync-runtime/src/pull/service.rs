@@ -150,7 +150,7 @@ impl<I: Workspace> PullService<'_, I> {
         }
         io.authorize().await?;
         let cursor = io.cursor().await?;
-        let mut selection = Selection::load(io, self.options.scan).await?;
+        let mut selection = Selection::load(io, io.needs_scan()).await?;
         let since_cursor = if self.options.check_exclusions && selection::needs_replay(io).await? {
             0
         } else {

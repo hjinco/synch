@@ -19,6 +19,7 @@ use wasm_bindgen_futures::future_to_promise;
 #[derive(Default)]
 pub struct Operations {
     pub(crate) core: Rc<operations::Operations>,
+    pub(crate) selection: pull::Cache,
     pub(crate) links:
         Rc<sync_runtime::scheduler::connection::Connections<crate::connection::Socket>>,
     pub(crate) state: Rc<RefCell<Option<Coordinator>>>,
@@ -141,21 +142,20 @@ impl Operations {
             .select(&valid(path)?, false)
             .prefer_remote)
     }
-    /// Folds `path` with the host's case folding before checking its aliases.
-    #[wasm_bindgen(js_name=checkAlias)]
-    pub fn check_alias(
+    /// Undefined asks the host to resolve the stored spelling.
+    #[wasm_bindgen(js_name=aliasExclusion)]
+    pub fn alias_exclusion(
         &self,
         path: &JsString,
         rules: String,
         #[wasm_bindgen(unchecked_param_type = "(path: string) => string")] fold: &Function,
-    ) -> Result<bool, JsValue> {
+    ) -> Result<Option<bool>, JsValue> {
         let fold = |value: &str| -> Result<String, JsValue> {
             fold.call1(&JsValue::UNDEFINED, &value.into())?
                 .as_string()
                 .ok_or_else(|| js_sys::Error::new("Invalid folded path").into())
         };
-        let folded = fold(&valid(path)?)?;
-        self.cached(rules)?.check_alias(&folded, |dir| fold(dir))
+        self.cached(rules)?.alias_exclusion(&valid(path)?, fold)
     }
     #[wasm_bindgen(unchecked_return_type = "Promise<import('./local-ports').ScanResult>")]
     pub fn reconcile(&self, host: &Host) -> Result<Promise, JsValue> {
@@ -177,7 +177,7 @@ impl Operations {
             &self
                 .core
                 .pull(&self.bind(host), state.0.clone(), decode(mode)?, || {
-                    open_pull(&open)
+                    open_pull(&open, &self.selection)
                 })
                 .await?,
         )
@@ -192,16 +192,18 @@ impl Operations {
         ids: Vec<String>,
     ) -> Result<(), JsValue> {
         self.core
-            .recover_entries(&self.bind(host), state.0.clone(), ids, || open_pull(&open))
+            .recover_entries(&self.bind(host), state.0.clone(), ids, || {
+                open_pull(&open, &self.selection)
+            })
             .await
     }
 
     #[wasm_bindgen(js_name=hasNewlyIncludedFiles)]
     pub async fn included(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./pull-ports').SelectionIO")] io: pull::Io,
+        #[wasm_bindgen(unchecked_param_type = "import('./pull-ports').SelectionIO")] io: pull::Host,
     ) -> Result<bool, JsValue> {
-        has_newly_included_files(&io).await
+        has_newly_included_files(&pull::Io::new(io, &self.selection)).await
     }
 
     #[wasm_bindgen(js_name=hasPendingConfig)]
@@ -334,9 +336,13 @@ pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
 
 pub(crate) fn open_pull(
     open: &Function,
+    cache: &pull::Cache,
 ) -> Result<(pull::Io, sync_runtime::pull::Options), JsValue> {
     let pair = js_sys::Array::from(&open.call0(&JsValue::UNDEFINED)?);
-    Ok((pair.get(0).unchecked_into(), decode(pair.get(1))?))
+    Ok((
+        pull::Io::new(pair.get(0).unchecked_into(), cache),
+        decode(pair.get(1))?,
+    ))
 }
 
 impl Operations {

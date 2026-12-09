@@ -90,6 +90,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    selection: crate::pull::Cache,
     pub(crate) core: Rc<operations::Operations>,
     state: Rc<std::cell::RefCell<Option<sync_runtime::coordinator::Coordinator>>>,
     pub(crate) links: Rc<Connections<Socket>>,
@@ -195,7 +196,7 @@ impl Run {
                 let state = runtime.state()?;
                 let open = p.prepare_pull(session, report)?;
                 self.core
-                    .pull(&runtime, state, mode, || open_pull(&open))
+                    .pull(&runtime, state, mode, || open_pull(&open, &self.selection))
                     .await
                     .map(drop)
             })
@@ -259,7 +260,7 @@ impl Driver for Run {
                 let state = runtime.state()?;
                 let open = p.prepare_pull(session, report)?;
                 self.core
-                    .recover_entries(&runtime, state, ids, || open_pull(&open))
+                    .recover_entries(&runtime, state, ids, || open_pull(&open, &self.selection))
                     .await
             })
             .await
@@ -286,6 +287,7 @@ impl scheduler::Runtime for Run {
 impl Operations {
     pub(crate) fn run(&self, io: Io) -> Run {
         Run {
+            selection: self.selection.clone(),
             core: self.core.clone(),
             state: self.state.clone(),
             links: self.links.clone(),

@@ -87,7 +87,7 @@ impl Tables {
                 for index in &writes.blobs {
                     let blob = blobs
                         .get(*index)
-                        .ok_or_else(|| js_sys::Error::new("Missing push blob"))?;
+                        .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?;
                     selected.push(&blob_record(blob)?);
                 }
                 let value = encode(&writes)?;

@@ -27,15 +27,6 @@ export class SyncEventGate implements SyncEventGateLike {
       }
     };
   }
-
-  async suppressPaths<T>(paths: ReadonlyArray<string | null | undefined>, action: () => Promise<T>): Promise<T> {
-    const release = this.holdPaths(paths);
-    try {
-      return await action();
-    } finally {
-      release();
-    }
-  }
 }
 
 function isNonEmptyPath(path: string | null | undefined): path is string {
