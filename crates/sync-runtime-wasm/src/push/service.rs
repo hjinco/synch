@@ -3,10 +3,10 @@ use super::{
     files::Vault,
     upload::{JsUploads, Uploads},
 };
-use crate::platform::FileEvents;
 use crate::{connection::Socket, local, operations::Store};
 use js_sys::Promise;
 use serde_json::Value;
+use sync_runtime::diagnostics::files::FileStatus::*;
 
 use sync_runtime::push::progress::Progress;
 use sync_runtime::push::{commit, service::*};
@@ -27,8 +27,6 @@ extern "C" {
     )]
     #[derive(Clone)]
     pub type Io;
-    #[wasm_bindgen(method, getter, js_name=uploadEvents)]
-    fn events(this: &Io) -> FileEvents;
     /// The stored spelling of a file at `path`, or null.
     #[wasm_bindgen(method, catch)]
     pub(super) async fn present(this: &Io, path: &str) -> Result<JsValue, JsValue>;
@@ -120,15 +118,17 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         path: &str,
         size: Option<f64>,
     ) -> Result<<JsUploads as sync_platform::Content>::Transfer, JsValue> {
-        self.uploads.js.transfer(path, size)
+        Ok(self.io().upload_log().transfer(path, size))
     }
     fn started(&self, file: &File) -> Result<(), JsValue> {
-        self.io().events().started(encode(file.op())?, file.path())
+        self.io()
+            .upload_log()
+            .event(file.op(), file.path(), FileSyncStarted)
     }
     fn failed(&self, file: &File, reason: &str) -> Result<(), JsValue> {
         self.io()
-            .events()
-            .failed(encode(file.op())?, file.path(), reason)
+            .upload_log()
+            .event(file.op(), file.path(), FileSyncFailed { reason })
     }
     fn interrupted(&self) -> bool {
         self.runtime
@@ -194,8 +194,8 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     }
     fn completed(&self, file: &File, revision: u64) -> Result<(), JsValue> {
         self.io()
-            .events()
-            .completed(encode(file.op())?, file.path(), revision as f64)
+            .upload_log()
+            .event(file.op(), file.path(), FileSyncCompleted { revision })
     }
     async fn progress(&self, snapshot: sync_runtime::pull::Progress) -> Result<(), JsValue> {
         self.runtime.progress(self.activity, &snapshot)

@@ -1,4 +1,5 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
+pub(crate) use crate::diagnostics::files::Transfer;
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
 use sync_runtime::local::read::Reader;
@@ -50,25 +51,6 @@ extern "C" {
     pub(crate) fn atomic_writes(this: &Primitives) -> bool;
 
     #[derive(Clone)]
-    pub type FileEvents;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn started(this: &FileEvents, op: JsValue, path: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn failed(
-        this: &FileEvents,
-        op: JsValue,
-        path: &str,
-        reason: &str,
-    ) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn completed(
-        this: &FileEvents,
-        op: JsValue,
-        path: &str,
-        revision: f64,
-    ) -> Result<(), JsValue>;
-
-    #[derive(Clone)]
     pub type NativeSource;
     #[wasm_bindgen(extends = NativeSource)]
     #[derive(Clone)]
@@ -97,15 +79,7 @@ extern "C" {
         text: &Uint8Array,
         path: &str,
     ) -> Result<bool, JsValue>;
-    #[wasm_bindgen(typescript_type = "import('./diagnostics/types').TransferLog")]
-    #[derive(Clone)]
-    pub type Transfer;
-    #[wasm_bindgen(method, catch)]
-    pub(crate) fn start(this: &Transfer, stage: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method)]
-    pub(crate) fn end(this: &Transfer, stage: &str, ok: bool);
-    #[wasm_bindgen(method, js_name = observeFileSize)]
-    pub(crate) fn observe_file_size(this: &Transfer, bytes: f64);
+
 }
 
 pub(crate) fn boolean(value: JsValue) -> Result<bool, JsValue> {
@@ -159,7 +133,7 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     type Error = JsValue;
     type Bytes = JsBytes;
     type Reservation = ContentReservation;
-    type Transfer = JsValue;
+    type Transfer = Transfer;
     fn retain(&self, reservation: &ContentReservation, bytes: f64) -> Result<(), JsValue> {
         reservation.retain(bytes)
     }
@@ -172,18 +146,11 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     async fn hash(&self, input: JsBytes) -> Result<(String, JsBytes), JsValue> {
         hashed(wait(self.js.as_ref().hash(&input.0)).await?)
     }
-    async fn begin(&self, transfer: &JsValue, stage: &str) -> Result<(), JsValue> {
-        if transfer.is_undefined() {
-            return Ok(());
-        }
-        wait(transfer.unchecked_ref::<Transfer>().start(stage))
-            .await
-            .map(drop)
+    async fn begin(&self, transfer: &Transfer, stage: &str) -> Result<(), JsValue> {
+        transfer.begin(stage).await
     }
-    fn end(&self, transfer: &JsValue, stage: &str, ok: bool) {
-        if !transfer.is_undefined() {
-            transfer.unchecked_ref::<Transfer>().end(stage, ok)
-        }
+    fn end(&self, transfer: &Transfer, stage: &str, ok: bool) -> Result<(), JsValue> {
+        transfer.end(stage, ok)
     }
 }
 

@@ -1,9 +1,8 @@
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncContentRuntime } from "../content/content-runtime";
-import { FileTransferLog, fileEvents, fileSyncDiagnostics, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import { webCryptoHost } from "../crypto/web-crypto";
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
-import type { SyncDiagnostics } from "../diagnostics/types";
+import type { SyncDiagnosticEvent } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
 import { SyncRealtimeError } from "../realtime-contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../remote/transfer/blob-client";
@@ -13,25 +12,6 @@ import { openEvent, listing, type ChangedFile } from "./local";
 import type { SyncRuntimeDeps } from "./platform";
 
 type ConflictEvent = PullConflictEvent | Omit<PullConflictEvent, "reason">;
-
-function transfers(diagnostics: SyncDiagnostics | undefined, direction: "upload" | "download") {
-  return (path: string, size?: number) => new FileTransferLog(diagnostics, direction, path, size ?? null);
-}
-
-export function uploadLog(callbacks: FileSyncCallbacks, diagnostics?: SyncDiagnostics) {
-  return { uploadEvents: fileEvents(callbacks), uploadTransfer: transfers(diagnostics, "upload") };
-}
-
-export function downloadLog(callbacks: FileSyncCallbacks, diagnostics?: SyncDiagnostics) {
-  return {
-    downloadEvents: fileEvents(callbacks),
-    downloadTransfer: transfers(diagnostics, "download"),
-    failed(error: unknown, files: { operation: "upsert" | "delete"; path: string }[]) {
-      if (error instanceof LocalFilesChangedError) return;
-      for (const { operation, path } of files) callbacks.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
-    },
-  };
-}
 
 class PushNoProgressError extends Error {
   constructor() {
@@ -46,6 +26,10 @@ export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContent
   const vault = deps.vaultAdapter;
   const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();
+  const events = {
+    record: (event: SyncDiagnosticEvent) => deps.diagnostics.record(event),
+    flush: async () => { await deps.diagnostics.flush?.(); },
+  };
   const lookupFile = vault.lookupFile?.bind(vault);
   return {
     ...webCryptoHost,
@@ -57,8 +41,8 @@ export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContent
     splitJournal,
     ...listing({ contentRuntime, scanner: vault, diagnostics: deps.diagnostics }, () => deps.vaultConfigSource.listFiles()),
     openEvent: (file: ChangedFile | null) => openEvent({ contentRuntime }, file),
-    ...uploadLog(fileSyncDiagnostics(deps.diagnostics, "upload"), deps.diagnostics),
-    ...downloadLog(fileSyncDiagnostics(deps.diagnostics, "download"), deps.diagnostics),
+    uploadEvents: events,
+    downloadEvents: events,
     authorize: async (_direction: "upload" | "download") => (await deps.getSyncToken()).vaultId,
     blobs,
     isUploadError: (error: unknown) => error instanceof SyncBlobUploadError,

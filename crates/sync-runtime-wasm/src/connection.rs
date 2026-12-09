@@ -41,9 +41,8 @@ extern "C" {
     pub type Signal;
     #[wasm_bindgen(method)]
     fn mismatch(this: &Io, message: &str) -> JsValue;
-    /// The host's classification of `error`, or undefined.
-    #[wasm_bindgen(method, catch)]
-    fn classify(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = errorFacts)]
+    fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn base(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, getter)]
@@ -138,7 +137,7 @@ impl Io {
 
 impl errors::FailureHost<JsValue> for Run {
     fn classify(&self, error: &JsValue) -> Result<Option<Kind>, JsValue> {
-        decode(self.io.classify(error)?)
+        Ok(decode::<errors::ErrorFacts>(self.io.error_facts(error)?)?.classify())
     }
     fn stop_active(&self) -> Result<bool, JsValue> {
         self.engine.stop_if_active(self)
@@ -348,4 +347,9 @@ impl SyncRuntime {
     pub fn clear_presence(&self) -> Result<(), JsValue> {
         self.engine.links.change(&self.run()?, Change::Clear)
     }
+}
+
+#[wasm_bindgen(js_name = isServerPause)]
+pub fn is_server_pause(code: Option<String>, api_message: Option<String>) -> bool {
+    errors::server_pause(code.as_deref(), api_message.as_deref())
 }

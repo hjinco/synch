@@ -75,8 +75,7 @@ extern "C" {
     fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn policy(this: &Host) -> Result<String, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn failed(this: &Host, error: &JsValue, files: JsValue) -> Result<(), JsValue>;
+
 }
 
 // Reconnect checks selection without opening a pull or acquiring a cipher.
@@ -411,7 +410,14 @@ impl Workspace for Io {
     fn policy(&self) -> Result<String, JsValue> {
         self.session.host.policy()
     }
-    fn failed(&self, error: &JsValue, files: &[FileEvent]) -> Result<(), JsValue> {
-        self.session.host.failed(error, encode(files)?)
+    fn files_changed(&self, error: &JsValue) -> bool {
+        crate::recovery::RecoveryHost::is_changed(self.session.host.as_ref(), error)
+    }
+    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
+        crate::platform::Primitives::download_log(self.session.host.as_ref()).event(
+            file.operation,
+            &file.path,
+            sync_runtime::diagnostics::files::FileStatus::FileSyncFailed { reason },
+        )
     }
 }

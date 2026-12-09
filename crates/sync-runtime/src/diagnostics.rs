@@ -2,6 +2,7 @@
 //! messages are redacted, and the text a user can share.
 
 pub mod activity;
+pub mod files;
 use serde_json::Value;
 
 /// A detail value. Text is quoted in the shared text.

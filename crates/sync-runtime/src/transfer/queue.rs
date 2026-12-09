@@ -1,7 +1,8 @@
 use super::Admission;
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     Upload,
     Download,

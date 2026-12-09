@@ -1,6 +1,7 @@
 //! Diagnostic records for JavaScript hosts. Records keep their detail order,
 //! so details cross as ordered entries instead of JSON maps.
 
+pub(crate) mod files;
 use js_sys::{Array, Error, Object, Reflect};
 use sync_runtime::diagnostics::{self, Detail, ErrorParts, Level, Record};
 use wasm_bindgen::{JsCast, prelude::*};

@@ -13,8 +13,6 @@ use crate::crypto::{self, JsBytes};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, catch, js_name=uploadTransfer)]
-    pub(super) fn transfer(this: &Io, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=uploadBlob)]
     fn upload_blob(
         this: &crate::blob::BlobClient,
@@ -81,17 +79,15 @@ impl Host for JsUploads {
     ) -> Result<(String, JsBytes), JsValue> {
         self.cipher.seal_file(reader, path, size, blob_id).await
     }
-    fn observe(&self, transfer: &JsValue, plaintext_bytes: f64) {
-        transfer
-            .unchecked_ref::<Transfer>()
-            .observe_file_size(plaintext_bytes)
+    fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
+        transfer.observe(plaintext_bytes)
     }
     async fn upload(
         &self,
         blob_id: &str,
         path: &str,
         bytes: &JsBytes,
-        transfer: &JsValue,
+        transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
         self.context.policy.upload(path)?;
         let policy = self.context.policy.clone();
@@ -102,7 +98,7 @@ impl Host for JsUploads {
         let id = blob_id.to_owned();
         let size = f64::from(bytes.0.byte_length());
         let bytes = bytes.0.clone();
-        let log = transfer.clone().unchecked_into::<Transfer>();
+        let log = transfer.clone();
         let result = transfers
             .upload(log, size, async move {
                 let check =
@@ -149,10 +145,10 @@ impl Host for JsUploads {
 
 /// Starts a stage on every transfer, then reports the first failure once all
 /// of them have settled.
-pub(super) async fn start_all(transfers: &[JsValue], stage: &str) -> Result<(), JsValue> {
+pub(super) async fn start_all(transfers: &[Transfer], stage: &str) -> Result<(), JsValue> {
     let started: Vec<_> = transfers
         .iter()
-        .map(|transfer| transfer.unchecked_ref::<Transfer>().start(stage))
+        .filter_map(|transfer| transfer.start(stage).transpose())
         .collect();
     let mut first = None;
     for promise in started {

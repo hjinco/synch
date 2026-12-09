@@ -6,9 +6,10 @@ use sync_runtime::recovery::host::{
 };
 
 use super::encode;
-use crate::platform::{FileEvents, Primitives, boolean};
+use crate::platform::{Primitives, boolean};
 use js_sys::{Error, Reflect};
 use sync_platform::Content as _;
+use sync_runtime::diagnostics::files::FileStatus::*;
 use sync_runtime::vault;
 use sync_runtime::{
     pull::{
@@ -26,8 +27,6 @@ extern "C" {
     pub type Host;
     #[wasm_bindgen(method, catch, js_name=onlyChild)]
     async fn only_child(this: &Host, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, getter, js_name=downloadEvents)]
-    fn events(this: &Host) -> FileEvents;
 
 }
 
@@ -108,14 +107,13 @@ impl Apply for Io {
             Ok((
                 blob.path.clone(),
                 blob.bytes.clone(),
-                blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
+                blob.transfer.clone().unwrap_or_default(),
             ))
         })?;
         let host = &self.content.host;
         host.begin(&transfer, "write").await?;
         let result = vault::write(&Primitives::writer(self.host.as_ref()), &path, &bytes).await;
-        host.end(&transfer, "write", result.is_ok());
-        result
+        host.finish_stage(&transfer, "write", result, |_| true)
     }
     async fn journal(
         &self,
@@ -134,7 +132,7 @@ impl Apply for Io {
                 Ok((
                     blob.plan.clone(),
                     blob.bytes.clone(),
-                    blob.transfer.clone().unwrap_or(JsValue::UNDEFINED),
+                    blob.transfer.clone().unwrap_or_default(),
                     blob.journal.clone(),
                     source,
                     payload.reservation.clone(),
@@ -163,7 +161,7 @@ impl Apply for Io {
     /// Writes the merge or remote text only while the local text is unchanged.
     async fn replace(&self, id: &str, local: bool) -> Result<(), JsValue> {
         let (path, source, bytes, intent, transfer) = self.with_blob(id, |_, blob| {
-            let transfer = blob.transfer.clone().unwrap_or(JsValue::UNDEFINED);
+            let transfer = blob.transfer.clone().unwrap_or_default();
             match (&blob.merge, local) {
                 (
                     Some(Prepared::Local {
@@ -315,22 +313,30 @@ impl Apply for Io {
         vault::writable(&Primitives::writer(self.host.as_ref()), path)
     }
     fn started(&self, file: &FileEvent) -> Result<(), JsValue> {
-        self.host
-            .events()
-            .started(encode(&file.operation)?, &file.path)
+        Primitives::download_log(self.host.as_ref()).event(
+            file.operation,
+            &file.path,
+            FileSyncStarted,
+        )
     }
     fn completed(&self, file: &FileEvent) -> Result<(), JsValue> {
-        self.host
-            .events()
-            .completed(encode(&file.operation)?, &file.path, file.revision as f64)
+        Primitives::download_log(self.host.as_ref()).event(
+            file.operation,
+            &file.path,
+            FileSyncCompleted {
+                revision: file.revision,
+            },
+        )
     }
     fn conflict(&self, event: &Conflict) -> Result<(), JsValue> {
         self.host.conflict(encode(event)?)
     }
-    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> {
-        self.host
-            .events()
-            .failed(encode(&file.operation)?, &file.path, "apply_failed")
+    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
+        Primitives::download_log(self.host.as_ref()).event(
+            file.operation,
+            &file.path,
+            FileSyncFailed { reason },
+        )
     }
     fn changed(&self, paths: Vec<String>) -> JsValue {
         self.host.changed(paths)

@@ -1,15 +1,46 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import type { FileSyncCallbacks } from "../diagnostics/file-transfer";
-import type { SyncDiagnostics } from "../diagnostics/types";
+import type { SyncDiagnosticEvent, SyncDiagnostics } from "../diagnostics/types";
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncConflictPolicy } from "../rules/types";
 import type { SyncVaultAccess, SyncVaultFile } from "../vault/ports";
 import { fileReads, pathAccess, vaultFiles } from "../host/files";
-import { downloadLog, uploadLog } from "../host/vault";
 import type { TestVault } from "./platform";
+
+type FileSyncEvent = { operation: "upsert" | "delete"; path: string };
+
+export interface FileSyncCallbacks {
+  onFileSyncStarted?: (event: FileSyncEvent) => void;
+  onFileSyncCompleted?: (event: FileSyncEvent & { revision: number }) => void;
+  onFileSyncFailed?: (event: FileSyncEvent & { reason: string }) => void;
+}
+
+// Standalone fixtures expose file callbacks separately from transfer diagnostics.
+function fileEvents(deps: Dependencies) {
+  return {
+    record(event: SyncDiagnosticEvent) {
+      switch (event.type) {
+        case "file_transfer_stage":
+          deps.diagnostics?.record(event);
+          break;
+        case "file_sync_started":
+          deps.onFileSyncStarted?.({ operation: event.operation, path: event.path });
+          break;
+        case "file_sync_completed":
+          if (event.revision === undefined) throw new Error("Missing file revision");
+          deps.onFileSyncCompleted?.({ operation: event.operation, path: event.path, revision: event.revision });
+          break;
+        case "file_sync_failed":
+          if (event.operation !== "upsert" && event.operation !== "delete") throw new Error("Unexpected file operation");
+          deps.onFileSyncFailed?.({ operation: event.operation, path: event.path, reason: event.reason });
+          break;
+      }
+    },
+    async flush() { await deps.diagnostics?.flush?.(); },
+  };
+}
 
 interface Dependencies extends FileSyncCallbacks, SyncContentRuntimeDeps {
   diagnostics?: SyncDiagnostics;
@@ -42,7 +73,7 @@ export function uploadFixture(deps: PushDeps) {
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     ...pathAccess(deps.fileReader),
     ...fileReads(deps.fileReader, deps.contentRuntime, writer, deps.lookupFile),
-    ...uploadLog(deps, deps.diagnostics),
+    uploadEvents: fileEvents(deps),
     ...(writer && { exists: (path: string) => writer.exists(path) }),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     blobs: deps.blobClient,
@@ -59,7 +90,7 @@ export function downloadFixture(deps: PullDeps) {
     ...pathAccess(vault),
     ...fileReads(vault, deps.contentRuntime, vault),
     ...vaultFiles(vault),
-    ...downloadLog(deps, deps.diagnostics),
+    downloadEvents: fileEvents(deps),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     blobs: deps.blobClient,
     conflict(event) {

@@ -168,16 +168,8 @@ impl<H: Host> Upload<H> {
         ok: impl FnOnce(&T) -> bool,
     ) -> Result<T, H::Error> {
         self.host.begin(&self.transfer, stage).await?;
-        match work().await {
-            Ok(value) => {
-                self.host.end(&self.transfer, stage, ok(&value));
-                Ok(value)
-            }
-            Err(error) => {
-                self.host.end(&self.transfer, stage, false);
-                Err(error)
-            }
-        }
+        self.host
+            .finish_stage(&self.transfer, stage, work().await, ok)
     }
 
     fn changed(hash: String, sizes: Sizes) -> UploadResult {

@@ -75,7 +75,8 @@ pub trait Workspace: Listing {
     ) -> Result<Option<Merge>, Self::Error>;
     fn policy(&self) -> Result<String, Self::Error>;
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
-    fn failed(&self, error: &Self::Error, files: &[FileEvent]) -> Result<(), Self::Error>;
+    fn files_changed(&self, error: &Self::Error) -> bool;
+    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
     async fn apply(
         &self,
         slot: usize,

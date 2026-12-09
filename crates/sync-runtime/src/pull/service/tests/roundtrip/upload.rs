@@ -25,7 +25,9 @@ impl sync_platform::Content for &Device {
     async fn begin(&self, _: &(), _: &str) -> Result<()> {
         Ok(())
     }
-    fn end(&self, _: &(), _: &str, _: bool) {}
+    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+        Ok(())
+    }
 }
 impl Host for &Device {
     type Crypto = TestCrypto;

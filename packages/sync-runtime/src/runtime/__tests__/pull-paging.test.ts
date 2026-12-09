@@ -1,6 +1,8 @@
+import { LocalFilesChangedError } from "../../errors";
 import { syncOnce } from "./sync-session";
 import { testSession } from "../../test-support/remote/realtime-session";
-import { describe, expect } from "vitest";
+import { createDeferred } from "../../test-support/clock/deferred";
+import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
@@ -16,6 +18,58 @@ import {
 } from "../../test-support/scenarios/pull";
 
 describe("Pull paging", () => {
+  it("persists the start before downloading and reports a failed preparation once", async ({ store }) => {
+    const session = await remotePage(1, [{ ...testFile("note", "note.md"), text: "body" }]);
+    const page = await session.listEntryStates({ sinceCursor: 0, targetCursor: null, after: null, limit: 100 });
+    page.entries[0].blobSize = 10 * 1024 ** 2;
+    const started = createDeferred();
+    const checkpoint = createDeferred();
+    const diagnostics = Object.assign(new InMemorySyncDiagnostics("test"), {
+      flush() { started.resolve(); return checkpoint.promise; },
+    });
+    const failure = new Error("download interrupted");
+    const downloadBlob = vi.fn(async () => { throw failure; });
+    const onFileSyncFailed = vi.fn();
+    const service = createPullService(store, createVaultAdapter(), {
+      diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
+    });
+    const pull = service.pullOnce({ listEntryStates: async () => page });
+    await started.promise;
+    expect(diagnostics.getSnapshot().text).toContain('stage="download" status="started"');
+    expect(downloadBlob).not.toHaveBeenCalled();
+    checkpoint.resolve();
+    await expect(pull).rejects.toBe(failure);
+    expect(diagnostics.getSnapshot().text).toContain('stage="download" status="failed"');
+    expect(onFileSyncFailed).toHaveBeenCalledExactlyOnceWith({
+      operation: "upsert", path: "note.md", reason: "prepare_failed",
+    });
+  });
+
+  it("replans local edits without reporting failure and keeps the original download error if logging fails", async ({ store }) => {
+    const session = await remotePage(1, [{ ...testFile("note", "note.md"), text: "body" }]);
+    const failure = new Error("download failed");
+    const downloadBlob = vi.fn()
+      .mockRejectedValueOnce(new LocalFilesChangedError(["note.md"]))
+      .mockRejectedValueOnce(failure);
+    const diagnostics = new InMemorySyncDiagnostics("test");
+    const onFileSyncFailed = vi.fn();
+    let failedStages = 0;
+    vi.spyOn(diagnostics, "record").mockImplementation(event => {
+      if (event.type === "file_transfer_stage" && event.status === "failed") {
+        failedStages++;
+        throw new Error("log unavailable");
+      }
+    });
+    const service = createPullService(store, createVaultAdapter(), {
+      diagnostics, blobClient: { downloadBlob }, onFileSyncFailed,
+    });
+    await expect(service.pullOnce(session)).rejects.toBe(failure);
+    expect(failedStages).toBe(2);
+    expect(onFileSyncFailed).toHaveBeenCalledExactlyOnceWith({
+      operation: "upsert", path: "note.md", reason: "prepare_failed",
+    });
+  });
+
   it("round-trips the largest safe cursor through the session, Wasm and store", async ({ store }) => {
     const end = Number.MAX_SAFE_INTEGER;
     await store.setCursor(end - 1);

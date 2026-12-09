@@ -62,7 +62,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     pub(crate) fn changed(this: &RecoveryHost, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, js_name = isChanged)]
-    fn is_changed(this: &RecoveryHost, error: &JsValue) -> bool;
+    pub(crate) fn is_changed(this: &RecoveryHost, error: &JsValue) -> bool;
 
 }
 

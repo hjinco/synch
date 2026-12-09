@@ -277,9 +277,8 @@ impl<H: Host> Payloads<H> {
         work: impl AsyncFnOnce() -> Result<T, H::Error>,
     ) -> Result<T, H::Error> {
         self.host.begin(transfer, stage).await?;
-        let result = work().await;
-        self.host.end(transfer, stage, result.is_ok());
-        result
+        self.host
+            .finish_stage(transfer, stage, work().await, |_| true)
     }
 
     /// The local file already holds the remote content. Verify it and cache

@@ -1,12 +1,45 @@
-//! What the scheduler does with an error. Hosts classify their own error
-//! types into a [`Kind`]. Rust decides whether the error stops sync, reaches
-//! the user or is expected.
-
+//! Hosts identify platform exceptions. Rust interprets server codes and decides
+//! whether to stop, report or ignore a failure.
 use serde::Deserialize;
 
-/// The host's classification of an error. Unclassified errors are `None`.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
+
+pub fn server_pause(code: Option<&str>, api_message: Option<&str>) -> bool {
+    code == Some("sync_paused")
+        || (code == Some("forbidden") && api_message == Some(REPAIR_MESSAGE))
+}
+
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ErrorFacts {
+    pub code: Option<String>,
+    pub api_message: Option<String>,
+    pub realtime: bool,
+    pub unavailable: bool,
+    pub connection: bool,
+    pub rules: bool,
+}
+
+impl ErrorFacts {
+    pub fn classify(&self) -> Option<Kind> {
+        let code = self.code.as_deref();
+        if self.realtime && code == Some("cursor_ahead_of_server") {
+            Some(Kind::History)
+        } else if self.unavailable {
+            Some(Kind::Unavailable)
+        } else if server_pause(code, self.api_message.as_deref()) {
+            Some(Kind::Paused)
+        } else if self.connection {
+            Some(Kind::Connection)
+        } else if self.rules {
+            Some(Kind::Rules)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// This device's sync history is ahead of the server.
     History,
@@ -136,6 +169,26 @@ pub fn realtime_error<E>(io: &impl FailureHost<E>, error: &E) -> Result<(), E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_codes_require_the_matching_exception_context() {
+        let mut facts = ErrorFacts {
+            code: Some("cursor_ahead_of_server".into()),
+            ..Default::default()
+        };
+        assert_eq!(facts.classify(), None);
+        facts.realtime = true;
+        assert_eq!(facts.classify(), Some(Kind::History));
+        facts.code = Some("forbidden".into());
+        assert_eq!(facts.classify(), None);
+        facts.api_message = Some(REPAIR_MESSAGE.into());
+        assert_eq!(facts.classify(), Some(Kind::Paused));
+        facts.api_message = None;
+        facts.code = Some("sync_paused".into());
+        assert_eq!(facts.classify(), Some(Kind::Paused));
+        facts.unavailable = true;
+        assert_eq!(facts.classify(), Some(Kind::Unavailable));
+    }
 
     const ALL: [Option<Kind>; 6] = [
         None,

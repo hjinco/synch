@@ -60,7 +60,7 @@ pub trait Apply {
     fn started(&self, file: &FileEvent) -> Result<(), Self::Error>;
     fn completed(&self, file: &FileEvent) -> Result<(), Self::Error>;
     fn conflict(&self, event: &Conflict) -> Result<(), Self::Error>;
-    fn failed(&self, file: &FileEvent) -> Result<(), Self::Error>;
+    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
     fn changed(&self, paths: Vec<String>) -> Self::Error;
     fn notification_error(&self, error: Self::Error, notification: Self::Error) -> Self::Error;
     fn invalidate(&self);
@@ -174,7 +174,10 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
     match result {
         Err(error) => {
             io.invalidate();
-            let notification = app.files.iter().try_for_each(|file| io.failed(file));
+            let notification = app
+                .files
+                .iter()
+                .try_for_each(|file| io.failed(file, "apply_failed"));
             snapshot.restore(io).await?;
             Err(match notification {
                 Ok(()) => error,

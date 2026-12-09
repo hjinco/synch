@@ -491,8 +491,7 @@ pub async fn replace_text<H: Host>(
             .await
     }
     .await;
-    host.end(transfer, "write", matches!(installed, Ok(true)));
-    if !installed? {
+    if !host.finish_stage(transfer, "write", installed, |written| *written)? {
         if let Some(intent) = intent {
             host.for_write()?.remove_journal(&intent.entry_id).await?;
         }
@@ -713,8 +712,7 @@ pub async fn install_download<H: Host>(
         },
     )
     .await;
-    host.end(write.transfer, "write", matches!(installed, Ok(true)));
-    if !installed? {
+    if !host.finish_stage(write.transfer, "write", installed, |written| *written)? {
         return Err(host.changed(vec![path.into()]));
     }
     Ok(())

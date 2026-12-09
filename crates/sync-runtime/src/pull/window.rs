@@ -128,7 +128,12 @@ impl<I: Workspace> PullService<'_, I> {
         let application = match self.prepare(slot, batch).await {
             Ok(a) => a,
             Err(e) => {
-                io.failed(&e, &files)?;
+                // A local edit invalidates preparation and triggers replanning.
+                if !io.files_changed(&e) {
+                    for file in &files {
+                        io.failed(file, "prepare_failed")?;
+                    }
+                }
                 return Err(e);
             }
         };

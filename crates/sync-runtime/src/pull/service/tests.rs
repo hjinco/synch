@@ -467,7 +467,10 @@ impl Workspace for Vault {
         self.disk.copy(from, to);
         Ok(())
     }
-    fn failed(&self, _: &String, _: &[FileEvent]) -> Result<()> {
+    fn files_changed(&self, error: &String) -> bool {
+        error == "stale" && !self.disk.changed_paths.borrow().is_empty()
+    }
+    fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         Ok(())
     }
     async fn apply(&self, slot: usize, app: &Application) -> Result<AppliedFiles> {

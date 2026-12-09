@@ -1,10 +1,15 @@
 import { ApiRequestError } from "@synch/sync-transport/http";
+import { isServerPause } from "../bindings.js";
 
-/** A server pause stops sync without revoking the vault link or deleting local state. */
+export function serverErrorFields(error: unknown) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  return {
+    code: typeof code === "string" ? code : undefined,
+    apiMessage: error instanceof ApiRequestError ? error.message : undefined,
+  };
+}
+
 export function isSyncPausedError(error: unknown): error is Error {
-  return error instanceof Error && (
-    ("code" in error && error.code === "sync_paused") ||
-    (error instanceof ApiRequestError && error.code === "forbidden" &&
-      error.message === "vault sync is temporarily paused for repair")
-  );
+  const { code, apiMessage } = serverErrorFields(error);
+  return isServerPause(code, apiMessage);
 }

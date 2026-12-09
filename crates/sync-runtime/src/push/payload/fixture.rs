@@ -73,8 +73,9 @@ impl sync_platform::Content for &Fake {
         self.record(format!("begin {stage}"));
         Ok(())
     }
-    fn end(&self, _: &(), stage: &str, ok: bool) {
+    fn end(&self, _: &(), stage: &str, ok: bool) -> Result<(), String> {
         self.record(format!("end {stage} {ok}"));
+        Ok(())
     }
 }
 impl Host for &Fake {

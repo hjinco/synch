@@ -150,7 +150,7 @@ pub fn close_error(code: u16, reason: &str) -> Option<Fault> {
             "Shared vault sync is paused until the organization renews Plus",
         )
     } else if paused(code, reason) {
-        ("sync_paused", "vault sync is temporarily paused for repair")
+        ("sync_paused", crate::scheduler::errors::REPAIR_MESSAGE)
     } else if code == 4409 {
         (
             "local_vault_replaced",

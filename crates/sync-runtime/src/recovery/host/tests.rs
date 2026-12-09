@@ -136,7 +136,9 @@ impl sync_platform::Content for Fake {
     async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
         Ok(())
     }
-    fn end(&self, _: &(), _: &str, _: bool) {}
+    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+        Ok(())
+    }
 }
 impl sync_platform::VaultContent for Fake {
     async fn exists(&self, path: &str) -> Result<bool, Error> {

@@ -258,7 +258,7 @@ impl Apply for Disk {
         self.conflicts.borrow_mut().push(e.clone());
         Ok(())
     }
-    fn failed(&self, _: &FileEvent) -> Result<()> {
+    fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         if self.fail_notify.get() {
             Err("notification failed".into())
         } else {

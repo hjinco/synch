@@ -14,7 +14,22 @@ pub trait Content {
     /// A worker may take the buffer. Use the returned one afterwards.
     async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
     async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
-    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool);
+    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool) -> Result<(), Self::Error>;
+
+    /// Always close the stage. A diagnostic failure must preserve the original
+    /// operation error so callers can still recognize retries and conflicts.
+    fn finish_stage<T>(
+        &self,
+        transfer: &Self::Transfer,
+        stage: &str,
+        result: Result<T, Self::Error>,
+        success: impl FnOnce(&T) -> bool,
+    ) -> Result<T, Self::Error> {
+        let recorded = self.end(transfer, stage, result.as_ref().is_ok_and(success));
+        let value = result?;
+        recorded?;
+        Ok(value)
+    }
 }
 
 #[allow(async_fn_in_trait)]

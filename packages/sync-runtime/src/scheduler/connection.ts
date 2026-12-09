@@ -1,13 +1,12 @@
 import type { SyncRuntimeDeps } from "../host/platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
-import { isSyncPausedError } from "../remote/sync-pause";
+import { serverErrorFields } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeError, type SyncStorageStatus } from "../realtime-contracts";
-import type { ErrorKind, Timer } from "./contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../realtime-contracts";
+import type { Timer } from "./contracts";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
-import { isCursorAheadOfServerError, isRealtimeConnectionError } from "./errors";
 import { AutoSyncTimers } from "./timers";
 
 function mismatch(message: string) {
@@ -30,13 +29,14 @@ export function socketIO(
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),
     mismatch,
-    classify(error: unknown): ErrorKind | undefined {
-      if (isCursorAheadOfServerError(error)) return "history";
-      if (isRemoteVaultUnavailableError(error)) return "unavailable";
-      if (isSyncPausedError(error)) return "paused";
-      if (isRealtimeConnectionError(error)) return "connection";
-      if (error instanceof DeviceFileRulesChangedError) return "rules";
-      return undefined;
+    errorFacts(error: unknown) {
+      return {
+        ...serverErrorFields(error),
+        realtime: error instanceof SyncRealtimeError,
+        unavailable: isRemoteVaultUnavailableError(error),
+        connection: error instanceof SyncRealtimeConnectionError,
+        rules: error instanceof DeviceFileRulesChangedError,
+      };
     },
     storage: (status: SyncStorageStatus | null) => deps.setStorageStatus(status),
     offline: () => isOffline(deps.isOffline),

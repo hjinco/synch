@@ -153,10 +153,3 @@ export interface SyncOperationProgress {
   completedEntries: number;
   totalEntries: number;
 }
-
-/** One file transfer's diagnostic log. */
-export interface TransferLog {
-  start(stage: TransferStage): Promise<void>;
-  end(stage: TransferStage, success: boolean): void;
-  observeFileSize(bytes: number): void;
-}

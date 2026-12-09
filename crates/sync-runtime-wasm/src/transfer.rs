@@ -2,7 +2,7 @@
 //! request and selection guard until completion, even if its caller goes away.
 use crate::{
     crypto::JsBytes,
-    platform::{Transfer, bytes, wait},
+    platform::{Transfer, bytes},
     reply::Reply,
 };
 use js_sys::Error;
@@ -15,8 +15,7 @@ use wasm_bindgen_futures::spawn_local;
 extern "C" {
     #[wasm_bindgen(js_namespace=performance)]
     fn now() -> f64;
-    #[wasm_bindgen(method,catch,js_name=end)]
-    fn finish_stage(this: &Transfer, stage: &str, ok: bool) -> Result<(), JsValue>;
+
 }
 
 fn status_code(value: f64) -> Option<u16> {
@@ -139,13 +138,13 @@ impl BlobTransfers {
                     Direction::Download => "download",
                 };
                 if let Some(log) = &log {
-                    wait(log.start(stage)).await?;
+                    log.begin(stage).await?;
                 }
                 let result = work.await;
-                if let Some(log) = &log {
-                    log.finish_stage(stage, result.is_ok())?;
-                }
-                result
+                let recorded = log.map(|log| log.end(stage, result.is_ok())).transpose();
+                let value = result?;
+                recorded?;
+                Ok(value)
             }),
         };
         let time = now();

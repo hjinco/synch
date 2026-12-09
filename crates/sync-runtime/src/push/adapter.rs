@@ -326,7 +326,7 @@ impl<H: Host> Commit for Drain<H> {
     }
     fn end_transfer(&self, file: &Item<H>, accepted: bool) -> Result<(), H::Error> {
         if let Some(upload) = file.upload() {
-            self.0.uploads().end(&upload.transfer, "commit", accepted);
+            self.0.uploads().end(&upload.transfer, "commit", accepted)?;
         }
         Ok(())
     }

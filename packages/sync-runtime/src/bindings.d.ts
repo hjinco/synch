@@ -84,6 +84,8 @@ export function isPathUnderFolders(path: string, folders: readonly string[]): bo
 
 export function isReservedSyncPath(path: string, dir?: string | null): boolean;
 
+export function isServerPause(code?: string | null, api_message?: string | null): boolean;
+
 export function memoryBudget(total: number | null | undefined, mobile: boolean): number;
 
 export function normalizeSyncConflictPolicy(value: unknown): import('./rules/types').SyncConflictPolicy;
@@ -140,6 +142,7 @@ export interface InitOutput {
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
     readonly isReservedSyncPath: (a: unknown, b: number) => [number, number, number];
+    readonly isServerPause: (a: number, b: number, c: number, d: number) => number;
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeSyncFileRules: (a: unknown, b: number) => [number, number, number];
