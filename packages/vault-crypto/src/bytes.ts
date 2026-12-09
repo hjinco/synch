@@ -34,5 +34,6 @@ export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     return bytes.buffer;
   }
 
-  return bytes.slice().buffer;
+  // Node Buffer.slice() shares the backing allocation, including bytes outside the view.
+  return new Uint8Array(bytes).buffer;
 }

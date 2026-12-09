@@ -120,7 +120,7 @@ export class Sha256WorkerPool implements SyncContentHasher {
   async hash(bytes: Uint8Array): Promise<string> {
     // Keep the public hash(bytes) behavior non-destructive. Callers that can
     // transfer ownership should use hashAndReturnBytes instead.
-    const buffer = bytes.slice().buffer;
+    const buffer = new Uint8Array(bytes).buffer;
     const result = await this.enqueue(buffer, false);
     return result.hash;
   }

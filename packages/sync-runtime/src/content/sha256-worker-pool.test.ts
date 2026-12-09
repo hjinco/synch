@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 import { encodeUtf8 } from "./content";
 import { Sha256WorkerPool, type Sha256WorkerLike } from "./sha256-worker-pool";
@@ -26,7 +27,7 @@ class FakeHashWorker implements Sha256WorkerLike {
       throw new Error("hash input was not transferred");
     }
 
-    this.pending.push(message);
+    this.pending.push(structuredClone(message, { transfer }));
     this.tracker.active += 1;
     this.tracker.maxActive = Math.max(this.tracker.maxActive, this.tracker.active);
   }
@@ -69,7 +70,11 @@ class FakeHashWorker implements Sha256WorkerLike {
 
     const digest = await crypto.subtle.digest("SHA-256", message.buffer);
     this.tracker.active -= 1;
-    const event = { data: { id: message.id, digest, buffer: message.buffer } } as MessageEvent<HashResponse>;
+    const data = structuredClone(
+      { id: message.id, digest, buffer: message.buffer },
+      { transfer: [digest, message.buffer] },
+    );
+    const event = { data } as MessageEvent<HashResponse>;
     for (const listener of this.messageListeners) {
       listener(event);
     }
@@ -118,6 +123,31 @@ function workerPool(concurrency: number) {
 }
 
 describe("Sha256WorkerPool", () => {
+  it("copies for hash and transfers a full input only when returning its bytes", async () => {
+    const { workers, pool } = workerPool(1);
+    const input = Buffer.from(new ArrayBuffer(3));
+    input.set(encodeUtf8("one"));
+    const hash = pool.hash(input);
+    expect(input.byteLength).toBe(3);
+    await workers[0]?.completeNext();
+    const returned = pool.hashAndReturnBytes(input);
+    expect(input.byteLength).toBe(0);
+    await workers[0]?.completeNext();
+    expect(await returned).toEqual({ hash: await hash, bytes: encodeUtf8("one") });
+    pool.dispose();
+  });
+
+  it("transfers only the requested view and leaves adjacent bytes attached", async () => {
+    const { workers, pool } = workerPool(1);
+    const backing = encodeUtf8("xoney");
+    const view = Buffer.from(backing.buffer, 1, 3);
+    const returned = pool.hashAndReturnBytes(view);
+    await workers[0]?.completeNext();
+    expect((await returned).bytes).toEqual(encodeUtf8("one"));
+    expect(backing).toEqual(encodeUtf8("xoney"));
+    pool.dispose();
+  });
+
   it("keeps hashing bounded and continues queued jobs", async () => {
     const { tracker, workers, pool } = workerPool(2);
 
