@@ -1,4 +1,4 @@
-import { toBlobRecord, type EntryRecord } from "../store/entry-record";
+import type { EntryRecord } from "../store/entry-record";
 import type {
   EntryLookup,
   EntryOp,
@@ -80,11 +80,7 @@ export async function queryEntries<T>(tables: SyncEntryTables, input: EntryQuery
 export async function runEntryOp(
   tables: SyncEntryTables, op: EntryOp, blobs: readonly (CachedSyncBlobRow | null)[] = [],
 ): Promise<boolean> {
-  return wasmRunEntryOp(tables, op, index => {
-    const blob = blobs[index];
-    if (!blob) throw new Error("Missing transaction blob");
-    return toBlobRecord(blob);
-  });
+  return wasmRunEntryOp(tables, op, blobs);
 }
 
 export { countEntryProgress } from "../bindings.js";

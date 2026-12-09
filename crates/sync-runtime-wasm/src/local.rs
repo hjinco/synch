@@ -209,13 +209,14 @@ pub struct FileRead {
 // Single-file callers use the same admission and reader as a full scan.
 #[wasm_bindgen(js_name = hashLocalFile)]
 pub async fn hash_local_file(
-    budget: &ByteBudget,
+    shared: crate::memory::SharedBudget,
     #[wasm_bindgen(unchecked_param_type = "import('./content/content-runtime').LocalReader")]
     io: Host,
     path: String,
     size: f64,
 ) -> Result<String, JsValue> {
-    io.hash_local(budget, 0, &path, size).await
+    let budget = ByteBudget::open(None, Some(shared))?;
+    io.hash_local(&budget, 0, &path, size).await
 }
 
 impl Host {

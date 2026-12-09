@@ -44,8 +44,9 @@ interrupted writes and decides when to advance the
 
 The scheduler and history operations call the Rust realtime session directly.
 Rust creates the session, performs the handshake and routes incoming events.
-JavaScript receives a listener handle to forward WebSocket frames and timers.
-Closing a session releases the listener and rejects pending requests. The
+JavaScript forwards WebSocket events through callbacks that hold weak references
+to the Rust session. The host schedules timers with callbacks supplied by Rust.
+Closing a session detaches listeners and rejects pending requests. The
 scheduler ignores events from replaced connections. Isolated history and
 pull sessions report failures only to their own operation.
 Tests script the peer at the frame boundary and use the same session code.
@@ -92,10 +93,10 @@ Each Rust runtime keeps its upload retry cache across reconnects and releases
 it on disposal, even when several runtimes share a content runtime. Cached
 ciphertext stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
 same `createBytesInFlightBudget()` result to each content runtime and dispose
-it after all borrowers finish. Rust borrows the budget at construction and keeps
-a shared reference for scans, local events, uploads, downloads and recovery.
-Rust owns individual reservations and releases
-them when the operation finishes or fails.
+it after all borrowers finish. By default Rust creates a private budget for each
+runtime. For shared content, the JS object identifies the budget and signals
+cancellation. Rust keeps only weak references in the lookup table. The last
+runtime, read or reservation to finish releases the budget.
 
 ## Native CLI
 

@@ -54,13 +54,20 @@ pub(crate) fn path(value: &JsString) -> Result<String, JsValue> {
     Ok(value.into())
 }
 
+fn config_dir(dir: Option<JsString>) -> Result<String, JsValue> {
+    dir.as_ref()
+        .map(path)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 #[wasm_bindgen(js_name = shouldSyncPath)]
 pub fn should_sync_path(
     path: &JsString,
     #[wasm_bindgen(unchecked_param_type = "import('./rules/types').SyncFileRules")] rules: JsValue,
-    dir: &JsString,
+    dir: Option<JsString>,
 ) -> Result<bool, JsValue> {
-    Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
+    Ok(decode::<core::FileRules>(rules)?.includes(&self::path(path)?, &config_dir(dir)?))
 }
 
 #[wasm_bindgen(js_name = shouldSyncVaultConfigPath)]
@@ -73,19 +80,9 @@ pub fn should_sync_config(
     Ok(decode::<core::ConfigRules>(rules)?.includes(&self::path(path)?, &self::path(dir)?))
 }
 
-#[wasm_bindgen(
-    js_name = classifySyncPath,
-    unchecked_return_type = "'normal' | 'reserved-never-sync' | 'reserved-config-managed'"
-)]
-pub fn classify(path: &JsString, dir: &JsString) -> Result<String, JsValue> {
-    Ok(
-        match core::classify(&self::path(path)?, &self::path(dir)?) {
-            core::PathClass::Normal => "normal",
-            core::PathClass::ReservedNeverSync => "reserved-never-sync",
-            core::PathClass::ReservedConfigManaged => "reserved-config-managed",
-        }
-        .into(),
-    )
+#[wasm_bindgen(js_name = isReservedSyncPath)]
+pub fn reserved(path: &JsString, dir: Option<JsString>) -> Result<bool, JsValue> {
+    Ok(core::classify(&self::path(path)?, &config_dir(dir)?) != core::PathClass::Normal)
 }
 
 #[wasm_bindgen(js_name = isForbiddenVaultPath)]
@@ -117,12 +114,7 @@ pub fn under(
 
 /// Keeps distinct folders of the requested kind in the host locale's order,
 /// dropping any folder under another.
-#[wasm_bindgen(js_name = normalizeFolders)]
-pub fn folders(
-    #[wasm_bindgen(unchecked_param_type = "unknown")] entries: JsValue,
-    hidden: bool,
-    dir: &JsString,
-) -> Result<Vec<String>, JsValue> {
+fn folders(entries: JsValue, hidden: bool, dir: &str) -> Result<Array, JsValue> {
     let entries: Vec<String> = match entries.dyn_into::<Array>() {
         Ok(entries) => entries
             .iter()
@@ -131,14 +123,29 @@ pub fn folders(
             .collect::<Result<_, _>>()?,
         Err(_) => Vec::new(),
     };
-    let mut paths = core::normalize_folders(&entries, hidden, &self::path(dir)?);
+    let mut paths = core::normalize_folders(&entries, hidden, dir);
     let (locales, options) = (Array::new(), Object::new());
     paths.sort_by(|a, b| {
         JsString::from(a.as_str())
             .locale_compare(b, &locales, &options)
             .cmp(&0)
     });
-    Ok(core::prune(paths))
+    Ok(core::prune(paths).into_iter().map(JsValue::from).collect())
+}
+
+#[wasm_bindgen(js_name = normalizeSyncFolders,
+    unchecked_return_type = "Pick<import('./rules/types').SyncFileRules, 'excludedFolders' | 'includedHiddenFolders'>")]
+pub fn normalize_sync_folders(
+    #[wasm_bindgen(unchecked_param_type = "unknown")] excluded: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "unknown")] hidden: JsValue,
+    dir: &JsString,
+) -> Result<Object, JsValue> {
+    let result = Object::new();
+    let excluded = folders(excluded, false, "")?;
+    let hidden = folders(hidden, true, &path(dir)?)?;
+    js_sys::Reflect::set(&result, &"excludedFolders".into(), &excluded)?;
+    js_sys::Reflect::set(&result, &"includedHiddenFolders".into(), &hidden)?;
+    Ok(result)
 }
 
 #[wasm_bindgen(js_name = isImagePath)]

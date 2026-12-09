@@ -1,6 +1,5 @@
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
-import type { RealtimeSession } from "../../bindings.js";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./protocol";
 
@@ -9,9 +8,18 @@ export interface SocketErrors {
   server(code: string, message: string): unknown;
 }
 
+export interface SocketListeners {
+  receive(data: unknown): void;
+  disconnected(code: number, reason: string): void;
+  failedConnection(): void;
+  close(): void;
+  heartbeat(): void;
+  timeout(id: string, serial: bigint): void;
+}
+
 export interface SocketIO {
   errors: SocketErrors;
-  connect(session: RealtimeSession, signal: AbortSignal): Promise<void | SyncSocketEvents["close"]>;
+  connect(session: SocketListeners, signal: AbortSignal): Promise<void | SyncSocketEvents["close"]>;
   send(frame: object): void;
   start(): void;
   deadline(id: string, serial: bigint, heartbeat: boolean): (() => void) | undefined;
@@ -27,7 +35,7 @@ const errors = {
 
 export function socketTransport(create: () => SyncSocket, vaultId: string, options: SyncRealtimeClientOptions): SocketIO {
   let socket: SyncSocket | undefined;
-  let session: RealtimeSession;
+  let session: SocketListeners;
   let signal: AbortSignal;
   const cancel = () => session.close();
   let interval: ReturnType<typeof setInterval> | undefined;

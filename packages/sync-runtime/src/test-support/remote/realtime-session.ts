@@ -1,5 +1,4 @@
-import type { RealtimeSession } from "../../bindings.js";
-import type { SocketIO } from "../../remote/realtime/socket";
+import type { SocketListeners, SocketIO } from "../../remote/realtime/socket";
 import type { SyncRealtimeCallbacks } from "./session-contracts";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncRealtimeSession } from "./session-contracts";
@@ -59,7 +58,7 @@ function scriptedTransport(this: SyncRealtimeSession): SocketIO {
   const peer = this;
   const noop = () => {};
   let rejection: unknown;
-  let session: RealtimeSession;
+  let session: SocketListeners;
   return {
     async connect(listener) { session = listener; },
     start: noop, deadline: () => undefined, detach: () => peer.close(), disconnect: noop,
@@ -119,9 +118,9 @@ function scriptedTransport(this: SyncRealtimeSession): SocketIO {
 
 // Scheduler tests can queue server events before the socket opens.
 export function scriptedEvents() {
-  let listener: RealtimeSession | undefined;
-  const pending: Array<(session: RealtimeSession) => void> = [];
-  function send(event: (session: RealtimeSession) => void) {
+  let listener: SocketListeners | undefined;
+  const pending: Array<(session: SocketListeners) => void> = [];
+  function send(event: (session: SocketListeners) => void) {
     if (listener) event(listener);
     else pending.push(event);
   }

@@ -5,7 +5,8 @@ import { wasmBase64 as fixtures } from "../packages/sync-runtime/src/crypto-fixt
 
 const wasm = new WebAssembly.Module(Buffer.from(wasmBase64, "base64"));
 const exports = WebAssembly.Module.exports(wasm).map(item => item.name);
-assert.deepEqual(exports.filter(name => /^(?:test[A-Z]|synccipher_|encryptedBlobSize$|syncruntime_requestPull$)/.test(name)), [], "Unexpected test exports");
+const internal = /^(?:test[A-Z]|synccipher_|bytebudget_|realtimesession_|encryptedBlobSize$|syncruntime_(?:requestPull|tick|active|store)$)/;
+assert.deepEqual(exports.filter(name => internal.test(name)), [], "Unexpected internal sync exports");
 
 const paths = process.argv.slice(2);
 assert(paths.length, "Pass at least one built application bundle");

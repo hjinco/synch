@@ -3,6 +3,8 @@ import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   getConflictOriginalPath,
+  isReservedSyncPath,
+  isNeverSyncReservedPath,
   normalizeSyncConflictPolicy,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
@@ -50,6 +52,14 @@ it("passes current file and configuration settings to Wasm", () => {
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(false);
   config.enabled = true;
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
+});
+
+it("reserves the configured directory only when checking managed paths", () => {
+  expect(isReservedSyncPath(".custom/app.json", ".custom")).toBe(true);
+  expect(isReservedSyncPath(".custom/app.json")).toBe(false);
+  expect(isNeverSyncReservedPath(".custom/app.json")).toBe(false);
+  expect(isNeverSyncReservedPath("folder/.git/config")).toBe(true);
+  expect(() => isReservedSyncPath("note.md", "\uD800")).toThrow("Invalid Unicode in vault path");
 });
 
 it("decodes nullable conflict paths from Wasm", () => {

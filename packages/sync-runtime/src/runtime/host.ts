@@ -128,7 +128,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
   const io: RuntimeHost = {
     app: deps,
     ...localStateErrors,
-    ...socketIO(deps, () => runtime, client),
+    ...socketIO(deps, client),
     scan, push, pull,
     resolvePath,
     rules,
@@ -151,6 +151,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
       if (ownsContent) await content.dispose();
     },
   };
-  const runtime: WasmRuntime = new WasmRuntime(io, content[runtimeBudget]);
+  const runtime: WasmRuntime = new WasmRuntime(io, deps.maxBytesInFlight, deps.contentRuntime?.[runtimeBudget]);
   return runtime;
 }

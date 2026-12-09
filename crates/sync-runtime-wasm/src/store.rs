@@ -61,18 +61,32 @@ impl store::Tables for Tables {
     }
 }
 
-/// A cached blob as stores write it. A missing role defaults as before.
-fn blob_record(blob: &JsValue) -> Result<JsValue, JsValue> {
+enum Bytes {
+    Owned,
+    Borrowed,
+}
+
+fn blob_record(blob: &JsValue, bytes: Bytes) -> Result<JsValue, JsValue> {
+    if blob.is_null() || blob.is_undefined() {
+        return Err(js_sys::Error::new("Missing transaction blob").into());
+    }
     let get = |key: &str| js_sys::Reflect::get(blob, &key.into());
     let or = |value: JsValue, fallback: JsValue| {
-        if value.is_undefined() {
+        if value.is_null() || value.is_undefined() {
             fallback
         } else {
             value
         }
     };
     let record = js_sys::Object::new();
-    for key in ["blobId", "hash", "encryptedBytes", "cachedAt"] {
+    let encrypted = get("encryptedBytes")?;
+    let encrypted = match bytes {
+        Bytes::Owned => encrypted,
+        // Copy only accepted host views, directly in JS and inside the transaction.
+        Bytes::Borrowed => js_sys::Uint8Array::new(&encrypted).into(),
+    };
+    js_sys::Reflect::set(&record, &"encryptedBytes".into(), &encrypted)?;
+    for key in ["blobId", "hash", "cachedAt"] {
         js_sys::Reflect::set(&record, &key.into(), &get(key)?)?;
     }
     js_sys::Reflect::set(&record, &"role".into(), &or(get("role")?, "base".into()))?;
@@ -140,6 +154,7 @@ impl Tables {
                 blobs
                     .get(index)
                     .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?,
+                Bytes::Owned,
             )
         })
         .await
@@ -173,12 +188,12 @@ pub fn run_entry_op(
     tables: Tables,
     #[wasm_bindgen(unchecked_param_type = "import('./store/ports').EntryOp")] op: JsValue,
     #[wasm_bindgen(
-        unchecked_param_type = "(index: number) => import('./store/entry-record').BlobRecord"
+        unchecked_param_type = "readonly (import('./store/records').CachedSyncBlobRow | null)[]"
     )]
-    blob_at: js_sys::Function,
+    blobs: Array,
 ) -> Result<Promise, JsValue> {
     let (promise, decision) = tables.begin_transaction(Plan::new(decode(op)?), move |index| {
-        blob_at.call1(&JsValue::UNDEFINED, &JsValue::from_f64(index as f64))
+        blob_record(&blobs.get(index as u32), Bytes::Borrowed)
     })?;
     drop(decision.into_js_value());
     Ok(promise)

@@ -1,7 +1,7 @@
 import { localStateErrors } from "../errors";
 import type { SyncStore } from "../store/ports";
 import { runtimeBudget } from "../content/content-runtime";
-import { ByteBudget, SyncRuntime } from "../bindings.js";
+import { SyncRuntime } from "../bindings.js";
 import { socketIO } from "../scheduler/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
@@ -82,12 +82,12 @@ export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
 export function testSessionRuntime(
   { contentRuntime, ...io }: Partial<RuntimeHost> & Pick<SyncRuntimeDeps, "contentRuntime"> = {},
   app = testPlatform(),
-  client: Parameters<typeof socketIO>[2] = { openSession: unexpected },
+  client: Parameters<typeof socketIO>[1] = { openSession: unexpected },
 ): SyncRuntime {
   const runtime: SyncRuntime = new SyncRuntime({
     app,
     ...localStateErrors,
-    ...socketIO(app, () => runtime, client),
+    ...socketIO(app, client),
     rules: io.rules ?? testSelection().rules,
     scanning() {},
     pull: null,
@@ -99,6 +99,6 @@ export function testSessionRuntime(
     registerVaultEvents() {},
     async release() {},
     ...io,
-  }, (contentRuntime ?? app.contentRuntime)?.[runtimeBudget] ?? new ByteBudget(app.maxBytesInFlight));
+  }, app.maxBytesInFlight, (contentRuntime ?? app.contentRuntime)?.[runtimeBudget]);
   return runtime;
 }

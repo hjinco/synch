@@ -33,7 +33,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn connect(
         this: &Io,
-        session: RealtimeSession,
+        session: Object,
         signal: &Signal,
     ) -> Result<Option<OpeningClose>, JsValue>;
     type OpeningClose;
@@ -103,9 +103,8 @@ impl Pending {
     }
 }
 
-#[wasm_bindgen]
 #[derive(Clone)]
-pub struct RealtimeSession(Rc<Channel>);
+pub(crate) struct RealtimeSession(Rc<Channel>);
 
 struct Live {
     io: Io,
@@ -253,7 +252,7 @@ impl RealtimeSession {
             errors: io.errors(),
         }));
         let result = async {
-            if let Some(close) = io.connect(session.clone(), signal).await? {
+            if let Some(close) = io.connect(session.listeners()?, signal).await? {
                 return Err(realtime::close_error(close.code(), &close.reason())
                     .map(|fault| session.0.errors.fault(fault))
                     .unwrap_or_else(|| {
@@ -276,15 +275,40 @@ impl RealtimeSession {
     }
 }
 
-#[wasm_bindgen]
 impl RealtimeSession {
-    pub fn heartbeat(&self) -> Result<(), JsValue> {
+    // A queued JS event can outlive disconnection. Listeners must never keep
+    // the channel, its socket or the vault alive.
+    fn listeners(&self) -> Result<Object, JsValue> {
+        let listeners = Object::new();
+        macro_rules! listen {
+            ($name:literal, |$session:ident $(, $arg:ident: $ty:ty)*| $body:expr) => {{
+                let channel = Rc::downgrade(&self.0);
+                let callback = Closure::<dyn Fn($($ty),*) -> Result<(), JsValue>>::new(move |$($arg: $ty),*| {
+                    let Some(channel) = channel.upgrade() else { return Ok(()) };
+                    let $session = Self(channel);
+                    $body
+                });
+                put(&listeners, $name, &callback.into_js_value())?;
+            }};
+        }
+        listen!("receive", |s, data: JsValue| s.receive(data));
+        listen!("disconnected", |s, code: u16, reason: String| s
+            .disconnected(code, &reason));
+        listen!("failedConnection", |s| s.failed_connection());
+        listen!("close", |s| s.close());
+        listen!("heartbeat", |s| s.heartbeat());
+        listen!("timeout", |s, id: String, serial: u64| s
+            .timeout(&id, serial));
+        Ok(listeners)
+    }
+
+    fn heartbeat(&self) -> Result<(), JsValue> {
         if self.0.socket.borrow().is_err() {
             return Ok(());
         }
         self.send_request(Request::Heartbeat, &JsValue::UNDEFINED, None)
     }
-    pub fn timeout(&self, id: &str, serial: u64) -> Result<(), JsValue> {
+    fn timeout(&self, id: &str, serial: u64) -> Result<(), JsValue> {
         let request = self.0.state.borrow().expired(id, serial);
         if let Some(request) = request {
             self.failed(
@@ -294,7 +318,7 @@ impl RealtimeSession {
         }
         Ok(())
     }
-    pub fn disconnected(&self, code: u16, reason: &str) -> Result<(), JsValue> {
+    fn disconnected(&self, code: u16, reason: &str) -> Result<(), JsValue> {
         let fault = realtime::close_error(code, reason);
         let report = fault
             .as_ref()
@@ -310,23 +334,19 @@ impl RealtimeSession {
         }
         events.closed(code, reason, fault.as_ref())
     }
-    #[wasm_bindgen(js_name=failedConnection)]
-    pub fn failed_connection(&self) -> Result<(), JsValue> {
+    fn failed_connection(&self) -> Result<(), JsValue> {
         self.failed(
             self.0.errors.connection("sync websocket connection failed"),
             true,
         )
     }
-    pub fn close(&self) -> Result<(), JsValue> {
+    pub(crate) fn close(&self) -> Result<(), JsValue> {
         if let Some(live) = self.finish(&self.closed_error())? {
             live.io.disconnect();
         }
         Ok(())
     }
-    pub fn receive(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "unknown")] data: JsValue,
-    ) -> Result<(), JsValue> {
+    fn receive(&self, data: JsValue) -> Result<(), JsValue> {
         let Ok(live) = self.0.socket.borrow().clone() else {
             return Ok(());
         };

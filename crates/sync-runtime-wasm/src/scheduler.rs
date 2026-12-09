@@ -23,7 +23,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn armed(this: &Io, timer: &str) -> bool;
     #[wasm_bindgen(method)]
-    fn timer(this: &Io, timer: &str, delay: Option<f64>);
+    fn timer(this: &Io, timer: &str, delay: Option<f64>, fire: JsValue);
     #[wasm_bindgen(method, getter)]
     fn debounce(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method,getter,js_name=retryBase)]
@@ -51,6 +51,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) session: std::rc::Weak<std::cell::RefCell<Option<Run>>>,
     pub(crate) budget: crate::memory::ByteBudget,
     pub(crate) transfers: crate::transfer::BlobTransfers,
     pub(crate) resources:
@@ -107,7 +108,21 @@ impl Control for Run {
         self.io.armed(name(t))
     }
     fn timer(&self, t: Timer, delay: Option<f64>) {
-        self.io.timer(name(t), delay)
+        let fire = delay.map(|_| {
+            let session = self.session.clone();
+            Closure::<dyn Fn()>::new(move || {
+                let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
+                    return;
+                };
+                drop(start(async move {
+                    run.engine.tick(&run, t).await?;
+                    Ok(JsValue::UNDEFINED)
+                }));
+            })
+            .into_js_value()
+        });
+        self.io
+            .timer(name(t), delay, fire.unwrap_or(JsValue::UNDEFINED))
     }
     fn debounce(&self) -> Option<f64> {
         self.io.debounce()
@@ -310,18 +325,5 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
         self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
-    pub fn tick(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./scheduler/contracts').Timer")]
-        timer: JsValue,
-    ) -> Result<Promise, JsValue> {
-        let timer = decode(timer)?;
-        let r = self.run()?;
-        Ok(start(async move {
-            r.engine.tick(&r, timer).await?;
-            Ok(JsValue::UNDEFINED)
-        }))
     }
 }

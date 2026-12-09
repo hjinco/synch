@@ -31,3 +31,23 @@ it("admits the next file after a read fails at the memory limit", async () => {
   await expect(failed).rejects.toBe(error);
   await expect(next).resolves.toEqual(expect.any(String));
 });
+
+it("isolates equal limits and keeps a borrowed budget usable after one host closes", async () => {
+  const shared = createBytesInFlightBudget(1);
+  const first = createTestContentRuntime({ byteBudget: shared });
+  const second = createTestContentRuntime({ byteBudget: shared });
+  const independent = createTestContentRuntime({ maxBytesInFlight: 1 });
+  const release = await holdFileRead(first);
+  const read = vi.fn(async () => new Uint8Array(1));
+  const queued = first.hashFile("queued.bin", 1, read);
+  try {
+    await second.dispose();
+    await independent.hashFile("other.bin", 1, async () => new Uint8Array(1));
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    await release();
+  }
+  await expect(queued).resolves.toEqual(expect.any(String));
+  expect(read).toHaveBeenCalledOnce();
+  shared.dispose();
+});

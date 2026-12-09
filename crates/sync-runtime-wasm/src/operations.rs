@@ -43,11 +43,18 @@ extern "C" {
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(constructor)]
-    pub fn new(io: crate::connection::Io, budget: &crate::memory::ByteBudget) -> Self {
+    pub fn new(
+        io: crate::connection::Io,
+        limit: Option<f64>,
+        shared: Option<crate::memory::SharedBudget>,
+    ) -> Result<Self, JsValue> {
+        let budget = crate::memory::ByteBudget::open(limit, shared)?;
         let app = io.app();
         let engine = Rc::new(Engine::default());
+        let session = Rc::new(RefCell::new(None));
         let run = Run {
-            budget: budget.clone(),
+            session: Rc::downgrade(&session),
+            budget,
             transfers: Default::default(),
             resources: Default::default(),
             connections: Default::default(),
@@ -55,11 +62,12 @@ impl SyncRuntime {
             app,
             io,
         };
-        Self {
+        session.replace(Some(run));
+        Ok(Self {
             engine,
-            session: Rc::new(RefCell::new(Some(run))),
+            session,
             disposal: RefCell::default(),
-        }
+        })
     }
 
     #[wasm_bindgen(js_name=setStore)]
