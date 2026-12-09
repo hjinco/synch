@@ -269,3 +269,16 @@ impl SyncRuntime {
         self.run()?.current_rules()
     }
 }
+
+impl sync_runtime::SessionStore for Store {
+    type Error = JsValue;
+    fn missing() -> JsValue {
+        js_sys::Error::new("Sync store is not initialized.").into()
+    }
+    fn deferred(&self) -> bool {
+        self.deferred_files().is_some()
+    }
+    async fn cursor(&self) -> Result<u64, JsValue> {
+        self.cursor().await
+    }
+}

@@ -1,39 +1,9 @@
 mod config_restore;
 use super::*;
-use crate::{
-    local_fixture::Result,
-    rules::{ConfigRules, FileRules},
-};
+use crate::{local_fixture::Result, test_support::rules};
 use futures_util::FutureExt;
 
 const PATH: &str = ".obsidian/app.json";
-
-fn rules(enabled: bool) -> PathRules {
-    PathRules {
-        config_dir: ".obsidian".into(),
-        file_rules: FileRules {
-            include_images: false,
-            include_audio: false,
-            include_videos: false,
-            include_pdf: false,
-            include_other_files: false,
-            excluded_folders: vec![],
-            included_hidden_folders: vec![],
-        },
-        vault_config_rules: ConfigRules {
-            enabled,
-            main_settings: true,
-            appearance: false,
-            themes_and_snippets: true,
-            hotkeys: false,
-            core_plugin_list: false,
-            core_plugin_data: false,
-            community_plugin_list: false,
-            community_plugin_files: false,
-            community_plugin_data: false,
-        },
-    }
-}
 
 #[derive(Default)]
 struct Host {

@@ -1,4 +1,3 @@
-import { pushNow } from "../test-support/scheduler";
 import { testScan, testPull, type PullDeps, testPush } from "../test-support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -656,45 +655,6 @@ describe("local edits overlapping remote sync", () => {
     await expectMerged(test);
   });
 
-  it("rebases a newer edit when an earlier push acknowledgement arrives", async () => {
-    const test = await fixture();
-    await test.recordEdit();
-    const sent = createDeferred();
-    const release = createDeferred();
-    const session = createPushSession(async (mutation) => {
-      sent.resolve();
-      await release.promise;
-      return { cursor: 90, entryId: mutation.entryId, revision: 3 };
-    });
-    const push = testPush({
-      ...test.deps, getSyncToken: async () => createToken(), fileReader: test.adapter,
-      onFileSyncCompleted: () => loop.stopAutoSync(),
-      blobClient: { async uploadBlob() {} },
-    });
-    const onError = vi.fn();
-    const loop = push.openLoop(session, { onError });
-    const newer = "Title\n\nnewest local line\n";
-    try {
-      await loop.startAutoSync();
-      const pushing = pushNow(loop);
-      try {
-        await sent.promise;
-        await test.recordEdit(newer);
-      } finally {
-        release.resolve();
-        await pushing;
-      }
-      expect(onError).not.toHaveBeenCalled();
-    } finally {
-      await loop.dispose();
-    }
-    const pending = await test.store.getDirtyEntryMutation("note");
-    expect(pending).toMatchObject({ baseRevision: 3, hash: await hashText(newer) });
-    expect(test.adapter.text("note.md")).toBe(newer);
-    await expect(decryptSyncMetadata(TEST_VAULT_KEY, pending!.encryptedMetadata, {
-      entryId: "note", revision: 4, op: "upsert", blobId: pending!.blobId,
-    })).resolves.toEqual({ path: "note.md", hash: await hashText(newer) });
-  });
   it("orders rename and delete even when the destination has no owner yet", async () => {
     const test = await fixture();
     const saving = createDeferred();

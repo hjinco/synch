@@ -114,13 +114,19 @@ fn rejects_the_whole_batch_without_its_required_base() {
         Err("Dirty entry b requires cached base blob base.".into())
     );
     assert!(store.entries.borrow().is_empty());
-    store.blobs.insert("base".into(), Some("other".into()));
+    store
+        .blobs
+        .get_mut()
+        .insert("base".into(), Some("other".into()));
     assert!(apply(&store, batch.clone()).is_err());
-    store.blobs.insert("base".into(), Some("base-hash".into()));
+    store
+        .blobs
+        .get_mut()
+        .insert("base".into(), Some("base-hash".into()));
     apply(&store, batch).unwrap();
     assert_eq!(store.entries.borrow().len(), 2);
     let dirty = json!({"markDirty": {"mutation": mutation("c"), "requireBaseBlob": true}});
-    store.blobs.clear();
+    store.blobs.get_mut().clear();
     assert!(apply(&store, dirty).is_err());
 }
 

@@ -15,7 +15,7 @@ use super::*;
 pub(crate) struct Memory {
     pub(super) entries: RefCell<BTreeMap<String, Record>>,
     /// Cached blob hashes that operations requiring a base blob check.
-    pub(crate) blobs: BTreeMap<String, Option<String>>,
+    pub(crate) blobs: RefCell<BTreeMap<String, Option<String>>>,
     pub(super) progress: RefCell<Progress>,
 }
 
@@ -70,6 +70,15 @@ impl Tables for Memory {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, String> {
+        self.transact_with(plan, |_| {})
+    }
+}
+impl Memory {
+    pub(crate) fn transact_with(
+        &self,
+        plan: Plan,
+        cache: impl FnOnce(&[usize]),
+    ) -> Result<bool, String> {
         let reads = plan.reads();
         let mut entries = self.entries.borrow().clone();
         let rows = reads
@@ -80,7 +89,7 @@ impl Tables for Memory {
         let blobs = reads
             .blobs
             .iter()
-            .map(|id| self.blobs.get(id).cloned().flatten())
+            .map(|id| self.blobs.borrow().get(id).cloned().flatten())
             .collect();
         let Some(writes) = plan.decide(rows, blobs)? else {
             return Ok(false);
@@ -102,6 +111,7 @@ impl Tables for Memory {
             }
             entries.insert(row.entry_id.clone(), row);
         }
+        cache(&writes.blobs);
         *self.entries.borrow_mut() = entries;
         self.progress.borrow_mut().add(writes.progress);
         Ok(true)

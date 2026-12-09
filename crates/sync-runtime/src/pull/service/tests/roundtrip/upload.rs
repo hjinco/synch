@@ -1,0 +1,251 @@
+use super::*;
+use push::payload::{Host, Uploaded};
+pub(super) struct Session<'a> {
+    pub device: &'a Device,
+    pub writer: &'a Disk,
+    pub state: coordinator::Coordinator,
+    pub vault: String,
+    pub policy: operations::FileOperation<&'a Device>,
+}
+impl sync_platform::Content for &Device {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    type Reservation = ();
+    type Transfer = ();
+    fn retain(&self, _: &(), _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn release(&self, _: &()) {}
+    async fn read(&self, p: &str) -> Result<Vec<u8>> {
+        Ok(self.disk().files.borrow()[p].clone())
+    }
+    async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        Ok((disk::hash(&b), b))
+    }
+    async fn begin(&self, _: &(), _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) {}
+}
+impl Host for &Device {
+    type Crypto = TestCrypto;
+    fn invalid(m: &str) -> String {
+        m.into()
+    }
+    fn cipher(&self) -> &Cipher<TestCrypto> {
+        &self.disk().identity.as_ref().unwrap().cipher
+    }
+    async fn reserve(&self, _: f64) -> Result<()> {
+        Ok(())
+    }
+    type Reader = ();
+    async fn reader(&self, _: f64) -> Result<Option<((), f64)>> {
+        Ok(None)
+    }
+    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
+        unreachable!()
+    }
+    async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
+        unreachable!()
+    }
+    fn observe(&self, _: &(), _: f64) {}
+    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &()) -> Result<Uploaded> {
+        self.remote.uploads.set(self.remote.uploads.get() + 1);
+        self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
+        Ok(Uploaded::Ready)
+    }
+    fn retained(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn retain_blob(&self, _: &str, _: &str, _: &Vec<u8>) {}
+}
+impl push::storage::Backend for Disk {
+    type Bytes = Vec<u8>;
+    async fn commit_push(
+        &self,
+        batch: Vec<store::PushWrite>,
+        blobs: &[Option<push::storage::MergeBase<Vec<u8>>>],
+    ) -> Result<bool> {
+        self.tables
+            .transact_with(store::Plan::new(Op::CommitPush(batch)), |indices| {
+                for &i in indices {
+                    let base = blobs[i].as_ref().unwrap();
+                    self.tables
+                        .blobs
+                        .borrow_mut()
+                        .insert(base.blob_id.clone(), Some(base.hash.clone()));
+                    self.identity
+                        .as_ref()
+                        .unwrap()
+                        .bases
+                        .borrow_mut()
+                        .insert(base.blob_id.clone(), base.bytes.clone());
+                }
+            })
+    }
+    type Error = String;
+    fn invalid(m: &str) -> String {
+        m.into()
+    }
+    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        store::query(&self.tables, q).await
+    }
+    async fn run(&self, op: Op) -> Result<bool> {
+        store::run(&self.tables, op).await
+    }
+}
+impl coordinator::Store for Disk {
+    type Error = String;
+    async fn owner(&self, p: &str) -> Result<Option<String>> {
+        Ok(
+            store::query::<_, Option<crate::mutation::Row>>(&self.tables, Query::EntryAt(p.into()))
+                .await?
+                .map(|r| r.entry_id),
+        )
+    }
+    async fn path(&self, id: &str) -> Result<Option<String>> {
+        Ok(
+            store::query::<_, Option<crate::mutation::Row>>(&self.tables, Query::Entry(id.into()))
+                .await?
+                .and_then(|r| r.path),
+        )
+    }
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    fn changed(&self, e: &String) -> bool {
+        e == "stale"
+    }
+}
+impl workspace::Files for Disk {
+    type Error = String;
+    fn device(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn excluded(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn hidden(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(a == b)
+    }
+    async fn lookup(&self, p: &str) -> Result<workspace::Presence> {
+        let present = self.files.borrow().contains_key(p);
+        Ok(workspace::Presence {
+            present,
+            owner: store::query(&self.tables, Query::LocalAt(p.into())).await?,
+        })
+    }
+    async fn copy(&self, _: &str) -> Result<String> {
+        unreachable!()
+    }
+    fn conflict(&self, _: &str, _: crate::Operation, _: &str, _: Option<&str>) -> Result<()> {
+        unreachable!()
+    }
+    fn rejected(&self, _: usize) -> String {
+        "rejected".into()
+    }
+}
+type File<'a> = adapter::File<&'a Device>;
+impl<'a> adapter::Host for Session<'a> {
+    type Error = String;
+    type Uploads = &'a Device;
+    type Store = Disk;
+    type Owners = Disk;
+    type Files = Disk;
+    type Writer = &'a Disk;
+    fn workspace(&self) -> workspace::Workspace<'_, Disk, Disk, Disk, Self::Writer> {
+        workspace::Workspace {
+            writer: &self.writer,
+            state: &self.state,
+            owners: self.writer,
+            store: self.writer,
+            files: self.writer,
+            limit: 1_000_000,
+        }
+    }
+    fn uploads(&self) -> &&'a Device {
+        &self.device
+    }
+    fn tracking(&self) -> &push::uploads::Uploads {
+        &self.device.engine.core.uploads
+    }
+    fn vault(&self) -> &str {
+        &self.vault
+    }
+    fn check_hidden(&self) -> bool {
+        false
+    }
+    async fn stat(&self, p: &str) -> Result<Option<Stat>> {
+        Ok(self.writer.stat_for(p))
+    }
+    async fn file_size(&self, _: &str) -> Result<Option<f64>> {
+        Ok(None)
+    }
+    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
+        Ok(())
+    }
+    fn started(&self, _: &File<'a>) -> Result<()> {
+        Ok(())
+    }
+    fn failed(&self, _: &File<'a>, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn completed(&self, _: &File<'a>, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn interrupted(&self) -> bool {
+        self.device.interrupted.get()
+    }
+    fn memory_waiting(&self) -> bool {
+        false
+    }
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
+        Ok(vec![false; ids.len()])
+    }
+    fn delay(&self, _: u32) -> futures_util::future::LocalBoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    async fn reconcile(&self) -> Result<()> {
+        self.device.scan().await
+    }
+    async fn checkpoint(&self, c: u64) -> Result<()> {
+        self.device.vault.checkpoint(c).await
+    }
+    fn stalled(&self) -> String {
+        "stalled".into()
+    }
+    async fn start_commit(&self, _: &[()]) -> Result<()> {
+        Ok(())
+    }
+    fn check_upload(&self, p: &str) -> Result<()> {
+        self.policy.upload(p)
+    }
+    async fn send(
+        &self,
+        rows: Vec<Value>,
+        dispatch: workspace::Dispatch,
+    ) -> Result<Vec<push::commit::Reply>> {
+        self.policy.check("push")?;
+        dispatch
+            .send(self.writer, async || {
+                let remote = &self.device.remote;
+                let replies = rows
+                    .into_iter()
+                    .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
+                    .collect();
+                remote.reply.wait().await;
+                if remote.lose_reply.replace(false) {
+                    return Err("reply lost".into());
+                }
+                Ok(replies)
+            })
+            .await
+    }
+    fn forget(&self, _: &str) {}
+    async fn progress(&self, _: crate::pull::Progress) -> Result<()> {
+        Ok(())
+    }
+}

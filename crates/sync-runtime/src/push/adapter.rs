@@ -1,0 +1,418 @@
+//! Shared push drain. Hosts supply storage, transport, timers and notifications.
+use super::{
+    Candidate,
+    acceptance::{self, Acknowledgement, ApplyError},
+    commit,
+    payload::{self, Host as _, Upload as Content},
+    ports::{MetadataContext, MetadataCrypto},
+    prepare,
+    service::*,
+    storage::{Backend, BatchStore, MergeBase},
+    uploads::Uploads,
+    workspace::*,
+};
+use crate::{local::Stat, mutation::Writer, store::Query};
+use serde_json::Value;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
+use sync_platform::Content as _;
+
+pub(crate) struct Drain<H>(pub H);
+type Item<H> = Rc<File<<H as Host>::Uploads>>;
+type Transfer<H> = <<H as Host>::Uploads as sync_platform::Content>::Transfer;
+
+/// Platform resources for one push. File buffers stay in the host byte type.
+#[allow(async_fn_in_trait)]
+pub trait Host: Sized {
+    type Error;
+    type Uploads: payload::Host<Error = Self::Error> + Clone;
+    type Store: Backend<Error = Self::Error, Bytes = <Self::Uploads as sync_platform::Content>::Bytes>;
+    type Owners: crate::coordinator::Store<Error = Self::Error>;
+    type Files: Files<Error = Self::Error>;
+    type Writer: Writer<Error = Self::Error>;
+    fn workspace(&self) -> Workspace<'_, Self::Store, Self::Owners, Self::Files, Self::Writer>;
+    fn uploads(&self) -> &Self::Uploads;
+    fn tracking(&self) -> &Uploads;
+    fn vault(&self) -> &str;
+    fn check_hidden(&self) -> bool;
+    async fn stat(&self, path: &str) -> Result<Option<Stat>, Self::Error>;
+    async fn file_size(&self, path: &str) -> Result<Option<f64>, Self::Error>;
+    fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer<Self>, Self::Error>;
+    fn started(&self, file: &File<Self::Uploads>) -> Result<(), Self::Error>;
+    fn failed(&self, file: &File<Self::Uploads>, reason: &str) -> Result<(), Self::Error>;
+    fn completed(&self, file: &File<Self::Uploads>, revision: u64) -> Result<(), Self::Error>;
+    fn interrupted(&self) -> bool;
+    fn memory_waiting(&self) -> bool;
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
+    fn delay(&self, ms: u32) -> futures_util::future::LocalBoxFuture<'_, ()>;
+    async fn reconcile(&self) -> Result<(), Self::Error>;
+    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+    fn stalled(&self) -> Self::Error;
+    async fn start_commit(&self, transfers: &[Transfer<Self>]) -> Result<(), Self::Error>;
+    fn check_upload(&self, path: &str) -> Result<(), Self::Error>;
+    async fn send(
+        &self,
+        payload: Vec<Value>,
+        dispatch: Dispatch,
+    ) -> Result<Vec<commit::Reply>, Self::Error>;
+    fn forget(&self, id: &str);
+
+    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
+}
+pub struct File<U: payload::Host> {
+    /// The stored mutation. The commit payload copies its exact values.
+    row: Value,
+    input: OnceCell<prepare::Input>,
+    /// The plaintext size known before reading, from a stat or the entry.
+    plaintext_bytes: RefCell<Option<f64>>,
+    upload: RefCell<Option<Rc<Content<U>>>>,
+}
+impl<U: payload::Host> File<U> {
+    fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, U::Error> {
+        T::deserialize(v).map_err(|_| U::invalid("Invalid push entry data"))
+    }
+    fn candidate(row: Value) -> Result<(Candidate, Rc<Self>), U::Error> {
+        let entry_id = Self::decode(&row["entryId"])?;
+        let blocked = row["status"].as_str() == Some("blocked");
+        Ok((
+            Candidate { entry_id, blocked },
+            Rc::new(Self {
+                row,
+                input: OnceCell::new(),
+                plaintext_bytes: RefCell::default(),
+                upload: RefCell::default(),
+            }),
+        ))
+    }
+
+    fn input(&self) -> Result<&prepare::Input, U::Error> {
+        self.input
+            .get()
+            .ok_or_else(|| U::invalid("Missing authenticated push metadata"))
+    }
+
+    pub fn op(&self) -> &Value {
+        &self.row["op"]
+    }
+    /// Diagnostics name the file only after its metadata is authenticated.
+    pub fn path(&self) -> &str {
+        self.input
+            .get()
+            .map_or("<unavailable>", |input| input.path())
+    }
+
+    fn upload(&self) -> Option<Rc<Content<U>>> {
+        self.upload.borrow().clone()
+    }
+
+    fn payload(&self) -> Value {
+        let mut payload = serde_json::Map::new();
+        for key in [
+            "mutationId",
+            "entryId",
+            "op",
+            "baseRevision",
+            "blobId",
+            "encryptedMetadata",
+        ] {
+            payload.insert(
+                key.into(),
+                self.row.get(key).cloned().unwrap_or(Value::Null),
+            );
+        }
+        Value::Object(payload)
+    }
+}
+
+impl<H: Host> Upload for Drain<H> {
+    type File = Item<H>;
+    type Error = H::Error;
+    fn invalid(message: &str) -> H::Error {
+        H::Uploads::invalid(message)
+    }
+    async fn authenticate(&self, file: &Item<H>) -> Result<(), H::Error> {
+        let pending: crate::mutation::Pending = File::<H::Uploads>::decode(&file.row)?;
+        let context = pending
+            .context()
+            .ok_or_else(|| Self::invalid("Invalid pending revision"))?;
+        let metadata = self
+            .0
+            .uploads()
+            .cipher()
+            .decrypt_metadata(&pending.encrypted_metadata, &context)
+            .await
+            .map_err(crypto_error::<H::Uploads>)?;
+        let input = prepare::Input::new(
+            File::<H::Uploads>::decode(&file.row)?,
+            metadata.path,
+            metadata.hash,
+        );
+        file.input
+            .set(input)
+            .map_err(|_| Self::invalid("Push file opened twice"))
+    }
+    fn mutation_id(&self, file: &Item<H>) -> Result<String, H::Error> {
+        File::<H::Uploads>::decode(&file.row["mutationId"])
+    }
+    async fn open(&self, file: &Item<H>) -> Result<Open, H::Error> {
+        self.0.started(file)?;
+        self.0
+            .workspace()
+            .open(file.input()?, self.0.check_hidden())
+            .await
+    }
+    async fn size(&self, file: &Item<H>) -> Result<Option<u64>, H::Error> {
+        let input = file.input()?;
+        let path = input.path();
+        let stat: Option<Stat> = self.0.stat(path).await?;
+        let plaintext = match &stat {
+            Some(stat) => Some(stat.size),
+            None => match self.0.file_size(path).await? {
+                Some(size) => Some(size),
+                None => self
+                    .0
+                    .workspace()
+                    .store
+                    .entry(input.entry_id())
+                    .await?
+                    .and_then(|row| row.local_size),
+            },
+        };
+        *file.plaintext_bytes.borrow_mut() = plaintext;
+        let Some(stat) = stat else {
+            return Ok(None);
+        };
+        let stored = payload::sizes(stat.size).stored_bytes;
+        self.0.workspace().oversized(input, stat, stored).await
+    }
+    async fn block(&self, file: &Item<H>, bytes: Option<u64>) -> Result<(), H::Error> {
+        self.0
+            .workspace()
+            .block(file.input()?.request(), bytes)
+            .await
+    }
+    async fn stage(&self, file: &Item<H>, reuse: bool, retain: bool) -> Result<Staged, H::Error> {
+        let input = file.input()?;
+        let missing = || Self::invalid("Missing upload identity");
+        let blob = input.blob_id().ok_or_else(missing)?;
+        let hash = input.hash().ok_or_else(missing)?;
+        let metadata: String = File::<H::Uploads>::decode(&file.row["encryptedMetadata"])?;
+        let plaintext_bytes = *file.plaintext_bytes.borrow();
+        let transfer = self.0.transfer(input.path(), plaintext_bytes)?;
+        let request = payload::Request {
+            path: input.path(),
+            blob_id: blob,
+            hash,
+            metadata: &metadata,
+            plaintext_bytes,
+            limit: self.0.workspace().limit,
+        };
+        let upload = Rc::new(Content::reserve(self.0.uploads().clone(), request, transfer).await?);
+        *file.upload.borrow_mut() = Some(upload.clone());
+        let staged = self
+            .0
+            .tracking()
+            .stage(upload.as_ref(), self.0.vault(), blob, reuse, retain);
+        self.0
+            .workspace()
+            .stage(input, staged, || self.release(file))
+            .await
+    }
+    fn failed(&self, file: &Item<H>, reason: &str) -> Result<(), H::Error> {
+        self.0.failed(file, reason)
+    }
+    fn release(&self, file: &Item<H>) {
+        if let Some(upload) = file.upload.borrow_mut().take() {
+            upload.release();
+        }
+    }
+}
+
+impl<H: Host> QueueIo for Drain<H> {
+    fn interrupted(&self) -> Result<bool, H::Error> {
+        Ok(self.0.interrupted())
+    }
+    fn memory_waiting(&self) -> Result<bool, H::Error> {
+        Ok(self.0.memory_waiting())
+    }
+    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, H::Error> {
+        self.0.markers(ids).await
+    }
+    async fn pending(&self, id: &str) -> Result<Option<(Candidate, Item<H>)>, H::Error> {
+        let row: Option<Value> = self
+            .0
+            .workspace()
+            .store
+            .query(Query::Dirty(id.into()))
+            .await?;
+        row.map(File::candidate).transpose()
+    }
+    async fn page(
+        &self,
+        ids: Vec<String>,
+        limit: usize,
+    ) -> Result<Vec<(Candidate, Item<H>)>, H::Error> {
+        let limit = Some(u32::try_from(limit).unwrap_or(u32::MAX));
+        let rows: Vec<Value> = self
+            .0
+            .workspace()
+            .store
+            .query(Query::Pending {
+                limit,
+                exclude: ids,
+            })
+            .await?;
+        rows.into_iter().map(File::candidate).collect()
+    }
+    fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
+        self.0.delay(ms)
+    }
+    async fn reconcile(&self) -> Result<(), H::Error> {
+        self.0.reconcile().await
+    }
+    async fn still_pending(&self, file: &Item<H>) -> Result<bool, H::Error> {
+        Ok(self
+            .0
+            .workspace()
+            .store
+            .current(file.input()?.request())
+            .await?
+            .is_some())
+    }
+    async fn checkpoint(&self, cursor: u64) -> Result<(), H::Error> {
+        self.0.checkpoint(cursor).await
+    }
+    fn stalled(&self) -> H::Error {
+        self.0.stalled()
+    }
+}
+
+impl<H: Host> Commit for Drain<H> {
+    type Verification = Dispatch;
+    async fn verify(
+        &self,
+        files: &[Item<H>],
+    ) -> Result<(Vec<Option<Deferral>>, Dispatch), H::Error> {
+        let transfers: Vec<_> = files
+            .iter()
+            .filter_map(|file| file.upload())
+            .map(|upload| upload.transfer.clone())
+            .collect();
+        self.0.start_commit(&transfers).await?;
+        let inputs = files
+            .iter()
+            .map(|f| f.input())
+            .collect::<Result<Vec<_>, _>>()?;
+        self.0.workspace().verify(&inputs).await
+    }
+    async fn send(
+        &self,
+        files: &[Item<H>],
+        dispatch: Dispatch,
+    ) -> Result<Vec<commit::Reply>, H::Error> {
+        for file in files {
+            self.0.check_upload(file.input()?.path())?;
+        }
+        self.0
+            .send(files.iter().map(|f| f.payload()).collect(), dispatch)
+            .await
+    }
+    fn forget(&self, id: &str) -> Result<(), H::Error> {
+        self.0.tracking().forget(self.0.vault(), id);
+        self.0.forget(id);
+        Ok(())
+    }
+    fn end_transfer(&self, file: &Item<H>, accepted: bool) -> Result<(), H::Error> {
+        if let Some(upload) = file.upload() {
+            self.0.uploads().end(&upload.transfer, "commit", accepted);
+        }
+        Ok(())
+    }
+    fn completed(&self, file: &Item<H>, revision: u64) -> Result<(), H::Error> {
+        self.0.completed(file, revision)
+    }
+    async fn persist(&self, accepted: &[(Item<H>, u64)]) -> Result<(), H::Error> {
+        let workspace = self.0.workspace();
+        let mut rows = Vec::with_capacity(accepted.len());
+        let mut blobs = Vec::with_capacity(accepted.len());
+        for (file, revision) in accepted {
+            let now = workspace.writer.now();
+            let input = file.input()?;
+            rows.push(Acknowledgement::new(input, *revision, now as u64));
+            blobs.push(
+                match (
+                    file.upload().and_then(|u| u.ciphertext()),
+                    input.blob_id(),
+                    input.hash(),
+                ) {
+                    (Some(bytes), Some(blob), Some(hash)) => Some(MergeBase {
+                        blob_id: blob.into(),
+                        hash: hash.into(),
+                        entry_id: input.entry_id().into(),
+                        bytes,
+                        cached_at: now,
+                    }),
+                    _ => None,
+                },
+            );
+        }
+        let store = BatchStore {
+            tables: workspace.store,
+            blobs,
+        };
+        acceptance::apply_accepted(
+            workspace.state,
+            workspace.owners,
+            &store,
+            &Metadata(self.0.uploads()),
+            &rows,
+        )
+        .await
+        .map_err(|error| match error {
+            ApplyError::Dependency(e) => e,
+            ApplyError::Invalid(m) => Self::invalid(m),
+            ApplyError::SnapshotConflict => {
+                Self::invalid("Accepted push batch changed while applying; retry limit exceeded.")
+            }
+        })
+    }
+    async fn repair(
+        &self,
+        file: &Item<H>,
+        reply: usize,
+        action: commit::Action,
+    ) -> Result<bool, H::Error> {
+        self.0
+            .workspace()
+            .repair(file.input()?, reply, action)
+            .await
+    }
+    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), H::Error> {
+        self.0.progress(snapshot).await
+    }
+}
+
+fn crypto_error<U: payload::Host>(error: crate::crypto::Error<U::Error>) -> U::Error {
+    match error {
+        crate::crypto::Error::Host(e) => e,
+        crate::crypto::Error::Format(m) => U::invalid(&m),
+    }
+}
+struct Metadata<'a, U>(&'a U);
+impl<U: payload::Host> MetadataCrypto for Metadata<'_, U> {
+    type Error = U::Error;
+    async fn rebind(
+        &self,
+        envelope: &str,
+        from: &MetadataContext,
+        to: &MetadataContext,
+    ) -> Result<String, U::Error> {
+        self.0
+            .cipher()
+            .rebind_metadata(envelope, &from.context(), &to.context())
+            .await
+            .map_err(crypto_error::<U>)
+    }
+}

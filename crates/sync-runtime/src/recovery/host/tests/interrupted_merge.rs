@@ -11,6 +11,7 @@ fn interrupted_merge(length: usize) -> Journals<Fake> {
     intent.mutation.hash = sha256(MERGED.as_bytes());
     host.tables
         .blobs
+        .get_mut()
         .insert("remote".into(), Some(intent.mutation.base_hash.clone()));
     crate::store::fixture::apply(&host.tables, json!({"reconcile":[{
         "entryId":"note",

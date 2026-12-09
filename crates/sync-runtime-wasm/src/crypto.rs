@@ -10,7 +10,7 @@ use sync_runtime::{
     crypto::{self, Cipher},
     mutation::Context,
     pull::Metadata,
-    push::ports::{MetadataContext, MetadataCrypto, MetadataReader},
+    push::ports::{MetadataContext, MetadataReader},
 };
 use wasm_bindgen::prelude::*;
 
@@ -90,17 +90,5 @@ impl MetadataReader for SyncCipher {
     type Error = JsValue;
     async fn path(&self, envelope: &str, context: &MetadataContext) -> Result<String, JsValue> {
         Ok(self.open(envelope, &context.context()).await?.path)
-    }
-}
-
-impl MetadataCrypto for SyncCipher {
-    type Error = JsValue;
-    async fn rebind(
-        &self,
-        envelope: &str,
-        from: &MetadataContext,
-        to: &MetadataContext,
-    ) -> Result<String, JsValue> {
-        SyncCipher::rebind(self, envelope, &from.context(), &to.context()).await
     }
 }

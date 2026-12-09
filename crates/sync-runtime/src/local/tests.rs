@@ -94,7 +94,10 @@ impl Events for Store {
 impl Store {
     fn seed(&mut self, id: &str, path: &str) {
         let blob = format!("blob-{id}");
-        self.tables.blobs.insert(blob.clone(), Some("same".into()));
+        self.tables
+            .blobs
+            .get_mut()
+            .insert(blob.clone(), Some("same".into()));
         apply(
             &self.tables,
             json!({"upsert":{"entry":{
@@ -258,7 +261,7 @@ fn only_local_text_edits_require_a_cached_base() {
         ("new.md", false, true),
     ] {
         let mut s = synced();
-        s.tables.blobs.clear();
+        s.tables.blobs.get_mut().clear();
         let before = s.state("a");
         let result = run(
             &s,

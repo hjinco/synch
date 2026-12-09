@@ -178,13 +178,8 @@ impl Run {
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
         self.activity(ActivityKind::Pull, async |activity| {
-            let state = self.state()?;
-            let store = self.store()?;
             self.engine
-                .core
-                .pull(self, state, mode, || {
-                    self.open_pull(store, session, activity)
-                })
+                .pull(self, mode, |store| self.open_pull(store, session, activity))
                 .await
         })
         .await

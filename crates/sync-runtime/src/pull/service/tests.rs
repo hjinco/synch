@@ -4,6 +4,7 @@ mod failures;
 mod paths;
 mod recovery;
 mod replica;
+mod roundtrip;
 use crate::store::{self, Query};
 use disk::Disk;
 
@@ -20,6 +21,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 struct Vault {
+    remote: Option<std::rc::Rc<roundtrip::Remote>>,
     pages: RefCell<VecDeque<Result<Page>>>,
     requests: RefCell<Vec<Value>>,
     cursor: Cell<u64>,
@@ -252,6 +254,9 @@ impl Listing for Vault {
     }
     async fn list(&self, r: &Request) -> Result<Page> {
         self.requests.borrow_mut().push(json!(r));
+        if let Some(remote) = &self.remote {
+            return Ok(remote.list(r));
+        }
         if r.after.is_some() {
             self.next_page.wait().await
         }
@@ -332,6 +337,17 @@ impl Listing for Vault {
 }
 impl Workspace for Vault {
     async fn pending_metadata(&self, p: &Pending) -> Result<Metadata> {
+        if let Some(payloads) = &self.encrypted {
+            return payloads
+                .host
+                .cipher
+                .decrypt_metadata(
+                    &p.encrypted_metadata,
+                    &p.context().ok_or("invalid revision")?,
+                )
+                .await
+                .map_err(|e| format!("{e:?}"));
+        }
         Ok(Metadata {
             path: p.encrypted_metadata.clone(),
             hash: self.disk.tables.get(&p.entry_id).unwrap().pending_hash,

@@ -558,6 +558,7 @@ fn a_merge_is_marked_installed_before_its_upload_is_committed() {
     let mut host = Fake::new(&[]);
     host.tables
         .blobs
+        .get_mut()
         .insert("remote".into(), Some("remote-hash".into()));
     let io = Replaying::Merge(MergeReplay::new(&host, (), merge_intent(), None));
 

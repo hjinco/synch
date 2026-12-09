@@ -14,6 +14,7 @@ pub(super) fn hash(bytes: &[u8]) -> String {
 #[derive(Default)]
 pub(super) struct Disk {
     pub tables: Memory,
+    pub identity: Option<roundtrip::Identity>,
     next: Cell<usize>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
@@ -286,7 +287,7 @@ impl Apply for Disk {
     }
 }
 
-// Use the same path-as-metadata representation as the test listing and pending rows.
+// Scripted listings use paths as metadata. Paired devices seal actual metadata.
 impl crate::mutation::Writer for &Disk {
     type Error = String;
     fn invalid(message: &str) -> String {
@@ -294,7 +295,8 @@ impl crate::mutation::Writer for &Disk {
     }
     fn uuid(&self) -> Result<String> {
         self.next.set(self.next.get() + 1);
-        Ok(format!("observed-{}", self.next.get()))
+        let prefix = self.identity.as_ref().map_or("observed", |i| i.name);
+        Ok(format!("{prefix}-{}", self.next.get()))
     }
     fn now(&self) -> f64 {
         3.
@@ -302,9 +304,22 @@ impl crate::mutation::Writer for &Disk {
     async fn encrypt(
         &self,
         path: &str,
-        _: Option<&str>,
-        _: crate::mutation::Context<'_>,
+        hash: Option<&str>,
+        context: crate::mutation::Context<'_>,
     ) -> Result<String> {
+        if let Some(i) = &self.identity {
+            return i
+                .cipher
+                .encrypt_metadata(
+                    &Metadata {
+                        path: path.into(),
+                        hash: hash.map(str::to_owned),
+                    },
+                    &context,
+                )
+                .await
+                .map_err(|e| format!("{e:?}"));
+        }
         Ok(path.into())
     }
 }
@@ -313,6 +328,17 @@ impl crate::local::Paths for &Disk {
         Ok(a == b)
     }
     async fn decrypt(&self, p: &crate::mutation::Pending) -> Result<String> {
+        if let Some(i) = &self.identity {
+            return i
+                .cipher
+                .decrypt_metadata(
+                    &p.encrypted_metadata,
+                    &p.context().ok_or("invalid revision")?,
+                )
+                .await
+                .map(|m| m.path)
+                .map_err(|e| format!("{e:?}"));
+        }
         Ok(p.encrypted_metadata.clone())
     }
 }

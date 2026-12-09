@@ -1,4 +1,3 @@
-mod acceptance;
 mod blocked;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};

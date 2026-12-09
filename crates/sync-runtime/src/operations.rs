@@ -5,13 +5,7 @@ mod selection;
 pub use execution::{FileHost, FileOperation, SessionResources};
 pub use selection::FileSelection;
 
-use crate::{
-    coordinator::Coordinator,
-    pull,
-    push::{service as push, uploads::Uploads},
-    reconcile,
-    rules::PathRules,
-};
+use crate::{coordinator::Coordinator, pull, push::uploads::Uploads, reconcile, rules::PathRules};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -51,7 +45,7 @@ impl Operations {
     pub fn invalidate(&self) {
         self.version.set(self.version.get().wrapping_add(1));
     }
-    fn scanned(&self) -> bool {
+    pub(crate) fn scanned(&self) -> bool {
         self.scanned.get() == self.version()
     }
 
@@ -160,35 +154,16 @@ impl Operations {
         Ok(())
     }
 
-    pub async fn push<R: FileHost, I: push::QueueIo<Error = R::Error> + push::Commit>(
-        &self,
-        host: &R,
-        deferred: bool,
-        priority: Vec<String>,
-        workers: Option<usize>,
-        open: impl AsyncFnOnce(FileOperation<R>) -> Result<(u64, I), R::Error>,
-    ) -> Result<push::PushReport, R::Error> {
-        let epoch = self.store_epoch();
-        self.ensure_scanned(host).await?;
-        self.check_store(host, epoch, "push")?;
-        host.recover().await?;
-        self.check_store(host, epoch, "push")?;
-        if !self.scanned() {
-            return Err(host.changed());
-        }
-        let (cursor, io) = open(FileOperation::new(host, deferred)).await?;
-        self.check_store(host, epoch, "push")?;
-        push::PushService::new(cursor, priority, workers)
-            .push_pending(&io)
-            .await
-    }
-
-    pub async fn pull<R: Runtime, I: pull::Workspace<Error = R::Error>>(
+    pub(crate) async fn pull<
+        R: Runtime,
+        I: pull::Workspace<Error = R::Error>,
+        B: std::borrow::Borrow<I>,
+    >(
         &self,
         host: &R,
         state: Coordinator,
         mode: PullMode,
-        open: impl FnOnce() -> (I, pull::Options),
+        open: impl FnOnce() -> (B, pull::Options),
     ) -> Result<(), R::Error> {
         let epoch = self.store_epoch();
         match &mode {
@@ -206,7 +181,7 @@ impl Operations {
         let (io, mut options) = open();
         self.check_store(host, epoch, "pull")?;
         options.read_only = false;
-        let service = pull::PullService::new(state, &io, options);
+        let service = pull::PullService::new(state, io.borrow(), options);
         if let PullMode::Recover(ids) = mode {
             service.recover_entry_states(ids).await?;
             return self.check_store(host, epoch, "pull");

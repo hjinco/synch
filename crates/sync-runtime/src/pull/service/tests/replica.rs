@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 
 #[derive(Default)]
-struct Server {
+pub(super) struct Server {
     cursor: Cell<u64>,
     opened: RefCell<Vec<u64>>,
     closed: Cell<usize>,
@@ -163,7 +163,7 @@ fn encrypted(change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Device {
     let mut vault = Vault::live(vec![page(5, false, vec![entry])], &[]);
     vault.encrypted = Some(payload::Payloads::new(encrypted::Host {
         cipher: Cipher::new(Default::default(), key()),
-        blobs: HashMap::from([("note".into(), blob)]),
+        blobs: Rc::new(RefCell::new(HashMap::from([("note".into(), blob)]))),
         cached: RefCell::default(),
     }));
     vault.cursor.set(4);
@@ -191,7 +191,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     assert_eq!(*d.vault.checkpoints.borrow(), [5]);
     assert_eq!(d.vault.recoveries.get(), 0);
     let host = &d.vault.encrypted.as_ref().unwrap().host;
-    assert_eq!(host.cached.borrow()["note"].1, host.blobs["note"]);
+    assert_eq!(host.cached.borrow()["note"].1, host.blobs.borrow()["note"]);
     d.vault.drained();
     assert!(!d.engine.core.sync_busy());
     assert_eq!(d.engine.core.schedule.borrow_mut().start(), Ok(true));

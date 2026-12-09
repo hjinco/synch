@@ -1,6 +1,6 @@
 use crate::{
     coordinator::Coordinator,
-    operations::{FileSelection, Operations},
+    operations::{FileHost, FileOperation, FileSelection, Operations, PullMode, Runtime},
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Timer,
@@ -35,6 +35,71 @@ pub trait SessionHost<S: Socket>:
     fn invalid(message: &'static str) -> S::Error;
     fn cancel_history(&self);
     fn cancel_replica(&self);
+}
+
+/// Capture the store and its coordinator together before any host call can
+/// replace the attachment. The operation epoch guards subsequent awaits.
+#[allow(async_fn_in_trait)]
+pub trait SessionStore: Clone {
+    type Error;
+    fn missing() -> Self::Error;
+    fn deferred(&self) -> bool;
+    async fn cursor(&self) -> Result<u64, Self::Error>;
+}
+
+impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    fn attachment(&self) -> Result<(T, Coordinator), S::Error> {
+        self.store.borrow().clone().ok_or_else(T::missing)
+    }
+
+    pub async fn pull<
+        R: Runtime<Error = S::Error>,
+        I: Workspace<Error = S::Error>,
+        B: std::borrow::Borrow<I>,
+    >(
+        &self,
+        host: &R,
+        mode: PullMode,
+        open: impl FnOnce(T) -> (B, Options),
+    ) -> Result<(), S::Error> {
+        let (store, state) = self.attachment()?;
+        self.core.pull(host, state, mode, || open(store)).await
+    }
+
+    pub async fn push<
+        R: FileHost<Error = S::Error>,
+        H: crate::push::adapter::Host<Error = S::Error>,
+    >(
+        &self,
+        host: &R,
+        priority: Vec<String>,
+        workers: Option<usize>,
+        started: impl FnOnce() -> Result<(), S::Error>,
+        authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
+        open: impl FnOnce(T, Coordinator, FileOperation<R>, String) -> Result<H, S::Error>,
+    ) -> Result<crate::push::service::PushReport, S::Error> {
+        let epoch = self.core.store_epoch();
+        let (store, state) = self.attachment()?;
+        self.core.ensure_scanned(host).await?;
+        self.core.check_store(host, epoch, "push")?;
+        host.recover().await?;
+        self.core.check_store(host, epoch, "push")?;
+        let deferred = store.deferred();
+        self.core.check_store(host, epoch, "push")?;
+        if !self.core.scanned() {
+            return Err(host.changed());
+        }
+        let policy = FileOperation::new(host, deferred);
+        started()?;
+        let (vault, cursor) = policy
+            .prepare_push(authorize, async || store.cursor().await)
+            .await?;
+        let io = crate::push::adapter::Drain(open(store, state, policy, vault)?);
+        self.core.check_store(host, epoch, "push")?;
+        crate::push::service::PushService::new(cursor, priority, workers)
+            .push_pending(&io)
+            .await
+    }
 }
 
 /// One session owns its queues and socket across starts, stops and store changes.

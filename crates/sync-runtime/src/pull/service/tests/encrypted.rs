@@ -5,7 +5,7 @@ use crate::{crypto::Cipher, test_support::TestCrypto};
 
 pub(super) struct Host {
     pub cipher: Cipher<TestCrypto>,
-    pub blobs: HashMap<String, Vec<u8>>,
+    pub blobs: std::rc::Rc<RefCell<HashMap<String, Vec<u8>>>>,
     pub cached: RefCell<HashMap<String, (String, Vec<u8>)>>,
 }
 
@@ -65,6 +65,7 @@ impl payload::Host for Host {
     fn observe(&self, _: &(), _: f64) {}
     async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
         self.blobs
+            .borrow()
             .get(id)
             .cloned()
             .ok_or_else(|| format!("Missing blob {id}"))
