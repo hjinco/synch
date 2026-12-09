@@ -10,14 +10,11 @@ use crate::platform::{Primitives, boolean};
 use js_sys::{Error, Reflect};
 use sync_platform::Content as _;
 use sync_runtime::diagnostics::files::FileStatus::*;
-use sync_runtime::vault;
-use sync_runtime::{
-    pull::{
-        Apply, Conflict, ExpectedFile, FileEvent, Remote, Row,
-        payload::{Loaded, Payload, Prepared},
-    },
-    store::{EntryRow, Mutation, Op, Query, RemoteRow},
+use sync_runtime::pull::{
+    Apply, Conflict, ExpectedFile, FileEvent,
+    payload::{Loaded, Payload, Prepared},
 };
+use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -39,10 +36,6 @@ pub(super) struct Io {
 }
 
 impl Io {
-    async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.store.run(op).await.map(drop)
-    }
-
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
         JsRecovery::new(
             self.host.clone().into(),
@@ -86,9 +79,10 @@ impl Apply for Io {
         self.store.remove_journal(id).await
     }
     type Error = JsValue;
-    type Remote = RemoteRow;
-    type Local = Row;
-    type Dirty = Mutation;
+    type Tables = crate::store::Tables;
+    fn tables(&self) -> &Self::Tables {
+        &self.store
+    }
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
         let (intent, merged, reservation) =
             self.with_blob(id, |payload, blob| match &blob.merge {
@@ -221,80 +215,6 @@ impl Apply for Io {
         )
         .await
     }
-    async fn remote(&self, id: &str) -> Result<Option<RemoteRow>, JsValue> {
-        self.store.query(Query::Remote(id.into())).await
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Local(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Mutation>, JsValue> {
-        self.store.query(Query::Dirty(id.into())).await
-    }
-    async fn restore_remote(&self, row: &RemoteRow) -> Result<(), JsValue> {
-        self.run(Op::ApplyRemote(row.clone())).await
-    }
-    async fn restore_local(&self, row: &Row) -> Result<(), JsValue> {
-        self.run(Op::ApplyLocal(row.clone())).await
-    }
-    async fn restore_dirty(&self, row: &Mutation) -> Result<(), JsValue> {
-        self.run(Op::MarkDirty {
-            mutation: row.clone(),
-            require_base_blob: false,
-        })
-        .await
-    }
-    fn local_path(&self, row: &Row) -> Result<Option<String>, JsValue> {
-        Ok(row.path.clone())
-    }
-    fn mutation_id(&self, row: &Mutation) -> Result<String, JsValue> {
-        Ok(row.mutation_id.clone())
-    }
-    async fn clear_remote(&self, id: &str) -> Result<(), JsValue> {
-        self.run(Op::ClearRemote(id.into())).await
-    }
-    async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
-        self.run(Op::ClearLocal(id.into())).await
-    }
-    async fn clear_dirty(&self, mutation: &str) -> Result<(), JsValue> {
-        self.run(Op::ClearMutation(mutation.into())).await
-    }
-    async fn delete_entry(&self, id: &str) -> Result<(), JsValue> {
-        self.run(Op::Delete(id.into())).await
-    }
-    async fn save_remote(&self, row: &Remote) -> Result<(), JsValue> {
-        self.run(Op::RecordSkipped(row.clone())).await
-    }
-    /// A moved file no longer occupies its old remote path. A tombstone keeps it.
-    async fn release_remote_path(&self, row: &RemoteRow) -> Result<(), JsValue> {
-        let path = if row.deleted { row.path.clone() } else { None };
-        self.run(Op::ApplyRemote(RemoteRow {
-            path,
-            ..row.clone()
-        }))
-        .await
-    }
-    async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<(), JsValue> {
-        let entry = EntryRow {
-            entry_id: row.entry_id.clone(),
-            path: row.path.clone(),
-            revision: row
-                .revision
-                .ok_or_else(|| Error::new("Missing pulled revision"))?,
-            blob_id: row.blob_id.clone(),
-            hash: row.hash.clone(),
-            deleted: row.deleted,
-            updated_at: row.updated_at,
-            local_mtime: row.local_mtime,
-            local_size: row.local_size,
-        };
-        self.run(Op::Upsert {
-            entry,
-            local_path: local_path.map(Into::into),
-            with_blob: false,
-        })
-        .await
-    }
-
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
         self.with_blob(id, |_, blob| {
             Ok(ExpectedFile {

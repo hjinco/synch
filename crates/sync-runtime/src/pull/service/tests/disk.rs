@@ -1,10 +1,7 @@
 //! Exercise the real pull executor and store transactions with in-memory files.
 //! Journal encryption and crash replay are tested by recovery::host.
 use super::*;
-use crate::store::{
-    self, Mutation, Op, RemoteRow,
-    fixture::{Memory, apply, ask},
-};
+use crate::store::fixture::{Memory, apply, ask};
 use sha2::{Digest, Sha256};
 
 pub(super) fn hash(bytes: &[u8]) -> String {
@@ -93,9 +90,6 @@ impl Disk {
             .borrow_mut()
             .insert(to.into(), self.files.borrow()[from].clone());
     }
-    async fn run(&self, op: Op) -> Result<()> {
-        store::run(&self.tables, op).await.map(drop)
-    }
     fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         if self.fail_write.get() == Some(path.as_str()) {
             self.fail_write.set(None);
@@ -108,65 +102,9 @@ impl Disk {
 
 impl Apply for Disk {
     type Error = String;
-    type Remote = RemoteRow;
-    type Local = Row;
-    type Dirty = Mutation;
-    async fn remote(&self, id: &str) -> Result<Option<RemoteRow>> {
-        store::query(&self.tables, Query::Remote(id.into())).await
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>> {
-        store::query(&self.tables, Query::Local(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Mutation>> {
-        store::query(&self.tables, Query::Dirty(id.into())).await
-    }
-    async fn restore_remote(&self, row: &RemoteRow) -> Result<()> {
-        self.run(Op::ApplyRemote(row.clone())).await
-    }
-    async fn restore_local(&self, row: &Row) -> Result<()> {
-        self.run(Op::ApplyLocal(row.clone())).await
-    }
-    async fn restore_dirty(&self, row: &Mutation) -> Result<()> {
-        self.run(Op::MarkDirty {
-            mutation: row.clone(),
-            require_base_blob: false,
-        })
-        .await
-    }
-    fn local_path(&self, row: &Row) -> Result<Option<String>> {
-        Ok(row.path.clone())
-    }
-    fn mutation_id(&self, row: &Mutation) -> Result<String> {
-        Ok(row.mutation_id.clone())
-    }
-    async fn clear_remote(&self, id: &str) -> Result<()> {
-        self.run(Op::ClearRemote(id.into())).await
-    }
-    async fn clear_local(&self, id: &str) -> Result<()> {
-        self.run(Op::ClearLocal(id.into())).await
-    }
-    async fn clear_dirty(&self, id: &str) -> Result<()> {
-        self.run(Op::ClearMutation(id.into())).await
-    }
-    async fn delete_entry(&self, id: &str) -> Result<()> {
-        self.run(Op::Delete(id.into())).await
-    }
-    async fn save_remote(&self, row: &Remote) -> Result<()> {
-        self.run(Op::RecordSkipped(row.clone())).await
-    }
-    async fn release_remote_path(&self, row: &RemoteRow) -> Result<()> {
-        let mut row = row.clone();
-        if !row.deleted {
-            row.path = None;
-        }
-        self.restore_remote(&row).await
-    }
-    async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<()> {
-        apply(
-            &self.tables,
-            json!({"upsert":{"entry":row,"localPath":local_path}}),
-        )
-        .map(drop)
+    type Tables = Memory;
+    fn tables(&self) -> &Memory {
+        &self.tables
     }
     async fn hidden(&self, path: &str) -> Result<bool> {
         Ok(self.hidden.contains(path))
@@ -346,8 +284,8 @@ impl crate::local::events::Events for &Disk {
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
         store::query(&self.tables, q).await
     }
-    async fn commit(&self, op: Op) -> Result<()> {
-        self.run(op).await
+    async fn commit(&self, op: store::Op) -> Result<()> {
+        store::run(&self.tables, op).await.map(drop)
     }
 }
 impl crate::local::events::Observer for &Disk {

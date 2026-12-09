@@ -137,3 +137,24 @@ fn failure_after_install_restores_store_state_and_releases_suppression() {
     assert!(v.disk.gate.is_empty());
     assert_eq!(v.cursor.get(), 0);
 }
+
+#[test]
+fn missing_pulled_revision_rolls_back_an_earlier_write() {
+    let disk = Disk::default();
+    disk.seed("a", "old.md", 1, Some("original"));
+    let before = disk.state("a");
+    let row = serde_json::from_value(store::fixture::local("b", "new.md")).unwrap();
+    let mut app = Application::default();
+    app.locks.entry_ids.extend(["a".into(), "b".into()]);
+    app.writes = vec![
+        Write::Supersede {
+            entry_id: "a".into(),
+            incoming: None,
+        },
+        Write::Upsert { row },
+    ];
+    let error = execute(&disk, &app).now_or_never().unwrap().err().unwrap();
+    assert_eq!(error, "Missing pulled revision");
+    assert_eq!(disk.state("a"), before);
+    assert!(disk.state("b").is_null());
+}

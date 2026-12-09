@@ -1,7 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
-import { syncedEntry } from "../../test-support/fixtures/sync";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
 import {
@@ -13,7 +12,6 @@ import {
   hashText,
   remoteCommit,
   remotePage,
-  servePage,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
 import { getRemoteStateById } from "../../test-support/entries";
@@ -100,49 +98,4 @@ describe("Pull path operations", () => {
       await store.close();
     },
   );
-
-  it("applies remote path changes using a vault rename", async ({ store }) => {
-    const adapter = createVaultAdapter({ "Old/path.md": "old content" });
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-rename",
-        path: "Old/path.md",
-        blobId: "blob-old",
-        hash: await hashText("old content"),
-      }),
-    );
-
-    const { session, blobClient } = await servePage(2, [
-      {
-        entryId: "entry-rename",
-        revision: 2,
-        blobId: "blob-new",
-        path: "New/path.md",
-        body: "renamed content",
-      },
-    ]);
-
-    const service = createPullService(store, adapter, {
-      blobClient,
-    });
-
-    await service.pullOnce(session);
-
-    expect(await store.getCursor()).toBe(2);
-    expect(adapter.renames).toEqual([{ oldPath: "Old/path.md", newPath: "New/path.md" }]);
-    expect(adapter.removes).toEqual([]);
-    expect(adapter.text("Old/path.md")).toBeNull();
-    expect(adapter.text("New/path.md")).toBe("renamed content");
-    expect(await store.getEntryById("entry-rename")).toEqual({
-      entryId: "entry-rename",
-      path: "New/path.md",
-      revision: 2,
-      blobId: "blob-new",
-      hash: await hashText("renamed content"),
-      deleted: false,
-      updatedAt: 2,
-      localMtime: null,
-      localSize: null,
-    });
-  });
 });

@@ -1,5 +1,4 @@
 import { describe, expect } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { decryptSyncBlob } from "../../test-support/crypto";
@@ -96,22 +95,6 @@ describe("Pull path conflicts", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(conflicts).toEqual([]);
   });
-
-  it.each([["note", "Folder/note.md"], ["image", "Folder/image.png"]])(
-    "rejects downloaded %s content that does not match its authenticated metadata hash",
-    async (_kind, path) => {
-      const store = createTestSyncStore();
-      const adapter = createVaultAdapter();
-      const { session, blobClient } = await servePage(2, [
-        { ...testFile("remote", path), hash: await hashText("expected body"), body: "served body" },
-      ]);
-      const service = createPullService(store, adapter, { blobClient });
-      await expect(service.pullOnce(session)).rejects.toThrow("Entry state entry-remote@1 hash does not match metadata.");
-      expect(adapter.text(path)).toBeNull();
-      expect(await store.getEntryById("entry-remote")).toBeNull();
-      expect(await store.getCursor()).toBe(0);
-    },
-  );
 
   it("materializes same-path remote entries as conflict copies", async ({ store }) => {
     const adapter = createVaultAdapter();

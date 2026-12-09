@@ -671,3 +671,63 @@ fn continuous_edits_exhaust_replanning_without_checkpointing_or_losing_the_last_
     assert_eq!(row["remote"]["revision"], 2);
     assert_eq!(row["dirty"]["hash"], disk::hash(b"three"));
 }
+
+#[test]
+fn rename_with_changed_content_moves_the_file_and_replaces_its_metadata() {
+    let old = "Old/path.md";
+    let new = "New/path.md";
+    let incoming = State {
+        blob_id: Some("new-blob".into()),
+        updated_at: 2.,
+        ..at("a", new, 2, 2)
+    };
+    let v = Vault::live(
+        vec![page(2, false, vec![incoming])],
+        &[("new-blob", "renamed content")],
+    );
+    v.disk.seed("a", old, 1, Some("old content"));
+
+    let result = v.pull().unwrap();
+    assert_eq!(result.cursor, 2);
+    assert_eq!(result.totals.files_deleted, 0);
+    assert!(
+        !v.applied
+            .borrow()
+            .iter()
+            .flat_map(|app| &app.writes)
+            .any(|write| matches!(write, Write::Remove { .. }))
+    );
+    assert_eq!(*v.disk.moves.borrow(), [(old.into(), new.into())]);
+    assert_eq!(v.disk.text(old), None);
+    assert_eq!(v.disk.text(new).as_deref(), Some("renamed content"));
+    assert_eq!(
+        store::fixture::ask(&v.disk.tables, json!({"entry":"a"})),
+        json!({
+            "entryId":"a", "path":new, "revision":2, "blobId":"new-blob",
+            "hash":disk::hash(b"renamed content"), "deleted":false, "updatedAt":2,
+            "localMtime":null, "localSize":null
+        })
+    );
+}
+
+#[test]
+fn superseding_without_a_replacement_keeps_only_historical_paths() {
+    for deleted in [false, true] {
+        let disk = Disk::default();
+        let mut row = store::fixture::remote("a", SHARED, 3);
+        row["deleted"] = json!(deleted);
+        store::fixture::apply(&disk.tables, json!({"applyRemote":row})).unwrap();
+        let app = Application {
+            writes: vec![Write::Supersede {
+                entry_id: "a".into(),
+                incoming: None,
+            }],
+            ..Default::default()
+        };
+        execute(&disk, &app).now_or_never().unwrap().unwrap();
+        if !deleted {
+            row["path"] = Value::Null;
+        }
+        assert_eq!(disk.state("a")["remote"], row);
+    }
+}

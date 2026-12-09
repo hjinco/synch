@@ -140,13 +140,13 @@ impl Device {
     }
 }
 
-fn encrypted(change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Device {
+fn encrypted(path: &str, change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Device {
     let key = || Zeroizing::new(vec![7; 32]);
     let writer = Cipher::new(NativeCrypto, key());
     let mut entry = state("note", 5);
     let body = "내 노트".as_bytes().to_vec();
     let metadata = Metadata {
-        path: "notes/a.md".into(),
+        path: path.into(),
         hash: Some(disk::hash(&body)),
     };
     entry.encrypted_metadata = writer
@@ -172,7 +172,7 @@ fn encrypted(change: impl FnOnce(&mut State, &mut Vec<u8>)) -> Device {
 
 #[test]
 fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     d.vault.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
@@ -201,7 +201,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
 #[test]
 fn authentication_failure_closes_the_socket_without_installing_or_checkpointing() {
     for metadata in [true, false] {
-        let d = encrypted(|entry, blob| {
+        let d = encrypted("notes/a.md", |entry, blob| {
             if metadata {
                 entry.revision += 1;
             } else {
@@ -228,38 +228,40 @@ fn authentication_failure_closes_the_socket_without_installing_or_checkpointing(
 
 #[test]
 fn authenticated_blob_with_the_wrong_hash_never_reaches_disk_or_cache() {
-    let d = encrypted(|_, blob| {
-        let writer = Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32]));
-        *blob = writer
-            .encrypt_blob(&b"other".to_vec(), "note")
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-    });
-    assert!(
-        d.run()
-            .unwrap_err()
-            .contains("hash does not match metadata")
-    );
-    assert!(d.vault.disk.files.borrow().is_empty());
-    assert!(d.vault.disk.state("note").is_null());
-    assert!(
-        d.vault
-            .encrypted
-            .as_ref()
-            .unwrap()
-            .host
-            .cached
-            .borrow()
-            .is_empty()
-    );
-    assert_eq!(d.vault.cursor.get(), 4);
-    assert_eq!(d.server.closed.get(), 1);
+    for path in ["notes/a.md", "notes/image.png"] {
+        let d = encrypted(path, |_, blob| {
+            let writer = Cipher::new(NativeCrypto, Zeroizing::new(vec![7; 32]));
+            *blob = writer
+                .encrypt_blob(&b"other".to_vec(), "note")
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+        });
+        assert!(
+            d.run()
+                .unwrap_err()
+                .contains("Entry state note@1 hash does not match metadata.")
+        );
+        assert!(d.vault.disk.files.borrow().is_empty());
+        assert!(d.vault.disk.state("note").is_null());
+        assert!(
+            d.vault
+                .encrypted
+                .as_ref()
+                .unwrap()
+                .host
+                .cached
+                .borrow()
+                .is_empty()
+        );
+        assert_eq!(d.vault.cursor.get(), 4);
+        assert_eq!(d.server.closed.get(), 1);
+    }
 }
 
 #[test]
 fn a_failed_write_can_replay_the_same_page_from_the_previous_cursor() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     let entries = d.vault.pages.borrow()[0].as_ref().unwrap().entries.clone();
     d.vault
         .pages
@@ -302,7 +304,7 @@ fn pending_and_blocked_edits_reject_before_opening_a_socket() {
 
 #[test]
 fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     let socket = d.engine.core.sockets.reserve();
     assert!(d.pull().is_err());
     drop(socket);
@@ -325,7 +327,7 @@ fn reservation_survives_stop_and_releases_on_drop_or_disposal() {
 
 #[test]
 fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     d.vault.write.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
@@ -340,7 +342,7 @@ fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
 
 #[test]
 fn reattaching_the_same_store_during_authorization_invalidates_the_session() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     d.server.authorizing.close();
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
@@ -354,7 +356,7 @@ fn reattaching_the_same_store_during_authorization_invalidates_the_session() {
 
 #[test]
 fn a_cursor_ahead_of_the_server_requires_rebuilding_the_replica() {
-    let d = encrypted(|_, _| {});
+    let d = encrypted("notes/a.md", |_, _| {});
     d.server.cursor.set(3);
     assert!(
         d.run()

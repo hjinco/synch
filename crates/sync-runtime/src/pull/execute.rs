@@ -1,4 +1,5 @@
-use super::{Application, AppliedFiles, Conflict, FileEvent, Locks, Remote, Row, Write};
+use super::{Application, AppliedFiles, Conflict, FileEvent, Locks, Row, Write};
+use crate::store::{EntryRow, Invalid, Mutation, Op, Query, RemoteRow, Tables, query, run};
 use std::collections::{HashMap, HashSet};
 
 #[derive(serde::Deserialize)]
@@ -9,27 +10,10 @@ pub struct ExpectedFile {
 
 #[allow(async_fn_in_trait)]
 pub trait Apply {
-    type Error;
-    type Remote;
-    type Local;
-    type Dirty;
+    type Tables: Tables;
+    type Error: From<<Self::Tables as Tables>::Error>;
 
-    async fn remote(&self, id: &str) -> Result<Option<Self::Remote>, Self::Error>;
-    async fn local(&self, id: &str) -> Result<Option<Self::Local>, Self::Error>;
-    async fn dirty(&self, id: &str) -> Result<Option<Self::Dirty>, Self::Error>;
-    async fn restore_remote(&self, row: &Self::Remote) -> Result<(), Self::Error>;
-    async fn restore_local(&self, row: &Self::Local) -> Result<(), Self::Error>;
-    async fn restore_dirty(&self, row: &Self::Dirty) -> Result<(), Self::Error>;
-    fn local_path(&self, row: &Self::Local) -> Result<Option<String>, Self::Error>;
-    fn mutation_id(&self, row: &Self::Dirty) -> Result<String, Self::Error>;
-    async fn clear_remote(&self, id: &str) -> Result<(), Self::Error>;
-    async fn clear_local(&self, id: &str) -> Result<(), Self::Error>;
-    async fn clear_dirty(&self, mutation: &str) -> Result<(), Self::Error>;
-    async fn delete_entry(&self, id: &str) -> Result<(), Self::Error>;
-
-    async fn save_remote(&self, row: &Remote) -> Result<(), Self::Error>;
-    async fn release_remote_path(&self, row: &Self::Remote) -> Result<(), Self::Error>;
-    async fn upsert(&self, row: &Row, local_path: Option<&str>) -> Result<(), Self::Error>;
+    fn tables(&self) -> &Self::Tables;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
 
     async fn hash(&self, path: &str) -> Result<Option<String>, Self::Error>;
@@ -68,71 +52,110 @@ pub trait Apply {
     fn queued(&self) -> Result<(), Self::Error>;
 }
 
-struct EntrySnapshot<'a, A: Apply> {
+struct EntrySnapshot<'a> {
     id: &'a str,
-    remote: Option<A::Remote>,
-    local: Option<A::Local>,
+    remote: Option<RemoteRow>,
+    local: Option<Row>,
 }
 
-struct Snapshot<'a, A: Apply> {
-    entries: Vec<EntrySnapshot<'a, A>>,
-    dirty: Vec<(&'a str, Option<A::Dirty>)>,
+struct Snapshot<'a> {
+    entries: Vec<EntrySnapshot<'a>>,
+    dirty: Vec<(&'a str, Option<Mutation>)>,
 }
 
-impl<'a, A: Apply> Snapshot<'a, A> {
-    async fn capture(io: &A, locks: &'a Locks) -> Result<Self, A::Error> {
+impl<'a> Snapshot<'a> {
+    async fn capture<S: Tables>(store: &S, locks: &'a Locks) -> Result<Self, S::Error> {
         let mut entries = Vec::with_capacity(locks.entry_ids.len());
         for id in &locks.entry_ids {
             entries.push(EntrySnapshot {
                 id,
-                remote: io.remote(id).await?,
-                local: io.local(id).await?,
+                remote: query(store, Query::Remote(id.clone())).await?,
+                local: query(store, Query::Local(id.clone())).await?,
             });
         }
         let mut seen = HashSet::new();
         let mut dirty = Vec::with_capacity(locks.dirty_entry_ids.len());
         for id in &locks.dirty_entry_ids {
             if seen.insert(id) {
-                dirty.push((id.as_str(), io.dirty(id).await?));
+                dirty.push((id.as_str(), mutation(store, id).await?));
             }
         }
         Ok(Self { entries, dirty })
     }
 
-    async fn restore(self, io: &A) -> Result<(), A::Error> {
+    async fn restore<S: Tables>(self, store: &S) -> Result<(), S::Error> {
         // Release every affected path before reclaiming any, including rename cycles.
         for entry in &self.entries {
-            io.clear_remote(entry.id).await?;
-            io.clear_local(entry.id).await?;
+            run(store, Op::ClearRemote(entry.id.into())).await?;
+            run(store, Op::ClearLocal(entry.id.into())).await?;
         }
         for EntrySnapshot { id, remote, local } in self.entries {
-            match &remote {
-                Some(row) => io.restore_remote(row).await?,
-                None => io.clear_remote(id).await?,
+            if remote.is_none() && local.is_none() && mutation(store, id).await?.is_none() {
+                run(store, Op::Delete(id.into())).await?;
             }
-            match &local {
-                Some(row) => io.restore_local(row).await?,
-                None => io.clear_local(id).await?,
+            if let Some(row) = remote {
+                run(store, Op::ApplyRemote(row)).await?;
             }
-            if remote.is_none() && local.is_none() && io.dirty(id).await?.is_none() {
-                io.delete_entry(id).await?;
+            if let Some(row) = local {
+                run(store, Op::ApplyLocal(row)).await?;
             }
         }
         for (id, dirty) in self.dirty {
-            if let Some(row) = dirty {
-                io.restore_dirty(&row).await?;
+            if let Some(mutation) = dirty {
+                run(
+                    store,
+                    Op::MarkDirty {
+                        mutation,
+                        require_base_blob: false,
+                    },
+                )
+                .await?;
             } else {
-                clear_current(io, id).await?;
+                clear_current(store, id).await?;
             }
         }
         Ok(())
     }
 }
 
-async fn clear_current<A: Apply>(io: &A, id: &str) -> Result<(), A::Error> {
-    if let Some(row) = io.dirty(id).await? {
-        io.clear_dirty(&io.mutation_id(&row)?).await?;
+async fn mutation<S: Tables>(store: &S, id: &str) -> Result<Option<Mutation>, S::Error> {
+    query(store, Query::Dirty(id.into())).await
+}
+
+async fn clear_current<S: Tables>(store: &S, id: &str) -> Result<(), S::Error> {
+    if let Some(row) = mutation(store, id).await? {
+        run(store, Op::ClearMutation(row.mutation_id)).await?;
     }
+    Ok(())
+}
+
+async fn upsert<S: Tables>(
+    store: &S,
+    row: &Row,
+    local_path: Option<String>,
+) -> Result<(), S::Error> {
+    let entry = EntryRow {
+        entry_id: row.entry_id.clone(),
+        path: row.path.clone(),
+        revision: row
+            .revision
+            .ok_or_else(|| Invalid("Missing pulled revision".into()))?,
+        blob_id: row.blob_id.clone(),
+        hash: row.hash.clone(),
+        deleted: row.deleted,
+        updated_at: row.updated_at,
+        local_mtime: row.local_mtime,
+        local_size: row.local_size,
+    };
+    run(
+        store,
+        Op::Upsert {
+            entry,
+            local_path,
+            with_blob: false,
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -148,7 +171,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
         return Err(io.changed(changed));
     }
 
-    let snapshot = Snapshot::capture(io, &app.locks).await?;
+    let snapshot = Snapshot::capture(io.tables(), &app.locks).await?;
     io.check()?;
     for file in &app.files {
         io.started(file)?;
@@ -178,7 +201,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
                 .files
                 .iter()
                 .try_for_each(|file| io.failed(file, "apply_failed"));
-            snapshot.restore(io).await?;
+            snapshot.restore(io.tables()).await?;
             Err(match notification {
                 Ok(()) => error,
                 Err(notification) => io.notification_error(error, notification),
@@ -205,6 +228,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
 }
 
 async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::Error> {
+    let store = io.tables();
     let mut result = AppliedFiles::default();
     let mut paths = HashMap::new();
     for write in writes {
@@ -215,26 +239,33 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
                 {
                     return Err(io.changed(vec![path.clone()]));
                 }
-                io.clear_dirty(mutation_id).await?;
+                run(store, Op::ClearMutation(mutation_id.clone())).await?;
                 io.conflict(event)?;
             }
             Write::Skip { row } => {
-                if let Some(local) = io.local(&row.entry_id).await?
-                    && let Some(path) = io.local_path(&local)?
+                if let Some(local) =
+                    query::<_, Option<Row>>(store, Query::Local(row.entry_id.clone())).await?
+                    && let Some(path) = local.path
                     && !path.is_empty()
                     && io.hidden(&path).await?
                 {
-                    io.clear_local(&row.entry_id).await?;
+                    run(store, Op::ClearLocal(row.entry_id.clone())).await?;
                 }
-                io.save_remote(row).await?;
+                run(store, Op::RecordSkipped(row.clone())).await?;
             }
             Write::Supersede { entry_id, incoming } => {
-                clear_current(io, entry_id).await?;
-                io.clear_local(entry_id).await?;
+                clear_current(store, entry_id).await?;
+                run(store, Op::ClearLocal(entry_id.clone())).await?;
                 if let Some(row) = incoming {
-                    io.save_remote(row).await?;
-                } else if let Some(row) = io.remote(entry_id).await? {
-                    io.release_remote_path(&row).await?;
+                    run(store, Op::RecordSkipped(row.clone())).await?;
+                } else if let Some(mut row) =
+                    query::<_, Option<RemoteRow>>(store, Query::Remote(entry_id.clone())).await?
+                {
+                    // Tombstones retain their historical path.
+                    if !row.deleted {
+                        row.path = None;
+                    }
+                    run(store, Op::ApplyRemote(row)).await?;
                 }
             }
             Write::Remove { path } => result.deleted += u64::from(io.remove(path).await?),
@@ -243,11 +274,11 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
                 mutation_id,
             } => {
                 if let Some(id) = mutation_id {
-                    io.clear_dirty(id).await?;
+                    run(store, Op::ClearMutation(id.clone())).await?;
                 }
-                io.delete_entry(entry_id).await?;
+                run(store, Op::Delete(entry_id.clone())).await?;
             }
-            Write::Release { row } => io.upsert(row, None).await?,
+            Write::Release { row } => upsert(store, row, None).await?,
             Write::Move {
                 entry_id,
                 from,
@@ -297,10 +328,11 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
             }
             Write::CommitMerge { entry_id } => io.commit_merge(entry_id).await?,
             Write::Upsert { row } => {
-                io.upsert(row, paths.get(row.entry_id.as_str()).map(String::as_str))
-                    .await?
+                upsert(store, row, paths.get(row.entry_id.as_str()).cloned()).await?
             }
-            Write::Clear { mutation_id } => io.clear_dirty(mutation_id).await?,
+            Write::Clear { mutation_id } => {
+                run(store, Op::ClearMutation(mutation_id.clone())).await?;
+            }
         }
     }
     Ok(result)
