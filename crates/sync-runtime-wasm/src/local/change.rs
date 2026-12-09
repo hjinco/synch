@@ -1,5 +1,6 @@
-use super::{Host, Io, encode};
+use super::{Host, Io};
 use crate::operations::SyncRuntime;
+use crate::rules::path as valid_path;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::{self, Change, Outcome};
 use wasm_bindgen::prelude::*;
@@ -10,11 +11,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('./host/local').EventSource")]
     pub type Source;
     #[wasm_bindgen(method, catch)]
-    fn path(this: &Source, value: JsValue) -> Result<String, JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn open(this: &Source, file: JsValue) -> Result<Host, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn queued(this: &Source, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=localOnly)]
     fn local_only(this: &Source) -> bool;
 
@@ -23,9 +20,9 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn operation(this: &Event) -> String;
     #[wasm_bindgen(method, getter, js_name=path)]
-    fn event_path(this: &Event) -> JsValue;
+    fn event_path(this: &Event) -> js_sys::JsString;
     #[wasm_bindgen(method, getter, js_name=oldPath)]
-    fn old_path(this: &Event) -> JsValue;
+    fn old_path(this: &Event) -> js_sys::JsString;
     #[wasm_bindgen(method, getter, js_name=fromIncluded)]
     fn from_included(this: &Event) -> bool;
     #[wasm_bindgen(method, getter)]
@@ -33,6 +30,15 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn inspect(this: &Event) -> Result<JsValue, JsValue>;
 
+}
+
+#[derive(serde::Serialize)]
+struct QueuedEvent<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    source: &'static str,
+    #[serde(flatten)]
+    change: &'a Outcome,
 }
 
 #[wasm_bindgen]
@@ -65,7 +71,7 @@ impl SyncRuntime {
                     let file = event.file();
                     (
                         Change::Rename {
-                            old_path: source.path(event.old_path())?,
+                            old_path: valid_path(&event.old_path())?,
                             from_included: event.from_included(),
                             has_file: file.is_object(),
                         },
@@ -85,7 +91,7 @@ impl SyncRuntime {
                 }
                 _ => return Err(Error::new("Invalid local change event").into()),
             };
-            let path = source.path(path)?;
+            let path = valid_path(&path)?;
             runtime.check_store(epoch)?;
             let state = runtime.state()?;
             let store = runtime.store()?;
@@ -102,7 +108,12 @@ impl SyncRuntime {
                 Outcome::Skipped(reason) => Ok(reason.into()),
                 queued @ Outcome::Queued { .. } => {
                     runtime.check_store(epoch)?;
-                    source.queued(encode(&queued)?)?;
+                    runtime.app.record(&QueuedEvent {
+                        kind: "local_file_queued",
+                        source: "event",
+                        change: &queued,
+                    })?;
+                    runtime.notify_local()?;
                     Ok("queued".into())
                 }
             }

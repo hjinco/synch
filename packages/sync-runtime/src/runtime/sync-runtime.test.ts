@@ -367,7 +367,9 @@ describe("SyncRuntime", () => {
 
   it("records the file returned by a watcher and ignores an empty observation", async ({ store }) => {
     const notify = vi.fn();
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
+    const diagnostics = testPlatform().diagnostics;
+    const record = vi.spyOn(diagnostics, "record");
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { diagnostics, onLocalChangeQueued: notify });
     syncRuntime.setStore(store);
     syncRuntime.registerVaultEvents();
     const events = changeSource.requireContext();
@@ -380,6 +382,9 @@ describe("SyncRuntime", () => {
         operation: "watch", path: "note.md",
         inspect: async () => ({ readBytes: async () => bytes }),
       })).resolves.toBe("queued");
+      expect(record).toHaveBeenCalledWith({
+        type: "local_file_queued", source: "event", operation: "modify", path: "note.md",
+      });
       expect(notify).toHaveBeenCalledOnce();
       expect(await store.listDirtyEntries()).toMatchObject([{ op: "upsert", hash: await hashBytes(bytes) }]);
     } finally {

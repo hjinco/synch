@@ -1,9 +1,6 @@
 import type { LocalFileStat } from "../entries";
-import { eventIO, type EventDeps } from "../host/local";
+import { eventSource, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
 import type { SyncStore } from "../store/ports";
-import { wasmPath } from "../rules/wasm-path";
-import type { EventSource, LocalChangeEvent } from "../host/local";
-import type { ChangedFile } from "../host/local";
 import { attachTestStore, testSessionRuntime } from "./platform";
 
 export interface LocalEventDeps extends EventDeps {
@@ -15,14 +12,9 @@ export interface LocalEventDeps extends EventDeps {
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
   const ops = testSessionRuntime({ contentRuntime: deps.contentRuntime });
+  const source = eventSource(deps, !!deps.requireLocalStateForDelete);
   const send = async (event: LocalChangeEvent) => {
     attachTestStore(ops, deps.getSyncStore());
-    const source: EventSource = {
-      path: wasmPath,
-      localOnly: !!deps.requireLocalStateForDelete,
-      open: file => eventIO(deps, file),
-      queued: () => {},
-    };
     return await ops.handleLocalChange(source, event, undefined) === "queued";
   };
   function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {

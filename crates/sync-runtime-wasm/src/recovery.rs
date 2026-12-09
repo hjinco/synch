@@ -69,17 +69,19 @@ extern "C" {
         target: &JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = removeJournal)]
-    fn remove_journal(this: &RecoveryHost, store: &Store, id: &str) -> Result<Promise, JsValue>;
+    pub(crate) fn remove_journal(
+        this: &RecoveryHost,
+        store: &Store,
+        id: &str,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn conflict(this: &RecoveryHost, event: JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn queued(this: &RecoveryHost) -> Result<(), JsValue>;
+    pub(crate) fn conflict(this: &RecoveryHost, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn uuid(this: &RecoveryHost) -> Result<String, JsValue>;
     #[wasm_bindgen(method)]
     fn now(this: &RecoveryHost) -> f64;
     #[wasm_bindgen(method)]
-    fn changed(this: &RecoveryHost, paths: Vec<String>) -> JsValue;
+    pub(crate) fn changed(this: &RecoveryHost, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, js_name = isChanged)]
     fn is_changed(this: &RecoveryHost, error: &JsValue) -> bool;
 
@@ -271,7 +273,7 @@ impl Host for JsRecovery {
         self.js.conflict(encode(event)?)
     }
     fn queued(&self) -> Result<(), JsValue> {
-        self.js.queued()
+        self.context.policy.host.notify_local()
     }
     fn uuid(&self) -> Result<String, JsValue> {
         self.js.uuid()

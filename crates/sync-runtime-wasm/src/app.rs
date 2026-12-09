@@ -42,10 +42,18 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=onStorageQuotaExceeded)]
     fn quota(this: &App) -> Option<Function>;
     #[wasm_bindgen(method, getter, js_name=onBlockedSyncFilesChange)]
-    pub(crate) fn blocked_changed(this: &App) -> Option<Function>;
+    fn blocked_changed(this: &App) -> Option<Function>;
 }
 
 impl App {
+    pub(crate) fn notify_blocked(&self) -> Result<(), JsValue> {
+        self.signal(self.blocked_changed())
+    }
+
+    pub(crate) fn record(&self, event: &impl serde::Serialize) -> Result<(), JsValue> {
+        self.diagnostics().record(encode(event)?)
+    }
+
     pub(crate) fn send(&self, callback: Option<Function>, value: &JsValue) -> Result<(), JsValue> {
         if let Some(callback) = callback {
             callback.call1(self, value)?;
@@ -62,7 +70,7 @@ impl App {
 
 impl Run {
     pub(crate) fn publish(&self, notice: Notice<'_>) -> Result<(), JsValue> {
-        self.app.diagnostics().record(encode(&notice)?)?;
+        self.app.record(&notice)?;
         if let Some(status) = notice.status(|| self.io.offline()) {
             self.app.status(status)?;
         }

@@ -29,10 +29,10 @@ describe("Pull path operations", () => {
       const adapter = createVaultAdapter({});
       const path = "bad:name.md";
       const hash = await hashText("remote content");
-      const onRemoteStatesChange = vi.fn();
+      const onBlockedSyncFilesChange = vi.fn();
       const service = createPullService(store, adapter, {
         blobClient: await encryptedBlobs({ "blob-remote": "remote content" }),
-        onRemoteStatesChange,
+        onBlockedSyncFilesChange,
       });
       await service.pullOnce(await remotePage(1, [{ entryId: "remote", blobId: "blob-remote", path, hash }]));
 
@@ -41,7 +41,7 @@ describe("Pull path operations", () => {
       await expect(runtime.listBlockedSyncFiles()).resolves.toEqual([
         { path, reason: "incompatible_path", encryptedSizeBytes: null, maxFileSizeBytes: null },
       ]);
-      expect(onRemoteStatesChange).toHaveBeenCalledTimes(1);
+      expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(1);
 
       const deleted = operation === "delete";
       await service.pullOnce(
@@ -63,11 +63,11 @@ describe("Pull path operations", () => {
         })]),
       );
       await expect(runtime.listBlockedSyncFiles()).resolves.toEqual([]);
-      expect(onRemoteStatesChange).toHaveBeenCalledTimes(2);
+      expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(2);
       if (!deleted) expect(adapter.text("safe.md")).toBe("remote content");
 
       await service.pullOnce(singlePageSession(2, []));
-      expect(onRemoteStatesChange).toHaveBeenCalledTimes(2);
+      expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(2);
     },
   );
 

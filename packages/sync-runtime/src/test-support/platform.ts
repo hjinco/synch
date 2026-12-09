@@ -84,10 +84,17 @@ export function testSessionRuntime(
   app = testPlatform(),
   client: Parameters<typeof socketIO>[1] = { openSession: unexpected },
 ): SyncRuntime {
+  const socket = socketIO(app, client);
   const runtime: SyncRuntime = new SyncRuntime({
     app,
     ...localStateErrors,
-    ...socketIO(app, client),
+    ...socket,
+    timer(kind, delay, fire) {
+      // Pull fixtures leave local edits queued for inspection. Only arm uploads
+      // when the scripted session provides a push host.
+      if (kind === "push" && !io.push) return;
+      socket.timer(kind, delay, fire);
+    },
     rules: io.rules ?? testSelection().rules,
     scanning() {},
     pull: null,

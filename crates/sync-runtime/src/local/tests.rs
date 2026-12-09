@@ -370,8 +370,7 @@ fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer(
     let work = observe_pull(state.clone(), EmptyOwners, synced(), "a.md".into(), async {
         read.set(true);
         Ok(Some("same".into()))
-    })
-    .unwrap();
+    });
     let mut work = std::pin::pin!(work);
     assert!(work.as_mut().now_or_never().is_none());
     assert!(!read.get());

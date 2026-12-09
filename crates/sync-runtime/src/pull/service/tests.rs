@@ -382,7 +382,7 @@ impl Workspace for Vault {
                 &self.disk,
                 path.clone(),
                 self.hash(slot, path),
-            )?
+            )
             .await?;
         }
         Ok(())

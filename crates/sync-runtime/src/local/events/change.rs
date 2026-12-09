@@ -50,7 +50,6 @@ pub enum Outcome {
 enum Input {
     File,
     Delete,
-    Pull,
 }
 
 struct Plan {
@@ -123,43 +122,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     change: Change,
     local_only: bool,
 ) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
-    admit(
-        state,
-        store,
-        io,
-        change.plan(path),
-        local_only,
-        std::future::ready(Ok(None)),
-    )
-}
-
-/// Claim the path synchronously. Poll the disk read only after admission, using
-/// the reservation already held by the pull that observed the change.
-pub fn observe_pull<I: Observer, S: Store<Error = I::Error>>(
-    state: Coordinator,
-    store: S,
-    io: I,
-    path: String,
-    hash: impl Future<Output = Result<Option<String>, I::Error>>,
-) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
-    let plan = Plan {
-        operation: "modify",
-        path,
-        original: None,
-        rename_from: None,
-        input: Input::Pull,
-    };
-    admit(state, store, io, Some(plan), true, hash)
-}
-
-fn admit<I: Observer, S: Store<Error = I::Error>>(
-    state: Coordinator,
-    store: S,
-    io: I,
-    plan: Option<Plan>,
-    local_only: bool,
-    hash: impl Future<Output = Result<Option<String>, I::Error>>,
-) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
+    let plan = change.plan(path);
     enum Admission {
         Skip(Outcome),
         Ready(Plan, crate::coordinator::Request),
@@ -167,7 +130,7 @@ fn admit<I: Observer, S: Store<Error = I::Error>>(
     }
     let admission = match plan {
         None => Admission::Skip(Outcome::Skipped("ignored")),
-        Some(p) if p.input != Input::Pull && p.suppressed(&io)? => Admission::Skip(p.skipped()),
+        Some(p) if p.suppressed(&io)? => Admission::Skip(p.skipped()),
         Some(p) => {
             let keys = Resources {
                 entries: vec![],
@@ -195,26 +158,23 @@ fn admit<I: Observer, S: Store<Error = I::Error>>(
             }
         };
         let _guard = request.resolve(&store).await?;
-        if p.input != Input::Pull && p.suppressed(&io)? {
+        if p.suppressed(&io)? {
             return Ok(p.skipped());
         }
-        let content = match &file {
+        let event = match &file {
             Some(file) => {
-                Some(retry(async || io.read_file(file).await, |e| store.changed(e)).await?)
+                let Content { hash, stat } =
+                    retry(async || io.read_file(file).await, |e| store.changed(e)).await?;
+                if p.suppressed(&io)? {
+                    return Ok(p.skipped());
+                }
+                Event::Write {
+                    hash,
+                    stat,
+                    old_path: p.rename_from.clone(),
+                    during_pull: false,
+                }
             }
-            None if p.input == Input::Pull => hash.await?.map(|hash| Content { hash, stat: None }),
-            None => None,
-        };
-        if p.input != Input::Delete && p.suppressed(&io)? {
-            return Ok(p.skipped());
-        }
-        let event = match content {
-            Some(Content { hash, stat }) => Event::Write {
-                hash,
-                stat,
-                old_path: p.rename_from.clone(),
-                during_pull: p.input == Input::Pull,
-            },
             None => Event::Delete { local_only },
         };
         if !record(&io, &p.path, event).await? {
@@ -226,6 +186,38 @@ fn admit<I: Observer, S: Store<Error = I::Error>>(
             old_path: p.original,
         })
     })
+}
+
+/// Pull already holds its byte reservation and observed a disk change directly.
+/// Claim the path before returning, then read under the lock. Watcher suppression
+/// applies only to filesystem notifications caused by our own writes.
+pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
+    state: Coordinator,
+    store: S,
+    io: I,
+    path: String,
+    hash: impl Future<Output = Result<Option<String>, I::Error>>,
+) -> impl Future<Output = Result<bool, I::Error>> {
+    let request = state.request(
+        Resources {
+            entries: vec![],
+            paths: vec![path.clone()],
+        },
+        None,
+    );
+    async move {
+        let _guard = request.resolve(&store).await?;
+        let event = match hash.await? {
+            Some(hash) => Event::Write {
+                hash,
+                stat: None,
+                old_path: None,
+                during_pull: true,
+            },
+            None => Event::Delete { local_only: true },
+        };
+        record(&io, &path, event).await
+    }
 }
 
 #[cfg(test)]

@@ -449,8 +449,6 @@ extern "C" {
     fn concurrency(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     async fn authorize(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn blocked(this: &Io) -> Result<(), JsValue>;
 }
 
 struct PendingTimer(Timer);
@@ -530,7 +528,7 @@ impl Io {
             )
             .await?;
         if completed.blocked {
-            self.blocked()?;
+            runtime.app.notify_blocked()?;
         }
         Ok(completed.result)
     }

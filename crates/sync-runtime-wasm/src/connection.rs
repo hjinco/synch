@@ -263,7 +263,7 @@ impl connection::Host for Run {
             .await
             .map_err(|error| error.0)?;
             if count > 0 {
-                self.app.signal(self.app.blocked_changed())?;
+                self.app.notify_blocked()?;
             }
             Ok(count > 0)
         })

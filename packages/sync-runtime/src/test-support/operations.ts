@@ -9,8 +9,8 @@ import { scheduledRuntime, pushNow, type Pipeline, type LoopHooks } from "./sche
 import { attachTestStore, testSessionRuntime, testSelection, type TestSelection } from "./platform";
 
 type WithStore<T> = T & TestSelection & { getSyncStore(): SyncStore | null };
-export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress">;
-export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">;
+export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">;
+export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">;
 export type ScanDeps = WithStore<Scan>;
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
@@ -18,10 +18,8 @@ function replayJournal(store: SyncStore, pipeline: Pipeline) {
   const ops = testSessionRuntime(pipeline);
   ops.setStore(store);
   return ops.handleLocalChange({
-    path: value => value,
     localOnly: false,
     open: () => { throw new Error("Unexpected event"); },
-    queued: () => { throw new Error("Unexpected mutation"); },
   }, { operation: "delete", path: "" }, () => false);
 }
 
@@ -31,7 +29,7 @@ function sessionLoop(
   store: SyncStore | null,
   session: () => Partial<SyncRealtimeSession>,
   pipeline: Pipeline,
-  hooks: Hooks & Pick<LoopHooks, "setSyncProgress">,
+  hooks: Hooks & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">,
 ) {
   const loop = scheduledRuntime({
     ...hooks,
@@ -85,7 +83,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       ...(deps.scan && { scan: scanHost(deps.scan) }),
       ...testSelection(deps, deps.lookupFile), push, pull,
       contentRuntime: deps.contentRuntime,
-    }, { ...hooks, setSyncProgress: deps.setSyncProgress });
+    }, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
   }
   return {
     openLoop,
@@ -104,7 +102,7 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
   function openLoop(session: Session, hooks: Hooks) {
     return sessionLoop(deps.getSyncStore(), () => session, {
       ...pipeline, ...(deps.scan && { scan: scanHost(deps.scan) }),
-    }, { ...hooks, setSyncProgress: deps.setSyncProgress });
+    }, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
   }
 
   return {

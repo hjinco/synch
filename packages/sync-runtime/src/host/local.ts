@@ -1,27 +1,14 @@
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile, type NativeFileAccess } from "../content/native-files";
-import { keySource } from "../crypto/web-crypto";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
 import { localStateErrors } from "../errors";
 import { wasmPath } from "../rules/wasm-path";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
-import { pathAccess } from "./files";
+import { localAccess } from "./files";
 
-const mutationFields = {
-  uuid: () => crypto.randomUUID(),
-  now: () => Date.now(),
-};
-
-interface PathIO {
-  uuid(): string;
-  now(): number;
-  same(first: string, second: string): Promise<boolean>;
-}
-
-export type Observed = "ignored" | "untracked-delete" |
-  { operation: "create" | "modify" | "rename" | "delete"; path: string; oldPath?: string };
+type LocalAccess = ReturnType<typeof localAccess>;
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
@@ -39,13 +26,11 @@ export type LocalChangeEvent =
 export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
 export interface EventSource {
-  path(value: string): string;
   open(file: ChangedFile | null): EventIO;
   localOnly: boolean;
-  queued(event: Exclude<Observed, string>): void;
 }
 
-export interface EventIO extends PathIO, ReturnType<typeof keySource> {
+export type EventIO = LocalAccess["writer"] & {
   native(): Promise<NativeFileAccess | undefined>;
   suppressed(path: string): boolean;
   initialSize: number;
@@ -53,7 +38,7 @@ export interface EventIO extends PathIO, ReturnType<typeof keySource> {
 }
 
 type Listed = LocalFileStat & { path: string; handle: number };
-export interface ScanIO extends PathIO, LocalReader {
+export type ScanIO = Pick<LocalAccess["writer"], "uuid" | "now" | "same"> & LocalReader & {
   stale(): unknown;
   files(offset: number, count: number): Promise<Listed[]>;
   hidden(path: string): Promise<boolean>;
@@ -80,11 +65,11 @@ export interface ScanDeps extends SyncContentRuntimeDeps {
 
 export type ReconcileOnceResult = ScanResult;
 
-export function scanHost(deps: ScanDeps) {
+export function scanHost(deps: ScanDeps, io = localAccess(deps, deps.scanner)) {
   const { scanner } = deps;
   const paths = {
-    ...mutationFields,
-    ...pathAccess(scanner),
+    ...io.writer,
+    ...io.paths,
     stale: localStateErrors.staleLocal,
   };
   return {
@@ -98,7 +83,7 @@ export function scanHost(deps: ScanDeps) {
         deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
       }
     },
-    ...keySource(deps),
+    ...io.keys,
     async list(): Promise<ScanIO> {
       const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
       // Each lookup can return a new file object even when its spelling is unchanged.
@@ -126,16 +111,17 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
 }
 
-export function eventIO(
-  deps: EventDeps, file: ChangedFile | null,
-): EventIO {
+export function eventSource(deps: EventDeps, localOnly: boolean, io = localAccess(deps, deps)): EventSource {
+  return { localOnly, open: file => eventIO(deps, io, file) };
+}
+
+function eventIO(deps: EventDeps, io: LocalAccess, file: ChangedFile | null): EventIO {
   const runtime = deps.contentRuntime;
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
-    ...mutationIO(deps),
-    same: pathAccess(deps).same,
+    ...io.writer,
     suppressed: path => !!deps.eventGate?.isSuppressed(path),
     initialSize: initial?.size ?? 0,
     native: async () => currentFile ? runtime.openNativeReader() : undefined,
@@ -152,8 +138,4 @@ export function eventIO(
       return { hash, stat: stat ? { mtime: stat.mtime, size: stat.size } : null };
     },
   };
-}
-
-export function mutationIO(deps: { getRemoteVaultKey(): Uint8Array }) {
-  return { ...mutationFields, ...keySource(deps) };
 }

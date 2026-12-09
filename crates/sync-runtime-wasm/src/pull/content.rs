@@ -24,8 +24,8 @@ extern "C" {
     fn download(
         this: &ContentHost,
         vault: &str,
-        check: &js_sys::Function,
         blob_id: &str,
+        check: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=getBlob)]
     pub(crate) fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
@@ -85,7 +85,7 @@ impl Host for JsHost {
                 let check =
                     Closure::wrap(Box::new(move || policy.check("pull"))
                         as Box<dyn Fn() -> Result<(), JsValue>>);
-                wait(js.download(&vault, check.as_ref().unchecked_ref(), &id)).await
+                wait(js.download(&vault, &id, check.as_ref().unchecked_ref())).await
             })
             .await
     }

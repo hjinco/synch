@@ -10,8 +10,7 @@ import { SyncBlobUploadError, type SyncBlobClient } from "../remote/transfer/blo
 import type { PendingMutationRow } from "../store/records";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 import { ensureParentDirectories } from "../vault/vault-writer";
-import { fileContent, pathAccess, transfers } from "./files";
-import { mutationIO } from "./local";
+import { fileIO, transfers } from "./files";
 
 type Operation = PendingMutationRow["op"];
 
@@ -43,10 +42,9 @@ export interface PushDeps extends FileSyncCallbacks, SyncContentRuntimeDeps {
   getRemoteVaultKey: () => Uint8Array;
   lookupFile?: (path: string) => Promise<SyncVaultFile | null>;
   prepareConcurrency?: number;
-  onBlockedSyncFilesChange?: () => void;
 }
 
-export function pushHost(deps: PushDeps) {
+export function pushHost(deps: PushDeps, io = fileIO(deps, deps.fileReader)) {
   const { fileReader } = deps;
   const writer = () => {
     if (!deps.conflictFileWriter) throw new Error("Conflict file writer is not configured.");
@@ -55,7 +53,7 @@ export function pushHost(deps: PushDeps) {
   const timers = hostTimers();
   return {
     checkHidden: !!fileReader.isExcludedPath,
-    ...pathAccess(fileReader),
+    ...io.paths,
     ...fileEvents(deps),
     stat: async (path: string) => await fileReader.statFile?.(path) ?? null,
     fileSize: async (path: string) => fileReader.getFileSize ? await fileReader.getFileSize(path) : null,
@@ -74,9 +72,8 @@ export function pushHost(deps: PushDeps) {
       deps.onConflict?.({ entryId, op, originalPath, conflictPath });
     },
     concurrency: deps.prepareConcurrency,
-    authorize: async () => (await deps.getSyncToken()).vaultId,
-    blocked: () => deps.onBlockedSyncFilesChange?.(),
-    writer: mutationIO(deps),
+    authorize: io.authorize,
+    writer: io.writer,
     timer(ms: number) {
       let cancel!: () => void;
       const done = new Promise<void>(resolve => {
@@ -86,7 +83,7 @@ export function pushHost(deps: PushDeps) {
       return { done, cancel };
     },
     transfer: transfers(deps.diagnostics, "upload"),
-    ...fileContent(deps.contentRuntime, fileReader),
+    ...io.reads,
     async upload(vaultId: string, beforeRequest: () => void, blobId: string, bytes: Uint8Array) {
       try {
         await deps.blobClient.uploadBlob(vaultId, blobId, bytes, beforeRequest);

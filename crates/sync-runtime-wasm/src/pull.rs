@@ -8,9 +8,9 @@ use std::cell::OnceCell;
 use crate::connection::Socket;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
+use sync_runtime::coordinator::Coordinator;
 use sync_runtime::pull::*;
 use sync_runtime::store::Query;
-use sync_runtime::{coordinator::Coordinator, local::events::Outcome};
 use wasm_bindgen::prelude::*;
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<JsValue, JsValue> {
@@ -65,18 +65,14 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn waiting(this: &Host, ids: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn changed(this: &Host) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn rollback(this: &Host, event: JsValue) -> Result<(), JsValue>;
     /// Milliseconds since the epoch, for naming conflict copies.
     #[wasm_bindgen(method)]
     fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=observePath)]
-    fn observe_path(this: &Host) -> Result<crate::local::Host, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn queued(this: &Host) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn writer(this: &Host) -> crate::local::Host;
     #[wasm_bindgen(method)]
     fn retry(this: &Host, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
@@ -286,7 +282,7 @@ host_methods!(Host, Io::host, Listing {
         self.policy.check("pull")
     }
     fn changed(&self) -> Result<(), JsValue> {
-        self.session.host.changed()
+        self.policy.host.app.notify_blocked()
     }
     fn rollback(&self, event: Rollback<'_>) -> Result<(), JsValue> {
         self.session.host.rollback(encode(&event)?)
@@ -348,11 +344,10 @@ host_methods!(Host, Io::host, Workspace {
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
             let owners = self.policy.host.io.owners(&self.store);
-            let io = crate::local::Io::with_cipher(self.session.host.observe_path()?, self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
+            let io = crate::local::Io::with_cipher(self.session.host.writer(), self.store.clone().into(), self.cipher()?, &self.policy.host.budget);
             let hash = self.payloads()?.hash(slot, path);
-            let outcome = sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash)?.await?;
-            if matches!(outcome, Outcome::Queued { .. }) {
-                self.session.host.queued()?;
+            if sync_runtime::local::events::observe_pull(state.clone(), owners, io, path.clone(), hash).await? {
+                self.policy.host.notify_local()?;
             }
         }
         Ok(())

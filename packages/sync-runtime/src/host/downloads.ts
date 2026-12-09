@@ -4,15 +4,14 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import {
   LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors,
 } from "../errors";
-import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
+import type { PullRollbackEvent } from "../pull-contracts";
 import { SyncRealtimeError } from "../realtime-contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncConflictPolicy } from "../rules/types";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { assertWritableVaultPath, writeVaultBinary } from "../vault/vault-writer";
 import { transfers, vaultIO, type VaultIO } from "./files";
-import { recoveryHost, type RecoveryDeps, type RecoveryStore } from "./journal";
-import { eventIO } from "./local";
+import { recoveryHost, type RecoveryDeps } from "./journal";
 
 type FileEvent = { operation: "upsert" | "delete"; path: string; revision: number };
 
@@ -28,7 +27,6 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   now?: () => number;
   getSyncToken: () => Promise<SyncTokenResponse>;
   applyWindowSize?: number;
-  onRemoteStatesChange?: () => void;
 }
 
 function pullWrites(deps: PullDeps, { writes, paths }: VaultIO) {
@@ -48,44 +46,28 @@ function pullWrites(deps: PullDeps, { writes, paths }: VaultIO) {
     writeFile: (path: string, bytes: Uint8Array, transfer: Transfer) => transfer.run("write", () => writes.write(path, bytes)),
     suppress: writes.suppress,
     ...fileEvents(deps),
-    conflict: (event: PullConflictEvent) => deps.onConflict?.(event),
-    changed: (paths: string[]) => new LocalFilesChangedError(paths),
-    queued: () => deps.onLocalMutationQueued?.(),
   };
 }
 
 export function pullHost(deps: PullDeps, io = vaultIO(deps)) {
   const vault = deps.vaultAdapter;
   const files = {
-    download(vaultId: string, beforeRequest: () => void, id: string) {
-      return deps.blobClient.downloadBlob(vaultId, id, beforeRequest);
-    },
+    download: io.download,
     ...io.content,
     transfer: transfers(deps.diagnostics, "download"),
     atomicWrites: !!vault.atomicWrites,
     snapshotChanged: (path: string) => new PullLocalSnapshotChangedError(path),
   };
-  const events = {
-    contentRuntime: deps.contentRuntime,
-    getRemoteVaultKey: () => deps.getRemoteVaultKey(),
-    areSameFilePaths: vault.areSameFilePaths?.bind(vault),
-  };
-  const observed = eventIO(events, null);
   return {
     files,
     recovery: recoveryHost(deps, io),
     ...io.keys,
-    authorize: async () => (await deps.getSyncToken()).vaultId,
-    observePath: () => observed,
-    application: {
-      ...pullWrites(deps, io),
-      cleanup: (store: RecoveryStore, id: string) => store.textMerges.remove(id),
-    },
-    queued: () => deps.onLocalMutationQueued?.(),
+    authorize: io.authorize,
+    writer: io.writer,
+    application: pullWrites(deps, io),
     changedPaths: (error: unknown) => error instanceof LocalFilesChangedError ? error.paths : [],
     behind: () => new SyncRealtimeError("cursor_ahead_of_server", "Recovery snapshot is behind this device's sync history."),
     waiting: (ids: string[]) => new RecoveryPendingDependenciesError(ids),
-    changed: () => deps.onRemoteStatesChange?.(),
     rollback: (event: PullRollbackEvent) => deps.onRollbackDetected?.(event),
     ...io.paths,
     exists: files.exists,

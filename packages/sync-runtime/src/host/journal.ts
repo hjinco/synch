@@ -11,7 +11,6 @@ import type { VaultIO } from "./files";
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;
   getRemoteVaultKey: () => Uint8Array;
-  onLocalMutationQueued?: () => void;
   onConflict?: (event: PullConflictEvent) => void;
 }
 
@@ -65,7 +64,6 @@ export function recoveryHost(deps: RecoveryDeps, io: VaultIO): RecoveryHost {
     },
     removeJournal: (store, id) => store.textMerges.remove(id),
     conflict: event => deps.onConflict?.(event),
-    queued: () => deps.onLocalMutationQueued?.(),
     changed: paths => new LocalFilesChangedError(paths),
     isChanged: error => error instanceof LocalFilesChangedError,
   };
@@ -96,7 +94,6 @@ export type RecoveryHost = VaultIO["content"] & VaultIO["keys"] & {
   putJournal(store: RecoveryStore, intent: PullWriteIntent, source: Uint8Array | undefined, target: Uint8Array | undefined): Promise<void>;
   removeJournal(store: RecoveryStore, id: string): Promise<void>;
   conflict(event: PullConflictEvent): void;
-  queued(): void;
   changed(paths: string[]): Error;
   isChanged(error: unknown): boolean;
 };
