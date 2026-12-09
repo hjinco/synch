@@ -1,3 +1,6 @@
+mod crypto;
+pub(crate) use crypto::TestCrypto;
+
 use std::{
     cell::RefCell,
     future::poll_fn,

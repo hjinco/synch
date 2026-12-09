@@ -78,46 +78,25 @@ impl Schedule {
     }
 }
 
-#[allow(async_fn_in_trait)]
-pub trait Replica {
-    type Error;
-    fn invalid(message: &'static str) -> Self::Error;
-    async fn dirty(&self) -> Result<bool, Self::Error>;
-    async fn blocked(&self, reason: &str) -> Result<bool, Self::Error>;
-    async fn pull(&self) -> Result<(), Self::Error>;
-}
-
-struct ReadOnly(Rc<RefCell<Schedule>>);
+pub(crate) struct ReadOnly(Rc<RefCell<Schedule>>);
 impl Drop for ReadOnly {
     fn drop(&mut self) {
         self.0.borrow_mut().finish_read_only();
     }
 }
 
-// Reserve before returning to the caller, including before the first store read.
-pub fn read_only<I: Replica>(
-    schedule: Rc<RefCell<Schedule>>,
-    in_flight: bool,
-    io: I,
-) -> Result<impl Future<Output = Result<(), I::Error>>, I::Error> {
-    schedule
-        .borrow_mut()
-        .begin_read_only(in_flight)
-        .map_err(I::invalid)?;
-    let lease = ReadOnly(schedule);
-    Ok(async move {
-        let lease = lease;
-        if io.dirty().await?
-            || io.blocked("file_too_large").await?
-            || io.blocked("incompatible_path").await?
-        {
-            return Err(I::invalid(
-                "Pull-only sync requires a read-only replica with no pending local changes. Use a fresh backup directory or resolve the pending changes with `synch sync` first.",
-            ));
-        }
-        lease.0.borrow().check_open().map_err(I::invalid)?;
-        io.pull().await
-    })
+impl ReadOnly {
+    pub(crate) fn reserve(
+        schedule: Rc<RefCell<Schedule>>,
+        busy: bool,
+    ) -> Result<Self, &'static str> {
+        schedule.borrow_mut().begin_read_only(busy)?;
+        Ok(Self(schedule))
+    }
+
+    pub(crate) fn check_open(&self) -> Result<(), &'static str> {
+        self.0.borrow().check_open()
+    }
 }
 
 #[allow(async_fn_in_trait)]

@@ -1,7 +1,9 @@
 mod disk;
+mod encrypted;
 mod failures;
 mod paths;
 mod recovery;
+mod replica;
 use crate::store::{self, Query};
 use disk::Disk;
 
@@ -32,6 +34,7 @@ struct Vault {
     fail_checkpoint: Option<u64>,
     fail_apply: bool,
     fail_decode: bool,
+    encrypted: Option<payload::Payloads<encrypted::Host>>,
     fail_content: Option<String>,
     first: Gate,
     next_page: Gate,
@@ -262,6 +265,14 @@ impl Listing for Vault {
         if s.entry_id == "a" {
             self.decode_first.wait().await
         }
+        if let Some(payloads) = &self.encrypted {
+            return payloads
+                .host
+                .cipher
+                .decrypt_metadata(&s.encrypted_metadata, &s.context())
+                .await
+                .map_err(|e| format!("metadata authentication: {e:?}"));
+        }
         if self.fail_decode || s.encrypted_metadata == "invalid" {
             return Err(s.entry_id.clone());
         }
@@ -357,13 +368,19 @@ impl Workspace for Vault {
     async fn estimate(&self, _: &[u64], _: &[String]) -> Result<f64> {
         Ok(1.)
     }
-    async fn reserve(&self, slot: usize, _: f64) -> Result<()> {
+    async fn reserve(&self, slot: usize, bytes: f64) -> Result<()> {
+        if let Some(payloads) = &self.encrypted {
+            payloads.reserve(slot, bytes).await?;
+        }
         assert!(self.reserved.borrow_mut().insert(slot));
         self.peak
             .set(self.peak.get().max(self.reserved.borrow().len()));
         Ok(())
     }
     fn release(&self, slot: usize) {
+        if let Some(payloads) = &self.encrypted {
+            payloads.release(slot);
+        }
         assert!(self.reserved.borrow_mut().remove(&slot))
     }
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
@@ -401,7 +418,21 @@ impl Workspace for Vault {
             return Err("download".into());
         }
         if self.execution.is_some() {
-            self.disk.prepare(r);
+            let bytes = if let Some(payloads) = &self.encrypted {
+                payloads.content(slot, r).await?;
+                payloads
+                    .slot(slot)?
+                    .blobs
+                    .borrow_mut()
+                    .remove(id)
+                    .unwrap()
+                    .bytes
+            } else {
+                let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
+                assert_eq!(disk::hash(&bytes), r.hash);
+                bytes
+            };
+            self.disk.prepare(r, bytes);
         }
         Ok(())
     }

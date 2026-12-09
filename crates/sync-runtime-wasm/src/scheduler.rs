@@ -182,16 +182,9 @@ impl Run {
             let store = self.store()?;
             self.engine
                 .core
-                .pull(
-                    self,
-                    state,
-                    store.deferred_files().is_some(),
-                    mode,
-                    |policy| {
-                        crate::pull::Host::from(self.vault.clone())
-                            .start(policy, store, session, activity)
-                    },
-                )
+                .pull(self, state, mode, || {
+                    self.open_pull(store, session, activity)
+                })
                 .await
         })
         .await

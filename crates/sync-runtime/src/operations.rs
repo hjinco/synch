@@ -79,7 +79,6 @@ impl Operations {
 pub enum PullMode {
     Scheduled,
     Recover(Vec<String>),
-    ReadOnly,
     History,
 }
 
@@ -184,17 +183,15 @@ impl Operations {
             .await
     }
 
-    pub async fn pull<R: FileHost, I: pull::Workspace<Error = R::Error>>(
+    pub async fn pull<R: Runtime, I: pull::Workspace<Error = R::Error>>(
         &self,
         host: &R,
         state: Coordinator,
-        deferred: bool,
         mode: PullMode,
-        open: impl FnOnce(FileOperation<R>) -> Result<(I, pull::Options), R::Error>,
+        open: impl FnOnce() -> (I, pull::Options),
     ) -> Result<(), R::Error> {
         let epoch = self.store_epoch();
         match &mode {
-            PullMode::ReadOnly => (),
             PullMode::History => {
                 if !self.scanned() {
                     return Err(host.changed());
@@ -206,9 +203,9 @@ impl Operations {
         if matches!(&mode, PullMode::Recover(ids) if ids.is_empty()) {
             return Ok(());
         }
-        let (io, mut options) = open(FileOperation::new(host, deferred))?;
-        options.read_only = mode == PullMode::ReadOnly;
-        options.selection = deferred;
+        let (io, mut options) = open();
+        self.check_store(host, epoch, "pull")?;
+        options.read_only = false;
         let service = pull::PullService::new(state, &io, options);
         if let PullMode::Recover(ids) = mode {
             service.recover_entry_states(ids).await?;

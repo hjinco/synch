@@ -33,14 +33,6 @@ pub trait Control {
 }
 
 impl Operations {
-    pub fn read_only<I: lifecycle::Replica>(
-        &self,
-        busy: bool,
-        io: I,
-    ) -> Result<impl Future<Output = Result<(), I::Error>> + use<I>, I::Error> {
-        let work = lifecycle::read_only(self.schedule.clone(), busy || self.sync_busy(), io)?;
-        Ok(self.drains.submit(|| work))
-    }
     fn current(&self, run: u64) -> bool {
         self.schedule.borrow().is_current(run)
     }

@@ -2,7 +2,6 @@ use futures_util::FutureExt;
 use std::{
     cell::{Cell, RefCell},
     future::pending,
-    rc::Rc,
 };
 use sync_runtime::{
     operations::Operations,
@@ -13,14 +12,6 @@ use sync_runtime::{
 fn admission_distinguishes_stopped_shared_and_disposed() {
     let mut s = Schedule::default();
     assert_eq!(s.shared_session(), Ok(false));
-    assert!(
-        read_only(
-            Rc::new(RefCell::new(Schedule::default())),
-            true,
-            Backup(None)
-        )
-        .is_err()
-    );
     assert_eq!(s.start(), Ok(true));
     assert_eq!(s.start(), Ok(false));
     assert_eq!(s.shared_session(), Ok(true));
@@ -32,48 +23,6 @@ fn admission_distinguishes_stopped_shared_and_disposed() {
     s.stop();
     assert!(s.start().is_err());
     assert!(s.shared_session().is_err());
-    assert!(read_only(Rc::new(RefCell::new(s)), false, Backup(None)).is_err());
-}
-
-struct Backup(Option<&'static str>);
-impl Replica for Backup {
-    type Error = &'static str;
-    fn invalid(message: &'static str) -> Self::Error {
-        message
-    }
-    async fn dirty(&self) -> Result<bool, Self::Error> {
-        Ok(self.0 == Some("dirty"))
-    }
-    async fn blocked(&self, reason: &str) -> Result<bool, Self::Error> {
-        Ok(self.0 == Some(reason))
-    }
-    async fn pull(&self) -> Result<(), Self::Error> {
-        assert!(self.0.is_none());
-        Ok(())
-    }
-}
-
-#[test]
-fn read_only_reserves_synchronously_and_releases_on_failure_or_cancellation() {
-    let s = Rc::new(RefCell::new(Schedule::default()));
-    for reason in ["dirty", "file_too_large", "incompatible_path"] {
-        let work = read_only(s.clone(), false, Backup(Some(reason))).unwrap();
-        s.borrow_mut().stop();
-        assert!(s.borrow_mut().start().is_err());
-        assert!(s.borrow().shared_session().is_err());
-        assert!(work.now_or_never().unwrap().is_err());
-    }
-    drop(read_only(s.clone(), false, Backup(None)).unwrap());
-    assert_eq!(
-        read_only(s.clone(), false, Backup(None))
-            .unwrap()
-            .now_or_never(),
-        Some(Ok(()))
-    );
-    let work = read_only(s.clone(), false, Backup(None)).unwrap();
-    s.borrow_mut().dispose();
-    assert!(work.now_or_never().unwrap().is_err());
-    assert!(s.borrow().disposed());
 }
 
 #[derive(Default)]

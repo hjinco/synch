@@ -76,6 +76,24 @@ pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {
     store.transact(Plan::new(op)).await
 }
 
+/// Check all mutation queues in one host read before opening a read-only replica.
+/// Only existence matters. Avoid serializing pending metadata into query results.
+pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::Error> {
+    let lookups = [
+        Lookup::Pending {
+            limit: Some(1),
+            exclude: vec![],
+        },
+        Lookup::Blocked("file_too_large".into()),
+        Lookup::Blocked("incompatible_path".into()),
+    ];
+    let rows = store.read(&lookups).await?;
+    if rows.len() != lookups.len() {
+        return Err(Invalid("Store returned the wrong number of rows.".into()).into());
+    }
+    Ok(rows.iter().any(|matches| !matches.is_empty()))
+}
+
 /// Answers `query` as its row type.
 pub async fn query<S: Tables, T: serde::de::DeserializeOwned>(
     store: &S,

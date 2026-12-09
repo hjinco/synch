@@ -16,7 +16,7 @@ pub mod reconcile;
 pub mod recovery;
 pub mod rules;
 mod runtime;
-pub use runtime::{SessionHost, SyncRuntime};
+pub use runtime::{Replica, SessionHost, SyncRuntime};
 pub mod scheduler;
 pub mod store;
 mod text_merge;

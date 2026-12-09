@@ -3,11 +3,11 @@ use std::{
     collections::BTreeMap,
 };
 
+use crate::test_support::TestCrypto;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sync_native::NativeCrypto;
-use sync_platform::{AES_GCM_NONCE_BYTES, Crypto};
+use sync_platform::Content as _;
 use zeroize::Zeroizing;
 
 use super::*;
@@ -25,62 +25,11 @@ enum Error {
     Store(String),
 }
 
-/// RustCrypto with the fake host's error type.
-struct TestCrypto;
-
-fn crypto_error(error: impl ToString) -> Error {
-    Error::Crypto(error.to_string())
-}
-
-use sync_platform::Content as _;
-impl Crypto for TestCrypto {
-    type Error = Error;
-    type Bytes = Vec<u8>;
-    type Secret = Zeroizing<Vec<u8>>;
-    type Key = <NativeCrypto as Crypto>::Key;
-
-    async fn derive_aes_key(&self, secret: &Self::Secret, info: &str) -> Result<Self::Key, Error> {
-        NativeCrypto
-            .derive_aes_key(secret, info)
-            .await
-            .map_err(crypto_error)
-    }
-    async fn seal(
-        &self,
-        key: &Self::Key,
-        nonce: &[u8; AES_GCM_NONCE_BYTES],
-        aad: &[u8],
-        header: &[u8],
-        plaintext: &Vec<u8>,
-    ) -> Result<Vec<u8>, Error> {
-        NativeCrypto
-            .seal(key, nonce, aad, header, plaintext)
-            .await
-            .map_err(crypto_error)
-    }
-    async fn open(
-        &self,
-        key: &Self::Key,
-        nonce: &[u8; AES_GCM_NONCE_BYTES],
-        aad: &[u8],
-        sealed: &Vec<u8>,
-        start: usize,
-    ) -> Result<Vec<u8>, Error> {
-        NativeCrypto
-            .open(key, nonce, aad, sealed, start)
-            .await
-            .map_err(crypto_error)
-    }
-    fn random(&self, out: &mut [u8]) -> Result<(), Error> {
-        NativeCrypto.random(out).map_err(crypto_error)
-    }
-}
-
 type Journal = (Intent, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// An in-memory vault, journal table and entry store that logs each side effect.
 struct Fake {
-    cipher: crypto::Cipher<TestCrypto>,
+    cipher: crypto::Cipher<TestCrypto<Error>>,
     tables: Memory,
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     journals: RefCell<BTreeMap<String, Journal>>,
@@ -100,7 +49,10 @@ struct Fake {
 impl Fake {
     fn new(files: &[(&str, &str)]) -> Self {
         Self {
-            cipher: crypto::Cipher::new(TestCrypto, Zeroizing::new(vec![7; 32])),
+            cipher: crypto::Cipher::new(
+                TestCrypto(|e| Error::Crypto(e.to_string())),
+                Zeroizing::new(vec![7; 32]),
+            ),
             tables: Memory::default(),
             files: RefCell::new(
                 files
@@ -206,7 +158,7 @@ impl Host for Fake {
     fn for_write(&self) -> Result<&Self, Self::Error> {
         Ok(self)
     }
-    type Crypto = TestCrypto;
+    type Crypto = TestCrypto<Error>;
 
     fn invalid(message: &str) -> Error {
         Error::Invalid(message.into())
@@ -217,7 +169,7 @@ impl Host for Fake {
     fn is_changed(&self, error: &Error) -> bool {
         matches!(error, Error::Changed(_))
     }
-    fn cipher(&self) -> &crypto::Cipher<TestCrypto> {
+    fn cipher(&self) -> &crypto::Cipher<TestCrypto<Error>> {
         &self.cipher
     }
     fn local_time(&self, _: f64) -> Result<LocalTime, Error> {

@@ -124,22 +124,24 @@ impl Io {
     }
 }
 
-impl Host {
-    pub(crate) fn start(
-        self,
-        policy: crate::rules::Policy,
+impl crate::scheduler::Run {
+    pub(crate) fn open_pull(
+        &self,
         store: SyncStore,
         socket: &Socket,
         activity: u64,
-    ) -> Result<(Io, Options), JsValue> {
-        let options = Options::new(
-            self.atomic_writes(),
-            self.check_hidden(),
-            self.concurrency(),
-            self.window(),
+    ) -> (Io, Options) {
+        let host = Host::from(self.vault.clone());
+        let mut options = Options::new(
+            host.atomic_writes(),
+            host.check_hidden(),
+            host.concurrency(),
+            host.window(),
         );
+        options.selection = store.deferred_files().is_some();
+        let policy = crate::rules::Policy::new(self, options.selection);
         let session = Session {
-            host: self,
+            host,
             vault: OnceCell::new(),
             cipher: Default::default(),
             content: OnceCell::new(),
@@ -147,7 +149,7 @@ impl Host {
             activity,
         };
         let io = Selection::new(policy, store, session);
-        Ok((io, options))
+        (io, options)
     }
 }
 

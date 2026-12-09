@@ -33,6 +33,12 @@ extern "C" {
 /// A JS error. The core needs an error type it can build from `Invalid`.
 pub struct Failure(pub JsValue);
 
+impl From<Failure> for JsValue {
+    fn from(error: Failure) -> Self {
+        error.0
+    }
+}
+
 impl From<JsValue> for Failure {
     fn from(error: JsValue) -> Self {
         Self(error)

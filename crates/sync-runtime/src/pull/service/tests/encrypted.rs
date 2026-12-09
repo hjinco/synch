@@ -1,0 +1,97 @@
+//! Native buffer and transfer primitives for encrypted replica downloads.
+//! The production Payloads implementation authenticates, verifies and caches them.
+use super::*;
+use crate::{crypto::Cipher, test_support::TestCrypto};
+
+pub(super) struct Host {
+    pub cipher: Cipher<TestCrypto>,
+    pub blobs: HashMap<String, Vec<u8>>,
+    pub cached: RefCell<HashMap<String, (String, Vec<u8>)>>,
+}
+
+impl sync_platform::Content for Host {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    type Reservation = ();
+    type Transfer = ();
+    fn retain(&self, _: &(), _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn release(&self, _: &()) {}
+    async fn read(&self, _: &str) -> Result<Vec<u8>> {
+        unreachable!("replica downloads do not merge local edits")
+    }
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        Ok((disk::hash(&bytes), bytes))
+    }
+    async fn begin(&self, _: &(), _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) {}
+}
+
+impl sync_platform::VaultContent for Host {
+    async fn exists(&self, _: &str) -> Result<bool> {
+        unreachable!()
+    }
+    async fn size(&self, _: &str) -> Result<f64> {
+        unreachable!()
+    }
+    async fn hash_file(&self, _: &str, _: f64, _: &()) -> Result<String> {
+        unreachable!()
+    }
+    fn comparable(&self, _: &Vec<u8>, _: &str) -> Result<bool> {
+        unreachable!()
+    }
+}
+
+impl payload::Host for Host {
+    type Crypto = TestCrypto;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn snapshot_changed(&self, _: &str) -> String {
+        "stale".into()
+    }
+    fn cipher(&self) -> &Cipher<TestCrypto> {
+        &self.cipher
+    }
+    async fn reserve(&self, _: f64) -> Result<()> {
+        Ok(())
+    }
+    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
+        Ok(())
+    }
+    fn observe(&self, _: &(), _: f64) {}
+    async fn download(&self, id: &str, _: &()) -> Result<Vec<u8>> {
+        self.blobs
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("Missing blob {id}"))
+    }
+    fn check(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
+        Ok(self
+            .cached
+            .borrow()
+            .get(id)
+            .map(|(hash, bytes)| (Some(hash.clone()), bytes.clone())))
+    }
+    async fn cache(&self, blob: payload::Cached<'_, Vec<u8>>) -> Result<()> {
+        self.cached
+            .borrow_mut()
+            .insert(blob.blob_id.into(), (blob.hash.into(), blob.bytes.clone()));
+        Ok(())
+    }
+    fn atomic_writes(&self) -> bool {
+        false
+    }
+    fn uuid(&self) -> Result<String> {
+        unreachable!()
+    }
+    fn now(&self) -> f64 {
+        0.
+    }
+}

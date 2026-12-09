@@ -1,12 +1,33 @@
 use crate::{
     coordinator::Coordinator,
     operations::{FileSelection, Operations},
+    pull::{Options, PullService, Workspace},
     scheduler::{
         self, Timer,
-        connection::{Connections, Host, Isolated, Socket},
+        connection::{Connections, Host, Isolated, Socket, isolated},
+        lifecycle::ReadOnly,
     },
 };
 use std::{cell::RefCell, rc::Rc};
+
+const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with no pending local changes. \
+    Use a fresh backup directory or resolve the pending changes with `synch sync` first.";
+
+/// Platform operations for a one-shot replica. The runtime owns admission,
+/// mutation checks, cursor validation and the lifetime of the isolated socket.
+#[allow(async_fn_in_trait)]
+pub trait Replica<T>: Isolated {
+    type Workspace: Workspace<Error = Self::Error>;
+    fn tables(store: &T) -> &impl crate::store::Tables<Error: Into<Self::Error>>;
+
+    /// Keep platform resources and progress reporting alive until the pull finishes.
+    async fn with_workspace(
+        &self,
+        store: T,
+        socket: Self::Socket,
+        work: impl AsyncFnOnce(&Self::Workspace, Options) -> Result<(), Self::Error>,
+    ) -> Result<(), Self::Error>;
+}
 
 pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error, Session = S>
@@ -78,6 +99,45 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         let rules = Rc::new(FileSelection::new(serde_json::from_str(&key)?));
         self.rules.replace(Some((key, rules.clone())));
         Ok(rules)
+    }
+
+    /// Reserve synchronously so another caller cannot start a session before
+    /// the executor polls the first store read. Dropping the future releases the slot.
+    pub fn pull_only<I: Replica<T, Socket = S, Error = S::Error>>(
+        &self,
+        io: I,
+    ) -> Result<impl Future<Output = Result<(), S::Error>> + use<S, T, I>, S::Error>
+    where
+        T: Clone,
+    {
+        let busy = self.links.connecting() || self.core.sockets.busy() || self.core.sync_busy();
+        let lease = ReadOnly::reserve(self.core.schedule.clone(), busy).map_err(I::invalid)?;
+        let attachment = self.store.borrow().clone();
+        Ok(self.core.drains.submit(move || async move {
+            lease.check_open().map_err(I::invalid)?;
+            io.check_store()?;
+            let (store, coordinator) =
+                attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
+            if crate::store::has_local_changes(I::tables(&store))
+                .await
+                .map_err(Into::into)?
+            {
+                return Err(I::invalid(PENDING_CHANGES));
+            }
+            lease.check_open().map_err(I::invalid)?;
+            isolated(&io, true, async |socket| {
+                io.with_workspace(store, socket, async |workspace, mut options| {
+                    io.check_store()?;
+                    options.read_only = true;
+                    PullService::new(coordinator, workspace, options)
+                        .pull_once()
+                        .await?;
+                    io.check_store()
+                })
+                .await
+            })
+            .await
+        }))
     }
 
     pub async fn start<H: SessionHost<S>>(&self, host: &H) -> Result<bool, S::Error> {

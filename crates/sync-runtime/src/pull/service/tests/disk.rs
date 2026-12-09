@@ -82,9 +82,7 @@ impl Disk {
         )
         .unwrap();
     }
-    pub fn prepare(&self, r: &Download<'_>) {
-        let bytes = self.blobs[r.state.blob_id.as_ref().unwrap()].clone();
-        assert_eq!(hash(&bytes), r.hash);
+    pub fn prepare(&self, r: &Download<'_>, bytes: Vec<u8>) {
         self.prepared
             .borrow_mut()
             .insert(r.state.entry_id.clone(), (r.final_path.into(), bytes));

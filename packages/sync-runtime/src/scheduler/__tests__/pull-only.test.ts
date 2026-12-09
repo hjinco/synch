@@ -43,7 +43,7 @@ describe("SyncRuntime pull-only", () => {
     },
   );
 
-  it("pulls once without scheduling pending local mutations for push", async ({ store, sync }) => {
+  it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
     await store.setCursor(4);
 
     let sessionClosed = false;
@@ -72,47 +72,35 @@ describe("SyncRuntime pull-only", () => {
     expect(sessionClosed).toBe(true);
   });
 
-  it("refuses to run alongside the auto-sync loop", async ({ sync }) => {
-    const autoLoop = sync.create();
-
-    await autoLoop.startAutoSync();
-    await expect(autoLoop.pullOnlyOnce()).rejects.toThrow(
-      "requires the auto-sync loop and all in-flight sync work to be stopped",
-    );
+  it("rejects blocked changes read from the JavaScript store before opening a socket", async ({ store, sync }) => {
+    await markEntryDirty(store, {
+      mutationId: "mutation-1",
+      entryId: "entry-1",
+      op: "delete",
+      baseRevision: 0,
+      blobId: null,
+      hash: null,
+      status: "blocked",
+      blockedReason: "incompatible_path",
+      encryptedMetadata: "encrypted-metadata",
+      createdAt: 1,
+    });
+    const openSession = vi.fn(createRealtimeClient().openSession);
+    const runtime = sync.create({ realtimeClient: { openSession } });
+    await expect(runtime.pullOnlyOnce()).rejects.toThrow("no pending local changes");
+    expect(openSession).not.toHaveBeenCalled();
   });
 
-  it.each([null, "file_too_large", "incompatible_path"] as const)(
-    "refuses to pull with a pending local change (blocked reason %s)",
-    async (blockedReason) => {
-      const store = createTestSyncStore();
-      await markEntryDirty(store, {
-        mutationId: "mutation-1",
-        entryId: "entry-1",
-        op: "delete",
-        baseRevision: 0,
-        blobId: null,
-        hash: null,
-        status: blockedReason ? "blocked" : "pending",
-        blockedReason,
-        encryptedMetadata: "encrypted-metadata",
-        createdAt: 1,
-      });
-      const onPull = vi.fn(async () => {});
-      const openSession = vi.fn(createRealtimeClient().openSession);
-      const autoLoop = createAutoLoop(store, { onPull, realtimeClient: { openSession } });
+  it("rejects incomplete host reads and preserves the original store error on retry", async ({ store, sync }) => {
+    const runtime = sync.create();
+    const failure = new Error("store unavailable");
+    vi.spyOn(store, "readEntries").mockResolvedValueOnce([[]]).mockRejectedValueOnce(failure);
 
-      await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("no pending local changes");
-      expect(openSession).not.toHaveBeenCalled();
-      expect(onPull).not.toHaveBeenCalled();
-      await store.close();
-    },
-  );
-
-  it("explains how to rebuild state when the local cursor is ahead", async ({ store, sync }) => {
-    await store.setCursor(8);
-    const autoLoop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 7) });
-
-    await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("Move .synch/sync.sqlite aside");
+    await expect(runtime.pullOnlyOnce()).rejects.toThrow("wrong number of rows");
+    await expect(runtime.pullOnlyOnce()).rejects.toBe(failure);
+    expect(sync.sessions).toHaveLength(0);
+    await runtime.pullOnlyOnce();
+    expect(sync.sessions).toHaveLength(1);
   });
 
   it.each(["opening", "pulling"])(

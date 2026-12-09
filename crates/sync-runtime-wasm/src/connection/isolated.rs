@@ -1,12 +1,14 @@
 use super::{AbortController, Run, Signal, Socket, SyncRuntime};
+use crate::operations::Store;
 use js_sys::{Error, Promise};
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::realtime::Request as SocketRequest;
-use sync_runtime::scheduler::{
-    connection::{Events, Isolated, IsolatedSessions, isolated},
-    lifecycle::Replica,
+use sync_runtime::{
+    Replica,
+    diagnostics::activity::Kind,
+    pull::Options,
+    scheduler::connection::{Events, Isolated, IsolatedSessions},
 };
-use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -66,16 +68,6 @@ impl Session {
             lifetime,
         }
     }
-
-    async fn has_rows(&self, query: Query) -> Result<bool, JsValue> {
-        self.check_store()?;
-        let store = self.run.store()?;
-        let rows: Vec<serde::de::IgnoredAny> = store
-            .unchecked_ref::<crate::store::Tables>()
-            .query(query)
-            .await?;
-        Ok(!rows.is_empty())
-    }
 }
 
 impl Isolated for Session {
@@ -118,29 +110,24 @@ impl Isolated for Session {
     }
 }
 
-impl Replica for Session {
-    type Error = JsValue;
-    fn invalid(message: &'static str) -> JsValue {
-        Error::new(message).into()
+impl Replica<Store> for Session {
+    fn tables(store: &Store) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
+        store.unchecked_ref::<crate::store::Tables>()
     }
-    async fn dirty(&self) -> Result<bool, JsValue> {
-        let query = Query::Pending {
-            limit: Some(1),
-            exclude: vec![],
-        };
-        self.has_rows(query).await
-    }
-    async fn blocked(&self, reason: &str) -> Result<bool, JsValue> {
-        let query = Query::Blocked(reason.into());
-        self.has_rows(query).await
-    }
-    async fn pull(&self) -> Result<(), JsValue> {
-        isolated(self, true, async |socket| {
-            self.run
-                .pull_session(&socket, sync_runtime::operations::PullMode::ReadOnly)
-                .await
-        })
-        .await
+    type Workspace = crate::pull::Io;
+    async fn with_workspace(
+        &self,
+        store: Store,
+        socket: Socket,
+        work: impl AsyncFnOnce(&Self::Workspace, Options) -> Result<(), JsValue>,
+    ) -> Result<(), JsValue> {
+        self.run
+            .activity(Kind::Pull, async |activity| {
+                self.check_store()?;
+                let (io, options) = self.run.open_pull(store, &socket, activity);
+                work(&io, options).await
+            })
+            .await
     }
 }
 
@@ -157,10 +144,7 @@ impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let run = self.run()?;
         let replica = Session::new(&run, run.connections.replica.clone());
-        let work = self.engine.core.read_only(
-            self.engine.links.connecting() || self.engine.core.sockets.busy(),
-            replica,
-        )?;
+        let work = self.engine.pull_only(replica)?;
         Ok(future_to_promise(async move {
             work.await?;
             Ok(JsValue::UNDEFINED)
