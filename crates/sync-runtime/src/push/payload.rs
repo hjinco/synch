@@ -319,4 +319,6 @@ impl<H: Host> Transfer for Upload<H> {
 }
 
 #[cfg(test)]
+pub(super) mod fixture;
+#[cfg(test)]
 mod tests;

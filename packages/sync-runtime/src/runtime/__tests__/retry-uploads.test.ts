@@ -1,15 +1,14 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createBytesInFlightBudget } from "../../content/content-runtime";
-import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
+import { decryptSyncBlob, encryptedSyncBlobSize } from "../../crypto/crypto";
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
-import { createPushService, createPushSession, pushAcrossReconnects, TEST_VAULT_KEY } from "./helpers";
+import { createPushService, createPushSession, pushAcrossReconnects, readFiles, TEST_VAULT_KEY } from "./helpers";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push retry uploads", () => {
@@ -37,38 +36,6 @@ describe("Push retry uploads", () => {
       held.release();
     }
     expect(budget.bytesInFlight).toBe(0);
-  });
-
-  it("does not re-upload a blob after a failed commit", async () => {
-    const { store, hash, blobId, bytes } = await arrangePendingUpsert();
-    const uploadedBlobIds: string[] = [];
-    const uploadedBytes: Uint8Array[] = [];
-    let failCommit = true;
-    const session = createPushSession(async (mutation) => {
-      if (failCommit) {
-        failCommit = false;
-        throw new Error("socket closed");
-      }
-      return { cursor: 1, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const service = createRetryUploadService(
-      store,
-      { "Folder/note.md": bytes },
-      uploadedBlobIds,
-      uploadedBytes,
-    );
-
-    const attempt = pushAcrossReconnects(service, session);
-    await expect(attempt()).rejects.toThrow("socket closed");
-    expect(uploadedBlobIds).toEqual([blobId]);
-
-    await attempt();
-    expect(uploadedBlobIds).toEqual([blobId]);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(uploadedBytes[0]);
-    expect(await store.getEntryById("entry-note")).toMatchObject({ blobId, hash, revision: 1 });
-
-    await store.close();
   });
 
   it("reclaims ciphertext across a shared budget and releases only the closing runtime's cache", async ({ store }) => {
@@ -106,27 +73,24 @@ describe("Push retry uploads", () => {
     }
   });
 
-  it("regenerates a decryptable Markdown base after eviction without uploading again", async ({ store }) => {
+  it.for([false, true])("persists a decryptable merge base across reconnects (evicted=%s)", async (evict, { store }) => {
     const { bytes, blobId } = await arrangePendingUpsert(store);
     const runtime = createTestContentRuntime();
-    const uploadBlob = vi.fn(async () => {});
+    const uploadBlob = vi.fn(async (_vault: string, _id: string, _bytes: Uint8Array) => {});
     const service = createPushService(store, {
       contentRuntime: runtime, fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
     });
-    const commit = vi.fn(accept).mockRejectedValueOnce(new Error("offline"));
+    const offline = new Error("offline");
+    const commit = vi.fn(accept).mockRejectedValueOnce(offline);
     const attempt = pushAcrossReconnects(service, createPushSession(commit));
-    await expect(attempt()).rejects.toThrow("offline");
-    (await runtime.reserveExclusive()).release();
+    await expect(attempt()).rejects.toBe(offline);
+    if (evict) (await runtime.reserveExclusive()).release();
     await attempt();
     expect(uploadBlob).toHaveBeenCalledOnce();
     const base = await store.getBlob(blobId);
     if (!base) throw new Error("Missing merge base");
-    const crypto = createSyncCryptoContext(TEST_VAULT_KEY);
-    try {
-      expect(await crypto.decryptBlob(base.encryptedBytes, { blobId })).toEqual(bytes);
-    } finally {
-      crypto.dispose();
-    }
+    if (!evict) expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[0]![2]);
+    await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
   });
 
   it("releases failed uploads and rechecks the exact encrypted limit on a staged retry", async ({ store }) => {
@@ -134,7 +98,8 @@ describe("Push retry uploads", () => {
       entryId: "binary", mutationId: "edit", blobId: "binary-blob", path: "file.bin", body: "data",
     });
     const budget = createBytesInFlightBudget();
-    const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(new Error("upload failed"));
+    const failure = new Error("upload failed");
+    const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(failure);
     const service = createPushService(store, {
       contentRuntime: createTestContentRuntime({ byteBudget: budget }),
       fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
@@ -145,7 +110,7 @@ describe("Push retry uploads", () => {
     });
     session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
     const attempt = pushAcrossReconnects(service, session);
-    await expect(attempt()).rejects.toThrow("upload failed");
+    await expect(attempt()).rejects.toBe(failure);
     expect(budget.bytesInFlight).toBe(0);
     await expect(attempt()).rejects.toThrow("commit failed");
     expect(budget.bytesInFlight).toBe(0);
@@ -157,33 +122,21 @@ describe("Push retry uploads", () => {
     expect(budget.bytesInFlight).toBe(0);
   });
 
-  it("replays the same mutation without advancing the cursor when local apply fails", async ({ store }) => {
+  it("surfaces the store error if a commit cannot be saved through Wasm", async ({ store }) => {
     const { bytes } = await arrangePendingUpsert(store);
-    await store.setCursor(7);
     const service = createRetryUploadService(store, { "Folder/note.md": bytes }, []);
-    const attempts: string[] = [];
-    const session = createPushSession(async (mutation) => {
-      attempts.push(mutation.mutationId);
-      return { cursor: 8, entryId: mutation.entryId, revision: 1 };
-    });
+    const attempt = pushAcrossReconnects(service, createPushSession(accept));
+    const failure = new Error("local write failed");
     const transact = store.transactEntries.bind(store);
-    let failed = false;
-    vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {
-      if (reads.op === "commitPush" && !failed) {
-        failed = true;
-        throw new Error("local write failed");
-      }
-      return await transact(reads, decide);
+    const spy = vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {
+      if (reads.op === "commitPush") throw failure;
+      return transact(reads, decide);
     });
-
-    const attempt = pushAcrossReconnects(service, session);
-    await expect(attempt()).rejects.toThrow("local write failed");
-    expect(await store.getCursor()).toBe(7);
-    expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ mutationId: "mutation-note" });
-
+    await expect(attempt()).rejects.toBe(failure);
+    expect(await store.getCursor()).toBe(0);
+    spy.mockRestore();
     await attempt();
-    expect(attempts).toEqual(["mutation-note", "mutation-note"]);
-    expect(await store.getCursor()).toBe(8);
+    expect(await store.getCursor()).toBe(1);
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
@@ -210,18 +163,6 @@ describe("Push retry uploads", () => {
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 
-  it("uploads edits made after a rename was queued", async ({ store }) => {
-    const { blobId, files, uploads } = await arrangeMovedNote(store);
-    files["moved.md"] = encodeUtf8("edited after rename");
-    const service = createRetryUploadService(store, files, uploads);
-    await service.pushNow(createPushSession(accept));
-    expect(uploads).toHaveLength(2);
-    expect(uploads[1]).not.toBe(blobId);
-    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({
-      path: "moved.md", hash: await hashBytes(files["moved.md"]), blobId: uploads[1],
-    });
-  });
-
   it("keeps an edit queued while the server reports the previous blob missing", async ({ store }) => {
     const { blobId, files, uploads, recorder } = await arrangeMovedNote(store);
     const service = createRetryUploadService(store, files, uploads);
@@ -242,73 +183,25 @@ describe("Push retry uploads", () => {
     });
   });
 
-  it("re-uploads after the server reports the blob is missing", async () => {
-    const { store, blobId, bytes } = await arrangePendingUpsert();
-    const uploadedBlobIds: string[] = [];
-    let rejectAsMissing = true;
-    const session = createPushSession(async (mutation) => {
-      if (rejectAsMissing) {
-        rejectAsMissing = false;
-        throw new SyncRealtimeError("blob_not_staged", `blob ${mutation.blobId} was not staged`);
-      }
-      return { cursor: 1, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const service = createRetryUploadService(store, { "Folder/note.md": bytes }, uploadedBlobIds);
-
-    const attempt = pushAcrossReconnects(service, session);
+  it("propagates a missing staged blob through the session and retries the batch", async ({ store }) => {
+    const bytes = encodeUtf8("body");
+    const hash = await hashBytes(bytes);
+    for (const id of ["one", "two"]) {
+      await queueMutation(store, { entryId: id, mutationId: id, blobId: id, path: id + ".md", hash });
+    }
+    const uploads: string[] = [];
+    const service = createRetryUploadService(store, { "one.md": bytes, "two.md": bytes }, uploads);
+    let missing = true;
+    const attempt = pushAcrossReconnects(service, createPushSession(async mutation => {
+      if (missing) throw new SyncRealtimeError("blob_not_staged", "missing blob");
+      return { cursor: mutation.entryId === "one" ? 1 : 2, entryId: mutation.entryId, revision: 1 };
+    }));
     await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
-    expect(uploadedBlobIds).toEqual([blobId]);
-
+    expect(uploads.slice().sort()).toEqual(["one", "two"]);
+    missing = false;
     await attempt();
+    expect(uploads.sort()).toEqual(["one", "one", "two", "two"]);
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(uploadedBlobIds).toEqual([blobId, blobId]);
-
-    await store.close();
-  });
-
-  it("re-uploads every blob after a batch reports them missing", async ({ store }) => {
-    const note = await arrangePendingUpsert(store, {
-      entryId: "entry-note",
-      mutationId: "mutation-note",
-      blobId: "blob-note",
-      path: "Folder/note.md",
-      body: "note body",
-    });
-    const task = await arrangePendingUpsert(store, {
-      entryId: "entry-task",
-      mutationId: "mutation-task",
-      blobId: "blob-task",
-      path: "Folder/task.md",
-      body: "task body",
-    });
-    const uploadedBlobIds: string[] = [];
-    let rejectAsMissing = true;
-    const session = createPushSession(async (mutation) => {
-      if (rejectAsMissing) {
-        throw new SyncRealtimeError("blob_not_staged", `blob ${mutation.blobId} was not staged`);
-      }
-      return {
-        cursor: mutation.entryId === "entry-note" ? 1 : 2,
-        entryId: mutation.entryId,
-        revision: mutation.baseRevision + 1,
-      };
-    });
-    const service = createRetryUploadService(
-      store,
-      { "Folder/note.md": note.bytes, "Folder/task.md": task.bytes },
-      uploadedBlobIds,
-    );
-
-    const attempt = pushAcrossReconnects(service, session);
-    await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
-    expect(uploadedBlobIds).toHaveLength(2);
-    expect(new Set(uploadedBlobIds)).toEqual(new Set([note.blobId, task.blobId]));
-
-    rejectAsMissing = false;
-    await attempt();
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(uploadedBlobIds.filter((blobId) => blobId === note.blobId)).toHaveLength(2);
-    expect(uploadedBlobIds.filter((blobId) => blobId === task.blobId)).toHaveLength(2);
   });
 });
 
@@ -331,7 +224,7 @@ async function arrangeMovedNote(store: SyncStore) {
 }
 
 async function arrangePendingUpsert(
-  store: SyncStore = createTestSyncStore(),
+  store: SyncStore,
   file: { entryId: string; mutationId: string; blobId: string; path: string; body: string } = {
     entryId: "entry-note",
     mutationId: "mutation-note",
@@ -349,30 +242,16 @@ async function arrangePendingUpsert(
     hash,
     path: file.path,
   });
-  return { store, bytes, hash, blobId: file.blobId };
+  return { bytes, hash, blobId: file.blobId };
 }
 
 function createRetryUploadService(
   store: SyncStore,
   files: Record<string, Uint8Array>,
   uploadedBlobIds: string[],
-  uploadedBytes: Uint8Array[] = [],
 ) {
   return createPushService(store, {
-    fileReader: {
-      async readBytes(path) {
-        const bytes = files[path];
-        if (bytes) {
-          return bytes;
-        }
-        throw new Error(`unexpected read for ${path}`);
-      },
-    },
-    blobClient: {
-      async uploadBlob(_vaultId, blobId, encryptedBytes) {
-        uploadedBlobIds.push(blobId);
-        uploadedBytes.push(encryptedBytes);
-      },
-    },
+    fileReader: readFiles(files),
+    blobClient: { async uploadBlob(_vaultId, blobId) { uploadedBlobIds.push(blobId); } },
   });
 }

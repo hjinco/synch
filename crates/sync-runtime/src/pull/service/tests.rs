@@ -1,38 +1,16 @@
 mod recovery;
 
 use super::*;
+use crate::test_support::Gate;
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    future::poll_fn,
-    task::{Poll, Waker},
 };
 
 type Result<T> = std::result::Result<T, String>;
-#[derive(Default)]
-struct Gate(RefCell<Option<Vec<Waker>>>);
-impl Gate {
-    fn close(&self) {
-        self.0.replace(Some(vec![]));
-    }
-    fn open(&self) {
-        for w in self.0.take().unwrap() {
-            w.wake()
-        }
-    }
-    async fn wait(&self) {
-        poll_fn(|cx| match self.0.borrow_mut().as_mut() {
-            None => Poll::Ready(()),
-            Some(ws) => {
-                ws.push(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await
-    }
-}
+
 #[derive(Default)]
 struct Vault {
     pages: RefCell<VecDeque<Result<Page>>>,

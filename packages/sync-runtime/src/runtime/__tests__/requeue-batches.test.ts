@@ -8,101 +8,49 @@ import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
 import { testEvents } from "../../test-support/events";
 import type { CommitMutationPayload } from "../../realtime-contracts";
-import { SyncRealtimeError } from "../../realtime-contracts";
 import { createPushSession, putTestBaseBlob, TEST_VAULT_KEY } from "./helpers";
 import { getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push requeue and batches", () => {
-  it("rebases a newer local edit that lands while an older push is being accepted", async ({ store }) => {
+  it.for(["edit", "rename"] as const)("preserves a concurrent %s across the store and Wasm", async (change, { store }) => {
     const path = "Folder/note.md";
-    const baseHash = await hashBytes(encodeUtf8("base body"));
-    const pushedHash = await hashBytes(encodeUtf8("pushed body"));
-    const newerHash = await hashBytes(encodeUtf8("newer body"));
-    await store.upsertEntry(
-      syncedEntry({ entryId: "entry-note", path, blobId: "blob-base", hash: baseHash }),
-    );
-    await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
-
+    const base = encodeUtf8("base");
+    const hash = await hashBytes(base);
+    await store.upsertEntry(syncedEntry({ entryId: "entry-note", path, blobId: "base", hash }));
+    await putTestBaseBlob(store, { blobId: "base", hash, bytes: base });
     const recorder = testEvents({
-      contentRuntime: createTestContentRuntime(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
+      contentRuntime: createTestContentRuntime(), getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
     });
-    await recorder.edit(path, encodeUtf8("pushed body"));
-
-    const vault = createVaultAdapter({ [path]: "pushed body" });
-    let firstCommitAccepted = false;
-    let nextCursor = 0;
+    const body = encodeUtf8("pushed");
+    const vault = createVaultAdapter({ [path]: body });
+    await recorder.edit(path, body);
     const committed: CommitMutationPayload[] = [];
-    const session = createPushSession(async (mutation) => {
+    const session = createPushSession(async mutation => {
       committed.push(mutation);
-      if (mutation.baseRevision !== committed.length) {
-        throw new SyncRealtimeError("stale_revision", "stale revision");
+      if (committed.length === 1) {
+        if (change === "rename") {
+          await vault.rename(path, "moved.md");
+          await recorder.rename(path, "moved.md", body);
+        } else {
+          await vault.writeText(path, "newer");
+          await recorder.edit(path, encodeUtf8("newer"));
+        }
       }
-
-      if (!firstCommitAccepted) {
-        firstCommitAccepted = true;
-        await vault.writeText(path, "newer body");
-        await recorder.edit(path, encodeUtf8("newer body"));
-      }
-
-      nextCursor += 1;
-      return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const { errors, conflict } = await syncOnce(store, vault, {}, session);
-    expect(errors).toEqual([]);
-    expect(conflict).not.toHaveBeenCalled();
-    expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
-    expect(committed[0]?.blobId).not.toBe(committed[1]?.blobId);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ revision: 3, hash: newerHash });
-    expect(await getLocalStateById(store, "entry-note")).toMatchObject({ path, hash: newerHash });
-    expect(await store.getEntryById("entry-note")).toMatchObject({ revision: 3, hash: newerHash });
-    expect(pushedHash).not.toBe(newerHash);
-  });
-
-  it.for(["note.md", "video.mp4"])("uploads %s once when it moves during a push", async (name, { store }) => {
-    const oldPath = `Folder/${name}`;
-    const nextPath = name;
-    const baseHash = await hashBytes(encodeUtf8("base body"));
-    const body = encodeUtf8("same body");
-    const hash = await hashBytes(body);
-    await store.upsertEntry(
-      syncedEntry({ entryId: "entry-note", path: oldPath, blobId: "blob-base", hash: baseHash }),
-    );
-    await putTestBaseBlob(store, { blobId: "blob-base", hash: baseHash, bytes: encodeUtf8("base body") });
-
-    const recorder = testEvents({
-      contentRuntime: createTestContentRuntime(),
-      getSyncStore: () => store,
-      getRemoteVaultKey: () => TEST_VAULT_KEY,
-    });
-    await recorder.edit(oldPath, body);
-
-    const vault = createVaultAdapter({ [oldPath]: body });
-    let firstCommitAccepted = false;
-    let nextCursor = 0;
-    const committed: CommitMutationPayload[] = [];
-    const session = createPushSession(async (mutation) => {
-      committed.push(mutation);
-      if (!firstCommitAccepted) {
-        firstCommitAccepted = true;
-        await vault.rename(oldPath, nextPath);
-        await recorder.rename(oldPath, nextPath, body);
-      }
-
-      nextCursor += 1;
-      return { cursor: nextCursor, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
+      return { cursor: committed.length, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
     });
     const { errors, conflict, upload } = await syncOnce(store, vault, {}, session);
     expect(errors).toEqual([]);
     expect(conflict).not.toHaveBeenCalled();
-    expect(upload.mock.calls.map(([, id]) => id)).toEqual([committed[0]?.blobId]);
-    expect(committed[1]?.blobId).toBe(committed[0]?.blobId);
-    expect(committed.map((mutation) => mutation.baseRevision)).toEqual([1, 2]);
+    expect(committed.map(m => m.baseRevision)).toEqual([1, 2]);
+    const ids = committed.map(m => m.blobId);
+    expect(new Set(ids).size).toBe(change === "rename" ? 1 : 2);
+    expect(upload.mock.calls.map(([, id]) => id)).toEqual([...new Set(ids)]);
+    const expected = change === "rename"
+      ? { path: "moved.md", hash: await hashBytes(body) }
+      : { path, hash: await hashBytes(encodeUtf8("newer")) };
     expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ path: nextPath, revision: 3, hash });
-    expect(await getLocalStateById(store, "entry-note")).toMatchObject({ path: nextPath, hash });
+    expect(await getRemoteStateById(store, "entry-note")).toMatchObject({ ...expected, revision: 3 });
+    expect(await getLocalStateById(store, "entry-note")).toMatchObject(expected);
   });
 
   it("pushes a changed upsert after requeueing it in the same drain", async ({ store }) => {

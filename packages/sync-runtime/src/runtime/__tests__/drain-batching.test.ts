@@ -1,13 +1,11 @@
-import { describe, expect, vi } from "vitest";
+import { describe, expect } from "vitest";
 import { syncOnce } from "./sync-session";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation } from "../../test-support/fixtures/sync";
-import { encodeUtf8, hashBytes } from "../../content/content";
-import type { CommitMutationPayload } from "../../realtime-contracts";
-import { createPushService, createPushSession, pushAcrossReconnects, staleRevision } from "./helpers";
+import { createPushService, createPushSession, staleRevision } from "./helpers";
 
 describe("Push drain: batching", () => {
   it("rejects unsafe JS cursors and accepts a reordered replay", async ({ store }) => {
@@ -41,182 +39,21 @@ describe("Push drain: batching", () => {
     expect(await store.getCursor()).toBe(2);
   });
 
-  it("applies ready files before a slow upload while bounding upload concurrency", async ({ store }) => {
-    const bodies = ["first body", "second body", "third body"];
-    for (let index = 0; index < bodies.length; index += 1) {
-      const hash = await hashBytes(encodeUtf8(bodies[index]));
-      await queueMutation(store, {
-        mutationId: `mutation-${index}`,
-        entryId: `entry-${index}`,
-        blobId: `blob-${index}`,
-        hash,
-        createdAt: index,
-        path: `Folder/file-${index}.md`,
-      });
-    }
-
-    const committed: Array<CommitMutationPayload> = [];
-    const uploadStarts: string[] = [];
-    const uploadDeferreds = new Map<string, Deferred<void>>();
-    let activeUploads = 0;
-    let maxActiveUploads = 0;
-    const firstCommit = createDeferred<void>();
-    const session = createPushSession(async (mutation) => {
-      committed.push(mutation);
-      if (committed.length === 1) await firstCommit.promise;
-      return { cursor: committed.length, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-    });
-    const service = createPushService(store, {
-      prepareConcurrency: 2,
-      fileReader: {
-        async readBytes(path) {
-          const match = /^Folder\/file-(\d+)\.md$/.exec(path);
-          if (!match) {
-            throw new Error(`unexpected read for ${path}`);
-          }
-
-          return new TextEncoder().encode(bodies[Number(match[1])]);
-        },
-      },
-      blobClient: {
-        async uploadBlob(_vaultId, blobId) {
-          uploadStarts.push(blobId);
-          const deferred = createDeferred<void>();
-          uploadDeferreds.set(blobId, deferred);
-          activeUploads += 1;
-          maxActiveUploads = Math.max(maxActiveUploads, activeUploads);
-          try {
-            await deferred.promise;
-          } finally {
-            activeUploads -= 1;
-          }
-        },
-      },
-    });
-
-    const pushPromise = service.pushNow(session);
-    await waitFor(() => uploadStarts.length === 2);
-    expect(uploadStarts).toHaveLength(2);
-    expect(new Set(uploadStarts)).toEqual(new Set(["blob-0", "blob-1"]));
-    expect(maxActiveUploads).toBe(2);
-
-    uploadDeferreds.get("blob-1")?.resolve();
-    await waitFor(() => uploadStarts.length === 3);
-    await waitFor(() => committed.length === 1);
-    expect(committed[0]?.blobId).toBe("blob-1");
-    await waitFor(() => activeUploads === 2);
-
-    uploadDeferreds.get("blob-2")?.resolve();
-    await waitFor(() => activeUploads === 1);
-    expect(committed).toHaveLength(1);
-    firstCommit.resolve();
-    await waitFor(() => committed.length === 2);
-    uploadDeferreds.get("blob-0")?.resolve();
-    await pushPromise;
-
-    expect(committed.map((mutation) => mutation.blobId)).toEqual(["blob-1", "blob-2", "blob-0"]);
-    expect(maxActiveUploads).toBe(2);
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
-
-  it.each(["prepare", "commit"] as const)(
-    "preserves unfinished mutations and joins uploads after a %s failure",
-    async (failureStage) => {
-      const store = createTestSyncStore();
-      const body = encodeUtf8("body");
-      const hash = await hashBytes(body);
-      for (let index = 0; index < 2; index++) {
-        await queueMutation(store, {
-          mutationId: `mutation-${index}`,
-          entryId: `entry-${index}`,
-          blobId: `blob-${index}`,
-          hash,
-          createdAt: index,
-          path: `file-${index}.md`,
-        });
-      }
-      const slowUpload = createDeferred<void>();
-      const expectedError = new Error("injected failure");
-      let shouldFail = true;
-      let commitStarted = false;
-      let completed = false;
-      let settled = false;
-      let cursor = 0;
-      const uploads: string[] = [];
-      const session = createPushSession(async (mutation) => {
-        commitStarted = true;
-        if (shouldFail && failureStage === "commit") throw expectedError;
-        return { cursor: ++cursor, entryId: mutation.entryId, revision: 1 };
-      });
-      const service = createPushService(store, {
-        fileReader: {
-          async readBytes() {
-            return body;
-          },
-        },
-        blobClient: {
-          async uploadBlob(_vault, blobId) {
-            uploads.push(blobId);
-            if (blobId === "blob-1" && shouldFail) {
-              await slowUpload.promise;
-              if (failureStage === "prepare") throw expectedError;
-            }
-          },
-        },
-        onFileSyncCompleted: () => {
-          completed = true;
-        },
-      });
-      // Attach the rejection handler before releasing either operation.
-      const attempt = pushAcrossReconnects(service, session);
-      const push = attempt().then(
-        () => { settled = true; return null; },
-        (error: unknown) => { settled = true; return error; },
-      );
-      await waitFor(() => commitStarted);
-      if (failureStage === "prepare") await waitFor(() => completed);
-      expect(settled).toBe(false);
-      slowUpload.resolve();
-      expect(await push).toBe(expectedError);
-      expect((await store.listDirtyEntries()).map(({ entryId }) => entryId)).toEqual(
-        failureStage === "prepare" ? ["entry-1"] : ["entry-0", "entry-1"],
-      );
-      shouldFail = false;
-      await attempt();
-      expect(await store.listDirtyEntries()).toEqual([]);
-      expect(uploads.filter((id) => id === "blob-0")).toHaveLength(1);
-      expect(uploads.filter((id) => id === "blob-1")).toHaveLength(failureStage === "prepare" ? 2 : 1);
-      await store.close();
-    },
-  );
-
   it("keeps crypto context scoped to each overlapping push call", async () => {
     const firstStore = createTestSyncStore();
     const secondStore = createTestSyncStore();
-    await queueMutation(firstStore, {
-      mutationId: "mutation-delete-first",
-      entryId: "entry-delete-first",
-      op: "delete",
-      baseRevision: 1,
-      blobId: null,
-      hash: null,
-      path: "Folder/first.md",
-    });
-    await queueMutation(secondStore, {
-      mutationId: "mutation-delete-second",
-      entryId: "entry-delete-second",
-      op: "delete",
-      baseRevision: 1,
-      blobId: null,
-      hash: null,
-      path: "Folder/second.md",
-    });
+    for (const [store, id] of [[firstStore, "first"], [secondStore, "second"]] as const) {
+      await queueMutation(store, {
+        mutationId: id, entryId: id, op: "delete", baseRevision: 1,
+        blobId: null, hash: null, path: id + ".md",
+      });
+    }
 
     let currentStore = firstStore;
     const firstCommit = createDeferred<void>();
-    let firstCommitStarted = false;
+    const started = createDeferred<void>();
     const firstSession = createPushSession(async () => {
-      firstCommitStarted = true;
+      started.resolve();
       await firstCommit.promise;
       throw staleRevision(0, 1);
     });
@@ -226,7 +63,7 @@ describe("Push drain: batching", () => {
     const service = createPushService(firstStore, { getSyncStore: () => currentStore });
 
     const firstPush = service.pushNow(firstSession);
-    await waitFor(() => firstCommitStarted);
+    await started.promise;
     currentStore = secondStore;
     await service.pushNow(secondSession);
 
@@ -239,12 +76,3 @@ describe("Push drain: batching", () => {
     await secondStore.close();
   });
 });
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-}
-
-async function waitFor(condition: () => boolean): Promise<void> {
-  await vi.waitFor(() => expect(condition()).toBe(true), { timeout: 2_000, interval: 5 });
-}

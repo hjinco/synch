@@ -87,33 +87,15 @@ it("rechecks a queued deletion and restores an unlisted file without dropping ot
   expect(committed).toEqual(["entry-gone", "entry-restored"]);
 });
 
-it.for(["reused.jpg", "Reused.jpg"])("allows deleting the old entry when a different tracked file owns %s", async (replacement, { store }) => {
-  const path = "reused.jpg";
-  await store.upsertEntry(syncedEntry({ ...testFile("old", path), revision: 2, hash: "old" }));
-  await createScan(store).reconcileOnce();
-  await store.upsertEntry(syncedEntry({ ...testFile("replacement", replacement), revision: 1, hash: "replacement" }));
-  const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-old", revision: 3 }));
-  const push = createPushService(store, {
-    fileReader: {
-      readBytes: async () => encodeUtf8("replacement"),
-      areSameFilePaths: async (a, b) => a.toLowerCase() === b.toLowerCase(),
-    },
-    lookupFile: async () => localFile(path, encodeUtf8("replacement")),
-  });
-  await push.pushNow(createPushSession(commit));
-  expect(commit).toHaveBeenCalledWith(expect.objectContaining({ op: "delete", entryId: "entry-old" }));
-  expect(await getLocalStateByPath(store, replacement)).toMatchObject({ entryId: "entry-replacement" });
-});
-
-it("protects a restored file when a differently capitalized path belongs to a separate file", async ({ store }) => {
+it.for(["exact", "alias", "distinct"])("checks the stored owner before deleting a reused path (%s)", async (kind, { store }) => {
   const path = "photo.jpg";
-  const other = "Photo.jpg";
+  const other = kind === "exact" ? path : "Photo.jpg";
   const bytes = encodeUtf8("restored");
   await store.upsertEntry(syncedEntry({ ...testFile("old", path), revision: 2, hash: "old" }));
   await createScan(store).reconcileOnce();
   await store.upsertEntry(syncedEntry({ ...testFile("other", other), revision: 1, hash: await hashBytes(bytes) }));
   const lookupFile = async (name: string) => localFile(name, bytes);
-  const areSameFilePaths = async () => false;
+  const areSameFilePaths = async () => kind !== "distinct";
   const scan = createScan(store, {
     scanner: { listFiles: async () => [localFile(other, bytes)], lookupFile, areSameFilePaths },
   });
@@ -124,8 +106,9 @@ it("protects a restored file when a differently capitalized path belongs to a se
   });
   const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-old", revision: 3 }));
   await push.pushNow(createPushSession(commit));
-  expect(commit).toHaveBeenCalledOnce();
-  expect(commit).toHaveBeenCalledWith(expect.objectContaining({ entryId: "entry-old", op: "upsert" }));
+  expect(commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    entryId: "entry-old", op: kind === "distinct" ? "upsert" : "delete",
+  }));
   expect(await getLocalStateByPath(store, other)).toMatchObject({ entryId: "entry-other" });
 });
 

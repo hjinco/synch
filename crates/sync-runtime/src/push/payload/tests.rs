@@ -1,176 +1,5 @@
-use std::cell::{Cell, RefCell};
-
+use super::{fixture::*, *};
 use futures_util::FutureExt;
-use sha2::{Digest, Sha256};
-use sync_native::{CryptoError, NativeCrypto};
-use zeroize::Zeroizing;
-
-use super::*;
-
-const CHUNK: f64 = 4.0;
-
-#[derive(Default)]
-struct Fake {
-    file: RefCell<Vec<u8>>,
-    /// Streaming applies to files larger than one chunk.
-    streams: bool,
-    reserved: RefCell<Vec<f64>>,
-    retained: RefCell<Vec<f64>>,
-    log: RefCell<Vec<String>>,
-    kept: RefCell<Option<Vec<u8>>>,
-    uploaded: Cell<Option<Uploaded>>,
-    cipher: Option<Cipher<Mapped>>,
-}
-
-fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn fake(body: &[u8], streams: bool) -> Fake {
-    Fake {
-        file: RefCell::new(body.to_vec()),
-        streams,
-        cipher: Some(Cipher::new(
-            Mapped(NativeCrypto),
-            Zeroizing::new(vec![3; 32]),
-        )),
-        ..Default::default()
-    }
-}
-
-impl Fake {
-    fn record(&self, event: impl Into<String>) {
-        self.log.borrow_mut().push(event.into());
-    }
-}
-
-impl sync_platform::Content for &Fake {
-    type Error = String;
-    type Bytes = Vec<u8>;
-    type Reservation = ();
-    type Transfer = ();
-    fn retain(&self, _: &(), bytes: f64) -> Result<(), String> {
-        self.retained.borrow_mut().push(bytes);
-        Ok(())
-    }
-    fn release(&self, _: &()) {
-        self.record("release");
-    }
-    async fn read(&self, _: &str) -> Result<Vec<u8>, String> {
-        self.record("read");
-        Ok(self.file.borrow().clone())
-    }
-    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), String> {
-        Ok((sha(&bytes), bytes))
-    }
-    async fn begin(&self, _: &(), stage: &str) -> Result<(), String> {
-        self.record(format!("begin {stage}"));
-        Ok(())
-    }
-    fn end(&self, _: &(), stage: &str, ok: bool) {
-        self.record(format!("end {stage} {ok}"));
-    }
-}
-impl Host for &Fake {
-    type Crypto = Mapped;
-
-    fn invalid(message: &str) -> String {
-        message.into()
-    }
-    fn cipher(&self) -> &Cipher<Mapped> {
-        self.cipher.as_ref().expect("fake hosts have a cipher")
-    }
-    async fn reserve(&self, bytes: f64) -> Result<(), String> {
-        self.reserved.borrow_mut().push(bytes);
-        Ok(())
-    }
-    type Reader = ();
-    async fn reader(&self, size: f64) -> Result<Option<((), f64)>, String> {
-        Ok((self.streams && size > CHUNK).then_some(((), CHUNK)))
-    }
-    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String, String> {
-        self.record("hash stream");
-        Ok(sha(&self.file.borrow()))
-    }
-    async fn seal_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-        blob: &str,
-    ) -> Result<(String, Vec<u8>), String> {
-        self.record("seal stream");
-        let bytes = self.file.borrow().clone();
-        let sealed = self
-            .cipher()
-            .encrypt_blob(&bytes, blob)
-            .await
-            .map_err(|_| "seal")?;
-        Ok((sha(&bytes), sealed))
-    }
-    fn observe(&self, _: &(), bytes: f64) {
-        self.record(format!("observe {bytes}"));
-    }
-    async fn upload(&self, blob: &str, _: &str, _: &Vec<u8>, _: &()) -> Result<Uploaded, String> {
-        self.record(format!("upload {blob}"));
-        Ok(self.uploaded.get().unwrap_or(Uploaded::Ready))
-    }
-    fn retained(&self, _: &str, _: &str) -> Option<Vec<u8>> {
-        self.kept.borrow().clone()
-    }
-    fn retain_blob(&self, _: &str, _: &str, bytes: &Vec<u8>) {
-        *self.kept.borrow_mut() = Some(bytes.clone());
-    }
-}
-
-/// NativeCrypto with the fake host's string errors.
-struct Mapped(NativeCrypto);
-
-fn map(error: CryptoError) -> String {
-    error.to_string()
-}
-
-impl Crypto for Mapped {
-    type Error = String;
-    type Bytes = Vec<u8>;
-    type Secret = <NativeCrypto as Crypto>::Secret;
-    type Key = <NativeCrypto as Crypto>::Key;
-    async fn derive_aes_key(&self, secret: &Self::Secret, info: &str) -> Result<Self::Key, String> {
-        self.0.derive_aes_key(secret, info).await.map_err(map)
-    }
-    async fn seal(
-        &self,
-        key: &Self::Key,
-        nonce: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
-        aad: &[u8],
-        header: &[u8],
-        plaintext: &Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        self.0
-            .seal(key, nonce, aad, header, plaintext)
-            .await
-            .map_err(map)
-    }
-    async fn open(
-        &self,
-        key: &Self::Key,
-        nonce: &[u8; sync_platform::AES_GCM_NONCE_BYTES],
-        aad: &[u8],
-        sealed: &Vec<u8>,
-        start: usize,
-    ) -> Result<Vec<u8>, String> {
-        self.0
-            .open(key, nonce, aad, sealed, start)
-            .await
-            .map_err(map)
-    }
-    fn random(&self, out: &mut [u8]) -> Result<(), String> {
-        self.0.random(out).map_err(map)
-    }
-}
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
     future
@@ -360,4 +189,80 @@ fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
     );
     assert_eq!(Uploaded::rejection(413, ""), Some(Uploaded::TooLarge));
     assert_eq!(Uploaded::rejection(503, "quota_exceeded"), None);
+}
+
+#[test]
+fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
+    let host = fake(b"note", false);
+    let uploads = crate::push::uploads::Uploads::default();
+    let stage = || {
+        let up = upload(&host, &sha(b"note"), None, 0);
+        assert_eq!(
+            run(uploads.stage(&up, "vault", "blob", false, true)),
+            Ok(UploadResult::Ready)
+        );
+        let bytes = up.ciphertext().unwrap();
+        up.release();
+        bytes
+    };
+    let first = stage();
+    assert_eq!(stage(), first);
+    host.kept.borrow_mut().take();
+    let rebuilt = stage();
+    assert_eq!(
+        run(host.cipher.as_ref().unwrap().decrypt_blob(&rebuilt, "blob")).unwrap(),
+        b"note"
+    );
+    assert_eq!(host.attempts.get(), 1);
+}
+
+#[test]
+fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
+    let host = fake(b"note", false);
+    let hash = sha(b"note");
+    for retain in [false, true] {
+        let uploads = crate::push::uploads::Uploads::default();
+        let up = upload(&host, &hash, None, 0);
+        assert_eq!(
+            run(uploads.stage(&up, "vault", "blob", true, retain)),
+            Ok(UploadResult::Ready)
+        );
+        assert_eq!(up.ciphertext().is_some(), retain);
+        up.release();
+    }
+    let edited = fake(b"edit", false);
+    let up = upload(&edited, &hash, None, 0);
+    let uploads = crate::push::uploads::Uploads::default();
+    assert_eq!(
+        run(uploads.stage(&up, "vault", "blob", true, true)),
+        Ok(UploadResult::Changed {
+            hash: sha(b"edit"),
+            sizes: sizes(4.)
+        })
+    );
+    assert_eq!(host.attempts.get(), 0);
+    assert_eq!(edited.attempts.get(), 0);
+}
+
+#[test]
+fn staged_retries_check_the_current_encrypted_size_limit() {
+    let host = fake(b"body", false);
+    let uploads = crate::push::uploads::Uploads::default();
+    let size = encrypted_blob_size(4) as u64;
+    let stage = |limit| {
+        let up = upload(&host, &sha(b"body"), None, limit);
+        let result = run(uploads.stage(&up, "vault", "blob", false, false));
+        up.release();
+        result
+    };
+    host.fail_upload.set(true);
+    assert_eq!(stage(0), Err("upload failed".into()));
+    assert_eq!(stage(0), Ok(UploadResult::Ready));
+    assert_eq!(
+        stage(size - 1),
+        Ok(UploadResult::TooLarge { stored_bytes: size })
+    );
+    assert_eq!(stage(size), Ok(UploadResult::Ready));
+    assert_eq!(host.attempts.get(), 2);
+    assert!(host.kept.borrow().is_none());
 }

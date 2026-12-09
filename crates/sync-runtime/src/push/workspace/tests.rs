@@ -427,3 +427,54 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
         ["copy", "copy", "clear m", "copy.md"]
     );
 }
+
+#[test]
+fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
+    use crate::push::{
+        payload::{
+            self,
+            fixture::{fake, sha},
+        },
+        uploads::Uploads,
+    };
+    for body in [b"other".as_slice(), b"longer replacement"] {
+        let v = Vault::pending();
+        let file = input(Operation::Upsert);
+        let host = fake(body, false);
+        let size = payload::sizes(body.len() as f64).stored_bytes;
+        let limit = size - 1;
+        let request = payload::Request {
+            path: file.path(),
+            blob_id: file.blob_id().unwrap(),
+            hash: file.hash().unwrap(),
+            metadata: "sealed",
+            plaintext_bytes: Some(5.),
+            limit,
+        };
+        let upload = run(payload::Upload::reserve(&host, request, ())).unwrap();
+        let uploads = Uploads::default();
+        let stage = async {
+            uploads
+                .stage(&upload, "vault", "blob-a", false, true)
+                .await
+                .map_err(|_| "upload failed")
+        };
+        assert!(matches!(
+            run(v.work(limit).stage(&file, stage, || upload.release())),
+            Ok(Staged::Blocked)
+        ));
+        assert_eq!(host.attempts.get(), 0);
+        let updates = v.log.updates.borrow();
+        assert_eq!(updates.len(), 1);
+        let local = &updates[0]["local"];
+        let dirty = &updates[0]["dirty"];
+        assert_eq!(local["hash"], sha(body));
+        assert_eq!(local["localSize"], body.len() as f64);
+        assert!(local["localMtime"].is_null());
+        assert_eq!(dirty["hash"], sha(body));
+        assert_eq!(dirty["blockedEncryptedSizeBytes"], size);
+        assert_eq!(dirty["blockedMaxFileSizeBytes"], limit);
+        assert_eq!(dirty["blockedReason"], "file_too_large");
+        assert_eq!(v.log.seals.borrow()[0][1], sha(body));
+    }
+}

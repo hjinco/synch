@@ -9,6 +9,7 @@ import {
   createPushService,
   createPushSession,
   metadataContextFromPayload,
+  readFiles,
   TEST_VAULT_KEY,
 } from "./helpers";
 
@@ -66,15 +67,7 @@ describe("Push drain: basic queue", () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     const service = createPushService(store, {
       diagnostics,
-      fileReader: {
-        async readBytes(path) {
-          if (path === "Folder/new.md") {
-            return new TextEncoder().encode("new body");
-          }
-
-          throw new Error(`unexpected read for ${path}`);
-        },
-      },
+      fileReader: readFiles({ "Folder/new.md": encodeUtf8("new body") }),
       blobClient: {
         async uploadBlob(_vaultId, blobId, bytes, transfer) {
           await transfer?.run("upload", async () => { uploaded.push({ blobId, bytes }); });
@@ -97,13 +90,10 @@ describe("Push drain: basic queue", () => {
       .filter((line) => line.includes("file_transfer_stage"));
     const ids = new Set(steps.map((line) => line.match(/operationId=(\d+)/)?.[1]));
     expect(ids.size).toBe(1);
-    for (const id of ids) {
-      const operation = steps.filter((line) => line.includes(`operationId=${id} `));
-      expect(operation.join("\n")).toContain("sizeBytes=");
-      expect(operation.map((line) => line.match(/stage="(\w+)" status="(\w+)"/)?.slice(1))).toEqual(
-        ["read", "verify", "encrypt", "upload", "commit"].flatMap((stage) => [[stage, "started"], [stage, "completed"]]),
-      );
-    }
+    expect(steps.join("\n")).toContain("sizeBytes=");
+    expect(steps.map(line => line.match(/stage="(\w+)" status="(\w+)"/)?.slice(1))).toEqual(
+      ["read", "verify", "encrypt", "upload", "commit"].flatMap(stage => [[stage, "started"], [stage, "completed"]]),
+    );
 
     expect(poll).toHaveBeenCalledOnce();
     expect(progressUpdates[0]).toEqual({

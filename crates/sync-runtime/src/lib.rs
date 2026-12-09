@@ -66,3 +66,5 @@ pub fn host_count<'de, D: serde::Deserializer<'de>, const FALLBACK: usize>(
 
 #[cfg(test)]
 mod local_fixture;
+#[cfg(test)]
+mod test_support;

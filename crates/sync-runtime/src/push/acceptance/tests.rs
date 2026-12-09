@@ -75,15 +75,15 @@ impl MetadataCrypto for Crypto {
         to: &MetadataContext,
     ) -> Result<String, Self::Error> {
         assert_eq!(from.entry_id, "note");
-        assert_eq!(from.blob_id.as_deref(), Some("new"));
         assert_eq!(from.op, Operation::Upsert);
         assert_eq!(from.revision, 4);
         assert_eq!(to.revision, 5);
         assert_eq!(to.entry_id, from.entry_id);
         assert_eq!(to.blob_id, from.blob_id);
         assert_eq!(to.op, from.op);
-        if ciphertext != "edited" {
-            return Err("authentication failed");
+        match (ciphertext, from.blob_id.as_deref()) {
+            ("edited", Some("new")) | ("moved", Some("b")) => (),
+            _ => return Err("authentication failed"),
         }
         Ok("rebound".into())
     }
@@ -178,4 +178,69 @@ fn invalid_identity_and_crypto_failure_never_write_or_retry() {
     ));
     assert_eq!(store.reads.get(), 2);
     assert!(store.writes.borrow().is_empty());
+}
+
+#[test]
+fn a_move_during_commit_keeps_the_local_path_and_reuses_the_acknowledged_blob() {
+    use crate::push::prepare::{Action, inspect};
+
+    for (original, path, retain_ciphertext) in
+        [("a.md", "moved.md", true), ("a.mp4", "moved.mp4", false)]
+    {
+        let mut moved = snapshot();
+        moved["local"]["path"] = json!(path);
+        moved["dirty"]["mutationId"] = json!("rename");
+        moved["dirty"]["encryptedMetadata"] = json!("moved");
+        let store = Store {
+            snapshots: vec![moved.clone()],
+            ..Default::default()
+        };
+        apply(
+            &store,
+            Acknowledgement {
+                path: original.into(),
+                ..ack()
+            },
+        )
+        .unwrap();
+        let writes = store.writes.borrow();
+        let Write::Update(update) = &writes[0] else {
+            panic!("expected rebase")
+        };
+        assert!(update.local.is_none());
+        let base = update.dirty.as_ref().unwrap();
+        assert_eq!(base.encrypted_metadata, "rebound");
+        moved["remote"] = json!(update.remote);
+        let pending = &mut moved["dirty"];
+        pending["baseRevision"] = json!(base.base_revision);
+        pending["baseBlobId"] = json!(base.base_blob_id);
+        pending["baseHash"] = json!(base.base_hash);
+        pending["encryptedMetadata"] = json!(base.encrypted_metadata);
+        pending["hash"] = json!("h");
+        let mut input = pending.clone();
+        input["path"] = json!(path);
+        input["metadataHash"] = json!("h");
+        let rename = from_value(input).unwrap();
+        assert_eq!(
+            inspect(&rename).unwrap(),
+            Action::Upload {
+                reuse_base: true,
+                retain_ciphertext
+            }
+        );
+        let accepted = Acknowledgement::new(&rename, 5, 13);
+        let store = Store {
+            snapshots: vec![moved],
+            ..Default::default()
+        };
+        apply(&store, accepted).unwrap();
+        let writes = store.writes.borrow();
+        let Write::Update(update) = &writes[0] else {
+            panic!("expected rename")
+        };
+        assert_eq!(update.remote.base.path, path);
+        assert_eq!(update.remote.base.blob_id.as_deref(), Some("b"));
+        assert_eq!(update.local.as_ref().unwrap().path, path);
+        assert!(update.dirty.is_none());
+    }
 }
