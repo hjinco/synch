@@ -1,6 +1,6 @@
 use super::{EventFile, Io};
-use crate::operations::SyncRuntime;
 use crate::rules::path as valid_path;
+use crate::scheduler::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::{self, Change, Outcome};
 use wasm_bindgen::prelude::*;
@@ -11,7 +11,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name=openEvent)]
     fn open_event(this: &crate::platform::Vault, file: JsValue) -> Result<EventFile, JsValue>;
 
-    #[wasm_bindgen(typescript_type = "import('./host/local').LocalChangeEvent")]
     pub type Event;
     #[wasm_bindgen(method, getter)]
     fn operation(this: &Event) -> String;
@@ -37,21 +36,15 @@ struct QueuedEvent<'a> {
     change: &'a Outcome,
 }
 
-#[wasm_bindgen]
-impl SyncRuntime {
-    #[wasm_bindgen(js_name=handleLocalChange,unchecked_return_type="Promise<import('./host/local').LocalChangeResult>")]
-    pub fn handle_local_change(
-        &self,
-        event: Event,
-        #[wasm_bindgen(unchecked_param_type = "(() => boolean) | undefined")] current: Option<
-            Function,
-        >,
-    ) -> Result<Promise, JsValue> {
-        self.assert_open()?;
+impl Run {
+    pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
+        if let Err(error) = crate::lifecycle::check_open(&self.engine.core) {
+            return Promise::reject(&error);
+        }
         let operation = event.operation();
         let rename = operation == "rename";
         let epoch = self.engine.core.store_epoch();
-        let work = self.run()?.local(rename, async move |runtime| {
+        let work = self.local(rename, async move |runtime| {
             if let Some(current) = current
                 && !current.call0(&JsValue::UNDEFINED)?.is_truthy()
             {
@@ -115,6 +108,6 @@ impl SyncRuntime {
                 }
             }
         });
-        Ok(future_to_promise(work))
+        future_to_promise(work)
     }
 }

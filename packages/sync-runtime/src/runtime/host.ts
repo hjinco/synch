@@ -6,7 +6,7 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { socketIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
 import { SyncRuntime as WasmRuntime } from "../bindings.js";
-import type { SyncRuntimeDeps } from "../host/platform";
+import type { SyncChangeSourceContext, SyncRuntimeDeps } from "../host/platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
 export interface RuntimeHost extends ReturnType<typeof socketIO> {
@@ -18,7 +18,7 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   rules(): string;
   scanning(active: boolean): void;
   changed(): Error;
-  registerVaultEvents(): void;
+  registerVaultEvents(handleLocalChange: SyncChangeSourceContext["handleLocalChange"], isOpen: () => boolean): void;
   release(): Promise<void>;
   debounce?: number;
   retryBase?: number;
@@ -44,7 +44,6 @@ export type SyncRuntime = Pick<WasmRuntime,
   | "setStorageStatusWatching"
 >;
 
-// Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
   const eventGate = new SyncEventGate();
   const rules = () => JSON.stringify({
@@ -73,10 +72,10 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
     rules,
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
-    registerVaultEvents() {
+    registerVaultEvents(handleLocalChange, isOpen) {
       deps.changeSource.start({
-        handleLocalChange: async (event, isCurrent) => runtime.handleLocalChange(event, isCurrent),
-        hasActiveRemoteVaultSession: () => !runtime.disposed && deps.hasActiveRemoteVaultSession(),
+        handleLocalChange,
+        hasActiveRemoteVaultSession: () => isOpen() && deps.hasActiveRemoteVaultSession(),
         onError(error, event) {
           if (event) deps.diagnostics.record({
             type: "file_sync_failed", direction: "local", ...event, reason: "queue_failed",
@@ -89,6 +88,5 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
       if (ownsContent) await content.dispose();
     },
   };
-  const runtime: WasmRuntime = new WasmRuntime(io, deps.maxBytesInFlight, deps.contentRuntime?.[runtimeBudget]);
-  return runtime;
+  return new WasmRuntime(io, deps.maxBytesInFlight, deps.contentRuntime?.[runtimeBudget]);
 }

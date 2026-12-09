@@ -1,4 +1,11 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
+import type { SyncRuntime as WasmRuntime } from "./bindings.js";
+import type { SyncRuntime } from "./runtime/host";
+
+it("exports only application operations on the generated runtime", () => {
+  type Operations = Exclude<keyof WasmRuntime, "free" | typeof Symbol.dispose>;
+  expectTypeOf<Operations>().toEqualTypeOf<keyof SyncRuntime>();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

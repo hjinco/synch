@@ -3,7 +3,7 @@ import type { SyncVaultAccess, SyncVaultPathAliases } from "../vault/ports";
 import type { LocalFileStat } from "../entries";
 import { openEvent, type ChangedFile, type EventDeps, type LocalChangeEvent } from "../host/local";
 import type { SyncStore } from "../store/ports";
-import { attachTestStore, testSessionRuntime } from "./platform";
+import { attachTestStore, testEventRuntime } from "./platform";
 
 export interface LocalEventDeps extends EventDeps, SyncVaultPathAliases {
   getRemoteVaultKey(): Uint8Array;
@@ -16,7 +16,7 @@ export interface LocalEventDeps extends EventDeps, SyncVaultPathAliases {
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
   const vault = deps.vaultAdapter;
-  const ops = testSessionRuntime({
+  const { ops, handleLocalChange } = testEventRuntime({
     contentRuntime: deps.contentRuntime,
     vault: {
       getRemoteVaultKey: () => deps.getRemoteVaultKey(),
@@ -28,7 +28,7 @@ export function testEvents(deps: LocalEventDeps) {
   });
   const send = async (event: LocalChangeEvent) => {
     attachTestStore(ops, deps.getSyncStore());
-    return await ops.handleLocalChange(event, undefined) === "queued";
+    return await handleLocalChange(event) === "queued";
   };
   function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {
     return { readBytes: typeof content === "function" ? content : async () => content, stat: stat ?? undefined, currentFile };

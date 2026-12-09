@@ -4,7 +4,7 @@ import { uploadFixture, downloadFixture, type PushDeps as Uploads, type PullDeps
 import { listing, type ScanDeps as Scan } from "../host/local";
 import type { SyncStore } from "../store/ports";
 import { scheduledRuntime, pushNow, type Pipeline, type LoopHooks } from "./scheduler";
-import { attachTestStore, testSessionRuntime, testSelection, type TestSelection } from "./platform";
+import { attachTestStore, testEventRuntime, testSessionRuntime, testSelection, type TestSelection } from "./platform";
 
 type WithStore<T> = T & TestSelection & { getSyncStore(): SyncStore | null };
 export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress" | "onBlockedSyncFilesChange">;
@@ -13,9 +13,9 @@ export type ScanDeps = WithStore<Scan> & { getRemoteVaultKey(): Uint8Array };
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
 function replayJournal(store: SyncStore, pipeline: Pipeline) {
-  const ops = testSessionRuntime(pipeline);
+  const { ops, handleLocalChange } = testEventRuntime(pipeline);
   ops.setStore(store);
-  return ops.handleLocalChange({ operation: "delete", path: "" }, () => false);
+  return handleLocalChange({ operation: "delete", path: "" }, () => false);
 }
 
 type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;

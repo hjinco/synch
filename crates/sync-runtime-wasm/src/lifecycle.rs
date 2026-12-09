@@ -1,5 +1,7 @@
+use crate::local::change::Event;
 use crate::operations::SyncRuntime;
-use js_sys::{Error, Promise};
+use js_sys::{Error, Function, Promise};
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -8,7 +10,11 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn release(this: &crate::connection::Io) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=registerVaultEvents)]
-    fn register_events(this: &crate::connection::Io) -> Result<(), JsValue>;
+    fn register_events(
+        this: &crate::connection::Io,
+        change: JsValue,
+        open: JsValue,
+    ) -> Result<(), JsValue>;
 }
 
 pub(crate) fn check_open(core: &sync_runtime::operations::Operations) -> Result<(), JsValue> {
@@ -19,19 +25,35 @@ impl SyncRuntime {
     pub(crate) fn assert_open(&self) -> Result<(), JsValue> {
         check_open(&self.engine.core)
     }
+
+    pub(crate) fn disposed(&self) -> bool {
+        self.engine.core.schedule.borrow().disposed()
+    }
 }
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(getter)]
-    pub fn disposed(&self) -> bool {
-        self.engine.core.schedule.borrow().disposed()
-    }
-
     #[wasm_bindgen(js_name=registerVaultEvents)]
     pub fn register_events(&self) -> Result<(), JsValue> {
         self.assert_open()?;
-        self.run()?.io.register_events()
+        // Watchers may outlive disposal. Never retain the host through its own callbacks.
+        let run = self.run()?;
+        let session = run.session.clone();
+        let change =
+            Closure::<dyn Fn(Event, Option<Function>) -> Promise>::new(move |event, current| {
+                let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
+                    return Promise::reject(&Error::new("Sync runtime is disposed."));
+                };
+                run.handle_local_change(event, current)
+            });
+        let engine = Rc::downgrade(&self.engine);
+        let open = Closure::<dyn Fn() -> bool>::new(move || {
+            engine
+                .upgrade()
+                .is_some_and(|e| !e.core.schedule.borrow().disposed())
+        });
+        run.io
+            .register_events(change.into_js_value(), open.into_js_value())
     }
 
     #[wasm_bindgen(js_name=refreshSyncProgress)]

@@ -11,7 +11,6 @@ export class SyncRuntime {
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
-    handleLocalChange(event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
     hasInFlightSyncWork(): boolean;
     hasPendingMutations(): Promise<boolean>;
     hasPolledReconcileSources(): boolean;
@@ -45,7 +44,6 @@ export class SyncRuntime {
     syncNow(): Promise<boolean>;
     updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
-    readonly disposed: boolean;
 }
 
 /**
@@ -134,11 +132,9 @@ export interface InitOutput {
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
-    readonly syncruntime_disposed: (a: number) => number;
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
-    readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: number) => [number, number, number];
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
     readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasPolledReconcileSources: (a: number) => [number, number, number];
@@ -175,12 +171,14 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___u16__alloc_98d089680bbbc9df___string__String__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___alloc_98d089680bbbc9df___string__String__u64__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___sync_runtime_wasm_a5f99f2abadd921e___local__change__Event__core_d941ad8722425d2e___option__Option_js_sys_a5884a5034ac84d7___Function___js_sys_a5884a5034ac84d7___Promise__true_: (a: number, b: number, c: unknown, d: number) => unknown;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___option__Option_sync_runtime_wasm_a5f99f2abadd921e___realtime__OpeningClose___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: number) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown) => [number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___bool__true_: (a: number, b: number) => number;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke_______true_: (a: number, b: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

@@ -12,7 +12,7 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rul
 import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
-import type { SyncRuntimeDeps } from "../host/platform";
+import type { SyncChangeSourceContext, SyncRuntimeDeps } from "../host/platform";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 
 export const CONFIG_DIR = ".obsidian";
@@ -124,4 +124,15 @@ export function testSessionRuntime(
     ...io,
   }, app.maxBytesInFlight, content[runtimeBudget]);
   return runtime;
+}
+
+export function testEventRuntime(host: TestHost) {
+  let handleLocalChange: SyncChangeSourceContext["handleLocalChange"] | undefined;
+  const ops = testSessionRuntime({
+    ...host,
+    registerVaultEvents(handle) { handleLocalChange = handle; },
+  });
+  ops.registerVaultEvents();
+  if (!handleLocalChange) throw new Error("Vault events were not registered.");
+  return { ops, handleLocalChange };
 }

@@ -441,17 +441,19 @@ describe("SyncRuntime", () => {
     close.mockRestore();
   });
 
-  it("rejects late watcher events after disposal", async () => {
+  it.each(["during", "after"])("rejects watcher events %s disposal", async when => {
     const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter());
     syncRuntime.registerVaultEvents();
     const events = changeSource.requireContext();
-    await syncRuntime.dispose();
+    const closing = syncRuntime.dispose();
+    if (when === "after") await closing;
 
     expect(events.hasActiveRemoteVaultSession()).toBe(false);
     const readBytes = vi.fn();
     await expect(events.handleLocalChange({ operation: "modify", path: "late.md", file: { readBytes } }))
       .rejects.toThrow("disposed");
     expect(readBytes).not.toHaveBeenCalled();
+    await closing;
   });
 
   it("shares disposal with reentrant callbacks and rejects new work immediately", async () => {
