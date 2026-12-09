@@ -1,3 +1,4 @@
+pub mod channel;
 mod protocol;
 pub use protocol::*;
 use serde::Serialize;
@@ -49,14 +50,19 @@ pub enum Event<T> {
     Ignore,
     Error(Fault),
     SessionError(Vec<T>, Fault),
+    Notify(Notification),
+    Heartbeat(T, Result<(), String>),
+    Reply(T, Result<Request, Fault>),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Notification {
     Cursor(u64),
     Storage(Storage),
     Policy(Policy, Storage),
     Presence(Value),
     Cleared(String),
     Availability(bool),
-    Heartbeat(T, Result<(), String>),
-    Reply(T, Result<Request, Fault>),
 }
 
 struct Pending<T> {
@@ -199,25 +205,29 @@ impl<T> Session<T> {
             "cursor_advanced" => {
                 return integer(&body()["cursor"]).map_or_else(
                     || Error(Fault::invalid("sync websocket returned invalid cursor")),
-                    Cursor,
+                    |cursor| Notify(Notification::Cursor(cursor)),
                 );
             }
             "policy_updated" | "storage_status_updated" => {
                 let changed = kind == "policy_updated";
                 return match self.storage(&body(), changed) {
                     Err(e) => Error(e),
-                    Ok(()) if changed => Policy(self.policy, self.storage),
-                    Ok(()) => Storage(self.storage),
+                    Ok(()) if changed => Notify(Notification::Policy(self.policy, self.storage)),
+                    Ok(()) => Notify(Notification::Storage(self.storage)),
                 };
             }
-            "presence_updated" => return presence(body()).map_or(Ignore, Presence),
+            "presence_updated" => {
+                return presence(body()).map_or(Ignore, |v| Notify(Notification::Presence(v)));
+            }
             "presence_cleared" => {
                 return body()["presenceId"]
                     .as_str()
-                    .map_or(Ignore, |s| Cleared(s.into()));
+                    .map_or(Ignore, |s| Notify(Notification::Cleared(s.into())));
             }
             "presence_availability" => {
-                return body()["enabled"].as_bool().map_or(Ignore, Availability);
+                return body()["enabled"]
+                    .as_bool()
+                    .map_or(Ignore, |v| Notify(Notification::Availability(v)));
             }
             "session_error" => {
                 let error = Fault::server(&body());

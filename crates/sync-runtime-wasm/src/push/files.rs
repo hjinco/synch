@@ -1,9 +1,7 @@
-//! Vault filesystem primitives and raw server replies for one push.
+//! Vault filesystem primitives for one push.
 
 use super::{decode, encode, service::Io};
 use js_sys::Error;
-use serde_json::{Value, json};
-use std::cell::RefCell;
 use sync_runtime::{
     Operation,
     push::{commit, workspace::*},
@@ -13,59 +11,12 @@ use wasm_bindgen::prelude::*;
 pub(super) struct Vault {
     pub(super) io: Io,
     policy: crate::rules::Policy,
-    replies: RefCell<Vec<Value>>,
 }
 
 impl Vault {
     pub(super) fn new(io: Io, policy: crate::rules::Policy) -> Self {
-        Self {
-            policy,
-            io,
-            replies: RefCell::default(),
-        }
+        Self { policy, io }
     }
-
-    /// Validates the header of every reply without coercing network values.
-    /// A string revision must never clear a pending mutation or create a copy.
-    pub(super) fn headers(&self, results: Vec<Value>) -> Result<Vec<commit::Reply>, JsValue> {
-        let headers = results.iter().map(reply_header).collect::<Vec<_>>();
-        *self.replies.borrow_mut() = results;
-        serde_json::from_value(Value::Array(headers))
-            .map_err(|_| Error::new("Invalid push entry data").into())
-    }
-}
-
-fn exact(value: &Value) -> Value {
-    value
-        .as_u64()
-        .filter(|n| *n <= sync_runtime::MAX_SAFE_INTEGER)
-        .map_or(Value::Null, Value::from)
-}
-
-fn reply_header(result: &Value) -> Value {
-    let field = |name: &str| result.get(name).cloned().unwrap_or(Value::Null);
-    let detail = |name: &str| match result.get(name) {
-        Some(value) if !value.is_null() => value.clone(),
-        _ => result
-            .get("details")
-            .and_then(|d| d.get(name))
-            .cloned()
-            .unwrap_or(Value::Null),
-    };
-    let mut header = json!({
-        "mutationId": field("mutationId"),
-        "entryId": field("entryId"),
-        "status": field("status"),
-    });
-    if result.get("status").and_then(Value::as_str) == Some("accepted") {
-        header["revision"] = exact(&field("revision"));
-        header["cursor"] = exact(&field("cursor"));
-    } else {
-        header["code"] = field("code");
-        header["expected"] = exact(&detail("expectedBaseRevision"));
-        header["received"] = exact(&detail("receivedBaseRevision"));
-    }
-    header
 }
 
 impl Files for Vault {
@@ -112,14 +63,7 @@ impl Files for Vault {
             "entryId": id, "op": op, "originalPath": path, "conflictPath": copy,
         }))?)
     }
-    fn rejected(&self, index: usize) -> JsValue {
-        let replies = self.replies.borrow();
-        match replies.get(index) {
-            Some(reply) if reply.get("status").and_then(Value::as_str) == Some("rejected") => {
-                let text = |name: &str| reply.get(name).and_then(Value::as_str).unwrap_or_default();
-                self.io.rejection(text("code"), text("message"))
-            }
-            _ => Error::new("Invalid push repair").into(),
-        }
+    fn rejected(&self, error: &commit::ServerRejection) -> JsValue {
+        self.io.rejection(&error.code, &error.message)
     }
 }

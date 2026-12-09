@@ -303,8 +303,8 @@ impl Commit for Vault<'_> {
                 } else if self.reject == Some(id) {
                     row["status"] = json!("rejected");
                     row["code"] = json!("stale_revision");
-                    row["expected"] = json!(1);
-                    row["received"] = json!(0);
+                    row["expectedBaseRevision"] = json!(1);
+                    row["receivedBaseRevision"] = json!(0);
                 } else {
                     row["status"] = json!("accepted");
                     row["revision"] = json!(self.invalid_revision.unwrap_or(1));
@@ -350,13 +350,18 @@ impl Commit for Vault<'_> {
         }
         Ok(())
     }
-    async fn repair(&self, id: &usize, reply: usize, action: Action) -> Result<bool, String> {
+    async fn repair(
+        &self,
+        id: &usize,
+        error: &ServerRejection,
+        action: Action,
+    ) -> Result<bool, String> {
         if self.missing.get() {
             assert!(matches!(action, Action::Fail));
             return Err("blob_not_staged".into());
         }
         assert!(self.fail_repair && matches!(action, Action::Fail));
-        assert_eq!((*id, reply), (1, 0));
+        assert_eq!((*id, error.code.as_str()), (1, "unavailable"));
         assert_eq!(*self.persisted.borrow(), [0]);
         Err("unavailable".into())
     }

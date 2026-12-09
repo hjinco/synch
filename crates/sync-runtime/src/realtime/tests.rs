@@ -1,6 +1,6 @@
 use super::*;
 
-fn frames() -> Value {
+pub(super) fn frames() -> Value {
     serde_json::from_str(include_str!(
         "../../../../packages/sync-runtime/fixtures/realtime.json"
     ))
@@ -37,7 +37,10 @@ fn interleaved_push_and_reversed_replies_do_not_decode_bulk_payloads() {
     let commit = s.begin(Request::CommitMany, 2).unwrap();
     let list = s.begin(Request::States, 3).unwrap();
     assert_eq!(commit.id, frames["commit"]["requestId"]);
-    assert_eq!(receive(&mut s, &frames["push"]), Event::Cursor(7));
+    assert_eq!(
+        receive(&mut s, &frames["push"]),
+        Event::Notify(Notification::Cursor(7))
+    );
     assert_eq!(
         s.receive("entry_states_listed", Some(&list.id), || panic!(
             "copied page"
@@ -150,10 +153,10 @@ fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
     let update = json!({"type":"storage_status_updated","storageStatus":{"storageUsedBytes":42,"storageLimitBytes":1}});
     assert_eq!(
         receive(&mut s, &update),
-        Event::Storage(Storage {
+        Event::Notify(Notification::Storage(Storage {
             storage_used_bytes: 42,
             storage_limit_bytes: old.0.storage_limit_bytes
-        })
+        }))
     );
 }
 
@@ -175,7 +178,10 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
     assert_eq!(watch["entryIds"][0], "0");
     assert_eq!(watch["entryIds"][99], "99");
     let mut update = json!({"type":"presence_updated","presenceId":"p","entryId":"e","userId":"u","displayName":"","selection":{"anchor":{"line":0,"ch":0},"head":{"line":0,"ch":3}}});
-    assert!(matches!(receive(&mut s, &update), Event::Presence(_)));
+    assert!(matches!(
+        receive(&mut s, &update),
+        Event::Notify(Notification::Presence(_))
+    ));
     update["selection"]["head"]["line"] = json!(-1);
     assert_eq!(receive(&mut s, &update), Event::Ignore);
 }

@@ -174,7 +174,7 @@ impl Files for Vault {
         self.log.call(copy.unwrap_or("deleted"));
         Ok(())
     }
-    fn rejected(&self, _: usize) -> Self::Error {
+    fn rejected(&self, _: &ServerRejection) -> Self::Error {
         "rejected"
     }
 }
@@ -420,9 +420,11 @@ fn replacement_authenticates_new_ids_and_does_not_retarget_a_newer_local_blob() 
             v.local.as_mut().unwrap().blob_id = Some("newer".into());
         }
         assert_eq!(
-            run(v
-                .work(0)
-                .repair(&input(Operation::Upsert), 0, Action::Replace)),
+            run(v.work(0).repair(
+                &input(Operation::Upsert),
+                &ServerRejection::default(),
+                Action::Replace
+            )),
             Ok(false)
         );
         assert_eq!(
@@ -448,12 +450,24 @@ fn conflict_copy_must_succeed_before_clearing_the_edit_or_notifying() {
         ..Vault::pending()
     };
     let file = input(Operation::Upsert);
-    assert_eq!(run(v.work(0).repair(&file, 0, Action::Copy)), Err("disk"));
+    assert_eq!(
+        run(v
+            .work(0)
+            .repair(&file, &ServerRejection::default(), Action::Copy)),
+        Err("disk")
+    );
     v.fail_copy = false;
-    assert_eq!(run(v.work(0).repair(&file, 0, Action::Copy)), Ok(true));
+    assert_eq!(
+        run(v
+            .work(0)
+            .repair(&file, &ServerRejection::default(), Action::Copy)),
+        Ok(true)
+    );
     v.current.get_mut().clear();
     assert_eq!(
-        run(v.work(0).repair(&file, 0, Action::Copy)),
+        run(v
+            .work(0)
+            .repair(&file, &ServerRejection::default(), Action::Copy)),
         Err("rejected")
     );
     assert_eq!(

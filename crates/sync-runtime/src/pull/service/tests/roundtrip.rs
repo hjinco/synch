@@ -59,7 +59,7 @@ impl Remote {
         let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
         let received = row["baseRevision"].as_u64().unwrap();
         if expected != received {
-            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expected":expected,"received":received});
+            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
         }
         let cursor = self.cursor.get() + 1;
         let revision = expected + 1;

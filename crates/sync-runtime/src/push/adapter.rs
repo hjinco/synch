@@ -384,12 +384,12 @@ impl<H: Host> Commit for Drain<H> {
     async fn repair(
         &self,
         file: &Item<H>,
-        reply: usize,
+        error: &commit::ServerRejection,
         action: commit::Action,
     ) -> Result<bool, H::Error> {
         self.0
             .workspace()
-            .repair(file.input()?, reply, action)
+            .repair(file.input()?, error, action)
             .await
     }
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), H::Error> {

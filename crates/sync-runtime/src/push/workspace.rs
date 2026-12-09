@@ -2,7 +2,7 @@
 //! retain an entry lock while reserving upload memory or waiting on the server.
 use super::{
     blocked::Reason,
-    commit::{Action, Request},
+    commit::{Action, Request, ServerRejection},
     prepare::Input,
     service::{Deferral, Open, Staged},
 };
@@ -107,7 +107,7 @@ pub trait Files {
         path: &str,
         copy: Option<&str>,
     ) -> Result<(), Self::Error>;
-    fn rejected(&self, index: usize) -> Self::Error;
+    fn rejected(&self, error: &ServerRejection) -> Self::Error;
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -422,11 +422,11 @@ impl<
     pub async fn repair(
         &self,
         input: &Input,
-        index: usize,
+        error: &ServerRejection,
         action: Action,
     ) -> Result<bool, S::Error> {
         if matches!(action, Action::Fail | Action::Stale) {
-            return Err(self.files.rejected(index));
+            return Err(self.files.rejected(error));
         }
         let request = &input.request;
         let id = &request.entry_id;
@@ -483,7 +483,7 @@ impl<
             return Ok(false);
         }
         if current.is_none() {
-            return Err(self.files.rejected(index));
+            return Err(self.files.rejected(error));
         }
         let copy = if matches!(action, Action::Copy) {
             Some(self.files.copy(path).await?)

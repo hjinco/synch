@@ -142,7 +142,7 @@ impl workspace::Files for Disk {
     fn conflict(&self, _: &str, _: crate::Operation, _: &str, _: Option<&str>) -> Result<()> {
         unreachable!()
     }
-    fn rejected(&self, _: usize) -> String {
+    fn rejected(&self, _: &push::commit::ServerRejection) -> String {
         "rejected".into()
     }
 }

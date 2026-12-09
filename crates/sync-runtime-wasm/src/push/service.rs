@@ -177,8 +177,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
                     .await
             })
             .await?;
-        let results: Vec<Value> = decode(&crate::platform::get(&reply, "results")?)?;
-        self.files.headers(results)
+        decode(&crate::platform::get(&reply, "results")?)
     }
 
     fn forget(&self, id: &str) {

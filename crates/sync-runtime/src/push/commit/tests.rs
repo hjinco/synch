@@ -59,7 +59,7 @@ fn rejects_ambiguous_or_unsafe_batches_before_returning_any_effect() {
 #[test]
 fn reordered_mixed_reply_forgets_consumed_blobs_and_counts_only_completed_repairs() {
     let mut r=receipt(&["a","b","c"],vec![
-        json!({"mutationId":"c","entryId":"c","status":"rejected","code":"stale_revision","expected":2,"received":3}),
+        json!({"mutationId":"c","entryId":"c","status":"rejected","code":"stale_revision","expectedBaseRevision":2,"receivedBaseRevision":3}),
         accepted("a",MAX_SAFE_INTEGER),
         json!({"mutationId":"b","entryId":"b","status":"rejected","code":"blob_not_found"}),
     ]).unwrap();
@@ -71,12 +71,12 @@ fn reordered_mixed_reply_forgets_consumed_blobs_and_counts_only_completed_repair
         [
             RepairEffect {
                 index: 1,
-                reply: 2,
+                error: _,
                 action: Action::Replace
             },
             RepairEffect {
                 index: 2,
-                reply: 0,
+                error: _,
                 action: Action::Copy
             },
         ]
@@ -106,4 +106,44 @@ fn delete_requires_the_current_mutation_and_an_absent_or_reowned_path() {
     );
     assert_eq!(verify_delete(true, true, true), None);
     assert_eq!(verify_delete(true, false, false), None);
+}
+
+#[test]
+fn rejection_details_follow_the_mutation_when_the_server_reorders_results() {
+    let rejected = |id: &str| {
+        json!({
+            "mutationId":id,"entryId":id,"status":"rejected","code":"stale_revision",
+            "message":format!("rejected {id}"),
+            "details":{"expectedBaseRevision":1,"receivedBaseRevision":3}
+        })
+    };
+    let mut first = rejected("a");
+    first["expectedBaseRevision"] = json!(4);
+    let mut second = rejected("b");
+    second["expectedBaseRevision"] = Value::Null;
+    let mut receipt = receipt(&["a", "b"], vec![second, first]).unwrap();
+    let effects = receipt.take_effects();
+    assert!(matches!(effects.repairs[0].action, Action::Stale));
+    assert_eq!(effects.repairs[0].error.message, "rejected a");
+    assert!(matches!(effects.repairs[1].action, Action::Copy));
+    assert_eq!(effects.repairs[1].error.message, "rejected b");
+}
+
+#[test]
+fn malformed_top_level_revisions_cannot_trigger_a_copy_from_nested_details() {
+    for invalid in [
+        json!("1"),
+        json!(-1),
+        json!(1.5),
+        json!(MAX_SAFE_INTEGER + 1),
+    ] {
+        let mut receipt = receipt(&["a"],vec![json!({
+            "mutationId":"a","entryId":"a","status":"rejected","code":"stale_revision",
+            "expectedBaseRevision":invalid,"details":{"expectedBaseRevision":1,"receivedBaseRevision":3}
+        })]).unwrap();
+        assert!(matches!(
+            receipt.take_effects().repairs[0].action,
+            Action::Fail
+        ));
+    }
 }

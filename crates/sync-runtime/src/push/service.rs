@@ -4,7 +4,7 @@ pub use super::driver::Deferral;
 pub use super::run::{PushReport, PushResult, Stale, StopReason};
 use super::{
     Candidate, Prepared,
-    commit::{Action, Reply, Request},
+    commit::{Action, Reply, Request, ServerRejection},
     driver::{Driver, Step},
     prepare,
     progress::Progress,
@@ -96,7 +96,7 @@ pub trait Commit: Upload {
     async fn repair(
         &self,
         file: &Self::File,
-        reply: usize,
+        error: &ServerRejection,
         action: Action,
     ) -> Result<bool, Self::Error>;
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;

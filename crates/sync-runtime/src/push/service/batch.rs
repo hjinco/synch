@@ -155,14 +155,14 @@ pub(super) async fn commit<I: Commit>(
     for repair in effects.repairs {
         let crate::push::commit::RepairEffect {
             index,
-            reply,
+            error,
             action,
         } = repair;
         let file = &files[index];
         let copied = if matches!(action, Action::Stale) {
             false
         } else {
-            match io.repair(file, reply, action).await {
+            match io.repair(file, &error, action).await {
                 Ok(copied) => copied,
                 Err(e) => {
                     io.failed(file, "rejected")?;
