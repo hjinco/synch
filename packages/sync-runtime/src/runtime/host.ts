@@ -11,7 +11,6 @@ import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version"
 import { wasmPath } from "../rules/wasm-path";
 import { historyIO, socketIO, type HistoryIO } from "../scheduler/connection";
 import { SyncEventGate } from "../vault/event-gate";
-import { foldVaultPath } from "../vault/path-aliases";
 import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
@@ -22,7 +21,7 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   scan: ReturnType<typeof scanHost>;
   push: ReturnType<typeof pushHost>;
   pull: ReturnType<typeof pullHost>;
-  selection(): Pick<RuntimeHost["pull"], "version" | "excluded"> | undefined;
+  resolvePath?: (path: string) => Promise<string>;
   rules(): string;
   scanning(active: boolean): void;
   recovery?: import("../host/journal").RecoveryHost;
@@ -41,7 +40,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
 
 // Callbacks capture the generated instance. Construction never calls the host.
 export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
-  const getStore = () => runtime.store ?? null;
   const notifyLocalChange = () => runtime.notifyLocalChange();
 
   const blobClient = new SyncBlobClient(deps.authorizedRequests);
@@ -51,26 +49,17 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     vaultConfigRules: deps.getVaultConfigSyncRules(),
     configDir: deps.getConfigDir(),
   });
-  const includes = (path: string) => runtime.shouldSyncPath(path);
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
   const { vaultAdapter, vaultConfigSource } = deps;
   const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
   const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
     (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
-  const isExcludedAlias = (path: string) => {
-    if (!resolvePath) return false;
-    return runtime.aliasExclusion(path, foldVaultPath)
-      ?? resolvePath(path).then(stored => !includes(stored));
-  };
   const areSameFilePaths = vaultAdapter.areSameFilePaths?.bind(vaultAdapter);
-  const isDeviceFileExcluded = (path: string) => !!getStore()?.deferredFiles &&
-    runtime.excludedByDevice(path);
   const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
   const shared = {
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     vaultAdapter,
-    isExcludedAlias,
     getSyncToken: () => deps.getSyncToken(),
     contentRuntime: content,
     diagnostics: deps.diagnostics,
@@ -82,22 +71,15 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
   };
   const pull = pullHost({
     ...shared,
-    isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: notifyLocalChange,
-    getDeviceFileRulesVersion: () => runtime.version || undefined,
     getConflictPolicy: deps.getConflictPolicy,
     onRemoteStatesChange: notifyBlocked,
-    shouldApplyRemotePath: (path, deleted) =>
-      runtime.acceptRemote(path, deleted),
-    shouldUseLatestRemoteVersion: path => runtime.preferRemote(path),
     onRollbackDetected: (event) => deps.notifyRollbackDetected(event),
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
 
   const scan = scanHost({
     ...shared,
-    isDeviceFileExcluded,
-    shouldSyncPath: includes,
     scanner: {
       lookupFile,
       areSameFilePaths,
@@ -117,9 +99,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
 
   const push = pushHost({
     ...shared,
-    getDeviceFileRulesVersion: () => runtime.version,
     fileReader: vaultAdapter,
-    isDeviceFileExcluded: path => runtime.excludesUpload(path, !!getStore()?.deferredFiles),
     conflictFileWriter: vaultAdapter,
     onBlockedSyncFilesChange: notifyBlocked,
     ...fileSyncDiagnostics(deps.diagnostics, "upload"),
@@ -133,7 +113,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     app: deps,
     ...socketIO(deps, () => runtime, client),
     scan, push, pull,
-    selection: () => pull,
+    resolvePath,
     recovery: pull.recovery,
     rules,
     scanning: active => deps.onReconcileStatusChange?.(active),

@@ -124,12 +124,7 @@ export class SyncCipher {
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
-    acceptRemote(path: string, deleted: boolean): boolean;
     active(): boolean;
-    /**
-     * Undefined asks the host to resolve the stored spelling.
-     */
-    aliasExclusion(path: string, fold: (path: string) => string): boolean | undefined;
     applyPolicy(): Promise<void>;
     clearPresence(): void;
     closeStore(): Promise<void>;
@@ -138,8 +133,6 @@ export class SyncRuntime {
     detachLocalVaultFromServer(): Promise<void>;
     detachStore(): import('./store/ports').SyncStore | null;
     dispose(): Promise<void>;
-    excludedByDevice(path: string): boolean;
-    excludesUpload(path: string, deferred: boolean): boolean;
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
     flushPush(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
@@ -155,7 +148,6 @@ export class SyncRuntime {
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
     constructor(io: import('./runtime/host').RuntimeHost);
     notifyLocalChange(): void;
-    preferRemote(path: string): boolean;
     presenceAvailable(enabled: boolean): void;
     previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
     previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
@@ -190,7 +182,6 @@ export class SyncRuntime {
     waitSync(): Promise<void>;
     readonly disposed: boolean;
     readonly store: import('./store/ports').SyncStore | undefined;
-    readonly version: number;
     readonly watchingStorage: boolean;
 }
 
@@ -350,9 +341,7 @@ export interface InitOutput {
     readonly synccipher_encryptFile: (a: number, b: unknown, c: number, d: number, e: number, f: number, g: number) => unknown;
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
-    readonly syncruntime_acceptRemote: (a: number, b: unknown, c: number) => [number, number, number];
     readonly syncruntime_active: (a: number) => number;
-    readonly syncruntime_aliasExclusion: (a: number, b: unknown, c: unknown) => [number, number, number];
     readonly syncruntime_applyPolicy: (a: number) => [number, number, number];
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
@@ -362,8 +351,6 @@ export interface InitOutput {
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposed: (a: number) => number;
-    readonly syncruntime_excludedByDevice: (a: number, b: unknown) => [number, number, number];
-    readonly syncruntime_excludesUpload: (a: number, b: unknown, c: number) => [number, number, number];
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
     readonly syncruntime_flushPush: (a: number) => [number, number];
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
@@ -379,7 +366,6 @@ export interface InitOutput {
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
     readonly syncruntime_new: (a: unknown) => number;
     readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
-    readonly syncruntime_preferRemote: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];
     readonly syncruntime_previewDeletedEntry: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly syncruntime_previewEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
@@ -408,14 +394,14 @@ export interface InitOutput {
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
-    readonly syncruntime_version: (a: number) => number;
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitSync: (a: number) => [number, number, number];
     readonly syncruntime_watchingStorage: (a: number) => number;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__145: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__139: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

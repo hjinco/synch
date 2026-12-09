@@ -1,6 +1,6 @@
 // A port that keeps per-operation state can wrap its imported host.
 macro_rules! host_methods {
-    ($host:ident, $access:path, $port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
+    ($host:ident, $adapter:ident::$access:ident, $port:ident { $( $name:ident $(=> $js:ident)? ($($arg:ident: $ty:ty),*) -> $result:ty; )* } $($extra:item)*) => {
         #[wasm_bindgen]
         extern "C" {
             $(
@@ -9,10 +9,10 @@ macro_rules! host_methods {
             )*
         }
 
-        impl $port for Io {
+        impl $port for $adapter {
             $(
                 async fn $name(&self, $($arg: $ty),*) -> Result<$result, JsValue> {
-                    let promise = $access(self).$name($(encode(&$arg)?),*)?;
+                    let promise = $adapter::$access(self).$name($(encode(&$arg)?),*)?;
                     decode(wasm_bindgen_futures::JsFuture::from(promise).await?)
                 }
             )*

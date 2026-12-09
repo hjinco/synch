@@ -1,6 +1,3 @@
-import { pathRules } from "../../test-support/rules";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
@@ -12,19 +9,10 @@ describe("Reconcile cleanup", () => {
     const path = ".obsidian/app.json";
     const entry = syncedEntry({ ...testFile("config", path), revision: 3, hash: "original" });
     await store.upsertEntry(entry);
-    const rules = {
-      configDir: ".obsidian",
-      fileRules: DEFAULT_SYNC_FILE_RULES,
-      vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true },
-    };
-    const selection = pathRules(rules);
-    const service = createReconcileService(store, {
-      scanner: scanFiles(),
-      shouldSyncPath: selection.includes,
-      isDeviceFileExcluded: selection.excludedByDevice,
-    });
+    const vaultConfigRules = { enabled: true };
+    const service = createReconcileService(store, { scanner: scanFiles(), vaultConfigRules });
     expect((await service.reconcileOnce()).filesQueuedForDelete).toBe(1);
-    rules.vaultConfigRules.enabled = false;
+    vaultConfigRules.enabled = false;
     await service.reconcileOnce();
     expect(await store.listDirtyEntries()).toEqual([]);
     expect(await getRemoteStateById(store, entry.entryId)).toMatchObject({ path, revision: 3, hash: "original" });
@@ -65,7 +53,7 @@ describe("Reconcile cleanup", () => {
     });
 
     const service = createReconcileService(store, {
-      shouldSyncPath: (path) => path !== "Assets/raw.bin" && path !== "Assets/remote.bin",
+      fileRules: { includeOtherFiles: false },
       scanner: scanFiles(),
     });
 

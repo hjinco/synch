@@ -4,9 +4,6 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
-import { pathRules } from "../../test-support/rules";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
 import {
   createCommit,
   createEventGate,
@@ -23,11 +20,6 @@ import {
   singlePageSession,
 } from "../../test-support/scenarios/pull";
 import { getLocalStateById, getRemoteStateById, listLocalStates, listRemoteStates } from "../../test-support/entries";
-
-// Remote paths go through the production selection, which rejects non-portable names.
-const defaultRules = pathRules({
-  configDir: ".obsidian", fileRules: DEFAULT_SYNC_FILE_RULES, vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES,
-});
 
 describe("Pull path operations", () => {
   it.each([false, true])("preserves a blocked rename's local path (paginated: %s)", async (paginated) => {
@@ -64,7 +56,6 @@ describe("Pull path operations", () => {
     const blobClient = await encryptedBlobs({ "blob-b": "content B" });
     const download = vi.spyOn(blobClient, "downloadBlob");
     const service = createPullService(store, adapter, {
-      shouldApplyRemotePath: defaultRules.acceptRemote,
       blobClient,
       applyWindowSize: paginated ? 1 : undefined,
       onConflict: (event) => conflicts.push(event),
@@ -98,7 +89,6 @@ describe("Pull path operations", () => {
       const hash = await hashText("remote content");
       const onRemoteStatesChange = vi.fn();
       const service = createPullService(store, adapter, {
-        shouldApplyRemotePath: defaultRules.acceptRemote,
         blobClient: await encryptedBlobs({ "blob-remote": "remote content" }),
         onRemoteStatesChange,
       });
@@ -145,9 +135,7 @@ describe("Pull path operations", () => {
 
     const session = await remotePage(2, [{ ...testFile("config", ".obsidian/app.json"), hash: configHash }]);
 
-    const service = createPullService(store, adapter, {
-      shouldApplyRemotePath: (path) => path !== ".obsidian/app.json",
-    });
+    const service = createPullService(store, adapter);
 
     await service.pullOnce(session);
     expect(await store.getCursor()).toBe(2);
@@ -175,9 +163,7 @@ describe("Pull path operations", () => {
         return await remoteCommit({ cursor: index + 1, entryId, blobId, path, hash });
       }),
     );
-    const service = createPullService(store, adapter, {
-      shouldApplyRemotePath: () => false,
-    });
+    const service = createPullService(store, adapter);
 
     await service.pullOnce(singlePageSession(4, commits));
     expect(await store.getCursor()).toBe(4);
@@ -233,7 +219,7 @@ describe("Pull path operations", () => {
     const session = await remotePage(2, [
       { entryId: "entry-incompatible", op: "delete", revision: 2, baseRevision: 1, path },
     ]);
-    const service = createPullService(store, adapter, { shouldApplyRemotePath: (_path, deleted) => deleted });
+    const service = createPullService(store, adapter);
 
     await service.pullOnce(session);
     expect(await store.getCursor()).toBe(2);

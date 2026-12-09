@@ -714,7 +714,7 @@ describe("local edits overlapping remote sync", () => {
     const release = createDeferred();
     let reads = 0;
     const reconcile = testScan({
-      ...test.deps, shouldSyncPath: () => true,
+      ...test.deps,
       scanner: { async listFiles() { return [{
         path: "note.md", mtime: 10, size: test.adapter.bytes("note.md")!.length,
         async readBytes() {

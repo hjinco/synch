@@ -25,31 +25,22 @@ impl FileSelection {
 
     /// None requires looking up the actual spelling on disk and checking it
     /// against the rules in effect when the lookup completes.
-    pub fn alias_exclusion<E>(
-        &self,
-        path: &str,
-        fold: impl Fn(&str) -> Result<String, E>,
-    ) -> Result<Option<bool>, E> {
-        let folded = fold(path)?;
-        if self.prefixes.get().is_none() {
-            let dirs = self
-                .rules
+    pub fn alias_exclusion(&self, path: &str, fold: impl Fn(&str) -> String) -> Option<bool> {
+        let prefixes = self.prefixes.get_or_init(|| {
+            self.rules
                 .file_rules
                 .excluded_folders
                 .iter()
-                .map(|dir| fold(dir).map(|name| name + "/"))
-                .collect::<Result<Vec<_>, _>>()?;
-            let _ = self.prefixes.set(dirs);
+                .map(|dir| fold(dir) + "/")
+                .collect()
+        });
+        if prefixes.is_empty() {
+            return Some(false);
         }
-        let possible_alias = self
-            .prefixes
-            .get()
-            .unwrap()
-            .iter()
-            .any(|dir| folded.starts_with(dir));
-        if !possible_alias {
-            return Ok(Some(false));
+        let folded = fold(path);
+        if !prefixes.iter().any(|dir| folded.starts_with(dir)) {
+            return Some(false);
         }
-        Ok((!self.rules.select(path, false).included).then_some(true))
+        (!self.rules.select(path, false).included).then_some(true)
     }
 }

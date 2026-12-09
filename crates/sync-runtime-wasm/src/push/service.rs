@@ -36,10 +36,6 @@ extern "C" {
     #[wasm_bindgen(method,getter,js_name=checkHidden)]
     fn check_hidden(this: &Io) -> bool;
     #[wasm_bindgen(method, catch)]
-    pub(super) fn device(this: &Io, path: &str) -> Result<bool, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(super) async fn excluded(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
     pub(super) async fn hidden(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(super) async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
@@ -49,8 +45,6 @@ extern "C" {
     /// Whether the host can tell two spellings name one file.
     #[wasm_bindgen(method, getter)]
     pub(super) fn aliases(this: &Io) -> bool;
-    #[wasm_bindgen(method)]
-    pub(super) fn fold(this: &Io, path: &str) -> String;
     #[wasm_bindgen(method, catch)]
     pub(super) async fn exists(this: &Io, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=writeCopy)]
@@ -82,9 +76,6 @@ extern "C" {
     /// The file's size, or null when the host cannot read sizes alone.
     #[wasm_bindgen(method, catch, js_name=fileSize)]
     async fn file_size(this: &Io, path: &str) -> Result<JsValue, JsValue>;
-    /// Throws when the device file selection no longer allows `path`.
-    #[wasm_bindgen(method, catch)]
-    fn allowed(this: &Io, version: Option<f64>, path: &str) -> Result<(), JsValue>;
     /// The raw result rows of a commit request.
     #[wasm_bindgen(method, catch, js_name=commitMutations)]
     async fn commit(this: &Socket, files: JsValue) -> Result<JsValue, JsValue>;
@@ -386,8 +377,7 @@ impl Commit for Adapter<'_> {
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, JsValue> {
         for file in files {
-            self.io()
-                .allowed(self.uploads.context.version, file.input()?.path())?;
+            self.uploads.context.policy.upload(file.input()?.path())?;
         }
         let payload = encode(&files.iter().map(|file| file.payload()).collect::<Vec<_>>())?;
         // No await between the last watch check and starting the wire request.
@@ -482,8 +472,6 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn concurrency(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    fn version(this: &Io) -> Result<Option<f64>, JsValue>;
-    #[wasm_bindgen(method, catch)]
     async fn authorize(this: &Io, socket: &Socket) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn blocked(this: &Io) -> Result<(), JsValue>;
@@ -518,7 +506,7 @@ impl Io {
             .push(runtime, priority, workers, async || {
                 runtime.progress(activity, &Progress::default().snapshot())?;
                 runtime.check_store_for(epoch, "push")?;
-                let version = self.version()?;
+                let policy = crate::rules::Policy::new(runtime, &store);
                 let vault = self.authorize(socket).await?;
                 runtime.check_store_for(epoch, "push")?;
                 let cursor = super::exact(&store.cursor().await?)?;
@@ -540,7 +528,7 @@ impl Io {
                     context: Uploads {
                         cache: cache.clone(),
                         vault,
-                        version,
+                        policy: policy.clone(),
                     },
                 };
                 Ok((
@@ -552,7 +540,7 @@ impl Io {
                         state: &state,
                         generation,
                         owners: runtime.io.owners(&store)?,
-                        files: Vault::new(self.clone(), store.clone().into()),
+                        files: Vault::new(self.clone(), store.clone().into(), policy),
                         store: store.clone(),
                         uploads,
                         socket,

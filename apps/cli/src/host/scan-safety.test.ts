@@ -31,10 +31,11 @@ beforeEach(async () => {
     getConfigDir: () => ".obsidian",
     getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
   });
+  const vaultConfigRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
   const config = new NodeVaultConfigSource({
     vaultPath: vault,
     getConfigDir: () => ".obsidian",
-    getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+    getVaultConfigSyncRules: () => vaultConfigRules,
   });
   reconcile = testScan({
     contentRuntime: runtime,
@@ -44,7 +45,8 @@ beforeEach(async () => {
       isExcludedPath: (filePath) => adapter.isExcludedPath(filePath),
       listFiles: async () => [...await adapter.listFiles(), ...await config.listFiles()],
     },
-    shouldSyncPath: (filePath) => adapter.isSyncablePath(filePath) || config.isSyncablePath(filePath),
+    fileRules: DEFAULT_SYNC_FILE_RULES,
+    vaultConfigRules,
   });
 });
 

@@ -23,12 +23,10 @@ extern "C" {
     fn download(
         this: &ContentHost,
         vault: &str,
-        version: Option<f64>,
+        check: &js_sys::Function,
         blob_id: &str,
         transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn check(this: &ContentHost, version: Option<f64>) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=getBlob)]
     pub(crate) fn cached(this: &Store, blob_id: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name=putBlob)]
@@ -48,7 +46,7 @@ pub struct Download {
     budget: crate::memory::ByteBudget,
     store: Store,
     vault: String,
-    version: Option<f64>,
+    policy: crate::rules::Policy,
 }
 pub type JsHost = Platform<ContentHost, Download>;
 
@@ -76,16 +74,23 @@ impl Host for JsHost {
             .observe_file_size(plaintext_bytes)
     }
     async fn download(&self, blob_id: &str, transfer: &JsValue) -> Result<JsBytes, JsValue> {
+        self.check()?;
+        let policy = self.context.policy.clone();
+        let check = Closure::wrap(
+            Box::new(move || policy.check("pull")) as Box<dyn Fn() -> Result<(), JsValue>>
+        );
         bytes(
-            wait(
-                self.js
-                    .download(&self.context.vault, self.context.version, blob_id, transfer),
-            )
+            wait(self.js.download(
+                &self.context.vault,
+                check.as_ref().unchecked_ref(),
+                blob_id,
+                transfer,
+            ))
             .await?,
         )
     }
     fn check(&self) -> Result<(), JsValue> {
-        self.js.check(self.context.version)
+        self.context.policy.check("pull")
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
         let row = wait(self.context.store.cached(blob_id)).await?;
@@ -125,14 +130,14 @@ pub(super) fn open(
     cipher: SyncCipher,
     store: Store,
     vault: String,
-    version: Option<f64>,
+    policy: crate::rules::Policy,
 ) -> Content {
     Rc::new(Payloads::new(JsHost {
         context: Download {
             budget: host.memory(),
             store,
             vault,
-            version,
+            policy,
         },
         js: host,
         cipher,

@@ -8,23 +8,12 @@ import {
 import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
 import { SyncRealtimeError } from "../realtime-contracts";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
-import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { SyncConflictPolicy } from "../rules/types";
-import type { SyncStore } from "../store/ports";
 import type { SyncEventGateLike } from "../vault/event-gate";
 import { assertWritableVaultPath, writeVaultBinary } from "../vault/vault-writer";
 import { pathAccess, transfers, vaultContent, vaultWrites } from "./files";
 import { recoveryHost, type RecoveryDeps, type RecoveryStore } from "./journal";
 import { eventIO } from "./local";
-
-export interface PullOptions {
-  atomicWrites: boolean;
-  selection: boolean;
-  checkExclusions: boolean;
-  /** Rust defaults, floors and bounds these host settings. */
-  concurrency?: number;
-  windowSize?: number;
-}
 
 type FileEvent = { operation: "upsert" | "delete"; path: string; revision: number };
 
@@ -35,12 +24,10 @@ export interface PullDeps extends RecoveryDeps, FileSyncCallbacks {
   getConflictPolicy?: () => SyncConflictPolicy;
   eventGate?: SyncEventGateLike;
   blobClient: Pick<SyncBlobClient, "downloadBlob">;
-  shouldUseLatestRemoteVersion?: (path: string) => boolean;
   prepareConcurrency?: number;
   onRollbackDetected?: (event: PullRollbackEvent) => void;
   now?: () => number;
   getSyncToken: () => Promise<SyncTokenResponse>;
-  getDeviceFileRulesVersion?: () => number | undefined;
   applyWindowSize?: number;
   onRemoteStatesChange?: () => void;
 }
@@ -71,14 +58,9 @@ function pullWrites(deps: PullDeps) {
 
 export function pullHost(deps: PullDeps) {
   const vault = deps.vaultAdapter;
-  const version = () => deps.getDeviceFileRulesVersion?.();
-  function check(expected?: number) {
-    if (version() !== expected) throw new DeviceFileRulesChangedError();
-  }
   const files = {
-    check,
-    download(vaultId: string, expected: number | undefined, id: string, log: Transfer) {
-      return deps.blobClient.downloadBlob(vaultId, id, log, () => check(expected));
+    download(vaultId: string, beforeRequest: () => void, id: string, log: Transfer) {
+      return deps.blobClient.downloadBlob(vaultId, id, log, beforeRequest);
     },
     ...vaultContent(deps.contentRuntime, vault),
     transfer: transfers(deps.diagnostics, "download"),
@@ -92,14 +74,13 @@ export function pullHost(deps: PullDeps) {
   };
   const observed = eventIO(events, null);
   return {
-    version, check, files,
-    excluded: (path: string) => deps.isDeviceFileExcluded?.(path) ?? false,
+    files,
     recovery: recoveryHost(deps),
     ...keySource(deps),
     authorize: async () => (await deps.getSyncToken()).vaultId,
     observePath: () => observed,
     application: {
-      ...pullWrites(deps), check,
+      ...pullWrites(deps),
       cleanup: (store: RecoveryStore, id: string) => store.textMerges.remove(id),
     },
     queued: () => deps.onLocalMutationQueued?.(),
@@ -109,8 +90,6 @@ export function pullHost(deps: PullDeps) {
     changed: () => deps.onRemoteStatesChange?.(),
     rollback: (event: PullRollbackEvent) => deps.onRollbackDetected?.(event),
     ...pathAccess(vault),
-    allowed: (path: string, deleted: boolean) => deps.shouldApplyRemotePath?.(path, deleted) !== false,
-    managed: (path: string) => !!deps.shouldUseLatestRemoteVersion?.(path),
     exists: files.exists,
     now: () => (deps.now ?? Date.now)(),
     retry: (error: unknown) => error instanceof SyncStateChangedError,
@@ -120,14 +99,11 @@ export function pullHost(deps: PullDeps) {
       if (error instanceof LocalFilesChangedError) return;
       for (const { operation, path } of files) deps.onFileSyncFailed?.({ operation, path, reason: "prepare_failed" });
     },
-    options(store: SyncStore): PullOptions {
-      return {
-        atomicWrites: !!deps.vaultAdapter.atomicWrites,
-        selection: !!store.deferredFiles && !!deps.isDeviceFileExcluded,
-        checkExclusions: !!deps.vaultAdapter.isExcludedPath,
-        concurrency: deps.prepareConcurrency,
-        windowSize: deps.applyWindowSize,
-      };
+    options: {
+      atomicWrites: !!vault.atomicWrites,
+      checkExclusions: !!vault.isExcludedPath,
+      concurrency: deps.prepareConcurrency,
+      windowSize: deps.applyWindowSize,
     },
   };
 }

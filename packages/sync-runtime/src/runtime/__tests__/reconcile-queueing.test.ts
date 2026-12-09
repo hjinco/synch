@@ -135,8 +135,7 @@ describe("Reconcile queueing", () => {
     const stale = { ...file, path };
     const service = createReconcileService(store, {
       scanner: { ...scanFiles(...(state === "stale listing" ? [stale] : [])), lookupFile: async () => file },
-      shouldSyncPath: name => !name.startsWith("Private/"),
-      isDeviceFileExcluded: name => name.startsWith("Private/"),
+      fileRules: { excludedFolders: ["Private"] },
     });
     await service.reconcileOnce();
     await service.reconcileOnce();
@@ -160,16 +159,14 @@ describe("Reconcile queueing", () => {
       await createReconcileService(store, { scanner: scanFiles() }).reconcileOnce();
     }
     let excluded = true;
-    const isExcluded = (name: string) => excluded && name.startsWith("Private/");
     const service = createReconcileService(store, {
       scanner: {
         ...scanFiles(),
         lookupFile: async () => excluded && state === "present"
           ? localFile("Private/photo.jpg", encodeUtf8("photo")) : null,
       },
-      shouldSyncPath: name => !isExcluded(name),
-      isDeviceFileExcluded: isExcluded,
-      isExcludedAlias: async name => excluded && name === path,
+      fileRules: { excludedFolders: ["Private"] },
+      resolvePath: async name => excluded && name === path ? "Private/photo.jpg" : name,
     });
     await service.reconcileOnce();
     expect(await store.listDirtyEntries()).toEqual([]);

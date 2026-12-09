@@ -14,11 +14,10 @@ import type { PushDeps } from "./operations";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
-import { testPlatform, testSessionRuntime } from "./platform";
+import { testPlatform, testSelection, testSessionRuntime } from "./platform";
 import type { SyncStopScope } from "../scheduler/contracts";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { SyncRuntimeDeps } from "../host/platform";
-import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 
 export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   "setSyncProgress" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
@@ -43,7 +42,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
 }
 
 type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[0],
-  "selection" | "scan" | "pull" | "push">>;
+  "rules" | "resolvePath" | "scan" | "pull" | "push">>;
 
 export class SyncAutoLoop {
   readonly schedule: SyncRuntime;
@@ -64,12 +63,8 @@ export class SyncAutoLoop {
       if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });
     };
     this.schedule = testSessionRuntime({
+      ...testSelection({ vaultConfigRules: { enabled: !!deps.poll } }),
       ...pipeline,
-      rules: () => JSON.stringify({
-        fileRules: DEFAULT_SYNC_FILE_RULES,
-        vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: !!deps.poll },
-        configDir: ".obsidian",
-      }),
       base: deps.reconnectDelayMs,
       max: deps.reconnectMaxDelayMs,
       debounce: deps.pushDebounceMs,
@@ -194,8 +189,7 @@ export function createAutoLoop(
       },
     },
   }, {
-    selection: () => pull,
-    ...(scanner && { scan: scanHost({ ...shared, scanner, shouldSyncPath: () => true }) }),
+    ...(scanner && { scan: scanHost({ ...shared, scanner }) }),
     pull,
     push: pushDeps ? push : {
       ...push,

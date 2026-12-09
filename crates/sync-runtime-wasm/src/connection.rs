@@ -73,8 +73,6 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=maxFileSizeBytes)]
     pub(crate) fn file_limit(this: &Socket) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn selection(this: &Io) -> Result<Option<crate::pull::Host>, JsValue>;
-    #[wasm_bindgen(method, catch)]
     pub(crate) fn owners(
         this: &Io,
         store: &crate::operations::Store,
@@ -273,16 +271,8 @@ impl connection::Host for Run {
         let Some(store) = self.engine.store() else {
             return Ok(false);
         };
-        let Some(host) = self.io.selection()? else {
-            return Ok(false);
-        };
-        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
-            host,
-            store,
-            &self.engine.selection,
-            (),
-        )?)
-        .await
+        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(self, store, ()))
+            .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
         self.engine.core.scheduled(self)

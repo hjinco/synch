@@ -195,6 +195,7 @@ pub struct Options {
     #[serde(default)]
     pub read_only: bool,
     pub atomic_writes: bool,
+    #[serde(default)]
     pub selection: bool,
     pub check_exclusions: bool,
     /// Metadata decryption and preparation workers. Hosts may omit it.

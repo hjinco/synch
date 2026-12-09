@@ -1,8 +1,8 @@
 import { testScan, testPull, testPush } from "../../test-support/operations";
 import { useTestTimers } from "../../test-support/clock/timers";
-import { pathRules } from "../../test-support/rules";
-import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
-import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
+import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "../../rules/policy";
+import { DeviceFileRulesChangedError } from "../../rules/device-file-rules-version";
+import type { SyncBlobClient } from "../../remote/transfer/blob-client";
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -25,24 +25,20 @@ function setup() {
   const client = createBlobClient({ blobs });
   const download = vi.spyOn(client, "downloadBlob");
   const fileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Archive"], includePdf: false };
-  const rules = {
-    configDir: ".obsidian", vaultConfigRules: DEFAULT_VAULT_CONFIG_SYNC_RULES, fileRules,
-  };
-  const excludes = pathRules(rules).excludedByDevice;
   const common = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
-    isDeviceFileExcluded: excludes, contentRuntime: createTestContentRuntime(),
+    fileRules, contentRuntime: createTestContentRuntime(),
   };
-  const pull = (getDeviceFileRulesVersion?: () => number) => testPull({
-    getDeviceFileRulesVersion,
-    ...common, getSyncToken: async () => createToken(), vaultAdapter: vault, blobClient: client,
-  });
-  const reconcile = () => testScan({
-    ...common, shouldSyncPath: (path) => !excludes(path), scanner: {
-      listFiles: async () => [...vault.files].filter(([path]) => !excludes(path)).map(([path, bytes]) =>
+  const scan = {
+    ...common, scanner: {
+      listFiles: async () => [...vault.files].filter(([path]) => shouldSyncPath(path, fileRules, ".obsidian")).map(([path, bytes]) =>
         ({ path, mtime: 1, size: bytes.length, readBytes: () => vault.readBytes(path) })),
     },
-  }).reconcileOnce();
+  };
+  const reconcile = () => testScan(scan).reconcileOnce();
+  const pull = (resolvePath?: (path: string) => Promise<string>) => testPull({
+    ...common, scan, resolvePath, getSyncToken: async () => createToken(), vaultAdapter: vault, blobClient: client,
+  });
   async function commit(path: string, entryId: string, cursor: number, revision: number, contents: string | null) {
     const blobId = contents === null ? null : entryId + "-" + revision;
     if (blobId && contents !== null) blobs[blobId] = await encryptTestBlob(blobId, new TextEncoder().encode(contents));
@@ -51,9 +47,8 @@ function setup() {
         deleted: contents === null, hash: contents === null ? undefined : await hashText(contents) }),
     });
   }
-  const uploadBlob = vi.fn(async () => {});
-  const push = (getDeviceFileRulesVersion?: () => number) => testPush({
-    getDeviceFileRulesVersion,
+  const uploadBlob = vi.fn<SyncBlobClient["uploadBlob"]>(async () => {});
+  const push = () => testPush({
     ...common, getSyncToken: async () => createToken(), fileReader: vault, blobClient: { uploadBlob },
   });
   return { fileRules, pull, push, reconcile, commit, download, uploadBlob, store, vault };
@@ -63,11 +58,16 @@ function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) 
   return createRealtimeSession({ pages: pages.map((commits) => ({ cursor, hasMore: false, commits })) });
 }
 
-async function expectRulesRetry(push: ReturnType<typeof testPush>, realtime: ReturnType<typeof session>) {
+async function expectRulesRetry(
+  push: ReturnType<typeof testPush>,
+  realtime: ReturnType<typeof session>,
+  prepare?: (runtime: ReturnType<typeof push.openLoop>["schedule"]) => void,
+) {
   const onError = vi.fn();
   const onRetryScheduled = vi.fn();
   const loop = push.openLoop(realtime, { onError, onRetryScheduled });
   try {
+    prepare?.(loop.schedule);
     await loop.start();
     await loop.pushNow();
     expect(onRetryScheduled).toHaveBeenCalledOnce();
@@ -152,7 +152,7 @@ describe("device file selection", () => {
     },
   );
 
-  it("keeps the mutation pending if the store is reattached during upload", async () => {
+  it.each(["HTTP retry", "commit"])("keeps an upload pending if the store is reattached before %s", async phase => {
     const { vault, reconcile, push, uploadBlob, store } = setup();
     await vault.writeText("note.md", "local edit");
     await reconcile();
@@ -161,9 +161,14 @@ describe("device file selection", () => {
     const send = vi.spyOn(realtime, "commitMutations");
     const onError = vi.fn();
     const loop = push().openLoop(realtime, { onError });
-    uploadBlob.mockImplementationOnce(async () => {
+    uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, _log, beforeRequest) => {
+      beforeRequest!();
       loop.schedule.detachStore();
       loop.schedule.setStore(store);
+      if (phase === "HTTP retry") {
+        expect(beforeRequest).toThrow("Sync store changed during push.");
+        beforeRequest!();
+      }
     });
     try {
       await loop.start();
@@ -177,14 +182,19 @@ describe("device file selection", () => {
     }
   });
 
-  it("discards a download if the store is reattached before the write", async () => {
+  it.each(["HTTP retry", "write"])("discards a download if the store is reattached before %s", async phase => {
     const { commit, pull, download, store, vault } = setup();
     const remote = await commit("note.md", "x", 1, 1, "remote");
     const onError = vi.fn();
     const loop = pull().openLoop(session(1, [remote]), { onError });
-    download.mockImplementationOnce(async (_vaultId, blobId) => {
+    download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
+      beforeRequest!();
       loop.schedule.detachStore();
       loop.schedule.setStore(store);
+      if (phase === "HTTP retry") {
+        expect(beforeRequest).toThrow("Sync store changed during pull.");
+        beforeRequest!();
+      }
       return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
     });
     try {
@@ -198,20 +208,25 @@ describe("device file selection", () => {
     }
   });
 
-  it("keeps a pending upload when other file rules change before commit", async () => {
+  it.each(["HTTP retry", "commit"])("keeps an upload pending when rules change before %s", async phase => {
     const { vault, reconcile, push, uploadBlob, store, fileRules } = setup();
     await vault.writeText("note.md", "local edit");
     await reconcile();
     const pending = await store.listDirtyEntries();
     expect(pending).toHaveLength(1);
-    let version = 0;
-    uploadBlob.mockImplementationOnce(async () => {
-      fileRules.includePdf = true;
-      version++;
-    });
     const realtime = session(0);
     const send = vi.spyOn(realtime, "commitMutations");
-    await expectRulesRetry(push(() => version), realtime);
+    await expectRulesRetry(push(), realtime, runtime => {
+      uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, _log, beforeRequest) => {
+        beforeRequest!();
+        fileRules.includePdf = true;
+        runtime.invalidateDeviceFileRules();
+        if (phase === "HTTP retry") {
+          expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
+          beforeRequest!();
+        }
+      });
+    });
     expect(uploadBlob).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual(pending);
@@ -354,8 +369,7 @@ describe("device file selection", () => {
     "hands a vacated included path to its new owner (%s)",
     async (edit) => {
       const { commit, pull, store, vault, fileRules, reconcile } = setup();
-      let version = 1;
-      const service = pull(() => version);
+      const service = pull();
       await service.pullOnce(session(1, [await commit("a.md", "x", 1, 1, "base")]));
       const moved = await commit("Archive/a.md", "x", 2, 2, "moved");
       await service.pullOnce(session(2, [moved]));
@@ -367,7 +381,6 @@ describe("device file selection", () => {
       expect(vault.text("a.md")).toBe("replacement");
       expect(await store.getEntryByPath("a.md")).toMatchObject({ entryId: "y" });
       fileRules.excludedFolders = [];
-      version++;
       await service.pullOnce(session(3, [], [moved]));
       expect(vault.text("Archive/a.md")).toBe("moved");
       expect(vault.text("a.md")).toBe("replacement");
@@ -392,15 +405,19 @@ describe("device file selection", () => {
     expect(copies.map((p) => vault.text(p)).sort()).toEqual(["phone edit A", "phone edit B"]);
   });
 
-  it("rechecks the rules before writing a PDF whose download was already in flight", async () => {
+  it.each(["HTTP retry", "write"])("rechecks the rules during a PDF download before %s", async phase => {
     const { commit, pull, store, vault, fileRules, download } = setup();
     fileRules.includePdf = true;
-    let version = 1;
-    const service = pull(() => version);
+    const service = pull();
     const pdf = await commit("paper.pdf", "x", 1, 1, "remote");
-    download.mockImplementationOnce(async (_vaultId, blobId) => {
+    download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
+      beforeRequest!();
       fileRules.includePdf = false;
-      version++;
+      loop.schedule.invalidateDeviceFileRules();
+      if (phase === "HTTP retry") {
+        expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
+        beforeRequest!();
+      }
       return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
     });
     const onError = vi.fn();
@@ -425,21 +442,46 @@ describe("device file selection", () => {
     }
   });
 
+  it("reads live rules after resolving a Unicode folder alias and skips unrelated lookups", async () => {
+    const { commit, pull, fileRules, vault } = setup();
+    fileRules.excludedFolders = ["Café"];
+    const path = "cafe\u0301/note.md";
+    const resolve = vi.fn(async () => {
+      fileRules.excludedFolders = [];
+      return "Café/note.md";
+    });
+    await pull(resolve).pullOnce(session(2, [
+      await commit(path, "a", 1, 1, "included"),
+      await commit("Other/note.md", "b", 2, 1, "other"),
+    ]));
+    expect(resolve.mock.calls).toEqual([[path]]);
+    expect(vault.text(path)).toBe("included");
+    expect(vault.text("Other/note.md")).toBe("other");
+  });
+
+  it("rejects invalid UTF-16 from storage before downloading an alias", async () => {
+    const { commit, pull, store, download } = setup();
+    const page = session(1, [await commit("archive/note.md", "x", 1, 1, "remote")]);
+    await expect(pull(async () => "Archive/\uD800.md").pullOnce(page)).rejects.toThrow("Invalid Unicode in vault path");
+    expect(download).not.toHaveBeenCalled();
+    expect(await store.getCursor()).toBe(0);
+  });
+
   it("does not reread excluded markers on empty polls until the rules change", async () => {
     const { commit, pull, store, fileRules } = setup();
     const list = vi.spyOn(store.deferredFiles, "list");
-    let version = 1;
-    const service = pull(() => version);
+    const service = pull();
     const pdf = await commit("paper.pdf", "x", 1, 1, "doc");
     const onError = vi.fn();
     const loop = service.openLoop(session(1, [pdf], [], [], [pdf]), { onError });
+    loop.schedule.invalidateDeviceFileRules();
     try {
       await loop.start();
       await loop.requestPull();
       await loop.requestPull();
       expect(list).toHaveBeenCalledTimes(1);
       fileRules.includePdf = true;
-      version++;
+      loop.schedule.invalidateDeviceFileRules();
       await loop.requestPull();
       expect(await store.deferredFiles.list()).toEqual([]);
       expect(onError).not.toHaveBeenCalled();

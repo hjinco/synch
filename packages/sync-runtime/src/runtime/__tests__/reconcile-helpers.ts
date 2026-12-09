@@ -21,7 +21,6 @@ export function createReconcileService(
     getSyncStore: () => store,
     contentRuntime: options.contentRuntime ?? createTestContentRuntime(),
     getRemoteVaultKey: () => TEST_VAULT_KEY,
-    shouldSyncPath: () => true,
     ...options,
   });
 }

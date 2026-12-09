@@ -9,9 +9,9 @@ import type { RecoveryHost } from "../host/journal";
 import type { SyncStore } from "../store/ports";
 import { SyncAutoLoop, type LoopHooks } from "./scheduler";
 import { createToken } from "./fixtures/sync";
-import { testSessionRuntime } from "./platform";
+import { testSessionRuntime, testSelection, type TestSelection } from "./platform";
 
-type WithStore<T> = T & { getSyncStore(): SyncStore | null };
+type WithStore<T> = T & TestSelection & { getSyncStore(): SyncStore | null };
 export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress">;
 export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">;
 export type ScanDeps = WithStore<Scan>;
@@ -22,8 +22,8 @@ function attach(runtime: SyncRuntime, store: SyncStore | null) {
 }
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-function replayJournal(store: SyncStore, recovery: RecoveryHost) {
-  const ops = testSessionRuntime({ recovery });
+function replayJournal(store: SyncStore, recovery: RecoveryHost, selection: ReturnType<typeof testSelection>) {
+  const ops = testSessionRuntime({ recovery, ...selection });
   attach(ops, store);
   return ops.handleLocalChange({
     path: value => value,
@@ -35,8 +35,6 @@ function replayJournal(store: SyncStore, recovery: RecoveryHost) {
 
 type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;
 
-// Use the stored cursor at handshake. Tests deliver remote changes through
-// listEntryStates, so connecting must not consume the first scripted page.
 function sessionLoop(
   store: SyncStore | null,
   session: () => Partial<SyncRealtimeSession>,
@@ -94,7 +92,7 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       listEntryStates: request => session.listEntryStates(request),
     }), {
       ...(deps.scan && { scan: scanHost(deps.scan) }),
-      push, pull,
+      ...testSelection(deps, deps.lookupFile), push, pull,
     }, { ...hooks, setSyncProgress: deps.setSyncProgress });
   }
   return {
@@ -106,32 +104,45 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   };
 }
 
-export function testPull(deps: PullDeps) {
+export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
   const pull = pullHost(deps);
+  const selection = testSelection(deps);
   type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
   function openLoop(session: Session, hooks: Hooks) {
-    return sessionLoop(deps.getSyncStore(), () => session, { pull }, {
-      ...hooks, setSyncProgress: deps.setSyncProgress,
-    });
+    return sessionLoop(deps.getSyncStore(), () => session, {
+      ...selection, pull, ...(deps.scan && { scan: scanHost(deps.scan) }),
+    }, { ...hooks, setSyncProgress: deps.setSyncProgress });
   }
 
   return {
     openLoop,
     async recoverPendingWrites() {
       const store = deps.getSyncStore();
-      if (store) await replayJournal(store, pull.recovery);
+      if (store) await replayJournal(store, pull.recovery, selection);
     },
-    pullOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), async loop => {
-      await loop.start();
-      await loop.requestPull();
-    }),
+    async pullOnce(session: Session) {
+      // Reconnecting can already pull newly included files. Consume each scripted page once.
+      let requested = false;
+      const socket = {
+        ...session,
+        listEntryStates(request: Parameters<Session["listEntryStates"]>[0]) {
+          requested = true;
+          return session.listEntryStates(request);
+        },
+      };
+      await runSync(hooks => openLoop(socket, hooks), async loop => {
+        await loop.start();
+        await loop.waitForInFlightDrain();
+        if (!requested) await loop.requestPull();
+      });
+    },
     pullOnlyOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), loop => loop.pullOnlyOnce()),
   };
 }
 
 export function testScan(deps: ScanDeps) {
-  const ops = testSessionRuntime({ scan: scanHost(deps) });
+  const ops = testSessionRuntime({ scan: scanHost(deps), ...testSelection(deps, deps.scanner.lookupFile?.bind(deps.scanner)) });
   return {
     deps,
     async reconcileOnce() {

@@ -1,9 +1,5 @@
 import type { LocalFileStat } from "../entries";
 
-/** Rule-only decisions are stable until the rules change. An asynchronous
- * decision can depend on the current spelling of a folder on disk. */
-export type DeviceFileExclusion = (path: string) => boolean | Promise<boolean>;
-
 export interface SyncVaultWriter {
   exists(path: string): Promise<boolean>;
   mkdir(path: string): Promise<void>;

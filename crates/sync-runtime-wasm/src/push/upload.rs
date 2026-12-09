@@ -19,9 +19,8 @@ extern "C" {
     fn upload(
         this: &Io,
         vault: &str,
-        version: Option<f64>,
+        check: &js_sys::Function,
         blob_id: &str,
-        path: &str,
         bytes: &Uint8Array,
         transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
@@ -31,7 +30,7 @@ extern "C" {
 pub(super) struct Uploads {
     pub cache: std::rc::Rc<crate::memory::RetryCache>,
     pub vault: String,
-    pub version: Option<f64>,
+    pub policy: crate::rules::Policy,
 }
 
 pub(super) type JsUploads = Platform<Io, Uploads>;
@@ -92,11 +91,16 @@ impl Host for JsUploads {
         bytes: &JsBytes,
         transfer: &JsValue,
     ) -> Result<Uploaded, JsValue> {
+        self.context.policy.upload(path)?;
+        let policy = self.context.policy.clone();
+        let path = path.to_owned();
+        let check = Closure::wrap(
+            Box::new(move || policy.upload(&path)) as Box<dyn Fn() -> Result<(), JsValue>>
+        );
         let failure = wait(self.js.upload(
             &self.context.vault,
-            self.context.version,
+            check.as_ref().unchecked_ref(),
             blob_id,
-            path,
             &bytes.0,
             transfer,
         ))

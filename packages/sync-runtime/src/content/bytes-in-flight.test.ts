@@ -97,7 +97,6 @@ describe("Wasm byte reservations", () => {
     const service = testScan({
       getSyncStore: () => store,
       getRemoteVaultKey: () => new Uint8Array(32),
-      shouldSyncPath: () => true,
       scanner: {
         async listFiles() {
           return [

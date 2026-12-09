@@ -357,15 +357,15 @@ fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
     let mut policy = rules(false);
     policy.file_rules.excluded_folders.push("Private".into());
     let selection = FileSelection::new(policy);
-    let fold = |s: &str| Ok::<_, ()>(s.to_lowercase());
+    let fold = str::to_lowercase;
     assert_eq!(
         selection.alias_exclusion("Private/note.md", fold),
-        Ok(Some(true))
+        Some(true)
     );
-    assert_eq!(selection.alias_exclusion("private/note.md", fold), Ok(None));
+    assert_eq!(selection.alias_exclusion("private/note.md", fold), None);
     assert_eq!(
         selection.alias_exclusion("privately/note.md", fold),
-        Ok(Some(false))
+        Some(false)
     );
     assert!(selection.excludes_upload(PATH, false));
     assert!(!selection.excludes_upload("Private/note.md", false));

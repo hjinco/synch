@@ -4,7 +4,7 @@ import { LocalFilesChangedError } from "../errors";
 import type { PullConflictEvent } from "../pull-contracts";
 import type { SyncEntryTables, SyncStore } from "../store/ports";
 import type { JournalBlob, PullWriteIntent } from "../store/records";
-import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";
+import type { SyncVaultAccess } from "../vault/ports";
 import { replaceVaultTextIfUnchanged } from "../vault/vault-writer";
 import { vaultContent, vaultWrites } from "./files";
 import { keySource } from "../crypto/web-crypto";
@@ -12,8 +12,6 @@ import { keySource } from "../crypto/web-crypto";
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
   vaultAdapter: SyncVaultAccess;
   getRemoteVaultKey: () => Uint8Array;
-  isDeviceFileExcluded?: DeviceFileExclusion;
-  shouldApplyRemotePath?: (path: string, deleted: boolean) => boolean;
   onLocalMutationQueued?: () => void;
   onConflict?: (event: PullConflictEvent) => void;
 }
@@ -47,8 +45,7 @@ export function recoveryHost(deps: RecoveryDeps): RecoveryHost {
     rename: writes.rename,
     discardStaged: async operationId => { await vault.discardStagedWrite?.(operationId); },
     restoreFiles: async () => { await vault.recoverInterruptedWrites?.(); },
-    excluded: async path => !!(await deps.isDeviceFileExcluded?.(path) ||
-      deps.shouldApplyRemotePath?.(path, false) === false || await vault.isExcludedPath?.(path)),
+    excluded: async path => !!await vault.isExcludedPath?.(path),
     journalIds: store => store.textMerges.listEntryIds(),
     async journal(store, id) {
       const intent = await store.textMerges.get(id);

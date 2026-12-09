@@ -32,9 +32,9 @@ it("restores a rename cycle across many files in one store transaction", async (
   const count = 501;
   const remotes: string[] = [];
   for (let i = 0; i < count; i++) {
-    const local = syncedEntry({ entryId: String(i), path: `${i}.md`, blobId: "blob", hash: "hash" });
+    const local = syncedEntry({ entryId: String(i), path: `Private/${i}.md`, blobId: "blob", hash: "hash" });
     await store.upsertEntry(local);
-    remotes.push(`${(i + 1) % count}.md`);
+    remotes.push(`Private/${(i + 1) % count}.md`);
   }
   // Every remote path is another entry's local path.
   for (let i = 0; i < count; i++) {
@@ -42,7 +42,7 @@ it("restores a rename cycle across many files in one store transaction", async (
       entryId: String(i), path: remotes[i]!, revision: 1, blobId: "blob", hash: "hash", deleted: false, updatedAt: 1,
     });
   }
-  await queueMutation(store, { entryId: "0", mutationId: "rename", path: "0.md", blobId: "blob", hash: "hash" });
+  await queueMutation(store, { entryId: "0", mutationId: "rename", path: "Private/0.md", blobId: "blob", hash: "hash" });
   const written: (string | null)[][] = [];
   const transact = store.transactEntries.bind(store);
   const apply = vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
@@ -51,7 +51,7 @@ it("restores a rename cycle across many files in one store transaction", async (
       written.push(writes?.put.map(record => record.localPath) ?? []);
       return writes;
     }));
-  await createReconcileService(store, { scanner: scanFiles(), isDeviceFileExcluded: () => true }).reconcileOnce();
+  await createReconcileService(store, { scanner: scanFiles(), fileRules: { excludedFolders: ["Private"] } }).reconcileOnce();
   expect(apply).toHaveBeenCalledOnce();
   expect(written[0]).toEqual(remotes);
 });

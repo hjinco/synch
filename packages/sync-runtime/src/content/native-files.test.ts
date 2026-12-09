@@ -71,7 +71,6 @@ it("rejects a native scan if a live file grows after listing", async () => {
   const scan = testScan({
     getSyncStore: () => store,
     getRemoteVaultKey: () => TEST_VAULT_KEY,
-    shouldSyncPath: () => true,
     scanner: { listFiles: async () => [file] },
     contentRuntime: runtime,
   });

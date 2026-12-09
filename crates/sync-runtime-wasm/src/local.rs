@@ -51,18 +51,11 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn now(this: &Host) -> f64;
     #[wasm_bindgen(method, catch)]
-    fn included(this: &Host, path: &str) -> Result<bool, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn device(this: &Host, path: &str) -> Result<bool, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = excludedAlias)]
-    fn alias(this: &Host, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn fold(this: &Host, path: &str) -> Result<String, JsValue>;
-    #[wasm_bindgen(method, catch)]
     async fn same(this: &Host, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
 
-pub(crate) struct Io {
+pub(crate) struct Io<P = ()> {
+    policy: P,
     host: Host,
     tables: crate::store::Tables,
     cipher: crate::crypto::OperationCipher,
@@ -71,6 +64,7 @@ pub(crate) struct Io {
 impl Io {
     pub(crate) fn new(host: Host, tables: crate::store::Tables) -> Self {
         Self {
+            policy: (),
             host,
             tables,
             cipher: Default::default(),
@@ -82,11 +76,22 @@ impl Io {
         cipher: SyncCipher,
     ) -> Self {
         Self {
+            policy: (),
             host,
             tables,
             cipher: crate::crypto::OperationCipher::ready(cipher),
         }
     }
+    pub(crate) fn scan(self, policy: crate::rules::Policy) -> Io<crate::rules::Policy> {
+        Io {
+            host: self.host,
+            tables: self.tables,
+            cipher: self.cipher,
+            policy,
+        }
+    }
+}
+impl<P> Io<P> {
     fn host(&self) -> &Host {
         &self.host
     }
@@ -95,7 +100,7 @@ impl Io {
     }
 }
 
-impl Writer for Io {
+impl<P> Writer for Io<P> {
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
@@ -120,7 +125,7 @@ impl Writer for Io {
     }
 }
 
-impl Paths for Io {
+impl<P> Paths for Io<P> {
     async fn same(&self, a: &str, b: &str) -> Result<bool, JsValue> {
         decode(self.host.same(a, b).await?)
     }
@@ -194,7 +199,8 @@ fn reconcile(update: &Update) -> Result<Reconcile, JsValue> {
         .map_err(|_| Error::new("Invalid sync update").into())
 }
 
-host_methods!(Host, Io::host, Scan {
+type Scanner = Io<crate::rules::Policy>;
+host_methods!(Host, Scanner::host, Scan {
     files(offset: usize, count: usize) -> Vec<Listed>;
     hidden(path: &str) -> bool;
     lookup(path: &str) -> Option<Listed>;
@@ -205,11 +211,7 @@ host_methods!(Host, Io::host, Scan {
         self.host.hash_local(budget, file.handle, &file.path, file.stat.size).await
     }
     async fn excluded_alias(&self, path: &str) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
-        let value = self.host.alias(path)?;
-        if value.is_undefined() {
-            return Ok(None);
-        }
-        crate::rules::exclusion(value).await.map(Some)
+        self.policy.alias(path).await.map(Some)
     }
     async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
         self.tables.query(Query::ReconcileStates).await
@@ -226,9 +228,9 @@ host_methods!(Host, Io::host, Scan {
         self.tables.run(Op::Reconcile(batch)).await.map(drop)
     }
     fn stale(&self) -> JsValue { self.host.stale() }
-    fn included(&self, path: &str) -> Result<bool, JsValue> { self.host.included(path) }
-    fn device(&self, path: &str) -> Result<bool, JsValue> { self.host.device(path) }
-    fn fold(&self, path: &str) -> Result<String, JsValue> { self.host.fold(path) }
+    fn included(&self, path: &str) -> Result<bool, JsValue> { Ok(self.policy.select(path, false)?.included) }
+    fn device(&self, path: &str) -> Result<bool, JsValue> { self.policy.device(path) }
+    fn fold(&self, path: &str) -> Result<String, JsValue> { Ok(crate::rules::fold(path)) }
 );
 
 #[wasm_bindgen]

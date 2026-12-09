@@ -43,8 +43,6 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn suppress(this: &Host, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn check(this: &Host, version: Option<f64>) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
     fn writable(this: &Host, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn conflict(this: &Host, event: JsValue) -> Result<(), JsValue>;
@@ -69,10 +67,8 @@ fn remote(row: &Remote) -> RemoteRow {
 pub(super) struct Io {
     pub host: Host,
     pub recovery: crate::recovery::RecoveryHost,
-    pub runtime: crate::scheduler::Run,
-    pub epoch: u64,
     pub store: Store,
-    pub version: Option<f64>,
+    pub policy: crate::rules::Policy,
     pub content: super::content::Content,
     pub slot: usize,
 }
@@ -87,7 +83,11 @@ impl Io {
     }
 
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
-        JsRecovery::new(self.recovery.clone(), self.store.clone())
+        JsRecovery::new(
+            self.recovery.clone(),
+            self.store.clone(),
+            self.policy.clone(),
+        )
     }
 
     /// Reads the prepared content of `id` in this port's slot.
@@ -298,8 +298,7 @@ host_methods!(Host, Io::host, Apply {
     fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.host.suppress(paths.to_vec()) }
     fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
     fn check(&self) -> Result<(), JsValue> {
-        self.runtime.check_store_for(self.epoch, "pull")?;
-        self.host.check(self.version)
+        self.policy.check("pull")
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> { self.host.writable(path) }
     fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(&self.host, encode(&file.operation)?, &file.path) }
@@ -313,6 +312,6 @@ host_methods!(Host, Io::host, Apply {
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.runtime.replay.invalidate(self.epoch) }
+    fn invalidate(&self) { self.policy.run.replay.invalidate(self.policy.epoch) }
     fn queued(&self) -> Result<(), JsValue> { self.host.queued() }
 );

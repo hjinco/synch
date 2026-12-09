@@ -20,7 +20,8 @@ it("defers only the delete whose folder becomes excluded during verification", a
     return null;
   });
   const push = createPushService(store, {
-    isExcludedAlias: async name => excluded && name === path,
+    fileRules: { excludedFolders: ["Private"] },
+    resolvePath: async name => excluded && name === path ? "Private/photo.jpg" : name,
     lookupFile,
   });
   const committed: string[] = [];
@@ -42,7 +43,8 @@ it("holds an upsert if its folder becomes excluded while staging the blob", asyn
   await createReconcileService(store, { scanner: scanFiles(localFile(path, bytes)) }).reconcileOnce();
   let excluded = false;
   const push = createPushService(store, {
-    isExcludedAlias: async () => excluded,
+    fileRules: { excludedFolders: ["Private"] },
+    resolvePath: async name => excluded && name === path ? "Private/photo.jpg" : name,
     fileReader: { readBytes: async () => bytes },
     blobClient: { uploadBlob: async () => { excluded = true; } },
   });
@@ -183,13 +185,12 @@ it("keeps the delete watch across the async return from verification to dispatch
   let change: Promise<void> | undefined;
   const push = createPushService(store, {
     lookupFile: async () => { verifying = true; return null; },
-    isDeviceFileExcluded() {
-      // The last upload policy check runs after verification, immediately
-      // before dispatch. The writer is still discovering the path owner.
-      if (verifying && !change) {
-        change = observePath(store, file.path);
-      }
-      return false;
+    fileRules: {
+      get includeOtherFiles() {
+        // Start a writer during the final policy check, while the delete watch must still be held.
+        if (verifying && !change) change = observePath(store, file.path);
+        return true;
+      },
     },
   });
   const session = createPushSession(async () => { throw new Error("unexpected commit"); });

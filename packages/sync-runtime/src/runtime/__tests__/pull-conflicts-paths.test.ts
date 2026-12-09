@@ -56,7 +56,7 @@ describe("Pull path conflicts", () => {
     expect(adapter.text(available)).toBe("third");
   });
 
-  it("does not name a conflict copy after a path another entry writes in the same window", async ({ store }) => {
+  it("ignores remote conflict copies and preserves the local copy in the same window", async ({ store }) => {
     const adapter = createVaultAdapter();
     const { session, blobClient } = await servePage(3, [
       { ...testFile("d", conflictPath), cursor: 1, body: "named like a copy" },
@@ -65,8 +65,8 @@ describe("Pull path conflicts", () => {
     ]);
     await createPullService(store, adapter, { blobClient, now: conflictTimestamp }).pullOnce(session);
     expect(adapter.text(sharedPath)).toBe("first");
-    expect(adapter.text(conflictPath)).toBe("named like a copy");
-    expect(adapter.text(conflictPath.replace(".md", "-2.md"))).toBe("second");
+    expect(adapter.text(conflictPath)).toBe("second");
+    expect(adapter.text(conflictPath.replace(".md", "-2.md"))).toBeNull();
   });
 
   it("names the same conflict copy when a window is planned again", async ({ store }) => {
@@ -147,7 +147,7 @@ describe("Pull path conflicts", () => {
       { entryId: "entry-loser", op: "delete", revision: 2, baseRevision: 1, path },
     ]);
     const service = createPullService(store, adapter, {
-      shouldUseLatestRemoteVersion: (candidate) => candidate.startsWith(".obsidian/"),
+      vaultConfigRules: { enabled: true },
     });
 
     await service.pullOnce(session);

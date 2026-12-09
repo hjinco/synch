@@ -174,7 +174,7 @@ function reconcile() {
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
     scanner: adapter,
-    shouldSyncPath: (filePath) => adapter.isSyncablePath(filePath),
+    fileRules: DEFAULT_SYNC_FILE_RULES,
   }).reconcileOnce();
 }
 

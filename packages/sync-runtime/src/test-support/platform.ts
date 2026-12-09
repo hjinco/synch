@@ -9,8 +9,29 @@ import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
 import type { SyncRuntimeDeps } from "../host/platform";
+import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 
 export const CONFIG_DIR = ".obsidian";
+
+export interface TestSelection {
+  fileRules?: Partial<typeof DEFAULT_SYNC_FILE_RULES>;
+  vaultConfigRules?: Partial<typeof DEFAULT_VAULT_CONFIG_SYNC_RULES>;
+  resolvePath?: (path: string) => Promise<string>;
+}
+
+export function testSelection(
+  deps: TestSelection = {},
+  lookup?: (path: string) => Promise<{ path: string } | null>,
+) {
+  return {
+    rules: () => JSON.stringify({
+      configDir: CONFIG_DIR,
+      fileRules: { ...DEFAULT_SYNC_FILE_RULES, includeOtherFiles: true, ...deps.fileRules },
+      vaultConfigRules: { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, ...deps.vaultConfigRules },
+    }),
+    resolvePath: deps.resolvePath ?? (lookup && (async (path: string) => (await lookup(path))?.path ?? path)),
+  };
+}
 
 export function testPlatform(
   overrides: Partial<SyncRuntimeDeps> = {},
@@ -64,13 +85,12 @@ export function testSessionRuntime(
     app,
     ...socketIO(app, current, client),
     owners: stateStore,
-    selection: () => undefined,
-    rules: unexpected,
+    ...testSelection(),
     scanning() {},
     get scan(): never { return unexpected(); },
     get push(): never { return unexpected(); },
     get pull(): never { return unexpected(); },
-    changed: () => new Error("Unexpected rules change"),
+    changed: () => new DeviceFileRulesChangedError(),
     get config(): never { return unexpected(); },
     get history(): never { return unexpected(); },
     registerVaultEvents() {},

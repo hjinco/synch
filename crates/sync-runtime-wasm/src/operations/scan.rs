@@ -34,26 +34,28 @@ impl Scan {
         let store = runtime.store()?;
         let epoch = runtime.engine.core.store_epoch();
         let cipher = crate::crypto::open_cipher(self)?;
-        let result = runtime
-            .engine
-            .core
-            .reconcile(
-                state,
-                decode(self.options())?,
-                || runtime.changed(),
-                async || {
-                    runtime.check_store(epoch)?;
-                    let listing = self.list().await?;
-                    runtime.check_store(epoch)?;
-                    Ok(crate::local::Io::with_cipher(
-                        listing,
-                        store.clone().into(),
-                        cipher.clone(),
-                    ))
-                },
-                |error| self.stale(error),
-            )
-            .await?;
+        let result =
+            runtime
+                .engine
+                .core
+                .reconcile(
+                    state,
+                    decode(self.options())?,
+                    || runtime.changed(),
+                    async || {
+                        runtime.check_store(epoch)?;
+                        let listing = self.list().await?;
+                        runtime.check_store(epoch)?;
+                        Ok(crate::local::Io::with_cipher(
+                            listing,
+                            store.clone().into(),
+                            cipher.clone(),
+                        )
+                        .scan(crate::rules::Policy::new(runtime, &store)))
+                    },
+                    |error| self.stale(error),
+                )
+                .await?;
         let summary = ScanResult {
             files_scanned: result.files_scanned,
             files_queued_for_upsert: result.files_queued_for_upsert,

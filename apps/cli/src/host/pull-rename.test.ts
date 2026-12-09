@@ -59,7 +59,7 @@ async function prepareRename(destination: string, remote: string, source = "note
     blobClient: createBlobClient({ blobs: { new: await encryptTestBlob("new", new TextEncoder().encode(remote)) } }),
   });
   const reconcile = testScan({
-    ...deps, shouldSyncPath: () => true, scanner: adapter,
+    ...deps, scanner: adapter,
   });
   return {
     pull: () => service.pullOnce(createRealtimeSession({ pages: [{ cursor: 2, hasMore: false, commits: [commit] }] })),

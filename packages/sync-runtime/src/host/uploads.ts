@@ -7,9 +7,7 @@ import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
 import { SyncRealtimeError, type SyncRealtimeSession } from "../realtime-contracts";
 import { SyncBlobUploadError, type SyncBlobClient } from "../remote/transfer/blob-client";
-import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import type { PendingMutationRow } from "../store/records";
-import { foldVaultPath } from "../vault/path-aliases";
 import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultPathExclusions } from "../vault/ports";
 import { ensureParentDirectories } from "../vault/vault-writer";
 import { fileContent, pathAccess, transfers } from "./files";
@@ -40,13 +38,10 @@ export interface PushDeps extends FileSyncCallbacks, SyncContentRuntimeDeps {
   blobClient: Pick<SyncBlobClient, "uploadBlob">;
   fileReader: LocalFileReader;
   conflictFileWriter?: ConflictFileWriter;
-  isDeviceFileExcluded?: (path: string) => boolean;
-  isExcludedAlias?: (path: string) => boolean | Promise<boolean>;
   onConflict?: (event: PushConflictEvent) => void;
   now?: () => number;
   getSyncToken: () => Promise<SyncTokenResponse>;
   getRemoteVaultKey: () => Uint8Array;
-  getDeviceFileRulesVersion?: () => number;
   lookupFile?: (path: string) => Promise<SyncVaultFile | null>;
   prepareConcurrency?: number;
   onBlockedSyncFilesChange?: () => void;
@@ -59,15 +54,8 @@ export function pushHost(deps: PushDeps) {
     return deps.conflictFileWriter;
   };
   const timers = hostTimers();
-  function allowed(version: number | undefined, path: string) {
-    if (deps.getDeviceFileRulesVersion?.() !== version || deps.isDeviceFileExcluded?.(path)) {
-      throw new DeviceFileRulesChangedError();
-    }
-  }
   return {
     checkHidden: !!fileReader.isExcludedPath,
-    device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
-    excluded: async (path: string) => !!await deps.isExcludedAlias?.(path),
     ...pathAccess(fileReader),
     ...fileEvents(deps),
     stat: async (path: string) => await fileReader.statFile?.(path) ?? null,
@@ -75,7 +63,6 @@ export function pushHost(deps: PushDeps) {
     stalled: () => new PushNoProgressError(),
     present: async (path: string) => (await deps.lookupFile?.(path))?.path ?? null,
     aliases: !!fileReader.areSameFilePaths,
-    fold: foldVaultPath,
     rejection: (code: string, message: string) => new SyncRealtimeError(code, message),
     exists: (path: string) => writer().exists(path),
     async writeCopy(from: string, to: string) {
@@ -88,10 +75,8 @@ export function pushHost(deps: PushDeps) {
       deps.onConflict?.({ entryId, op, originalPath, conflictPath });
     },
     concurrency: deps.prepareConcurrency,
-    version: () => deps.getDeviceFileRulesVersion?.(),
     authorize: async (_session: SyncRealtimeSession) => (await deps.getSyncToken()).vaultId,
     blocked: () => deps.onBlockedSyncFilesChange?.(),
-    allowed,
     writer: mutationIO(deps),
     timer(ms: number) {
       let cancel!: () => void;
@@ -103,10 +88,8 @@ export function pushHost(deps: PushDeps) {
     },
     transfer: transfers(deps.diagnostics, "upload"),
     ...fileContent(deps.contentRuntime, fileReader),
-    async upload(vaultId: string, version: number | undefined, blobId: string, path: string, bytes: Uint8Array, transfer: Transfer) {
-      const beforeRequest = () => allowed(version, path);
+    async upload(vaultId: string, beforeRequest: () => void, blobId: string, bytes: Uint8Array, transfer: Transfer) {
       try {
-        beforeRequest();
         await deps.blobClient.uploadBlob(vaultId, blobId, bytes, transfer, beforeRequest);
       } catch (error) {
         if (error instanceof SyncBlobUploadError) return error;

@@ -13,6 +13,12 @@ the generation during preparation, before sending mutations and before
 applying downloaded files. It also checks the store generation when opening
 a connection or admitting a queued history request.
 
+Rust applies the same live file and folder rules during scans, uploads,
+downloads and recovery. When two spellings could name the same folder,
+the host resolves the path on disk. Rust checks the current rules again
+after that lookup. Before each HTTP attempt, including retries, the host
+calls back into Rust to verify the store and rule generation.
+
 Rust manages cancellation separately for auto sync, history and pull-only
 sessions. Stopping all sessions cancels queued history requests. Disposal
 also cancels pull-only work. The Wasm adapter passes an AbortSignal to the

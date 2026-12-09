@@ -17,14 +17,16 @@ use wasm_bindgen::prelude::*;
 /// the alias spellings of local paths, read once per commit batch.
 pub(super) struct Vault {
     pub(super) io: Io,
+    policy: crate::rules::Policy,
     tables: crate::store::Tables,
     replies: RefCell<Vec<Value>>,
     spellings: RefCell<Option<HashMap<String, Vec<String>>>>,
 }
 
 impl Vault {
-    pub(super) fn new(io: Io, tables: crate::store::Tables) -> Self {
+    pub(super) fn new(io: Io, tables: crate::store::Tables, policy: crate::rules::Policy) -> Self {
         Self {
+            policy,
             tables,
             io,
             replies: RefCell::default(),
@@ -50,7 +52,10 @@ impl Vault {
                 .filter(|r| !r.deleted)
                 .filter_map(|r| r.path)
             {
-                spellings.entry(self.io.fold(&path)).or_default().push(path);
+                spellings
+                    .entry(crate::rules::fold(&path))
+                    .or_default()
+                    .push(path);
             }
             *self.spellings.borrow_mut() = Some(spellings);
         }
@@ -58,7 +63,7 @@ impl Vault {
             .spellings
             .borrow()
             .as_ref()
-            .and_then(|s| s.get(&self.io.fold(path)).cloned())
+            .and_then(|s| s.get(&crate::rules::fold(path)).cloned())
             .unwrap_or_default();
         for candidate in candidates {
             if decode::<bool>(&self.io.same(path, &candidate).await?)? {
@@ -114,10 +119,10 @@ fn reply_header(result: &Value) -> Value {
 impl Files for Vault {
     type Error = JsValue;
     fn device(&self, path: &str) -> Result<bool, JsValue> {
-        self.io.device(path)
+        self.policy.excludes_upload(path)
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        decode(&self.io.excluded(path).await?)
+        Ok(self.policy.alias(path).await?.excluded())
     }
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
         decode(&self.io.hidden(path).await?)

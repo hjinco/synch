@@ -10,7 +10,7 @@ import {
   shouldSyncPath,
   shouldSyncVaultConfigPath,
 } from "../rules";
-import { pathRules } from "../test-support/rules";
+import { testSessionRuntime } from "../test-support/platform";
 
 const rules = {
   configDir: ".obsidian",
@@ -43,20 +43,13 @@ it("sorts normalized folders in the host locale before Rust prunes descendants",
   expect(files.includedHiddenFolders).toEqual([".assets"]);
 });
 
-it("passes current settings to Wasm and decodes the complete selection", () => {
+it("passes current file and configuration settings to Wasm", () => {
   const config = { ...rules.vaultConfigRules };
   const path = ".obsidian/app.json";
   expect(shouldSyncPath("Notes/daily.md", rules.fileRules)).toBe(true);
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(false);
   config.enabled = true;
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
-  const managed = pathRules({ ...rules, vaultConfigRules: config });
-  expect(managed.includes(path)).toBe(true);
-  expect(managed.excludedByDevice(path)).toBe(false);
-  expect(managed.acceptRemote(path)).toBe(true);
-  expect(managed.preferRemote(path)).toBe(true);
-  expect(pathRules(rules).acceptRemote("Notes/a:b.md")).toBe(false);
-  expect(pathRules(rules).acceptRemote("Notes/a:b.md", true)).toBe(true);
 });
 
 it("decodes nullable conflict paths from Wasm", () => {
@@ -72,7 +65,6 @@ it("rejects unpaired UTF-16 surrogates before Wasm can alias another vault path"
   expect(() => getConflictOriginalPath("\uD800.sync-conflict-20261207-120000.md")).toThrow(
     "Invalid Unicode in vault path",
   );
-  const selection = pathRules(rules);
-  expect(() => selection.includes("\uD800.md")).toThrow("Invalid Unicode in vault path");
-  expect(() => selection.acceptRemote("\uDC00.md")).toThrow("Invalid Unicode in vault path");
+  const runtime = testSessionRuntime();
+  expect(() => runtime.shouldSyncPath("\uD800.md")).toThrow("Invalid Unicode in vault path");
 });

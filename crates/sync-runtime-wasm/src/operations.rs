@@ -2,15 +2,14 @@ use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod scan;
 use crate::rules::path as valid;
 use crate::{connection::Io, coordinator::StateCoordinator, local::encode, scheduler::Run};
-use js_sys::{Function, JsString, Promise};
+use js_sys::{JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime, rules::PathRules};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-pub(crate) type Engine =
-    sync_runtime::SyncRuntime<crate::connection::Socket, Store, (JsValue, f64)>;
+pub(crate) type Engine = sync_runtime::SyncRuntime<crate::connection::Socket, Store, (u64, u32)>;
 
 #[wasm_bindgen]
 pub struct SyncRuntime {
@@ -107,10 +106,6 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn version(&self) -> u32 {
-        self.engine.core.version()
-    }
     #[wasm_bindgen(js_name=invalidateDeviceFileRules)]
     pub fn invalidate(&self) {
         self.engine.core.invalidate()
@@ -139,52 +134,6 @@ impl SyncRuntime {
             .rules
             .select(&valid(path)?, false)
             .included)
-    }
-    #[wasm_bindgen(js_name=excludedByDevice)]
-    pub fn excluded_by_device(&self, path: &JsString) -> Result<bool, JsValue> {
-        let path = valid(path)?;
-        Ok(self
-            .current_rules()?
-            .rules
-            .select(&path, false)
-            .excluded_by_device)
-    }
-    #[wasm_bindgen(js_name=excludesUpload)]
-    pub fn excludes_upload(&self, path: &JsString, deferred: bool) -> Result<bool, JsValue> {
-        Ok(self
-            .current_rules()?
-            .excludes_upload(&valid(path)?, deferred))
-    }
-    #[wasm_bindgen(js_name=acceptRemote)]
-    pub fn accept_remote(&self, path: &JsString, deleted: bool) -> Result<bool, JsValue> {
-        let path = valid(path)?;
-        Ok(self
-            .current_rules()?
-            .rules
-            .select(&path, deleted)
-            .accept_remote)
-    }
-    #[wasm_bindgen(js_name=preferRemote)]
-    pub fn prefer_remote(&self, path: &JsString) -> Result<bool, JsValue> {
-        Ok(self
-            .current_rules()?
-            .rules
-            .select(&valid(path)?, false)
-            .prefer_remote)
-    }
-    /// Undefined asks the host to resolve the stored spelling.
-    #[wasm_bindgen(js_name=aliasExclusion)]
-    pub fn alias_exclusion(
-        &self,
-        path: &JsString,
-        #[wasm_bindgen(unchecked_param_type = "(path: string) => string")] fold: &Function,
-    ) -> Result<Option<bool>, JsValue> {
-        let fold = |value: &str| -> Result<String, JsValue> {
-            fold.call1(&JsValue::UNDEFINED, &value.into())?
-                .as_string()
-                .ok_or_else(|| js_sys::Error::new("Invalid folded path").into())
-        };
-        self.current_rules()?.alias_exclusion(&valid(path)?, fold)
     }
     #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('./host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {

@@ -95,16 +95,22 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
 
 /// One recovery host with its cipher and tables resolved.
 pub struct RecoveryContext {
+    policy: crate::rules::Policy,
     tables: Store,
     budget: crate::memory::ByteBudget,
 }
 pub type JsRecovery = Platform<RecoveryHost, RecoveryContext>;
 
 impl JsRecovery {
-    pub fn new(js: RecoveryHost, store: Store) -> Result<Self, JsValue> {
+    pub(crate) fn new(
+        js: RecoveryHost,
+        store: Store,
+        policy: crate::rules::Policy,
+    ) -> Result<Self, JsValue> {
         Ok(Self {
             cipher: crate::crypto::open_cipher(&js)?,
             context: RecoveryContext {
+                policy,
                 tables: store,
                 budget: js.memory(),
             },
@@ -194,7 +200,9 @@ impl Host for JsRecovery {
         wait(self.js.restore_files()).await.map(drop)
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(wait(self.js.excluded(path)).await?.is_truthy())
+        Ok(self.context.policy.excluded(path).await?.excluded()
+            || !self.context.policy.select(path, false)?.accept_remote
+            || wait(self.js.excluded(path)).await?.is_truthy())
     }
     async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
         decode(wait(self.js.journal_ids(&self.context.tables)).await?)
@@ -289,7 +297,8 @@ impl crate::scheduler::Run {
             async move {
                 runtime.check_store(epoch)?;
                 let owners = runtime.io.owners(&store)?;
-                let journals = Journals::new(JsRecovery::new(host, store)?);
+                let policy = crate::rules::Policy::new(&runtime, &store);
+                let journals = Journals::new(JsRecovery::new(host, store, policy)?);
                 recover(&state, &owners, &&journals).await
             },
             |work| future_to_promise(async move { work.await.map(|_| JsValue::UNDEFINED) }),

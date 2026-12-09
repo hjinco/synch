@@ -7,8 +7,7 @@ import type { LocalFileStat } from "../entries";
 import { SyncStateChangedError } from "../errors";
 import { wasmPath } from "../rules/wasm-path";
 import type { SyncEventGateLike } from "../vault/event-gate";
-import { foldVaultPath } from "../vault/path-aliases";
-import type { DeviceFileExclusion, SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
+import type { SyncVaultFile, SyncVaultPathAliases, SyncVaultScanner } from "../vault/ports";
 import { pathAccess } from "./files";
 
 const mutationFields = {
@@ -59,11 +58,6 @@ type Listed = LocalFileStat & { path: string; handle: number };
 export interface ScanIO extends PathIO, LocalReader {
   stale(): unknown;
   files(offset: number, count: number): Promise<Listed[]>;
-  included(path: string): boolean;
-  device(path: string): boolean;
-  fold(path: string): string;
-  /** Undefined asks Rust to resolve the alias through lookup. */
-  excludedAlias(path: string): boolean | Promise<boolean> | undefined;
   hidden(path: string): Promise<boolean>;
   lookup(path: string): Promise<Listed | null>;
 }
@@ -82,9 +76,6 @@ export interface ScanResult {
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
-  shouldSyncPath(path: string): boolean;
-  isDeviceFileExcluded?: (path: string) => boolean;
-  isExcludedAlias?: DeviceFileExclusion;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
 }
@@ -93,16 +84,10 @@ export type ReconcileOnceResult = ScanResult;
 
 export function scanHost(deps: ScanDeps) {
   const { scanner } = deps;
-  const lookupAlias = !!deps.isDeviceFileExcluded && !!scanner.lookupFile;
   const paths = {
     ...mutationFields,
     same: pathAccess(scanner).same,
     stale: () => new SyncStateChangedError(),
-    device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
-    fold: foldVaultPath,
-    included: (path: string) => deps.shouldSyncPath(path),
-    // Without a dedicated resolver Rust can check the spelling returned by lookup.
-    excludedAlias: (path: string) => deps.isExcludedAlias?.(path) ?? (lookupAlias ? undefined : false),
     hidden: pathAccess(scanner).hidden,
   };
   return {
