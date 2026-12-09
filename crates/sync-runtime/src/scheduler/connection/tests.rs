@@ -14,7 +14,8 @@ struct Device {
     init_gate: Gate,
     unblocked: Cell<bool>,
     unsupported: Cell<bool>,
-    retry: Cell<bool>,
+    retry: Cell<Option<f64>>,
+    fail_open: Cell<bool>,
     sessions: IsolatedSessions<Rc<Device>>,
     events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
 }
@@ -77,6 +78,9 @@ impl Host for Rc<Device> {
     async fn open(&self, _: (), _: u64) -> Result<Self> {
         self.record("open");
         self.open_gate.wait().await;
+        if self.fail_open.get() {
+            return Err("offline");
+        }
         Ok(self.clone())
     }
     fn abort(&self) {
@@ -97,16 +101,16 @@ impl Host for Rc<Device> {
         Ok(())
     }
     fn retrying(&self) -> bool {
-        self.retry.get()
+        self.retry.get().is_some()
     }
     fn delays(&self) -> (f64, f64) {
         (10., 100.)
     }
-    fn retry(&self, _: f64) {
-        self.retry.set(true)
+    fn retry(&self, delay: f64) {
+        self.retry.set(Some(delay))
     }
     fn cancel_retry(&self) {
-        self.retry.set(false)
+        self.retry.set(None)
     }
     fn storage(&self, _: Option<&Self>) -> Result {
         Ok(())
@@ -420,10 +424,10 @@ fn resume_reuses_a_live_session_and_bypasses_reconnect_backoff_only_while_active
     resume();
     assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
     links.disconnected(&ops, &io).unwrap();
-    assert!(io.retry.get());
+    assert_eq!(io.retry.get(), Some(10.));
     io.take();
     resume();
-    assert!(!io.retry.get());
+    assert_eq!(io.retry.get(), None);
     assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
     ops.schedule.borrow_mut().stop();
     links.stop(&io).unwrap();
@@ -475,4 +479,29 @@ fn reconnect_restores_watches_using_the_new_sockets_capabilities() {
         io.take(),
         ["abort", "unavailable", "reset", "close", "reconnecting"]
     );
+}
+
+#[test]
+fn failed_handshakes_back_off_until_a_live_session_resets_the_delay() {
+    let (ops, links, io) = setup();
+    io.fail_open.set(true);
+    for delay in [10., 20., 40., 80., 100., 100.] {
+        io.retry.set(None);
+        links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+        assert!(links.session().is_none());
+        assert_eq!(io.retry.get(), Some(delay));
+        let events = io.take();
+        assert!(events.iter().any(|e| e == "offline"));
+        assert!(!events.iter().any(|e| e == "ready"));
+    }
+    io.fail_open.set(false);
+    links
+        .resume(&ops, &io, false)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(links.session().is_some());
+    assert_eq!(io.retry.get(), None);
+    links.disconnected(&ops, &io).unwrap();
+    assert_eq!(io.retry.get(), Some(10.));
 }

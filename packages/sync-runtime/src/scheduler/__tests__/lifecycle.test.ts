@@ -301,13 +301,14 @@ describe("SyncAutoLoop lifecycle", () => {
     },
   );
 
-  it("clears reconnect backoff when manual sync opens a replacement session", async () => {
+  it.each(["manual sync", "resume"])("clears reconnect backoff on %s", async (mode) => {
     useTestTimers();
     const { autoLoop, callbacks, sessions } = createLoop();
     await autoLoop.start();
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
 
-    expect(await autoLoop.syncNow()).toBe(true);
+    if (mode === "resume") await autoLoop.resumeConnection();
+    else expect(await autoLoop.syncNow()).toBe(true);
     expect(sessions).toHaveLength(2);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -401,27 +402,23 @@ describe("SyncAutoLoop lifecycle", () => {
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
   });
 
-  it.each(["resolve", "reject"] as const)(
-    "ignores stale push results that %s after restart",
-    async (outcome) => {
-      const pushed = createDeferred<void>();
-      const onPush = vi.fn(() => pushed.promise);
-      const context = createLoop({ onPush });
-      const { autoLoop } = context;
-      await autoLoop.start();
-      const sync = autoLoop.syncNow();
-      await vi.waitFor(() => expect(onPush).toHaveBeenCalledTimes(1));
-      autoLoop.stop();
-      await autoLoop.start();
+  it("ignores a terminal JS rejection from a push before restart", async () => {
+    const pushed = createDeferred<void>();
+    const onPush = vi.fn(() => pushed.promise);
+    const context = createLoop({ onPush });
+    const { autoLoop } = context;
+    await autoLoop.start();
+    const sync = autoLoop.syncNow();
+    await vi.waitFor(() => expect(onPush).toHaveBeenCalledTimes(1));
+    autoLoop.stop();
+    await autoLoop.start();
 
-      if (outcome === "resolve") pushed.resolve();
-      else pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
-      expect(await sync).toBe(false);
+    pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
+    expect(await sync).toBe(false);
 
-      expect(autoLoop.isActive()).toBe(true);
-      expect(context.onError).not.toHaveBeenCalled();
-      expect(context.onTerminalStop).not.toHaveBeenCalled();
-      expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();
-    },
-  );
+    expect(autoLoop.isActive()).toBe(true);
+    expect(context.onError).not.toHaveBeenCalled();
+    expect(context.onTerminalStop).not.toHaveBeenCalled();
+    expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();
+  });
 });

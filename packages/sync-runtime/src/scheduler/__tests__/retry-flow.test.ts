@@ -12,31 +12,15 @@ import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncAutoLoop retry flow", () => {
-  it("resumes immediately while waiting for reconnect backoff", async ({ sync }) => {
-    useTestTimers();
-
-    const autoLoop = sync.create({ reconnectDelayMs: 1_000 });
-
-    await autoLoop.start();
-    expect(sync.callbacks).toHaveLength(1);
-
-    sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
-    await autoLoop.resumeConnection();
-
-    expect(sync.callbacks).toHaveLength(2);
-
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(sync.callbacks).toHaveLength(2);
-  });
-
-  it("opens a new realtime session after the active socket closes", async ({ sync }) => {
+  it.for(["close", "error then close"])("reconnects once after %s", async (reason, { sync }) => {
     useTestTimers();
 
     const states: string[] = [];
+    const onError = vi.fn();
 
     const autoLoop = sync.create({
       reconnectDelayMs: 1_000,
+      onError,
       onConnectionStateChange(state) {
         states.push(state);
       },
@@ -45,7 +29,11 @@ describe("SyncAutoLoop retry flow", () => {
     await autoLoop.start();
     expect(sync.callbacks).toHaveLength(1);
 
+    if (reason === "error then close") {
+      sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
+    }
     sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
+    expect(onError).not.toHaveBeenCalled();
     expect(states).toContain("reconnecting");
 
     await vi.advanceTimersByTimeAsync(999);
@@ -133,67 +121,12 @@ describe("SyncAutoLoop retry flow", () => {
     },
   );
 
-  it("reconnects without reporting a realtime connection error", async ({ sync }) => {
-    useTestTimers();
-
-    const onError = vi.fn();
-    const states: string[] = [];
-    const autoLoop = sync.create({
-      reconnectDelayMs: 1_000,
-      onError,
-      onConnectionStateChange(state) {
-        states.push(state);
-      },
-    });
-
-    await autoLoop.start();
-
-    sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
-    sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
-
-    expect(onError).not.toHaveBeenCalled();
-    expect(states).toContain("reconnecting");
-
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(sync.callbacks).toHaveLength(2);
-  });
-
-  it("keeps realtime request closures out of user-visible error reporting", async ({ sync }) => {
+  it.for(["offline", "closed request"])("retries a failed push after %s", async (reason, { sync }) => {
+    const closed = reason === "closed request";
     useTestTimers();
     const onPush = vi
       .fn()
-      .mockRejectedValueOnce(
-        new SyncRealtimeConnectionError("sync websocket closed before the request completed"),
-      )
-      .mockResolvedValue(undefined);
-    const onError = vi.fn();
-    const autoLoop = sync.create({
-      onPush,
-      pushDebounceMs: 100,
-      syncRetryBaseDelayMs: 1_000,
-      syncRetryMaxDelayMs: 1_000,
-      onError,
-    });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(onPush).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(onPush).toHaveBeenCalledTimes(2);
-  });
-
-  it("retries a failed auto push with backoff", async ({ sync }) => {
-    useTestTimers();
-    const onPush = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(closed ? new SyncRealtimeConnectionError("closed") : new Error("offline"))
       .mockResolvedValue(undefined);
 
     const onError = vi.fn();
@@ -214,7 +147,7 @@ describe("SyncAutoLoop retry flow", () => {
     await vi.advanceTimersByTimeAsync(100);
 
     expect(onPush).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(closed ? 0 : 1);
     expect(onIdle).toHaveBeenCalledTimes(0);
 
     await vi.advanceTimersByTimeAsync(999);

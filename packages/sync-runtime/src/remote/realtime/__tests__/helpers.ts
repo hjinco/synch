@@ -35,7 +35,6 @@ export async function openRealtimeSession(
     callbacks?: Partial<SyncRealtimeCallbacks>;
     clientOptions?: Partial<SyncRealtimeClientOptions>;
     helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
-    helloStorageStatus?: { storageUsedBytes: number; storageLimitBytes: number };
     helloPresenceSupported?: boolean | "omitted";
   } = {},
 ): Promise<{ socket: MockWebSocket; session: SyncRealtimeSession }> {
@@ -63,7 +62,7 @@ export async function openRealtimeSession(
       input.helloPolicy === "omitted"
         ? undefined
         : (input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 }),
-    storageStatus: input.helloStorageStatus ?? {
+    storageStatus: {
       storageUsedBytes: 24_300_000,
       storageLimitBytes: 100_000_000,
     },

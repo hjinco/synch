@@ -119,6 +119,20 @@ fn session_error_drains_in_send_order_and_only_suppresses_the_same_close_reason(
 }
 
 #[test]
+fn hello_uses_the_policy_limit_even_when_the_usage_snapshot_is_older() {
+    let mut s = Session::<u32>::default();
+    let ticket = s.begin(Request::Hello, 1).unwrap();
+    let mut ack = frames()["helloAck"].clone();
+    ack["requestId"] = json!(ticket.id);
+    ack["policy"]["storageLimitBytes"] = json!(1_000_000_000);
+    ack["storageStatus"]["storageLimitBytes"] = json!(50_000_000);
+    assert_eq!(receive(&mut s, &ack), Event::Reply(1, Ok(Request::Hello)));
+    assert_eq!(s.storage.storage_used_bytes, 24_300_000);
+    assert_eq!(s.policy.storage_limit_bytes, 1_000_000_000);
+    assert_eq!(s.storage.storage_limit_bytes, s.policy.storage_limit_bytes);
+}
+
+#[test]
 fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
     let mut s = connected();
     let old = (s.policy, s.storage);

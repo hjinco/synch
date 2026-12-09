@@ -46,29 +46,17 @@ describe("SyncAutoLoop local changes", () => {
     const autoLoop = sync.create({ pushDebounceMs: 100 });
 
     await autoLoop.start();
+    expect(autoLoop.hasInFlightWork()).toBe(false);
     autoLoop.notifyLocalChange();
-    autoLoop.notifyLocalChange();
+    expect(autoLoop.hasInFlightWork()).toBe(true);
     autoLoop.notifyLocalChange();
 
     await vi.advanceTimersByTimeAsync(100);
 
     expect(sync.onPush).toHaveBeenCalledTimes(1);
+    expect(autoLoop.hasInFlightWork()).toBe(false);
     expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
     expect(sync.onPull).toHaveBeenCalledTimes(0);
-  });
-
-  it("flushes a debounced push immediately when manual sync is requested", async ({ sync }) => {
-    useTestTimers();
-
-    const autoLoop = sync.create({ pushDebounceMs: 1_000 });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-    await autoLoop.syncNow();
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
   });
 
   it.for(["initialization", "policy update"])("pushes newly eligible files on %s", async (phase, { sync, store }) => {
@@ -112,60 +100,26 @@ describe("SyncAutoLoop local changes", () => {
 });
 
 describe("SyncAutoLoop in-flight drain", () => {
-  it("reports in-flight work while a push is debounced", async ({ sync }) => {
-    useTestTimers();
-    const autoLoop = sync.create({ pushDebounceMs: 1_000 });
-
-    await autoLoop.start();
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-    autoLoop.notifyLocalChange();
-
-    expect(autoLoop.hasInFlightWork()).toBe(true);
-  });
-
-  it("waits until the current drain finishes", async ({ sync }) => {
-    const push = createDeferred<void>();
-    const onPush = vi.fn(() => push.promise);
-    const autoLoop = sync.create({ onPush, pushDebounceMs: 0 });
-
-    await autoLoop.start();
-    autoLoop.notifyLocalChange();
-    await vi.waitFor(() => {
-      expect(onPush).toHaveBeenCalledTimes(1);
-    });
-    expect(autoLoop.hasInFlightWork()).toBe(true);
-
-    let settled = false;
-    const wait = autoLoop.waitForInFlightDrain().then(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-
-    push.resolve();
-    await wait;
-    expect(settled).toBe(true);
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-  });
-
-  it("flushes a debounced push without waiting for the debounce timer", async ({ sync }) => {
+  it.for(["manual", "flush"])("cancels the JS debounce timer on %s", async (mode, { sync }) => {
     useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
     await autoLoop.start();
     autoLoop.notifyLocalChange();
-    autoLoop.flushDebouncedPush();
+    if (mode === "manual") await autoLoop.syncNow();
+    else autoLoop.flushDebouncedPush();
     await autoLoop.waitForInFlightDrain();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sync.onPull).toHaveBeenCalledTimes(mode === "manual" ? 1 : 0);
 
     expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 
   it("does not stop auto sync when an in-flight wait times out", async ({ sync }) => {
     useTestTimers();
-    const onPush = vi.fn(
-      async () => await new Promise<void>(() => {}),
-    );
+    const push = createDeferred<void>();
+    const onPush = vi.fn(() => push.promise);
     const autoLoop = sync.create({ onPush, pushDebounceMs: 0 });
 
     await autoLoop.start();
@@ -184,6 +138,10 @@ describe("SyncAutoLoop in-flight drain", () => {
 
     await expect(timedOut).resolves.toBe("timeout");
     expect(sync.closed).toHaveBeenCalledTimes(0);
+    expect(autoLoop.hasInFlightWork()).toBe(true);
+    push.resolve();
+    await wait;
+    expect(autoLoop.hasInFlightWork()).toBe(false);
     autoLoop.stop();
     expect(sync.closed).toHaveBeenCalledTimes(1);
   });

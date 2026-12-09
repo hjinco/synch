@@ -162,17 +162,6 @@ describe("SyncRealtimeClient connection health", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it("uses the fresh policy storage limit when the stored status is stale", async () => {
-    const { session } = await openRealtimeSession({
-      helloPolicy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 3_000_000 },
-      helloStorageStatus: { storageUsedBytes: 24_300_000, storageLimitBytes: 50_000_000 },
-    });
-
-    expect(session.storageUsedBytes).toBe(24_300_000);
-    expect(session.storageLimitBytes).toBe(1_000_000_000);
-    session.close();
-  });
-
   it("updates the active session policy from realtime policy updates", async () => {
     const policies: unknown[] = [];
     const storageStatuses: unknown[] = [];

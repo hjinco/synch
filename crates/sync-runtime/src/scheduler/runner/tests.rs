@@ -345,3 +345,73 @@ fn manual_sync_bypasses_an_armed_retry_and_cancels_it_after_success() {
     run(ops.retry_due(&io));
     assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
 }
+
+#[test]
+fn flushing_twice_joins_one_push_and_releases_all_waiters_after_completion() {
+    let (ops, io) = setup();
+    ops.notify_local(&io).unwrap();
+    ops.notify_local(&io).unwrap();
+    io.push.close();
+    let mut first = std::pin::pin!(ops.flush_and_wait(&io));
+    assert!(first.as_mut().now_or_never().is_none());
+    assert!(!io.armed(Timer::Push));
+    let mut second = std::pin::pin!(ops.flush_and_wait(&io));
+    let mut waiter = std::pin::pin!(ops.wait_sync(&io));
+    assert!(second.as_mut().now_or_never().is_none());
+    assert!(waiter.as_mut().now_or_never().is_none());
+    assert!(ops.sync_busy());
+    assert_eq!(io.calls.take(), ["push"]);
+    io.push.open();
+    // Each caller finishes its drain, then waits behind the other queued drains.
+    assert!(first.as_mut().now_or_never().is_none());
+    assert!(second.as_mut().now_or_never().is_none());
+    assert!(waiter.as_mut().now_or_never().is_none());
+    run(first);
+    run(second);
+    run(waiter);
+    assert!(!ops.sync_busy());
+    assert_eq!(io.calls.take(), ["idle"]);
+}
+
+#[test]
+fn late_push_results_cannot_report_errors_or_arm_retries_in_a_new_run() {
+    for failed in [false, true] {
+        let (ops, io) = setup();
+        io.push.close();
+        let mut old = std::pin::pin!(ops.sync_now(&io));
+        assert!(old.as_mut().now_or_never().is_none());
+        assert_eq!(io.calls.take(), ["pull", "push"]);
+        ops.stop_sync(&io);
+        start(&ops);
+        let mut next = std::pin::pin!(ops.sync_now(&io));
+        assert!(next.as_mut().now_or_never().is_none());
+        io.fail_push.set(failed);
+        io.push.open();
+        assert!(!run(old));
+        io.fail_push.set(false);
+        assert!(run(next));
+        assert_eq!(io.calls.take(), ["pull", "push", "idle"]);
+        assert!(io.retries.borrow().is_empty());
+        assert!(!io.armed(Timer::SyncRetry));
+    }
+}
+
+#[test]
+fn stopping_during_backoff_cancels_old_work_and_resets_the_next_delay() {
+    let (ops, io) = setup();
+    io.fail_push.set(true);
+    run(ops.push_due(&io));
+    assert_eq!(io.delay(Timer::SyncRetry), Some(1000.));
+    io.timer(Timer::SyncRetry, None);
+    run(ops.retry_due(&io));
+    assert_eq!(io.delay(Timer::SyncRetry), Some(2000.));
+    ops.stop_sync(&io);
+    assert!(!io.armed(Timer::SyncRetry));
+    start(&ops);
+    io.calls.take();
+    run(ops.retry_due(&io));
+    assert!(io.calls.borrow().is_empty());
+    run(ops.push_due(&io));
+    assert_eq!(io.delay(Timer::SyncRetry), Some(1000.));
+    assert_eq!(io.retries.borrow().last(), Some(&(1, 1000.)));
+}
