@@ -1,3 +1,7 @@
+mod lifetimes;
+mod listener;
+pub use lifetimes::{Abort, Lifetime, Lifetimes};
+pub use listener::{Listener, ListenerHost};
 mod isolated;
 mod subscriptions;
 use super::{Event, errors, lifecycle};
@@ -251,20 +255,6 @@ impl<S: Socket> Connections<S> {
     pub fn stop<H: Host<Socket = S, Error = S::Error>>(&self, io: &H) -> Result<(), S::Error> {
         self.detach(io, Reset::Stop)
     }
-    pub fn closed<H: Host<Socket = S, Error = S::Error>>(
-        &self,
-        ops: &Operations,
-        io: &H,
-        error: Option<&S::Error>,
-    ) -> Result<(), S::Error> {
-        if let Some(error) = error
-            && let Some(stop) = errors::terminal(io.classify(error)?)
-        {
-            return errors::stop_for(io, error, stop);
-        }
-        self.disconnected(ops, io)
-    }
-
     pub fn disconnected<H: Host<Socket = S, Error = S::Error>>(
         &self,
         ops: &Operations,

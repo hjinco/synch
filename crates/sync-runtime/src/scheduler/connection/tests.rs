@@ -8,6 +8,9 @@ type Result<T = ()> = std::result::Result<T, &'static str>;
 
 #[derive(Default)]
 struct Device {
+    ops: Operations,
+    links: Connections<Rc<Device>>,
+    replace_on: Cell<Option<&'static str>>,
     log: RefCell<Vec<String>>,
     stopped: Cell<bool>,
     fail_send: Cell<bool>,
@@ -67,6 +70,7 @@ impl Socket for Rc<Device> {
 
 impl FailureHost<&'static str> for Rc<Device> {
     fn classify(&self, error: &&'static str) -> Result<Option<Kind>> {
+        self.replace_if_requested("classify")?;
         Ok(match *error {
             "paused" => Some(Kind::Paused),
             "history" => Some(Kind::History),
@@ -107,12 +111,13 @@ fn terminal_events_notify_once_in_order_without_reconnecting() {
             ["stop", "remote_vault_unavailable", "notice"],
         ),
     ] {
-        let (ops, links, io) = setup();
+        let io = listening_device();
+        let listener = io.listener();
         if error == "paused" {
-            errors::realtime_error(&io, &error).unwrap();
+            listener.error(&error).unwrap();
         }
         for _ in 0..2 {
-            links.closed(&ops, &io, Some(&error)).unwrap();
+            listener.closed(1006, "", Some(&error)).unwrap();
         }
         assert_eq!(io.take(), expected);
         assert_eq!(io.retry.get(), None);
@@ -539,4 +544,144 @@ fn failed_handshakes_back_off_until_a_live_session_resets_the_delay() {
     assert_eq!(io.retry.get(), None);
     links.disconnected(&ops, &io).unwrap();
     assert_eq!(io.retry.get(), Some(10.));
+}
+
+impl Device {
+    fn replace_if_requested(self: &Rc<Self>, event: &str) -> Result {
+        if self.replace_on.get() == Some(event) {
+            self.links.stop(self)?;
+        }
+        Ok(())
+    }
+    fn listener(self: &Rc<Self>) -> Listener<Rc<Self>> {
+        Listener::Auto {
+            run: self.clone(),
+            epoch: self.links.epoch(),
+            vault: (),
+        }
+    }
+}
+
+fn listening_device() -> Rc<Device> {
+    let io = Rc::new(Device::default());
+    io.ops.schedule.borrow_mut().start().unwrap();
+    io
+}
+
+#[test]
+fn error_classification_cannot_stop_a_replacement_connection() {
+    let io = listening_device();
+    io.replace_on.set(Some("classify"));
+    io.listener().error(&"paused").unwrap();
+    assert_eq!(io.take(), ["abort", "reset"]);
+}
+
+#[test]
+fn vault_unavailability_takes_precedence_over_a_generic_close_fault() {
+    let io = listening_device();
+    io.listener().closed(4001, "", Some(&"paused")).unwrap();
+    assert_eq!(io.take(), ["stop", "remote_vault_unavailable", "notice"]);
+    assert_eq!(io.retry.get(), None);
+}
+
+impl ListenerHost for Rc<Device> {
+    type Vault = ();
+    fn connections(&self) -> &Connections<Self> {
+        &self.links
+    }
+    fn operations(&self) -> &Operations {
+        &self.ops
+    }
+    fn unavailable_close(&self, code: u16, _: &str, _: &()) -> Result<Option<&'static str>> {
+        self.replace_if_requested("close")?;
+        Ok((code == 4001).then_some("unavailable"))
+    }
+    fn request_pull(&self) {
+        self.record("pull");
+    }
+    fn update_storage(&self, _: &crate::realtime::Storage) -> Result {
+        self.record("storage");
+        self.replace_if_requested("storage")
+    }
+    fn apply_policy(&self) {
+        self.record("policy");
+    }
+    fn presence(&self, _: &serde_json::Value) -> Result {
+        self.send("presence")
+    }
+    fn cleared(&self, _: &str) -> Result {
+        self.send("cleared")
+    }
+}
+
+#[test]
+fn replaced_listener_cannot_stop_or_reconnect_the_current_run() {
+    use crate::realtime::Notification;
+    let io = listening_device();
+    let old = io.listener();
+    io.links.stop(&io).unwrap();
+    io.take();
+    old.error(&"paused").unwrap();
+    old.closed(1006, "", None).unwrap();
+    old.notify(Notification::Cursor(1)).unwrap();
+    io.listener().notify(Notification::Cursor(2)).unwrap();
+    assert_eq!(io.take(), ["pull"]);
+    assert_eq!(io.retry.get(), None);
+    io.listener().closed(1006, "", None).unwrap();
+    assert_eq!(io.retry.get(), Some(10.));
+}
+
+#[test]
+fn close_rechecks_ownership_after_each_host_callback() {
+    for callback in ["close", "classify"] {
+        let io = listening_device();
+        io.replace_on.set(Some(callback));
+        io.listener().closed(4001, "", Some(&"paused")).unwrap();
+        assert_eq!(io.take(), ["abort", "reset"]);
+        assert_eq!(io.retry.get(), None);
+    }
+}
+
+#[test]
+fn policy_skips_unwatched_storage_and_rechecks_after_notification() {
+    let io = listening_device();
+    let policy = || crate::realtime::Notification::Policy(Default::default(), Default::default());
+    io.listener().notify(policy()).unwrap();
+    io.links.change(&io, Change::Storage(true)).unwrap();
+    io.replace_on.set(Some("storage"));
+    io.listener().notify(policy()).unwrap();
+    assert_eq!(io.take(), ["policy", "storage", "abort", "reset"]);
+}
+
+#[derive(Default)]
+struct Controller(Rc<Cell<bool>>);
+impl Abort for Controller {
+    type Signal = Rc<Cell<bool>>;
+    fn signal(&self) -> Self::Signal {
+        self.0.clone()
+    }
+    fn abort(&self) {
+        self.0.set(true);
+    }
+}
+
+#[test]
+fn cancellation_rotates_only_the_restartable_group() {
+    let groups = Lifetimes::<Rc<Device>, Controller>::default();
+    let auto = groups.signal();
+    let history = groups.history();
+    let replica = groups.replica();
+    groups.cancel_auto();
+    assert!(auto.get());
+    assert!(!groups.signal().get());
+    assert!(!history.signal().get());
+    groups.cancel_history();
+    assert!(history.signal().get());
+    assert!(!groups.history().signal().get());
+    assert!(!replica.signal().get());
+    groups.cancel_replica();
+    assert!(replica.signal().get());
+    assert!(groups.replica().signal().get());
+    assert!(!groups.history().signal().get());
+    assert!(!groups.signal().get());
 }

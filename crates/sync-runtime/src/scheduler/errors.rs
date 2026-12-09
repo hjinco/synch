@@ -162,10 +162,6 @@ pub(super) fn respond<E>(io: &impl FailureHost<E>, error: &E, response: Response
     }
 }
 
-pub fn realtime_error<E>(io: &impl FailureHost<E>, error: &E) -> Result<(), E> {
-    respond(io, error, realtime(io.classify(error)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

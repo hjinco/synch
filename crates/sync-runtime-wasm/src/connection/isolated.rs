@@ -1,13 +1,13 @@
 use super::{AbortController, Run, Signal, Socket, SyncRuntime};
 use crate::operations::Store;
 use js_sys::{Error, Promise};
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{
     Replica,
     diagnostics::activity::Kind,
     pull::Options,
-    scheduler::connection::{Events, Isolated, IsolatedSessions},
+    scheduler::connection::{self, Events, Isolated, IsolatedSessions},
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -18,41 +18,16 @@ impl Default for AbortController {
     }
 }
 
-#[derive(Default)]
-struct Lifetime {
-    controller: AbortController,
-    sessions: IsolatedSessions<Socket>,
-}
-
-impl Lifetime {
-    fn cancel(&self) {
-        self.sessions.cancel();
-        self.controller.abort();
+impl connection::Abort for AbortController {
+    type Signal = Signal;
+    fn signal(&self) -> Signal {
+        AbortController::signal(self)
+    }
+    fn abort(&self) {
+        AbortController::abort(self)
     }
 }
-
-#[derive(Default)]
-pub(crate) struct Lifetimes {
-    auto: RefCell<AbortController>,
-    history: RefCell<Rc<Lifetime>>,
-    replica: Rc<Lifetime>,
-}
-
-impl Lifetimes {
-    pub(super) fn signal(&self) -> Signal {
-        self.auto.borrow().signal()
-    }
-    // Publish the replacement before abort dispatches synchronous callbacks.
-    pub(super) fn cancel_auto(&self) {
-        self.auto.take().abort();
-    }
-    pub(crate) fn cancel_history(&self) {
-        self.history.take().cancel();
-    }
-    pub(crate) fn cancel_replica(&self) {
-        self.replica.cancel();
-    }
-}
+type Lifetime = connection::Lifetime<Socket, AbortController>;
 
 struct Session {
     run: Run,
@@ -75,7 +50,7 @@ impl Isolated for Session {
     type Socket = Socket;
     type Token = JsValue;
     fn sessions(&self) -> &IsolatedSessions<Socket> {
-        &self.lifetime.sessions
+        self.lifetime.sessions()
     }
     fn check_store(&self) -> Result<(), JsValue> {
         self.run.check_store_for(self.epoch, "session")
@@ -103,7 +78,7 @@ impl Isolated for Session {
             .open(
                 token,
                 cursor as f64,
-                &self.lifetime.controller.signal(),
+                &self.lifetime.signal(),
                 super::Events::Isolated(events),
             )
             .await
@@ -143,7 +118,7 @@ impl SyncRuntime {
 impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let run = self.run()?;
-        let replica = Session::new(&run, run.connections.replica.clone());
+        let replica = Session::new(&run, run.connections.replica());
         let work = self.engine.pull_only(replica)?;
         Ok(future_to_promise(async move {
             work.await?;
@@ -157,8 +132,7 @@ impl Run {
         history: bool,
         work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let history =
-            history.then(|| Session::new(self, self.connections.history.borrow().clone()));
+        let history = history.then(|| Session::new(self, self.connections.history()));
         self.engine.with_session(self, history, work).await
     }
 }

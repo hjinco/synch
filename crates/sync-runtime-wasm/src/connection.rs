@@ -2,9 +2,8 @@ use sync_runtime::diagnostics::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
 use crate::{local::decode, operations::SyncRuntime};
-pub(crate) use isolated::Lifetimes;
+pub(crate) type Lifetimes = connection::Lifetimes<Socket, AbortController>;
 use js_sys::Promise;
-use std::rc::Rc;
 use sync_runtime::scheduler::connection::{self, Change};
 use sync_runtime::scheduler::errors::{self, Kind, Stopped};
 use sync_runtime::scheduler::{Control, Timer};
@@ -31,7 +30,7 @@ extern "C" {
         reason: &str,
         vault: &JsValue,
     ) -> Result<JsValue, JsValue>;
-    type AbortController;
+    pub(crate) type AbortController;
     #[wasm_bindgen(constructor)]
     fn new() -> AbortController;
     #[wasm_bindgen(method)]
@@ -53,72 +52,44 @@ extern "C" {
 
 pub(crate) use crate::realtime::RealtimeSession as Socket;
 
-pub(crate) enum Events {
-    Auto {
-        run: Run,
-        epoch: u64,
-        vault: JsValue,
-    },
-    Isolated(Rc<connection::Events<Socket>>),
-}
+pub(crate) type Events = connection::Listener<Run>;
 
-impl Events {
-    fn active(&self) -> Option<&Run> {
-        match self {
-            Self::Auto { run, epoch, .. }
-                if run.engine.links.epoch() == *epoch
-                    && run.engine.core.schedule.borrow().active() =>
-            {
-                Some(run)
-            }
-            _ => None,
-        }
+impl connection::ListenerHost for Run {
+    type Vault = JsValue;
+    fn connections(&self) -> &connection::Connections<Socket> {
+        &self.engine.links
     }
-    pub(crate) fn with_active(
-        &self,
-        f: impl FnOnce(&Run) -> Result<(), JsValue>,
-    ) -> Result<(), JsValue> {
-        self.active().map_or(Ok(()), f)
+    fn operations(&self) -> &sync_runtime::operations::Operations {
+        &self.engine.core
     }
-    pub(crate) fn error(&self, error: &JsValue) -> Result<(), JsValue> {
-        if let Self::Isolated(events) = self {
-            events.fail(error.clone());
-        }
-        self.with_active(|run| errors::realtime_error(run, error))
-    }
-    pub(crate) fn closed(
+    fn unavailable_close(
         &self,
         code: u16,
         reason: &str,
-        fault: Option<&JsValue>,
-    ) -> Result<(), JsValue> {
-        if let Some(run) = self.active()
-            && let Self::Auto { vault, .. } = self
-        {
-            let unavailable = run.io.unavailable_close(code, reason, vault)?;
-            let error = if unavailable.is_null() || unavailable.is_undefined() {
-                fault
-            } else {
-                Some(&unavailable)
-            };
-            run.engine.links.closed(&run.engine.core, run, error)?;
-        }
-        Ok(())
+        vault: &JsValue,
+    ) -> Result<Option<JsValue>, JsValue> {
+        let error = self.io.unavailable_close(code, reason, vault)?;
+        Ok((!error.is_null() && !error.is_undefined()).then_some(error))
     }
-    pub(crate) fn policy(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
-        if let Some(run) = self.active()
-            && run.engine.links.watching_storage()
-        {
-            run.io.storage(&crate::local::encode(status)?)?;
-        }
-        // The storage callback can stop or replace this connection.
-        if let Some(run) = self.active().cloned() {
-            drop(start(async move {
-                run.engine.apply_policy(&run).await?;
-                Ok(JsValue::UNDEFINED)
-            }));
-        }
-        Ok(())
+    fn request_pull(&self) {
+        drop(Run::request_pull(self));
+    }
+    fn update_storage(&self, status: &sync_runtime::realtime::Storage) -> Result<(), JsValue> {
+        self.io.storage(&crate::local::encode(status)?)
+    }
+    fn apply_policy(&self) {
+        let run = self.clone();
+        drop(start(async move {
+            run.engine.apply_policy(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        }));
+    }
+    fn presence(&self, value: &serde_json::Value) -> Result<(), JsValue> {
+        self.app
+            .send(self.app.presence(), &crate::local::encode(value)?)
+    }
+    fn cleared(&self, id: &str) -> Result<(), JsValue> {
+        self.app.send(self.app.cleared(), &id.into())
     }
 }
 

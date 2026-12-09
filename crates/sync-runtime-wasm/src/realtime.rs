@@ -147,27 +147,7 @@ impl Host for Live {
         self.events.closed(code, reason, fault)
     }
     fn notify(&self, event: Notification) -> Result<(), JsValue> {
-        let events = &self.events;
-        match event {
-            Notification::Policy(_, s) => events.policy(&s),
-            Notification::Cursor(_) => events.with_active(|run| {
-                drop(run.request_pull());
-                Ok(())
-            }),
-            Notification::Storage(s) => events.with_active(|run| run.io.storage(&encode(&s)?)),
-            Notification::Presence(v) => {
-                events.with_active(|run| run.app.send(run.app.presence(), &encode(&v)?))
-            }
-            Notification::Cleared(id) => {
-                events.with_active(|run| run.app.send(run.app.cleared(), &id.into()))
-            }
-            Notification::Availability(enabled) => events.with_active(|run| {
-                run.engine.links.change(
-                    run,
-                    sync_runtime::scheduler::connection::Change::Availability(enabled),
-                )
-            }),
-        }
+        self.events.notify(event)
     }
 }
 
