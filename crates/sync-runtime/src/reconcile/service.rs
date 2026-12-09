@@ -51,10 +51,21 @@ pub struct Summary {
     pub canceled_deletes: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileSource {
+    Vault,
+    Config,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Scan: Paths {
     fn stale(&self) -> Self::Error;
-    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, Self::Error>;
+    async fn files(
+        &self,
+        source: FileSource,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<Listed>, Self::Error>;
     /// Every stored entry, read once after the vault listing.
     async fn entries(&self) -> Result<Vec<Entry>, Self::Error>;
     fn included(&self, path: &str) -> Result<bool, Self::Error>;
@@ -211,19 +222,21 @@ pub(crate) async fn attempt<S: Scan>(
 ) -> Result<Summary, S::Error> {
     let mut exclusions = selection::Exclusions::default();
     let mut files = owners::Files::default();
-    let mut offset = 0;
-    loop {
-        let batch = io.files(offset, BATCH).await?;
-        if batch.is_empty() {
-            break;
-        }
-        offset += batch.len();
-        for file in batch {
-            if !exclusions.excluded(io, &file.path).await? {
+    // Configuration files override ordinary listings at the same exact path.
+    for source in [FileSource::Vault, FileSource::Config] {
+        let mut offset = 0;
+        loop {
+            let batch = io.files(source, offset, BATCH).await?;
+            if batch.is_empty() {
+                break;
+            }
+            offset += batch.len();
+            for file in batch {
                 files.insert(file);
             }
         }
     }
+    files.exclude(io, &mut exclusions).await?;
     let entries = io.entries().await?;
     let mut changes = Changes::default();
     let entries =

@@ -16,6 +16,23 @@ impl Files {
         self.indices.insert(file.path.clone(), self.order.len());
         self.order.push(Some(file));
     }
+    // A later source can override a file across page boundaries. Evaluate
+    // live rules once per path, in the order of its first appearance.
+    pub async fn exclude<S: Scan>(
+        &mut self,
+        io: &S,
+        exclusions: &mut selection::Exclusions,
+    ) -> Result<(), S::Error> {
+        for slot in &mut self.order {
+            if let Some(file) = slot
+                && exclusions.excluded(io, &file.path).await?
+            {
+                self.indices.remove(&file.path);
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
     fn remove(&mut self, path: &str) -> bool {
         if let Some(i) = self.indices.remove(path) {
             self.order[i] = None;

@@ -1,6 +1,7 @@
 //! Shared JavaScript file, byte reservation and transfer primitives.
 use crate::{crypto::JsBytes, memory::ContentReservation};
 use js_sys::{Error, Promise, Reflect, Uint8Array};
+use sync_runtime::local::read::Reader;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -199,10 +200,11 @@ impl NativeSource {
             .ok_or_else(|| Error::new("Expected a file hash").into())
     }
 
-    pub(crate) async fn reader(&self, size: f64) -> Result<Option<JsValue>, JsValue> {
-        if !sync_runtime::memory::should_stream(size) {
-            return Ok(None);
-        }
+    pub(crate) async fn reader(&self, size: f64) -> Result<Reader<JsValue>, JsValue> {
+        Reader::open(size, async || self.open_native().await).await
+    }
+
+    pub(crate) async fn open_native(&self) -> Result<Option<JsValue>, JsValue> {
         let reader = wait(self.native()).await?;
         Ok((!reader.is_undefined()).then_some(reader))
     }
@@ -227,12 +229,13 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
         reservation: &ContentReservation,
     ) -> Result<String, JsValue> {
         use sync_platform::Content;
-        let Some(native) = self.js.reader(size).await? else {
+        let reader = self.js.reader(size).await?;
+        let Reader::Stream(ref native) = reader else {
             let bytes = self.read_for_merge(path, size, reservation).await?;
             return self.hash(bytes).await.map(|(hash, _)| hash);
         };
-        reservation.retain(sync_runtime::memory::FILE_CHUNK_BYTES.into())?;
-        self.js.stream_hash(&native, path, size).await
+        reservation.retain(reader.bytes())?;
+        self.js.stream_hash(native, path, size).await
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

@@ -1,4 +1,5 @@
 pub mod events;
+pub mod read;
 use crate::{
     mutation::{self, Row},
     rules,

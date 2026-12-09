@@ -9,12 +9,13 @@ use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::{
     local::{
-        Paths,
+        Paths, Stat,
         events::{self, Events, Observer},
+        read::Reader,
     },
     mutation::*,
     pull::Metadata,
-    reconcile::{Entry, Listed, Scan},
+    reconcile::{Entry, FileSource, Listed, Scan},
     store::{Op, Query, Reconcile},
 };
 use wasm_bindgen::prelude::*;
@@ -46,7 +47,12 @@ extern "C" {
     #[wasm_bindgen(extends = NativeSource)]
     pub type Listing;
     #[wasm_bindgen(method, catch)]
-    async fn files(this: &Listing, offset: f64, count: f64) -> Result<JsValue, JsValue>;
+    async fn files(
+        this: &Listing,
+        config: bool,
+        offset: f64,
+        count: f64,
+    ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn lookup(this: &Listing, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(extends = NativeSource)]
@@ -159,11 +165,16 @@ pub(crate) struct ScanSource {
 }
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
-    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>, JsValue> {
+    async fn files(
+        &self,
+        source: FileSource,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<Listed>, JsValue> {
         decode(
             self.source
                 .listing
-                .files(offset as f64, count as f64)
+                .files(source == FileSource::Config, offset as f64, count as f64)
                 .await?,
         )
     }
@@ -226,18 +237,34 @@ impl Scan for Scanner {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, getter, js_name = initialSize)]
-    fn initial_size(this: &EventFile) -> f64;
+    #[wasm_bindgen(method, getter)]
+    fn initial(this: &EventFile) -> JsValue;
+    #[wasm_bindgen(method, getter, js_name = tracksPath)]
+    fn tracks_path(this: &EventFile) -> bool;
+    #[wasm_bindgen(method, catch)]
+    fn current(this: &EventFile) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
     async fn hash_listed(this: &Listing, handle: usize) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = readFile)]
-    async fn event_file(this: &EventFile, native: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hashBuffered)]
+    async fn hash_buffered(this: &EventFile) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = readStream)]
+    async fn read_stream(
+        this: &EventFile,
+        native: &JsValue,
+        path: &str,
+    ) -> Result<JsValue, JsValue>;
 }
 
-/// Keep the chosen reader and its allocation together until the operation ends.
 pub struct FileRead {
     _reservation: ContentReservation,
-    native: Option<JsValue>,
+    reader: Reader<JsValue>,
+    initial: Option<Stat>,
+}
+
+fn local_hash(value: JsValue) -> Result<String, JsValue> {
+    value
+        .as_string()
+        .ok_or_else(|| Error::new("Expected a local file hash").into())
 }
 
 // Single-file callers use the same admission and reader as a full scan.
@@ -261,43 +288,37 @@ impl Listing {
         path: &str,
         size: f64,
     ) -> Result<String, JsValue> {
-        let read = self.admit(budget, size).await?;
-        if let Some(native) = &read.native {
-            return self.stream_hash(native, path, size).await;
+        let reader = self.reader(size).await?;
+        let _reservation = budget.request(reader.bytes()).await?;
+        match reader {
+            Reader::Stream(native) => self.stream_hash(&native, path, size).await,
+            Reader::Buffered(_) => local_hash(self.hash_listed(handle).await?),
         }
-        self.hash_listed(handle)
-            .await?
-            .as_string()
-            .ok_or_else(|| Error::new("Expected a local file hash").into())
-    }
-}
-impl NativeSource {
-    async fn admit(&self, budget: &ByteBudget, size: f64) -> Result<FileRead, JsValue> {
-        let native = self.reader(size).await?;
-        let bytes = if native.is_some() {
-            sync_runtime::memory::FILE_CHUNK_BYTES.into()
-        } else {
-            size
-        };
-        Ok(FileRead {
-            _reservation: budget.request(bytes).await?,
-            native,
-        })
     }
 }
 
 impl Observer for Io<EventFile> {
     type FileRead = FileRead;
     async fn reserve(&self) -> Result<FileRead, JsValue> {
-        self.source
-            .admit(&self.budget, self.source.initial_size())
-            .await
+        let initial = decode(self.source.initial())?;
+        let reader = Reader::for_event(initial, self.source.tracks_path(), async || {
+            self.source.open_native().await
+        })
+        .await?;
+        Ok(FileRead {
+            _reservation: self.budget.request(reader.bytes()).await?,
+            reader,
+            initial,
+        })
     }
     async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {
-        decode(
-            self.source
-                .event_file(read.native.as_ref().unwrap_or(&JsValue::UNDEFINED))
-                .await?,
-        )
+        read.reader
+            .event(
+                read.initial,
+                decode(self.source.current()?)?,
+                async || local_hash(self.source.hash_buffered().await?),
+                async |native, path| decode(self.source.read_stream(native, path).await?),
+            )
+            .await
     }
 }

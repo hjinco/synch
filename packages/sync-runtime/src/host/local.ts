@@ -1,5 +1,5 @@
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
-import { readNativeFile, type NativeFileAccess } from "../content/native-files";
+import { readNativeFile } from "../content/native-files";
 import type { SyncDiagnostics } from "../diagnostics/types";
 import type { LocalFileStat } from "../entries";
 import { wasmPath } from "../rules/wasm-path";
@@ -21,15 +21,9 @@ export type LocalChangeEvent =
 
 export type LocalChangeResult = "queued" | "untracked-delete" | "ignored";
 
-interface EventIO {
-  native(): Promise<NativeFileAccess | undefined>;
-  initialSize: number;
-  readFile(native?: NativeFileAccess): Promise<{ hash: string; stat: LocalFileStat | null }>;
-}
-
 type Listed = LocalFileStat & { path: string; handle: number };
 type ScanIO = LocalReader & {
-  files(offset: number, count: number): Promise<Listed[]>;
+  files(config: boolean, offset: number, count: number): Promise<Listed[]>;
   lookup(path: string): Promise<Listed | null>;
 }
 export interface ScanResult {
@@ -45,7 +39,7 @@ export interface ScanDeps extends SyncContentRuntimeDeps {
 
 export type ReconcileOnceResult = ScanResult;
 
-export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile[]>) {
+export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFile[]>) {
   const { scanner } = deps;
   return {
     ...pathAccess(scanner),
@@ -58,17 +52,17 @@ export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile
     },
     async list(): Promise<ScanIO> {
       const listed = await scanner.listFiles();
-      const all = extraFiles ? [...listed, ...await extraFiles()] : listed;
-      const files = new Map(all.map(file => [file.path, file]));
-      // Each lookup can return a new file object even when its spelling is unchanged.
-      // Keep the exact receiver selected by the scan until hashing completes.
+      const config = await configFiles?.() ?? [];
+      // Each lookup may return a different receiver for the same spelling.
+      // Keep the exact handle Rust selects until hashing completes.
       const handles: SyncVaultFile[] = [];
       const describe = (file: SyncVaultFile) => ({
         path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
       });
-      const listing = Array.from(files.values(), describe);
+      const vaultFiles = listed.map(describe);
+      const settings = config.map(describe);
       return {
-        files: async (offset, count) => listing.slice(offset, offset + count),
+        files: async (config, offset, count) => (config ? settings : vaultFiles).slice(offset, offset + count),
         async lookup(path) {
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
@@ -79,25 +73,23 @@ export function listing(deps: ScanDeps, extraFiles?: () => Promise<SyncVaultFile
   };
 }
 
-export function openEvent(deps: SyncContentRuntimeDeps, file: ChangedFile | null): EventIO {
-  const runtime = deps.contentRuntime;
+export function openEvent({ contentRuntime }: SyncContentRuntimeDeps, file: ChangedFile | null) {
   const initial = file?.stat;
   const currentFile = file?.currentFile;
   const readBytes = file?.readBytes;
   return {
-    initialSize: initial?.size ?? 0,
-    native: async () => currentFile ? runtime.openNativeReader() : undefined,
-    async readFile(native) {
-      // Keep the event paths for identity. A queued rename can move the live file.
-      const current = currentFile?.();
-      if (native && current) {
-        const { hash, stat } = await readNativeFile(native, current.path);
-        return { hash, stat };
-      }
+    initial: initial && { size: initial.size, mtime: initial.mtime },
+    tracksPath: !!currentFile,
+    current() {
+      if (!currentFile) return undefined;
+      const { path, size, mtime } = currentFile();
+      return { path: wasmPath(path), size, mtime };
+    },
+    native: () => contentRuntime.openNativeReader(),
+    readStream: readNativeFile,
+    async hashBuffered() {
       if (!readBytes) throw new Error("Missing local file reader.");
-      const { hash } = await runtime.hashAndReturnBytes(await readBytes());
-      const stat = current ?? initial;
-      return { hash, stat: stat ? { mtime: stat.mtime, size: stat.size } : null };
+      return (await contentRuntime.hashAndReturnBytes(await readBytes())).hash;
     },
   };
 }

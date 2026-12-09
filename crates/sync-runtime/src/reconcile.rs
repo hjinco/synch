@@ -12,4 +12,4 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) use service::attempt;
-pub use service::{Entry, Listed, Options, Scan, Summary};
+pub use service::{Entry, FileSource, Listed, Options, Scan, Summary};

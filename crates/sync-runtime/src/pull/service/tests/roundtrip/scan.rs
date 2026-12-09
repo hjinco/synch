@@ -58,7 +58,15 @@ impl reconcile::Scan for &Disk {
     fn stale(&self) -> String {
         "stale".into()
     }
-    async fn files(&self, offset: usize, count: usize) -> Result<Vec<reconcile::Listed>> {
+    async fn files(
+        &self,
+        source: reconcile::FileSource,
+        offset: usize,
+        count: usize,
+    ) -> Result<Vec<reconcile::Listed>> {
+        if source == reconcile::FileSource::Config {
+            return Ok(vec![]);
+        }
         let mut paths: Vec<_> = self.files.borrow().keys().cloned().collect();
         paths.sort();
         Ok(paths

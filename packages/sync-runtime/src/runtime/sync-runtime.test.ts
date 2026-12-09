@@ -28,9 +28,32 @@ import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { SyncRuntime } from "../bindings.js";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
-import { applyRemoteState, getLocalStateById, getRemoteStateById } from "../test-support/entries";
+import { applyRemoteState, getLocalStateById, getLocalStateByPath, getRemoteStateById } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
+  it("reads the config handle once when both listings contain the same path", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const path = `${CONFIG_DIR}/app.json`;
+    const ordinary = vi.fn(async () => encodeUtf8("old"));
+    const settings = vi.fn(async () => encodeUtf8("{}"));
+    vi.spyOn(vault, "listFiles").mockResolvedValue([{ path, size: 3, mtime: 1, readBytes: ordinary }]);
+    const { syncRuntime } = createTestRuntime(vault, {
+      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+      vaultConfigSource: { listFiles: async () => [{ path, size: 2, mtime: 2, readBytes: settings }] },
+    });
+    syncRuntime.setStore(store);
+    try {
+      expect(await syncRuntime.reconcileOnce()).toMatchObject({ filesScanned: 1 });
+      expect(ordinary).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledOnce();
+      expect(await getLocalStateByPath(store, path)).toMatchObject({
+        hash: await hashText("{}"), localSize: 2, localMtime: 2,
+      });
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("restores vault progress after a failed scan and preserves the original error", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const error = new Error("scan failed");

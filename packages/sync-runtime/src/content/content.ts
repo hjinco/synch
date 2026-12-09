@@ -1,4 +1,3 @@
-import type { SyncedEntryMetadata } from "../entries";
 import { digestToHex } from "./digest";
 import { toArrayBuffer } from "@synch/vault-crypto";
 
@@ -20,41 +19,6 @@ export interface SyncContentHasher {
    */
   hashAndReturnBytes(bytes: Uint8Array): Promise<HashedBytes>;
   dispose?(): void | Promise<void>;
-}
-
-export function serializeSyncedEntryMetadata(metadata: SyncedEntryMetadata): string {
-  return JSON.stringify(metadata);
-}
-
-export function parseSyncedEntryMetadata(value: string): SyncedEntryMetadata {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value) as unknown;
-  } catch {
-    throw new Error("Sync metadata is not valid JSON.");
-  }
-
-  if (!parsed || typeof parsed !== "object") {
-    throw new Error("Sync metadata must decode to an object.");
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const path = typeof record.path === "string" ? record.path : "";
-  if (!path.trim()) {
-    throw new Error("Sync metadata is missing a file path.");
-  }
-  if (!Object.prototype.hasOwnProperty.call(record, "hash")) {
-    throw new Error("Sync metadata is missing a hash.");
-  }
-  const hash = typeof record.hash === "string" ? record.hash.trim() : record.hash;
-  if (hash !== null && (typeof hash !== "string" || !hash)) {
-    throw new Error("Sync metadata hash must be a non-empty string or null.");
-  }
-
-  return {
-    path,
-    hash,
-  };
 }
 
 export async function hashBytes(bytes: Uint8Array): Promise<string> {

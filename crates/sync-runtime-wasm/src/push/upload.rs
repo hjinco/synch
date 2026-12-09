@@ -56,12 +56,13 @@ impl Host for JsUploads {
     }
     type Reader = JsValue;
     async fn reader(&self, size: f64) -> Result<Option<(JsValue, f64)>, JsValue> {
-        Ok(self
-            .js
-            .files()
-            .reader(size)
-            .await?
-            .map(|reader| (reader, sync_runtime::memory::FILE_CHUNK_BYTES.into())))
+        use sync_runtime::local::read::Reader;
+        let reader = self.js.files().reader(size).await?;
+        let bytes = reader.bytes();
+        Ok(match reader {
+            Reader::Stream(native) => Some((native, bytes)),
+            Reader::Buffered(_) => None,
+        })
     }
     async fn hash_stream(
         &self,

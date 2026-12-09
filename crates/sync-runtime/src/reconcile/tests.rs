@@ -14,6 +14,7 @@ struct Vault {
     excluded_aliases: HashSet<String>,
     fail_lookup: bool,
     files: Vec<(String, f64)>,
+    config: Vec<(String, f64)>,
     entries: Vec<Entry>,
     excluded: HashSet<String>,
     hidden: HashSet<String>,
@@ -34,16 +35,19 @@ impl Scan for Vault {
     fn stale(&self) -> &'static str {
         "stale"
     }
-    async fn files(&self, offset: usize, count: usize) -> Result<Vec<Listed>> {
+    async fn files(&self, source: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
         self.listing.wait().await;
-        Ok(self
-            .files
+        let (files, base) = match source {
+            FileSource::Vault => (&self.files, 0),
+            FileSource::Config => (&self.config, self.files.len()),
+        };
+        Ok(files
             .iter()
             .enumerate()
             .skip(offset)
             .take(count)
             .map(|(handle, (path, mtime))| Listed {
-                handle,
+                handle: base + handle,
                 path: path.clone(),
                 stat: Stat {
                     mtime: *mtime,
@@ -175,6 +179,15 @@ fn run(v: &Vault) -> Summary {
 }
 
 mod paths;
+
+#[test]
+fn later_sources_replace_handles_without_reordering_paths_across_pages() {
+    let mut v = vault(&["a", "b"], vec![]);
+    v.files.extend((2..=500).map(|_| ("a".into(), 11.)));
+    v.config.push(("b".into(), 12.));
+    assert_eq!(run(&v).files_scanned, 2);
+    assert_eq!(*v.reads.borrow(), [500, 501]);
+}
 
 #[test]
 fn skips_only_matching_live_stats_and_refreshes_fractional_changes() {

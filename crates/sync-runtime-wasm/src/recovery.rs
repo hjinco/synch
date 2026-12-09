@@ -143,7 +143,7 @@ impl Host for JsRecovery {
         blob_id: &str,
         reservation: &Self::Reservation,
     ) -> Result<Option<(String, JsBytes)>, JsValue> {
-        let Some(native) = self.js.reader(size).await? else {
+        let sync_runtime::local::read::Reader::Stream(native) = self.js.reader(size).await? else {
             return Ok(None);
         };
         reservation.retain(size * 2.0)?;
