@@ -9,8 +9,10 @@ import type { SyncStore } from "../../store/ports";
 import { testPlatform } from "../../test-support/platform";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import { createSyncRuntime } from "../host";
+import { createPushSession } from "./helpers";
 
 type SessionOptions = {
+  diagnostics?: InMemorySyncDiagnostics;
   maxBytesInFlight?: number;
   uploadBlob?: SyncBlobClient["uploadBlob"];
   policy?: SyncConflictPolicy;
@@ -19,9 +21,14 @@ type SessionOptions = {
 export async function syncOnce(
   store: SyncStore,
   vault: ReturnType<typeof createVaultAdapter>,
-  blobs: Record<string, string>,
+  blobs: Record<string, string | Uint8Array>,
   session: SyncRealtimeSession,
-  { uploadBlob, policy, maxBytesInFlight }: SessionOptions = {},
+  {
+    uploadBlob,
+    policy,
+    maxBytesInFlight,
+    diagnostics = new InMemorySyncDiagnostics("test"),
+  }: SessionOptions = {},
 ) {
   const downloads = await encryptedBlobs(blobs);
   const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
@@ -39,7 +46,7 @@ export async function syncOnce(
   const errors: unknown[] = [];
   const rollback = vi.fn();
   const conflict = vi.fn();
-  const diagnostics = new InMemorySyncDiagnostics("test");
+  const getConflictPolicy = policy === undefined ? undefined : vi.fn(() => policy);
   const runtime = createSyncRuntime(
     testPlatform({
       vaultAdapter: {
@@ -58,7 +65,7 @@ export async function syncOnce(
       },
       maxBytesInFlight,
       diagnostics,
-      getConflictPolicy: policy === undefined ? undefined : () => policy,
+      getConflictPolicy,
       notifySyncConflict: conflict,
       notifyRollbackDetected: rollback,
     }),
@@ -67,19 +74,24 @@ export async function syncOnce(
   runtime.setStore(store);
   await runtime.startAutoSync();
   await runtime.syncNow();
-  return { runtime, errors, rollback, conflict, diagnostics, download, upload };
+  return { runtime, errors, rollback, conflict, diagnostics, download, upload, getConflictPolicy };
 }
 
 type Changes = Parameters<typeof remotePages>[0][number]["changes"];
+
+type PageOptions = SessionOptions & {
+  commit?: SyncRealtimeSession["commitMutation"];
+  binary?: Record<string, Uint8Array>;
+};
 
 export function syncPage(
   store: SyncStore,
   vault: ReturnType<typeof createVaultAdapter>,
   cursor: number,
   changes: Changes,
-  policy?: SyncConflictPolicy,
+  options?: PageOptions,
 ) {
-  return syncPages(store, vault, cursor, [changes], { policy });
+  return syncPages(store, vault, cursor, [changes], options);
 }
 
 export async function syncPages(
@@ -87,9 +99,9 @@ export async function syncPages(
   vault: ReturnType<typeof createVaultAdapter>,
   cursor: number,
   pages: Changes[],
-  options: SessionOptions = {},
+  { commit, binary, ...options }: PageOptions = {},
 ) {
-  const blobs: Record<string, string> = {};
+  const blobs: Record<string, string | Uint8Array> = { ...binary };
   for (const change of pages.flat()) {
     if (change.blobId && change.text !== undefined) blobs[change.blobId] = change.text;
   }
@@ -99,11 +111,17 @@ export async function syncPages(
     vault,
     blobs,
     {
-      ...session,
+      ...(commit ? createPushSession(commit) : session),
       serverCursor: cursor,
       async listEntryStates(request) {
         if (request.sinceCursor < cursor) return session.listEntryStates(request);
-        return { targetCursor: cursor, totalEntries: 0, hasMore: false, nextAfter: null, entries: [] };
+        return {
+          targetCursor: request.sinceCursor,
+          totalEntries: 0,
+          hasMore: false,
+          nextAfter: null,
+          entries: [],
+        };
       },
     },
     options,

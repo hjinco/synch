@@ -127,7 +127,7 @@ describe("Pull pending upsert conflict resolution", () => {
         adapter,
         3,
         [{ ...testFile("note"), revision: 3, blobId: "blob-remote", text: "remote body" }],
-        policy,
+        { policy },
       );
       expect(errors).toEqual([]);
       expect(await store.getCursor()).toBe(3);

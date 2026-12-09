@@ -19,6 +19,19 @@ fn independent_edits_and_shared_insertions() {
 }
 
 #[test]
+fn unicode_separators_split_edits_without_changing_the_original_bytes() {
+    for separator in ['\u{2028}', '\u{2029}'] {
+        let base = format!("a{separator}b\n");
+        let local = format!("A{separator}b\n");
+        let remote = format!("a{separator}B\n");
+        assert_eq!(
+            merge(&base, &local, &remote),
+            Some(format!("A{separator}B\n"))
+        );
+    }
+}
+
+#[test]
 fn tied_alignments_consume_the_base_line_first() {
     assert_eq!(merge("a\nb\n", "b\na\n", "b\n").as_deref(), Some("b\na\n"));
 }

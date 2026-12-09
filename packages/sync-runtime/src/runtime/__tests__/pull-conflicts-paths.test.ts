@@ -227,7 +227,7 @@ describe("Pull path conflicts", () => {
       const { errors, download } = await syncPage(store, adapter, 3, [
         { ...testFile("superseded", sharedPath), cursor: 2, revision: 2, text: supersededBody },
         { ...testFile("latest", sharedPath), text: latestBody },
-      ], policy);
+      ], { policy });
       expect(errors).toEqual([]);
       expect(await store.getCursor()).toBe(3);
       expect(download.mock.calls.map(([, id]) => id)).toEqual(["blob-latest"]);
