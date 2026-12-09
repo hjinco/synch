@@ -74,6 +74,36 @@ pub struct Cipher<C: Crypto> {
     blob: RefCell<Option<C::Key>>,
 }
 
+/// A platform that can hash and seal a file in one pass without buffering plaintext.
+#[allow(async_fn_in_trait)]
+pub trait StreamCrypto: Crypto {
+    type Reader;
+    async fn seal_file(
+        &self,
+        secret: &Self::Secret,
+        reader: &Self::Reader,
+        path: &str,
+        size: f64,
+        frame: BlobFrame,
+    ) -> Result<(String, Self::Bytes), Self::Error>;
+}
+
+impl<C: StreamCrypto> Cipher<C> {
+    pub async fn encrypt_file(
+        &self,
+        reader: &C::Reader,
+        path: &str,
+        size: f64,
+        blob_id: &str,
+    ) -> Result<(String, C::Bytes), Error<C::Error>> {
+        let frame = self.blob_frame(blob_id)?;
+        self.crypto
+            .seal_file(&self.secret, reader, path, size, frame)
+            .await
+            .map_err(Error::Host)
+    }
+}
+
 impl<C: Crypto> Cipher<C> {
     pub fn new(crypto: C, secret: C::Secret) -> Self {
         Self {
@@ -197,7 +227,7 @@ impl<C: Crypto> Cipher<C> {
     }
 
     /// Framing with a fresh nonce for hosts that stream file encryption.
-    pub fn blob_frame(&self, blob_id: &str) -> Result<BlobFrame, Error<C::Error>> {
+    fn blob_frame(&self, blob_id: &str) -> Result<BlobFrame, Error<C::Error>> {
         Ok(BlobFrame::new(self.nonce()?, blob_id))
     }
 

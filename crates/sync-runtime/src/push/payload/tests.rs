@@ -87,14 +87,21 @@ impl Host for &Fake {
         self.reserved.borrow_mut().push(bytes);
         Ok(())
     }
-    async fn chunked(&self, size: f64) -> Result<Option<f64>, String> {
-        Ok((self.streams && size > CHUNK).then_some(CHUNK))
+    type Reader = ();
+    async fn reader(&self, size: f64) -> Result<Option<((), f64)>, String> {
+        Ok((self.streams && size > CHUNK).then_some(((), CHUNK)))
     }
-    async fn hash_stream(&self, _: &str, _: f64) -> Result<String, String> {
+    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String, String> {
         self.record("hash stream");
         Ok(sha(&self.file.borrow()))
     }
-    async fn seal_stream(&self, _: &str, _: f64, blob: &str) -> Result<(String, Vec<u8>), String> {
+    async fn seal_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+        blob: &str,
+    ) -> Result<(String, Vec<u8>), String> {
         self.record("seal stream");
         let bytes = self.file.borrow().clone();
         let sealed = self

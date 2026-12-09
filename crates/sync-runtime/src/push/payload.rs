@@ -20,14 +20,19 @@ pub trait Host: sync_platform::Content {
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
-    /// The chunk size when the host streams a file of `size` bytes, or `None`
-    /// when it reads the whole file.
-    async fn chunked(&self, size: f64) -> Result<Option<f64>, Self::Error>;
-    /// Hashes a streamed file.
-    async fn hash_stream(&self, path: &str, size: f64) -> Result<String, Self::Error>;
+    /// Resolve the reader once, before reserving its chunk buffer.
+    type Reader;
+    async fn reader(&self, size: f64) -> Result<Option<(Self::Reader, f64)>, Self::Error>;
+    async fn hash_stream(
+        &self,
+        reader: &Self::Reader,
+        path: &str,
+        size: f64,
+    ) -> Result<String, Self::Error>;
     /// Hashes and encrypts a streamed file in one pass.
     async fn seal_stream(
         &self,
+        reader: &Self::Reader,
         path: &str,
         size: f64,
         blob_id: &str,
@@ -112,8 +117,7 @@ pub struct Upload<H: Host> {
     hash: String,
     metadata: String,
     limit: u64,
-    /// Streaming chunk size and the known sizes, when the host streams.
-    stream: Option<(f64, Sizes)>,
+    stream: Option<(H::Reader, Sizes)>,
     reservation: H::Reservation,
     pub transfer: H::Transfer,
     bytes: RefCell<Option<H::Bytes>>,
@@ -126,10 +130,11 @@ impl<H: Host> Upload<H> {
         transfer: H::Transfer,
     ) -> Result<Self, H::Error> {
         let known = request.plaintext_bytes.map(sizes);
-        let chunk = match &known {
-            Some(sizes) => host.chunked(sizes.plaintext_bytes).await?,
+        let stream = match &known {
+            Some(sizes) => host.reader(sizes.plaintext_bytes).await?,
             None => None,
         };
+        let chunk = stream.as_ref().map(|(_, bytes)| *bytes);
         let estimate = working_bytes(known.as_ref().unwrap_or(&sizes(0.0)), chunk);
         let reservation = host.reserve(estimate).await?;
         Ok(Self {
@@ -139,7 +144,7 @@ impl<H: Host> Upload<H> {
             hash: request.hash.into(),
             metadata: request.metadata.into(),
             limit: request.limit,
-            stream: chunk.zip(known),
+            stream: stream.map(|(reader, _)| reader).zip(known),
             reservation,
             transfer,
             bytes: RefCell::default(),
@@ -189,14 +194,14 @@ impl<H: Host> Upload<H> {
             self.blob_id.as_str(),
             self.hash.as_str(),
         );
-        if let Some((_, sizes)) = &self.stream {
+        if let Some((reader, sizes)) = &self.stream {
             let too_large = oversized(sizes, self.limit);
             let size = sizes.plaintext_bytes;
             if encrypt && too_large.is_none() {
                 let (hash, sealed) = self
                     .stage(
                         "encrypt",
-                        async || host.seal_stream(path, size, blob).await,
+                        async || host.seal_stream(reader, path, size, blob).await,
                         |_| true,
                     )
                     .await?;
@@ -209,7 +214,7 @@ impl<H: Host> Upload<H> {
             let hash = self
                 .stage(
                     "verify",
-                    async || host.hash_stream(path, size).await,
+                    async || host.hash_stream(reader, path, size).await,
                     |h| h == expected,
                 )
                 .await?;

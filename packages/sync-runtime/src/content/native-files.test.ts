@@ -1,3 +1,6 @@
+import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
+import { queueMutation, TEST_VAULT_KEY } from "../test-support/fixtures/sync";
+import { createPushService, createPushSession, pushAcrossReconnects } from "../runtime/__tests__/helpers";
 import { wasmRuntime } from "../wasm";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
@@ -40,13 +43,55 @@ it("hashes a large file with one reusable input buffer and never requests a whol
   }));
   const runtime = new SyncContentRuntime({ nativeFiles: load, byteBudget: budget });
   onTestFinished(() => runtime.dispose());
-  expect(await runtime.nativeReader(chunkBytes)).toBeUndefined();
+  await runtime.hashFile(path, chunkBytes, async () => new Uint8Array(chunkBytes));
   expect(load).not.toHaveBeenCalled();
   const whole = vi.fn(async () => new Uint8Array());
   expect(await runtime.hashFile(path, size, whole)).toBe(hash);
   expect(load).toHaveBeenCalledOnce();
   expect(budget.bytesInFlight).toBe(0);
   expect(whole).not.toHaveBeenCalled();
+});
+
+it("uses one native reader per upload attempt and verifies the staged file on reconnect", async () => {
+  const { host, path, size, hash } = await fixture();
+  const store = createTestSyncStore();
+  onTestFinished(() => store.close());
+  await queueMutation(store, { mutationId: "edit", entryId: "entry", blobId: "blob", path, hash });
+  const resolve = vi.fn(host.resolve);
+  const load = vi.fn(async () => ({ ...host, resolve }));
+  const budget = createBytesInFlightBudget();
+  const runtime = new SyncContentRuntime({ nativeFiles: load, byteBudget: budget });
+  onTestFinished(() => runtime.dispose());
+  const readBytes = vi.fn(async () => { throw new Error("Unexpected whole-file read"); });
+  const uploadBlob = vi.fn(async (_vault: string, blobId: string, encrypted: Uint8Array) => {
+    expect(budget.bytesInFlight).toBe(2 * (encryptedSyncBlobSize(size) + chunkBytes));
+    const bytes = await decryptSyncBlob(TEST_VAULT_KEY, encrypted, { blobId });
+    expect(crypto.createHash("sha256").update(bytes).digest("hex")).toBe(hash);
+  });
+  const service = createPushService(store, {
+    contentRuntime: runtime,
+    fileReader: { getFileSize: async () => size, readBytes },
+    blobClient: { uploadBlob },
+  });
+  let first = true;
+  const session = createPushSession(async mutation => {
+    if (first) {
+      first = false;
+      throw new Error("connection lost");
+    }
+    return { cursor: 1, entryId: mutation.entryId, revision: 1 };
+  });
+  session.maxFileSizeBytes = encryptedSyncBlobSize(size);
+  const attempt = pushAcrossReconnects(service, session);
+  await expect(attempt()).rejects.toThrow("connection lost");
+  expect(load).toHaveBeenCalledOnce();
+  await attempt();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(uploadBlob).toHaveBeenCalledOnce();
+  expect(readBytes).not.toHaveBeenCalled();
+  expect(budget.bytesInFlight).toBe(0);
+  expect(await store.listDirtyEntries()).toEqual([]);
 });
 
 it("produces authenticated v2 bytes readable by existing WebCrypto clients", async () => {

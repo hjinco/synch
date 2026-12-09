@@ -16,17 +16,6 @@ extern "C" {
     #[derive(Clone)]
     pub type UploadHost;
     #[wasm_bindgen(method, catch)]
-    fn chunked(this: &UploadHost, size: f64) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = hashStream)]
-    fn hash_stream(this: &UploadHost, path: &str, size: f64) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = sealStream)]
-    fn seal_stream(
-        this: &UploadHost,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
     pub(super) fn transfer(
         this: &UploadHost,
         path: &str,
@@ -41,12 +30,6 @@ extern "C" {
         transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
 
-}
-
-fn text(value: JsValue, what: &str) -> Result<String, JsValue> {
-    value
-        .as_string()
-        .ok_or_else(|| Error::new(&format!("Expected {what}")).into())
 }
 
 pub(super) type JsUploads = Platform<UploadHost, crate::memory::UploadCache>;
@@ -87,23 +70,30 @@ impl Host for JsUploads {
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.budget.request(bytes).await
     }
-    async fn chunked(&self, size: f64) -> Result<Option<f64>, JsValue> {
-        Ok(wait(self.js.chunked(size)).await?.as_f64())
+    type Reader = JsValue;
+    async fn reader(&self, size: f64) -> Result<Option<(JsValue, f64)>, JsValue> {
+        Ok(self
+            .js
+            .reader(size)
+            .await?
+            .map(|reader| (reader, sync_runtime::memory::FILE_CHUNK_BYTES.into())))
     }
-    async fn hash_stream(&self, path: &str, size: f64) -> Result<String, JsValue> {
-        text(wait(self.js.hash_stream(path, size)).await?, "a file hash")
+    async fn hash_stream(
+        &self,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+    ) -> Result<String, JsValue> {
+        self.js.stream_hash(reader, path, size).await
     }
     async fn seal_stream(
         &self,
+        reader: &JsValue,
         path: &str,
         size: f64,
         blob_id: &str,
     ) -> Result<(String, JsBytes), JsValue> {
-        let sealed = wait(self.js.seal_stream(path, size, blob_id)).await?;
-        Ok((
-            text(get(&sealed, "hash")?, "a file hash")?,
-            bytes(get(&sealed, "encryptedBytes")?)?,
-        ))
+        self.cipher.seal_file(reader, path, size, blob_id).await
     }
     fn observe(&self, transfer: &JsValue, plaintext_bytes: f64) {
         transfer

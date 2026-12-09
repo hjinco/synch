@@ -34,14 +34,6 @@ extern "C" {
     fn kind(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn folder(this: &RecoveryHost, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = sealFile)]
-    fn seal_file(
-        this: &RecoveryHost,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-        native: &JsValue,
-    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeIfAbsent)]
     fn write_if_absent(
         this: &RecoveryHost,
@@ -108,12 +100,6 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
     }
 }
 
-fn string(value: JsValue, what: &str) -> Result<String, JsValue> {
-    value
-        .as_string()
-        .ok_or_else(|| Error::new(&format!("Expected {what}")).into())
-}
-
 /// One recovery host with its cipher and tables resolved.
 pub struct RecoveryContext {
     tables: Tables,
@@ -172,11 +158,10 @@ impl Host for JsRecovery {
             return Ok(None);
         };
         reservation.retain(size * 2.0)?;
-        let sealed = wait(self.js.seal_file(path, size, blob_id, &native)).await?;
-        Ok(Some((
-            string(get(&sealed, "hash")?, "a file hash")?,
-            bytes(get(&sealed, "encryptedBytes")?)?,
-        )))
+        self.cipher
+            .seal_file(&native, path, size, blob_id)
+            .await
+            .map(Some)
     }
     async fn write_if_absent(
         &self,

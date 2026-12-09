@@ -1,8 +1,7 @@
 import type { SyncedEntryMetadata } from "../entries";
-import { hashNativeFile, type NativeFileAccess } from "../content/native-files";
+import type { NativeFileAccess } from "../content/native-files";
 import type { SyncCipher } from "../bindings.js";
 import { wasmRuntime } from "../wasm";
-import { deriveNativeUsageKey } from "./usage-key";
 import { webCryptoHost } from "./web-crypto";
 
 /** Exact size of the current binary envelope, including its authentication tag. */
@@ -124,29 +123,7 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
 
   /** One v2 authentication tag covers the entire file, including across read boundaries. */
   async encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext) {
-    const frame = this.cipher().blobFrame(context.blobId);
-    const envelope = new Uint8Array(encryptedSyncBlobSize(size));
-    envelope.set(frame.header);
-    const ciphertext = envelope.subarray(frame.header.length);
-    const key = deriveNativeUsageKey(host.crypto, this.remoteVaultKey, frame.info);
-    const cipher = (() => {
-      try {
-        return host.crypto.createCipheriv("aes-256-gcm", key, frame.nonce);
-      } finally {
-        key.fill(0);
-      }
-    })();
-    cipher.setAAD(frame.aad);
-    let offset = 0;
-    const append = (bytes: Uint8Array) => {
-      ciphertext.set(bytes, offset);
-      offset += bytes.length;
-    };
-    const hash = await hashNativeFile(host, path, size, chunk => append(cipher.update(chunk)));
-    append(cipher.final());
-    append(cipher.getAuthTag());
-    if (offset !== ciphertext.length) throw new Error("Unexpected encrypted file length.");
-    return { hash, encryptedBytes: envelope };
+    return this.cipher().encryptFile(host, path, size, context.blobId);
   }
 
   async encryptBlob(

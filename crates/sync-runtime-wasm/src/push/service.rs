@@ -69,8 +69,6 @@ extern "C" {
     fn owners(this: &Io) -> crate::coordinator::Io;
     #[wasm_bindgen(method, getter)]
     pub(super) fn tables(this: &Io) -> crate::store::Tables;
-    #[wasm_bindgen(method, catch)]
-    fn cipher(this: &Io) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn uploads(this: &Io) -> UploadHost;
     #[wasm_bindgen(method, catch, js_name=lookupMarkers)]
@@ -222,8 +220,8 @@ impl Upload for Adapter<'_> {
             .context()
             .ok_or_else(|| Error::new("Invalid pending revision"))?;
         let metadata = self
-            .io()
-            .cipher()?
+            .uploads
+            .cipher
             .open(&pending.encrypted_metadata, &context)
             .await?;
         self.progress
@@ -457,7 +455,7 @@ impl Commit for Adapter<'_> {
             self.state,
             &self.owners,
             &self.store,
-            &self.io().cipher()?,
+            &self.uploads.cipher,
             &rows,
             blobs,
         )
@@ -540,11 +538,12 @@ impl PushWork {
                 let pair = Array::from(&self.open().await?);
                 let cursor = super::exact(&pair.get(0))?;
                 let io: Io = pair.get(1).unchecked_into();
-                let uploads = JsUploads::new(io.uploads(), io.cipher()?, io.cache()?);
+                let writer = io.writer();
+                let uploads = JsUploads::new(io.uploads(), writer.cipher()?, io.cache()?);
                 Ok((
                     cursor,
                     Adapter {
-                        writer: io.writer(),
+                        writer,
                         runtime,
                         vault: io.vault(),
                         state,

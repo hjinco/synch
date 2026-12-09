@@ -101,10 +101,6 @@ export class SyncContentRuntime {
     return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
   }
 
-  async nativeReader(size: number): Promise<NativeFileAccess | undefined> {
-    return wasmRuntime().shouldStream(size) ? this.openNativeReader() : undefined;
-  }
-
   localReader(lookup: (handle: number) => {
     path: string;
     size: number;

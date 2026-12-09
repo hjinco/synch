@@ -154,6 +154,14 @@ upload. Only Markdown keeps an encrypted merge base after upload. When a
 reader is waiting for memory, push commits ready files immediately so their
 reservations can be released.
 
+Rust selects the native reader once per upload attempt and keeps it with
+the reservation. Both upload and journal recovery call the same
+[`Cipher::encrypt_file`](../crates/sync-runtime/src/crypto.rs). Rust prepares
+the v2 header, nonce and authenticated data. The
+[crypto host](../packages/sync-runtime/src/crypto/web-crypto.ts) hashes each
+plaintext chunk and writes ciphertext into one JavaScript buffer. One
+authentication tag covers the entire file.
+
 ### Pull
 
 Pull, history preview and configuration restore use the same

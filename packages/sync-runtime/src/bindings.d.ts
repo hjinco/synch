@@ -147,13 +147,10 @@ export class StateCoordinator {
 export class SyncCipher {
     free(): void;
     [Symbol.dispose](): void;
-    /**
-     * Framing for a host that streams the blob encryption itself.
-     */
-    blobFrame(blob_id: string): import('./crypto/web-crypto').BlobFrame;
     decryptBlob(envelope: Uint8Array, blob_id: string): Promise<Uint8Array>;
     decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('./entries').SyncedEntryMetadata>;
     encryptBlob(plaintext: Uint8Array, blob_id: string): Promise<Uint8Array>;
+    encryptFile(reader: import('./content/native-files').NativeFileAccess, path: string, size: number, blob_id: string): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
     encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;
     constructor(host: import('./crypto/web-crypto').CryptoHost, secret: Uint8Array);
     /**
@@ -297,8 +294,6 @@ export function observePull(state: StateCoordinator, io: import('./host/local').
 
 export function pathHasHiddenSegment(path: string): boolean;
 
-export function shouldStream(size: number): boolean;
-
 export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir: string): boolean;
 
 export function shouldSyncVaultConfigPath(path: string, rules: import('./rules/types').VaultConfigSyncRules, dir: string): boolean;
@@ -408,17 +403,16 @@ export interface InitOutput {
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
     readonly retrycache_dispose: (a: number) => void;
     readonly retrycache_share: (a: number, b: unknown) => number;
-    readonly shouldStream: (a: number) => number;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly socketCloseError: (a: number, b: number, c: number, d: unknown) => unknown;
     readonly statecoordinator_new: () => number;
     readonly statecoordinator_share: (a: number) => number;
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
-    readonly synccipher_blobFrame: (a: number, b: number, c: number) => [number, number, number];
     readonly synccipher_decryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
     readonly synccipher_decryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => unknown;
     readonly synccipher_encryptBlob: (a: number, b: unknown, c: number, d: number) => unknown;
+    readonly synccipher_encryptFile: (a: number, b: unknown, c: number, d: number, e: number, f: number, g: number) => unknown;
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
     readonly synccipher_share: (a: number) => number;
@@ -488,7 +482,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__161: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__160: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

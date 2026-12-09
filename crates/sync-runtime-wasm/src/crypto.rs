@@ -19,6 +19,15 @@ use wasm_bindgen_futures::JsFuture;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
+    #[wasm_bindgen(method, catch, js_name = sealFile)]
+    fn seal_file(
+        this: &CryptoHost,
+        secret: &JsValue,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+        frame: JsValue,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
     fn derive_aes_key(this: &CryptoHost, secret: &JsValue, info: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -77,6 +86,34 @@ async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
 }
 
 pub struct Host(CryptoHost);
+
+impl crypto::StreamCrypto for Host {
+    type Reader = JsValue;
+    async fn seal_file(
+        &self,
+        secret: &JsValue,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+        frame: crypto::BlobFrame,
+    ) -> Result<(String, JsBytes), JsValue> {
+        use crate::platform::{get, wait};
+        let frame = object(&[
+            ("header", array(&frame.header).into()),
+            ("nonce", array(&frame.nonce()).into()),
+            ("aad", array(&frame.aad).into()),
+            ("info", BLOB_USAGE.into()),
+            ("outputSize", encrypted_blob_size(size).into()),
+        ])?;
+        let sealed = wait(self.0.seal_file(secret, reader, path, size, frame)).await?;
+        Ok((
+            get(&sealed, "hash")?
+                .as_string()
+                .ok_or_else(|| Error::new("Expected a file hash"))?,
+            crate::platform::bytes(get(&sealed, "encryptedBytes")?)?,
+        ))
+    }
+}
 
 impl Crypto for Host {
     type Error = JsValue;
@@ -166,6 +203,18 @@ pub struct SyncCipher(Rc<Cipher<Host>>);
 
 /// Ports that Rust drives directly. Hosts hand over a `share()` of their handle.
 impl SyncCipher {
+    pub(crate) async fn seal_file(
+        &self,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+        blob_id: &str,
+    ) -> Result<(String, JsBytes), JsValue> {
+        self.0
+            .encrypt_file(reader, path, size, blob_id)
+            .await
+            .map_err(error)
+    }
     pub(crate) fn inner(&self) -> &Cipher<Host> {
         &self.0
     }
@@ -312,19 +361,17 @@ impl SyncCipher {
             .0)
     }
 
-    /// Framing for a host that streams the blob encryption itself.
-    #[wasm_bindgen(
-        js_name = blobFrame,
-        unchecked_return_type = "import('./crypto/web-crypto').BlobFrame"
-    )]
-    pub fn blob_frame(&self, blob_id: &str) -> Result<JsValue, JsValue> {
-        let frame = self.0.blob_frame(blob_id).map_err(error)?;
-        object(&[
-            ("header", array(&frame.header).into()),
-            ("nonce", array(&frame.nonce()).into()),
-            ("aad", array(&frame.aad).into()),
-            ("info", BLOB_USAGE.into()),
-        ])
+    #[wasm_bindgen(js_name = encryptFile, unchecked_return_type = "{ hash: string; encryptedBytes: Uint8Array }")]
+    pub async fn encrypt_file(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "import('./content/native-files').NativeFileAccess")]
+        reader: JsValue,
+        path: String,
+        size: f64,
+        blob_id: String,
+    ) -> Result<JsValue, JsValue> {
+        let (hash, bytes) = self.seal_file(&reader, &path, size, &blob_id).await?;
+        object(&[("hash", hash.into()), ("encryptedBytes", bytes.0.into())])
     }
 }
 

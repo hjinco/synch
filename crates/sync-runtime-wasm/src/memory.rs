@@ -21,11 +21,6 @@ pub fn file_chunk_bytes() -> u32 {
     memory::FILE_CHUNK_BYTES
 }
 
-#[wasm_bindgen(js_name = shouldStream)]
-pub fn should_stream(size: f64) -> bool {
-    memory::should_stream(size)
-}
-
 type Scope = (JsString, String);
 
 // Rust owns admission and cache policy. Ciphertext stays in JS.

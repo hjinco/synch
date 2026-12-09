@@ -3,6 +3,7 @@ pub(crate) mod change;
 use crate::{
     crypto::SyncCipher,
     memory::{ByteBudget, ContentReservation},
+    platform::NativeSource,
 };
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
@@ -40,6 +41,7 @@ pub(crate) fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> 
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(extends = NativeSource)]
     #[derive(Clone)]
     pub type Io;
     #[wasm_bindgen(method, catch)]
@@ -59,7 +61,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn fold(this: &Io, path: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
+    pub(crate) fn cipher(this: &Io) -> Result<SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &Io) -> crate::store::Tables;
     #[wasm_bindgen(method, catch)]
@@ -208,8 +210,6 @@ extern "C" {
     fn suppressed(this: &Io, path: &str) -> Result<bool, JsValue>;
     #[wasm_bindgen(method)]
     fn memory(this: &Io) -> ByteBudget;
-    #[wasm_bindgen(method, catch)]
-    async fn native(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter, js_name = initialSize)]
     fn initial_size(this: &Io) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
@@ -251,19 +251,15 @@ impl Io {
     }
 
     async fn admit(&self, budget: &ByteBudget, size: f64) -> Result<FileRead, JsValue> {
-        let native = if sync_runtime::memory::should_stream(size) {
-            self.native().await?
-        } else {
-            JsValue::UNDEFINED
-        };
-        let bytes = if native.is_undefined() {
-            size
-        } else {
+        let native = self.reader(size).await?;
+        let bytes = if native.is_some() {
             sync_runtime::memory::FILE_CHUNK_BYTES.into()
+        } else {
+            size
         };
         Ok(FileRead {
             _reservation: budget.request(bytes).await?,
-            native,
+            native: native.unwrap_or(JsValue::UNDEFINED),
         })
     }
 }

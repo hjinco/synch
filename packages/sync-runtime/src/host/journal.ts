@@ -1,5 +1,4 @@
 import { decodeBase64 } from "@synch/vault-crypto";
-import type { NativeFileAccess } from "../content/native-files";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { LocalFilesChangedError } from "../errors";
 import type { PullConflictEvent } from "../pull-contracts";
@@ -57,7 +56,7 @@ export class WriteRecovery {
     const { deps } = this;
     const vault = deps.vaultAdapter;
     const runtime = deps.contentRuntime;
-    const { context, cipher } = operationKeys(() => deps.getRemoteVaultKey());
+    const { cipher } = operationKeys(() => deps.getRemoteVaultKey());
     const writes = vaultWrites(vault);
     const kind = async (path: string) => vault.statKind ? await vault.statKind(path) : await vault.exists(path) ? "file" : null;
     return {
@@ -66,7 +65,6 @@ export class WriteRecovery {
       kind,
       folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
       ...vaultContent(runtime, vault, store),
-      sealFile: (path, size, blobId, native) => context().encryptFile(native, path, size, { blobId }),
       writeIfAbsent: writes.create,
       createsAtomically: !!vault.writeBytesIfAbsent,
       replaceIfUnchanged: (path, expected, bytes) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),
@@ -119,8 +117,6 @@ export interface RecoveryHost extends ReturnType<typeof vaultContent> {
   kind(path: string): Promise<"file" | "folder" | null>;
   /** Hosts that cannot tell folders from files report true. */
   folder(path: string): Promise<boolean>;
-  sealFile(path: string, size: number, blobId: string, native: NativeFileAccess):
-    Promise<{ hash: string; encryptedBytes: Uint8Array }>;
   writeIfAbsent(path: string, bytes: Uint8Array, operationId: string): Promise<boolean>;
   readonly createsAtomically: boolean;
   replaceIfUnchanged(path: string, expected: Uint8Array, bytes: Uint8Array): Promise<boolean>;

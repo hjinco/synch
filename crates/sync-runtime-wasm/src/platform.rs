@@ -28,6 +28,9 @@ extern "C" {
     ) -> Result<(), JsValue>;
 
     #[derive(Clone)]
+    pub type NativeSource;
+    #[wasm_bindgen(extends = NativeSource)]
+    #[derive(Clone)]
     pub type Files;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn read(this: &Files, path: &str) -> Result<Promise, JsValue>;
@@ -43,10 +46,10 @@ extern "C" {
     #[wasm_bindgen(method)]
     pub(crate) fn memory(this: &VaultFiles) -> ByteBudget;
     #[wasm_bindgen(method, catch)]
-    fn native(this: &VaultFiles) -> Result<Promise, JsValue>;
+    fn native(this: &NativeSource) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = hashStream)]
     fn hash_stream(
-        this: &VaultFiles,
+        this: &Files,
         native: &JsValue,
         path: &str,
         size: f64,
@@ -126,7 +129,21 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     }
 }
 
-impl VaultFiles {
+impl Files {
+    pub(crate) async fn stream_hash(
+        &self,
+        native: &JsValue,
+        path: &str,
+        size: f64,
+    ) -> Result<String, JsValue> {
+        wait(self.hash_stream(native, path, size))
+            .await?
+            .as_string()
+            .ok_or_else(|| Error::new("Expected a file hash").into())
+    }
+}
+
+impl NativeSource {
     pub(crate) async fn reader(&self, size: f64) -> Result<Option<JsValue>, JsValue> {
         if !sync_runtime::memory::should_stream(size) {
             return Ok(None);
@@ -160,10 +177,7 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files>, T> sync_platform::V
             return self.hash(bytes).await.map(|(hash, _)| hash);
         };
         reservation.retain(sync_runtime::memory::FILE_CHUNK_BYTES.into())?;
-        wait(self.js.hash_stream(&native, path, size))
-            .await?
-            .as_string()
-            .ok_or_else(|| Error::new("Expected a file hash").into())
+        self.js.stream_hash(&native, path, size).await
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

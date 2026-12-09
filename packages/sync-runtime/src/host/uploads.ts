@@ -1,10 +1,8 @@
-import { wasmRuntime } from "../wasm";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { RetryCache } from "../bindings.js";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
-import { hashNativeFile } from "../content/native-files";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
 import { fileEvents, type FileSyncCallbacks } from "../diagnostics/file-transfer";
 import type { SyncDiagnostics } from "../diagnostics/types";
@@ -71,18 +69,10 @@ interface Run extends PushDeps {
 
 /** Primitives Rust uses to read, verify, encrypt and upload one file. */
 function uploadHost(deps: Run) {
-  const { contentRuntime: runtime, fileReader, vaultId, crypto } = deps;
-  const native = async (size: number) => {
-    const host = await runtime.nativeReader(size);
-    if (!host) throw new Error("Native file access is unavailable.");
-    return host;
-  };
+  const { contentRuntime: runtime, fileReader, vaultId } = deps;
   return {
     transfer: transfers(deps.diagnostics, "upload"),
-    chunked: async (size: number) => await runtime.nativeReader(size) ? wasmRuntime().fileChunkBytes() : null,
     ...fileContent(runtime, fileReader),
-    hashStream: async (path: string, size: number) => hashNativeFile(await native(size), path, size),
-    sealStream: async (path: string, size: number, blobId: string) => crypto.encryptFile(await native(size), path, size, { blobId }),
     async upload(blobId: string, path: string, bytes: Uint8Array, transfer: Transfer) {
       const beforeRequest = () => deps.assertUploadAllowed(path);
       try {
@@ -106,7 +96,7 @@ function createPushIO(deps: Run) {
   let cancelTimer: (() => void) | undefined;
   return {
     writer: mutationIO(() => deps.crypto),
-    vaultId: deps.vaultId, ...entryStore(store), cipher: () => deps.crypto.share(),
+    vaultId: deps.vaultId, ...entryStore(store),
     uploads: uploadHost(deps),
     checkHidden: !!fileReader.isExcludedPath,
     device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
