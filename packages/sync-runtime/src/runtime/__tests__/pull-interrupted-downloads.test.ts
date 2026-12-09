@@ -160,15 +160,15 @@ describe("interrupted download recovery", () => {
     const loop = t.service().openLoop(t.session(), { onError, onRetryScheduled });
     vi.spyOn(t.store.textMerges, "get").mockImplementationOnce(async () => {
       if (change === "store") {
-        loop.schedule.detachStore();
-        loop.schedule.setStore(t.store);
+        loop.detachStore();
+        loop.setStore(t.store);
       } else {
-        loop.schedule.invalidateDeviceFileRules();
+        loop.invalidateDeviceFileRules();
       }
       return journal;
     });
     try {
-      await loop.start();
+      await loop.startAutoSync();
       await loop.requestPull();
       if (change === "store") {
         expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during recovery."));
@@ -181,7 +181,7 @@ describe("interrupted download recovery", () => {
       expect(await t.store.textMerges.get("entry")).toEqual(journal);
       expect(await t.store.getCursor()).toBe(0);
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
     await t.service().recoverPendingWrites();
     expect(t.adapter.text(path)).toBe(remote);

@@ -5,5 +5,5 @@ export { SyncRealtimeClient } from "../remote/realtime/client";
 export { type SyncRealtimeSession } from "../realtime-contracts";
 export type { RemoteEntryState } from "../pull-contracts";
 export { pushWithConcurrentEdit } from "./fixtures/acceptance";
-export { createAutoLoop, createRealtimeClient } from "./scheduler";
+export { createAutoLoop, createRealtimeClient, pushNow } from "./scheduler";
 export { testScan, testPull } from "./operations";

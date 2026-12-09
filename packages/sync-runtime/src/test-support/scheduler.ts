@@ -1,7 +1,6 @@
 import { testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import type {
-  PresenceSelection,
   CommitMutationPayload,
   SyncRealtimeCallbacks,
   SyncRealtimeSession,
@@ -9,13 +8,11 @@ import type {
 import type { SyncStore } from "../store/ports";
 import { scanHost, type ScanDeps } from "../host/local";
 import { pullHost } from "../host/downloads";
-import { pushHost } from "../host/uploads";
-import type { PushDeps } from "./operations";
+import { pushHost, type PushDeps } from "../host/uploads";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
-import { testPlatform, testSelection, testSessionRuntime } from "./platform";
-import type { SyncStopScope } from "../scheduler/contracts";
+import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost } from "./platform";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import type { SyncRuntimeDeps } from "../host/platform";
 
@@ -23,8 +20,8 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   "setSyncProgress" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
   "onPresenceCleared" | "onPresenceAvailabilityChanged" | "onPresenceSessionReset" |
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
-  getApiBaseUrl: SyncRuntimeDeps["getApiBaseUrl"];
-  getSyncToken: SyncRuntimeDeps["getSyncToken"];
+  getApiBaseUrl?: SyncRuntimeDeps["getApiBaseUrl"];
+  getSyncToken?: SyncRuntimeDeps["getSyncToken"];
   realtimeClient: Pick<SyncRealtimeClient, "openSession">;
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
@@ -38,73 +35,43 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   onRetryScheduled?: (input: { attempt: number; delayMs: number }) => void;
   onError?: (error: unknown) => void;
   onTerminalStop?: SyncRuntimeDeps["onSyncTerminalStop"];
-  poll?: boolean;
 }
 
-type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[0],
-  "rules" | "resolvePath" | "scan" | "pull" | "push">>;
+export type Pipeline = Partial<Pick<RuntimeHost,
+  "rules" | "resolvePath" | "scan" | "pull" | "push" | "release">>;
 
-export class SyncAutoLoop {
-  readonly schedule: SyncRuntime;
+export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
+  const platform = testPlatform({
+    onSyncError: error => deps.onError?.(error),
+    onSyncTerminalStop: deps.onTerminalStop,
+    setStorageStatus: status => deps.onStorageStatusChange?.(status),
+    setSyncStatus: status => { if (status === "up_to_date") deps.onIdle?.(); },
+    ...deps,
+  });
+  platform.diagnostics.record = event => {
+    if (event.type === "connection_state_changed") deps.onConnectionStateChange?.(event.state);
+    if (event.type === "work_scheduled" && event.mode === "deferred") deps.onSyncDeferred?.();
+    if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });
+  };
+  return testSessionRuntime({
+    ...pipeline,
+    base: deps.reconnectDelayMs,
+    max: deps.reconnectMaxDelayMs,
+    debounce: deps.pushDebounceMs,
+    retryBase: deps.syncRetryBaseDelayMs,
+    retryMax: deps.syncRetryMaxDelayMs,
+  }, platform, deps.realtimeClient);
+}
 
-  private release: () => Promise<void> = async () => {};
-
-  constructor(deps: LoopHooks, pipeline: Pipeline) {
-    const platform = testPlatform({
-      onSyncError: error => deps.onError?.(error),
-      onSyncTerminalStop: deps.onTerminalStop,
-      setStorageStatus: status => deps.onStorageStatusChange?.(status),
-      setSyncStatus: status => { if (status === "up_to_date") deps.onIdle?.(); },
-      ...deps,
-    });
-    platform.diagnostics.record = event => {
-      if (event.type === "connection_state_changed") deps.onConnectionStateChange?.(event.state);
-      if (event.type === "work_scheduled" && event.mode === "deferred") deps.onSyncDeferred?.();
-      if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });
-    };
-    this.schedule = testSessionRuntime({
-      ...testSelection({ vaultConfigRules: { enabled: !!deps.poll } }),
-      ...pipeline,
-      base: deps.reconnectDelayMs,
-      max: deps.reconnectMaxDelayMs,
-      debounce: deps.pushDebounceMs,
-      retryBase: deps.syncRetryBaseDelayMs,
-      retryMax: deps.syncRetryMaxDelayMs,
-      release: () => this.release(),
-    }, platform, () => this.schedule, deps.realtimeClient);
-  }
-
-  start() { return this.schedule.startAutoSync(); }
-  refreshPolling() { this.schedule.refreshHiddenFolderReconcileTimer(); }
-  stop(scope: SyncStopScope = "all-sessions") { this.schedule.stopAutoSync(scope); }
-  shutdown(release: () => Promise<void>) { if (!this.schedule.disposed) this.release = release; return this.schedule.dispose(); }
-  isActive() { return this.schedule.active(); }
-  hasInFlightWork() { return this.schedule.hasInFlightSyncWork(); }
-  async pushNow() {
-    this.notifyLocalChange();
-    this.flushDebouncedPush();
-    await this.waitForInFlightDrain();
-  }
-  flushDebouncedPush() { this.schedule.flushPush(); }
-  waitForInFlightDrain() { return this.schedule.waitSync(); }
-  notifyLocalChange() { this.schedule.notifyLocalChange(); }
-  syncNow() { return this.schedule.syncNow(); }
-  requestPull() { return this.schedule.requestPull(); }
-  async pullOnlyOnce() { await this.schedule.pullOnlyOnce(); }
-  ensureRealtimeSession() { return this.schedule.connect(); }
-  detachLocalVault() {
-    return this.schedule.detachLocalVaultFromServer();
-  }
-  setStorageStatusWatching(enabled: boolean) { this.schedule.setStorageStatusWatching(enabled); }
-  setPresenceWatching(enabled: boolean) { this.schedule.setPresenceWatching(enabled); }
-  setPresenceWatchEntryIds(ids: string[]) { this.schedule.setPresenceWatchEntryIds(ids); }
-  updatePresence(id: string, selection: PresenceSelection) { this.schedule.updatePresence(id, selection); }
-  clearPresence() { this.schedule.clearPresence(); }
-  reconnectNow() { void this.schedule.reconnectAutoSync(); }
-  resumeConnection() { return this.schedule.resumeAutoSyncConnection(); }
+export async function pushNow(runtime: SyncRuntime) {
+  runtime.notifyLocalChange();
+  runtime.flushPush();
+  await runtime.waitSync();
 }
 
 export type LoopOptions = Partial<LoopHooks> & {
+  poll?: boolean;
+  release?: RuntimeHost["release"];
   scanner?: ScanDeps["scanner"];
   pushDeps?: PushDeps;
   onPull?: (session: SyncRealtimeSession) => Promise<unknown>;
@@ -150,7 +117,7 @@ export function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
-  const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
+  const { onPull, onPush, pushDeps, scanner, release, poll, ...overrides } = options;
   const vault = createVaultAdapter();
   const shared = {
     getRemoteVaultKey: () => TEST_VAULT_KEY,
@@ -167,9 +134,7 @@ export function createAutoLoop(
   const client = overrides.realtimeClient ?? createRealtimeClient();
   // Instrument only the test socket. Preserve the original session for hook assertions.
   const originals = new WeakMap<SyncRealtimeSession, SyncRealtimeSession>();
-  const loop = new SyncAutoLoop({
-    getApiBaseUrl: () => "http://127.0.0.1:8787",
-    getSyncToken: async () => createToken(),
+  const loop = scheduledRuntime({
     ...overrides,
     realtimeClient: {
       async openSession(...args) {
@@ -189,6 +154,8 @@ export function createAutoLoop(
       },
     },
   }, {
+    ...testSelection({ vaultConfigRules: { enabled: !!poll } }),
+    ...(release && { release }),
     ...(scanner && { scan: scanHost({ ...shared, scanner }) }),
     pull,
     push: pushDeps ? push : {
@@ -199,6 +166,6 @@ export function createAutoLoop(
       },
     },
   });
-  if (store) loop.schedule.setStore(store);
+  if (store) loop.setStore(store);
   return loop;
 }

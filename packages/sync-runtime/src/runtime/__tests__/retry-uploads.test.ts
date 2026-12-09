@@ -1,3 +1,4 @@
+import { pushNow } from "../../test-support/scheduler";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
@@ -56,20 +57,20 @@ describe("Push retry uploads", () => {
     const second = open();
     try {
       for (const loop of [first, second]) {
-        await loop.start();
-        await loop.pushNow();
-        loop.stop();
+        await loop.startAutoSync();
+        await pushNow(loop);
+        loop.stopAutoSync();
       }
       expect(errors).toEqual([new Error("offline"), new Error("offline")]);
       expect(budget.bytesInFlight).toBe(2 * size);
-      await first.schedule.dispose();
+      await first.dispose();
       expect(budget.bytesInFlight).toBe(size);
       const exclusive = await contentRuntime.reserveExclusive();
       expect(budget.bytesInFlight).toBe(4097);
       exclusive.release();
       expect(budget.bytesInFlight).toBe(0);
     } finally {
-      await Promise.all([first.schedule.dispose(), second.schedule.dispose()]);
+      await Promise.all([first.dispose(), second.dispose()]);
     }
   });
 

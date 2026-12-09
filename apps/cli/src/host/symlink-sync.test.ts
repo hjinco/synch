@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, createAutoLoop, createRealtimeClient, testEvents } from "@synch/sync-runtime/testing/engine";
+import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, createAutoLoop, pushNow, createRealtimeClient, testEvents } from "@synch/sync-runtime/testing/engine";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -149,7 +149,6 @@ async function push(
     onError: error => { errors.push(error); },
     pushDeps: {
       contentRuntime: runtime,
-      getSyncStore: () => store,
       getSyncToken: async () => token,
       getRemoteVaultKey: () => key,
       fileReader: adapter,
@@ -159,12 +158,12 @@ async function push(
     },
   });
   try {
-    await loop.start();
-    await loop.pushNow();
+    await loop.startAutoSync();
+    await pushNow(loop);
     if (errors.length) throw errors[0];
     expect(await store.listDirtyEntries()).toEqual([]);
   } finally {
-    await loop.schedule.dispose();
+    await loop.dispose();
   }
 }
 

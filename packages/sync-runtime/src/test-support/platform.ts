@@ -1,3 +1,4 @@
+import type { SyncStore } from "../store/ports";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntime } from "../bindings.js";
 import { socketIO } from "../scheduler/connection";
@@ -71,21 +72,23 @@ function unexpected(): never {
   throw new Error("Unexpected session operation");
 }
 
-type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
+export type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
 
-// Adapter tests use the ordinary Wasm constructor and store attachment.
-// Only scheduler tests open sockets or need a reference back to the runtime.
+export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
+  if (!store) throw new Error("Sync store is not initialized.");
+  runtime.setStore(store);
+}
+
 export function testSessionRuntime(
   io: Partial<RuntimeHost> = {},
   app = testPlatform(),
-  current: () => SyncRuntime = unexpected,
   client: Parameters<typeof socketIO>[2] = { openSession: unexpected },
 ): SyncRuntime {
-  return new (wasmRuntime().SyncRuntime)({
+  const runtime: SyncRuntime = new (wasmRuntime().SyncRuntime)({
     app,
-    ...socketIO(app, current, client),
+    ...socketIO(app, () => runtime, client),
     owners: stateStore,
-    ...testSelection(),
+    rules: io.rules ?? testSelection().rules,
     scanning() {},
     get scan(): never { return unexpected(); },
     get push(): never { return unexpected(); },
@@ -97,4 +100,5 @@ export function testSessionRuntime(
     async release() {},
     ...io,
   });
+  return runtime;
 }

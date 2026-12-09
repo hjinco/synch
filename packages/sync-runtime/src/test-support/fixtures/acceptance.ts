@@ -1,4 +1,4 @@
-import { createAutoLoop, createRealtimeClient } from "../scheduler";
+import { createAutoLoop, createRealtimeClient, pushNow } from "../scheduler";
 import { hashBytes } from "../../content/content";
 import { SyncContentRuntime } from "../../content/content-runtime";
 import { encryptSyncMetadata } from "../../crypto/crypto";
@@ -49,7 +49,7 @@ export async function pushWithConcurrentEdit(
           await duringCommit();
           before = await getEntryStateById(store, entryId);
           // Drain the acknowledgement but leave the newer edit queued.
-          loop.stop();
+          loop.stopAutoSync();
           return {
             cursor: 2,
             results: [{ status: "accepted", mutationId: batch[0].mutationId, entryId, revision, cursor: 2 }],
@@ -60,7 +60,6 @@ export async function pushWithConcurrentEdit(
     ),
     pushDeps: {
       contentRuntime,
-      getSyncStore: () => store,
       getSyncToken: async () => createToken(),
       getRemoteVaultKey: () => key,
       blobClient: { uploadBlob: async () => {} },
@@ -71,13 +70,13 @@ export async function pushWithConcurrentEdit(
     },
   });
   try {
-    await loop.start();
-    await loop.pushNow();
+    await loop.startAutoSync();
+    await pushNow(loop);
     if (errors.length) throw errors[0];
     if (completed !== 1) throw new Error("Expected one accepted mutation");
     return { hash, before };
   } finally {
-    loop.stop();
+    loop.stopAutoSync();
     await contentRuntime.dispose();
   }
 }

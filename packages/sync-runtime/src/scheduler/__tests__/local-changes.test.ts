@@ -4,7 +4,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { clearDirtyEntryByMutationId } from "../../test-support/entries";
 import { beforeBlockedRead, it, seedSizeBlockedMutation } from "./helpers";
 
-describe("SyncAutoLoop local changes", () => {
+describe("SyncRuntime local changes", () => {
   it("receives realtime cursor and storage updates while file sync is deferred", async ({ sync }) => {
     const onStorageStatusChange = vi.fn();
 
@@ -12,10 +12,10 @@ describe("SyncAutoLoop local changes", () => {
     const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
 
     autoLoop.setStorageStatusWatching(true);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.notifyLocalChange();
     expect(onSyncDeferred).toHaveBeenCalledOnce();
-    expect(autoLoop.hasInFlightWork()).toBe(false);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
     sync.callbacks[0]?.onCursorAdvanced(2);
     sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
     await Promise.resolve();
@@ -33,9 +33,9 @@ describe("SyncAutoLoop local changes", () => {
   it("detaches the vault on the active session", async ({ sync }) => {
     const autoLoop = sync.create();
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const detach = vi.spyOn(sync.sessions[0], "detachLocalVault");
-    await autoLoop.detachLocalVault();
+    await autoLoop.detachLocalVaultFromServer();
     expect(detach).toHaveBeenCalledOnce();
     expect(sync.callbacks).toHaveLength(1);
   });
@@ -45,16 +45,16 @@ describe("SyncAutoLoop local changes", () => {
 
     const autoLoop = sync.create({ pushDebounceMs: 100 });
 
-    await autoLoop.start();
-    expect(autoLoop.hasInFlightWork()).toBe(false);
+    await autoLoop.startAutoSync();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
     autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightWork()).toBe(true);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
     autoLoop.notifyLocalChange();
 
     await vi.advanceTimersByTimeAsync(100);
 
     expect(sync.onPush).toHaveBeenCalledTimes(1);
-    expect(autoLoop.hasInFlightWork()).toBe(false);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
     expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
     expect(sync.onPull).toHaveBeenCalledTimes(0);
   });
@@ -66,7 +66,7 @@ describe("SyncAutoLoop local changes", () => {
     });
     const autoLoop = sync.create({ onPush, onBlockedSyncFilesChange });
     await seedSizeBlockedMutation(store, phase === "initialization" ? 200 : 4_000_000);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     if (phase === "policy update") {
       expect(onBlockedSyncFilesChange).not.toHaveBeenCalled();
       expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(1);
@@ -89,7 +89,7 @@ describe("SyncAutoLoop local changes", () => {
     const onError = vi.fn();
     const autoLoop = sync.create({ reconnectDelayMs: 100, onError });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     await vi.advanceTimersByTimeAsync(100);
 
     expect(sync.callbacks).toHaveLength(2);
@@ -99,17 +99,17 @@ describe("SyncAutoLoop local changes", () => {
   });
 });
 
-describe("SyncAutoLoop in-flight drain", () => {
+describe("SyncRuntime in-flight drain", () => {
   it.for(["manual", "flush"])("cancels the JS debounce timer on %s", async (mode, { sync }) => {
     useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 1_000 });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.notifyLocalChange();
     if (mode === "manual") await autoLoop.syncNow();
-    else autoLoop.flushDebouncedPush();
-    await autoLoop.waitForInFlightDrain();
+    else autoLoop.flushPush();
+    await autoLoop.waitSync();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(sync.onPull).toHaveBeenCalledTimes(mode === "manual" ? 1 : 0);
 
@@ -122,12 +122,12 @@ describe("SyncAutoLoop in-flight drain", () => {
     const onPush = vi.fn(() => push.promise);
     const autoLoop = sync.create({ onPush, pushDebounceMs: 0 });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.notifyLocalChange();
     await vi.advanceTimersByTimeAsync(0);
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    const wait = autoLoop.waitForInFlightDrain();
+    const wait = autoLoop.waitSync();
     const timedOut = Promise.race([
       wait.then(() => "completed" as const),
       new Promise<"timeout">((resolve) => {
@@ -138,11 +138,11 @@ describe("SyncAutoLoop in-flight drain", () => {
 
     await expect(timedOut).resolves.toBe("timeout");
     expect(sync.closed).toHaveBeenCalledTimes(0);
-    expect(autoLoop.hasInFlightWork()).toBe(true);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
     push.resolve();
     await wait;
-    expect(autoLoop.hasInFlightWork()).toBe(false);
-    autoLoop.stop();
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
+    autoLoop.stopAutoSync();
     expect(sync.closed).toHaveBeenCalledTimes(1);
   });
 });

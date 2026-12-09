@@ -7,24 +7,18 @@ import { pullHost, type PullDeps as Downloads } from "../host/downloads";
 import { scanHost, type ScanDeps as Scan } from "../host/local";
 import type { RecoveryHost } from "../host/journal";
 import type { SyncStore } from "../store/ports";
-import { SyncAutoLoop, type LoopHooks } from "./scheduler";
-import { createToken } from "./fixtures/sync";
-import { testSessionRuntime, testSelection, type TestSelection } from "./platform";
+import { scheduledRuntime, pushNow, type Pipeline, type LoopHooks } from "./scheduler";
+import { attachTestStore, testSessionRuntime, testSelection, type TestSelection } from "./platform";
 
 type WithStore<T> = T & TestSelection & { getSyncStore(): SyncStore | null };
 export type PushDeps = WithStore<Uploads> & Pick<LoopHooks, "setSyncProgress">;
 export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress">;
 export type ScanDeps = WithStore<Scan>;
 
-function attach(runtime: SyncRuntime, store: SyncStore | null) {
-  if (!store) throw new Error("Sync store is not initialized.");
-  runtime.setStore(store);
-}
-
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
 function replayJournal(store: SyncStore, recovery: RecoveryHost, selection: ReturnType<typeof testSelection>) {
   const ops = testSessionRuntime({ recovery, ...selection });
-  attach(ops, store);
+  ops.setStore(store);
   return ops.handleLocalChange({
     path: value => value,
     localOnly: false,
@@ -38,12 +32,10 @@ type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;
 function sessionLoop(
   store: SyncStore | null,
   session: () => Partial<SyncRealtimeSession>,
-  pipeline: ConstructorParameters<typeof SyncAutoLoop>[1],
+  pipeline: Pipeline,
   hooks: Hooks & Pick<LoopHooks, "setSyncProgress">,
 ) {
-  const loop = new SyncAutoLoop({
-    getApiBaseUrl: () => "http://127.0.0.1:8787",
-    getSyncToken: async () => createToken(),
+  const loop = scheduledRuntime({
     ...hooks,
     setSyncProgress: hooks.setSyncProgress ?? (() => {}),
     realtimeClient: {
@@ -52,13 +44,13 @@ function sessionLoop(
       },
     },
   }, pipeline);
-  attach(loop.schedule, store);
+  attachTestStore(loop, store);
   return loop;
 }
 
 async function runSync(
-  open: (hooks: Hooks) => SyncAutoLoop,
-  work: (loop: SyncAutoLoop) => Promise<void>,
+  open: (hooks: Hooks) => SyncRuntime,
+  work: (loop: SyncRuntime) => Promise<void>,
 ) {
   const errors: unknown[] = [];
   const loop = open({
@@ -70,7 +62,7 @@ async function runSync(
     await work(loop);
     if (errors.length) throw errors[0];
   } finally {
-    await loop.schedule.dispose();
+    await loop.dispose();
   }
 }
 
@@ -98,8 +90,8 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
   return {
     openLoop,
     pushNow: (session: SyncRealtimeSession) => runSync(hooks => openLoop(session, hooks), async loop => {
-      await loop.start();
-      await loop.pushNow();
+      await loop.startAutoSync();
+      await pushNow(loop);
     }),
   };
 }
@@ -132,8 +124,8 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
         },
       };
       await runSync(hooks => openLoop(socket, hooks), async loop => {
-        await loop.start();
-        await loop.waitForInFlightDrain();
+        await loop.startAutoSync();
+        await loop.waitSync();
         if (!requested) await loop.requestPull();
       });
     },
@@ -146,7 +138,7 @@ export function testScan(deps: ScanDeps) {
   return {
     deps,
     async reconcileOnce() {
-      attach(ops, deps.getSyncStore());
+      attachTestStore(ops, deps.getSyncStore());
       return ops.reconcileOnce();
     },
   };

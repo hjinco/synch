@@ -20,14 +20,14 @@ it("shares a single polling timer, skips overlapping scans and stops cleanly", a
     onLocalChangeQueued: notify,
     onSyncError: error => notified.reject(error),
   });
-  await loop.start();
-  await loop.start();
+  await loop.startAutoSync();
+  await loop.startAutoSync();
   await vi.advanceTimersByTimeAsync(120_000);
   expect(listFiles).toHaveBeenCalledTimes(1);
   pending.resolve();
   await notified.promise;
   expect(notify).toHaveBeenCalledTimes(1);
-  loop.stop();
+  loop.stopAutoSync();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(listFiles).toHaveBeenCalledTimes(1);
 });

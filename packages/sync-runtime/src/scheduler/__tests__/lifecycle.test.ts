@@ -37,8 +37,8 @@ function createLoop(overrides: LoopOptions = {}) {
     ...overrides,
   });
   cleanups.push(async () => {
-    autoLoop.stop();
-    await autoLoop.waitForInFlightDrain();
+    autoLoop.stopAutoSync();
+    await autoLoop.waitSync();
     await store.close();
   });
   return {
@@ -61,25 +61,26 @@ function holdNextWrite(store: ReturnType<typeof createTestSyncStore>) {
   return { saved: saved.promise, resume: () => resume.resolve() };
 }
 
-describe("SyncAutoLoop lifecycle", () => {
+describe("SyncRuntime lifecycle", () => {
   it("keeps the store open when a pull starts shutdown and other callers join", async () => {
     const entered = createDeferred<void>();
     const finish = createDeferred<void>();
     const release = vi.fn(async () => {});
     let closing: Promise<void> | undefined;
     const { autoLoop } = createLoop({
+      release,
       onPull: async () => {
-        closing = autoLoop.shutdown(release);
+        closing = autoLoop.dispose();
         entered.resolve();
         await finish.promise;
       },
     });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const syncing = autoLoop.syncNow();
     await entered.promise;
-    const waits = [autoLoop.waitForInFlightDrain(), autoLoop.waitForInFlightDrain()];
+    const waits = [autoLoop.waitSync(), autoLoop.waitSync()];
     try {
-      expect(autoLoop.shutdown(release)).toBe(closing);
+      expect(autoLoop.dispose()).toBe(closing);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       expect(release).not.toHaveBeenCalled();
     } finally {
@@ -88,22 +89,22 @@ describe("SyncAutoLoop lifecycle", () => {
     }
     expect(await syncing).toBe(false);
     expect(release).toHaveBeenCalledOnce();
-    expect(autoLoop.hasInFlightWork()).toBe(false);
+    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
   });
 
   it("waits for shared session work that starts shutdown from its own callback", async () => {
-    const { autoLoop, sessions } = createLoop();
-    await autoLoop.start();
     const release = vi.fn(async () => {});
+    const { autoLoop, sessions } = createLoop({ release });
+    await autoLoop.startAutoSync();
     const entered = createDeferred<void>();
     const finish = createDeferred<void>();
     let shutdown: Promise<void> | undefined;
     sessions[0].detachLocalVault = async () => {
-      shutdown = autoLoop.shutdown(release);
+      shutdown = autoLoop.dispose();
       entered.resolve();
       await finish.promise;
     };
-    const work = autoLoop.detachLocalVault();
+    const work = autoLoop.detachLocalVaultFromServer();
     await entered.promise;
     try {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -127,7 +128,7 @@ describe("SyncAutoLoop lifecycle", () => {
       onIdle: () => events.push("idle"),
     });
 
-    const starting = autoLoop.start();
+    const starting = autoLoop.startAutoSync();
     const syncing = autoLoop.syncNow();
     await starting;
     expect(await syncing).toBe(true);
@@ -152,7 +153,7 @@ describe("SyncAutoLoop lifecycle", () => {
       enteredUnblock.resolve();
       await finishUnblock.promise;
     });
-    const starting = context.autoLoop.start();
+    const starting = context.autoLoop.startAutoSync();
     await enteredUnblock.promise;
     let syncSettled = false;
     const syncing = context.autoLoop.syncNow().then((result) => {
@@ -186,10 +187,10 @@ describe("SyncAutoLoop lifecycle", () => {
           }
         },
       });
-      if (phase === "policy update") await context.autoLoop.start();
+      if (phase === "policy update") await context.autoLoop.startAutoSync();
       await seedSizeBlockedMutation(context.store);
       const hold = holdNextWrite(context.store);
-      const starting = phase === "initialization" ? context.autoLoop.start() : Promise.resolve();
+      const starting = phase === "initialization" ? context.autoLoop.startAutoSync() : Promise.resolve();
       if (phase === "policy update") {
         context.callbacks[0]!.onPolicyUpdated(
           { storageLimitBytes: 1_000, maxFileSizeBytes: 300 },
@@ -199,13 +200,13 @@ describe("SyncAutoLoop lifecycle", () => {
       await hold.saved;
       try {
         expect(await context.store.listDirtyEntries()).toHaveLength(1);
-        context.autoLoop.reconnectNow();
-        const reconnected = context.autoLoop.ensureRealtimeSession();
+        context.autoLoop.reconnectAutoSync();
+        const reconnected = context.autoLoop.connect();
         hold.resume();
         await Promise.all([starting, reconnected]);
-        await context.autoLoop.resumeConnection();
+        await context.autoLoop.resumeAutoSyncConnection();
         await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
-        await context.autoLoop.waitForInFlightDrain();
+        await context.autoLoop.waitSync();
         expect(await context.store.listDirtyEntries()).toEqual([]);
         expect(context.sessions).toHaveLength(2);
       } finally {
@@ -232,7 +233,7 @@ describe("SyncAutoLoop lifecycle", () => {
         events.push("push");
       },
     });
-    await context.autoLoop.start();
+    await context.autoLoop.startAutoSync();
     context.callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
     reconnecting = true;
     await context.autoLoop.syncNow();
@@ -245,10 +246,10 @@ describe("SyncAutoLoop lifecycle", () => {
     let joined: Promise<void> | undefined;
     const context = createLoop({
       onConnectionStateChange(state) {
-        if (state === "connecting") joined = context.autoLoop.ensureRealtimeSession();
+        if (state === "connecting") joined = context.autoLoop.connect();
       },
     });
-    await context.autoLoop.start();
+    await context.autoLoop.startAutoSync();
     await joined;
     expect(context.sessions).toHaveLength(1);
   });
@@ -260,8 +261,8 @@ describe("SyncAutoLoop lifecycle", () => {
       const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(new Error("offline"));
       let restarted: Promise<boolean> | undefined;
       function restart() {
-        context.autoLoop.stop();
-        restarted = context.autoLoop.start();
+        context.autoLoop.stopAutoSync();
+        restarted = context.autoLoop.startAutoSync();
       }
       const context = createLoop({
         realtimeClient: { openSession },
@@ -272,7 +273,7 @@ describe("SyncAutoLoop lifecycle", () => {
           if (trigger === "reconnecting" && state === "reconnecting") restart();
         },
       });
-      await context.autoLoop.start();
+      await context.autoLoop.startAutoSync();
       await restarted;
       expect(openSession).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
@@ -286,17 +287,17 @@ describe("SyncAutoLoop lifecycle", () => {
       let restarted: Promise<boolean> | undefined;
       const { autoLoop, onPull } = createLoop({
         [trigger]() {
-          autoLoop.stop();
-          restarted = autoLoop.start();
+          autoLoop.stopAutoSync();
+          restarted = autoLoop.startAutoSync();
         },
       });
       onPull.mockRejectedValueOnce(new Error("connection interrupted"));
-      await autoLoop.start();
+      await autoLoop.startAutoSync();
       await autoLoop.syncNow();
       await expect(restarted).resolves.toBe(true);
       expect(vi.getTimerCount()).toBe(0);
       autoLoop.requestPull();
-      await autoLoop.waitForInFlightDrain();
+      await autoLoop.waitSync();
       expect(onPull).toHaveBeenCalledTimes(2);
     },
   );
@@ -304,10 +305,10 @@ describe("SyncAutoLoop lifecycle", () => {
   it.each(["manual sync", "resume"])("clears reconnect backoff on %s", async (mode) => {
     useTestTimers();
     const { autoLoop, callbacks, sessions } = createLoop();
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
 
-    if (mode === "resume") await autoLoop.resumeConnection();
+    if (mode === "resume") await autoLoop.resumeAutoSyncConnection();
     else expect(await autoLoop.syncNow()).toBe(true);
     expect(sessions).toHaveLength(2);
     expect(vi.getTimerCount()).toBe(0);
@@ -320,9 +321,9 @@ describe("SyncAutoLoop lifecycle", () => {
     const context = createLoop({ onPresenceUpdated, onPresenceCleared });
     beforeBlockedRead(context.store, blockedRead);
     const { autoLoop, callbacks, sessions } = context;
-    await autoLoop.start();
-    autoLoop.reconnectNow();
-    await autoLoop.ensureRealtimeSession();
+    await autoLoop.startAutoSync();
+    autoLoop.reconnectAutoSync();
+    await autoLoop.connect();
     vi.clearAllMocks();
 
     const previous = callbacks[0]!;
@@ -338,9 +339,9 @@ describe("SyncAutoLoop lifecycle", () => {
     previous.onPresenceAvailabilityChanged(true);
     previous.onClose({ code: 1006, reason: "old connection closed" });
     previous.onError(new SyncRealtimeError("sync_paused", "old connection paused"));
-    await autoLoop.waitForInFlightDrain();
+    await autoLoop.waitSync();
 
-    expect(autoLoop.isActive()).toBe(true);
+    expect(autoLoop.active()).toBe(true);
     expect(sessions[1]!.close).not.toHaveBeenCalled();
     expect(context.onPull).not.toHaveBeenCalled();
     expect(context.onStorageStatusChange).not.toHaveBeenCalled();
@@ -356,11 +357,11 @@ describe("SyncAutoLoop lifecycle", () => {
     const pulled = createDeferred<void>();
     const onPull = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
     const { autoLoop, sessions, onPush } = createLoop({ onPull });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const oldSync = autoLoop.syncNow();
     await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
-    autoLoop.stop();
-    await autoLoop.start();
+    autoLoop.stopAutoSync();
+    await autoLoop.startAutoSync();
     const newSync = autoLoop.syncNow();
     pulled.resolve();
 
@@ -373,14 +374,14 @@ describe("SyncAutoLoop lifecycle", () => {
 
   it("invalidates callbacks before closing a replaced session", async () => {
     const { autoLoop, sessions, callbacks, onTerminalStop } = createLoop();
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     sessions[0]!.close = vi.fn(() => {
       callbacks[0]!.onClose({ code: 1013, reason: "sync paused for repair" });
     });
-    autoLoop.reconnectNow();
-    await autoLoop.ensureRealtimeSession();
+    autoLoop.reconnectAutoSync();
+    await autoLoop.connect();
 
-    expect(autoLoop.isActive()).toBe(true);
+    expect(autoLoop.active()).toBe(true);
     expect(sessions).toHaveLength(2);
     expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
     expect(onTerminalStop).not.toHaveBeenCalled();
@@ -390,7 +391,7 @@ describe("SyncAutoLoop lifecycle", () => {
     const pulled = createDeferred<void>();
     const onPull = vi.fn(() => pulled.promise);
     const { autoLoop, callbacks, onTerminalStop, onError } = createLoop({ onPull });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const sync = autoLoop.syncNow();
     await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
     const error = new SyncRealtimeError("sync_paused", "paused for repair");
@@ -407,16 +408,16 @@ describe("SyncAutoLoop lifecycle", () => {
     const onPush = vi.fn(() => pushed.promise);
     const context = createLoop({ onPush });
     const { autoLoop } = context;
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const sync = autoLoop.syncNow();
     await vi.waitFor(() => expect(onPush).toHaveBeenCalledTimes(1));
-    autoLoop.stop();
-    await autoLoop.start();
+    autoLoop.stopAutoSync();
+    await autoLoop.startAutoSync();
 
     pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
     expect(await sync).toBe(false);
 
-    expect(autoLoop.isActive()).toBe(true);
+    expect(autoLoop.active()).toBe(true);
     expect(context.onError).not.toHaveBeenCalled();
     expect(context.onTerminalStop).not.toHaveBeenCalled();
     expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();

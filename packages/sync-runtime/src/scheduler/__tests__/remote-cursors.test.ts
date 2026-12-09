@@ -3,7 +3,7 @@ import { describe, expect, vi } from "vitest";
 import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../../realtime-contracts";
 import { createRealtimeClient, createToken, it } from "./helpers";
 
-describe("SyncAutoLoop remote cursors", () => {
+describe("SyncRuntime remote cursors", () => {
   it("stops without reconnecting when the local cursor is ahead of the server", async ({ store, sync }) => {
     useTestTimers();
     await store.setCursor(10);
@@ -12,7 +12,7 @@ describe("SyncAutoLoop remote cursors", () => {
     const openSession = vi.fn(createRealtimeClient(undefined, undefined, 9).openSession);
     const autoLoop = sync.create({ realtimeClient: { openSession }, reconnectDelayMs: 100, onError });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(openSession).toHaveBeenCalledTimes(1);
@@ -44,7 +44,7 @@ describe("SyncAutoLoop remote cursors", () => {
       onTerminalStop,
     });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(openSession).toHaveBeenCalledTimes(1);
@@ -71,7 +71,7 @@ describe("SyncAutoLoop remote cursors", () => {
       onTerminalStop,
     });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.requestPull();
     await vi.advanceTimersByTimeAsync(1_000);
 
@@ -85,7 +85,7 @@ describe("SyncAutoLoop remote cursors", () => {
   it("pulls when the realtime socket reports cursor advancement", async ({ sync }) => {
     const autoLoop = sync.create();
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     sync.callbacks[0]?.onCursorAdvanced(12);
     await vi.waitFor(() => expect(sync.onPull).toHaveBeenCalled());
 

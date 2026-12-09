@@ -1,3 +1,4 @@
+import { pushNow } from "../../test-support/scheduler";
 import { testScan, testPull, testPush } from "../../test-support/operations";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { DEFAULT_SYNC_FILE_RULES, shouldSyncPath } from "../../rules/policy";
@@ -61,19 +62,19 @@ function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) 
 async function expectRulesRetry(
   push: ReturnType<typeof testPush>,
   realtime: ReturnType<typeof session>,
-  prepare?: (runtime: ReturnType<typeof push.openLoop>["schedule"]) => void,
+  prepare?: (runtime: ReturnType<typeof push.openLoop>) => void,
 ) {
   const onError = vi.fn();
   const onRetryScheduled = vi.fn();
   const loop = push.openLoop(realtime, { onError, onRetryScheduled });
   try {
-    prepare?.(loop.schedule);
-    await loop.start();
-    await loop.pushNow();
+    prepare?.(loop);
+    await loop.startAutoSync();
+    await pushNow(loop);
     expect(onRetryScheduled).toHaveBeenCalledOnce();
     expect(onError).not.toHaveBeenCalled();
   } finally {
-    await loop.schedule.dispose();
+    await loop.dispose();
   }
 }
 
@@ -135,22 +136,22 @@ describe("device file selection", () => {
     const loop = push().openLoop(realtime, { onError });
     uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, _log, beforeRequest) => {
       beforeRequest!();
-      loop.schedule.detachStore();
-      loop.schedule.setStore(store);
+      loop.detachStore();
+      loop.setStore(store);
       if (phase === "HTTP retry") {
         expect(beforeRequest).toThrow("Sync store changed during push.");
         beforeRequest!();
       }
     });
     try {
-      await loop.start();
-      await loop.pushNow();
+      await loop.startAutoSync();
+      await pushNow(loop);
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during push."));
       expect(send).not.toHaveBeenCalled();
       expect(await store.listDirtyEntries()).toEqual(pending);
       expect(await store.getCursor()).toBe(0);
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
   });
 
@@ -161,8 +162,8 @@ describe("device file selection", () => {
     const loop = pull().openLoop(session(1, [remote]), { onError });
     download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
       beforeRequest!();
-      loop.schedule.detachStore();
-      loop.schedule.setStore(store);
+      loop.detachStore();
+      loop.setStore(store);
       if (phase === "HTTP retry") {
         expect(beforeRequest).toThrow("Sync store changed during pull.");
         beforeRequest!();
@@ -170,13 +171,13 @@ describe("device file selection", () => {
       return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
     });
     try {
-      await loop.start();
+      await loop.startAutoSync();
       await loop.requestPull();
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during pull."));
       expect(vault.text("note.md")).toBeNull();
       expect(await store.getCursor()).toBe(0);
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
   });
 
@@ -326,7 +327,7 @@ describe("device file selection", () => {
     download.mockImplementationOnce(async (_vaultId, blobId, _log, beforeRequest) => {
       beforeRequest!();
       fileRules.includePdf = false;
-      loop.schedule.invalidateDeviceFileRules();
+      loop.invalidateDeviceFileRules();
       if (phase === "HTTP retry") {
         expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
         beforeRequest!();
@@ -338,20 +339,20 @@ describe("device file selection", () => {
     const onRetryScheduled = vi.fn();
     const loop = service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
     try {
-      await loop.start();
+      await loop.startAutoSync();
       await loop.requestPull();
       expect(onRetryScheduled).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
       expect(vault.text("paper.pdf")).toBeNull();
       expect(await store.getCursor()).toBe(0);
       await vi.advanceTimersToNextTimerAsync();
-      await loop.waitForInFlightDrain();
+      await loop.waitSync();
       expect(download).toHaveBeenCalledTimes(1);
       expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
       expect(await store.getCursor()).toBe(1);
       expect(onError).not.toHaveBeenCalled();
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
   });
 
@@ -387,19 +388,19 @@ describe("device file selection", () => {
     const pdf = await commit("paper.pdf", "x", 1, 1, "doc");
     const onError = vi.fn();
     const loop = service.openLoop(session(1, [pdf], [], [], [pdf]), { onError });
-    loop.schedule.invalidateDeviceFileRules();
+    loop.invalidateDeviceFileRules();
     try {
-      await loop.start();
+      await loop.startAutoSync();
       await loop.requestPull();
       await loop.requestPull();
       expect(list).toHaveBeenCalledTimes(1);
       fileRules.includePdf = true;
-      loop.schedule.invalidateDeviceFileRules();
+      loop.invalidateDeviceFileRules();
       await loop.requestPull();
       expect(await store.deferredFiles.list()).toEqual([]);
       expect(onError).not.toHaveBeenCalled();
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
   });
 });

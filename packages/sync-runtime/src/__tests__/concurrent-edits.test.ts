@@ -1,3 +1,4 @@
+import { pushNow } from "../test-support/scheduler";
 import { testScan, testPull, type PullDeps, testPush } from "../test-support/operations";
 import { decodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -689,19 +690,19 @@ describe("local edits overlapping remote sync", () => {
     const loop = push.openLoop(session, { onError });
     const newer = "Title\n\nnewest local line\n";
     try {
-      await loop.start();
-      const pushing = loop.pushNow();
+      await loop.startAutoSync();
+      const pushing = pushNow(loop);
       try {
         await sent.promise;
         await test.recordEdit(newer);
-        loop.stop();
+        loop.stopAutoSync();
       } finally {
         release.resolve();
         await pushing;
       }
       expect(onError).not.toHaveBeenCalled();
     } finally {
-      await loop.schedule.dispose();
+      await loop.dispose();
     }
     const pending = await test.store.getDirtyEntryMutation("note");
     expect(pending).toMatchObject({ baseRevision: 3, hash: await hashText(newer) });

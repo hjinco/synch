@@ -11,7 +11,7 @@ import {
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
-describe("SyncAutoLoop retry flow", () => {
+describe("SyncRuntime retry flow", () => {
   it.for(["close", "error then close"])("reconnects once after %s", async (reason, { sync }) => {
     useTestTimers();
 
@@ -26,7 +26,7 @@ describe("SyncAutoLoop retry flow", () => {
       },
     });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     expect(sync.callbacks).toHaveLength(1);
 
     if (reason === "error then close") {
@@ -50,7 +50,7 @@ describe("SyncAutoLoop retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
 
     sync.callbacks[0]?.onClose({ code: 4403, reason: "vault deleted" });
     await vi.advanceTimersByTimeAsync(1_000);
@@ -69,7 +69,7 @@ describe("SyncAutoLoop retry flow", () => {
     const onRemoteVaultUnavailable = vi.fn();
     const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
 
     sync.callbacks[0]?.onClose({
       code: 0,
@@ -99,24 +99,24 @@ describe("SyncAutoLoop retry flow", () => {
         onTerminalStop,
       });
 
-      await autoLoop.start();
+      await autoLoop.startAutoSync();
 
       callbacks[0]?.onClose({ code, reason: "sync paused for vault repair" });
       await vi.advanceTimersByTimeAsync(300_000);
 
       expect(callbacks).toHaveLength(1);
-      expect(autoLoop.isActive()).toBe(false);
+      expect(autoLoop.active()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
         type: "sync_paused",
         error: expect.any(Error),
       });
 
       // An explicit restart is still possible after the operator resumes the vault.
-      await autoLoop.start();
+      await autoLoop.startAutoSync();
       expect(callbacks).toHaveLength(2);
       expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
 
-      autoLoop.stop();
+      autoLoop.stopAutoSync();
       await store.close();
     },
   );
@@ -140,7 +140,7 @@ describe("SyncAutoLoop retry flow", () => {
       onIdle,
     });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     onIdle.mockClear();
     autoLoop.notifyLocalChange();
 
@@ -172,7 +172,7 @@ describe("SyncAutoLoop retry flow", () => {
       reconnectDelayMs: 3_000,
     });
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.requestPull();
     autoLoop.notifyLocalChange();
 
@@ -209,13 +209,13 @@ describe("server pause terminal handling", () => {
       onTerminalStop,
       onRemoteVaultUnavailable,
     });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     await vi.advanceTimersByTimeAsync(300_000);
-    await autoLoop.resumeConnection();
+    await autoLoop.resumeAutoSyncConnection();
     expect(getSyncToken).toHaveBeenCalledTimes(1);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
-    expect(autoLoop.isActive()).toBe(false);
+    expect(autoLoop.active()).toBe(false);
     await store.close();
   });
 
@@ -231,7 +231,7 @@ describe("server pause terminal handling", () => {
       onTerminalStop,
       onError,
     });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     autoLoop.notifyLocalChange();
     callbacks[0].onError(new SyncRealtimeError("sync_paused", "paused"));
     callbacks[0].onClose({ code: 1013, reason: "sync paused for vault repair" });
@@ -260,13 +260,13 @@ describe("server pause terminal handling", () => {
     });
     const onTerminalStop = vi.fn();
     const autoLoop = createAutoLoop(store, { onPush, onPull, onTerminalStop });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     expect(await autoLoop.syncNow()).toBe(false);
     const calls = [onPush.mock.calls.length, onPull.mock.calls.length];
     await vi.advanceTimersByTimeAsync(300_000);
     expect([onPush.mock.calls.length, onPull.mock.calls.length]).toEqual(calls);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
-    expect(autoLoop.isActive()).toBe(false);
+    expect(autoLoop.active()).toBe(false);
     expect(await store.getDirtyEntryMutation("note")).toEqual(mutation);
     await store.close();
   });

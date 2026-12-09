@@ -6,7 +6,7 @@ import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-st
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
-import { createAutoLoop, createRealtimeClient } from "../../test-support/scheduler";
+import { createAutoLoop, createRealtimeClient, pushNow } from "../../test-support/scheduler";
 import { createPushSession, createToken, TEST_VAULT_KEY } from "./helpers";
 import { replaceDirtyEntry } from "../../test-support/entries";
 
@@ -60,15 +60,15 @@ describe("continuous push", () => {
       onError: error => { errors.push(error); },
     });
     try {
-      await loop.start();
-      await loop.pushNow();
+      await loop.startAutoSync();
+      await pushNow(loop);
       expect(errors).toEqual([]);
       expect(batches.some(batch => batch.length > 1)).toBe(true);
       expect(batches.flat().sort()).toEqual(["entry-0", "entry-1", "entry-2"]);
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(await store.getCursor()).toBe(end);
     } finally {
-      loop.stop();
+      loop.stopAutoSync();
       await deps.contentRuntime.dispose();
       await store.close();
     }
@@ -98,21 +98,21 @@ describe("continuous push", () => {
       pushDeps: { ...deps, blobClient: { async uploadBlob() {} } },
     });
     try {
-      await loop.start();
-      await loop.pushNow();
+      await loop.startAutoSync();
+      await pushNow(loop);
       expect(requests).toEqual([undefined, ["entry-0"]]);
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
       const pending = await store.getDirtyEntryMutation("entry-0");
       if (!pending) throw new Error("Missing pending edit");
       await replaceDirtyEntry(store, { ...pending, mutationId: "newer-edit" });
       await vi.advanceTimersByTimeAsync(1_000);
-      await loop.waitForInFlightDrain();
+      await loop.waitSync();
       expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
       expect(await store.getDirtyEntryMutation("entry-0")).toMatchObject({
         mutationId: "newer-edit", baseRevision: pending.baseRevision,
       });
     } finally {
-      loop.stop();
+      loop.stopAutoSync();
       await store.close();
     }
   });
@@ -132,16 +132,16 @@ describe("continuous push", () => {
       onTerminalStop,
     });
     try {
-      await loop.start();
+      await loop.startAutoSync();
       expect(await loop.syncNow()).toBe(false);
-      expect(loop.isActive()).toBe(false);
+      expect(loop.active()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
       expect(uploadBlob).toHaveBeenCalledTimes(2);
       const pending = await store.listDirtyEntries();
       expect(pending.map(m => m.entryId)).toEqual(["entry-0", "entry-1"]);
       expect(pending.every(m => !m.blockedReason)).toBe(true);
     } finally {
-      loop.stop();
+      loop.stopAutoSync();
       await store.close();
     }
   });
@@ -179,14 +179,14 @@ describe("continuous push", () => {
           pulled = true;
         },
       });
-      await loop.start();
+      await loop.startAutoSync();
       loop.notifyLocalChange();
-      loop.flushDebouncedPush();
-      const drain = loop.waitForInFlightDrain();
+      loop.flushPush();
+      const drain = loop.waitSync();
       try {
         await vi.waitFor(() => expect(started).toBe(12));
         if (action === "pull") loop.requestPull();
-        else loop.stop();
+        else loop.stopAutoSync();
         expect(pulled).toBe(false);
         uploads.resolve();
         await drain;
@@ -195,7 +195,7 @@ describe("continuous push", () => {
         expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 113);
       } finally {
         uploads.resolve();
-        loop.stop();
+        loop.stopAutoSync();
         await drain;
         await store.close();
       }

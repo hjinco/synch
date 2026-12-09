@@ -1,4 +1,4 @@
-import { createAutoLoop } from "../../test-support/scheduler";
+import { createAutoLoop, pushNow } from "../../test-support/scheduler";
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
@@ -45,7 +45,6 @@ async function fixture(failCommit: boolean) {
       errors.push(error);
     },
     pushDeps: {
-      getSyncStore: () => store,
       getRemoteVaultKey: () => TEST_VAULT_KEY,
       getSyncToken: async () => createToken(),
       contentRuntime: runtime,
@@ -70,12 +69,12 @@ async function fixture(failCommit: boolean) {
     },
   });
   async function push() {
-    await loop.start();
-    await loop.pushNow();
+    await loop.startAutoSync();
+    await pushNow(loop);
     return errors;
   }
   async function dispose() {
-    loop.stop();
+    loop.stopAutoSync();
     await runtime.dispose();
     await store.close();
   }

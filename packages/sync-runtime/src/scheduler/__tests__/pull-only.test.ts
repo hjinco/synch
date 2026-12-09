@@ -4,7 +4,7 @@ import type { SyncRealtimeCallbacks } from "../../realtime-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
-describe("SyncAutoLoop pull-only", () => {
+describe("SyncRuntime pull-only", () => {
   it.each(["success", "failure"])(
     "excludes other sessions until a pull-only %s completes",
     async (outcome) => {
@@ -23,21 +23,21 @@ describe("SyncAutoLoop pull-only", () => {
       const result = pull.catch((error: unknown) => error);
       try {
         await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
-        expect(autoLoop.hasInFlightWork()).toBe(true);
-        await expect(autoLoop.start()).rejects.toThrow("pull-only session");
-        await expect(autoLoop.detachLocalVault()).rejects.toThrow("pull-only session");
+        expect(autoLoop.hasInFlightSyncWork()).toBe(true);
+        await expect(autoLoop.startAutoSync()).rejects.toThrow("pull-only session");
+        await expect(autoLoop.detachLocalVaultFromServer()).rejects.toThrow("pull-only session");
         await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("pull-only session");
         expect(openSession).toHaveBeenCalledTimes(1);
         finish();
         if (outcome === "failure") expect(await result).toEqual(new Error("pull failed"));
         else expect(await result).toBeUndefined();
-        expect(autoLoop.hasInFlightWork()).toBe(false);
-        expect(await autoLoop.start()).toBe(true);
+        expect(autoLoop.hasInFlightSyncWork()).toBe(false);
+        expect(await autoLoop.startAutoSync()).toBe(true);
         expect(openSession).toHaveBeenCalledTimes(2);
       } finally {
         finish();
         await result;
-        autoLoop.stop();
+        autoLoop.stopAutoSync();
         await store.close();
       }
     },
@@ -76,7 +76,7 @@ describe("SyncAutoLoop pull-only", () => {
   it("refuses to run alongside the auto-sync loop", async ({ sync }) => {
     const autoLoop = sync.create();
 
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     await expect(autoLoop.pullOnlyOnce()).rejects.toThrow(
       "requires the auto-sync loop and all in-flight sync work to be stopped",
     );

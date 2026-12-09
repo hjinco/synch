@@ -4,7 +4,7 @@ import type { SyncStore } from "../store/ports";
 import { wasmPath } from "../rules/wasm-path";
 import type { EventSource, LocalChangeEvent } from "../host/local";
 import type { ChangedFile } from "../host/local";
-import { testSessionRuntime } from "./platform";
+import { attachTestStore, testSessionRuntime } from "./platform";
 
 export interface LocalEventDeps extends EventDeps {
   getSyncStore(): SyncStore | null;
@@ -16,9 +16,7 @@ export interface LocalEventDeps extends EventDeps {
 export function testEvents(deps: LocalEventDeps) {
   const ops = testSessionRuntime();
   const send = async (event: LocalChangeEvent) => {
-    const store = deps.getSyncStore();
-    if (!store) throw new Error("Sync store is not initialized.");
-    ops.setStore(store);
+    attachTestStore(ops, deps.getSyncStore());
     const source: EventSource = {
       path: wasmPath,
       localOnly: !!deps.requireLocalStateForDelete,

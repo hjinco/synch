@@ -32,7 +32,7 @@ function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession,
     onError,
   });
   cleanups.push(async () => {
-    autoLoop.stop();
+    autoLoop.stopAutoSync();
     await store.close();
   });
   return {
@@ -46,11 +46,11 @@ function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession,
   };
 }
 
-describe("SyncAutoLoop subscriptions", () => {
+describe("SyncRuntime subscriptions", () => {
   it("forwards the selection to the live socket when presence is available", async () => {
     const { autoLoop, sessions, callbacks } = createSubscriptionsTest();
     autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const selection = { anchor: { line: 1, ch: 2 }, head: { line: 3, ch: 4 } };
     callbacks[0]!.onPresenceAvailabilityChanged(true);
     autoLoop.updatePresence("entry-1", selection);
@@ -65,7 +65,7 @@ describe("SyncAutoLoop subscriptions", () => {
     onStorageStatusChange.mockImplementationOnce(() => {
       autoLoop.setPresenceWatchEntryIds(["new"]);
     });
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     expect(sessions[0]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["new"]);
   });
 
@@ -77,7 +77,7 @@ describe("SyncAutoLoop subscriptions", () => {
     autoLoop.setStorageStatusWatching(true);
     autoLoop.setPresenceWatchEntryIds(["entry-1"]);
     autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     expect(sessions[0]!.watchPresence).not.toHaveBeenCalled();
 
     callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
@@ -86,7 +86,7 @@ describe("SyncAutoLoop subscriptions", () => {
     expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(1);
     expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
 
-    await autoLoop.resumeConnection();
+    await autoLoop.resumeAutoSyncConnection();
 
     expect(sessions).toHaveLength(2);
     expect(sessions[1]!.watchStorageStatus).toHaveBeenCalledTimes(1);
@@ -102,7 +102,7 @@ describe("SyncAutoLoop subscriptions", () => {
     autoLoop.clearPresence();
     expect(sessions[1]!.clearPresence).toHaveBeenCalledTimes(1);
 
-    autoLoop.stop();
+    autoLoop.stopAutoSync();
     expect(context.onPresenceAvailabilityChanged).toHaveBeenLastCalledWith(false);
     expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(2);
   });
@@ -119,7 +119,7 @@ describe("SyncAutoLoop subscriptions", () => {
       session.watchPresence = watchPresence;
     });
     autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
 
     autoLoop.setPresenceWatching(true);
     autoLoop.setPresenceWatching(true);
@@ -139,14 +139,14 @@ describe("SyncAutoLoop subscriptions", () => {
       session.watchPresence = vi.fn(() => { throw error; });
     });
     autoLoop.setPresenceWatching(true);
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
 
     expect(onError).toHaveBeenCalledExactlyOnceWith(error);
   });
 
   it("only reports policy storage changes while storage watching is enabled", async () => {
     const { autoLoop, sessions, callbacks, onStorageStatusChange } = createSubscriptionsTest();
-    await autoLoop.start();
+    await autoLoop.startAutoSync();
     const policy = { storageLimitBytes: 200, maxFileSizeBytes: 100 };
     const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
     callbacks[0]!.onPolicyUpdated(policy, status);

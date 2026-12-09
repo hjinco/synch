@@ -1,3 +1,4 @@
+import { pushNow } from "../../test-support/scheduler";
 import { onTestFinished } from "vitest";
 import { testPush, testScan, type PushDeps, type ScanDeps } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
@@ -118,15 +119,15 @@ export function pushAcrossReconnects(service: ReturnType<typeof testPush>, sessi
     onRetryScheduled: () => { failure ??= { error: new Error("Unexpected sync retry") }; },
     onTerminalStop: reason => { failure ??= { error: new Error(reason.type) }; },
   });
-  onTestFinished(() => loop.schedule.dispose());
+  onTestFinished(() => loop.dispose());
   return async () => {
     try {
-      await loop.start();
-      await loop.pushNow();
+      await loop.startAutoSync();
+      await pushNow(loop);
       if (failure) throw failure.error;
     } finally {
       failure = undefined;
-      loop.stop();
+      loop.stopAutoSync();
     }
   };
 }

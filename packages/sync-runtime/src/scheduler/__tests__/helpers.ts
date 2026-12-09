@@ -1,10 +1,11 @@
+import type { SyncRuntime } from "../../bindings.js";
 import { vi } from "vitest";
 import { markEntryDirty } from "../../test-support/entries";
 import type { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it as storeTest } from "../../test-support/memory/store-test";
 import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
-import { createAutoLoop, createRealtimeClient, type LoopOptions, type SyncAutoLoop } from "../../test-support/scheduler";
+import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../test-support/scheduler";
 
 export { createAutoLoop, createRealtimeClient, type LoopOptions };
 export { createToken } from "../../test-support/fixtures/sync";
@@ -53,7 +54,7 @@ export function observeSessions(prepare?: (session: SyncRealtimeSession, index: 
 
 function autoSyncFixture(
   store: ReturnType<typeof createTestSyncStore>,
-  onFinish: (loop: SyncAutoLoop) => void,
+  onFinish: (loop: SyncRuntime) => void,
 ) {
   const connection = observeSessions();
   const onPull = vi.fn(async () => {});
@@ -76,11 +77,11 @@ function autoSyncFixture(
 }
 export const it = storeTest.extend<{ sync: ReturnType<typeof autoSyncFixture> }>({
   sync: async ({ store }, use) => {
-    const loops: SyncAutoLoop[] = [];
+    const loops: SyncRuntime[] = [];
     try {
       await use(autoSyncFixture(store, (loop) => loops.push(loop)));
     } finally {
-      for (const loop of loops) loop.stop();
+      for (const loop of loops) loop.stopAutoSync();
     }
   },
 });
