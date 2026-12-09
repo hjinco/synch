@@ -1,5 +1,9 @@
 //! Byte admission is shared by transfers, hashing, recovery and optional caches.
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+
+mod cache;
+use cache::Cache;
+pub use cache::CacheId;
 
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
     let ceiling = if mobile { 128.0 } else { 512.0 } * 1024.0 * 1024.0;
@@ -19,84 +23,109 @@ fn count(bytes: f64) -> Result<f64, &'static str> {
     }
 }
 
-pub struct Budget {
+pub const RETRY_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// W is the waiting caller. K identifies the scope in which V can be reused.
+/// Only active work may wait, and a nonempty queue never coexists with idle bytes.
+pub struct Budget<W, K, V> {
     limit: f64,
     reserved: f64,
     active: usize,
-    waiting: VecDeque<f64>,
+    waiting: VecDeque<(f64, W)>,
+    caches: HashMap<CacheId, Cache<K, V>>,
+    next: u64,
 }
 
-impl Budget {
+impl<W, K: PartialEq, V> Budget<W, K, V> {
     pub fn new(limit: f64) -> Result<Self, &'static str> {
         Ok(Self {
             limit: count(limit)?,
             reserved: 0.0,
             active: 0,
             waiting: VecDeque::new(),
+            caches: HashMap::new(),
+            next: 0,
         })
     }
 
+    pub fn exclusive_size(&self) -> f64 {
+        self.limit + 1.0
+    }
+
     pub fn reserved(&self) -> f64 {
-        self.reserved
+        self.reserved + self.cached_bytes()
     }
 
-    fn admit(&mut self, bytes: f64) -> bool {
-        // One oversized file can run alone, even when its size exceeds the budget.
-        if self.active != 0 && self.reserved + bytes > self.limit {
-            return false;
-        }
-        self.active += 1;
-        self.reserved += bytes;
-        true
+    pub fn pending(&self) -> usize {
+        self.waiting.len()
     }
 
-    pub fn acquire(&mut self, bytes: f64, wait: bool) -> Result<bool, &'static str> {
-        let bytes = count(bytes)?;
-        if self.waiting.is_empty() && self.admit(bytes) {
-            return Ok(true);
-        }
-        if wait {
-            self.waiting.push_back(bytes);
-        }
-        Ok(false)
+    pub fn acquire(
+        &mut self,
+        bytes: f64,
+        waiter: W,
+    ) -> Result<Vec<(W, Reservation)>, &'static str> {
+        self.waiting.push_back((count(bytes)?, waiter));
+        // Only a new head can change admission. Later callers wait behind it.
+        Ok(if self.waiting.len() == 1 {
+            self.drain()
+        } else {
+            Vec::new()
+        })
     }
 
-    pub fn cancel_waiters(&mut self) {
-        self.waiting.clear();
+    pub fn cancel(&mut self) -> Vec<W> {
+        self.caches.clear();
+        self.waiting.drain(..).map(|(_, waiter)| waiter).collect()
     }
 
-    /// Return the number of host promises to wake in FIFO order.
-    fn drain(&mut self) -> usize {
-        let mut admitted = 0;
-        while let Some(&bytes) = self.waiting.front() {
-            if !self.admit(bytes) {
+    fn drain(&mut self) -> Vec<(W, Reservation)> {
+        let mut ready = Vec::new();
+        while let Some(&(bytes, _)) = self.waiting.front() {
+            let fits = self.make_room(bytes);
+            // Even a zero-byte holder prevents exclusive admission.
+            if self.active != 0 && !fits {
                 break;
             }
-            self.waiting.pop_front();
-            admitted += 1;
+            let (_, waiter) = self.waiting.pop_front().unwrap();
+            self.active += 1;
+            self.reserved += bytes;
+            ready.push((
+                waiter,
+                Reservation {
+                    size: bytes,
+                    retained: 0.0,
+                },
+            ));
         }
-        admitted
+        ready
     }
 
-    pub fn resize(&mut self, previous: f64, next: f64) -> Result<usize, &'static str> {
-        let previous = count(previous)?;
-        let next = count(next)?;
-        if self.active == 0 || previous > self.reserved {
-            return Err("Cannot resize an unreserved allocation.");
+    // An admitted operation can grow beyond its estimate without waiting on itself.
+    pub fn retain(&mut self, held: &mut Reservation, bytes: f64) -> Result<(), &'static str> {
+        if !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&bytes) || bytes.fract() != 0.0 {
+            return Err("Invalid retained byte count.");
         }
-        self.reserved += next - previous;
-        Ok(self.drain())
+        held.retained += bytes;
+        if held.retained > held.size {
+            self.reserved += held.retained - held.size;
+            held.size = held.retained;
+            self.make_room(0.0);
+        }
+        Ok(())
     }
 
-    pub fn release(&mut self, bytes: f64) -> Result<usize, &'static str> {
-        let bytes = count(bytes)?;
-        if self.active == 0 || bytes > self.reserved {
-            return Err("Released more bytes than were reserved.");
-        }
+    pub fn release(&mut self, held: Reservation) -> Vec<(W, Reservation)> {
         self.active -= 1;
-        self.reserved -= bytes;
-        Ok(self.drain())
+        self.reserved -= held.size;
+        self.drain()
     }
+}
+
+#[must_use = "release the reservation when the last consumer finishes"]
+pub struct Reservation {
+    size: f64,
+    retained: f64,
 }
 
 pub const FILE_CHUNK_BYTES: u32 = 4 * 1024 * 1024;
@@ -105,54 +134,8 @@ pub fn should_stream(size: f64) -> bool {
     size > f64::from(FILE_CHUNK_BYTES)
 }
 
-/// An admitted operation may grow without waiting on its own buffers.
-/// Keep its original estimate until the retained inputs exceed it.
-pub struct Reservation {
-    size: Option<f64>,
-    retained: f64,
-}
-
-impl Reservation {
-    pub fn new(size: f64) -> Self {
-        Self {
-            size: Some(size),
-            retained: 0.0,
-        }
-    }
-
-    pub fn retain(&mut self, bytes: f64) -> Result<Option<(f64, f64)>, &'static str> {
-        let size = self
-            .size
-            .as_mut()
-            .ok_or("Content reservation was released.")?;
-        if !(0.0..=crate::MAX_SAFE_INTEGER as f64).contains(&bytes) || bytes.fract() != 0.0 {
-            return Err("Invalid retained byte count.");
-        }
-        self.retained += bytes;
-        if self.retained <= *size {
-            return Ok(None);
-        }
-        let previous = std::mem::replace(size, self.retained);
-        Ok(Some((previous, self.retained)))
-    }
-
-    pub fn release(&mut self) -> Option<f64> {
-        self.size.take()
-    }
-}
-
-/// Recheck admission after every asynchronous release. One eviction may
-/// unblock all waiting work, and new cache entries can arrive while waiting.
-pub async fn reclaim<E, F: std::future::Future<Output = Result<(), E>>>(
-    waiting: impl Fn() -> bool,
-    mut take_oldest: impl FnMut() -> Result<Option<F>, E>,
-) -> Result<(), E> {
-    while waiting() {
-        let Some(release) = take_oldest()? else { break };
-        release.await?;
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod budget_tests;
 
 #[cfg(test)]
 mod tests {
@@ -163,17 +146,5 @@ mod tests {
         let chunk = f64::from(FILE_CHUNK_BYTES);
         assert!(!should_stream(chunk));
         assert!(should_stream(chunk + 1.0));
-    }
-
-    #[test]
-    fn reservations_grow_only_beyond_the_estimate_and_release_once() {
-        let mut held = Reservation::new(10.0);
-        assert_eq!(held.retain(7.0), Ok(None));
-        assert!(held.retain(f64::NAN).is_err());
-        assert!(held.retain(0.5).is_err());
-        assert_eq!(held.retain(4.0), Ok(Some((10.0, 11.0))));
-        assert_eq!(held.release(), Some(11.0));
-        assert_eq!(held.release(), None);
-        assert!(held.retain(1.0).is_err());
     }
 }

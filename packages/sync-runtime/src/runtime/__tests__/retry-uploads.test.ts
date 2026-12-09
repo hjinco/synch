@@ -2,7 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { BytesInFlightBudget } from "../../content/bytes-in-flight";
+import { createBytesInFlightBudget } from "../../content/content-runtime";
 import { createSyncCryptoContext, encryptedSyncBlobSize } from "../../crypto/crypto";
 import { testEvents } from "../../test-support/events";
 import { queueMutation } from "../../test-support/fixtures/sync";
@@ -45,6 +45,34 @@ describe("Push retry uploads", () => {
     await store.close();
   });
 
+  it("reclaims ciphertext across a shared budget and releases only the closing runtime's cache", async ({ store }) => {
+    const { bytes } = await arrangePendingUpsert(store);
+    const budget = createBytesInFlightBudget(4096);
+    const first = createTestContentRuntime({ byteBudget: budget });
+    const second = createTestContentRuntime({ byteBudget: budget });
+    const size = encryptedSyncBlobSize(bytes.length);
+    for (const contentRuntime of [first, second]) {
+      const service = createPushService(store, {
+        contentRuntime,
+        fileReader: { readBytes: async () => bytes },
+        blobClient: { uploadBlob: async () => {} },
+      });
+      await expect(service.pushNow(createPushSession(async () => { throw new Error("offline"); })))
+        .rejects.toThrow("offline");
+    }
+    expect(budget.bytesInFlight).toBe(2 * size);
+    await first.dispose();
+    expect(budget.bytesInFlight).toBe(size);
+    const third = createTestContentRuntime({ byteBudget: budget });
+    const exclusive = await third.reserveExclusive();
+    expect(budget.bytesInFlight).toBe(4097);
+    exclusive.release();
+    expect(budget.bytesInFlight).toBe(0);
+    await third.dispose();
+    await second.dispose();
+    expect(budget.bytesInFlight).toBe(0);
+  });
+
   it("regenerates a decryptable Markdown base after eviction without uploading again", async ({ store }) => {
     const { bytes, blobId } = await arrangePendingUpsert(store);
     const runtime = createTestContentRuntime();
@@ -72,7 +100,7 @@ describe("Push retry uploads", () => {
     const { bytes, blobId } = await arrangePendingUpsert(store, {
       entryId: "binary", mutationId: "edit", blobId: "binary-blob", path: "file.bin", body: "data",
     });
-    const budget = new BytesInFlightBudget();
+    const budget = createBytesInFlightBudget();
     const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(new Error("upload failed"));
     const service = createPushService(store, {
       contentRuntime: createTestContentRuntime({ byteBudget: budget }),

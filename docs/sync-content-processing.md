@@ -85,7 +85,7 @@ the returned `HashedBytes.bytes` value.
 
 ## File size, storage and working memory
 
-[Content size calculations](../packages/sync-runtime/src/content-storage/sizes.ts)
+[Content size calculations](../crates/sync-runtime/src/crypto.rs)
 keep three byte counts separate. For a 64-byte file with the current v2 envelope,
 the portable reader uses the following values.
 
@@ -102,9 +102,9 @@ receipt. A known zero-length file still has an authenticated envelope.
 
 ## Byte-based backpressure
 
-`BytesInFlightBudget` in
-packages/sync-runtime/src/content/bytes-in-flight.ts uses a weighted
-reservation rather than a task count.
+The [Rust byte budget](../crates/sync-runtime/src/memory.rs) queues each
+request with its estimated size. The caller releases the reservation after
+the last consumer finishes.
 
 - The default is 512 MiB. Obsidian uses up to 20% of reported RAM on desktop
   and 10% on mobile, capped at 512 MiB and 128 MiB respectively. When RAM is
@@ -117,6 +117,10 @@ reservation rather than a task count.
 - Reservations are released in `finally`, including reader and hash errors.
 - The queue admits requests in arrival order. An oversized waiter can
   therefore delay smaller files.
+- Each upload binding can retain up to 8 MiB of ciphertext for retries.
+  These bytes count against the shared budget. When active work needs space,
+  Rust drops the oldest cached entries across bindings until the request fits
+  or the caches are empty. A cache insertion never waits for space.
 
 ## Operation flows
 
@@ -129,7 +133,7 @@ Other hosts use whole-file reads.
 
 ### Push
 
-[Upload staging](../packages/sync-runtime/src/content-storage/stage.ts)
+[Upload staging](../crates/sync-runtime/src/push/payload.rs)
 reserves memory before push starts watching for local state changes. Push
 chooses whether it needs a Markdown merge base and passes that decision to
 staging. A retry verifies the current file even when the server already has
@@ -146,7 +150,7 @@ reservations can be released.
 ### Pull
 
 Pull, history preview and configuration restore use the same
-[verified download](../packages/sync-runtime/src/content-storage/read.ts).
+[verified download](../crates/sync-runtime/src/pull/payload.rs).
 Recovery decrypts journal or cached bytes locally and uses the same hash check.
 The caller decides whether to retain ciphertext after decryption.
 
@@ -184,6 +188,8 @@ The behavior is covered by:
 - `packages/sync-runtime/src/content/native-files.test.ts`
 - `packages/sync-runtime/src/content/sha256-worker-pool.test.ts`
 - `packages/sync-runtime/src/content/bytes-in-flight.test.ts`
+- `crates/sync-runtime/src/memory/budget_tests.rs`
+- `packages/sync-runtime/src/runtime/__tests__/retry-uploads.test.ts`
 
 Useful verification commands are:
 

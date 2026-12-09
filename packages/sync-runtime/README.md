@@ -26,6 +26,11 @@ needs to inspect, such as text for a merge. Batch metadata and account for
 copies in the [memory budget](../../docs/sync-memory-safety.md).
 Both platforms use the same encrypted wire format and local recovery rules.
 
+Rust owns the reservation queue and the upload retry cache. Cached ciphertext
+stays in JavaScript through a `Uint8Array` handle. To share a budget, pass the
+same `createBytesInFlightBudget()` result to each content runtime and dispose
+it after all borrowers finish. Release each reservation in `finally`.
+
 ## Native CLI
 
 When porting the CLI to Rust, implement the

@@ -2,7 +2,7 @@ import { wasmRuntime } from "../wasm";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
-import { PushBlobRetryCache } from "../content-storage/retry-cache";
+import type { RetryCache } from "../bindings.js";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import { hashNativeFile } from "../content/native-files";
 import { createSyncCryptoContext, type SyncCryptoContext } from "../crypto/crypto";
@@ -65,7 +65,7 @@ interface Run extends PushDeps {
   vaultId: string;
   crypto: SyncCryptoContext;
   session: Pick<SyncRealtimeSession, "commitMutations">;
-  blobRetryCache: PushBlobRetryCache;
+  blobRetryCache: RetryCache;
   assertUploadAllowed: (path: string) => void;
 }
 
@@ -93,8 +93,6 @@ function uploadHost(deps: Run) {
         throw error;
       }
     },
-    retained: (blobId: string, encryptedMetadata: string) => deps.blobRetryCache.get({ blobId, encryptedMetadata }, vaultId),
-    retainBlob: (blobId: string, encryptedMetadata: string, bytes: Uint8Array) => deps.blobRetryCache.put({ blobId, encryptedMetadata }, vaultId, bytes),
   };
 }
 
@@ -130,7 +128,7 @@ function createPushIO(deps: Run) {
     fold: foldVaultPath,
     allowed: deps.assertUploadAllowed,
     send: async (payload: CommitPayload[]) => (await session.commitMutations(payload)).results,
-    forget: (id: string) => deps.blobRetryCache.delete(id),
+    cache: () => deps.blobRetryCache.share(deps.vaultId),
     rejection: (code: string, message: string) => new SyncRealtimeError(code, message),
     exists: (path: string) => writer().exists(path),
     async writeCopy(from: string, to: string) {
@@ -165,7 +163,7 @@ export interface PushDeps extends FileSyncCallbacks, SyncContentRuntimeDeps {
 }
 
 export function bindPush(deps: PushDeps) {
-  const blobRetryCache = new PushBlobRetryCache(deps.contentRuntime);
+  const blobRetryCache = deps.contentRuntime.createRetryCache();
 
   return function preparePush(
     session: Pick<SyncRealtimeSession, "commitMutations" | "maxFileSizeBytes">,

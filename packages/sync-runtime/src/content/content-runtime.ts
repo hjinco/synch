@@ -4,22 +4,13 @@ import {
   type HashedBytes,
   type SyncContentHasher,
 } from "./content";
-import {
-  BytesInFlightBudget,
-  type BytesInFlightBudgetLike,
-} from "./bytes-in-flight";
+import type { ByteBudget, ContentReservation, RetryCache } from "../bindings.js";
 import { createSha256ContentHasher as createDefaultSha256ContentHasher } from "./sha256-worker-pool";
 
-export interface ContentReservation {
-  release(): void;
-  /** Charge another group input against the estimate, growing without waiting. */
-  retain(bytes: number): void;
-}
+export type { ContentReservation } from "../bindings.js";
 
-/** Optional cached content can be discarded to admit active work. */
-export interface IdleContent {
-  reclaim(): Promise<void>;
-  dispose(): Promise<void>;
+export function createBytesInFlightBudget(limit?: number): ByteBudget {
+  return new (wasmRuntime().ByteBudget)(limit);
 }
 
 export interface SyncContentRuntimeDeps {
@@ -30,7 +21,7 @@ export interface SyncContentRuntimeDeps {
 export interface SyncContentRuntimeOptions {
   nativeFiles?: NativeFileAccess | (() => Promise<NativeFileAccess>);
   hasher?: SyncContentHasher;
-  byteBudget?: BytesInFlightBudgetLike;
+  byteBudget?: ByteBudget;
   maxBytesInFlight?: number;
 }
 
@@ -42,19 +33,18 @@ export interface SyncContentRuntimeOptions {
 export class SyncContentRuntime {
   private readonly nativeFiles: SyncContentRuntimeOptions["nativeFiles"];
   private readonly hasher: SyncContentHasher;
-  private readonly byteBudget: BytesInFlightBudgetLike;
+  private readonly byteBudget: ByteBudget;
   private readonly ownsHasher: boolean;
   private readonly ownsByteBudget: boolean;
   private disposed = false;
-  private readonly reclaimable = new Set<IdleContent>();
-  private reclaiming: Promise<void> | undefined;
+  private readonly caches = new Set<RetryCache>();
 
   constructor(options: SyncContentRuntimeOptions = {}) {
     this.ownsHasher = !options.hasher;
     this.ownsByteBudget = !options.byteBudget;
     this.nativeFiles = options.nativeFiles;
     this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
-    this.byteBudget = options.byteBudget ?? new BytesInFlightBudget(options.maxBytesInFlight);
+    this.byteBudget = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
   }
 
   get hasWaitingReservations(): boolean {
@@ -62,47 +52,21 @@ export class SyncContentRuntime {
   }
 
   /** Reserves caller-estimated bytes; this is not a process heap measurement. */
-  async reserve(size: number): Promise<ContentReservation> {
-    const admitted = this.byteBudget.acquire(size);
-    this.reclaimIdleContent();
-    await admitted;
-    return this.ownReservation(size);
+  reserve(size: number): Promise<ContentReservation> {
+    return this.byteBudget.reserve(size);
   }
 
   /** Unknown-size journals use oversized admission until recovery releases all buffers. */
   reserveExclusive(): Promise<ContentReservation> {
-    return this.reserve(this.byteBudget.maxBytes + 1);
+    return this.byteBudget.reserveExclusive();
   }
 
-  /** Optional caches must never wait while holding an input. */
-  tryReserve(size: number): ContentReservation | null {
-    return this.byteBudget.tryAcquire(size) ? this.ownReservation(size) : null;
-  }
-
-  registerIdleContent(content: IdleContent): void {
-    this.reclaimable.add(content);
-    this.reclaimIdleContent();
-  }
-
-  unregisterIdleContent(content: IdleContent): void {
-    this.reclaimable.delete(content);
-  }
-
-  private ownReservation(size: number): ContentReservation {
-    const allocation = new (wasmRuntime().ContentReservation)(size);
-    const budget = this.byteBudget;
-    return {
-      retain: bytes => allocation.retain(budget, bytes),
-      release: () => allocation.release(budget),
-    };
-  }
-
-  private reclaimIdleContent(): void {
-    if (this.reclaiming || this.disposed || !this.reclaimable.size || !this.hasWaitingReservations) return;
-    this.reclaiming = wasmRuntime().reclaimIdle(this.byteBudget, this.reclaimable).finally(() => {
-      this.reclaiming = undefined;
-      this.reclaimIdleContent();
-    });
+  /** Each upload binding has a separate cache, even when runtimes borrow the same budget. */
+  createRetryCache(): RetryCache {
+    if (this.disposed) throw new Error("Content runtime is disposed.");
+    const cache = this.byteBudget.createRetryCache();
+    this.caches.add(cache);
+    return cache;
   }
 
   async withReservation<T>(size: number, work: () => Promise<T>): Promise<T> {
@@ -170,11 +134,9 @@ export class SyncContentRuntime {
     }
 
     this.disposed = true;
-    if (this.ownsByteBudget) {
-      this.byteBudget.dispose?.();
-    }
-    await this.reclaiming;
-    await Promise.all([...this.reclaimable].map((entry) => entry.dispose()));
+    for (const cache of this.caches) cache.dispose();
+    this.caches.clear();
+    if (this.ownsByteBudget) this.byteBudget.dispose();
     if (this.ownsHasher) {
       await this.hasher.dispose?.();
     }

@@ -100,7 +100,7 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn send(this: &Io, files: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn forget(this: &Io, id: &str) -> Result<(), JsValue>;
+    fn cache(this: &Io) -> Result<crate::memory::UploadCache, JsValue>;
 }
 
 type FileUpload = Content<JsUploads>;
@@ -423,7 +423,8 @@ impl Commit for Adapter<'_> {
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
         self.runtime.engine.core.uploads.forget(&self.vault, id);
-        self.io().forget(id)
+        self.uploads.context.forget(id);
+        Ok(())
     }
     fn end_transfer(&self, file: &Rc<File>, accepted: bool) -> Result<(), JsValue> {
         use sync_platform::Content as _;
@@ -541,7 +542,7 @@ impl PushWork {
                 let pair = Array::from(&self.open().await?);
                 let cursor = super::exact(&pair.get(0))?;
                 let io: Io = pair.get(1).unchecked_into();
-                let uploads = JsUploads::new(io.uploads(), io.cipher()?);
+                let uploads = JsUploads::new(io.uploads(), io.cipher()?, io.cache()?);
                 Ok((
                     cursor,
                     Adapter {

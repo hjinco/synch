@@ -123,7 +123,7 @@ impl JsRecovery {
     pub fn new(js: RecoveryHost) -> Result<Self, JsValue> {
         Ok(Self {
             cipher: js.cipher()?,
-            tables: js.tables(),
+            context: js.tables(),
             js,
         })
     }
@@ -265,10 +265,10 @@ impl Host for JsRecovery {
         wait(self.js.cache(row)).await.map(drop)
     }
     async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.tables.run(op).await.map(drop)
+        self.context.run(op).await.map(drop)
     }
     async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
-        self.tables.query(query).await
+        self.context.query(query).await
     }
     fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
         self.js.conflict(encode(event)?)

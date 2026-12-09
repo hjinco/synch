@@ -33,20 +33,21 @@ export class BlobTransfers {
 export class ByteBudget {
     free(): void;
     [Symbol.dispose](): void;
-    acquire(bytes: number, wait: boolean): boolean;
-    cancelWaiters(): void;
-    constructor(limit: number);
-    release(bytes: number): number;
-    resize(previous: number, next: number): number;
-    readonly reserved: number;
+    createRetryCache(): RetryCache;
+    dispose(reason?: Error | null): void;
+    constructor(limit?: number | null);
+    reserveExclusive(): Promise<ContentReservation>;
+    reserve(bytes: number): Promise<ContentReservation>;
+    readonly bytesInFlight: number;
+    readonly pendingReservations: number;
 }
 
 export class ContentReservation {
+    private constructor();
     free(): void;
     [Symbol.dispose](): void;
-    constructor(size: number);
-    release(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike): void;
-    retain(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike, bytes: number): void;
+    release(): void;
+    retain(bytes: number): void;
 }
 
 export class EntryPlan {
@@ -124,17 +125,12 @@ export class RealtimeSession {
     readonly storageUsedBytes: number;
 }
 
-/**
- * Keep metadata and vault identity as exact JS strings. The host owns the
- * ciphertext buffers and their releasable memory reservations.
- */
 export class RetryCache {
+    private constructor();
     free(): void;
     [Symbol.dispose](): void;
-    insert(id: string, vault: string, metadata: string, size: number): string[] | undefined;
-    matches(id: string, vault: string, metadata: string): boolean;
-    constructor(limit?: number | null);
-    remove(id: string): void;
+    dispose(): void;
+    share(vault: string): UploadCache;
 }
 
 export class StateCoordinator {
@@ -238,6 +234,12 @@ export class SyncRuntime {
     readonly watchingStorage: boolean;
 }
 
+export class UploadCache {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+}
+
 /**
  * Names a conflict copy beside `path` using the host's local time. `taken`
  * reports whether a candidate is unavailable and may claim it on disk.
@@ -292,8 +294,6 @@ export function observePull(state: StateCoordinator, io: import('./host/local').
 
 export function pathHasHiddenSegment(path: string): boolean;
 
-export function reclaimIdle(budget: import('./content/bytes-in-flight').BytesInFlightBudgetLike, entries: Set<import('./content/content-runtime').IdleContent>): Promise<void>;
-
 export function shouldStream(size: number): boolean;
 
 export function shouldSyncPath(path: string, rules: import('./rules/types').SyncFileRules, dir: string): boolean;
@@ -323,6 +323,7 @@ export interface InitOutput {
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
     readonly __wbg_synccipher_free: (a: number, b: number) => void;
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
+    readonly __wbg_uploadcache_free: (a: number, b: number) => void;
     readonly activities_begin: (a: number, b: number) => number;
     readonly activities_finish: (a: number, b: number) => unknown;
     readonly activities_idle: (a: number) => number;
@@ -333,17 +334,17 @@ export interface InitOutput {
     readonly blobtransfers_download: (a: number, b: unknown) => unknown;
     readonly blobtransfers_new: () => number;
     readonly blobtransfers_upload: (a: number, b: unknown) => unknown;
-    readonly bytebudget_acquire: (a: number, b: number, c: number) => [number, number, number];
-    readonly bytebudget_cancelWaiters: (a: number) => void;
-    readonly bytebudget_new: (a: number) => [number, number, number];
-    readonly bytebudget_release: (a: number, b: number) => [number, number, number];
-    readonly bytebudget_reserved: (a: number) => number;
-    readonly bytebudget_resize: (a: number, b: number, c: number) => [number, number, number];
+    readonly bytebudget_bytesInFlight: (a: number) => number;
+    readonly bytebudget_createRetryCache: (a: number) => [number, number, number];
+    readonly bytebudget_dispose: (a: number, b: number) => void;
+    readonly bytebudget_new: (a: number, b: number) => [number, number, number];
+    readonly bytebudget_pendingReservations: (a: number) => number;
+    readonly bytebudget_reserve: (a: number, b: number) => unknown;
+    readonly bytebudget_reserveExclusive: (a: number) => unknown;
     readonly classifySyncPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly connectVault: (a: unknown, b: unknown) => unknown;
-    readonly contentreservation_new: (a: number) => number;
-    readonly contentreservation_release: (a: number, b: unknown) => [number, number];
-    readonly contentreservation_retain: (a: number, b: unknown, c: number) => [number, number];
+    readonly contentreservation_release: (a: number) => void;
+    readonly contentreservation_retain: (a: number, b: number) => [number, number];
     readonly downloadSucceeded: (a: number) => number;
     readonly encryptedBlobSize: (a: number) => number;
     readonly entryplan_decide: (a: number, b: unknown, c: unknown) => [number, number, number];
@@ -400,11 +401,8 @@ export interface InitOutput {
     readonly realtimesession_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly realtimesession_watchPresence: (a: number, b: number, c: number) => [number, number];
     readonly realtimesession_watchStorageStatus: (a: number) => [number, number];
-    readonly reclaimIdle: (a: unknown, b: unknown) => unknown;
-    readonly retrycache_insert: (a: number, b: number, c: number, d: unknown, e: unknown, f: number) => [number, number];
-    readonly retrycache_matches: (a: number, b: number, c: number, d: unknown, e: unknown) => number;
-    readonly retrycache_new: (a: number, b: number) => number;
-    readonly retrycache_remove: (a: number, b: number, c: number) => void;
+    readonly retrycache_dispose: (a: number) => void;
+    readonly retrycache_share: (a: number, b: unknown) => number;
     readonly shouldStream: (a: number) => number;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
@@ -485,7 +483,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__162: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__159: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

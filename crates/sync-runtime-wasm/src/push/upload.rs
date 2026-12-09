@@ -42,10 +42,6 @@ extern "C" {
         bytes: &Uint8Array,
         transfer: &JsValue,
     ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method)]
-    fn retained(this: &UploadHost, blob_id: &str, metadata: &str) -> Option<Uint8Array>;
-    #[wasm_bindgen(method, js_name = retainBlob)]
-    fn retain_blob(this: &UploadHost, blob_id: &str, metadata: &str, bytes: &Uint8Array);
 
 }
 
@@ -55,14 +51,18 @@ fn text(value: JsValue, what: &str) -> Result<String, JsValue> {
         .ok_or_else(|| Error::new(&format!("Expected {what}")).into())
 }
 
-pub(super) type JsUploads = Platform<UploadHost>;
+pub(super) type JsUploads = Platform<UploadHost, crate::memory::UploadCache>;
 
 impl JsUploads {
-    pub(super) fn new(js: UploadHost, cipher: SyncCipher) -> Self {
+    pub(super) fn new(
+        js: UploadHost,
+        cipher: SyncCipher,
+        cache: crate::memory::UploadCache,
+    ) -> Self {
         Self {
             js,
             cipher,
-            tables: (),
+            context: cache,
         }
     }
 }
@@ -72,7 +72,7 @@ impl Clone for JsUploads {
         Self {
             js: self.js.clone(),
             cipher: self.cipher.share(),
-            tables: (),
+            context: self.context.clone(),
         }
     }
 }
@@ -133,10 +133,10 @@ impl Host for JsUploads {
         Uploaded::rejection(status, &code).ok_or(failure)
     }
     fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
-        self.js.retained(blob_id, metadata).map(JsBytes)
+        self.context.get(blob_id, metadata).map(JsBytes)
     }
     fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &JsBytes) {
-        self.js.retain_blob(blob_id, metadata, &bytes.0)
+        self.context.put(blob_id, metadata, &bytes.0)
     }
 }
 
@@ -154,36 +154,4 @@ pub(super) async fn start_all(transfers: &[JsValue], stage: &str) -> Result<(), 
         }
     }
     first.map_or(Ok(()), Err)
-}
-
-/// Keep metadata and vault identity as exact JS strings. The host owns the
-/// ciphertext buffers and their releasable memory reservations.
-#[wasm_bindgen]
-pub struct RetryCache(
-    sync_runtime::push::retry_cache::RetryCache<(js_sys::JsString, js_sys::JsString)>,
-);
-
-#[wasm_bindgen]
-impl RetryCache {
-    #[wasm_bindgen(constructor)]
-    pub fn new(limit: Option<f64>) -> Self {
-        Self(sync_runtime::push::retry_cache::RetryCache::new(
-            limit.unwrap_or(8.0 * 1024.0 * 1024.0) as u64,
-        ))
-    }
-    pub fn matches(&self, id: &str, vault: js_sys::JsString, metadata: js_sys::JsString) -> bool {
-        self.0.matches(id, &(vault, metadata))
-    }
-    pub fn insert(
-        &mut self,
-        id: String,
-        vault: js_sys::JsString,
-        metadata: js_sys::JsString,
-        size: f64,
-    ) -> Option<Vec<String>> {
-        self.0.insert(id, (vault, metadata), size as u64)
-    }
-    pub fn remove(&mut self, id: &str) {
-        self.0.remove(id);
-    }
 }

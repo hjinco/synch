@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { BytesInFlightBudget } from "../../content/bytes-in-flight";
+import { createBytesInFlightBudget } from "../../content/content-runtime";
 import {
   createPullService,
   createVaultAdapter,
@@ -40,7 +40,7 @@ async function fixture(
   );
   const store = createTestSyncStore();
   const adapter = createVaultAdapter();
-  const budget = new BytesInFlightBudget(options.budget ?? blobs[0]!.byteLength * 3);
+  const budget = createBytesInFlightBudget(options.budget ?? blobs[0]!.byteLength * 3);
   const runtime = createTestContentRuntime({ byteBudget: budget });
   const downloads: string[] = [];
   const writes: string[] = [];

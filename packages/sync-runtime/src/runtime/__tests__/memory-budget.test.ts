@@ -2,15 +2,14 @@ import { createAutoLoop } from "../../test-support/scheduler";
 import { describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
-import { BytesInFlightBudget } from "../../content/bytes-in-flight";
+import { createBytesInFlightBudget, SyncContentRuntime } from "../../content/content-runtime";
 import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { hashBytes } from "../../content/content";
-import { SyncContentRuntime } from "../../content/content-runtime";
 import { createToken, TEST_VAULT_KEY, createPushSession } from "./helpers";
 
 async function fixture(failCommit: boolean) {
   const store = createTestSyncStore();
-  const budget = new BytesInFlightBudget(300);
+  const budget = createBytesInFlightBudget(300);
   const runtime = new SyncContentRuntime({ byteBudget: budget });
   const files = new Map<string, Uint8Array>();
   for (const [i, size] of [20, 80, 10, 10].entries()) {

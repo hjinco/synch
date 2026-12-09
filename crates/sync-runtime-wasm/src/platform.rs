@@ -90,7 +90,7 @@ pub(crate) fn hashed(result: JsValue) -> Result<(String, JsBytes), JsValue> {
 pub struct Platform<J, T = ()> {
     pub(crate) js: J,
     pub(crate) cipher: crate::crypto::SyncCipher,
-    pub(crate) tables: T,
+    pub(crate) context: T,
 }
 
 impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {

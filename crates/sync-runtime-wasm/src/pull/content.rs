@@ -112,7 +112,7 @@ impl PullContent {
         Self(Rc::new(Payloads::new(JsHost {
             js: host,
             cipher,
-            tables: (),
+            context: (),
         })))
     }
 
