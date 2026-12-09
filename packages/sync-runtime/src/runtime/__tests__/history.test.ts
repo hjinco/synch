@@ -3,7 +3,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { encryptedBlobs } from "../../test-support/remote/blob-client";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { it } from "../../test-support/memory/store-test";
-import { encryptTestMetadata, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { encryptTestMetadata, queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
 import type { EntryVersion } from "../../history-contracts";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
@@ -12,22 +12,12 @@ import type { SyncRealtimeSession } from "../../realtime-contracts";
 import type { SyncStore } from "../../store/ports";
 import { InMemoryVaultAdapter } from "../../test-support/memory/in-memory-vault-adapter";
 import { createTestRuntime } from "./runtime-helpers";
-import { applyLocalState, markEntryDirty } from "../../test-support/entries";
 
 const activeEntry = syncedEntry({
   ...testFile("active"),
   revision: 3,
   blobId: "blob-current",
   hash: "hash-current",
-  updatedAt: 30,
-});
-const deletedEntry = syncedEntry({
-  entryId: "entry-deleted",
-  path: "Folder/deleted.md",
-  revision: 3,
-  blobId: null,
-  hash: null,
-  deleted: true,
   updatedAt: 30,
 });
 const deletedVersion = {
@@ -49,21 +39,18 @@ function deletedHistory(...versions: EntryVersion[]) {
 }
 
 describe("Version history", () => {
-  it("does not request remote history for local-only entries", async ({ store }) => {
-    await applyLocalState(store, {
-      entryId: "entry-local",
-      path: "local-only.md",
-      blobId: "blob-local",
-      hash: "hash-local",
-      deleted: false,
-      updatedAt: Date.now(),
-      localMtime: null,
-      localSize: null,
-    });
+  it("checks stored local revisions and pending edits before opening a history socket", async ({ store }) => {
     const open = vi.fn();
     const service = createService(store, { open });
+    await store.upsertEntry({ ...activeEntry, revision: 0 });
+    await expect(service.listEntryVersionsForPath("Folder/active.md", null, 25)).resolves.toBeNull();
 
-    await expect(service.listEntryVersionsForPath("local-only.md", null, 25)).resolves.toBeNull();
+    await store.upsertEntry(activeEntry);
+    await queueMutation(store, {
+      ...testFile("active"), mutationId: "edit", baseRevision: 3, hash: "local",
+    });
+    await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
+      .rejects.toThrow("Sync local changes");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -106,54 +93,45 @@ describe("Version history", () => {
     });
   });
 
-  it("restores deleted entries from their newest upsert version", async ({ store }) => {
-    const versionMetadata = await encryptTestMetadata({
-      entryId: "entry-deleted",
-      revision: 2,
-      op: "upsert",
-      blobId: "blob-old",
-      path: "Folder/deleted.md",
-      hash: "hash-old",
-    });
+  it("passes a mixed restore batch through WASM and pulls confirmed changes once", async ({ store }) => {
+    const good = await createEntryVersion({ entryId: "good" });
+    const stale = await createEntryVersion({ entryId: "stale" });
     const restoreEntryVersions = vi.fn(async () => ({
       cursor: 4,
       results: [
         {
-          status: "accepted" as const,
-          entryId: "entry-deleted",
-          restoredFromVersionId: "version-old",
-          restoredFromRevision: 2,
-          cursor: 4,
-          revision: 4,
+          status: "accepted" as const, entryId: "good", restoredFromVersionId: good.versionId,
+          restoredFromRevision: 2, cursor: 4, revision: 4,
+        },
+        {
+          status: "rejected" as const, entryId: "stale", versionId: stale.versionId,
+          code: "stale_revision", message: "revision changed",
         },
       ],
     }));
     const session = testSession({
-      listEntryVersions: deletedHistory({
-        versionId: "version-old",
-        sourceRevision: 2,
-        op: "upsert",
-        blobId: "blob-old",
-        encryptedMetadata: versionMetadata,
-        reason: "before_delete",
-        capturedAt: 200,
+      listEntryVersions: async ({ entryId }) => ({
+        entryId,
+        versions: [deletedVersion, entryId === "stale" ? stale : good],
+        hasMore: false,
+        nextBefore: null,
       }),
       restoreEntryVersions,
     });
     const service = createService(store, { session });
 
-    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).resolves.toEqual(
-      { restored: 1, failures: [] },
-    );
-
-    expect(restoreEntryVersions).toHaveBeenCalledWith([
-      expect.objectContaining({
-        entryId: "entry-deleted",
-        versionId: "version-old",
-        baseRevision: 3,
-        op: "upsert",
-        blobId: "blob-old",
-      }),
+    // The metadata for "good" cannot authenticate the entry named "wrong".
+    const entries = ["wrong", "good", "stale"].map((entryId) => ({ entryId, revision: 3 }));
+    await expect(service.restoreDeletedEntries(entries)).resolves.toEqual({
+      restored: 1,
+      failures: [
+        { entryId: "wrong", message: expect.any(String) },
+        { entryId: "stale", message: "revision changed" },
+      ],
+    });
+    expect(restoreEntryVersions).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ entryId: "good", baseRevision: 3, blobId: "blob-old" }),
+      expect.objectContaining({ entryId: "stale", baseRevision: 3, blobId: "blob-old" }),
     ]);
     expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
@@ -167,20 +145,6 @@ describe("Version history", () => {
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).rejects.toBe(error);
     expect(restoreEntryVersions).toHaveBeenCalledOnce();
     expect(session.listEntryStates).not.toHaveBeenCalled();
-  });
-
-  it("requests one recovery pull when a restore confirmation is missing", async ({ store }) => {
-    const version = await createEntryVersion({ entryId: "entry-deleted" });
-    const restoreEntryVersions = vi.fn(async () => ({ cursor: 4, results: [] }));
-    const session = testSession({
-      listEntryVersions: deletedHistory(version),
-      restoreEntryVersions,
-    });
-    const service = createService(store, { session });
-    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
-      .rejects.toThrow("Restore results do not match");
-    expect(restoreEntryVersions).toHaveBeenCalledOnce();
-    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
   it("recovers when a non-finite revision crosses the WASM boundary", async ({ store }) => {
@@ -209,25 +173,6 @@ describe("Version history", () => {
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
       .rejects.toMatchObject({ message: expect.stringContaining("Restore results do not match"), pullError });
     expect(session.listEntryStates).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a rejected restore as a per-file failure without pulling", async ({ store }) => {
-    const version = await createEntryVersion({ entryId: "entry-deleted" });
-    const session = testSession({
-      listEntryVersions: deletedHistory(version),
-      restoreEntryVersions: async () => ({
-        cursor: 4,
-        results: [{
-          status: "rejected", entryId: "entry-deleted", versionId: version.versionId,
-          code: "stale_revision", message: "revision changed",
-        }],
-      }),
-    });
-    const service = createService(store, { session });
-    await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).resolves.toEqual({
-      restored: 0, failures: [{ entryId: "entry-deleted", message: "revision changed" }],
-    });
-    expect(session.listEntryStates).not.toHaveBeenCalled();
   });
 
   it.for([
@@ -272,84 +217,6 @@ describe("Version history", () => {
       { entryId: "entry-purged", revision: 3 },
       { entryId: "entry-failed", revision: 3 },
     ]);
-  });
-
-  it("continues restoring deleted entries when one payload cannot be prepared", async ({ store }) => {
-    const goodVersion = await createEntryVersion({
-      entryId: "entry-good",
-      versionId: "version-good",
-      path: "Folder/good.md",
-    });
-    const restoreEntryVersions = vi.fn(async () => ({
-      cursor: 4,
-      results: [
-        {
-          status: "accepted" as const,
-          entryId: "entry-good",
-          restoredFromVersionId: "version-good",
-          restoredFromRevision: 2,
-          cursor: 4,
-          revision: 4,
-        },
-      ],
-    }));
-    const listEntryVersions = vi.fn(async ({ entryId }: { entryId: string }) => ({
-      entryId,
-      versions:
-        entryId === "entry-good"
-          ? [goodVersion]
-          : [
-              {
-                versionId: "version-bad",
-                sourceRevision: 2,
-                op: "upsert" as const,
-                blobId: "blob-old",
-                encryptedMetadata: "not encrypted metadata",
-                reason: "before_delete" as const,
-                capturedAt: 200,
-              },
-            ],
-      hasMore: false,
-      nextBefore: null,
-    }));
-    const session = testSession({ listEntryVersions, restoreEntryVersions });
-    const service = createService(store, { session });
-
-    await expect(
-      service.restoreDeletedEntries([
-        { entryId: "entry-bad", revision: 3 },
-        { entryId: "entry-good", revision: 3 },
-      ]),
-    ).resolves.toMatchObject({ restored: 1, failures: [{ entryId: "entry-bad" }] });
-
-    expect(restoreEntryVersions).toHaveBeenCalledWith([
-      expect.objectContaining({ entryId: "entry-good", versionId: "version-good" }),
-    ]);
-    expect(session.listEntryStates).toHaveBeenCalledOnce();
-  });
-
-  it("blocks active file version restore while the entry has local changes", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    await markEntryDirty(store, {
-      mutationId: "mutation-active",
-      entryId: "entry-active",
-      op: "upsert",
-      baseRevision: 3,
-      baseBlobId: "blob-current",
-      baseHash: "hash-current",
-      blobId: "blob-local",
-      hash: "hash-local",
-      encryptedMetadata: "local-metadata",
-      createdAt: 40,
-    });
-    const restoreEntryVersion = vi.fn();
-    const session = testSession({ restoreEntryVersion });
-    const service = createService(store, { session });
-
-    await expect(
-      service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()),
-    ).rejects.toThrow();
-    expect(restoreEntryVersion).not.toHaveBeenCalled();
   });
 
   it("previews an active upsert version as verified text", async ({ store }) => {
@@ -403,54 +270,27 @@ describe("Version history", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("stops a deleted preview when the server repeats a page cursor", async ({ store }) => {
-    const cursor = { capturedAt: 300, versionId: "version-delete" };
-    let pages = 0;
-    const session = testSession({
-      listEntryVersions: async ({ entryId }) => {
-        if (++pages > 2) throw new Error("unexpected extra page");
-        return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
-      },
-    });
-    const service = createService(store, { session });
-    await expect(service.previewDeletedEntry("entry-deleted", "deleted.md"))
-      .rejects.toThrow("cursor that did not advance");
-    expect(pages).toBe(2);
-  });
-
-  it("follows tied history cursors to preview the newest upsert after deletions", async ({ store }) => {
-    await store.upsertEntry(deletedEntry);
+  it("passes a history cursor through WASM and downloads the selected version", async ({ store }) => {
     const body = "deleted body";
-    const version = await createEntryVersion({ entryId: "entry-deleted", path: "Folder/deleted.md", body });
+    const path = "Folder/deleted.md";
+    const version = await createEntryVersion({ entryId: "entry-deleted", path, body });
     const cursor = { capturedAt: deletedVersion.capturedAt, versionId: deletedVersion.versionId };
-    const older = { ...cursor, versionId: "a" };
-    let page = 0;
-    const session = testSession({
-      listEntryVersions: async ({ entryId, before }) => {
-        if (page++ === 0) {
-          expect(before).toBeNull();
-          return { entryId, versions: [deletedVersion], hasMore: true, nextBefore: cursor };
-        }
-        if (page === 2) {
-          expect(before).toEqual(cursor);
-          return { entryId, versions: [{ ...deletedVersion, ...older }], hasMore: true, nextBefore: older };
-        }
-        expect(before).toEqual(older);
-        return { entryId, versions: [version], hasMore: false, nextBefore: null };
-      },
-    });
+    const listEntryVersions = vi.fn()
+      .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [deletedVersion], hasMore: true, nextBefore: cursor })
+      .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [version], hasMore: false, nextBefore: null });
     const service = createService(store, {
       blobClient: await encryptedBlobs({ "blob-old": body }),
-      session,
+      session: testSession({ listEntryVersions }),
     });
 
-    await expect(service.previewDeletedEntry("entry-deleted", "Folder/deleted.md")).resolves.toEqual(
-      expect.objectContaining({ status: "text", path: "Folder/deleted.md", text: body }),
-    );
+    await expect(service.previewDeletedEntry("entry-deleted", path)).resolves.toMatchObject({
+      status: "text", path, text: body,
+    });
+    expect(listEntryVersions).toHaveBeenNthCalledWith(1, expect.objectContaining({ before: null }));
+    expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
   });
 
   it("returns unavailable preview when a deleted file has no upsert version", async ({ store }) => {
-    await store.upsertEntry(deletedEntry);
     const session = testSession({ listEntryVersions: deletedHistory() });
     const service = createService(store, { session });
 
@@ -459,29 +299,6 @@ describe("Version history", () => {
       path: "Folder/deleted.md",
       reason: null,
       capturedAt: null,
-      message: expect.any(String),
-    });
-  });
-
-  it("returns unavailable preview for a version without a blob", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const service = createService(store);
-
-    await expect(
-      service.previewEntryVersionForPath("Folder/active.md", {
-        versionId: "version-delete",
-        sourceRevision: 2,
-        op: "delete",
-        blobId: null,
-        encryptedMetadata: "delete-metadata",
-        reason: "before_delete",
-        capturedAt: 200,
-      }),
-    ).resolves.toMatchObject({
-      status: "unavailable",
-      path: "Folder/active.md",
-      reason: "before_delete",
-      capturedAt: 200,
       message: expect.any(String),
     });
   });
@@ -510,21 +327,6 @@ describe("Version history", () => {
     await expect(service.previewEntryVersionForPath("Folder/active.md", version)).rejects.toThrow(
       "download failed",
     );
-  });
-
-  it("throws when a deleted entry has no restorable upsert version", async ({ store }) => {
-    await store.upsertEntry(deletedEntry);
-    const restoreEntryVersions = vi.fn();
-    const session = testSession({ listEntryVersions: deletedHistory(), restoreEntryVersions });
-    const service = createService(store, { session });
-
-    await expect(
-      service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]),
-    ).resolves.toMatchObject({
-      restored: 0,
-      failures: [{ entryId: "entry-deleted", message: expect.any(String) }],
-    });
-    expect(restoreEntryVersions).not.toHaveBeenCalled();
   });
 
   it("restores a selected active file version and pulls the restored state", async ({ store }) => {
@@ -736,27 +538,23 @@ function createService(store: SyncStore, options: {
 
 async function createEntryVersion({
   entryId = "entry-active",
-  sourceRevision = 2,
-  versionId = "version-old",
   path = "Folder/active.md",
   body = "old body",
   bytes = new TextEncoder().encode(body),
 }: {
   entryId?: string;
-  sourceRevision?: number;
-  versionId?: string;
   path?: string;
   body?: string;
   bytes?: Uint8Array;
 } = {}) {
   return {
-    versionId,
-    sourceRevision,
+    versionId: "version-old",
+    sourceRevision: 2,
     op: "upsert",
     blobId: "blob-old",
     encryptedMetadata: await encryptTestMetadata({
       entryId,
-      revision: sourceRevision,
+      revision: 2,
       op: "upsert",
       blobId: "blob-old",
       path,

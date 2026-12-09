@@ -1,3 +1,4 @@
+mod encrypted;
 use super::*;
 use futures_util::FutureExt;
 use std::cell::{Cell, RefCell};
@@ -45,6 +46,8 @@ fn history(id: &str, next: Option<Cursor>) -> Page {
 
 #[derive(Default)]
 struct Host {
+    cursors: RefCell<Vec<Option<String>>>,
+    submitted: RefCell<Vec<serde_json::Value>>,
     pages: RefCell<VecDeque<Page>>,
     single: RefCell<Option<Confirmation>>,
     replies: RefCell<Option<Vec<Reply>>>,
@@ -59,8 +62,11 @@ impl Errors for Host {
     }
 }
 impl Versions for Host {
-    async fn list(&self, id: &str, _: Option<&Cursor>, limit: u32) -> Result<Page, String> {
+    async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, String> {
         assert_eq!(limit, 25);
+        self.cursors
+            .borrow_mut()
+            .push(before.map(|c| c.version_id.clone()));
         Ok(self.pages.borrow_mut().pop_front().unwrap_or_else(|| Page {
             versions: vec![version()],
             ..history(id, None)
@@ -93,6 +99,11 @@ impl Restore for Host {
     }
     async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, String> {
         assert!(!payloads.is_empty());
+        self.submitted.borrow_mut().extend(
+            payloads
+                .into_iter()
+                .map(|p| serde_json::to_value(p).unwrap()),
+        );
         self.submissions.set(self.submissions.get() + 1);
         Ok(self.replies.take())
     }
@@ -110,23 +121,6 @@ impl Restore for Host {
     fn message(error: String) -> String {
         error
     }
-}
-
-#[test]
-fn latest_follows_tied_descending_cursors_and_skips_deletes() {
-    let host = Host::default();
-    host.pages.borrow_mut().extend([
-        Page {
-            versions: vec![Version {
-                op: Operation::Delete,
-                ..version()
-            }],
-            ..history("a", Some(cursor("z")))
-        },
-        history("a", Some(cursor("y"))),
-    ]);
-    let found = latest(&host, "a").now_or_never().unwrap().unwrap().unwrap();
-    assert_eq!(found.version_id, "v");
 }
 
 #[test]
@@ -269,6 +263,8 @@ fn purge_requires_one_matching_reply_per_entry_in_order() {
     let accepted = |id: &str| PurgeReply::Accepted {
         entry_id: id.into(),
     };
+    assert!(purged(&entries, None).is_err());
+    assert!(purged(&entries, Some(vec![])).is_err());
     assert!(purged(&entries, Some(vec![accepted("a")])).is_err());
     assert!(purged(&entries, Some(vec![accepted("b"), accepted("a")])).is_err());
     assert_eq!(
