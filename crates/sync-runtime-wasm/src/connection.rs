@@ -4,6 +4,8 @@ use crate::{
     local::{decode, encode},
     operations::SyncRuntime,
 };
+use isolated::IsolatedEvents;
+pub(crate) use isolated::Lifetimes;
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
 use sync_runtime::scheduler::errors::{self, Kind, Response, Stop};
@@ -38,14 +40,24 @@ extern "C" {
     #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('./runtime/host').RuntimeHost")]
     pub type Io;
+    #[wasm_bindgen(method, catch, js_name=getSyncToken)]
+    async fn token(this: &crate::app::App) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=cursor)]
-    async fn local_cursor(this: &Io, auth: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn open(this: &Io, auth: JsValue, cursor: f64) -> Result<Socket, JsValue>;
+    async fn open(
+        this: &Io,
+        token: JsValue,
+        cursor: f64,
+        signal: &Signal,
+        events: Option<IsolatedEvents>,
+    ) -> Result<Socket, JsValue>;
+    type AbortController;
+    #[wasm_bindgen(constructor)]
+    fn new() -> AbortController;
     #[wasm_bindgen(method)]
-    fn abort(this: &Io);
+    fn abort(this: &AbortController);
+    #[wasm_bindgen(method, getter)]
+    fn signal(this: &AbortController) -> Signal;
+    type Signal;
     #[wasm_bindgen(method)]
     fn mismatch(this: &Io, message: &str) -> JsValue;
     /// The host's classification of `error`, or undefined.
@@ -156,21 +168,43 @@ fn reason(stop: Stop, error: &JsValue) -> Result<JsValue, JsValue> {
     Ok(reason.into())
 }
 
+pub(crate) struct Credentials {
+    store: crate::operations::Store,
+    token: JsValue,
+    signal: Signal,
+    epoch: u64,
+}
+
 impl connection::Host for Run {
     type Error = JsValue;
     type Socket = Socket;
-    type Credentials = JsValue;
-    async fn credentials(&self) -> Result<JsValue, JsValue> {
-        self.io.credentials().await
+    type Credentials = Credentials;
+    async fn credentials(&self) -> Result<Credentials, JsValue> {
+        Ok(Credentials {
+            store: self.store()?,
+            epoch: self.engine.core.store_epoch(),
+            signal: self.connections.signal(),
+            token: self.app.token().await?,
+        })
     }
-    async fn cursor(&self, auth: &JsValue) -> Result<u64, JsValue> {
-        decode(self.io.local_cursor(auth).await?)
+    async fn cursor(&self, auth: &Credentials) -> Result<u64, JsValue> {
+        self.check_store_for(auth.epoch, "connection")?;
+        decode(auth.store.cursor().await?)
     }
-    async fn open(&self, auth: JsValue, cursor: u64) -> Result<Socket, JsValue> {
-        self.io.open(auth, cursor as f64).await
+    async fn open(&self, auth: Credentials, cursor: u64) -> Result<Socket, JsValue> {
+        self.check_store_for(auth.epoch, "connection")?;
+        let socket = self
+            .io
+            .open(auth.token, cursor as f64, &auth.signal, None)
+            .await?;
+        if let Err(error) = self.check_store_for(auth.epoch, "connection") {
+            socket.close()?;
+            return Err(error);
+        }
+        Ok(socket)
     }
     fn abort(&self) {
-        self.io.abort()
+        self.connections.cancel_auto()
     }
     fn mismatch(&self, message: &str) -> JsValue {
         self.io.mismatch(message)

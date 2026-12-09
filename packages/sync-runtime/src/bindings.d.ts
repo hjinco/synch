@@ -74,7 +74,6 @@ export class IsolatedEvents {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
-    close(): void;
     fail(error: Error): void;
 }
 
@@ -342,7 +341,6 @@ export interface InitOutput {
     readonly isForbiddenVaultPath: (a: unknown, b: unknown) => [number, number, number];
     readonly isImagePath: (a: unknown) => [number, number, number];
     readonly isPathUnderFolders: (a: unknown, b: number, c: number) => [number, number, number];
-    readonly isolatedevents_close: (a: number) => [number, number];
     readonly isolatedevents_fail: (a: number, b: unknown) => void;
     readonly memoryBudget: (a: number, b: number, c: number) => number;
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
@@ -459,7 +457,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__156: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__155: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

@@ -673,6 +673,24 @@ describe("History sessions", () => {
     expect(opening).toHaveBeenCalledTimes(2);
   });
 
+  it("rejects queued history from the previous store attachment and accepts fresh requests", async ({ store }) => {
+    const { runtime, sessions, opening, read, list } = setup(store);
+    const release = createDeferred();
+    opening.mockImplementationOnce(() => release.promise);
+    const first = list();
+    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
+    const queued = list();
+    const stale = [first, queued].map(request => expect(request).rejects.toThrow("Sync store changed"));
+    runtime.detachStore();
+    runtime.setStore(store);
+    const fresh = list();
+    release.resolve();
+    await Promise.all([...stale, fresh]);
+    expect(sessions).toHaveLength(2);
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledExactlyOnceWith(sessions[1]);
+  });
+
   it("cancels queued history before admitting a new connection", async ({ store }) => {
     const { runtime, sessions, read, list } = setup(store);
     const release = createDeferred();

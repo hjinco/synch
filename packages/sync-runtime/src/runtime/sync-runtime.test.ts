@@ -198,6 +198,47 @@ describe("SyncRuntime", () => {
     await expect(lookup).rejects.toThrow("disposed");
   });
 
+  it.for(["history", "pull-only"] as const)("rejects %s authorization after store reattachment", async (kind, { store }) => {
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getSyncToken: async () => {
+        syncRuntime.detachStore();
+        syncRuntime.setStore(store);
+        return createToken();
+      },
+    });
+    syncRuntime.setStore(store);
+    try {
+      const request = kind === "history" ? syncRuntime.listDeletedEntries(null, 1) : syncRuntime.pullOnlyOnce();
+      await expect(request).rejects.toThrow("Sync store changed during session.");
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("closes a late auto-sync socket if the store changed during the handshake", async ({ store }) => {
+    const session = singlePageSession(0, []);
+    const close = vi.spyOn(session, "close");
+    const onSyncError = vi.fn();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { onSyncError });
+    syncRuntime.setStore(store);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockImplementationOnce(async () => {
+      syncRuntime.detachStore();
+      syncRuntime.setStore(store);
+      return session;
+    });
+    try {
+      await syncRuntime.startAutoSync();
+      expect(close).toHaveBeenCalledOnce();
+      expect(onSyncError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during connection."));
+    } finally {
+      open.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
   it.each(["opening", "hello", "history", "pull-only"])(
     "cancels a pending %s handshake on disposal",
     async (phase) => {

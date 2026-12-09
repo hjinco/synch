@@ -1,7 +1,8 @@
-use super::{Io as Connection, Run, Socket, SyncRuntime, decode};
+use super::{AbortController, Run, Signal, Socket, SyncRuntime, decode};
 use js_sys::{Error, Promise};
+use std::{cell::RefCell, rc::Rc};
 use sync_runtime::scheduler::{
-    connection::{Events, Isolated, isolated},
+    connection::{Events, Isolated, IsolatedSessions, isolated},
     lifecycle::Replica,
 };
 use sync_runtime::store::Query;
@@ -9,80 +10,124 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
-pub struct IsolatedEvents(std::rc::Rc<Events<Socket>>);
+pub struct IsolatedEvents(Rc<Events<Socket>>);
 
 #[wasm_bindgen]
 impl IsolatedEvents {
     pub fn fail(&self, #[wasm_bindgen(unchecked_param_type = "Error")] error: JsValue) {
         self.0.fail(error)
     }
-    pub fn close(&self) -> Result<(), JsValue> {
-        self.0.close()
+}
+
+impl Default for AbortController {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-#[wasm_bindgen]
-extern "C" {
-    pub type Io;
-    #[wasm_bindgen(method)]
-    fn aborted(this: &Io) -> bool;
-    #[wasm_bindgen(method)]
-    fn mismatch(this: &Io, message: &str) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    async fn token(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn cursor(this: &Io) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    async fn open(
-        this: &Io,
-        token: JsValue,
-        cursor: f64,
-        events: IsolatedEvents,
-    ) -> Result<Socket, JsValue>;
-    #[wasm_bindgen(method)]
-    fn detach(this: &Io);
-    /// The replica store's entry records.
-    #[wasm_bindgen(method, catch)]
-    fn tables(this: &Io) -> Result<crate::store::Tables, JsValue>;
+#[derive(Default)]
+struct Lifetime {
+    controller: AbortController,
+    sessions: IsolatedSessions<Socket>,
 }
-impl Isolated for Io {
+
+impl Lifetime {
+    fn cancel(&self) {
+        self.sessions.cancel();
+        self.controller.abort();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Lifetimes {
+    auto: RefCell<AbortController>,
+    history: RefCell<Rc<Lifetime>>,
+    replica: Rc<Lifetime>,
+}
+
+impl Lifetimes {
+    pub(super) fn signal(&self) -> Signal {
+        self.auto.borrow().signal()
+    }
+    // Publish the replacement before abort dispatches synchronous callbacks.
+    pub(super) fn cancel_auto(&self) {
+        self.auto.take().abort();
+    }
+    pub(crate) fn cancel_history(&self) {
+        self.history.take().cancel();
+    }
+    pub(crate) fn cancel_replica(&self) {
+        self.replica.cancel();
+    }
+}
+
+struct Session {
+    run: Run,
+    epoch: u64,
+    lifetime: Rc<Lifetime>,
+}
+
+impl Session {
+    fn new(run: &Run, lifetime: Rc<Lifetime>) -> Self {
+        Self {
+            run: run.clone(),
+            epoch: run.engine.core.store_epoch(),
+            lifetime,
+        }
+    }
+
+    async fn has_rows(&self, query: Query) -> Result<bool, JsValue> {
+        self.check_store()?;
+        let store = self.run.store()?;
+        let rows: Vec<serde::de::IgnoredAny> = store
+            .unchecked_ref::<crate::store::Tables>()
+            .query(query)
+            .await?;
+        Ok(!rows.is_empty())
+    }
+}
+
+impl Isolated for Session {
     type Error = JsValue;
     type Socket = Socket;
     type Token = JsValue;
-    fn aborted(&self) -> bool {
-        self.aborted()
+    fn sessions(&self) -> &IsolatedSessions<Socket> {
+        &self.lifetime.sessions
+    }
+    fn check_store(&self) -> Result<(), JsValue> {
+        self.run.check_store_for(self.epoch, "session")
     }
     fn invalid(message: &'static str) -> JsValue {
         Error::new(message).into()
     }
     fn mismatch(&self, message: &str) -> JsValue {
-        self.mismatch(message)
+        self.run.io.mismatch(message)
     }
     async fn token(&self) -> Result<JsValue, JsValue> {
-        self.token().await
+        self.run.app.token().await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
-        decode(self.cursor().await?)
+        decode(self.run.store()?.cursor().await?)
     }
     async fn open(
         &self,
         token: JsValue,
         cursor: u64,
-        events: std::rc::Rc<Events<Socket>>,
+        events: Rc<Events<Socket>>,
     ) -> Result<Socket, JsValue> {
-        self.open(token, cursor as f64, IsolatedEvents(events))
+        self.run
+            .io
+            .open(
+                token,
+                cursor as f64,
+                &self.lifetime.controller.signal(),
+                Some(IsolatedEvents(events)),
+            )
             .await
-    }
-    fn detach(&self) {
-        self.detach()
     }
 }
 
-struct ReadOnly {
-    io: Io,
-    run: crate::scheduler::Run,
-}
-impl Replica for ReadOnly {
+impl Replica for Session {
     type Error = JsValue;
     fn invalid(message: &'static str) -> JsValue {
         Error::new(message).into()
@@ -92,16 +137,14 @@ impl Replica for ReadOnly {
             limit: Some(1),
             exclude: vec![],
         };
-        let rows: Vec<serde_json::Value> = self.io.tables()?.query(query).await?;
-        Ok(!rows.is_empty())
+        self.has_rows(query).await
     }
     async fn blocked(&self, reason: &str) -> Result<bool, JsValue> {
         let query = Query::Blocked(reason.into());
-        let rows: Vec<serde_json::Value> = self.io.tables()?.query(query).await?;
-        Ok(!rows.is_empty())
+        self.has_rows(query).await
     }
     async fn pull(&self) -> Result<(), JsValue> {
-        isolated(&self.io, true, async |socket| {
+        isolated(self, true, async |socket| {
             self.run
                 .pull_session(&socket, sync_runtime::operations::PullMode::ReadOnly)
                 .await
@@ -122,10 +165,10 @@ impl SyncRuntime {
 impl SyncRuntime {
     fn begin_read_only(&self) -> Result<Promise, JsValue> {
         let run = self.run()?;
-        let io = run.io.replica()?;
+        let replica = Session::new(&run, run.connections.replica.clone());
         let work = self.engine.core.read_only(
             self.engine.links.connecting() || self.engine.core.sockets.busy(),
-            ReadOnly { io, run },
+            replica,
         )?;
         Ok(future_to_promise(async move {
             work.await?;
@@ -135,10 +178,6 @@ impl SyncRuntime {
 }
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, catch)]
-    fn replica(this: &Connection) -> Result<Io, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=isolatedHistory)]
-    fn isolated_history(this: &Connection) -> Result<Io, JsValue>;
     #[wasm_bindgen(method, catch, js_name=detachLocalVault)]
     async fn detach_local_vault(this: &Socket) -> Result<(), JsValue>;
 }
@@ -149,8 +188,9 @@ impl Run {
         history: bool,
         work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let open = history.then_some(|| self.io.isolated_history());
-        self.engine.with_session(self, open, work).await
+        let history =
+            history.then(|| Session::new(self, self.connections.history.borrow().clone()));
+        self.engine.with_session(self, history, work).await
     }
 }
 

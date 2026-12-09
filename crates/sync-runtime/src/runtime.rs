@@ -120,11 +120,11 @@ impl<S: Socket, T, K> SyncRuntime<S, T, K> {
     pub async fn with_session<I: Isolated<Socket = S, Error = S::Error>, TOut>(
         &self,
         host: &impl SessionHost<S>,
-        open: Option<impl FnOnce() -> Result<I, S::Error>>,
+        history: Option<I>,
         work: impl AsyncFnOnce(S) -> Result<TOut, S::Error>,
     ) -> Result<TOut, S::Error> {
         self.core
-            .track_session(self.links.with_session(&self.core, host, open, work))
+            .track_session(self.links.with_session(&self.core, host, history, work))
             .await
     }
 

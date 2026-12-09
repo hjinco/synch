@@ -2,7 +2,7 @@ mod isolated;
 mod subscriptions;
 use super::{Event, lifecycle};
 use crate::operations::{Operations, queue::SerialQueue};
-pub use isolated::{Events, Isolated, isolated};
+pub use isolated::{Events, Isolated, IsolatedSessions, isolated};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

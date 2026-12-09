@@ -13,7 +13,7 @@ struct Device {
     fail_send: Cell<bool>,
     pause_open: Cell<bool>,
     retry: Cell<bool>,
-    aborted: Cell<bool>,
+    sessions: IsolatedSessions<Rc<Device>>,
     events: RefCell<Option<Rc<Events<Rc<Device>>>>>,
 }
 
@@ -142,8 +142,11 @@ impl Isolated for Rc<Device> {
     type Error = &'static str;
     type Socket = Self;
     type Token = ();
-    fn aborted(&self) -> bool {
-        self.aborted.get()
+    fn sessions(&self) -> &IsolatedSessions<Self> {
+        &self.sessions
+    }
+    fn check_store(&self) -> Result {
+        Ok(())
     }
     fn invalid(message: &'static str) -> Self::Error {
         message
@@ -160,10 +163,6 @@ impl Isolated for Rc<Device> {
     async fn open(&self, _: (), cursor: u64, events: Rc<Events<Self>>) -> Result<Self> {
         self.events.replace(Some(events));
         Host::open(self, (), cursor).await
-    }
-    fn detach(&self) {
-        self.events.take();
-        self.record("detach");
     }
 }
 
@@ -278,20 +277,35 @@ fn isolated_abort_closes_a_late_socket_without_running_work() {
         panic!("canceled work ran")
     }));
     assert!(work.as_mut().now_or_never().is_none());
-    io.aborted.set(true);
-    io.events.borrow().as_ref().unwrap().close().unwrap();
+    io.sessions.cancel();
     io.pause_open.set(false);
     assert_eq!(work.now_or_never(), Some(Err("Sync session was stopped.")));
-    assert_eq!(io.take(), ["token", "open", "close", "detach"]);
+    assert_eq!(io.take(), ["token", "open", "close"]);
 }
 
 #[test]
-fn dropping_isolated_work_detaches_and_closes_exactly_once() {
+fn cancellation_closes_once_and_rejects_queued_work_before_authentication() {
+    let io = Rc::new(Device::default());
+    let mut work = Box::pin(isolated(&io, false, async |_| pending::<Result>().await));
+    assert!(work.as_mut().now_or_never().is_none());
+    io.sessions.cancel();
+    assert_eq!(io.take(), ["token", "open", "close"]);
+    io.sessions.cancel();
+    drop(work);
+    assert_eq!(
+        isolated(&io, false, async |_| Ok(())).now_or_never(),
+        Some(Err("Sync session was stopped."))
+    );
+    assert!(io.take().is_empty());
+}
+
+#[test]
+fn dropping_isolated_work_closes_exactly_once() {
     let io = Rc::new(Device::default());
     let mut work = Box::pin(isolated(&io, false, async |_| pending::<Result>().await));
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
-    assert_eq!(io.take(), ["token", "open", "detach", "close"]);
+    assert_eq!(io.take(), ["token", "open", "close"]);
 }
 
 #[test]
@@ -306,7 +320,7 @@ fn isolated_preserves_first_error_even_if_work_succeeds() {
     })
     .now_or_never();
     assert_eq!(result, Some(Err("first")));
-    assert_eq!(io.take(), ["token", "open", "close", "detach"]);
+    assert_eq!(io.take(), ["token", "open", "close"]);
 }
 
 #[test]

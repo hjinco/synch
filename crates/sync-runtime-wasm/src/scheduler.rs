@@ -18,10 +18,6 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
     pub type StopScope;
-    #[wasm_bindgen(method,js_name=cancelReplica)]
-    fn cancel_replica(this: &Io);
-    #[wasm_bindgen(method,js_name=cancelHistory)]
-    fn cancel_history(this: &Io);
     #[wasm_bindgen(method)]
     fn armed(this: &Io, timer: &str) -> bool;
     #[wasm_bindgen(method)]
@@ -53,6 +49,7 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
+    pub(crate) connections: Rc<crate::connection::Lifetimes>,
     pub(crate) replay: Rc<sync_runtime::recovery::ReplayGate<Promise>>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) app: crate::app::App,
@@ -92,10 +89,10 @@ impl sync_runtime::SessionHost<Socket> for Run {
         js_sys::Error::new(message).into()
     }
     fn cancel_history(&self) {
-        self.io.cancel_history();
+        self.connections.cancel_history();
     }
     fn cancel_replica(&self) {
-        self.io.cancel_replica();
+        self.connections.cancel_replica();
     }
 }
 

@@ -10,7 +10,13 @@ Rust selects the attached store and active socket for each operation. It
 reads entry tables, deferred files and cursors directly from that store.
 Detaching and reattaching the same store changes its generation. Rust checks
 the generation during preparation, before sending mutations and before
-applying downloaded files.
+applying downloaded files. It also checks the store generation when opening
+a connection or admitting a queued history request.
+
+Rust manages cancellation separately for auto sync, history and pull-only
+sessions. Stopping all sessions cancels queued history requests. Disposal
+also cancels pull-only work. The Wasm adapter passes an AbortSignal to the
+WebSocket client so it can interrupt a pending handshake.
 
 The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
 queues and attached store. It schedules work, resolves conflicts, recovers
