@@ -9,7 +9,7 @@ import type { DeviceFileExclusion, SyncVaultAccess } from "../vault/ports";
 import {
   replaceVaultTextIfUnchanged
 } from "../vault/vault-writer";
-import { vaultContent, vaultWrites } from "./files";
+import { blobStore, vaultContent, vaultWrites } from "./files";
 import { operationKeys } from "./keys";
 
 export interface RecoveryDeps extends SyncContentRuntimeDeps {
@@ -64,7 +64,7 @@ export class WriteRecovery {
       tables: store,
       kind,
       folder: async path => !vault.statKind || await vault.statKind(path) === "folder",
-      ...vaultContent(runtime, vault, store),
+      ...vaultContent(runtime, vault), ...blobStore(store),
       writeIfAbsent: writes.create,
       createsAtomically: !!vault.writeBytesIfAbsent,
       replaceIfUnchanged: (path, expected, bytes) => replaceVaultTextIfUnchanged(vault, path, expected, bytes),

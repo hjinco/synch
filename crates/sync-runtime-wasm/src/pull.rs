@@ -1,16 +1,14 @@
 mod content;
 mod execute;
 
-pub(crate) use content::PullContent;
+use std::cell::OnceCell;
 
-use js_sys::{Error, JSON};
+use crate::connection::Socket;
+use js_sys::{Error, Function, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 use sync_runtime::pull::*;
 use sync_runtime::store::Query;
-use sync_runtime::{
-    coordinator::Coordinator,
-    local::events::{Change, Outcome},
-};
+use sync_runtime::{coordinator::Coordinator, local::events::Outcome};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -49,22 +47,30 @@ fn decode<T: DeserializeOwned>(value: JsValue) -> Result<T, JsValue> {
 // text merge callback reads file bytes. Preserve original JS exceptions.
 #[wasm_bindgen]
 extern "C" {
+    pub type PullHost;
+    #[wasm_bindgen(method, catch)]
+    fn options(this: &PullHost, store: &crate::operations::Store) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn open(this: &PullHost, store: &crate::operations::Store) -> Result<Host, JsValue>;
     pub type Host;
     #[wasm_bindgen(method, catch)]
-    fn application(this: &Host, slot: usize) -> Result<execute::Io, JsValue>;
+    async fn authorize(this: &Host) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn markers(this: &Host) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn application(this: &Host) -> execute::Host;
     #[wasm_bindgen(method, catch)]
     fn journal(this: &Host) -> Result<crate::recovery::Journal, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cipher(this: &Host) -> Result<crate::crypto::SyncCipher, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tables(this: &Host) -> crate::store::Tables;
-    /// A fresh handle each call. Rust takes ownership of it.
-    #[wasm_bindgen(method, catch)]
-    fn content(this: &Host) -> Result<content::PullContent, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn files(this: &Host) -> content::ContentHost;
     #[wasm_bindgen(method, catch, js_name = cursor)]
     fn stored_cursor(this: &Host) -> Result<js_sys::Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = list)]
-    fn list_page(this: &Host, request: JsValue) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = listEntryStates)]
+    fn list_page(this: &Socket, request: JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn version(this: &Host) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
@@ -89,7 +95,7 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name=observePath)]
-    fn observe_path(this: &Host, slot: usize, path: &str) -> Result<crate::local::Io, JsValue>;
+    fn observe_path(this: &Host) -> Result<crate::local::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn queued(this: &Host) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
@@ -104,19 +110,84 @@ extern "C" {
 
 pub(crate) type Cache = std::rc::Rc<SelectionCache<(JsValue, f64)>>;
 
-pub(crate) struct Io {
+// Reconnect checks selection without opening a pull or acquiring a cipher.
+pub(crate) struct Selection<T = ()> {
     host: Host,
     selection: SelectionCheck<(JsValue, f64)>,
+    session: T,
 }
 
+pub(crate) struct Session {
+    runtime: crate::scheduler::Run,
+    epoch: u64,
+    cipher: OnceCell<Result<crate::crypto::SyncCipher, JsValue>>,
+    content: OnceCell<content::Content>,
+    socket: Socket,
+    report: Function,
+}
+
+impl Session {
+    fn check_store(&self) -> Result<(), JsValue> {
+        self.runtime.check_store_for(self.epoch, "pull")
+    }
+}
+
+pub(crate) type Io = Selection<Session>;
+
 impl Io {
-    pub(crate) fn new(host: Host, cache: &Cache) -> Self {
+    fn cipher(&self) -> Result<&crate::crypto::SyncCipher, JsValue> {
+        self.session
+            .cipher
+            .get_or_init(|| self.host.cipher())
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn payloads(&self) -> Result<&content::Content, JsValue> {
+        let cipher = self.cipher()?;
+        Ok(self
+            .session
+            .content
+            .get_or_init(|| content::open(self.host.files(), cipher.share())))
+    }
+}
+
+impl PullHost {
+    pub(crate) fn start(
+        &self,
+        runtime: &crate::scheduler::Run,
+        epoch: u64,
+        socket: &Socket,
+        report: Function,
+    ) -> Result<(Io, Options), JsValue> {
+        runtime.check_store_for(epoch, "pull")?;
+        let store = runtime.store()?;
+        let options = decode(self.options(&store)?)?;
+        let host = self.open(&store)?;
+        let session = Session {
+            runtime: runtime.clone(),
+            epoch,
+            cipher: OnceCell::new(),
+            content: OnceCell::new(),
+            socket: socket.clone(),
+            report,
+        };
+        Ok((
+            Selection::new(host, &runtime.engine.selection, session),
+            options,
+        ))
+    }
+}
+
+impl<T> Selection<T> {
+    pub(crate) fn new(host: Host, cache: &Cache, session: T) -> Self {
         let key = host
             .version()
             .map(|version| (host.tables().into(), version));
         Self {
             host,
             selection: cache.begin(key),
+            session,
         }
     }
     fn host(&self) -> &Host {
@@ -124,10 +195,11 @@ impl Io {
     }
 }
 
-host_methods!(Host, Io::host, SelectionStore {
-    markers() -> Vec<Marker>;
-}
+impl<T> SelectionStore for Selection<T> {
     type Error = JsValue;
+    async fn markers(&self) -> Result<Vec<Marker>, JsValue> {
+        decode(self.host.markers().await?)
+    }
     fn needs_scan(&self) -> bool {
         self.selection.needs_scan()
     }
@@ -138,7 +210,7 @@ host_methods!(Host, Io::host, SelectionStore {
     fn remember(&self, pending: bool) {
         self.selection.remember(pending)
     }
-);
+}
 
 host_methods!(Host, Io::host, Store {
     checkpoint(cursor: u64) -> ();
@@ -188,18 +260,26 @@ host_methods!(Host, Io::host, Store {
 );
 
 host_methods!(Host, Io::host, Listing {
-    authorize() -> ();
-    progress(progress: &Progress) -> ();
     hidden(path: &str) -> bool;
     same(a: &str, b: &str) -> bool;
 }
+    async fn authorize(&self) -> Result<(), JsValue> {
+        self.session.check_store()?;
+        self.host.authorize().await?;
+        self.session.check_store()
+    }
+    async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
+        crate::operations::report(&self.session.report, "pull", progress).await
+    }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
-        let page = JsFuture::from(self.host.list_page(encode(request)?)?).await?;
+        self.session.check_store()?;
+        let page = JsFuture::from(self.session.socket.list_page(encode(request)?)?).await?;
+        self.session.check_store()?;
         check_sizes(&page)?;
         decode(page)
     }
     async fn decrypt(&self, state: &State) -> Result<Metadata, JsValue> {
-        self.host.cipher()?.open(&state.encrypted_metadata, &state.context()).await
+        self.cipher()?.open(&state.encrypted_metadata, &state.context()).await
     }
     fn behind(&self) -> JsValue {
         self.host.behind()
@@ -208,6 +288,7 @@ host_methods!(Host, Io::host, Listing {
         self.host.waiting(ids.to_vec())
     }
     fn check(&self) -> Result<(), JsValue> {
+        self.session.check_store()?;
         self.host.check()
     }
     fn changed(&self) -> Result<(), JsValue> {
@@ -231,26 +312,27 @@ host_methods!(Host, Io::host, Workspace {
         crate::rules::local_time(self.host.now())
     }
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, JsValue> {
-        self.host.content()?.0.estimate(sizes, paths).await
+        self.payloads()?.estimate(sizes, paths).await
     }
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), JsValue> {
-        self.host.content()?.0.reserve(slot, bytes).await
+        self.payloads()?.reserve(slot, bytes).await
     }
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
-        self.host.content()?.0.hash(slot, path).await
+        self.payloads()?.hash(slot, path).await
     }
     async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), JsValue> {
-        self.host.content()?.0.content(slot, request).await
+        self.payloads()?.content(slot, request).await
     }
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
-        self.host.content()?.0.copy(slot, path, destination).await
+        self.payloads()?.copy(slot, path, destination).await
     }
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, JsValue> {
         let context = pending.context().ok_or_else(|| Error::new("Invalid pending revision"))?;
-        self.host.cipher()?.open(&pending.encrypted_metadata, &context).await
+        self.cipher()?.open(&pending.encrypted_metadata, &context).await
     }
     async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
-        sync_runtime::pull::execute(&self.host.application(slot)?, application).await
+        let io = execute::Io { host: self.host.application(), content: self.payloads()?.clone(), slot };
+        sync_runtime::pull::execute(&io, application).await
     }
     async fn merge(
         &self,
@@ -259,12 +341,13 @@ host_methods!(Host, Io::host, Workspace {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, JsValue> {
-        self.host.content()?.0.merge(slot, id, pending, base).await
+        self.payloads()?.merge(slot, id, pending, base).await
     }
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
-            let io = self.host.observe_path(slot, path)?;
-            let outcome = crate::local::change::observe(state.clone(), io, path.clone(), Change::Pull, true).await?;
+            let io = self.host.observe_path()?;
+            let hash = self.payloads()?.hash(slot, path);
+            let outcome = crate::local::change::record_pull(state.clone(), io, path.clone(), hash).await?;
             if matches!(outcome, Outcome::Queued { .. }) {
                 self.host.queued()?;
             }
@@ -282,8 +365,8 @@ host_methods!(Host, Io::host, Workspace {
         self.host.stale()
     }
     fn release(&self, slot: usize) {
-        if let Ok(content) = self.host.content() {
-            content.0.release(slot);
+        if let Some(content) = self.session.content.get() {
+            content.release(slot);
         }
     }
     fn policy(&self) -> Result<String, JsValue> {

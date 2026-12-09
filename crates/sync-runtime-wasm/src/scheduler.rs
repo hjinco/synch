@@ -1,10 +1,9 @@
 use crate::{
     connection::{Io, Socket, start},
     local::{decode, encode},
-    operations::{Engine, SyncRuntime, open_pull},
-    push::PushWork,
+    operations::{Engine, SyncRuntime},
 };
-use js_sys::{Function, Promise};
+use js_sys::Promise;
 use std::rc::Rc;
 use sync_runtime::{
     operations,
@@ -38,10 +37,10 @@ extern "C" {
     fn retry_base(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method,getter,js_name=retryMax)]
     fn retry_max(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method,catch,js_name=preparePull)]
-    fn prepare_pull(this: &Io, socket: &Socket, report: Function) -> Result<Function, JsValue>;
-    #[wasm_bindgen(method,catch,js_name=preparePush)]
-    fn prepare_push(this: &Io, socket: &Socket, report: Function) -> Result<PushWork, JsValue>;
+    #[wasm_bindgen(method, getter, js_name=pull)]
+    fn pull_host(this: &Io) -> crate::pull::PullHost;
+    #[wasm_bindgen(method, getter, js_name=push)]
+    fn push_host(this: &Io) -> crate::push::PushHost;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -170,11 +169,11 @@ impl Run {
     ) -> Result<(), JsValue> {
         self.activity("pull", async |report| {
             let state = self.state()?;
-            let open = self.io.prepare_pull(session, report)?;
+            let epoch = self.engine.core.store_epoch();
             self.engine
                 .core
                 .pull(self, state, mode, || {
-                    open_pull(&open, &self.engine.selection)
+                    self.io.pull_host().start(self, epoch, session, report)
                 })
                 .await
                 .map(drop)
@@ -200,10 +199,9 @@ impl Driver for Run {
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
         self.activity("push", async |report| {
-            let state = self.state()?;
             self.io
-                .prepare_push(session, report)?
-                .execute(self, &state, priority, run)
+                .push_host()
+                .execute(self, session, &report, priority, run)
                 .await
         })
         .await
@@ -234,11 +232,11 @@ impl Driver for Run {
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
         self.activity("pull", async |report| {
             let state = self.state()?;
-            let open = self.io.prepare_pull(session, report)?;
+            let epoch = self.engine.core.store_epoch();
             self.engine
                 .core
                 .recover_entries(self, state, ids, || {
-                    open_pull(&open, &self.engine.selection)
+                    self.io.pull_host().start(self, epoch, session, report)
                 })
                 .await
         })

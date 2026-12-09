@@ -58,7 +58,6 @@ export interface EventIO extends PathIO {
   suppressed(path: string): boolean;
   initialSize: number;
   readFile(native?: NativeFileAccess): Promise<{ hash: string; stat: LocalFileStat | null }>;
-  readPull(): Promise<string | null>;
   /** Rust reads and writes entry records here directly. */
   readonly tables: import("../store/ports").SyncEntryTables;
 }
@@ -89,77 +88,65 @@ export interface ScanResult {
   filesQueuedForUpsert: number;
   filesQueuedForDelete: number;
 }
-export interface ScanWork {
-  options: ScanOptions;
-  open(): Promise<ScanIO>;
-  stale(error: unknown): boolean;
-  deleted(paths: string[]): void;
-  dispose(): void;
-}
-
-/** Rust reads the entry records directly. */
-type Store = SyncEntryTables;
-
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;
   shouldSyncPath(path: string): boolean;
   isDeviceFileExcluded?: (path: string) => boolean;
   isExcludedAlias?: DeviceFileExclusion;
-  getSyncStore: () => Store | null;
   getRemoteVaultKey: () => Uint8Array;
   diagnostics?: Pick<SyncDiagnostics, "record">;
 }
 
 export type ReconcileOnceResult = ScanResult;
 
-export function bindScan(deps: ScanDeps) {
-  return function prepareScan(): ScanWork {
-    const store = deps.getSyncStore();
-    if (!store) throw new Error("Sync store is not initialized.");
-    const key = deps.getRemoteVaultKey();
-    const { scanner } = deps;
-    const io = localIO(() => key, scanner);
-    return {
-      options: {
-        lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
-        concurrency: deps.hashConcurrency,
-      },
-      stale: error => error instanceof SyncStateChangedError,
-      deleted(paths) {
-        for (const path of paths) {
-          deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
-        }
-      },
-      dispose: () => io.dispose(),
-      async open() {
-        const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
-        const device = (path: string) => !!deps.isDeviceFileExcluded?.(path);
-        // Each lookup can return a new file object even when its spelling is unchanged.
-        // Keep the exact receiver selected by the scan until hashing completes.
-        const handles: SyncVaultFile[] = [];
-        const describe = (file: SyncVaultFile) => ({
-          path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
-        });
-        const listing = Array.from(files.values(), describe);
-        const lookupAlias = !!deps.isDeviceFileExcluded && !!scanner.lookupFile;
-        return {
-          stale: () => new SyncStateChangedError(),
-          ...io, device, fold: foldVaultPath,
-          files: async (offset, count) => listing.slice(offset, offset + count),
-          included: path => deps.shouldSyncPath(path),
-          // Without a dedicated resolver Rust can check the spelling returned by lookup.
-          excludedAlias: path => deps.isExcludedAlias?.(path) ?? (lookupAlias ? undefined : false),
-          hidden: pathAccess(scanner).hidden,
-          async lookup(path) {
-            const file = await scanner.lookupFile?.(path);
-            return file ? describe(file) : null;
-          },
-          ...deps.contentRuntime.localReader(handle => handles[handle]),
-          tables: store,
-        };
-      },
-    };
+export function scanHost(deps: ScanDeps) {
+  const { scanner } = deps;
+  const lookupAlias = !!deps.isDeviceFileExcluded && !!scanner.lookupFile;
+  const paths = {
+    stale: () => new SyncStateChangedError(),
+    device: (path: string) => !!deps.isDeviceFileExcluded?.(path),
+    fold: foldVaultPath,
+    included: (path: string) => deps.shouldSyncPath(path),
+    // Without a dedicated resolver Rust can check the spelling returned by lookup.
+    excludedAlias: (path: string) => deps.isExcludedAlias?.(path) ?? (lookupAlias ? undefined : false),
+    hidden: pathAccess(scanner).hidden,
+  };
+  return {
+    options: {
+      lookup: !!scanner.lookupFile, aliases: !!scanner.areSameFilePaths, exclusions: !!scanner.isExcludedPath,
+      concurrency: deps.hashConcurrency,
+    },
+    stale: (error: unknown) => error instanceof SyncStateChangedError,
+    deleted(paths: string[]) {
+      for (const path of paths) {
+        deps.diagnostics?.record({ type: "local_file_queued", operation: "delete", path, source: "scan" });
+      }
+    },
+    keys() {
+      const key = deps.getRemoteVaultKey();
+      return localIO(() => key, scanner);
+    },
+    async list(store: SyncEntryTables, io: PathIO): Promise<ScanIO> {
+      const files = new Map((await scanner.listFiles()).map(file => [file.path, file]));
+      // Each lookup can return a new file object even when its spelling is unchanged.
+      // Keep the exact receiver selected by the scan until hashing completes.
+      const handles: SyncVaultFile[] = [];
+      const describe = (file: SyncVaultFile) => ({
+        path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
+      });
+      const listing = Array.from(files.values(), describe);
+      return {
+        ...io, ...paths,
+        files: async (offset, count) => listing.slice(offset, offset + count),
+        async lookup(path) {
+          const file = await scanner.lookupFile?.(path);
+          return file ? describe(file) : null;
+        },
+        ...deps.contentRuntime.localReader(handle => handles[handle]),
+        tables: store,
+      };
+    },
   };
 }
 
@@ -170,7 +157,6 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
 
 export function eventIO(
   deps: EventDeps, store: SyncEntryTables, file: ChangedFile | null,
-  readHash?: () => Promise<string | null>,
 ): EventIO {
   const runtime = deps.contentRuntime;
   const io = localIO(() => deps.getRemoteVaultKey(), deps);
@@ -184,7 +170,6 @@ export function eventIO(
     memory: () => runtime.shareBudget(),
     initialSize: initial?.size ?? 0,
     native: async () => currentFile ? runtime.openNativeReader() : undefined,
-    readPull: readHash ?? (async () => { throw new Error("Missing pull reader."); }),
     async readFile(native) {
       // Keep the event paths for identity. A queued rename can move the live file.
       const current = currentFile?.();

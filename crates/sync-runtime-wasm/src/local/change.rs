@@ -40,23 +40,17 @@ extern "C" {
     fn owners(this: &Io) -> crate::coordinator::Io;
 }
 
-pub(crate) fn observe(
+pub(crate) fn record_pull(
     state: Coordinator,
     io: Io,
     path: String,
-    change: Change,
-    local_only: bool,
+    hash: impl Future<Output = Result<Option<String>, JsValue>>,
 ) -> impl Future<Output = Result<Outcome, JsValue>> {
-    // Start path admission synchronously, including when pull observes a
-    // path outside the local event queue.
-    let work = events::observe(state, io.owners(), io.clone(), path, change, local_only);
+    let keys = super::OperationKeys(io);
+    let work = events::observe_pull(state, keys.0.owners(), keys.0.clone(), path, hash);
     async move {
-        let result = match work {
-            Ok(work) => work.await,
-            Err(error) => Err(error),
-        };
-        io.dispose()?;
-        result
+        let _keys = keys;
+        work?.await
     }
 }
 
@@ -114,7 +108,16 @@ impl SyncRuntime {
             runtime.check_store(epoch)?;
             let state = runtime.state()?;
             let io = source.open(file)?;
-            let result = observe(state, io, path, change, source.local_only()).await?;
+            let keys = super::OperationKeys(io);
+            let result = events::observe(
+                state,
+                keys.0.owners(),
+                keys.0.clone(),
+                path,
+                change,
+                source.local_only(),
+            )?
+            .await?;
             match result {
                 Outcome::Skipped(reason) => Ok(reason.into()),
                 queued @ Outcome::Queued { .. } => {
@@ -136,7 +139,11 @@ pub fn observe_pull(
     state: &StateCoordinator,
     #[wasm_bindgen(unchecked_param_type = "import('./host/local').EventIO")] io: Io,
     path: String,
+    #[wasm_bindgen(unchecked_param_type = "() => Promise<string | null>")] read: Function,
 ) -> Promise {
-    let work = observe(state.0.clone(), io, path, Change::Pull, true);
+    let work = record_pull(state.0.clone(), io, path, async move {
+        let value = read.call0(&JsValue::UNDEFINED)?;
+        super::decode(wasm_bindgen_futures::JsFuture::from(Promise::resolve(&value)).await?)
+    });
     future_to_promise(async move { encode(&work.await?) })
 }

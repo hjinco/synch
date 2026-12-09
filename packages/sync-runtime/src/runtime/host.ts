@@ -2,10 +2,10 @@ import type { SyncRuntime as WasmSyncRuntime } from "../bindings.js";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { fileSyncDiagnostics } from "../diagnostics/file-transfer";
 import { SyncActivityReporter } from "../diagnostics/sync-activity-reporter";
-import { bindPull } from "../host/downloads";
-import { bindScan, eventIO, type EventSource } from "../host/local";
+import { pullHost } from "../host/downloads";
+import { scanHost, eventIO, type EventSource } from "../host/local";
 import { configIO } from "../host/remote";
-import { bindPush } from "../host/uploads";
+import { pushHost } from "../host/uploads";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
@@ -16,25 +16,21 @@ import { foldVaultPath } from "../vault/path-aliases";
 import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
-import type { OpenPull, SelectionIO } from "../host/downloads";
-import type { PushWork } from "../host/uploads";
-import type { SyncRealtimeSession } from "../realtime-contracts";
-import type { SyncOperationProgress } from "../diagnostics/types";
+import type { SyncStore } from "../store/ports";
 
-type Report = (progress: SyncOperationProgress) => Promise<void>;
-
-// Per-instance JS resources. Application callbacks stay on the original platform.
-export interface SessionIO extends ReturnType<typeof socketIO> {
+// Stable resources supplied once. Rust selects the store and socket for each operation.
+export interface RuntimeHost extends ReturnType<typeof socketIO> {
+  app: SyncRuntimeDeps;
+  scan: ReturnType<typeof scanHost>;
+  push: ReturnType<typeof pushHost>;
+  pull: Pick<ReturnType<typeof pullHost>, "options" | "open">;
   rules(): string;
   begin(kind: "pull" | "push" | "local"): ReturnType<SyncActivityReporter["begin"]>;
   scanning(active: boolean): void;
-  prepareScan(): import("../host/local").ScanWork;
-  journal(): import("../host/journal").Journal | undefined;
+  journal(store: SyncStore): import("../host/journal").Journal | undefined;
   changed(): Error;
   config(): ReturnType<typeof configIO>;
-  selection(): SelectionIO | undefined;
-  preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
-  preparePush(session: SyncRealtimeSession, report: Report): PushWork;
+  selection(store: SyncStore): import("../host/downloads").SelectionIO | undefined;
   owners: typeof stateStore;
   history(): HistoryIO;
   registerVaultEvents(): void;
@@ -85,7 +81,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     runtime.excludedByDevice(path);
   const notifyBlocked = () => deps.onBlockedSyncFilesChange?.();
   const shared = {
-    getSyncStore: getStore,
     getRemoteVaultKey: () => deps.getRemoteVaultKey(),
     vaultAdapter,
     isExcludedAlias,
@@ -98,7 +93,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     areSameFilePaths,
     lookupFile,
   };
-  const pull = bindPull({
+  const { journal, selection, ...pull } = pullHost({
     ...shared,
     isDeviceFileExcluded: path => isDeviceFileExcluded(path) || isExcludedAlias(path),
     onLocalMutationQueued: notifyLocalChange,
@@ -112,7 +107,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     ...fileSyncDiagnostics(deps.diagnostics, "download"),
   });
 
-  const prepareScan = bindScan({
+  const scan = scanHost({
     ...shared,
     isDeviceFileExcluded,
     shouldSyncPath: includes,
@@ -133,7 +128,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     },
   };
 
-  const preparePush = bindPush({
+  const push = pushHost({
     ...shared,
     getDeviceFileRulesVersion: () => runtime.version,
     fileReader: vaultAdapter,
@@ -147,12 +142,12 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
       ? deps.createWebSocket(url, protocols)
       : new WebSocket(url, protocols),
   });
-  const io: SessionIO = {
+  const io: RuntimeHost = {
+    app: deps,
     ...socketIO(deps, () => runtime, client),
-    ...pull,
+    scan, push, pull,
+    journal, selection,
     rules,
-    prepareScan,
-    preparePush,
     begin: kind => activity.begin(kind),
     scanning: active => deps.onReconcileStatusChange?.(active),
     changed: () => new DeviceFileRulesChangedError(),
@@ -181,6 +176,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): WasmSyncRuntime {
     },
   };
   const { SyncRuntime } = wasmRuntime();
-  const runtime: WasmSyncRuntime = new SyncRuntime(deps, io);
+  const runtime: WasmSyncRuntime = new SyncRuntime(io);
   return runtime;
 }

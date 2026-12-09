@@ -17,7 +17,6 @@ pub enum Change {
         from_included: bool,
         has_file: bool,
     },
-    Pull,
 }
 
 #[derive(Deserialize)]
@@ -33,7 +32,6 @@ pub trait Observer: Events {
     type FileRead;
     async fn reserve(&self) -> Result<Self::FileRead, Self::Error>;
     async fn read_file(&self, read: &Self::FileRead) -> Result<Content, Self::Error>;
-    async fn read_pull(&self) -> Result<Option<Content>, Self::Error>;
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -71,7 +69,6 @@ impl Change {
             Self::Create => ("create", Input::File),
             Self::Modify => ("modify", Input::File),
             Self::Delete => ("delete", Input::Delete),
-            Self::Pull => ("modify", Input::Pull),
             Self::Rename {
                 old_path,
                 from_included,
@@ -115,7 +112,7 @@ impl Plan {
     }
 }
 
-/// Register a pull observation or delete synchronously, before push can dispatch.
+/// Register a delete synchronously, before push can dispatch.
 /// A watcher must reserve bytes before claiming paths, since pull may hold those
 /// bytes while waiting for the same paths. Pull already owns a reservation.
 pub fn observe<I: Observer, S: Store<Error = I::Error>>(
@@ -126,12 +123,49 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     change: Change,
     local_only: bool,
 ) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
+    admit(
+        state,
+        store,
+        io,
+        change.plan(path),
+        local_only,
+        std::future::ready(Ok(None)),
+    )
+}
+
+/// Claim the path synchronously. Poll the disk read only after admission, using
+/// the reservation already held by the pull that observed the change.
+pub fn observe_pull<I: Observer, S: Store<Error = I::Error>>(
+    state: Coordinator,
+    store: S,
+    io: I,
+    path: String,
+    hash: impl Future<Output = Result<Option<String>, I::Error>>,
+) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
+    let plan = Plan {
+        operation: "modify",
+        path,
+        original: None,
+        rename_from: None,
+        input: Input::Pull,
+    };
+    admit(state, store, io, Some(plan), true, hash)
+}
+
+fn admit<I: Observer, S: Store<Error = I::Error>>(
+    state: Coordinator,
+    store: S,
+    io: I,
+    plan: Option<Plan>,
+    local_only: bool,
+    hash: impl Future<Output = Result<Option<String>, I::Error>>,
+) -> Result<impl Future<Output = Result<Outcome, I::Error>>, I::Error> {
     enum Admission {
         Skip(Outcome),
         Ready(Plan, crate::coordinator::Request),
         Reserve(Plan, Resources),
     }
-    let admission = match change.plan(path) {
+    let admission = match plan {
         None => Admission::Skip(Outcome::Skipped("ignored")),
         Some(p) if p.input != Input::Pull && p.suppressed(&io)? => Admission::Skip(p.skipped()),
         Some(p) => {
@@ -168,7 +202,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             Some(file) => {
                 Some(retry(async || io.read_file(file).await, |e| store.changed(e)).await?)
             }
-            None if p.input == Input::Pull => io.read_pull().await?,
+            None if p.input == Input::Pull => hash.await?.map(|hash| Content { hash, stat: None }),
             None => None,
         };
         if p.input != Input::Delete && p.suppressed(&io)? {

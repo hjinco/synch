@@ -29,9 +29,14 @@ export function fileContent(runtime: SyncContentRuntime, vault: Pick<SyncVaultAc
   };
 }
 
-export function vaultContent(
-  runtime: SyncContentRuntime, vault: SyncVaultAccess, store: Pick<SyncStore, "getBlob" | "putBlob">,
-) {
+export function blobStore(store: Pick<SyncStore, "getBlob" | "putBlob">) {
+  return {
+    cached: (id: string) => store.getBlob(id),
+    cache: (blob: CachedSyncBlobRow) => store.putBlob(blob),
+  };
+}
+
+export function vaultContent(runtime: SyncContentRuntime, vault: SyncVaultAccess) {
   const files = fileContent(runtime, vault);
   return {
     ...files,
@@ -39,8 +44,6 @@ export function vaultContent(
     size: (path: string) => vault.getFileSize(path),
     memory: () => runtime.shareBudget(),
     comparable: (text: Uint8Array, path: string) => vault.canCompareTextForWrite?.(text, path) !== false,
-    cached: (id: string) => store.getBlob(id),
-    cache: (blob: CachedSyncBlobRow) => store.putBlob(blob),
     uuid: (): string => crypto.randomUUID(),
     now: () => Date.now(),
   };

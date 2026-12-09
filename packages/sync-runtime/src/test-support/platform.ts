@@ -50,26 +50,27 @@ function unexpected(): never {
   throw new Error("Unexpected session operation");
 }
 
-type SessionIO = ConstructorParameters<typeof SyncRuntime>[1];
+type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
 
 // Adapter tests use the ordinary Wasm constructor and store attachment.
 // Only scheduler tests open sockets or need a reference back to the runtime.
 export function testSessionRuntime(
-  io: Partial<SessionIO> = {},
+  io: Partial<RuntimeHost> = {},
   app = testPlatform(),
   current: () => SyncRuntime = unexpected,
   client: Parameters<typeof socketIO>[2] = { openSession: unexpected },
 ): SyncRuntime {
-  return new (wasmRuntime().SyncRuntime)(app, {
+  return new (wasmRuntime().SyncRuntime)({
+    app,
     ...socketIO(app, current, client),
     owners: stateStore,
     selection: () => undefined,
     rules: unexpected,
     begin: () => ({ report: async () => {}, finish: async () => {} }),
     scanning() {},
-    prepareScan: unexpected,
-    preparePush: unexpected,
-    preparePull: unexpected,
+    get scan(): never { return unexpected(); },
+    get push(): never { return unexpected(); },
+    get pull(): never { return unexpected(); },
     journal: () => undefined,
     changed: () => new Error("Unexpected rules change"),
     config: unexpected,

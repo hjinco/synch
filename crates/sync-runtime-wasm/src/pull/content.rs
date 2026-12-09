@@ -14,7 +14,7 @@ use crate::crypto::{self, JsBytes, SyncCipher};
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(extends = VaultFiles, extends = Files, typescript_type = "import('./host/downloads').ContentHost")]
+    #[wasm_bindgen(extends = VaultFiles, extends = Files)]
     pub type ContentHost;
     #[wasm_bindgen(method, catch)]
     fn transfer(this: &ContentHost, path: &str, size: Option<f64>) -> Result<JsValue, JsValue>;
@@ -99,28 +99,12 @@ impl Host for JsHost {
     }
 }
 
-/// The content of one pull. Hosts pass a `share()` to each port.
-#[wasm_bindgen]
-pub struct PullContent(pub(crate) Rc<Payloads<JsHost>>);
+pub(super) type Content = Rc<Payloads<JsHost>>;
 
-#[wasm_bindgen]
-impl PullContent {
-    #[wasm_bindgen(constructor)]
-    pub fn new(host: ContentHost, cipher: SyncCipher) -> Self {
-        Self(Rc::new(Payloads::new(JsHost {
-            context: host.memory(),
-            js: host,
-            cipher,
-        })))
-    }
-
-    pub fn share(&self) -> PullContent {
-        Self(self.0.clone())
-    }
-
-    /// The disk hash of `path` within a slot's reservation.
-    #[wasm_bindgen(js_name = diskHash)]
-    pub async fn disk_hash(&self, slot: usize, path: String) -> Result<Option<String>, JsValue> {
-        self.0.hash(slot, &path).await
-    }
+pub(super) fn open(host: ContentHost, cipher: SyncCipher) -> Content {
+    Rc::new(Payloads::new(JsHost {
+        context: host.memory(),
+        js: host,
+        cipher,
+    }))
 }

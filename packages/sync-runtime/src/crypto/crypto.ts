@@ -55,6 +55,10 @@ export interface SyncCryptoContext {
   dispose(): void;
 }
 
+export function createSyncCipher(key: Uint8Array): SyncCipher {
+  return new (wasmRuntime().SyncCipher)(webCryptoHost, key);
+}
+
 export function createSyncCryptoContext(remoteVaultKey: Uint8Array): SyncCryptoContext {
   return new VaultSyncCryptoContext(remoteVaultKey);
 }
@@ -154,6 +158,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     if (this.disposed) {
       throw new SyncCryptoError("disposed", "Sync crypto context has been disposed.");
     }
-    return this.handle ??= new (wasmRuntime().SyncCipher)(webCryptoHost, this.remoteVaultKey);
+    return this.handle ??= createSyncCipher(this.remoteVaultKey);
   }
 }

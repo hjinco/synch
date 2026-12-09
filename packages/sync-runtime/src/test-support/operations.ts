@@ -2,18 +2,27 @@ import type { SyncRuntime } from "../bindings.js";
 import type { SyncRealtimeSession } from "../realtime-contracts";
 import { createVaultAdapter } from "./memory/recording-vault";
 import { testSession } from "./remote/realtime-session";
-import { bindPush, type PushDeps as Uploads } from "../host/uploads";
-import { bindPull, type PullDeps as Downloads } from "../host/downloads";
-import { bindScan, type ScanDeps as Scan } from "../host/local";
+import { pushHost, type PushDeps as Uploads } from "../host/uploads";
+import { pullHost, type PullDeps as Downloads } from "../host/downloads";
+import { scanHost, type ScanDeps as Scan } from "../host/local";
 import type { Journal } from "../host/journal";
 import type { SyncStore } from "../store/ports";
 import { SyncAutoLoop, type LoopHooks } from "./scheduler";
 import { createToken } from "./fixtures/sync";
 import { testSessionRuntime } from "./platform";
 
-type WithStore<T> = Omit<T, "getSyncStore"> & { getSyncStore(): SyncStore | null };
-export type PushDeps = WithStore<Uploads>;
-export type PullDeps = WithStore<Downloads>;
+type WithStore<T> = T & { getSyncStore(): SyncStore | null };
+type Progress = { onProgress?: (value: import("../diagnostics/types").SyncOperationProgress) => Promise<void> };
+
+function activity(deps: Progress, direction: "push" | "pull") {
+  return (kind: "push" | "pull" | "local") => ({
+    report: kind === direction && deps.onProgress ? deps.onProgress : async () => {},
+    finish: async () => {},
+  });
+}
+
+export type PushDeps = WithStore<Uploads> & Progress;
+export type PullDeps = WithStore<Downloads> & Progress;
 export type ScanDeps = WithStore<Scan>;
 
 function attach(runtime: SyncRuntime, store: SyncStore | null) {
@@ -76,9 +85,8 @@ async function runSync(
 }
 
 export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
-  const preparePush = bindPush(deps);
-  const pull = bindPull({
-    getSyncStore: deps.getSyncStore,
+  const push = pushHost(deps);
+  const pull = pullHost({
     getSyncToken: deps.getSyncToken,
     getRemoteVaultKey: deps.getRemoteVaultKey,
     contentRuntime: deps.contentRuntime,
@@ -93,9 +101,8 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
       commitMutations: batch => session.commitMutations(batch),
       listEntryStates: request => session.listEntryStates(request),
     }), {
-      ...(deps.scan && { prepareScan: bindScan(deps.scan) }),
-      preparePush: socket => preparePush(socket),
-      preparePull: socket => pull.preparePull(socket),
+      ...(deps.scan && { scan: scanHost(deps.scan) }),
+      push, pull, begin: activity(deps, "push"),
     }, hooks);
   }
   return {
@@ -108,19 +115,18 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 }
 
 export function testPull(deps: PullDeps) {
-  const { preparePull, journal } = bindPull(deps);
-  type Session = Parameters<typeof preparePull>[0] & { maxFileSizeBytes?: number };
+  const pull = pullHost(deps);
+  type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
   function openLoop(session: Session, hooks: Hooks) {
-    return sessionLoop(deps.getSyncStore(), () => session, { preparePull: socket => preparePull(socket) }, hooks);
+    return sessionLoop(deps.getSyncStore(), () => session, { pull, begin: activity(deps, "pull") }, hooks);
   }
 
   return {
     openLoop,
     async recoverPendingWrites() {
-      const pending = journal();
       const store = deps.getSyncStore();
-      if (pending && store) await replayJournal(store, pending);
+      if (store) await replayJournal(store, pull.journal(store));
     },
     pullOnce: (session: Session) => runSync(hooks => openLoop(session, hooks), async loop => {
       await loop.start();
@@ -131,7 +137,7 @@ export function testPull(deps: PullDeps) {
 }
 
 export function testScan(deps: ScanDeps) {
-  const ops = testSessionRuntime({ prepareScan: bindScan(deps) });
+  const ops = testSessionRuntime({ scan: scanHost(deps) });
   return {
     deps,
     async reconcileOnce() {

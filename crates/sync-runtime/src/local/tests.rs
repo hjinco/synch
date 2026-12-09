@@ -180,9 +180,6 @@ impl Observer for Store {
         self.log.call("reserve");
         Ok(())
     }
-    async fn read_pull(&self) -> Result<Option<Content>> {
-        self.read_file(&()).await.map(Some)
-    }
     async fn read_file(&self, _: &()) -> Result<Content> {
         if self.log.calls.borrow().len() == 1 {
             self.log.call("retry");
@@ -193,6 +190,38 @@ impl Observer for Store {
             stat: None,
         })
     }
+}
+
+#[test]
+fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer() {
+    use crate::coordinator::{Coordinator, Resources};
+    use std::cell::Cell;
+
+    let state = Coordinator::default();
+    let keys = Resources {
+        entries: vec![],
+        paths: vec!["a.md".into()],
+    };
+    let writer = state
+        .request(keys.clone(), None)
+        .resolve(&EmptyOwners)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let read = Cell::new(false);
+    let work = observe_pull(state.clone(), EmptyOwners, synced(), "a.md".into(), async {
+        read.set(true);
+        Ok(Some("same".into()))
+    })
+    .unwrap();
+    let mut work = std::pin::pin!(work);
+    assert!(work.as_mut().now_or_never().is_none());
+    assert!(!read.get());
+    drop(writer);
+    assert!(!state.watch().can_dispatch(&keys));
+    work.now_or_never().unwrap().unwrap();
+    assert!(read.get());
+    assert!(state.watch().can_dispatch(&keys));
 }
 
 #[test]

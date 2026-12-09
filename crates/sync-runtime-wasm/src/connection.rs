@@ -36,7 +36,7 @@ extern "C" {
     fn clear_presence(this: &Socket) -> Result<(), JsValue>;
 
     #[derive(Clone)]
-    #[wasm_bindgen(typescript_type = "import('./runtime/host').SessionIO")]
+    #[wasm_bindgen(typescript_type = "import('./runtime/host').RuntimeHost")]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
@@ -58,14 +58,17 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, getter, js_name=maxFileSizeBytes)]
-    fn file_limit(this: &Socket) -> JsValue;
+    pub(crate) fn file_limit(this: &Socket) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn owners(
         this: &Io,
         store: &crate::operations::Store,
     ) -> Result<crate::coordinator::Io, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn selection(this: &Io) -> Result<Option<crate::pull::Host>, JsValue>;
+    fn selection(
+        this: &Io,
+        store: &crate::operations::Store,
+    ) -> Result<Option<crate::pull::Host>, JsValue>;
 }
 
 impl connection::Socket for Socket {
@@ -234,12 +237,16 @@ impl connection::Host for Run {
         if self.engine.core.pending_config(self)? {
             return Ok(true);
         }
-        let Some(host) = self.io.selection()? else {
+        let Some(store) = self.engine.store() else {
             return Ok(false);
         };
-        sync_runtime::pull::has_newly_included_files(&crate::pull::Io::new(
+        let Some(host) = self.io.selection(&store)? else {
+            return Ok(false);
+        };
+        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
             host,
             &self.engine.selection,
+            (),
         ))
         .await
     }

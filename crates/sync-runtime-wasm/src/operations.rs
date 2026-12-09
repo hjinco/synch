@@ -1,12 +1,6 @@
 mod scan;
 use crate::rules::path as valid;
-use crate::{
-    connection::Io,
-    coordinator::StateCoordinator,
-    local::{decode, encode},
-    pull,
-    scheduler::Run,
-};
+use crate::{connection::Io, coordinator::StateCoordinator, local::encode, scheduler::Run};
 use js_sys::{Function, JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
@@ -40,9 +34,11 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn journal(this: &Io) -> Result<Option<crate::recovery::Journal>, JsValue>;
-    #[wasm_bindgen(method, catch, js_name=prepareScan)]
-    fn prepare_scan(this: &Io) -> Result<Scan, JsValue>;
+    fn journal(this: &Io, store: &Store) -> Result<Option<crate::recovery::Journal>, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn scan(this: &Io) -> Scan;
+    #[wasm_bindgen(method, getter)]
+    fn app(this: &Io) -> crate::app::App;
     #[wasm_bindgen(method, catch)]
     fn scanning(this: &Io, active: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -61,7 +57,8 @@ extern "C" {
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(constructor)]
-    pub fn new(app: crate::app::App, io: crate::connection::Io) -> Self {
+    pub fn new(io: crate::connection::Io) -> Self {
+        let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
             engine: engine.clone(),
@@ -210,8 +207,14 @@ impl SyncRuntime {
 
 impl Run {
     pub(crate) fn check_store(&self, epoch: u64) -> Result<(), JsValue> {
+        self.check_store_for(epoch, "local work")
+    }
+
+    pub(crate) fn check_store_for(&self, epoch: u64, operation: &str) -> Result<(), JsValue> {
         if self.engine.core.store_epoch() != epoch {
-            return Err(js_sys::Error::new("Sync store changed during local work.").into());
+            return Err(
+                js_sys::Error::new(&format!("Sync store changed during {operation}.")).into(),
+            );
         }
         Ok(())
     }
@@ -277,10 +280,7 @@ impl Run {
         let host = self.io.clone();
         let work = self.local(false, async |runtime| {
             let state = runtime.state()?;
-            let scan = runtime.io.prepare_scan()?;
-            let result = scan.run(runtime, &state).await;
-            scan.dispose()?;
-            result
+            runtime.io.scan().run(runtime, &state).await
         });
         Ok(async move {
             let result = work.await;
@@ -302,7 +302,10 @@ impl Runtime for Run {
         self.clone().reconcile()?.await.map(drop)
     }
     async fn recover(&self) -> Result<(), JsValue> {
-        if let Some(journal) = self.io.journal()? {
+        let Some(store) = self.engine.store() else {
+            return Ok(());
+        };
+        if let Some(journal) = self.io.journal(&store)? {
             journal.run(&self.state()?).await?;
         }
         Ok(())
@@ -322,15 +325,17 @@ pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
         .map_err(|_| js_sys::Error::new("Invalid path rules").into())
 }
 
-pub(crate) fn open_pull(
-    open: &Function,
-    cache: &pull::Cache,
-) -> Result<(pull::Io, sync_runtime::pull::Options), JsValue> {
-    let pair = js_sys::Array::from(&open.call0(&JsValue::UNDEFINED)?);
-    Ok((
-        pull::Io::new(pair.get(0).unchecked_into(), cache),
-        decode(pair.get(1))?,
-    ))
+pub(crate) async fn report(
+    callback: &Function,
+    direction: &str,
+    progress: &sync_runtime::pull::Progress,
+) -> Result<(), JsValue> {
+    let value = encode(progress)?;
+    js_sys::Reflect::set(&value, &"direction".into(), &direction.into())?;
+    let result = callback.call1(&JsValue::UNDEFINED, &value)?;
+    wasm_bindgen_futures::JsFuture::from(Promise::resolve(&result))
+        .await
+        .map(drop)
 }
 
 impl SyncRuntime {

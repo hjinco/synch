@@ -7,9 +7,10 @@ import type {
   SyncRealtimeSession,
 } from "../realtime-contracts";
 import type { SyncStore } from "../store/ports";
-import { bindScan, type ScanDeps } from "../host/local";
-import { bindPull } from "../host/downloads";
-import { bindPush, type PushDeps } from "../host/uploads";
+import { scanHost, type ScanDeps } from "../host/local";
+import { pullHost } from "../host/downloads";
+import { pushHost } from "../host/uploads";
+import type { PushDeps } from "./operations";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../bindings.js";
@@ -41,8 +42,8 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   poll?: boolean;
 }
 
-type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[1],
-  "selection" | "prepareScan" | "preparePull" | "preparePush">>;
+type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[0],
+  "selection" | "scan" | "pull" | "push" | "begin">>;
 
 export class SyncAutoLoop {
   readonly schedule: SyncRuntime;
@@ -157,34 +158,52 @@ export function createAutoLoop(
   const { onPull, onPush, pushDeps, scanner, ...overrides } = options;
   const vault = createVaultAdapter();
   const shared = {
-    getSyncStore: () => store,
     getRemoteVaultKey: () => TEST_VAULT_KEY,
     contentRuntime: createTestContentRuntime(),
   };
-  const pull = bindPull({
+  const pull = pullHost({
     ...shared, vaultAdapter: vault, getSyncToken: async () => createToken(),
     blobClient: { async downloadBlob() { throw new Error("Unexpected download"); } },
   });
-  const push = pushDeps && bindPush(pushDeps);
+  const push = pushHost(pushDeps ?? {
+    ...shared, fileReader: vault, getSyncToken: async () => createToken(),
+    blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
+  });
+  const client = overrides.realtimeClient ?? createRealtimeClient();
+  // Instrument only the test socket. Preserve the original session for hook assertions.
+  const originals = new WeakMap<SyncRealtimeSession, SyncRealtimeSession>();
   const loop = new SyncAutoLoop({
     getApiBaseUrl: () => "http://127.0.0.1:8787",
     getSyncToken: async () => createToken(),
-    realtimeClient: createRealtimeClient(),
     ...overrides,
+    realtimeClient: {
+      async openSession(...args) {
+        const session = await client.openSession(...args);
+        if (!onPull) return session;
+        const socket = new Proxy(session, {
+          get(target, key) {
+            if (key !== "listEntryStates") return Reflect.get(target, key);
+            return async (request: Parameters<typeof session.listEntryStates>[0]) => {
+              await onPull(session);
+              return session.listEntryStates(request);
+            };
+          },
+        });
+        originals.set(socket, session);
+        return socket;
+      },
+    },
   }, {
     selection: pull.selection,
-    ...(scanner && { prepareScan: bindScan({ ...shared, scanner, shouldSyncPath: () => true }) }),
-    preparePull: (session, report) => pull.preparePull({
-      async listEntryStates(request) {
-        await onPull?.(session);
-        return session.listEntryStates(request);
+    ...(scanner && { scan: scanHost({ ...shared, scanner, shouldSyncPath: () => true }) }),
+    pull,
+    push: pushDeps ? push : {
+      ...push,
+      async authorize(session) {
+        await onPush?.(originals.get(session) ?? session);
+        return push.authorize(session);
       },
-    }, report),
-    preparePush: push ?? ((session, report) => bindPush({
-      ...shared, fileReader: vault,
-      getSyncToken: async () => { await onPush?.(session); return createToken(); },
-      blobClient: { async uploadBlob() { throw new Error("Unexpected upload"); } },
-    })(session, report)),
+    },
   });
   if (store) loop.schedule.setStore(store);
   return loop;

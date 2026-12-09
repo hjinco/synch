@@ -10,7 +10,7 @@ import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
 import { failEntryOp } from "../test-support/memory/entry-ops";
-import { queueMutation, syncedEntry } from "../test-support/fixtures/sync";
+import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../crypto/crypto";
@@ -77,6 +77,59 @@ describe("SyncRuntime", () => {
       open.mockRestore();
       await syncRuntime.dispose();
       await replacement.close();
+    }
+  });
+
+  it.for(["push", "pull"] as const)("rejects a reattached store during %s authorization", async (kind, { store }) => {
+    const session = singlePageSession(0, []);
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    const list = vi.spyOn(session, "listEntryStates");
+    const commit = vi.spyOn(session, "commitMutations");
+    const onSyncError = vi.fn();
+    const getSyncToken = vi.fn(async () => createToken());
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { getSyncToken, onSyncError });
+    syncRuntime.setStore(store);
+    try {
+      await syncRuntime.startAutoSync();
+      await syncRuntime.connect();
+      list.mockClear();
+      getSyncToken.mockImplementationOnce(async () => {
+        syncRuntime.detachStore();
+        syncRuntime.setStore(store);
+        return createToken();
+      });
+      if (kind === "push") {
+        syncRuntime.notifyLocalChange();
+        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
+      } else {
+        await syncRuntime.requestPull();
+      }
+      expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
+        new Error("Sync store changed during " + kind + "."), "auto_sync",
+      );
+      expect(list).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(await syncRuntime.syncNow()).toBe(true);
+    } finally {
+      open.mockRestore();
+      await syncRuntime.dispose();
+    }
+  });
+
+  it("discards a file listing if the store was detached while scanning", async ({ store }) => {
+    const vault = new InMemoryVaultAdapter();
+    const { syncRuntime } = createTestRuntime(vault);
+    syncRuntime.setStore(store);
+    try {
+      vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
+        syncRuntime.detachStore();
+        syncRuntime.setStore(store);
+        return [];
+      });
+      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Sync store changed during local work.");
+      expect(await syncRuntime.reconcileOnce()).toMatchObject({ filesScanned: 0 });
+    } finally {
+      await syncRuntime.dispose();
     }
   });
 

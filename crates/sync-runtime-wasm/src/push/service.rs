@@ -4,7 +4,12 @@ use super::{
     upload::{JsUploads, UploadHost},
 };
 use crate::platform::FileEvents;
-use js_sys::{Array, Error, Promise};
+use crate::{
+    connection::Socket,
+    local::OperationKeys,
+    operations::{Store, report},
+};
+use js_sys::{Array, Error, Function, Promise};
 use serde_json::Value;
 use std::{
     cell::{OnceCell, RefCell},
@@ -93,8 +98,8 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     fn allowed(this: &Io, path: &str) -> Result<(), JsValue>;
     /// The raw result rows of a commit request.
-    #[wasm_bindgen(method, catch)]
-    async fn send(this: &Io, files: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=commitMutations)]
+    async fn commit(this: &Socket, files: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn cache(this: &Io) -> Result<crate::memory::UploadCache, JsValue>;
 }
@@ -169,7 +174,7 @@ impl File {
 }
 
 struct Adapter<'a> {
-    writer: crate::local::Io,
+    writer: OperationKeys,
     runtime: &'a Run,
     vault: String,
     state: &'a sync_runtime::coordinator::Coordinator,
@@ -178,7 +183,8 @@ struct Adapter<'a> {
     store: crate::store::Tables,
     files: Vault,
     uploads: JsUploads,
-    work: &'a PushWork,
+    socket: &'a Socket,
+    report: &'a Function,
     progress: &'a Progress,
     limit: u64,
 }
@@ -187,7 +193,7 @@ impl Adapter<'_> {
         &self,
     ) -> Workspace<'_, crate::store::Tables, crate::coordinator::Io, Vault, crate::local::Io> {
         Workspace {
-            writer: &self.writer,
+            writer: &self.writer.0,
             state: self.state,
             owners: &self.owners,
             store: &self.store,
@@ -414,7 +420,8 @@ impl Commit for Adapter<'_> {
             return Err(self.owners.stale());
         }
         drop(dispatch);
-        let results: Vec<Value> = decode(&self.io().send(payload).await?)?;
+        let reply = self.socket.commit(payload).await?;
+        let results: Vec<Value> = decode(&crate::platform::get(&reply, "results")?)?;
         self.files.headers(results)
     }
     fn forget(&self, id: &str) -> Result<(), JsValue> {
@@ -444,7 +451,7 @@ impl Commit for Adapter<'_> {
         let mut rows = Vec::with_capacity(accepted.len());
         let mut blobs = Vec::with_capacity(accepted.len());
         for (file, revision) in accepted {
-            let now = self.writer.now();
+            let now = self.writer.0.now();
             let input = file.input()?;
             rows.push(sync_runtime::push::acceptance::Acknowledgement::new(
                 input, *revision, now as u64,
@@ -470,7 +477,7 @@ impl Commit for Adapter<'_> {
         self.workspace().repair(file.input()?, reply, action).await
     }
     async fn progress(&self) -> Result<(), JsValue> {
-        self.work.report(&self.progress.snapshot()).await
+        report(self.report, "push", &self.progress.snapshot()).await
     }
 }
 
@@ -499,75 +506,83 @@ use crate::scheduler::Run;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('./host/uploads').PushWork")]
-    pub type PushWork;
-    /// The server's maximum stored file size in bytes.
+    pub type PushHost;
     #[wasm_bindgen(method, getter)]
-    fn limit(this: &PushWork) -> JsValue;
-    #[wasm_bindgen(method, getter)]
-    fn concurrency(this: &PushWork) -> Option<f64>;
+    fn concurrency(this: &PushHost) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
-    async fn open(this: &PushWork) -> Result<JsValue, JsValue>;
+    fn version(this: &PushHost) -> Result<Option<f64>, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn finish(this: &PushWork, blocked: Option<bool>) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch, js_name=report)]
-    async fn report_js(this: &PushWork, progress: JsValue) -> Result<(), JsValue>;
+    async fn authorize(this: &PushHost, socket: &Socket) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name=getCursor)]
+    async fn cursor(this: &Store) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn open(
+        this: &PushHost,
+        store: &Store,
+        vault: &JsValue,
+        version: Option<f64>,
+    ) -> Result<Io, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn blocked(this: &PushHost) -> Result<(), JsValue>;
 }
 
-impl PushWork {
-    async fn report(&self, progress: &sync_runtime::pull::Progress) -> Result<(), JsValue> {
-        self.report_js(encode(progress)?).await
-    }
-
+impl PushHost {
     pub(crate) async fn execute(
         &self,
         runtime: &Run,
-        state: &sync_runtime::coordinator::Coordinator,
+        socket: &Socket,
+        callback: &Function,
         priority: Vec<String>,
         generation: u64,
     ) -> Result<PushResult, JsValue> {
+        let epoch = runtime.engine.core.store_epoch();
+        let store = runtime.store()?;
+        let state = runtime.state()?;
+        let limit = super::exact(&socket.file_limit())?;
         let workers = self
             .concurrency()
             .map(|n| if n.is_finite() { n as usize } else { 1 });
         let progress = Progress::default();
-        let result = runtime
+        let completed = runtime
             .engine
             .core
             .push(runtime, priority, workers, async || {
-                self.report(&progress.snapshot()).await?;
-                let pair = Array::from(&self.open().await?);
-                let cursor = super::exact(&pair.get(0))?;
-                let io: Io = pair.get(1).unchecked_into();
-                let writer = io.writer();
-                let uploads = JsUploads::new(io.uploads(), writer.cipher()?, io.cache()?);
+                report(callback, "push", &progress.snapshot()).await?;
+                runtime.check_store_for(epoch, "push")?;
+                let version = self.version()?;
+                let vault = self.authorize(socket).await?;
+                runtime.check_store_for(epoch, "push")?;
+                let cursor = super::exact(&store.cursor().await?)?;
+                runtime.check_store_for(epoch, "push")?;
+                let io = self.open(&store, &vault, version)?;
+                let writer = OperationKeys(io.writer());
+                let uploads = JsUploads::new(io.uploads(), writer.0.cipher()?, io.cache()?);
                 Ok((
                     cursor,
                     Adapter {
                         writer,
                         runtime,
                         vault: io.vault(),
-                        state,
+                        state: &state,
                         generation,
                         owners: io.owners(),
                         store: io.tables(),
                         files: Vault::new(io),
                         uploads,
-                        work: self,
+                        socket,
+                        report: callback,
                         progress: &progress,
-                        limit: super::exact(&self.limit())?,
+                        limit,
                     },
                 ))
             })
-            .await;
-        // Always release the per-push key. Only successful pushes seal progress.
-        if let Ok(report) = &result {
-            progress.seal();
-            self.report(&progress.snapshot()).await?;
-            self.finish(Some(report.blocked)).await?;
-        } else {
-            self.finish(None).await?;
+            .await?;
+        progress.seal();
+        report(callback, "push", &progress.snapshot()).await?;
+        if completed.blocked {
+            self.blocked()?;
         }
-        Ok(result?.result)
+        Ok(completed.result)
     }
 }
 

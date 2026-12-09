@@ -68,6 +68,14 @@ extern "C" {
     async fn same(this: &Io, a: &str, b: &str) -> Result<JsValue, JsValue>;
 }
 
+/// All attempts of one operation share a key. Release it on every exit.
+pub(crate) struct OperationKeys(pub Io);
+impl Drop for OperationKeys {
+    fn drop(&mut self) {
+        let _ = self.0.dispose();
+    }
+}
+
 impl Writer for Io {
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
@@ -216,8 +224,6 @@ extern "C" {
     async fn hash_listed(this: &Io, handle: usize, native: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readFile)]
     async fn event_file(this: &Io, native: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = readPull)]
-    async fn pull_hash(this: &Io) -> Result<JsValue, JsValue>;
 }
 
 /// Keep the chosen reader and its allocation together until the operation ends.
@@ -271,10 +277,6 @@ impl Observer for Io {
     }
     async fn read_file(&self, read: &FileRead) -> Result<events::Content, JsValue> {
         decode(self.event_file(&read.native).await?)
-    }
-    async fn read_pull(&self) -> Result<Option<events::Content>, JsValue> {
-        let hash: Option<String> = decode(self.pull_hash().await?)?;
-        Ok(hash.map(|hash| events::Content { hash, stat: None }))
     }
     fn suppressed(&self, path: &str) -> Result<bool, JsValue> {
         self.suppressed(path)

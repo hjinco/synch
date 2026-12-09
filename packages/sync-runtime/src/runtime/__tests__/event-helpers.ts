@@ -39,8 +39,8 @@ export async function observePath(
     const io = eventIO({
       getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime,
       eventGate: { isSuppressed: () => true },
-    }, store, null, async () => { await read(); return null; });
-    await wasmRuntime().observePull(syncStateCoordinator(store), io, wasmPath(path));
+    }, store, null);
+    await wasmRuntime().observePull(syncStateCoordinator(store), io, wasmPath(path), async () => { await read(); return null; });
   } finally {
     await contentRuntime.dispose();
   }

@@ -9,13 +9,17 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn options(this: &Scan) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    async fn open(this: &Scan) -> Result<crate::local::Io, JsValue>;
+    fn keys(this: &Scan) -> Result<crate::local::Io, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn list(
+        this: &Scan,
+        store: &super::Store,
+        keys: &crate::local::Io,
+    ) -> Result<crate::local::Io, JsValue>;
     #[wasm_bindgen(method)]
     fn stale(this: &Scan, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch)]
     fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
-    #[wasm_bindgen(method, catch)]
-    pub(super) fn dispose(this: &Scan) -> Result<(), JsValue>;
 }
 
 #[derive(serde::Serialize)]
@@ -32,6 +36,9 @@ impl Scan {
         runtime: &Run,
         state: &Coordinator,
     ) -> Result<ScanResult, JsValue> {
+        let store = runtime.store()?;
+        let epoch = runtime.engine.core.store_epoch();
+        let keys = crate::local::OperationKeys(self.keys()?);
         let result = runtime
             .engine
             .core
@@ -39,7 +46,12 @@ impl Scan {
                 state,
                 decode(self.options())?,
                 || runtime.changed(),
-                async || self.open().await,
+                async || {
+                    runtime.check_store(epoch)?;
+                    let listing = self.list(&store, &keys.0).await?;
+                    runtime.check_store(epoch)?;
+                    Ok(listing)
+                },
                 |error| self.stale(error),
             )
             .await?;

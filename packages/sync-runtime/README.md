@@ -2,9 +2,14 @@
 
 The Obsidian plugin and the TypeScript CLI each pass one
 [SyncRuntimeDeps](src/host/platform.ts) object to
-[createSyncRuntime](src/runtime/host.ts). The factory passes that same object
-to Wasm alongside per-session JavaScript resources such as sockets and
-timers. It returns the generated `SyncRuntime` instance.
+[createSyncRuntime](src/runtime/host.ts). The factory registers one host with Wasm and
+returns the generated `SyncRuntime` instance. The host keeps the original
+application callbacks and reuses the platform adapters across operations.
+
+Rust selects the attached store and active socket for each operation. It
+checks the store generation during preparation so detaching and reattaching
+the same store also invalidates pending work. Keys, file listings and timers
+remain scoped to the operation that uses them.
 
 The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
 queues and attached store. It schedules work, resolves conflicts, recovers
@@ -24,6 +29,8 @@ Keep vault keys and large file buffers in JavaScript. Rust passes
 `Uint8Array` handles between host operations and copies only the bytes it
 needs to inspect, such as text for a merge. Batch metadata and account for
 copies in the [memory budget](../../docs/sync-memory-safety.md).
+Rust keeps the cipher handle and prepared downloads for the duration of a
+pull. File writes and disk checks borrow that content directly in Rust.
 Both platforms use the same encrypted wire format and local recovery rules.
 
 Rust owns the reservation queue and the upload retry cache. Cached ciphertext

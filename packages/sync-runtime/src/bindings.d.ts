@@ -78,20 +78,6 @@ export class IsolatedEvents {
     fail(error: Error): void;
 }
 
-/**
- * The content of one pull. Hosts pass a `share()` to each port.
- */
-export class PullContent {
-    free(): void;
-    [Symbol.dispose](): void;
-    /**
-     * The disk hash of `path` within a slot's reservation.
-     */
-    diskHash(slot: number, path: string): Promise<string | undefined>;
-    constructor(host: import('./host/downloads').ContentHost, cipher: SyncCipher);
-    share(): PullContent;
-}
-
 export class RealtimeSession {
     free(): void;
     [Symbol.dispose](): void;
@@ -191,7 +177,7 @@ export class SyncRuntime {
     listBlockedSyncFiles(): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
-    constructor(app: import('./host/platform').SyncRuntimeDeps, io: import('./runtime/host').SessionIO);
+    constructor(io: import('./runtime/host').RuntimeHost);
     notifyLocalChange(): void;
     preferRemote(path: string): boolean;
     presenceAvailable(enabled: boolean): void;
@@ -290,7 +276,7 @@ export function normalizeVaultPath(path: string): string;
  * synchronously. Tests use this to reproduce that timing against push and
  * scans. Vault events must go through `SyncRuntime.handleLocalChange`.
  */
-export function observePull(state: StateCoordinator, io: import('./host/local').EventIO, path: string): Promise<import('./host/local').Observed>;
+export function observePull(state: StateCoordinator, io: import('./host/local').EventIO, path: string, read: () => Promise<string | null>): Promise<import('./host/local').Observed>;
 
 export function pathHasHiddenSegment(path: string): boolean;
 
@@ -315,7 +301,6 @@ export interface InitOutput {
     readonly __wbg_entryplan_free: (a: number, b: number) => void;
     readonly __wbg_entryquery_free: (a: number, b: number) => void;
     readonly __wbg_isolatedevents_free: (a: number, b: number) => void;
-    readonly __wbg_pullcontent_free: (a: number, b: number) => void;
     readonly __wbg_realtimesession_free: (a: number, b: number) => void;
     readonly __wbg_retrycache_free: (a: number, b: number) => void;
     readonly __wbg_statecoordinator_free: (a: number, b: number) => void;
@@ -367,11 +352,8 @@ export interface InitOutput {
     readonly normalizeFolders: (a: unknown, b: number, c: unknown) => [number, number, number, number];
     readonly normalizeSyncConflictPolicy: (a: unknown) => [number, number];
     readonly normalizeVaultPath: (a: unknown) => [number, number, number, number];
-    readonly observePull: (a: number, b: unknown, c: number, d: number) => unknown;
+    readonly observePull: (a: number, b: unknown, c: number, d: number, e: unknown) => unknown;
     readonly pathHasHiddenSegment: (a: unknown) => [number, number, number];
-    readonly pullcontent_diskHash: (a: number, b: number, c: number, d: number) => unknown;
-    readonly pullcontent_new: (a: unknown, b: number) => number;
-    readonly pullcontent_share: (a: number) => number;
     readonly realtimesession_clearPresence: (a: number) => [number, number];
     readonly realtimesession_close: (a: number) => [number, number];
     readonly realtimesession_commitMutation: (a: number, b: unknown) => unknown;
@@ -443,7 +425,7 @@ export interface InitOutput {
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
-    readonly syncruntime_new: (a: unknown, b: unknown) => number;
+    readonly syncruntime_new: (a: unknown) => number;
     readonly syncruntime_notifyLocalChange: (a: number) => [number, number];
     readonly syncruntime_preferRemote: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_presenceAvailable: (a: number, b: number) => [number, number];
@@ -482,7 +464,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__160: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__157: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

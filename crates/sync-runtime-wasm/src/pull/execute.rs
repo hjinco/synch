@@ -27,39 +27,34 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(extends = FileEvents)]
-    pub(super) type Io;
+    pub(super) type Host;
     #[wasm_bindgen(method, getter)]
-    fn tables(this: &Io) -> crate::store::Tables;
-    /// A fresh handle each call. Rust takes ownership of it.
-    #[wasm_bindgen(method, catch)]
-    fn content(this: &Io) -> Result<super::PullContent, JsValue>;
-    #[wasm_bindgen(method, getter)]
-    fn slot(this: &Io) -> usize;
+    fn tables(this: &Host) -> crate::store::Tables;
     #[wasm_bindgen(method, catch, js_name = writeCopy)]
-    async fn write_copy(this: &Io, path: &str, bytes: &Uint8Array) -> Result<(), JsValue>;
+    async fn write_copy(this: &Host, path: &str, bytes: &Uint8Array) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeFile)]
     async fn write_file(
-        this: &Io,
+        this: &Host,
         path: &str,
         bytes: &Uint8Array,
         transfer: &JsValue,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn recovery(this: &Io) -> Result<crate::recovery::RecoveryHost, JsValue>;
+    fn recovery(this: &Host) -> Result<crate::recovery::RecoveryHost, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn suppress(this: &Io, paths: Vec<String>) -> Result<Function, JsValue>;
+    fn suppress(this: &Host, paths: Vec<String>) -> Result<Function, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn check(this: &Io) -> Result<(), JsValue>;
+    fn check(this: &Host) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn writable(this: &Io, path: &str) -> Result<(), JsValue>;
+    fn writable(this: &Host, path: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn conflict(this: &Io, event: JsValue) -> Result<(), JsValue>;
+    fn conflict(this: &Host, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
-    fn changed(this: &Io, paths: Vec<String>) -> JsValue;
+    fn changed(this: &Host, paths: Vec<String>) -> JsValue;
     #[wasm_bindgen(method)]
-    fn invalidate(this: &Io);
+    fn invalidate(this: &Host);
     #[wasm_bindgen(method, catch)]
-    fn queued(this: &Io) -> Result<(), JsValue>;
+    fn queued(this: &Host) -> Result<(), JsValue>;
 }
 
 fn remote(row: &Remote) -> RemoteRow {
@@ -74,13 +69,23 @@ fn remote(row: &Remote) -> RemoteRow {
     }
 }
 
+pub(super) struct Io {
+    pub host: Host,
+    pub content: super::content::Content,
+    pub slot: usize,
+}
+
 impl Io {
+    fn host(&self) -> &Host {
+        &self.host
+    }
+
     async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.tables().run(op).await.map(drop)
+        self.host.tables().run(op).await.map(drop)
     }
 
     fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
-        JsRecovery::new(self.recovery()?)
+        JsRecovery::new(self.host.recovery()?)
     }
 
     /// Reads the prepared content of `id` in this port's slot.
@@ -89,7 +94,7 @@ impl Io {
         id: &str,
         read: impl FnOnce(&Payload<JsHost>, &Loaded<JsHost>) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let payload = self.content()?.0.slot(self.slot())?;
+        let payload = self.content.slot(self.slot)?;
         let blobs = payload.blobs.borrow();
         let blob = blobs
             .get(id)
@@ -98,7 +103,7 @@ impl Io {
     }
 }
 
-methods!(Apply {
+host_methods!(Host, Io::host, Apply {
     hidden(path: &str) -> bool;
     remove(path: &str) -> bool;
     move_file => moveFile(from: &str, to: &str) -> ();
@@ -132,13 +137,13 @@ methods!(Apply {
         preserve(&Replaying::Merge(replay), &base, &path, &hash).await
     }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
-        self.content()?.0.hash(self.slot(), path).await
+        self.content.hash(self.slot, path).await
     }
     async fn install(&self, id: &str) -> Result<(), JsValue> {
         let (path, bytes, transfer) = self.with_blob(id, |_, blob| {
             Ok((blob.path.clone(), blob.bytes.0.clone(), blob.transfer.clone().unwrap_or(JsValue::UNDEFINED)))
         })?;
-        self.write_file(&path, &bytes, &transfer).await
+        self.host.write_file(&path, &bytes, &transfer).await
     }
     async fn journal(
         &self,
@@ -220,20 +225,20 @@ methods!(Apply {
     }
     async fn conflict_copy(&self, path: &str) -> Result<(), JsValue> {
         let bytes = {
-            let payload = self.content()?.0.slot(self.slot())?;
+            let payload = self.content.slot(self.slot)?;
             let copies = payload.copies.borrow();
             copies.get(path).map(|bytes| bytes.0.clone()).ok_or_else(|| Error::new("Missing conflict copy"))?
         };
-        self.write_copy(path, &bytes).await
+        self.host.write_copy(path, &bytes).await
     }
     async fn remote(&self, id: &str) -> Result<Option<RemoteRow>, JsValue> {
-        self.tables().query(Query::Remote(id.into())).await
+        self.host.tables().query(Query::Remote(id.into())).await
     }
     async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.tables().query(Query::Local(id.into())).await
+        self.host.tables().query(Query::Local(id.into())).await
     }
     async fn dirty(&self, id: &str) -> Result<Option<Mutation>, JsValue> {
-        self.tables().query(Query::Dirty(id.into())).await
+        self.host.tables().query(Query::Dirty(id.into())).await
     }
     async fn restore_remote(&self, row: &RemoteRow) -> Result<(), JsValue> {
         self.run(Op::ApplyRemote(row.clone())).await
@@ -288,21 +293,21 @@ methods!(Apply {
     fn destination(&self, id: &str) -> Result<ExpectedFile, JsValue> {
         self.with_blob(id, |_, blob| Ok(ExpectedFile { path: blob.path.clone(), hash: Some(blob.hash.clone()) }))
     }
-    fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.suppress(paths.to_vec()) }
+    fn suppress(&self, paths: &[String]) -> Result<Function, JsValue> { self.host.suppress(paths.to_vec()) }
     fn release(&self, scope: Function) -> Result<(), JsValue> { scope.call0(&JsValue::UNDEFINED).map(drop) }
-    fn check(&self) -> Result<(), JsValue> { self.check() }
-    fn writable(&self, path: &str) -> Result<(), JsValue> { self.writable(path) }
-    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(self, encode(&file.operation)?, &file.path) }
-    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::completed(self, encode(&file.operation)?, &file.path, file.revision as f64) }
-    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.conflict(encode(event)?) }
-    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::failed(self, encode(&file.operation)?, &file.path, "apply_failed") }
-    fn changed(&self, paths: Vec<String>) -> JsValue { self.changed(paths) }
+    fn check(&self) -> Result<(), JsValue> { self.host.check() }
+    fn writable(&self, path: &str) -> Result<(), JsValue> { self.host.writable(path) }
+    fn started(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::started(&self.host, encode(&file.operation)?, &file.path) }
+    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::completed(&self.host, encode(&file.operation)?, &file.path, file.revision as f64) }
+    fn conflict(&self, event: &Conflict) -> Result<(), JsValue> { self.host.conflict(encode(event)?) }
+    fn failed(&self, file: &FileEvent) -> Result<(), JsValue> { FileEvents::failed(&self.host, encode(&file.operation)?, &file.path, "apply_failed") }
+    fn changed(&self, paths: Vec<String>) -> JsValue { self.host.changed(paths) }
     fn notification_error(&self, error: JsValue, notification: JsValue) -> JsValue {
         let combined = Error::new("Pull application and failure notification both failed");
         let _ = Reflect::set(&combined, &"cause".into(), &error);
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.invalidate() }
-    fn queued(&self) -> Result<(), JsValue> { self.queued() }
+    fn invalidate(&self) { self.host.invalidate() }
+    fn queued(&self) -> Result<(), JsValue> { self.host.queued() }
 );
