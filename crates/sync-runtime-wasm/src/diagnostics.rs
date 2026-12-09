@@ -125,16 +125,16 @@ extern "C" {
 
 impl crate::scheduler::Run {
     pub(crate) async fn refresh_progress(&self) -> Result<(), JsValue> {
-        let epoch = self.engine.core.store_epoch();
-        let read = self.activities.borrow_mut().refresh();
-        let progress = match self.engine.store() {
-            Some(store) => store.counts().await,
-            None => crate::local::encode(&sync_runtime::store::Progress::default()),
-        };
-        if self.engine.core.store_epoch() == epoch && self.activities.borrow().can_publish(read) {
-            self.app.publish_progress(&progress?)?;
-        }
-        Ok(())
+        self.resources
+            .refresh(
+                &self.engine.core,
+                async || match self.engine.store() {
+                    Some(store) => store.counts().await,
+                    None => crate::local::encode(&sync_runtime::store::Progress::default()),
+                },
+                |progress| self.app.publish_progress(&progress),
+            )
+            .await
     }
 
     fn publish_update(&self, update: Option<diagnostics::activity::Update>) -> Result<(), JsValue> {
@@ -149,7 +149,7 @@ impl crate::scheduler::Run {
         id: u64,
         progress: &sync_runtime::pull::Progress,
     ) -> Result<(), JsValue> {
-        let update = self.activities.borrow_mut().report(id, *progress);
+        let update = self.resources.progress(id, *progress);
         self.publish_update(update)
     }
 
@@ -158,15 +158,13 @@ impl crate::scheduler::Run {
         kind: diagnostics::activity::Kind,
         work: impl AsyncFnOnce(u64) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let id = self.activities.borrow_mut().begin(kind);
-        let result = work(id).await;
-        let next = self.activities.borrow_mut().finish(id);
-        let handoff = self.publish_update(next);
-        let refresh = self.refresh_progress().await;
-        // Always finish reporting, but preserve the operation error for retry classification.
-        let value = result?;
-        handoff?;
-        refresh?;
-        Ok(value)
+        self.resources
+            .activity(
+                kind,
+                work,
+                |update| self.publish_update(update),
+                async || self.refresh_progress().await,
+            )
+            .await
     }
 }

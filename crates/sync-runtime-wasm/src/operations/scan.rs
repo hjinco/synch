@@ -32,7 +32,7 @@ impl Scan {
         state: &Coordinator,
     ) -> Result<ScanResult, JsValue> {
         let store = runtime.store()?;
-        let epoch = runtime.engine.core.store_epoch();
+        let policy = crate::rules::Policy::new(runtime, store.deferred_files().is_some());
         let cipher = crate::crypto::open_cipher(self)?;
         let result =
             runtime
@@ -42,16 +42,15 @@ impl Scan {
                     state,
                     decode(self.options())?,
                     || runtime.changed(),
+                    || runtime.store_changed("local work"),
                     async || {
-                        runtime.check_store(epoch)?;
                         let listing = self.list().await?;
-                        runtime.check_store(epoch)?;
                         Ok(crate::local::Io::with_cipher(
                             listing,
                             store.clone().into(),
                             cipher.clone(),
                         )
-                        .scan(crate::rules::Policy::new(runtime, &store)))
+                        .scan(policy.clone()))
                     },
                     |error| self.stale(error),
                 )

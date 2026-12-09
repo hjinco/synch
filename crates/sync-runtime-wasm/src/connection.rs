@@ -271,8 +271,13 @@ impl connection::Host for Run {
         let Some(store) = self.engine.store() else {
             return Ok(false);
         };
-        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(self, store, ()))
-            .await
+        let policy = crate::rules::Policy::new(self, store.deferred_files().is_some());
+        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
+            policy,
+            store,
+            (),
+        ))
+        .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
         self.engine.core.scheduled(self)

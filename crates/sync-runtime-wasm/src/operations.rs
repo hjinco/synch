@@ -5,11 +5,11 @@ use crate::{connection::Io, coordinator::StateCoordinator, local::encode, schedu
 use js_sys::{JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime, rules::PathRules};
+use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-pub(crate) type Engine = sync_runtime::SyncRuntime<crate::connection::Socket, Store, (u64, u32)>;
+pub(crate) type Engine = sync_runtime::SyncRuntime<crate::connection::Socket, Store>;
 
 #[wasm_bindgen]
 pub struct SyncRuntime {
@@ -54,10 +54,8 @@ impl SyncRuntime {
         let app = io.app();
         let engine = Rc::new(Engine::default());
         let run = Run {
-            activities: Default::default(),
-            retry_cache: Default::default(),
+            resources: Default::default(),
             connections: Default::default(),
-            replay: Default::default(),
             engine: engine.clone(),
             app,
             io,
@@ -158,12 +156,7 @@ impl Run {
     }
 
     pub(crate) fn check_store_for(&self, epoch: u64, operation: &str) -> Result<(), JsValue> {
-        if self.engine.core.store_epoch() != epoch {
-            return Err(
-                js_sys::Error::new(&format!("Sync store changed during {operation}.")).into(),
-            );
-        }
-        Ok(())
+        self.engine.core.check_store(self, epoch, operation)
     }
 
     pub fn state(&self) -> Result<Coordinator, JsValue> {
@@ -228,11 +221,18 @@ impl Run {
 
 impl Runtime for Run {
     type Error = JsValue;
-    fn rules(&self) -> Result<PathRules, JsValue> {
-        parse_rules(self.io.rules()?)
+    fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
+        let key = self.io.rules()?.as_string().unwrap_or_default();
+        Ok(self
+            .engine
+            .rules(key)
+            .map_err(|_| js_sys::Error::new("Invalid path rules"))?)
     }
     fn changed(&self) -> JsValue {
         self.io.changed()
+    }
+    fn store_changed(&self, operation: &str) -> JsValue {
+        js_sys::Error::new(&format!("Sync store changed during {operation}.")).into()
     }
     async fn scan(&self) -> Result<(), JsValue> {
         self.clone().reconcile()?.await.map(drop)
@@ -242,7 +242,9 @@ impl Runtime for Run {
             return Ok(());
         };
         if let Some(host) = self.io.recovery() {
-            self.replay_writes(host, &store, &self.state()?).await?;
+            let operation = crate::rules::Policy::new(self, store.deferred_files().is_some());
+            self.replay_writes(&operation, host, &store, &self.state()?)
+                .await?;
         }
         Ok(())
     }
@@ -255,23 +257,8 @@ impl Runtime for Run {
     }
 }
 
-pub fn parse_rules(value: JsValue) -> Result<PathRules, JsValue> {
-    serde_json::from_str(&value.as_string().unwrap_or_default())
-        .map_err(|_| js_sys::Error::new("Invalid path rules").into())
-}
-
 impl SyncRuntime {
     fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
         self.run()?.current_rules()
-    }
-}
-
-impl Run {
-    pub(crate) fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
-        let key = self.io.rules()?.as_string().unwrap_or_default();
-        Ok(self
-            .engine
-            .rules(key)
-            .map_err(|_| js_sys::Error::new("Invalid path rules"))?)
     }
 }

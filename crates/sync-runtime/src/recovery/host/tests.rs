@@ -181,6 +181,9 @@ impl sync_platform::VaultContent for Fake {
     }
 }
 impl Host for Fake {
+    fn for_write(&self) -> Result<&Self, Self::Error> {
+        Ok(self)
+    }
     type Crypto = TestCrypto;
 
     fn invalid(message: &str) -> Error {
@@ -462,6 +465,46 @@ fn merge_intent() -> MergeIntent {
         },
     }))
     .unwrap()
+}
+
+#[test]
+fn conditional_merge_removes_only_a_known_unwritten_intent() {
+    let host = Fake::new(&[("note.md", "local")]);
+    let intent = merge_intent();
+    let merged = b"merged".to_vec();
+    let replace = |source: &[u8]| {
+        run(replace_text(
+            &host,
+            "note.md",
+            &source.to_vec(),
+            &merged,
+            &(),
+            Some(&intent),
+        ))
+    };
+
+    assert_eq!(
+        replace(b"stale"),
+        Err(Error::Changed(vec!["note.md".into()]))
+    );
+    assert!(host.journals.borrow().is_empty());
+    assert_eq!(host.files.borrow()["note.md"], b"local");
+
+    host.torn.replace(Some(b"mer".to_vec()));
+    assert_eq!(
+        replace(b"local"),
+        Err(Error::Invalid("interrupted write".into()))
+    );
+    let installed = || match &host.journals.borrow()["note"].0 {
+        Intent::Merge(intent) => intent.installed,
+        _ => panic!("expected merge journal"),
+    };
+    assert_eq!(installed(), None);
+    assert_eq!(host.files.borrow()["note.md"], b"mer");
+
+    replace(b"mer").unwrap();
+    assert_eq!(installed(), Some(true));
+    assert_eq!(host.files.borrow()["note.md"], merged);
 }
 
 #[test]

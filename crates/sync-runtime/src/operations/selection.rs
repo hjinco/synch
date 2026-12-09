@@ -1,15 +1,15 @@
 use crate::rules::PathRules;
-use std::cell::OnceCell;
+use std::{cell::OnceCell, rc::Rc};
 
 pub struct FileSelection {
-    pub rules: PathRules,
+    pub rules: Rc<PathRules>,
     prefixes: OnceCell<Vec<String>>,
 }
 
 impl FileSelection {
     pub fn new(rules: PathRules) -> Self {
         Self {
-            rules,
+            rules: Rc::new(rules),
             prefixes: OnceCell::new(),
         }
     }

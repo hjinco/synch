@@ -1,7 +1,6 @@
 use crate::{
     coordinator::Coordinator,
     operations::{FileSelection, Operations},
-    pull::SelectionCache,
     scheduler::{
         self, Timer,
         connection::{Connections, Host, Isolated, Socket},
@@ -19,27 +18,25 @@ pub trait SessionHost<S: Socket>:
 
 /// One session owns its queues and socket across starts, stops and store changes.
 /// The host owns the store handle and may close it after shutdown has drained.
-pub struct SyncRuntime<S: Socket, T, K = ()> {
+pub struct SyncRuntime<S: Socket, T> {
     pub core: Operations,
     pub links: Connections<S>,
-    pub selection: Rc<SelectionCache<K>>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,
 }
 
-impl<S: Socket, T, K> Default for SyncRuntime<S, T, K> {
+impl<S: Socket, T> Default for SyncRuntime<S, T> {
     fn default() -> Self {
         Self {
             core: Operations::default(),
             links: Connections::default(),
-            selection: Rc::default(),
             rules: RefCell::default(),
             store: RefCell::new(None),
         }
     }
 }
 
-impl<S: Socket, T, K> SyncRuntime<S, T, K> {
+impl<S: Socket, T> SyncRuntime<S, T> {
     pub fn set_store(&self, store: T, coordinator: Coordinator) {
         if !self
             .coordinator()
@@ -69,7 +66,6 @@ impl<S: Socket, T, K> SyncRuntime<S, T, K> {
 
     fn change_store(&self) {
         self.core.change_store();
-        self.selection.invalidate();
     }
 
     // Settings can change in place. Cache the parsed snapshot by value.
@@ -140,7 +136,7 @@ impl<S: Socket, T, K> SyncRuntime<S, T, K> {
         self: Rc<Self>,
         host: H,
         release: R,
-    ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, K, H, R> {
+    ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, R> {
         let runtime = self.clone();
         self.core.shutdown(
             move || {

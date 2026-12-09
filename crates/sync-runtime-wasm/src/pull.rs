@@ -137,14 +137,12 @@ impl Io {
 impl Host {
     pub(crate) fn start(
         self,
-        runtime: &crate::scheduler::Run,
-        epoch: u64,
+        policy: crate::rules::Policy,
+        store: SyncStore,
         socket: &Socket,
         activity: u64,
     ) -> Result<(Io, Options), JsValue> {
-        runtime.check_store_for(epoch, "pull")?;
-        let store = runtime.store()?;
-        let mut options: Options = decode(self.options())?;
+        let options: Options = decode(self.options())?;
         let session = Session {
             host: self,
             vault: OnceCell::new(),
@@ -153,8 +151,7 @@ impl Host {
             socket: socket.clone(),
             activity,
         };
-        let io = Selection::new(runtime, store, session);
-        options.selection = io.policy.deferred;
+        let io = Selection::new(policy, store, session);
         Ok((io, options))
     }
 }
@@ -166,9 +163,8 @@ impl Io {
 }
 
 impl<T> Selection<T> {
-    pub(crate) fn new(run: &crate::scheduler::Run, store: SyncStore, session: T) -> Self {
-        let policy = crate::rules::Policy::new(run, &store);
-        let selection = run.engine.selection.begin(policy.cache_key());
+    pub(crate) fn new(policy: crate::rules::Policy, store: SyncStore, session: T) -> Self {
+        let selection = policy.selection();
         Self {
             store,
             policy,
@@ -247,10 +243,15 @@ impl Store for Io {
         Ok(cursor)
     }
     async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
-        self.policy.check_store("pull")?;
+        self.policy.check("pull")?;
         self.policy
-            .run
-            .replay_writes(self.session.host.recovery(), &self.store, state)
+            .host
+            .replay_writes(
+                &self.policy,
+                self.session.host.recovery(),
+                &self.store,
+                state,
+            )
             .await
     }
     fn invalid(message: &str) -> JsValue {
@@ -263,18 +264,17 @@ host_methods!(Host, Io::host, Listing {
     same(a: &str, b: &str) -> bool;
 }
     async fn authorize(&self) -> Result<(), JsValue> {
-        self.policy.check_store("pull")?;
-        let vault = self.session.host.authorize().await?.as_string().ok_or_else(|| Error::new("Missing download vault"))?;
-        self.session.vault.set(vault).map_err(|_| Error::new("Pull already authorized"))?;
-        self.policy.check_store("pull")
+        let vault = self.policy.checked("pull", async || self.session.host.authorize().await).await?;
+        let vault = vault.as_string().ok_or_else(|| Error::new("Missing download vault"))?;
+        self.session.vault.set(vault).map_err(|_| Error::new("Pull already authorized").into())
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
-        self.policy.run.progress(self.session.activity, progress)
+        self.policy.host.progress(self.session.activity, progress)
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
-        self.policy.check_store("pull")?;
-        let page = JsFuture::from(self.session.socket.list_page(encode(request)?)?).await?;
-        self.policy.check_store("pull")?;
+        let page = self.policy.checked("pull", async || {
+            JsFuture::from(self.session.socket.list_page(encode(request)?)?).await
+        }).await?;
         check_sizes(&page)?;
         decode(page)
     }
@@ -352,7 +352,7 @@ host_methods!(Host, Io::host, Workspace {
     }
     async fn record(&self, state: &Coordinator, slot: usize, paths: &[String]) -> Result<(), JsValue> {
         for path in paths {
-            let owners = self.policy.run.io.owners(&self.store)?;
+            let owners = self.policy.host.io.owners(&self.store)?;
             let io = crate::local::Io::with_cipher(self.session.host.observe_path()?, self.store.clone().into(), self.cipher()?);
             let hash = self.payloads()?.hash(slot, path);
             let outcome = crate::local::change::record_pull(state.clone(), owners, io, path.clone(), hash).await?;

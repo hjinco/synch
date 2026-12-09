@@ -120,6 +120,11 @@ impl JsRecovery {
 }
 
 impl Host for JsRecovery {
+    fn for_write(&self) -> Result<&Self, JsValue> {
+        self.context.policy.check("recovery")?;
+        Ok(self)
+    }
+
     type Crypto = crypto::Host;
 
     fn invalid(message: &str) -> JsValue {
@@ -200,8 +205,7 @@ impl Host for JsRecovery {
         wait(self.js.restore_files()).await.map(drop)
     }
     async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.context.policy.excluded(path).await?.excluded()
-            || !self.context.policy.select(path, false)?.accept_remote
+        Ok(self.context.policy.excludes_recovery(path).await?
             || wait(self.js.excluded(path)).await?.is_truthy())
     }
     async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
@@ -282,28 +286,26 @@ impl Host for JsRecovery {
 impl crate::scheduler::Run {
     pub(crate) async fn replay_writes(
         &self,
+        operation: &crate::rules::Policy,
         host: RecoveryHost,
         store: &Store,
         state: &sync_runtime::coordinator::Coordinator,
     ) -> Result<(), JsValue> {
         use sync_runtime::recovery::{host::Journals, recover};
         use wasm_bindgen_futures::{JsFuture, future_to_promise};
-        let epoch = self.engine.core.store_epoch();
         let store = store.clone();
         let state = state.clone();
-        let runtime = self.clone();
-        let pending = self.replay.start(
-            epoch,
-            async move {
-                runtime.check_store(epoch)?;
-                let owners = runtime.io.owners(&store)?;
-                let policy = crate::rules::Policy::new(&runtime, &store);
-                let journals = Journals::new(JsRecovery::new(host, store, policy)?);
-                recover(&state, &owners, &&journals).await
-            },
-            |work| future_to_promise(async move { work.await.map(|_| JsValue::UNDEFINED) }),
-        );
-        JsFuture::from(pending).await?;
-        self.check_store(epoch)
+        self.resources
+            .replay(
+                operation,
+                async move |policy| {
+                    let owners = policy.host.io.owners(&store)?;
+                    let journals = Journals::new(JsRecovery::new(host, store, policy)?);
+                    recover(&state, &owners, &&journals).await
+                },
+                |work| future_to_promise(async move { work.await.map(|_| JsValue::UNDEFINED) }),
+                async |pending| JsFuture::from(pending).await.map(drop),
+            )
+            .await
     }
 }

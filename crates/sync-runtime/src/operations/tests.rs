@@ -43,17 +43,24 @@ struct Host {
     ops: Operations,
     scans: Cell<usize>,
     invalidate_during_scan: Cell<bool>,
+    detach_on_rules_read: Cell<bool>,
     enabled: Cell<bool>,
     requested: Cell<bool>,
 }
 
-impl Runtime for Host {
+impl Runtime for Rc<Host> {
     type Error = &'static str;
-    fn rules(&self) -> Result<PathRules> {
-        Ok(rules(self.enabled.get()))
+    fn current_rules(&self) -> Result<Rc<FileSelection>> {
+        if self.detach_on_rules_read.replace(false) {
+            self.ops.change_store();
+        }
+        Ok(Rc::new(FileSelection::new(rules(self.enabled.get()))))
     }
     fn changed(&self) -> Self::Error {
         "rules changed"
+    }
+    fn store_changed(&self, _: &str) -> Self::Error {
+        "store changed"
     }
     async fn scan(&self) -> Result<()> {
         self.scans.set(self.scans.get() + 1);
@@ -73,9 +80,104 @@ impl Runtime for Host {
     }
 }
 
+impl FileHost for Rc<Host> {
+    type Resolver = ();
+    fn operations(&self) -> &Operations {
+        &self.ops
+    }
+    fn fold(path: &str) -> String {
+        path.to_lowercase()
+    }
+    fn resolver(&self) -> Option<()> {
+        None
+    }
+    async fn resolve(_: (), _: &str) -> Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn push_stops_before_cursor_read_if_authorization_outlives_the_attachment() {
+    let host = Rc::new(Host::default());
+    let work = FileOperation::new(&host, true);
+    let result = work
+        .prepare_push(
+            async || {
+                host.ops.change_store();
+                Ok("vault")
+            },
+            async || panic!("stale authorization must not read the cursor"),
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result, Err("store changed"));
+}
+
+#[test]
+fn invalidation_during_cursor_read_rejects_the_prepared_upload() {
+    let host = Rc::new(Host::default());
+    let work = FileOperation::new(&host, true);
+    let result = work
+        .prepare_push(
+            async || Ok("vault"),
+            async || {
+                host.ops.invalidate();
+                Ok(7)
+            },
+        )
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result, Err("rules changed"));
+    assert_eq!(work.upload("note.md"), Err("rules changed"));
+    FileOperation::new(&host, true).upload("note.md").unwrap();
+}
+
+#[test]
+fn upload_rechecks_the_attachment_after_reading_live_settings() {
+    let host = Rc::new(Host::default());
+    let work = FileOperation::new(&host, true);
+    host.detach_on_rules_read.set(true);
+    assert_eq!(work.upload("note.md"), Err("store changed"));
+}
+
+#[test]
+fn marker_results_cannot_cross_a_rule_change_or_reattachment() {
+    let host = Rc::new(Host::default());
+    let selection = || FileOperation::new(&host, true).selection();
+    selection().remember(false);
+    assert!(selection().needs_scan());
+    host.ops.invalidate();
+    selection().remember(false);
+    assert!(!selection().needs_scan());
+    host.ops.invalidate();
+    assert!(selection().needs_scan());
+    let old = selection();
+    host.ops.change_store();
+    old.remember(false);
+    assert!(selection().needs_scan());
+}
+
+#[test]
+fn session_reuses_only_successful_cache_creation_and_releases_it_on_drop() {
+    let resources = SessionResources::<String, ()>::default();
+    assert_eq!(resources.retry_cache(|| Err("closed")), Err("closed"));
+    let cache = resources
+        .retry_cache(|| Ok::<_, ()>("ciphertext".into()))
+        .unwrap();
+    let next = resources
+        .retry_cache::<()>(|| panic!("cache already open"))
+        .unwrap();
+    assert!(Rc::ptr_eq(&cache, &next));
+    let weak = Rc::downgrade(&cache);
+    drop((cache, next));
+    assert!(weak.upgrade().is_some());
+    drop(resources);
+    assert!(weak.upgrade().is_none());
+}
+
 #[test]
 fn invalidated_scan_cannot_authorize_work() {
-    let host = Host::default();
+    let host = Rc::new(Host::default());
     let ensure = || host.ops.ensure_scanned(&host).now_or_never().unwrap();
     host.ops.invalidate();
     host.invalidate_during_scan.set(true);
@@ -87,7 +189,7 @@ fn invalidated_scan_cannot_authorize_work() {
 
 #[test]
 fn restore_acknowledges_only_the_scan_that_scheduled_it() {
-    let host = Host::default();
+    let host = Rc::new(Host::default());
     host.enabled.set(true);
     let ops = &host.ops;
     let scan = || {
@@ -118,7 +220,7 @@ fn restore_acknowledges_only_the_scan_that_scheduled_it() {
 
 #[test]
 fn failed_restore_retains_candidates_and_manual_retry_uses_live_rules() {
-    let host = Host::default();
+    let host = Rc::new(Host::default());
     host.ops.finish_scan(0, vec![("a".into(), PATH.into())]);
     assert_eq!(
         host.ops

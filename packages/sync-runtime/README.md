@@ -19,6 +19,13 @@ the host resolves the path on disk. Rust checks the current rules again
 after that lookup. Before each HTTP attempt, including retries, the host
 calls back into Rust to verify the store and rule generation.
 
+[Session resources](../../crates/sync-runtime/src/operations/execution.rs)
+share the upload retry cache, progress and journal replay across operations.
+Scheduled pulls and recovery of individual entries use the same admission
+checks. Before each journal mutation, Rust verifies the store attachment and
+file rules. If either changes, the next recovery pass can resume the journal.
+Merge preparation, installation and replay use the same Rust journal type.
+
 Rust manages cancellation separately for auto sync, history and pull-only
 sessions. Stopping all sessions cancels queued history requests. Disposal
 also cancels pull-only work. The Wasm adapter passes an AbortSignal to the

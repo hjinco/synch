@@ -53,7 +53,11 @@ impl Vault for Adapter {
         &self.owners
     }
     fn rules(&self) -> Result<Rc<PathRules>, JsValue> {
-        sync_runtime::operations::Runtime::rules(&self.runtime).map(Rc::new)
+        Ok(
+            sync_runtime::operations::Runtime::current_rules(&self.runtime)?
+                .rules
+                .clone(),
+        )
     }
     async fn list(&self) -> Result<Vec<(String, Option<String>)>, JsValue> {
         let rows: Vec<Row> = self.store.query(Query::Remotes).await?;

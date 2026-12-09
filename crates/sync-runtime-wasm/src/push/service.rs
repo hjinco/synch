@@ -149,7 +149,6 @@ impl File {
 struct Adapter<'a> {
     writer: local::Io,
     runtime: &'a Run,
-    epoch: u64,
     state: &'a sync_runtime::coordinator::Coordinator,
     generation: u64,
     owners: crate::coordinator::Io,
@@ -381,7 +380,7 @@ impl Commit for Adapter<'_> {
         }
         let payload = encode(&files.iter().map(|file| file.payload()).collect::<Vec<_>>())?;
         // No await between the last watch check and starting the wire request.
-        self.runtime.check_store_for(self.epoch, "push")?;
+        self.uploads.context.policy.check("push")?;
         if !dispatch.current() {
             return Err(self.owners.stale());
         }
@@ -493,7 +492,6 @@ impl Io {
         priority: Vec<String>,
         generation: u64,
     ) -> Result<PushResult, JsValue> {
-        let epoch = runtime.engine.core.store_epoch();
         let store = runtime.store()?;
         let state = runtime.state()?;
         let limit = super::exact(&socket.file_limit())?;
@@ -503,52 +501,55 @@ impl Io {
         let completed = runtime
             .engine
             .core
-            .push(runtime, priority, workers, async || {
-                runtime.progress(activity, &Progress::default().snapshot())?;
-                runtime.check_store_for(epoch, "push")?;
-                let policy = crate::rules::Policy::new(runtime, &store);
-                let vault = self.authorize(socket).await?;
-                runtime.check_store_for(epoch, "push")?;
-                let cursor = super::exact(&store.cursor().await?)?;
-                runtime.check_store_for(epoch, "push")?;
-                let vault = vault
-                    .as_string()
-                    .ok_or_else(|| Error::new("Missing upload vault"))?;
-                let writer = local::Io::new(self.writer(), store.clone().into());
-                let cache = match runtime.retry_cache.get() {
-                    Some(cache) => cache,
-                    None => {
-                        let cache = Rc::new(self.files().memory().create_retry_cache()?);
-                        runtime.retry_cache.get_or_init(|| cache)
-                    }
-                };
-                let uploads = JsUploads {
-                    js: self.clone(),
-                    cipher: writer.cipher()?,
-                    context: Uploads {
-                        cache: cache.clone(),
-                        vault,
-                        policy: policy.clone(),
-                    },
-                };
-                Ok((
-                    cursor,
-                    Adapter {
-                        writer,
-                        runtime,
-                        epoch,
-                        state: &state,
-                        generation,
-                        owners: runtime.io.owners(&store)?,
-                        files: Vault::new(self.clone(), store.clone().into(), policy),
-                        store: store.clone(),
-                        uploads,
-                        socket,
-                        activity,
-                        limit,
-                    },
-                ))
-            })
+            .push(
+                runtime,
+                store.deferred_files().is_some(),
+                priority,
+                workers,
+                async |policy| {
+                    runtime.progress(activity, &Progress::default().snapshot())?;
+                    let (vault, cursor) = policy
+                        .prepare_push(
+                            async || {
+                                self.authorize(socket)
+                                    .await?
+                                    .as_string()
+                                    .ok_or_else(|| Error::new("Missing upload vault").into())
+                            },
+                            async || super::exact(&store.cursor().await?),
+                        )
+                        .await?;
+                    let writer = local::Io::new(self.writer(), store.clone().into());
+                    let cache = runtime
+                        .resources
+                        .retry_cache(|| self.files().memory().create_retry_cache())?;
+                    let uploads = JsUploads {
+                        js: self.clone(),
+                        cipher: writer.cipher()?,
+                        context: Uploads {
+                            cache,
+                            vault,
+                            policy: policy.clone(),
+                        },
+                    };
+                    Ok((
+                        cursor,
+                        Adapter {
+                            writer,
+                            runtime,
+                            state: &state,
+                            generation,
+                            owners: runtime.io.owners(&store)?,
+                            files: Vault::new(self.clone(), store.clone().into(), policy),
+                            store: store.clone(),
+                            uploads,
+                            socket,
+                            activity,
+                            limit,
+                        },
+                    ))
+                },
+            )
             .await?;
         if completed.blocked {
             self.blocked()?;

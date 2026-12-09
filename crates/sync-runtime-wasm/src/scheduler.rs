@@ -6,6 +6,7 @@ use crate::{
 use js_sys::Promise;
 use std::rc::Rc;
 use sync_runtime::diagnostics::activity::Kind as ActivityKind;
+use sync_runtime::operations::Runtime as _;
 use sync_runtime::{
     operations,
     scheduler::{
@@ -50,10 +51,9 @@ fn name(timer: Timer) -> &'static str {
 
 #[derive(Clone)]
 pub(crate) struct Run {
-    pub(crate) activities: Rc<std::cell::RefCell<sync_runtime::diagnostics::activity::Activities>>,
-    pub(crate) retry_cache: Rc<std::cell::OnceCell<Rc<crate::memory::RetryCache>>>,
+    pub(crate) resources:
+        Rc<sync_runtime::operations::SessionResources<crate::memory::RetryCache, Promise>>,
     pub(crate) connections: Rc<crate::connection::Lifetimes>,
-    pub(crate) replay: Rc<sync_runtime::recovery::ReplayGate<Promise>>,
     pub(crate) engine: Rc<Engine>,
     pub(crate) app: crate::app::App,
     pub(crate) io: Io,
@@ -165,14 +165,17 @@ impl Run {
     ) -> Result<(), JsValue> {
         self.activity(ActivityKind::Pull, async |activity| {
             let state = self.state()?;
-            let epoch = self.engine.core.store_epoch();
+            let store = self.store()?;
             self.engine
                 .core
-                .pull(self, state, mode, || {
-                    self.io.pull_host().start(self, epoch, session, activity)
-                })
+                .pull(
+                    self,
+                    state,
+                    store.deferred_files().is_some(),
+                    mode,
+                    |policy| self.io.pull_host().start(policy, store, session, activity),
+                )
                 .await
-                .map(drop)
         })
         .await
     }
@@ -225,17 +228,8 @@ impl Driver for Run {
         Ok(markers.get(id).await?.is_truthy())
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        self.activity(ActivityKind::Pull, async |activity| {
-            let state = self.state()?;
-            let epoch = self.engine.core.store_epoch();
-            self.engine
-                .core
-                .recover_entries(self, state, ids, || {
-                    self.io.pull_host().start(self, epoch, session, activity)
-                })
-                .await
-        })
-        .await
+        self.pull_session(session, operations::PullMode::Recover(ids))
+            .await
     }
     fn stale(&self) -> JsValue {
         self.io.stale()

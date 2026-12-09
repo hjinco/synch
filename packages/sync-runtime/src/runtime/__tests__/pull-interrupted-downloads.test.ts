@@ -143,6 +143,51 @@ describe("interrupted download recovery", () => {
     expect(t.adapter.text("picture.bin")).toBe(incoming);
   });
 
+  it.each(["store", "rules"])("leaves the journal for retry if the %s changes during replay", async change => {
+    const path = "note.md";
+    const t = await fixture(path, true);
+    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async () => {
+      t.adapter.files.set(path, encode(partial));
+      throw new Error("interrupted");
+    });
+    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
+    const journal = await t.store.textMerges.get("entry");
+    expect(journal?.kind).toBe("download");
+
+    const onError = vi.fn();
+    const onRetryScheduled = vi.fn();
+    const loop = t.service().openLoop(t.session(), { onError, onRetryScheduled });
+    vi.spyOn(t.store.textMerges, "get").mockImplementationOnce(async () => {
+      if (change === "store") {
+        loop.schedule.detachStore();
+        loop.schedule.setStore(t.store);
+      } else {
+        loop.schedule.invalidateDeviceFileRules();
+      }
+      return journal;
+    });
+    try {
+      await loop.start();
+      await loop.requestPull();
+      if (change === "store") {
+        expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during recovery."));
+      } else {
+        expect(onRetryScheduled).toHaveBeenCalledOnce();
+        expect(onError).not.toHaveBeenCalled();
+      }
+      expect(t.adapter.text(path)).toBe(partial);
+      expect(t.adapter.conflictPaths()).toEqual([]);
+      expect(await t.store.textMerges.get("entry")).toEqual(journal);
+      expect(await t.store.getCursor()).toBe(0);
+    } finally {
+      await loop.schedule.dispose();
+    }
+    await t.service().recoverPendingWrites();
+    expect(t.adapter.text(path)).toBe(remote);
+    expect(t.adapter.conflictPaths().map(name => t.adapter.text(name))).toEqual([partial]);
+    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+  });
+
   it("updates a read-only replica without replaying or creating write journals", async () => {
     const path = "note.md";
     const t = await fixture(path);

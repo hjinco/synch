@@ -1,18 +1,10 @@
 use super::content::JsHost;
 use crate::operations::Store;
 use crate::recovery::JsRecovery;
-use sync_runtime::recovery::{
-    host::{
-        Download, Host as _, InstallPlan, Intent, MergeIntent, MergeReplay, Replaying, Stored,
-        commit_merge, install_download,
-    },
-    preserve,
+use sync_runtime::recovery::host::{
+    Download, InstallPlan, commit_merge, install_download, preserve_merge, replace_text,
 };
 
-fn from_value<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, JsValue> {
-    serde_json::from_value(value)
-        .map_err(|e| Error::new(&format!("Invalid merge intent: {e}")).into())
-}
 use super::{decode, encode};
 use crate::platform::FileEvents;
 use js_sys::{Error, Function, Reflect, Uint8Array};
@@ -120,23 +112,14 @@ host_methods!(Host, Io::host, Apply {
     type Suppression = Function;
     async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
         let (intent, merged, reservation) = self.with_blob(id, |payload, blob| match &blob.merge {
-            Some(Prepared::KeepSource { hash, bytes, intent }) => Ok((
+            Some(Prepared::KeepSource { bytes, intent }) => Ok((
                 intent.clone(),
-                (hash.clone(), bytes.clone()),
+                bytes.clone(),
                 payload.reservation.clone(),
             )),
             _ => Err(Error::new("Missing preserved merge").into()),
         })?;
-        let intent: MergeIntent = from_value(intent)?;
-        let recovery = self.recovery_host()?;
-        recovery
-            .put_journal(&Stored { intent: Intent::Merge(intent.clone()), source: None, target: None })
-            .await?;
-        let path = intent.path.clone();
-        let hash = merged.0.clone();
-        let replay = MergeReplay::new(&recovery, reservation, intent, Some(merged));
-        let base = replay.base().clone();
-        preserve(&Replaying::Merge(replay), &base, &path, &hash).await
+        preserve_merge(&self.recovery_host()?, reservation, &intent, merged).await
     }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
         self.content.hash(self.slot, path).await
@@ -192,38 +175,14 @@ host_methods!(Host, Io::host, Apply {
                 _ => Err(Error::new("Missing conditional pull write").into()),
             }
         })?;
-        let recovery = self.recovery_host()?;
-        let intent = intent.map(from_value::<MergeIntent>).transpose()?;
-        let stored = |installed: bool| {
-            intent.clone().map(|mut intent| {
-                intent.installed = installed.then_some(true);
-                Stored { intent: Intent::Merge(intent), source: None, target: None }
-            })
-        };
-        if let Some(journal) = stored(false) {
-            recovery.put_journal(&journal).await?;
-        }
-        use sync_platform::Content as _;
-        recovery.begin(&transfer, "write").await?;
-        let installed = recovery.replace_if_unchanged(&path, &source, &bytes).await;
-        recovery.end(&transfer, "write", matches!(installed, Ok(true)));
-        if !installed? {
-            if let Some(intent) = &intent {
-                recovery.remove_journal(&intent.entry_id).await?;
-            }
-            return Err(recovery.changed(vec![path]));
-        }
-        if let Some(journal) = stored(true) {
-            recovery.put_journal(&journal).await?;
-        }
-        Ok(())
+        replace_text(&self.recovery_host()?, &path, &source, &bytes, &transfer, intent.as_deref()).await
     }
     async fn commit_merge(&self, id: &str) -> Result<(), JsValue> {
         let intent = self.with_blob(id, |_, blob| match &blob.merge {
             Some(Prepared::Local { intent, .. }) => Ok(intent.clone()),
             _ => Err(Error::new("Missing local merge").into()),
         })?;
-        commit_merge(&self.recovery_host()?, &from_value(intent)?).await
+        commit_merge(&self.recovery_host()?, &intent).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<(), JsValue> {
         let bytes = {
@@ -312,6 +271,6 @@ host_methods!(Host, Io::host, Apply {
         let _ = Reflect::set(&combined, &"notificationError".into(), &notification);
         combined.into()
     }
-    fn invalidate(&self) { self.policy.run.replay.invalidate(self.policy.epoch) }
+    fn invalidate(&self) { self.policy.host.resources.invalidate_replay(&self.policy) }
     fn queued(&self) -> Result<(), JsValue> { self.host.queued() }
 );

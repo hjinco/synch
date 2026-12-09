@@ -26,6 +26,9 @@ use crate::{
 pub trait Host: sync_platform::VaultContent {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
+    /// Revalidate the attachment and rules immediately before each mutation.
+    /// A failed replay leaves the journal available to the next attachment.
+    fn for_write(&self) -> Result<&Self, Self::Error>;
     fn invalid(message: &str) -> Self::Error;
     /// The files at `paths` changed while recovery read or wrote them.
     fn changed(&self, paths: Vec<String>) -> Self::Error;
@@ -434,11 +437,16 @@ impl<H: Host> CopyIo for Copy<'_, H> {
     async fn write_copy(&self, path: &str) -> Result<bool, H::Error> {
         self.files
             .host
+            .for_write()?
             .write_if_absent(path, &self.bytes, &self.operation)
             .await
     }
     async fn discard_copy(&self) -> Result<(), H::Error> {
-        self.files.host.discard_staged(&self.operation).await
+        self.files
+            .host
+            .for_write()?
+            .discard_staged(&self.operation)
+            .await
     }
     fn saved(&self, path: &str) -> Result<(), H::Error> {
         self.files.host.conflict(&Conflict {
@@ -458,33 +466,114 @@ impl<H: Host> Copy<'_, H> {
     }
 }
 
+async fn save_merge<H: Host>(
+    host: &H,
+    intent: &MergeIntent,
+    installed: bool,
+) -> Result<(), H::Error> {
+    let mut intent = intent.clone();
+    intent.installed = installed.then_some(true);
+    host.for_write()?
+        .put_journal(&Stored {
+            intent: Intent::Merge(intent),
+            source: None,
+            target: None,
+        })
+        .await
+}
+
+/// A rejected write may have changed the file. Only cancel the journal when
+/// storage confirms that the comparison failed before it wrote anything.
+pub async fn replace_text<H: Host>(
+    host: &H,
+    path: &str,
+    source: &H::Bytes,
+    bytes: &H::Bytes,
+    transfer: &H::Transfer,
+    intent: Option<&MergeIntent>,
+) -> Result<(), H::Error> {
+    if let Some(intent) = intent {
+        save_merge(host, intent, false).await?;
+    }
+    host.begin(transfer, "write").await?;
+    let installed = async {
+        host.for_write()?
+            .replace_if_unchanged(path, source, bytes)
+            .await
+    }
+    .await;
+    host.end(transfer, "write", matches!(installed, Ok(true)));
+    if !installed? {
+        if let Some(intent) = intent {
+            host.for_write()?.remove_journal(&intent.entry_id).await?;
+        }
+        return Err(host.changed(vec![path.into()]));
+    }
+    if let Some(intent) = intent {
+        save_merge(host, intent, true).await?;
+    }
+    Ok(())
+}
+
+pub async fn preserve_merge<H: Host>(
+    host: &H,
+    reservation: H::Reservation,
+    intent: &MergeIntent,
+    bytes: H::Bytes,
+) -> Result<bool, H::Error> {
+    save_merge(host, intent, false).await?;
+    let hash = &intent.mutation.hash;
+    let replay = MergeReplay::new(
+        host,
+        reservation,
+        intent.clone(),
+        Some((hash.clone(), bytes)),
+    );
+    let base = replay.base.clone();
+    super::preserve(&Replaying::Merge(replay), &base, &intent.path, hash).await
+}
+
 /// Records a merge as installed locally and rebased for upload.
 pub async fn commit_merge<H: Host>(host: &H, intent: &MergeIntent) -> Result<(), H::Error> {
     let m = &intent.mutation;
-    host.run(Op::ApplyRemote(remote(&intent.base()))).await?;
-    let mutation: Mutation = json::<H, _>(serde_json::json!({
-        "mutationId": m.mutation_id, "entryId": intent.entry_id, "op": "upsert",
-        "baseRevision": m.base_revision, "baseBlobId": m.base_blob_id, "baseHash": m.base_hash,
-        "blobId": m.blob_id, "hash": m.hash, "encryptedMetadata": m.encrypted_metadata,
-        "createdAt": m.created_at,
-    }))?;
-    host.run(Op::MarkDirty {
-        mutation,
-        require_base_blob: true,
-    })
-    .await?;
-    host.run(Op::ApplyLocal(Row {
+    host.for_write()?
+        .run(Op::ApplyRemote(remote(&intent.base())))
+        .await?;
+    let mutation = Mutation {
+        mutation_id: m.mutation_id.clone(),
         entry_id: intent.entry_id.clone(),
-        path: Some(intent.path.clone()),
-        revision: None,
-        deleted: false,
+        op: Operation::Upsert,
+        status: None,
+        blocked_reason: None,
+        blocked_encrypted_size_bytes: None,
+        blocked_max_file_size_bytes: None,
+        base_revision: m.base_revision,
+        base_blob_id: Some(m.base_blob_id.clone()),
+        base_hash: Some(m.base_hash.clone()),
         blob_id: Some(m.blob_id.clone()),
         hash: Some(m.hash.clone()),
-        updated_at: m.created_at,
-        local_mtime: None,
-        local_size: None,
-    }))
-    .await
+        encrypted_metadata: m.encrypted_metadata.clone(),
+        created_at: m.created_at,
+    };
+    host.for_write()?
+        .run(Op::MarkDirty {
+            mutation,
+            require_base_blob: true,
+        })
+        .await?;
+    host.for_write()?
+        .run(Op::ApplyLocal(Row {
+            entry_id: intent.entry_id.clone(),
+            path: Some(intent.path.clone()),
+            revision: None,
+            deleted: false,
+            blob_id: Some(m.blob_id.clone()),
+            hash: Some(m.hash.clone()),
+            updated_at: m.created_at,
+            local_mtime: None,
+            local_size: None,
+        }))
+        .await
 }
 
 /// A pulled file to install through a journal.
@@ -523,11 +612,13 @@ impl<H: Host> Destination for Target<'_, H> {
             .as_ref()
             .ok_or_else(|| H::invalid("Missing comparison source."))?;
         self.host
+            .for_write()?
             .replace_if_unchanged(self.path, compare, self.bytes)
             .await
     }
     async fn create(&self) -> Result<bool, H::Error> {
         self.host
+            .for_write()?
             .write_if_absent(self.path, self.bytes, self.journal)
             .await
     }
@@ -539,10 +630,10 @@ impl<H: Host> Destination for Target<'_, H> {
         }
     }
     async fn write(&self) -> Result<(), H::Error> {
-        self.host.write(self.path, self.bytes).await
+        self.host.for_write()?.write(self.path, self.bytes).await
     }
     async fn cancel(&self) -> Result<(), H::Error> {
-        self.host.remove_journal(self.entry_id).await
+        self.host.for_write()?.remove_journal(self.entry_id).await
     }
 }
 
@@ -602,12 +693,13 @@ pub async fn install_download<H: Host>(
         displaced: None,
         extra: Map::new(),
     };
-    host.put_journal(&Stored {
-        intent: Intent::Download(intent),
-        source: source_ciphertext,
-        target: write.ciphertext.cloned(),
-    })
-    .await?;
+    host.for_write()?
+        .put_journal(&Stored {
+            intent: Intent::Download(intent),
+            source: source_ciphertext,
+            target: write.ciphertext.cloned(),
+        })
+        .await?;
     let compare = match (plan.merge_source, text) {
         (Some(source), _) => Some(source.clone()),
         (None, Some(text)) if can_replace_text(host, path, &text, write.bytes)? => Some(text),
@@ -725,7 +817,7 @@ pub struct MergeReplay<'a, H: Host> {
 
 impl<'a, H: Host> MergeReplay<'a, H> {
     /// `prepared` is the merge pull just computed, when it has one.
-    pub fn new(
+    fn new(
         host: &'a H,
         reservation: H::Reservation,
         intent: MergeIntent,
@@ -739,10 +831,6 @@ impl<'a, H: Host> MergeReplay<'a, H> {
             disk: RefCell::new(None),
             merged: RefCell::new(prepared),
         }
-    }
-
-    pub fn base(&self) -> &Row {
-        &self.base
     }
 
     async fn read_merged(&self) -> Result<(String, H::Bytes), H::Error> {
@@ -841,10 +929,14 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
         self.host().excluded(path).await
     }
     async fn save_remote(&self) -> Result<(), H::Error> {
-        self.host().run(Op::ApplyRemote(remote(self.base()))).await
+        self.host()
+            .for_write()?
+            .run(Op::ApplyRemote(remote(self.base())))
+            .await
     }
     async fn save_update(&self, change: Update) -> Result<(), H::Error> {
         self.host()
+            .for_write()?
             .run(Op::Reconcile(vec![update::<H>(change)?]))
             .await
     }
@@ -862,6 +954,7 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
             local_size: None,
         };
         self.host()
+            .for_write()?
             .run(Op::Upsert {
                 entry,
                 local_path: Some(path.into()),
@@ -909,6 +1002,7 @@ impl<H: Host> JournalWrite for Replaying<'_, H> {
         };
         if !self
             .host()
+            .for_write()?
             .replace_if_unchanged(path, &disk, &replacement)
             .await?
         {
@@ -1043,9 +1137,9 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
                 target: current.target.clone(),
             }
         };
-        host.put_journal(&stored).await?;
+        host.for_write()?.put_journal(&stored).await?;
         *replay.stored.borrow_mut() = stored;
-        host.rename(path, &backup).await?;
+        host.for_write()?.rename(path, &backup).await?;
         host.conflict(&Conflict {
             entry_id: &intent.entry_id,
             op: Operation::Upsert,
@@ -1064,6 +1158,7 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
         let journal = replay.intent()?.journal_id;
         if !self
             .host()
+            .for_write()?
             .write_if_absent(path, &replacement, &journal)
             .await?
         {
@@ -1073,7 +1168,7 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
     }
     async fn discard_stage(&self) -> Result<(), H::Error> {
         let journal = self.download()?.intent()?.journal_id;
-        self.host().discard_staged(&journal).await
+        self.host().for_write()?.discard_staged(&journal).await
     }
     async fn cache(&self) -> Result<(), H::Error> {
         let replay = self.download()?;
@@ -1082,6 +1177,7 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
             return Ok(());
         };
         self.host()
+            .for_write()?
             .cache(
                 &intent.target.blob_id,
                 &intent.target.hash,
@@ -1092,7 +1188,12 @@ impl<H: Host> DownloadIo for Replaying<'_, H> {
     }
     async fn clear(&self) -> Result<(), H::Error> {
         match &self.download()?.pending {
-            Some(mutation) => self.host().run(Op::ClearMutation(mutation.clone())).await,
+            Some(mutation) => {
+                self.host()
+                    .for_write()?
+                    .run(Op::ClearMutation(mutation.clone()))
+                    .await
+            }
             None => Ok(()),
         }
     }
@@ -1160,15 +1261,7 @@ impl<H: Host> MergeIo for Replaying<'_, H> {
     }
     async fn mark_installed(&self) -> Result<(), H::Error> {
         let replay = self.merge()?;
-        let mut intent = replay.intent.clone();
-        intent.installed = Some(true);
-        self.host()
-            .put_journal(&Stored {
-                intent: Intent::Merge(intent),
-                source: None,
-                target: None,
-            })
-            .await
+        save_merge(self.host(), &replay.intent, true).await
     }
     async fn commit_merge(&self) -> Result<(), H::Error> {
         commit_merge(self.host(), &self.merge()?.intent).await
@@ -1262,7 +1355,7 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
     type Replay = Replaying<'a, H>;
 
     async fn restore_files(&self) -> Result<(), H::Error> {
-        self.host.restore_files().await
+        self.host.for_write()?.restore_files().await
     }
     async fn intents(&self) -> Result<Vec<String>, H::Error> {
         self.host.journal_ids().await
@@ -1351,10 +1444,10 @@ impl<'a, H: Host> JournalStore for &'a Journals<H> {
         Ok(Replay { io, base, snapshot })
     }
     async fn discard(&self, journal: &str) -> Result<(), H::Error> {
-        self.host.discard_staged(journal).await
+        self.host.for_write()?.discard_staged(journal).await
     }
     async fn remove(&self, id: &str) -> Result<(), H::Error> {
-        self.host.remove_journal(id).await
+        self.host.for_write()?.remove_journal(id).await
     }
 }
 

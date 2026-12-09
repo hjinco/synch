@@ -112,7 +112,7 @@ impl Changes {
         mut self,
         io: &S,
         watch: &Watch,
-        before_write: impl FnOnce() -> Result<(), S::Error>,
+        before_write: impl Fn() -> Result<(), S::Error>,
         entries: &[Entry],
     ) -> Result<Vec<(String, String)>, S::Error> {
         let mut remaining = vec![];
@@ -161,11 +161,12 @@ impl Changes {
                 paths,
             };
             let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
-            before_write()?;
             for id in self.excluded {
+                before_write()?;
                 io.clear_local(&id).await?;
             }
             for batch in batches {
+                before_write()?;
                 io.apply_batch(batch).await?;
             }
         }
@@ -204,7 +205,7 @@ pub(crate) async fn attempt<S: Scan>(
     io: &S,
     options: Options,
     watch: Watch,
-    before_write: impl FnOnce() -> Result<(), S::Error>,
+    before_write: impl Fn() -> Result<(), S::Error>,
 ) -> Result<Summary, S::Error> {
     let mut exclusions = selection::Exclusions::default();
     let mut files = owners::Files::default();

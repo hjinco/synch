@@ -1,6 +1,8 @@
 pub mod config;
+mod execution;
 pub(crate) mod queue;
 mod selection;
+pub use execution::{FileHost, FileOperation, SessionResources};
 pub use selection::FileSelection;
 
 use crate::{
@@ -25,6 +27,7 @@ pub struct Operations {
     pub(crate) drains: queue::SerialQueue,
     session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
+    selection: Rc<pull::SelectionCache<(u64, u32)>>,
     store_epoch: Cell<u64>,
     version: Cell<u32>,
     scanned: Cell<u32>,
@@ -38,6 +41,7 @@ impl Operations {
 
     pub(crate) fn change_store(&self) {
         self.store_epoch.set(self.store_epoch.get().wrapping_add(1));
+        self.selection.invalidate();
         self.candidates.take();
     }
 
@@ -58,7 +62,7 @@ impl Operations {
 
     pub fn pending_config<R: Runtime>(&self, host: &R) -> Result<bool, R::Error> {
         let candidates = self.candidates.borrow().clone();
-        Ok(!candidates.is_empty() && candidates.pending(&host.rules()?))
+        Ok(!candidates.is_empty() && candidates.pending(&host.current_rules()?.rules))
     }
 
     async fn after_pull<E>(
@@ -71,9 +75,10 @@ impl Operations {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum PullMode {
     Scheduled,
+    Recover(Vec<String>),
     ReadOnly,
     History,
 }
@@ -81,19 +86,33 @@ pub enum PullMode {
 #[allow(async_fn_in_trait)]
 pub trait Runtime {
     type Error;
-    fn rules(&self) -> Result<PathRules, Self::Error>;
+    fn current_rules(&self) -> Result<Rc<FileSelection>, Self::Error>;
     fn changed(&self) -> Self::Error;
+    fn store_changed(&self, operation: &str) -> Self::Error;
     async fn scan(&self) -> Result<(), Self::Error>;
     async fn recover(&self) -> Result<(), Self::Error>;
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, Self::Error>;
 }
 
 impl Operations {
+    pub fn check_store<R: Runtime>(
+        &self,
+        host: &R,
+        epoch: u64,
+        operation: &str,
+    ) -> Result<(), R::Error> {
+        if self.store_epoch() != epoch {
+            return Err(host.store_changed(operation));
+        }
+        Ok(())
+    }
+
     pub async fn reconcile<I: reconcile::Scan>(
         &self,
         state: &Coordinator,
         options: reconcile::Options,
         rules_changed: impl Fn() -> I::Error,
+        store_changed: impl Fn() -> I::Error,
         open: impl AsyncFn() -> Result<I, I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
@@ -101,15 +120,24 @@ impl Operations {
         // Watch before listing files. A failed commit may already have persisted
         // part of the batch, so only rebuild snapshots before the first write.
         let version = self.version();
+        let check = || {
+            if self.store_epoch() != store {
+                return Err(store_changed());
+            }
+            if self.version() != version {
+                return Err(rules_changed());
+            }
+            Ok(())
+        };
         let writing = Cell::new(false);
         let mut summary = crate::coordinator::retry(
             async || {
+                check()?;
                 let watch = state.watch();
                 let io = open().await?;
+                check()?;
                 reconcile::attempt(&io, options, watch, || {
-                    if self.version() != version {
-                        return Err(rules_changed());
-                    }
+                    check()?;
                     writing.set(true);
                     Ok(())
                 })
@@ -118,9 +146,8 @@ impl Operations {
             |error| !writing.get() && changed(error),
         )
         .await?;
-        if self.store_epoch() == store {
-            self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
-        }
+        check()?;
+        self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
         Ok(summary)
     }
 
@@ -134,70 +161,68 @@ impl Operations {
         Ok(())
     }
 
-    pub async fn push<R: Runtime, I: push::QueueIo<Error = R::Error> + push::Commit>(
+    pub async fn push<R: FileHost, I: push::QueueIo<Error = R::Error> + push::Commit>(
         &self,
         host: &R,
+        deferred: bool,
         priority: Vec<String>,
         workers: Option<usize>,
-        open: impl AsyncFnOnce() -> Result<(u64, I), R::Error>,
+        open: impl AsyncFnOnce(FileOperation<R>) -> Result<(u64, I), R::Error>,
     ) -> Result<push::PushReport, R::Error> {
+        let epoch = self.store_epoch();
         self.ensure_scanned(host).await?;
+        self.check_store(host, epoch, "push")?;
         host.recover().await?;
+        self.check_store(host, epoch, "push")?;
         if !self.scanned() {
             return Err(host.changed());
         }
-        let (cursor, io) = open().await?;
+        let (cursor, io) = open(FileOperation::new(host, deferred)).await?;
+        self.check_store(host, epoch, "push")?;
         push::PushService::new(cursor, priority, workers)
             .push_pending(&io)
             .await
     }
 
-    pub async fn pull<R: Runtime, I: pull::Workspace<Error = R::Error>>(
+    pub async fn pull<R: FileHost, I: pull::Workspace<Error = R::Error>>(
         &self,
         host: &R,
         state: Coordinator,
+        deferred: bool,
         mode: PullMode,
-        open: impl FnOnce() -> Result<(I, pull::Options), R::Error>,
-    ) -> Result<pull::ResultSummary, R::Error> {
-        match mode {
+        open: impl FnOnce(FileOperation<R>) -> Result<(I, pull::Options), R::Error>,
+    ) -> Result<(), R::Error> {
+        let epoch = self.store_epoch();
+        match &mode {
             PullMode::ReadOnly => (),
             PullMode::History => {
                 if !self.scanned() {
                     return Err(host.changed());
                 }
             }
-            PullMode::Scheduled => self.ensure_scanned(host).await?,
+            PullMode::Scheduled | PullMode::Recover(_) => self.ensure_scanned(host).await?,
         }
-        let (io, mut options) = open()?;
+        self.check_store(host, epoch, "pull")?;
+        if matches!(&mode, PullMode::Recover(ids) if ids.is_empty()) {
+            return Ok(());
+        }
+        let (io, mut options) = open(FileOperation::new(host, deferred))?;
         options.read_only = mode == PullMode::ReadOnly;
-        let result = pull::PullService::new(state, &io, options)
-            .pull_once()
-            .await?;
+        options.selection = deferred;
+        let service = pull::PullService::new(state, &io, options);
+        if let PullMode::Recover(ids) = mode {
+            service.recover_entry_states(ids).await?;
+            return self.check_store(host, epoch, "pull");
+        }
+        service.pull_once().await?;
+        self.check_store(host, epoch, "pull")?;
         if mode == PullMode::Scheduled && !self.candidates.borrow().is_empty() {
-            self.after_pull(&host.rules()?, async |ids| {
+            self.after_pull(&host.current_rules()?.rules, async |ids| {
                 host.restore(Some(ids)).await.map(drop)
             })
             .await?;
         }
-        Ok(result)
-    }
-
-    pub async fn recover_entries<R: Runtime, I: pull::Workspace<Error = R::Error>>(
-        &self,
-        host: &R,
-        state: Coordinator,
-        ids: Vec<String>,
-        open: impl FnOnce() -> Result<(I, pull::Options), R::Error>,
-    ) -> Result<(), R::Error> {
-        self.ensure_scanned(host).await?;
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let (io, mut options) = open()?;
-        options.read_only = false;
-        pull::PullService::new(state, &io, options)
-            .recover_entry_states(ids)
-            .await
+        Ok(())
     }
 
     pub async fn reapply<R: Runtime>(

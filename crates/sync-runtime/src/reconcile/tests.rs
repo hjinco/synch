@@ -376,6 +376,26 @@ fn ordinary_updates_are_chunked_but_committed_under_one_watch() {
 }
 
 #[test]
+fn a_scan_rechecks_the_attachment_before_sending_the_next_batch() {
+    let v = Vault {
+        files: (0..501).map(|n| (n.to_string(), 1.)).collect(),
+        ..Default::default()
+    };
+    let state = crate::coordinator::Coordinator::default();
+    let result = attempt(&v, options(&v), state.watch(), || {
+        if v.log.calls.borrow().is_empty() {
+            Ok(())
+        } else {
+            Err("store changed")
+        }
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(result.err(), Some("store changed"));
+    assert_eq!(*v.log.calls.borrow(), ["commit 500"]);
+}
+
+#[test]
 fn a_discarded_rows_original_path_still_invalidates_the_scan() {
     use crate::coordinator::{Coordinator, Resources};
     let mut v = vault(&[], vec![entry("a", "hidden", 1)]);
@@ -420,6 +440,7 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
             &state,
             options(&Vault::default()),
             || "rules changed",
+            || "store changed",
             async || {
                 attempts.set(attempts.get() + 1);
                 if attempts.get() == 1 {
@@ -450,6 +471,7 @@ fn rejects_rules_changed_during_listing_before_writing() {
             &state,
             options(&Vault::default()),
             || "rules changed",
+            || "store changed",
             async || {
                 ops.invalidate();
                 let mut v = vault(&["new.md"], vec![]);

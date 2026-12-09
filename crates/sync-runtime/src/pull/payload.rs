@@ -5,8 +5,8 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use crate::recovery::host::{MergeIntent, MergeMutation, Staged};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Serialize;
 use serde_json::Value;
 use sync_platform::{Bytes, Crypto};
 
@@ -73,15 +73,15 @@ fn plaintext_hint(stored: f64) -> f64 {
 /// A merge ready to install.
 pub enum Prepared<B> {
     /// Replace the unchanged local text with the merge and upload it.
-    Local { source: B, bytes: B, intent: Value },
+    Local {
+        source: B,
+        bytes: B,
+        intent: Rc<MergeIntent>,
+    },
     /// The merge equals the remote file. Install it if the local text is unchanged.
     RemoteText { source: B },
     /// Keep the local file and install the merge beside it.
-    KeepSource {
-        hash: String,
-        bytes: B,
-        intent: Value,
-    },
+    KeepSource { bytes: B, intent: Rc<MergeIntent> },
 }
 
 pub struct Loaded<H: Host> {
@@ -112,14 +112,6 @@ fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
         crypto::Error::Host(error) => error,
         crypto::Error::Format(message) => H::invalid(&message),
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Staged {
-    source_blob_id: String,
-    source_ciphertext: String,
-    merged_ciphertext: String,
 }
 
 impl<H: Host> Payloads<H> {
@@ -399,7 +391,6 @@ impl<H: Host> Payloads<H> {
                 .await?;
             if keep_source {
                 Prepared::KeepSource {
-                    hash: merged_hash,
                     bytes: merged,
                     intent,
                 }
@@ -427,7 +418,7 @@ impl<H: Host> Payloads<H> {
         &self,
         payload: &Payload<H>,
         input: Intent<'_, H::Bytes>,
-    ) -> Result<Value, H::Error> {
+    ) -> Result<Rc<MergeIntent>, H::Error> {
         let host = &self.host;
         let cipher = host.cipher();
         let invalid = || H::invalid("Invalid pull merge plan");
@@ -465,26 +456,29 @@ impl<H: Host> Payloads<H> {
             .encrypt_metadata(&metadata, &context)
             .await
             .map_err(cipher_error::<H>)?;
-        Ok(serde_json::json!({
-            "entryId": input.dirty.entry_id,
-            "path": input.path,
-            "keepSource": input.keep_source,
-            "sourceMutationId": input.dirty.mutation_id,
-            "staged": staged,
-            "sourceHash": input.source_hash,
-            "remoteUpdatedAt": input.state["updatedAt"],
-            "mutation": {
-                "entryId": input.dirty.entry_id,
-                "mutationId": host.uuid()?,
-                "op": "upsert",
-                "baseRevision": revision,
-                "baseBlobId": input.state["blobId"],
-                "baseHash": input.remote_hash,
-                "blobId": blob_id,
-                "hash": input.merged_hash,
-                "createdAt": host.now(),
-                "encryptedMetadata": encrypted_metadata,
+        Ok(Rc::new(MergeIntent {
+            entry_id: input.dirty.entry_id.clone(),
+            path: input.path.into(),
+            keep_source: Some(input.keep_source),
+            installed: None,
+            source_mutation_id: input.dirty.mutation_id.clone(),
+            staged: Some(staged),
+            source_hash: input.source_hash.into(),
+            remote_updated_at: input.state["updatedAt"].as_f64().ok_or_else(invalid)?,
+            mutation: MergeMutation {
+                entry_id: input.dirty.entry_id.clone(),
+                mutation_id: host.uuid()?,
+                base_revision: revision,
+                base_blob_id: input.state["blobId"].as_str().ok_or_else(invalid)?.into(),
+                base_hash: input.remote_hash.into(),
+                blob_id,
+                hash: input.merged_hash.into(),
+                created_at: host.now(),
+                encrypted_metadata,
+                // Preserve the operation field in the persisted journal.
+                extra: [("op".into(), Value::from("upsert"))].into_iter().collect(),
             },
+            extra: Default::default(),
         }))
     }
 }

@@ -1,13 +1,12 @@
 use js_sys::{Array, JsString, Object};
 use sync_runtime::{
-    operations::Runtime,
-    rules::{self as core, Exclusion},
+    operations::{FileHost, FileOperation, Operations},
+    rules as core,
 };
 use wasm_bindgen::prelude::*;
 
-use crate::local::decode;
-
-use crate::{operations::Store, scheduler::Run};
+use crate::{local::decode, scheduler::Run};
+pub(crate) type Policy = FileOperation<Run>;
 
 #[wasm_bindgen]
 extern "C" {
@@ -19,87 +18,30 @@ pub(crate) fn fold(path: &str) -> String {
     JsString::from(path).normalize("NFC").to_lower_case().into()
 }
 
-/// Keep the attachment and rule generation from admission. Path decisions
-/// use live settings, including after an asynchronous spelling lookup.
-#[derive(Clone)]
-pub(crate) struct Policy {
-    pub run: Run,
-    pub epoch: u64,
-    version: u32,
-    pub deferred: bool,
-}
+impl FileHost for Run {
+    type Resolver = js_sys::Function;
 
-impl Policy {
-    pub fn new(run: &Run, store: &Store) -> Self {
-        Self {
-            run: run.clone(),
-            epoch: run.engine.core.store_epoch(),
-            version: run.engine.core.version(),
-            deferred: store.deferred_files().is_some(),
-        }
+    fn operations(&self) -> &Operations {
+        &self.engine.core
     }
 
-    pub fn cache_key(&self) -> Option<(u64, u32)> {
-        (self.version != 0).then_some((self.epoch, self.version))
+    fn fold(path: &str) -> String {
+        fold(path)
     }
 
-    pub fn select(&self, path: &str, deleted: bool) -> Result<core::Selection, JsValue> {
-        Ok(self.run.current_rules()?.rules.select(path, deleted))
+    fn resolver(&self) -> Option<Self::Resolver> {
+        self.io.resolver()
     }
 
-    pub fn device(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.deferred && self.select(path, false)?.excluded_by_device)
-    }
-
-    pub fn excludes_upload(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self
-            .run
-            .current_rules()?
-            .excludes_upload(path, self.deferred))
-    }
-
-    pub async fn alias(&self, name: &str) -> Result<Exclusion, JsValue> {
-        let Some(resolve) = self.run.io.resolver() else {
-            return Ok(Exclusion::Rule(false));
-        };
-        if let Some(excluded) = self.run.current_rules()?.alias_exclusion(name, fold) {
-            return Ok(Exclusion::Rule(excluded));
-        }
+    async fn resolve(resolve: Self::Resolver, name: &str) -> Result<String, JsValue> {
         let result = resolve.call1(&JsValue::UNDEFINED, &name.into())?;
         let stored =
             wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&result)).await?;
-        let stored = path(
+        path(
             &stored
                 .dyn_into::<JsString>()
                 .map_err(|_| js_sys::Error::new("Invalid resolved path"))?,
-        )?;
-        Ok(Exclusion::Storage(!self.select(&stored, false)?.included))
-    }
-
-    pub async fn excluded(&self, path: &str) -> Result<Exclusion, JsValue> {
-        if self.device(path)? {
-            return Ok(Exclusion::Rule(true));
-        }
-        self.alias(path).await
-    }
-
-    pub fn check_store(&self, operation: &str) -> Result<(), JsValue> {
-        self.run.check_store_for(self.epoch, operation)
-    }
-
-    pub fn check(&self, operation: &str) -> Result<(), JsValue> {
-        self.check_store(operation)?;
-        if self.run.engine.core.version() != self.version {
-            return Err(Runtime::changed(&self.run));
-        }
-        Ok(())
-    }
-
-    pub fn upload(&self, path: &str) -> Result<(), JsValue> {
-        if self.excludes_upload(path)? {
-            return Err(Runtime::changed(&self.run));
-        }
-        self.check("push")
+        )
     }
 }
 
