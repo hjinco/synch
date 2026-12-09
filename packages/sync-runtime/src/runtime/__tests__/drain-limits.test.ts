@@ -1,4 +1,7 @@
 import { describe, expect, vi } from "vitest";
+import { createSyncRuntime } from "../host";
+import { testPlatform } from "../../test-support/platform";
+import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { decryptPendingMetadata, queueMutation, queueNewFile, testFile } from "../../test-support/fixtures/sync";
@@ -7,7 +10,7 @@ import { encryptedSyncBlobSize } from "../../crypto/crypto";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import type { CommitMutationPayload } from "../../realtime-contracts";
 import { createPushService, createPushSession, pushResult, readFiles } from "./helpers";
-import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById, markEntryDirty, replaceDirtyEntry } from "../../test-support/entries";
+import { applyLocalState, applyRemoteState, getLocalStateById, getRemoteStateById } from "../../test-support/entries";
 
 describe("Push drain: limits", () => {
   it("blocks upserts whose encrypted blob exceeds the server file size limit", async ({ store }) => {
@@ -63,7 +66,16 @@ describe("Push drain: limits", () => {
       status: "blocked", blockedReason: "file_too_large", blockedEncryptedSizeBytes: encryptedSyncBlobSize(bytes.length),
     });
     session.maxFileSizeBytes = encryptedSyncBlobSize(bytes.length);
-    expect(await service.unblockFileSizeBlockedMutations(session.maxFileSizeBytes)).toBe(1);
+    const runtime = createSyncRuntime(testPlatform({ shouldDeferSyncWork: () => true }));
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
+    try {
+      runtime.setStore(store);
+      await runtime.startAutoSync();
+      expect(await store.listDirtyEntries()).toHaveLength(1);
+    } finally {
+      open.mockRestore();
+      await runtime.dispose();
+    }
     expect((await service.pushPendingMutations(session)).mutationsPushed).toBe(1);
     expect(readBytes).toHaveBeenCalledOnce();
   });
@@ -151,96 +163,6 @@ describe("Push drain: limits", () => {
       await store.close();
     },
   );
-
-  it("rechecks the blocked size under the entry lock before clearing it", async ({ store }) => {
-    const mutation = {
-      entryId: "entry", mutationId: "mutation", op: "upsert" as const, baseRevision: 0,
-      blobId: "blob", hash: "hash", encryptedMetadata: "opaque", createdAt: 1,
-      status: "blocked" as const, blockedReason: "file_too_large" as const,
-      blockedEncryptedSizeBytes: 50, blockedMaxFileSizeBytes: 10,
-    };
-    await markEntryDirty(store, mutation);
-    // Grow the file after the blocked list is read, before Rust checks it under the entry lock.
-    const read = store.readEntries.bind(store);
-    vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
-      const rows = await read(lookups);
-      await replaceDirtyEntry(store, { ...mutation, blockedEncryptedSizeBytes: 150 });
-      return rows;
-    });
-    expect(await createPushService(store).unblockFileSizeBlockedMutations(100)).toBe(0);
-    expect(await store.getDirtyEntryMutation("entry")).toMatchObject({
-      status: "blocked", blockedEncryptedSizeBytes: 150,
-    });
-  });
-
-  it("unblocks file-size blocked mutations when the server limit increases", async ({ store }) => {
-    await markEntryDirty(store, {
-      mutationId: "mutation-newly-allowed",
-      entryId: "entry-newly-allowed",
-      op: "upsert",
-      status: "blocked",
-      blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 50,
-      blockedMaxFileSizeBytes: 10,
-      baseRevision: 0,
-      blobId: "blob-newly-allowed",
-      hash: "hash-newly-allowed",
-      encryptedMetadata: "metadata-newly-allowed",
-      createdAt: 1,
-    });
-    await markEntryDirty(store, {
-      mutationId: "mutation-still-too-large",
-      entryId: "entry-still-too-large",
-      op: "upsert",
-      status: "blocked",
-      blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 150,
-      blockedMaxFileSizeBytes: 10,
-      baseRevision: 0,
-      blobId: "blob-still-too-large",
-      hash: "hash-still-too-large",
-      encryptedMetadata: "metadata-still-too-large",
-      createdAt: 2,
-    });
-    const service = createPushService(store, { fileReader: readFiles({}) });
-
-    await expect(service.unblockFileSizeBlockedMutations(100)).resolves.toBe(1);
-
-    const pending = await store.listDirtyEntries();
-    expect(pending).toEqual([expect.objectContaining({ mutationId: "mutation-newly-allowed" })]);
-    expect(pending[0]?.status).toBeUndefined();
-    expect(pending[0]?.blockedReason).toBeUndefined();
-    expect(await store.getDirtyEntryMutation("entry-still-too-large")).toMatchObject({
-      mutationId: "mutation-still-too-large",
-      status: "blocked",
-      blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: 150,
-    });
-  });
-
-  it("unblocks file-size blocked mutations when file size policy is unlimited", async ({ store }) => {
-    await markEntryDirty(store, {
-      mutationId: "mutation-unblocked-unlimited",
-      entryId: "entry-unblocked-unlimited",
-      op: "upsert",
-      status: "blocked",
-      blockedReason: "file_too_large",
-      blockedEncryptedSizeBytes: null,
-      blockedMaxFileSizeBytes: 10,
-      baseRevision: 0,
-      blobId: "blob-unblocked-unlimited",
-      hash: "hash-unblocked-unlimited",
-      encryptedMetadata: "metadata-unblocked-unlimited",
-      createdAt: 1,
-    });
-    const service = createPushService(store, { fileReader: readFiles({}) });
-
-    await expect(service.unblockFileSizeBlockedMutations(0)).resolves.toBe(1);
-
-    expect(await store.listDirtyEntries()).toEqual([
-      expect.objectContaining({ mutationId: "mutation-unblocked-unlimited" }),
-    ]);
-  });
 
   it("allows upserts when the server reports an unlimited file size policy", async ({ store }) => {
     const bytes = encodeUtf8("body that is larger than the hosted test limit");

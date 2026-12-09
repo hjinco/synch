@@ -1,5 +1,5 @@
-use super::RuntimeContext;
 use crate::local::decode;
+use crate::scheduler::Run;
 use sync_runtime::{coordinator::Coordinator, operations::Runtime};
 use wasm_bindgen::prelude::*;
 
@@ -29,7 +29,7 @@ pub(crate) struct ScanResult {
 impl Scan {
     pub(super) async fn run(
         &self,
-        runtime: &RuntimeContext,
+        runtime: &Run,
         state: &Coordinator,
     ) -> Result<ScanResult, JsValue> {
         let result = runtime

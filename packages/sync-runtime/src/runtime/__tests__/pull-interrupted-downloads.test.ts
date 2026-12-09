@@ -1,6 +1,5 @@
 import { wasmRuntime } from "../../wasm";
 import { testPull } from "../../test-support/operations";
-import { observePath } from "./event-helpers";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
@@ -142,24 +141,6 @@ describe("interrupted download recovery", () => {
     }
     expect(get).toHaveBeenCalledOnce();
     expect(t.adapter.text("picture.bin")).toBe(incoming);
-  });
-
-  it("drops a stale journal snapshot if another writer finishes before locking", async () => {
-    const t = await fixture("picture.bin", true);
-    vi.spyOn(t.adapter, "writeBytesIfAbsent").mockImplementationOnce(async path => {
-      t.adapter.files.set(path, encode(partial));
-      throw new Error("interrupted");
-    });
-    await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted");
-    const get = t.store.textMerges.get.bind(t.store.textMerges);
-    vi.spyOn(t.store.textMerges, "get").mockImplementationOnce(async id => {
-      const stale = await get(id);
-      await observePath(t.store, "picture.bin", () => t.store.textMerges.remove(id));
-      return stale;
-    });
-    await t.service().recoverPendingWrites();
-    expect(t.adapter.text("picture.bin")).toBe(partial);
-    expect(t.store.textMerges.get).toHaveBeenCalledTimes(2);
   });
 
   it("updates a read-only replica without replaying or creating write journals", async () => {

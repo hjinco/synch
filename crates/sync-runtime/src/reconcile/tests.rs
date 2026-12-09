@@ -175,6 +175,26 @@ fn skips_only_matching_live_stats_and_refreshes_fractional_changes() {
     assert_eq!(updates[1]["dirty"]["op"], "upsert");
 }
 #[test]
+fn sparse_hashes_keep_their_file_handles_across_listing_batches() {
+    let mut v = Vault::default();
+    let changed = 10.250000000000002;
+    for i in 0..=500 {
+        let path = format!("Notes/{i}.md");
+        v.entries.push(entry(&i.to_string(), &path, 1));
+        v.files
+            .push((path, if i == 1 || i == 500 { changed } else { 10.25 }));
+    }
+    assert_eq!(run(&v).files_queued_for_upsert, 0);
+    assert_eq!(*v.reads.borrow(), [1, 500]);
+    let updates = v.log.updates.borrow();
+    assert_eq!(updates.len(), 2);
+    for (update, id) in updates.iter().zip(["1", "500"]) {
+        assert_eq!(update["entryId"], id);
+        assert_eq!(update["local"]["localMtime"], changed);
+    }
+}
+
+#[test]
 fn exact_owners_win_and_equal_hash_renames_follow_listing_order() {
     let mut v = vault(
         &["owned.md", "new.md", "new.png", "other"],

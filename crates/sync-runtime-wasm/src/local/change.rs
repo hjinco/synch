@@ -75,7 +75,7 @@ impl SyncRuntime {
         let operation = event.operation();
         let rename = operation == "rename";
         let epoch = self.engine.core.store_epoch();
-        let work = self.bind()?.local(rename, async move |runtime| {
+        let work = self.run()?.local(rename, async move |runtime| {
             if let Some(current) = current
                 && !current.call0(&JsValue::UNDEFINED)?.is_truthy()
             {

@@ -1,25 +1,24 @@
 import type { LocalFileStat } from "../entries";
-import { eventIO, type EventDeps, type LocalEventStore } from "../host/local";
-import { syncStateCoordinator } from "../state/coordination";
-import { wasmRuntime } from "../wasm";
+import { eventIO, type EventDeps } from "../host/local";
+import type { SyncStore } from "../store/ports";
 import { wasmPath } from "../rules/wasm-path";
 import type { EventSource, LocalChangeEvent } from "../host/local";
 import type { ChangedFile } from "../host/local";
-import { isolatedHost } from "./operations";
+import { testSessionRuntime } from "./platform";
 
 export interface LocalEventDeps extends EventDeps {
-  getSyncStore(): LocalEventStore | null;
+  getSyncStore(): SyncStore | null;
   requireLocalStateForDelete?: boolean;
 }
 
 // Deliver vault events through the same Rust entry point and local queue as SyncRuntime.
 // Events from one recorder run in order. Separate recorders share only the store's locks.
 export function testEvents(deps: LocalEventDeps) {
-  const ops = wasmRuntime().SyncRuntime.isolated(isolatedHost);
+  const ops = testSessionRuntime();
   const send = async (event: LocalChangeEvent) => {
     const store = deps.getSyncStore();
     if (!store) throw new Error("Sync store is not initialized.");
-    ops.setLocalState(syncStateCoordinator(store));
+    ops.setStore(store);
     const source: EventSource = {
       path: wasmPath,
       localOnly: !!deps.requireLocalStateForDelete,

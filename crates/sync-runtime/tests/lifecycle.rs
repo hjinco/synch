@@ -80,6 +80,8 @@ fn read_only_reserves_synchronously_and_releases_on_failure_or_cancellation() {
 struct Socket {
     detached: Cell<bool>,
     replace_on_unblock: bool,
+    unblocked: bool,
+    included: bool,
     events: RefCell<Vec<String>>,
 }
 impl Socket {
@@ -101,11 +103,11 @@ impl Session for Socket {
     }
     async fn unblock(&self) -> Result<bool, Self::Error> {
         self.detached.set(self.replace_on_unblock);
-        Ok(true)
+        Ok(self.unblocked)
     }
     async fn newly_included(&self) -> Result<bool, Self::Error> {
         self.record("rules")?;
-        Ok(true)
+        Ok(self.included)
     }
     fn scheduled(&self) -> Result<(), Self::Error> {
         self.record("scheduled")
@@ -119,11 +121,35 @@ impl Session for Socket {
 }
 
 #[test]
+fn reconnect_pulls_only_for_a_newer_cursor_or_newly_included_files() {
+    for (server, included, pull) in [(10, false, false), (11, false, true), (10, true, true)] {
+        let schedule = RefCell::new(Schedule::default());
+        schedule.borrow_mut().start().unwrap();
+        let run = schedule.borrow().status().generation;
+        let socket = Socket {
+            included,
+            ..Socket::default()
+        };
+        initialize(&schedule, run, 10, server, &socket)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        let status = schedule.borrow().status();
+        assert_eq!(status.pending_pull, pull);
+        assert!(!status.pending_push);
+    }
+}
+
+#[test]
 fn cursor_validation_precedes_subscriptions_and_work_precedes_live() {
     let s = RefCell::new(Schedule::default());
     s.borrow_mut().start().unwrap();
     let run = s.borrow().status().generation;
-    let socket = Socket::default();
+    let socket = Socket {
+        unblocked: true,
+        included: true,
+        ..Socket::default()
+    };
     assert_eq!(
         initialize(&s, run, 4, 3, &socket).now_or_never(),
         Some(Err("cursor"))
@@ -154,6 +180,7 @@ fn replacement_keeps_durable_uploads_without_publishing_the_old_socket() {
     let run = s.borrow().status().generation;
     let socket = Socket {
         replace_on_unblock: true,
+        unblocked: true,
         ..Socket::default()
     };
     initialize(&s, run, 1, 2, &socket)

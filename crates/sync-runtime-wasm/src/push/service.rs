@@ -174,7 +174,7 @@ impl File {
 
 struct Adapter<'a> {
     writer: crate::local::Io,
-    runtime: &'a RuntimeContext,
+    runtime: &'a Run,
     vault: String,
     state: &'a sync_runtime::coordinator::Coordinator,
     interrupt: &'a dyn Fn() -> Result<bool, JsValue>,
@@ -492,7 +492,7 @@ fn merge_base(file: &File, cached_at: f64) -> Result<JsValue, JsValue> {
     Ok(row.into())
 }
 
-use crate::operations::{RuntimeContext, SyncRuntime};
+use crate::{operations::SyncRuntime, scheduler::Run};
 use js_sys::Function;
 
 #[wasm_bindgen]
@@ -519,7 +519,7 @@ impl PushWork {
 
     pub(crate) async fn execute(
         &self,
-        runtime: &RuntimeContext,
+        runtime: &Run,
         state: &sync_runtime::coordinator::Coordinator,
         priority: Vec<String>,
         interrupt: impl Fn() -> Result<bool, JsValue>,
@@ -579,7 +579,7 @@ impl SyncRuntime {
             Function,
         >,
     ) -> Result<JsValue, JsValue> {
-        let runtime = self.bind()?;
+        let runtime = self.run()?;
         encode(
             &work
                 .execute(&runtime, &runtime.state()?, priority, || match &interrupt {

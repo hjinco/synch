@@ -1,10 +1,7 @@
 use crate::{
     connection::{Io, Socket, start},
     local::{decode, encode},
-    operations::{Engine, Platform, SyncRuntime},
-};
-use crate::{
-    operations::{RuntimeContext, open_pull},
+    operations::{Engine, SyncRuntime, open_pull},
     push::PushWork,
 };
 use js_sys::{Function, Promise};
@@ -71,7 +68,6 @@ impl Run {
     pub(crate) fn store(&self) -> Result<crate::operations::Store, JsValue> {
         self.engine
             .store()
-            .flatten()
             .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
     }
 
@@ -138,7 +134,7 @@ impl Control for Run {
         self.app.status("up_to_date")
     }
     fn polling(&self) -> bool {
-        match self.runtime().current_rules() {
+        match self.current_rules() {
             Ok(selection) => selection.rules.needs_polling(),
             Err(error) => {
                 self.scan_error(error);
@@ -147,10 +143,10 @@ impl Control for Run {
         }
     }
     fn ready_to_poll(&self) -> bool {
-        self.app.active_vault() && self.engine.store().flatten().is_some()
+        self.app.active_vault() && self.engine.store().is_some()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
-        let result = self.runtime().reconcile()?.await?;
+        let result = self.clone().reconcile()?.await?;
         Ok(scheduler::lifecycle::Changes {
             files_queued_for_upsert: result.files_queued_for_upsert,
             files_queued_for_delete: result.files_queued_for_delete,
@@ -167,32 +163,23 @@ impl Control for Run {
 }
 
 impl Run {
-    pub(crate) fn runtime(&self) -> RuntimeContext {
-        RuntimeContext {
-            engine: self.engine.clone(),
-            host: self.io.clone().into(),
-        }
-    }
-
     pub(crate) async fn pull_session(
         &self,
         session: &Socket,
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
-        let runtime = self.runtime();
-        runtime
-            .activity("pull", async |report| {
-                let state = runtime.state()?;
-                let open = self.io.prepare_pull(session, report)?;
-                self.engine
-                    .core
-                    .pull(&runtime, state, mode, || {
-                        open_pull(&open, &self.engine.selection)
-                    })
-                    .await
-                    .map(drop)
-            })
-            .await
+        self.activity("pull", async |report| {
+            let state = self.state()?;
+            let open = self.io.prepare_pull(session, report)?;
+            self.engine
+                .core
+                .pull(self, state, mode, || {
+                    open_pull(&open, &self.engine.selection)
+                })
+                .await
+                .map(drop)
+        })
+        .await
     }
 }
 
@@ -212,18 +199,16 @@ impl Driver for Run {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
-        let runtime = self.runtime();
-        runtime
-            .activity("push", async |report| {
-                let state = runtime.state()?;
-                self.io
-                    .prepare_push(session, report)?
-                    .execute(&runtime, &state, priority, || {
-                        Ok(self.engine.core.schedule.borrow().should_yield_push(run))
-                    })
-                    .await
-            })
-            .await
+        self.activity("push", async |report| {
+            let state = self.state()?;
+            self.io
+                .prepare_push(session, report)?
+                .execute(self, &state, priority, || {
+                    Ok(self.engine.core.schedule.borrow().should_yield_push(run))
+                })
+                .await
+        })
+        .await
     }
     async fn quota(&self, run: u64) -> Result<(), JsValue> {
         let result = self.quota_exceeded().await;
@@ -249,19 +234,17 @@ impl Driver for Run {
         Ok(markers.get(id).await?.is_truthy())
     }
     async fn recover(&self, session: &Socket, ids: Vec<String>) -> Result<(), JsValue> {
-        let runtime = self.runtime();
-        runtime
-            .activity("pull", async |report| {
-                let state = runtime.state()?;
-                let open = self.io.prepare_pull(session, report)?;
-                self.engine
-                    .core
-                    .recover_entries(&runtime, state, ids, || {
-                        open_pull(&open, &self.engine.selection)
-                    })
-                    .await
-            })
-            .await
+        self.activity("pull", async |report| {
+            let state = self.state()?;
+            let open = self.io.prepare_pull(session, report)?;
+            self.engine
+                .core
+                .recover_entries(self, state, ids, || {
+                    open_pull(&open, &self.engine.selection)
+                })
+                .await
+        })
+        .await
     }
     fn stale(&self) -> JsValue {
         self.io.stale()
@@ -294,18 +277,10 @@ impl SyncRuntime {
     }
 
     pub(crate) fn run(&self) -> Result<Run, JsValue> {
-        let (app, io) = match self.platform.borrow().as_ref() {
-            Some(Platform::Session(app, io)) => (app.clone(), io.clone()),
-            Some(Platform::Local(_)) => {
-                return Err(js_sys::Error::new("A session host is required.").into());
-            }
-            None => return Err(js_sys::Error::new("Sync runtime is disposed.").into()),
-        };
-        Ok(Run {
-            engine: self.engine.clone(),
-            app,
-            io,
-        })
+        self.session
+            .borrow()
+            .clone()
+            .ok_or_else(|| js_sys::Error::new("Sync runtime is disposed.").into())
     }
 }
 
@@ -347,7 +322,7 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=flushDebouncedPushAndWaitForInFlight, unchecked_return_type="Promise<void>")]
     pub fn flush_and_wait(&self) -> Promise {
-        if self.platform.borrow().is_none() {
+        if self.session.borrow().is_none() {
             return Promise::resolve(&JsValue::UNDEFINED);
         }
         self.session_promise(async |run| {
@@ -368,7 +343,7 @@ impl SyncRuntime {
     }
     #[wasm_bindgen(js_name=waitSync,unchecked_return_type="Promise<void>")]
     pub fn wait_sync(&self) -> Result<Promise, JsValue> {
-        if self.platform.borrow().is_none() {
+        if self.session.borrow().is_none() {
             // Shutdown releases the host only after the drain queue is empty.
             return Ok(Promise::resolve(&JsValue::UNDEFINED));
         }

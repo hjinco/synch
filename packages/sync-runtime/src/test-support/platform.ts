@@ -1,4 +1,7 @@
-import { vi } from "vitest";
+import { wasmRuntime } from "../wasm";
+import type { SyncRuntime } from "../bindings.js";
+import { socketIO } from "../scheduler/connection";
+import { stateStore } from "../state/coordination";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
@@ -25,7 +28,7 @@ export function testPlatform(
       httpClient: { request: httpHandler },
       getApiBaseUrl: overrides.getApiBaseUrl ?? (() => "http://127.0.0.1:8787"),
       getSyncToken: overrides.getSyncToken ?? (async () => createToken()),
-      invalidateSyncToken: vi.fn(),
+      invalidateSyncToken: () => {},
     }),
     getRemoteVaultKey: () => TEST_VAULT_KEY,
     getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
@@ -33,12 +36,47 @@ export function testPlatform(
     shouldDeferSyncWork: () => false,
     hasActiveRemoteVaultSession: () => true,
     diagnostics: new InMemorySyncDiagnostics("test"),
-    onSyncError: vi.fn(),
-    notifySyncConflict: vi.fn(),
-    notifyRollbackDetected: vi.fn(),
-    setSyncProgress: vi.fn(),
-    setSyncStatus: vi.fn(),
-    setStorageStatus: vi.fn(),
+    onSyncError: () => {},
+    notifySyncConflict: () => {},
+    notifyRollbackDetected: () => {},
+    setSyncProgress: () => {},
+    setSyncStatus: () => {},
+    setStorageStatus: () => {},
     ...overrides,
   };
+}
+
+function unexpected(): never {
+  throw new Error("Unexpected session operation");
+}
+
+type SessionIO = ConstructorParameters<typeof SyncRuntime>[1];
+
+// Adapter tests use the ordinary Wasm constructor and store attachment.
+// Only scheduler tests open sockets or need a reference back to the runtime.
+export function testSessionRuntime(
+  io: Partial<SessionIO> = {},
+  app = testPlatform(),
+  current: () => SyncRuntime = unexpected,
+  client: Parameters<typeof socketIO>[2] = { openSession: unexpected },
+): SyncRuntime {
+  return new (wasmRuntime().SyncRuntime)(app, {
+    ...socketIO(app, current, client),
+    owners: stateStore,
+    selection: () => undefined,
+    rules: unexpected,
+    begin: () => ({ report: async () => {}, finish: async () => {} }),
+    scanning() {},
+    prepareScan: unexpected,
+    preparePush: unexpected,
+    preparePull: unexpected,
+    journal: () => undefined,
+    changed: () => new Error("Unexpected rules change"),
+    config: unexpected,
+    history: unexpected,
+    registerVaultEvents() {},
+    async refreshSyncProgress() {},
+    async release() {},
+    ...io,
+  });
 }

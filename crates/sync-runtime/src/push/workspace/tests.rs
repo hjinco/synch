@@ -14,13 +14,11 @@ fn input(op: Operation) -> Input {
     )
     .unwrap()
 }
-fn version(size: Option<u64>) -> Version {
+fn version() -> Version {
     Version {
         entry_id: "a".into(),
         mutation_id: "m".into(),
         base_revision: 2,
-        blocked_reason: Some(Reason::FileTooLarge),
-        blocked_encrypted_size_bytes: size,
     }
 }
 
@@ -39,7 +37,7 @@ struct Vault {
 impl Vault {
     fn pending() -> Self {
         Self {
-            current: Some(version(Some(50))),
+            current: Some(version()),
             local: Some(row("a", "a.md", None)),
             ..Default::default()
         }
@@ -156,56 +154,6 @@ impl Files for Vault {
     }
     fn rejected(&self, _: usize) -> Self::Error {
         "rejected"
-    }
-}
-
-#[test]
-fn unblock_rechecks_version_reason_and_size_under_lock() {
-    for (size, limit, expected) in [
-        (Some(50), 50, 1),
-        (Some(51), 50, 0),
-        (None, 50, 0),
-        (None, 0, 1),
-    ] {
-        let v = Vault {
-            current: Some(version(size)),
-            ..Vault::default()
-        };
-        assert_eq!(
-            run(unblock(&v.state, &v, &v, vec![version(size)], limit)),
-            Ok(expected)
-        );
-        if expected == 1 {
-            assert_eq!(
-                v.writes.borrow()[0],
-                json!({"status":"pending","blockedReason":null,"blockedEncryptedSizeBytes":null,"blockedMaxFileSizeBytes":null})
-            );
-        }
-    }
-    for current in [
-        version(Some(150)),
-        Version {
-            base_revision: 3,
-            ..version(Some(50))
-        },
-        Version {
-            mutation_id: "new".into(),
-            ..version(Some(50))
-        },
-        Version {
-            blocked_reason: Some(Reason::IncompatiblePath),
-            ..version(Some(50))
-        },
-    ] {
-        let v = Vault {
-            current: Some(current),
-            ..Vault::default()
-        };
-        assert_eq!(
-            run(unblock(&v.state, &v, &v, vec![version(Some(50))], 100)),
-            Ok(0)
-        );
-        assert!(v.writes.borrow().is_empty());
     }
 }
 

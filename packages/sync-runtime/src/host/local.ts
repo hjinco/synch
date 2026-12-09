@@ -169,12 +169,8 @@ export interface EventDeps extends SyncContentRuntimeDeps, SyncVaultPathAliases 
   eventGate?: Pick<SyncEventGateLike, "isSuppressed">;
 }
 
-/** Rust reads and writes entries through the tables. Path owners still use the row API. */
-/** Rust reads and writes entry records directly. */
-export type LocalEventStore = SyncEntryTables;
-
 export function eventIO(
-  deps: EventDeps, store: LocalEventStore, file: ChangedFile | null,
+  deps: EventDeps, store: SyncEntryTables, file: ChangedFile | null,
   readHash?: () => Promise<string | null>,
 ): EventIO {
   const runtime = deps.contentRuntime;

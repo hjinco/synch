@@ -31,22 +31,23 @@ describe("Pull paging", () => {
     expect(await store.getCursor()).toBe(end);
   });
 
-  it("rejects two revisions of one entry before either path is written", async ({ store }) => {
-    const first = { ...testFile("note", "before.md"), text: "before" };
-    const second = { ...first, revision: 2, path: "after.md", blobId: "second", text: "after" };
+  it("preserves the original JavaScript error when a prefetched request fails", async ({ store }) => {
+    const first = { ...testFile("first"), text: "body", cursor: 1 };
     const session = await remotePages([
-      { cursor: 2, changes: [{ ...first, cursor: 1 }] },
-      { cursor: 2, changes: [second] },
+      { cursor: 2, changes: [first] },
+      { cursor: 2, changes: [{ ...testFile("second"), text: "next" }] },
     ]);
-    const vault = createVaultAdapter();
-    const service = createPullService(store, vault, {
-      blobClient: await encryptedBlobs({ [first.blobId]: first.text, [second.blobId]: second.text }),
+    const failure = new Error("request failed");
+    const service = createPullService(store, createVaultAdapter(), {
+      applyWindowSize: 1,
+      blobClient: await encryptedBlobs({ [first.blobId]: first.text }),
     });
-
-    await expect(service.pullOnce(session)).rejects.toThrow("conflicting revisions");
-    expect(vault.writes).toEqual([]);
-    expect(await store.getEntryById(first.entryId)).toBeNull();
-    expect(await store.getCursor()).toBe(0);
+    await expect(service.pullOnce({
+      async listEntryStates(request) {
+        if (request.after) throw failure;
+        return session.listEntryStates(request);
+      },
+    })).rejects.toBe(failure);
   });
 
   it("rejects a non-finite size before JSON can erase the hint", async ({ store }) => {

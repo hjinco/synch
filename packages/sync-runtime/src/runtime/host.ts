@@ -17,7 +17,6 @@ import { foldVaultPath } from "../vault/path-aliases";
 import { stateStore } from "../state/coordination";
 import { wasmRuntime } from "../wasm";
 import type { SyncRuntimeDeps } from "../host/platform";
-import type { RuntimeIO } from "../host/remote";
 import type { OpenPull, SelectionIO } from "../host/downloads";
 import type { PushWork } from "../host/uploads";
 import type { SyncRealtimeSession } from "../realtime-contracts";
@@ -26,7 +25,14 @@ import type { SyncOperationProgress } from "../diagnostics/types";
 type Report = (progress: SyncOperationProgress) => Promise<void>;
 
 // Per-instance JS resources. Application callbacks stay on the original platform.
-export interface SessionIO extends RuntimeIO, ReturnType<typeof socketIO> {
+export interface SessionIO extends ReturnType<typeof socketIO> {
+  rules(): string;
+  begin(kind: "pull" | "push" | "local"): ReturnType<SyncActivityReporter["begin"]>;
+  scanning(active: boolean): void;
+  prepareScan(): import("../host/local").ScanWork;
+  journal(): import("../host/journal").Journal | undefined;
+  changed(): Error;
+  config(): ReturnType<typeof configIO>;
   selection(): SelectionIO | undefined;
   preparePull(session: SyncRealtimeSession, report: Report): OpenPull;
   preparePush(session: SyncRealtimeSession, report: Report): PushWork;

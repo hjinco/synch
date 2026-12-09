@@ -53,6 +53,9 @@ struct Vault {
     decode_first: Gate,
     write: Gate,
     markers: RefCell<Vec<Marker>>,
+    selection: Option<SelectionCheck<u32>>,
+    scans: Cell<usize>,
+    lookups: RefCell<Vec<Vec<String>>>,
     excluded: HashSet<String>,
     remember: Cell<Option<bool>>,
     rows: HashMap<String, Row>,
@@ -128,12 +131,18 @@ impl Vault {
 impl SelectionStore for Vault {
     type Error = String;
     async fn markers(&self) -> Result<Vec<Marker>> {
+        self.scans.set(self.scans.get() + 1);
         Ok(self.markers.borrow().clone())
     }
     fn needs_scan(&self) -> bool {
-        true
+        self.selection
+            .as_ref()
+            .is_none_or(SelectionCheck::needs_scan)
     }
     fn remember(&self, clear: bool) {
+        if let Some(check) = &self.selection {
+            check.remember(clear);
+        }
         self.remember.set(Some(clear))
     }
     async fn excluded(&self, path: &str) -> Result<bool> {
@@ -187,6 +196,7 @@ impl Store for Vault {
         Ok(self.pending.values().cloned().collect())
     }
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
+        self.lookups.borrow_mut().push(ids.to_vec());
         Ok(ids
             .iter()
             .map(|id| {
@@ -527,10 +537,31 @@ fn progress_never_acknowledges_a_failed_checkpoint() {
 }
 #[test]
 fn failed_prefetch_waits_for_the_current_checkpoint() {
-    let v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
-    v.pages.borrow_mut().push_back(Err("prefetch".into()));
-    assert_eq!(v.pull().err().unwrap(), "prefetch");
-    assert_eq!(v.cursor.get(), 1)
+    for metadata in [false, true] {
+        let v = Vault::new(vec![page(2, true, vec![state("a", 1)])]);
+        let next = if metadata {
+            let mut bad = state("b", 2);
+            bad.encrypted_metadata = "invalid".into();
+            Ok(page(2, false, vec![bad]))
+        } else {
+            Err("prefetch".into())
+        };
+        v.pages.borrow_mut().push_back(next);
+        v.first.close();
+        let service = v.service();
+        let mut run = std::pin::pin!(service.pull_once());
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(v.pages.borrow().is_empty());
+        assert_eq!(v.cursor.get(), 0);
+        assert!(v.applied.borrow().is_empty());
+        v.first.open();
+        let error = run.now_or_never().unwrap().err().unwrap();
+        assert_eq!(error, if metadata { "b" } else { "prefetch" });
+        assert_eq!(*v.checkpoints.borrow(), [1]);
+        assert_eq!(*v.downloads.borrow(), ["a"]);
+        assert_eq!(v.applied.borrow().len(), 1);
+        v.drained();
+    }
 }
 #[test]
 fn apply_error_wins_but_waits_for_outstanding_prefetch() {
@@ -670,6 +701,41 @@ fn owner(id: &str, path: &str, revision: u64) -> Row {
         ..Row::default()
     }
 }
+#[test]
+fn cached_exclusions_lookup_only_changed_ids_until_rules_change() {
+    let cache = std::rc::Rc::new(SelectionCache::default());
+    let mut v = Vault::new(vec![page(1, false, vec![state("note", 1)])]);
+    for i in 0..10_000 {
+        let path = format!("Archive/{i}.md");
+        v.excluded.insert(path.clone());
+        v.markers.borrow_mut().push(Marker {
+            entry_id: i.to_string(),
+            path,
+            revision: 1,
+        });
+    }
+    v.selection = Some(cache.begin(Some(1)));
+    assert!(
+        !has_newly_included_files(&v)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    );
+    v.selection = Some(cache.begin(Some(1)));
+    assert_eq!(v.pull().unwrap().totals.entries_applied, 1);
+    assert_eq!(v.scans.get(), 1);
+    assert_eq!(*v.lookups.borrow(), [vec!["note"]]);
+    v.excluded.remove("Archive/1.md");
+    v.selection = Some(cache.begin(Some(2)));
+    assert!(
+        has_newly_included_files(&v)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(v.scans.get(), 2);
+}
+
 #[test]
 fn newly_included_files_use_the_same_snapshot_then_clear_the_cached_marker() {
     let v = Vault::new(vec![

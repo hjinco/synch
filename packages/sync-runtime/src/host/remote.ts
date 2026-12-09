@@ -7,19 +7,6 @@ import type { SyncVaultAccess } from "../vault/ports";
 import { vaultWrites } from "./files";
 import { operationKeys } from "./keys";
 
-export interface RuntimeIO {
-  rules(): string;
-  begin(kind: "pull" | "push" | "local"): {
-    report(progress: import("../diagnostics/types").SyncOperationProgress): Promise<void>;
-    finish(): Promise<void>;
-  };
-  scanning(active: boolean): void;
-  prepareScan(): import("./local").ScanWork;
-  journal(): import("./journal").Journal | undefined;
-  changed(): Error;
-  config(): ConfigIO;
-}
-
 export type BlobFetch = ReturnType<typeof blobFetch>;
 export type ConfigIO = ReturnType<typeof configIO>;
 

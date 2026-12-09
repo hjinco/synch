@@ -58,10 +58,10 @@ impl SyncRuntime {
             .shutdown(run, async move || io.release().await);
         // Host callbacks can reference the JS wrapper. Break that cycle after
         // all queued work has drained, including when resource release fails.
-        let platform = self.platform.clone();
+        let session = self.session.clone();
         let finished = future_to_promise(async move {
             let result = work.await;
-            platform.take();
+            session.take();
             result?;
             Ok(JsValue::UNDEFINED)
         });

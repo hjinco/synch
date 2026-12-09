@@ -20,8 +20,6 @@ pub struct Version {
     pub entry_id: String,
     mutation_id: String,
     base_revision: u64,
-    blocked_reason: Option<Reason>,
-    blocked_encrypted_size_bytes: Option<u64>,
 }
 impl Version {
     fn matches(&self, request: &Request) -> bool {
@@ -69,53 +67,6 @@ fn resources(id: &str, path: Option<&str>) -> Resources {
         entries: vec![id.into()],
         paths: path.into_iter().map(str::to_owned).collect(),
     }
-}
-
-pub async fn unblock<S: Storage>(
-    state: &Coordinator,
-    owners: &impl coordinator::Store<Error = S::Error>,
-    store: &S,
-    rows: Vec<Version>,
-    limit: u64,
-) -> Result<usize, S::Error> {
-    let mut count = 0;
-    for expected in rows {
-        if limit != 0
-            && !expected
-                .blocked_encrypted_size_bytes
-                .is_some_and(|size| size <= limit)
-        {
-            continue;
-        }
-        let id = &expected.entry_id;
-        let _guard = state
-            .request(resources(id, None), None)
-            .resolve(owners)
-            .await?;
-        let Some((current, row)) = store.dirty(id).await? else {
-            continue;
-        };
-        if current.entry_id == *id
-            && current.mutation_id == expected.mutation_id
-            && current.base_revision == expected.base_revision
-            && current.blocked_reason == Some(Reason::FileTooLarge)
-            && current.blocked_encrypted_size_bytes == expected.blocked_encrypted_size_bytes
-        {
-            store
-                .status(
-                    row,
-                    Status {
-                        status: "pending",
-                        blocked_reason: None,
-                        blocked_encrypted_size_bytes: None,
-                        blocked_max_file_size_bytes: None,
-                    },
-                )
-                .await?;
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 #[allow(async_fn_in_trait)]

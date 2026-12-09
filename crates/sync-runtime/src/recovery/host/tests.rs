@@ -13,11 +13,12 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::{
     coordinator::{self, Coordinator},
-    store::{Plan, Tables, tests::Memory},
+    store::{Plan, Tables, fixture::Memory},
 };
 
 #[derive(Debug, PartialEq)]
 enum Error {
+    Stale,
     Changed(Vec<String>),
     Invalid(String),
     Crypto(String),
@@ -83,6 +84,7 @@ struct Fake {
     tables: Memory,
     files: RefCell<BTreeMap<String, Vec<u8>>>,
     journals: RefCell<BTreeMap<String, Journal>>,
+    journal_reads: Cell<usize>,
     log: RefCell<Vec<String>>,
     ids: Cell<u32>,
     /// Bytes the next conditional replacement leaves behind before failing.
@@ -101,6 +103,7 @@ impl Fake {
                     .collect(),
             ),
             journals: RefCell::default(),
+            journal_reads: Cell::default(),
             log: RefCell::default(),
             ids: Cell::new(0),
             torn: RefCell::default(),
@@ -289,6 +292,7 @@ impl Host for Fake {
         Ok(self.journals.borrow().keys().cloned().collect())
     }
     async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
+        self.journal_reads.set(self.journal_reads.get() + 1);
         let journals = self.journals.borrow();
         Ok(journals
             .get(id)
@@ -508,10 +512,10 @@ impl coordinator::Store for NoOwners {
         Ok(None)
     }
     fn stale(&self) -> Error {
-        Error::Invalid("stale".into())
+        Error::Stale
     }
-    fn changed(&self, _: &Error) -> bool {
-        false
+    fn changed(&self, error: &Error) -> bool {
+        matches!(error, Error::Stale)
     }
 }
 
@@ -523,6 +527,36 @@ fn tear_download(host: &Fake, torn: usize) -> Vec<u8> {
     assert_eq!(interrupted, Err(Error::Invalid("interrupted write".into())));
     assert_eq!(host.files.borrow()["note.md"], torn);
     torn
+}
+
+#[test]
+fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let journals = Journals::new(host);
+    let host = &journals.host;
+    let state = Coordinator::default();
+    let writer = run(state
+        .request(
+            coordinator::Resources {
+                entries: vec![],
+                paths: vec!["note.md".into()],
+            },
+            None,
+        )
+        .resolve(&NoOwners))
+    .unwrap();
+    let io = &journals;
+    let reads = host.journal_reads.get();
+    let mut recovery = std::pin::pin!(crate::recovery::recover(&state, &NoOwners, &io));
+    assert!(recovery.as_mut().now_or_never().is_none());
+    assert_eq!(host.journal_reads.get(), reads + 1);
+    run(host.remove_journal("note")).unwrap();
+    drop(writer);
+    assert!(run(recovery).unwrap());
+    assert_eq!(host.journal_reads.get(), reads + 2);
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    assert_eq!(host.files.borrow().len(), 1);
 }
 
 #[test]

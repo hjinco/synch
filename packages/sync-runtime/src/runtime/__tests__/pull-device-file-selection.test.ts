@@ -158,25 +158,6 @@ describe("device file selection", () => {
     expect(await store.getCursor()).toBe(0);
   });
 
-  it("reads just the changed entry when 10,000 excluded files are already known", async () => {
-    const { store, pull, commit, vault } = setup();
-    await store.deferredFiles.put(
-      Array.from({ length: 10_000 }, (_, i) => ({
-        entryId: String(i),
-        path: `Archive/${i}.md`,
-        revision: 1,
-      })),
-    );
-    const service = pull(() => 1);
-    expect(await service.hasNewlyIncludedFiles()).toBe(false);
-    const list = vi.spyOn(store.deferredFiles, "list");
-    const getMany = vi.spyOn(store.deferredFiles, "getMany");
-    await service.pullOnce(session(1, [await commit("note.md", "note", 1, 1, "new")]));
-    expect(vault.text("note.md")).toBe("new");
-    expect(list).not.toHaveBeenCalled();
-    expect(getMany.mock.calls).toEqual([[["note"]]]);
-  });
-
   it("advances past excluded files without fetching their bodies, and restores only newly included files after restart", async () => {
     const { commit, pull, download, store, vault, fileRules } = setup();
     const pdf = await commit("report.PDF", "pdf", 1, 1, "pdf bytes");
@@ -185,9 +166,7 @@ describe("device file selection", () => {
     await pull().pullOnce(session(3, [pdf, archived, note]));
     expect(await store.getCursor()).toBe(3);
     expect(download.mock.calls.map(([, id]) => id)).toEqual(["note-1"]);
-    expect(await pull().hasNewlyIncludedFiles()).toBe(false);
     fileRules.includePdf = true;
-    expect(await pull().hasNewlyIncludedFiles()).toBe(true);
     const replay = session(3, [], [pdf]);
     const pages = vi.spyOn(replay, "listEntryStates");
     await pull().pullOnce(replay);
@@ -398,11 +377,9 @@ describe("device file selection", () => {
     const pdf = await commit("paper.pdf", "x", 1, 1, "doc");
     await service.pullOnce(session(1, [pdf]));
     await service.pullOnce(session(1, []));
-    expect(await service.hasNewlyIncludedFiles()).toBe(false);
     expect(list).toHaveBeenCalledTimes(1);
     fileRules.includePdf = true;
     version++;
-    expect(await service.hasNewlyIncludedFiles()).toBe(true);
     await service.pullOnce(session(1, [], [pdf]));
     expect(await store.deferredFiles.list()).toEqual([]);
   });

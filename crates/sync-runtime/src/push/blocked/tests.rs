@@ -1,0 +1,125 @@
+use super::*;
+use crate::{local_fixture::EmptyOwners, store::fixture::*};
+use futures_util::FutureExt;
+use serde_json::{Value, json};
+use std::pin::pin;
+
+fn block(store: &Memory, id: &str, size: Option<u64>) -> Value {
+    let mut row = mutation(id);
+    row["status"] = json!("blocked");
+    row["blockedReason"] = json!(FILE_TOO_LARGE);
+    row["blockedEncryptedSizeBytes"] = json!(size);
+    row["blockedMaxFileSizeBytes"] = json!(10);
+    apply(store, json!({"markDirty":{"mutation":row}})).unwrap();
+    row
+}
+
+#[test]
+fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
+    let store = Memory::default();
+    let state = Coordinator::default();
+    block(&store, "equal", Some(100));
+    block(&store, "larger", Some(101));
+    block(&store, "unknown", None);
+    let mut path = block(&store, "path", Some(1));
+    path["blockedReason"] = json!("incompatible_path");
+    apply(&store, json!({"markDirty":{"mutation":path}})).unwrap();
+
+    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 100)), Ok(1));
+    let row = ask(&store, json!({"dirty":"equal"}));
+    assert_eq!(row["mutationId"], "m-equal");
+    assert_eq!(row["encryptedMetadata"], "sealed");
+    assert_eq!(row["baseRevision"], 1);
+    for field in [
+        "status",
+        "blockedReason",
+        "blockedEncryptedSizeBytes",
+        "blockedMaxFileSizeBytes",
+    ] {
+        assert!(row.get(field).is_none(), "{field}");
+    }
+    assert_eq!(
+        store
+            .get("larger")
+            .unwrap()
+            .pending_blocked_encrypted_size_bytes,
+        Some(101)
+    );
+    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 0)), Ok(2));
+    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 0)), Ok(0));
+    assert_eq!(
+        store.get("path").unwrap().pending_status,
+        Some(store::Status::Blocked)
+    );
+}
+
+#[test]
+fn rechecks_the_current_mutation_after_waiting_for_the_entry_lock() {
+    for (field, value) in [
+        ("blockedEncryptedSizeBytes", json!(150)),
+        ("blockedReason", json!("incompatible_path")),
+        ("baseRevision", json!(3)),
+        ("mutationId", json!("replacement")),
+    ] {
+        let store = Memory::default();
+        let state = Coordinator::default();
+        let mut row = block(&store, "a", Some(50));
+        let guard = block_on(
+            state
+                .request(
+                    Resources {
+                        entries: vec!["a".into()],
+                        paths: vec![],
+                    },
+                    None,
+                )
+                .resolve(&EmptyOwners),
+        )
+        .unwrap();
+        let mut work = pin!(unblock(&state, &EmptyOwners, &store, 100));
+        assert!(work.as_mut().now_or_never().is_none());
+        row[field] = value.clone();
+        apply(&store, json!({"markDirty":{"mutation":row}})).unwrap();
+        drop(guard);
+        assert_eq!(block_on(work), Ok(0), "{field}");
+        let current = ask(&store, json!({"dirty":"a"}));
+        assert_eq!(current["status"], "blocked");
+        assert_eq!(current[field], value);
+    }
+}
+
+struct Paths;
+impl MetadataReader for Paths {
+    type Error = String;
+    async fn path(&self, ciphertext: &str, context: &MetadataContext) -> Result<String, String> {
+        assert_eq!(ciphertext, "sealed");
+        assert_eq!(context.revision, 2);
+        Ok("한글:1.md".into())
+    }
+}
+
+#[test]
+fn remote_warnings_replace_local_sizes_in_place_and_ignore_deleted_or_portable_paths() {
+    let store = Memory::default();
+    block(&store, "local", Some(123));
+    for (id, path, deleted) in [
+        ("a", "CON.txt", false),
+        ("b", "한글:1.md", false),
+        ("c", "gone:2.md", true),
+        ("d", "한글.md", false),
+    ] {
+        let mut row = remote(id, path, 1);
+        row["deleted"] = json!(deleted);
+        apply(&store, json!({"applyRemote":row})).unwrap();
+    }
+    let warnings = block_on(list(&store, &Paths)).unwrap();
+    assert_eq!(
+        warnings.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(),
+        ["한글:1.md", "CON.txt"]
+    );
+    for warning in warnings {
+        assert_eq!(warning.reason, Reason::IncompatiblePath);
+        assert_eq!(warning.encrypted_size_bytes, None);
+        assert_eq!(warning.max_file_size_bytes, None);
+    }
+}

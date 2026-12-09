@@ -1,7 +1,6 @@
 //! Push operations receive their dependencies separately.
 //! Futures can borrow their adapter and run on a single-threaded Wasm executor.
 use super::acceptance::{Snapshot, Write};
-use super::blocked::{Blocked, Reason, Remote};
 use crate::Operation;
 use serde::Serialize;
 
@@ -76,16 +75,6 @@ impl MetadataContext {
             revision: revision + 1,
         })
     }
-}
-
-pub trait BlockedStore {
-    type Error;
-    // Decode one encrypted row at a time, including on large vaults.
-    type Rows: IntoIterator<Item = Result<Blocked, Self::Error>>;
-    fn blocked(&self, reason: Reason) -> impl Future<Output = Result<Self::Rows, Self::Error>>;
-    /// Decode remote rows in bounded batches, even for a large vault.
-    type Pages: IntoIterator<Item = Result<Vec<Remote>, Self::Error>>;
-    fn remote_pages(&self) -> impl Future<Output = Result<Self::Pages, Self::Error>>;
 }
 
 pub trait MetadataReader {

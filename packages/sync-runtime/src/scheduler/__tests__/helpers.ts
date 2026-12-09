@@ -14,7 +14,6 @@ import type { SyncStore } from "../../store/ports";
 import { bindScan, type ScanDeps } from "../../host/local";
 import { bindPull } from "../../host/downloads";
 import { bindPush, type PushDeps } from "../../host/uploads";
-import { isolatedHost } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { createVaultAdapter } from "../../test-support/memory/recording-vault";
 
@@ -109,9 +108,8 @@ export function createAutoLoop(
     realtimeClient: createRealtimeClient(),
     ...overrides,
   }, {
-    ...isolatedHost,
     selection: pull.selection,
-    prepareScan: scanner ? bindScan({ ...shared, scanner, shouldSyncPath: () => true }) : isolatedHost.prepareScan,
+    ...(scanner && { prepareScan: bindScan({ ...shared, scanner, shouldSyncPath: () => true }) }),
     preparePull: (session, report) => pull.preparePull({
       async listEntryStates(request) {
         await onPull?.(session);

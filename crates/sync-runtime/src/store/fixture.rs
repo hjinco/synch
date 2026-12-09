@@ -1,0 +1,144 @@
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    future::Future,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+
+use serde_json::{Value, json};
+
+use super::*;
+
+/// A store that enforces unique path keys the way IndexedDB does.
+#[derive(Default)]
+pub(crate) struct Memory {
+    pub(super) entries: RefCell<BTreeMap<String, Record>>,
+    /// Cached blob hashes that operations requiring a base blob check.
+    pub(crate) blobs: BTreeMap<String, Option<String>>,
+    pub(super) progress: RefCell<Progress>,
+}
+
+impl From<Invalid> for String {
+    fn from(Invalid(message): Invalid) -> Self {
+        message
+    }
+}
+
+impl Memory {
+    fn find(entries: &BTreeMap<String, Record>, lookup: &Lookup) -> Vec<Record> {
+        let matches = |record: &&Record| match lookup {
+            Lookup::Id(id) => &record.entry_id == id,
+            Lookup::LocalPath(path) => record.local_path_key.as_ref() == Some(path),
+            Lookup::RemotePath(path) => record.remote_path_key.as_ref() == Some(path),
+            Lookup::MutationId(id) => record.pending_mutation_id.as_ref() == Some(id),
+            Lookup::Pending { exclude, .. } => {
+                record.pending_status == Some(Status::Pending)
+                    && !exclude.contains(&record.entry_id)
+            }
+            Lookup::Blocked(reason) => {
+                record.pending_status == Some(Status::Blocked)
+                    && record.pending_blocked_reason.as_ref() == Some(reason)
+            }
+            Lookup::All => true,
+        };
+        let mut found: Vec<Record> = entries.values().filter(matches).cloned().collect();
+        if let Lookup::Pending { limit, .. } = lookup {
+            found.sort_by(|a, b| {
+                a.pending_created_at
+                    .partial_cmp(&b.pending_created_at)
+                    .unwrap()
+                    .then_with(|| a.entry_id.cmp(&b.entry_id))
+            });
+            found.truncate(limit.map_or(usize::MAX, |n| n as usize));
+        }
+        found
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<Record> {
+        self.entries.borrow().get(id).cloned()
+    }
+}
+
+impl Tables for Memory {
+    type Error = String;
+    async fn read(&self, lookups: &[Lookup]) -> Result<Vec<Vec<Record>>, String> {
+        let entries = self.entries.borrow();
+        Ok(lookups
+            .iter()
+            .map(|lookup| Self::find(&entries, lookup))
+            .collect())
+    }
+    async fn transact(&self, plan: Plan) -> Result<bool, String> {
+        let reads = plan.reads();
+        let mut entries = self.entries.borrow().clone();
+        let rows = reads
+            .entries
+            .iter()
+            .map(|lookup| Self::find(&entries, lookup))
+            .collect();
+        let blobs = reads
+            .blobs
+            .iter()
+            .map(|id| self.blobs.get(id).cloned().flatten())
+            .collect();
+        let Some(writes) = plan.decide(rows, blobs)? else {
+            return Ok(false);
+        };
+        for id in &writes.remove {
+            entries.remove(id);
+        }
+        for row in writes.put {
+            for (key, other) in &entries {
+                let taken = |mine: &Option<String>, theirs: &Option<String>| {
+                    mine.is_some() && mine == theirs
+                };
+                if key != &row.entry_id
+                    && (taken(&row.local_path_key, &other.local_path_key)
+                        || taken(&row.remote_path_key, &other.remote_path_key))
+                {
+                    return Err(format!("ConstraintError: {}", row.entry_id));
+                }
+            }
+            entries.insert(row.entry_id.clone(), row);
+        }
+        *self.entries.borrow_mut() = entries;
+        self.progress.borrow_mut().add(writes.progress);
+        Ok(true)
+    }
+}
+
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("memory store completes synchronously"),
+    }
+}
+
+pub(crate) fn apply(store: &Memory, op: Value) -> Result<bool, String> {
+    block_on(run(store, serde_json::from_value(op).unwrap()))
+}
+
+pub(crate) fn ask(store: &Memory, query: Value) -> Value {
+    block_on(super::query::<_, Value>(
+        store,
+        serde_json::from_value(query).unwrap(),
+    ))
+    .unwrap()
+}
+
+pub(crate) fn local(id: &str, path: &str) -> Value {
+    json!({"entryId": id, "path": path, "blobId": "b", "hash": "h", "deleted": false,
+        "updatedAt": 2, "localMtime": 3.5, "localSize": 4})
+}
+
+pub(crate) fn remote(id: &str, path: &str, revision: u64) -> Value {
+    json!({"entryId": id, "path": path, "revision": revision, "blobId": "rb", "hash": "rh",
+        "deleted": false, "updatedAt": 1})
+}
+
+pub(crate) fn mutation(id: &str) -> Value {
+    json!({"mutationId": "m-".to_owned() + id, "entryId": id, "op": "upsert", "baseRevision": 1,
+        "baseBlobId": "base", "baseHash": "base-hash", "blobId": "next", "hash": "next-hash",
+        "encryptedMetadata": "sealed", "createdAt": 5})
+}

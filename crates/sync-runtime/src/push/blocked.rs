@@ -1,5 +1,10 @@
-use super::ports::{BlockedStore, MetadataContext, MetadataReader};
-use crate::{Operation, rules};
+use super::ports::{MetadataContext, MetadataReader};
+use crate::{
+    Operation,
+    coordinator::{self, Coordinator, Resources},
+    rules,
+    store::{self, Invalid, Mutation, Op, Query, Tables},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -99,69 +104,101 @@ impl Warnings {
     }
 }
 
-#[derive(Debug)]
-pub enum ListError<E> {
-    Dependency(E),
-    Invalid(&'static str),
-}
+const FILE_TOO_LARGE: &str = "file_too_large";
 
-pub async fn list<S, C>(store: &S, crypto: &C) -> Result<Vec<Warning>, ListError<S::Error>>
+pub async fn list<S: Tables, C: MetadataReader>(
+    store: &S,
+    crypto: &C,
+) -> Result<Vec<Warning>, S::Error>
 where
-    S: BlockedStore,
-    C: MetadataReader<Error = S::Error>,
+    S::Error: From<C::Error>,
 {
     let mut warnings = Warnings::default();
     let (sizes, paths) = futures_util::future::join(
-        store.blocked(Reason::FileTooLarge),
-        store.blocked(Reason::IncompatiblePath),
+        store::query::<_, Vec<Blocked>>(store, Query::Blocked(FILE_TOO_LARGE.into())),
+        store::query::<_, Vec<Blocked>>(store, Query::Blocked("incompatible_path".into())),
     )
     .await;
-    let sizes = sizes.map_err(ListError::Dependency)?;
-    let paths = paths.map_err(ListError::Dependency)?;
-    for row in sizes.into_iter().chain(paths) {
-        let row = row.map_err(ListError::Dependency)?;
-        if let Some(context) = row.context().map_err(ListError::Invalid)? {
-            let path = crypto
-                .path(&row.encrypted_metadata, &context)
-                .await
-                .map_err(ListError::Dependency)?;
+    for row in sizes?.into_iter().chain(paths?) {
+        if let Some(context) = row.context().map_err(|message| Invalid(message.into()))? {
+            let path = crypto.path(&row.encrypted_metadata, &context).await?;
             warnings.local(row, path);
         }
     }
-    for page in store.remote_pages().await.map_err(ListError::Dependency)? {
-        warnings.remote(page.map_err(ListError::Dependency)?);
-    }
+    warnings.remote(store::query(store, Query::Remotes).await?);
     Ok(warnings.finish())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{from_value, json};
-
-    #[test]
-    fn remote_warnings_replace_by_path_without_reordering_or_reviving_deletes() {
-        let mut warnings = Warnings::default();
-        let local: Blocked = from_value(
-            json!({"entryId":"a","op":"upsert","baseRevision":1,"encryptedMetadata":"opaque",
-            "blockedEncryptedSizeBytes":123}),
-        )
-        .unwrap();
-        assert_eq!(local.context().unwrap().unwrap().revision, 2);
-        warnings.local(local, "a:b.md".into());
-        warnings.remote(
-            from_value(json!([
-                {"path":"한글.md","deleted":false},{"path":"CON.txt","deleted":false},
-                {"path":"a:b.md","deleted":false},{"path":"gone:bad","deleted":true}
-            ]))
-            .unwrap(),
-        );
-        let rows = warnings.finish();
-        assert_eq!(
-            rows.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(),
-            ["a:b.md", "CON.txt"]
-        );
-        assert_eq!(rows[0].reason, Reason::IncompatiblePath);
-        assert_eq!(rows[0].encrypted_size_bytes, None);
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    entry_id: String,
+    mutation_id: String,
+    base_revision: u64,
+    blocked_encrypted_size_bytes: Option<u64>,
 }
+
+/// A policy update can wait behind a local edit. Recheck the mutation under
+/// the same entry lock used by push before making it eligible for upload.
+pub async fn unblock<S: Tables, O: coordinator::Store>(
+    state: &Coordinator,
+    owners: &O,
+    store: &S,
+    limit: u64,
+) -> Result<usize, S::Error>
+where
+    S::Error: From<O::Error>,
+{
+    let rows: Vec<Candidate> = store::query(store, Query::Blocked(FILE_TOO_LARGE.into())).await?;
+    let mut count = 0;
+    for expected in rows {
+        if limit != 0
+            && !expected
+                .blocked_encrypted_size_bytes
+                .is_some_and(|size| size <= limit)
+        {
+            continue;
+        }
+        let id = expected.entry_id;
+        let _guard = state
+            .request(
+                Resources {
+                    entries: vec![id.clone()],
+                    paths: vec![],
+                },
+                None,
+            )
+            .resolve(owners)
+            .await?;
+        let Some(mut current) =
+            store::query::<_, Option<Mutation>>(store, Query::Dirty(id.clone())).await?
+        else {
+            continue;
+        };
+        if current.entry_id != id
+            || current.mutation_id != expected.mutation_id
+            || current.base_revision != expected.base_revision
+            || current.blocked_reason.as_deref() != Some(FILE_TOO_LARGE)
+            || current.blocked_encrypted_size_bytes != expected.blocked_encrypted_size_bytes
+        {
+            continue;
+        }
+        current.status = Some(store::Status::Pending);
+        current.blocked_reason = None;
+        current.blocked_encrypted_size_bytes = None;
+        current.blocked_max_file_size_bytes = None;
+        store::run(
+            store,
+            Op::MarkDirty {
+                mutation: current,
+                require_base_blob: false,
+            },
+        )
+        .await?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests;

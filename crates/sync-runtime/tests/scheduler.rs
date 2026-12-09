@@ -345,6 +345,26 @@ mod driver {
     }
 
     #[test]
+    fn cursor_notifications_during_a_pull_share_one_follow_up() {
+        let h = Host::default();
+        h.ops.schedule.borrow_mut().start().unwrap();
+        h.ops.schedule.borrow_mut().dispatch(Event::Connected);
+        h.pause.set(true);
+        let requests = futures_util::future::join3(
+            h.ops.request_pull(&h),
+            h.ops.request_pull(&h),
+            h.ops.request_pull(&h),
+        );
+        let mut requests = std::pin::pin!(requests);
+        assert!(requests.as_mut().now_or_never().is_none());
+        h.pause.set(false);
+        assert_eq!(requests.now_or_never(), Some((Ok(()), Ok(()), Ok(()))));
+        let calls = h.calls.borrow();
+        assert_eq!(calls.iter().filter(|c| **c == "pull").count(), 2);
+        assert!(!calls.contains(&"push"));
+    }
+
+    #[test]
     fn work_is_claimed_before_poll_and_stale_recovery_is_checked() {
         let host = Host::default();
         host.can_resolve.set(true);

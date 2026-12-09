@@ -2,7 +2,8 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { createPushService } from "./helpers";
+import { createSyncRuntime } from "../host";
+import { testPlatform } from "../../test-support/platform";
 import { pathRules } from "../../test-support/rules";
 import { DEFAULT_SYNC_FILE_RULES } from "../../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../../rules/policy";
@@ -90,11 +91,12 @@ describe("Pull path operations", () => {
     await store.close();
   });
 
-  it.each(["rename", "delete"] as const)(
+  it.for(["rename", "delete"] as const)(
     "reports a skipped remote file and clears its warning after a remote %s",
-    async (operation) => {
-      const store = createTestSyncStore();
-      const push = createPushService(store);
+    async (operation, { store, onTestFinished }) => {
+      const runtime = createSyncRuntime(testPlatform());
+      runtime.setStore(store);
+      onTestFinished(() => runtime.dispose());
       const adapter = createVaultAdapter({});
       const path = "bad:name.md";
       const hash = await hashText("remote content");
@@ -108,7 +110,7 @@ describe("Pull path operations", () => {
 
       expect(adapter.files.size).toBe(0);
       expect(await store.listDirtyEntries()).toEqual([]);
-      await expect(push.listBlockedSyncFiles()).resolves.toEqual([
+      await expect(runtime.listBlockedSyncFiles()).resolves.toEqual([
         { path, reason: "incompatible_path", encryptedSizeBytes: null, maxFileSizeBytes: null },
       ]);
       expect(onRemoteStatesChange).toHaveBeenCalledTimes(1);
@@ -132,13 +134,12 @@ describe("Pull path operations", () => {
           }),
         })]),
       );
-      await expect(push.listBlockedSyncFiles()).resolves.toEqual([]);
+      await expect(runtime.listBlockedSyncFiles()).resolves.toEqual([]);
       expect(onRemoteStatesChange).toHaveBeenCalledTimes(2);
       if (!deleted) expect(adapter.text("safe.md")).toBe("remote content");
 
       await service.pullOnce(singlePageSession(2, []));
       expect(onRemoteStatesChange).toHaveBeenCalledTimes(2);
-      await store.close();
     },
   );
 

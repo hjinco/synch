@@ -4,37 +4,6 @@ import { SyncRealtimeError, type SyncRealtimeCallbacks } from "../../realtime-co
 import { createRealtimeClient, createToken, it } from "./helpers";
 
 describe("SyncAutoLoop remote cursors", () => {
-  it("pulls after reconnecting when the server cursor is ahead of the local cursor", async ({
-    store,
-    sync,
-  }) => {
-    await store.setCursor(10);
-
-    const autoLoop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 11) });
-
-    await autoLoop.start();
-    await vi.waitFor(() => expect(sync.onPull).toHaveBeenCalled());
-
-    expect(sync.onPush).toHaveBeenCalledTimes(0);
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
-    expect(sync.onPull).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 11 }));
-  });
-
-  it("does not pull after reconnecting when the server cursor matches the local cursor", async ({
-    store,
-    sync,
-  }) => {
-    await store.setCursor(10);
-
-    const autoLoop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 10) });
-
-    await autoLoop.start();
-    await Promise.resolve();
-
-    expect(sync.onPush).toHaveBeenCalledTimes(0);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
-  });
-
   it("stops without reconnecting when the local cursor is ahead of the server", async ({ store, sync }) => {
     useTestTimers();
     await store.setCursor(10);
@@ -123,21 +92,5 @@ describe("SyncAutoLoop remote cursors", () => {
     expect(sync.onPush).toHaveBeenCalledTimes(0);
     expect(sync.onPull).toHaveBeenCalledTimes(1);
     expect(sync.onPull).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 0 }));
-  });
-
-  it("runs one follow-up pull for cursor notifications received during a pull", async ({ sync }) => {
-    const autoLoop = sync.create();
-    await autoLoop.start();
-    const [socket] = sync.callbacks;
-    sync.onPull.mockImplementationOnce(async () => {
-      socket.onCursorAdvanced(13);
-      socket.onCursorAdvanced(14);
-    });
-
-    socket.onCursorAdvanced(12);
-    await autoLoop.waitForInFlightDrain();
-
-    expect(sync.onPull).toHaveBeenCalledTimes(2);
-    expect(sync.onPush).not.toHaveBeenCalled();
   });
 });

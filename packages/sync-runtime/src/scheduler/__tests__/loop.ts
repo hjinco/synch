@@ -1,9 +1,6 @@
-import { wasmRuntime } from "../../wasm";
 import type { SyncRuntime } from "../../bindings.js";
 import type { PresenceSelection } from "../../realtime-contracts";
-import { socketIO } from "../connection";
-import { stateStore } from "../../state/coordination";
-import { testPlatform } from "../../test-support/platform";
+import { testPlatform, testSessionRuntime } from "../../test-support/platform";
 import type { SyncStopScope } from "../contracts";
 import type { SyncRealtimeClient } from "../../remote/realtime/client";
 import type { SyncRuntimeDeps } from "../../host/platform";
@@ -31,9 +28,8 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   poll?: boolean;
 }
 
-type Pipeline = Pick<ConstructorParameters<typeof SyncRuntime>[1],
-  "selection" | "prepareScan" | "preparePull" | "preparePush" | "begin" |
-  "scanning" | "changed" | "journal" | "config">;
+type Pipeline = Partial<Pick<ConstructorParameters<typeof SyncRuntime>[1],
+  "selection" | "prepareScan" | "preparePull" | "preparePush">>;
 
 export class SyncAutoLoop {
   readonly schedule: SyncRuntime;
@@ -53,8 +49,7 @@ export class SyncAutoLoop {
       if (event.type === "work_scheduled" && event.mode === "deferred") deps.onSyncDeferred?.();
       if (event.type === "retry_scheduled") deps.onRetryScheduled?.({ attempt: event.attempt, delayMs: event.delayMs });
     };
-    this.schedule = new (wasmRuntime().SyncRuntime)(platform, {
-      ...socketIO(platform, () => this.schedule, deps.realtimeClient),
+    this.schedule = testSessionRuntime({
       ...pipeline,
       rules: () => JSON.stringify({
         fileRules: DEFAULT_SYNC_FILE_RULES,
@@ -66,12 +61,8 @@ export class SyncAutoLoop {
       debounce: deps.pushDebounceMs,
       retryBase: deps.syncRetryBaseDelayMs,
       retryMax: deps.syncRetryMaxDelayMs,
-      owners: stateStore,
-      history: () => { throw new Error("Unexpected history access"); },
-      registerVaultEvents() {},
-      async refreshSyncProgress() {},
       release: () => this.release(),
-    });
+    }, platform, () => this.schedule, deps.realtimeClient);
   }
 
   start() { return this.schedule.startAutoSync(); }

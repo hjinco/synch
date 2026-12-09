@@ -325,7 +325,7 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.io.history();
-        run.runtime()
+        run.clone()
             .history_mutation(async || {
                 restore_version(&io.store()?, &run, &path, decode(version)?).await
             })
@@ -340,7 +340,7 @@ impl SyncRuntime {
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
         let io = run.io.history();
-        run.runtime()
+        run.clone()
             .history_mutation(async || {
                 encode(&restore_entries(&io.store()?, &run, decode(entries)?).await?)
             })

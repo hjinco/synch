@@ -1,35 +1,24 @@
-import { createSyncCryptoContext } from "../crypto/crypto";
-import { stateStore, syncStateCoordinator } from "../state/coordination";
 import type { PullMode } from "../pull-contracts";
-import { bindPush, type PushDeps } from "../host/uploads";
-import { bindPull } from "../host/downloads";
-import type { PullDeps } from "../host/downloads";
-import { bindScan, type ScanDeps } from "../host/local";
+import { bindPush, type PushDeps as Uploads } from "../host/uploads";
+import { bindPull, type PullDeps as Downloads } from "../host/downloads";
+import { bindScan, type ScanDeps as Scan } from "../host/local";
 import type { Journal } from "../host/journal";
-import type { RuntimeIO } from "../host/remote";
-import { wasmRuntime } from "../wasm";
+import type { SyncStore } from "../store/ports";
+import { testSessionRuntime } from "./platform";
 
-export type { PushDeps, PullDeps, ScanDeps };
+type WithStore<T> = Omit<T, "getSyncStore"> & { getSyncStore(): SyncStore | null };
+export type PushDeps = WithStore<Uploads>;
+export type PullDeps = WithStore<Downloads>;
+export type ScanDeps = WithStore<Scan>;
 
-// Isolated adapter tests supply their own store and exercise one operation at a time.
-export const isolatedHost: RuntimeIO = {
-  rules: () => { throw new Error("Unexpected config lookup"); },
-  begin: () => ({ report: async () => {}, finish: async () => {} }),
-  scanning: () => {},
-  prepareScan: () => { throw new Error("Unexpected rescan"); },
-  journal: () => undefined,
-  changed: () => new Error("Unexpected rules change"),
-  config: () => { throw new Error("Unexpected config restore"); },
-};
-
-function attach(runtime: import("../bindings.js").SyncRuntime, store: object | null) {
+function attach(runtime: import("../bindings.js").SyncRuntime, store: SyncStore | null) {
   if (!store) throw new Error("Sync store is not initialized.");
-  runtime.setLocalState(syncStateCoordinator(store));
+  runtime.setStore(store);
 }
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-export function replayJournal(store: object, journal: Journal) {
-  const ops = wasmRuntime().SyncRuntime.isolated({ ...isolatedHost, journal: () => journal });
+export function replayJournal(store: SyncStore, journal: Journal) {
+  const ops = testSessionRuntime({ journal: () => journal });
   attach(ops, store);
   return ops.handleLocalChange({
     path: value => value,
@@ -40,27 +29,9 @@ export function replayJournal(store: object, journal: Journal) {
 }
 
 export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
-  const host = deps.scan ? { ...isolatedHost, prepareScan: bindScan(deps.scan) } : isolatedHost;
-  const ops = wasmRuntime().SyncRuntime.isolated(host);
+  const ops = testSessionRuntime(deps.scan ? { prepareScan: bindScan(deps.scan) } : {});
   const preparePush = bindPush(deps);
-  async function listBlockedSyncFiles() {
-    const store = deps.getSyncStore();
-    if (!store) return [];
-    const crypto = createSyncCryptoContext(deps.getRemoteVaultKey());
-    try {
-      return await ops.listBlockedFiles(store, crypto.share());
-    } finally {
-      crypto.dispose();
-    }
-  }
-
   return {
-    listBlockedSyncFiles,
-    async unblockFileSizeBlockedMutations(limit: number) {
-      const store = deps.getSyncStore();
-      if (!store) throw new Error("Sync store is not initialized.");
-      return ops.unblockUploads(syncStateCoordinator(store), stateStore(store), store, limit);
-    },
     async pushPendingMutations(
       session: Parameters<typeof preparePush>[0], progress = deps.onProgress,
       shouldYield?: () => boolean, options?: { priorityEntryIds?: readonly string[] },
@@ -75,16 +46,10 @@ export function testPush(deps: PushDeps & { scan?: ScanDeps }) {
 }
 
 export function testPull(deps: PullDeps) {
-  const ops = wasmRuntime().SyncRuntime.isolated(isolatedHost);
-  const { preparePull, journal, selection } = bindPull(deps);
+  const ops = testSessionRuntime();
+  const { preparePull, journal } = bindPull(deps);
   type Session = Parameters<typeof preparePull>[0];
   return {
-    async hasNewlyIncludedFiles() {
-      const current = selection();
-      if (!current) return false;
-      attach(ops, current.tables);
-      return ops.hasNewlyIncludedFiles(current);
-    },
     async recoverPendingWrites() {
       const pending = journal();
       const store = deps.getSyncStore();
@@ -102,7 +67,7 @@ export function testPull(deps: PullDeps) {
 }
 
 export function testScan(deps: ScanDeps) {
-  const ops = wasmRuntime().SyncRuntime.isolated({ ...isolatedHost, prepareScan: bindScan(deps) });
+  const ops = testSessionRuntime({ prepareScan: bindScan(deps) });
   return {
     deps,
     async reconcileOnce() {

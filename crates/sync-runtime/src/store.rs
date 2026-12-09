@@ -87,4 +87,6 @@ pub async fn query<S: Tables, T: serde::de::DeserializeOwned>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub(crate) mod fixture;
+#[cfg(test)]
+mod tests;

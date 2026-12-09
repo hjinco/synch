@@ -1,6 +1,5 @@
 mod acceptance;
 mod blocked;
-pub(crate) use blocked::unblock;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -23,7 +22,7 @@ fn encode(value: &impl Serialize) -> Result<JsValue, JsValue> {
 
 /// A non-negative integer that a JavaScript number holds exactly, such as a
 /// stored cursor or a server size limit.
-fn exact(value: &JsValue) -> Result<u64, JsValue> {
+pub(crate) fn exact(value: &JsValue) -> Result<u64, JsValue> {
     value
         .as_f64()
         .filter(|n| n.fract() == 0.0 && (0.0..=sync_runtime::MAX_SAFE_INTEGER as f64).contains(n))

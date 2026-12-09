@@ -1,32 +1,26 @@
 mod scan;
 use crate::rules::path as valid;
 use crate::{
+    connection::Io,
     coordinator::StateCoordinator,
     local::{decode, encode},
     pull,
+    scheduler::Run,
 };
 use js_sys::{Function, JsString, Promise};
 use scan::{Scan, ScanResult};
 use std::{cell::RefCell, rc::Rc};
-use sync_runtime::{
-    coordinator::Coordinator, operations, operations::Runtime, pull::has_newly_included_files,
-    rules::PathRules,
-};
+use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime, rules::PathRules};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
 pub(crate) type Engine =
-    sync_runtime::SyncRuntime<crate::connection::Socket, Option<Store>, (JsValue, f64)>;
-
-pub(crate) enum Platform {
-    Session(crate::app::App, crate::connection::Io),
-    Local(Host),
-}
+    sync_runtime::SyncRuntime<crate::connection::Socket, Store, (JsValue, f64)>;
 
 #[wasm_bindgen]
 pub struct SyncRuntime {
     pub(crate) engine: Rc<Engine>,
-    pub(crate) platform: Rc<RefCell<Option<Platform>>>,
+    pub(crate) session: Rc<RefCell<Option<Run>>>,
     pub(crate) disposal: RefCell<Option<Promise>>,
 }
 
@@ -43,63 +37,55 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn close(this: &Store) -> Result<(), JsValue>;
 
-    #[wasm_bindgen(typescript_type = "import('./host/remote').RuntimeIO")]
-    #[derive(Clone)]
-    pub type Host;
     #[wasm_bindgen(method, catch)]
-    fn rules(this: &Host) -> Result<JsValue, JsValue>;
+    fn rules(this: &Io) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn journal(this: &Host) -> Result<Option<crate::recovery::Journal>, JsValue>;
+    fn journal(this: &Io) -> Result<Option<crate::recovery::Journal>, JsValue>;
     #[wasm_bindgen(method, catch, js_name=prepareScan)]
-    fn prepare_scan(this: &Host) -> Result<Scan, JsValue>;
+    fn prepare_scan(this: &Io) -> Result<Scan, JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn scanning(this: &Host, active: bool) -> Result<(), JsValue>;
+    fn scanning(this: &Io, active: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
-    fn begin(this: &Host, kind: &str) -> Result<Activity, JsValue>;
+    fn begin(this: &Io, kind: &str) -> Result<Activity, JsValue>;
     pub type Activity;
     #[wasm_bindgen(method, getter)]
     fn report(this: &Activity) -> Function;
     #[wasm_bindgen(method, catch)]
     async fn finish(this: &Activity) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
-    fn changed(this: &Host) -> JsValue;
+    fn changed(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn config(this: &Host) -> Result<crate::config::Io, JsValue>;
+    fn config(this: &Io) -> Result<crate::config::Io, JsValue>;
 }
 
 #[wasm_bindgen]
 impl SyncRuntime {
     #[wasm_bindgen(constructor)]
     pub fn new(app: crate::app::App, io: crate::connection::Io) -> Self {
-        Self::with_platform(Platform::Session(app, io))
-    }
-
-    /// For callers that only run individual local operations.
-    pub fn isolated(host: Host) -> Self {
-        Self::with_platform(Platform::Local(host))
+        let engine = Rc::new(Engine::default());
+        let run = Run {
+            engine: engine.clone(),
+            app,
+            io,
+        };
+        Self {
+            engine,
+            session: Rc::new(RefCell::new(Some(run))),
+            disposal: RefCell::default(),
+        }
     }
 
     #[wasm_bindgen(js_name=setStore)]
     pub fn set_store(&self, store: Store) -> Result<(), JsValue> {
         self.assert_open()?;
         let state = self.run()?.io.coordinator(&store)?;
-        self.engine.set_store(Some(store), state.0);
-        Ok(())
-    }
-
-    /// Individual operations can share locks without owning a closable store.
-    #[wasm_bindgen(js_name=setLocalState)]
-    pub fn set_local_state(&self, state: &StateCoordinator) -> Result<(), JsValue> {
-        if !matches!(*self.platform.borrow(), Some(Platform::Local(_))) {
-            return Err(js_sys::Error::new("A session requires a sync store.").into());
-        }
-        self.engine.set_store(None, state.0.clone());
+        self.engine.set_store(store, state.0);
         Ok(())
     }
 
     #[wasm_bindgen(getter)]
     pub fn store(&self) -> Option<Store> {
-        self.engine.store().flatten()
+        self.engine.store()
     }
 
     #[wasm_bindgen(js_name=hasStore)]
@@ -111,14 +97,13 @@ impl SyncRuntime {
     pub fn detach_store(&self) -> JsValue {
         self.engine
             .detach_store()
-            .flatten()
             .map(JsValue::from)
             .unwrap_or(JsValue::NULL)
     }
 
     #[wasm_bindgen(js_name=closeStore, unchecked_return_type="Promise<void>")]
     pub fn close_store(&self) -> Promise {
-        let store = self.engine.detach_store().flatten();
+        let store = self.engine.detach_store();
         crate::connection::start(async move {
             if let Some(store) = store {
                 store.close().await?;
@@ -209,7 +194,7 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=reconcileOnce, unchecked_return_type="Promise<import('./host/local').ScanResult>")]
     pub fn reconcile(&self) -> Promise {
         // Reserve the local queue synchronously, even when the caller does not await.
-        let scan = self.assert_open().and_then(|_| self.bind()?.reconcile());
+        let scan = self.assert_open().and_then(|_| self.run()?.reconcile());
         future_to_promise(async move { encode(&scan?.await?) })
     }
 
@@ -221,7 +206,7 @@ impl SyncRuntime {
         #[wasm_bindgen(unchecked_param_type = "'scheduled' | 'readOnly' | 'history'")]
         mode: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let runtime = self.bind()?;
+        let runtime = self.run()?;
         encode(
             &self
                 .engine
@@ -239,7 +224,7 @@ impl SyncRuntime {
         open: Function,
         ids: Vec<String>,
     ) -> Result<(), JsValue> {
-        let runtime = self.bind()?;
+        let runtime = self.run()?;
         self.engine
             .core
             .recover_entries(&runtime, runtime.state()?, ids, || {
@@ -248,54 +233,17 @@ impl SyncRuntime {
             .await
     }
 
-    #[wasm_bindgen(js_name=hasNewlyIncludedFiles)]
-    pub async fn included(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./host/downloads').SelectionIO")]
-        io: pull::Host,
-    ) -> Result<bool, JsValue> {
-        has_newly_included_files(&pull::Io::new(io, &self.engine.selection)).await
-    }
-
     #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
     pub async fn reapply(&self) -> Result<usize, JsValue> {
         self.assert_open()?;
         self.engine
             .core
-            .reapply(&self.bind()?, || self.request_pull().map(drop))
+            .reapply(&self.run()?, || self.request_pull().map(drop))
             .await
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct RuntimeContext {
-    pub engine: Rc<Engine>,
-    pub host: Host,
-}
-
-impl SyncRuntime {
-    fn with_platform(platform: Platform) -> Self {
-        Self {
-            engine: Rc::default(),
-            platform: Rc::new(RefCell::new(Some(platform))),
-            disposal: RefCell::default(),
-        }
-    }
-
-    pub(crate) fn bind(&self) -> Result<RuntimeContext, JsValue> {
-        let host = match self.platform.borrow().as_ref() {
-            Some(Platform::Session(_, io)) => io.clone().into(),
-            Some(Platform::Local(host)) => host.clone(),
-            None => return Err(js_sys::Error::new("Sync runtime is disposed.").into()),
-        };
-        Ok(RuntimeContext {
-            engine: self.engine.clone(),
-            host,
-        })
-    }
-}
-
-impl RuntimeContext {
+impl Run {
     pub(crate) fn check_store(&self, epoch: u64) -> Result<(), JsValue> {
         if self.engine.core.store_epoch() != epoch {
             return Err(js_sys::Error::new("Sync store changed during local work.").into());
@@ -314,7 +262,7 @@ impl RuntimeContext {
         kind: &str,
         work: impl AsyncFnOnce(Function) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let activity = self.host.begin(kind)?;
+        let activity = self.io.begin(kind)?;
         let result = work(activity.report()).await;
         activity.finish().await?;
         result
@@ -360,11 +308,11 @@ impl RuntimeContext {
     }
 
     pub fn reconcile(self) -> Result<impl Future<Output = Result<ScanResult, JsValue>>, JsValue> {
-        self.host.scanning(true)?;
-        let host = self.host.clone();
+        self.io.scanning(true)?;
+        let host = self.io.clone();
         let work = self.local(false, async |runtime| {
             let state = runtime.state()?;
-            let scan = runtime.host.prepare_scan()?;
+            let scan = runtime.io.prepare_scan()?;
             let result = scan.run(runtime, &state).await;
             scan.dispose()?;
             result
@@ -377,19 +325,19 @@ impl RuntimeContext {
     }
 }
 
-impl Runtime for RuntimeContext {
+impl Runtime for Run {
     type Error = JsValue;
     fn rules(&self) -> Result<PathRules, JsValue> {
-        parse_rules(self.host.rules()?)
+        parse_rules(self.io.rules()?)
     }
     fn changed(&self) -> JsValue {
-        self.host.changed()
+        self.io.changed()
     }
     async fn scan(&self) -> Result<(), JsValue> {
         self.clone().reconcile()?.await.map(drop)
     }
     async fn recover(&self) -> Result<(), JsValue> {
-        if let Some(journal) = self.host.journal()? {
+        if let Some(journal) = self.io.journal()? {
             journal.run(&self.state()?).await?;
         }
         Ok(())
@@ -397,7 +345,7 @@ impl Runtime for RuntimeContext {
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
         self.clone()
             .local(false, async |runtime| {
-                let io = runtime.host.config()?;
+                let io = runtime.io.config()?;
                 crate::config::restore(&runtime.state()?, io, ids).await
             })
             .await
@@ -422,13 +370,13 @@ pub(crate) fn open_pull(
 
 impl SyncRuntime {
     fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
-        self.bind()?.current_rules()
+        self.run()?.current_rules()
     }
 }
 
-impl RuntimeContext {
+impl Run {
     pub(crate) fn current_rules(&self) -> Result<Rc<operations::FileSelection>, JsValue> {
-        let key = self.host.rules()?.as_string().unwrap_or_default();
+        let key = self.io.rules()?.as_string().unwrap_or_default();
         Ok(self
             .engine
             .rules(key)

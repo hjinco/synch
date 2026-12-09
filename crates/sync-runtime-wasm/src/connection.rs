@@ -2,7 +2,7 @@ mod isolated;
 use crate::scheduler::Run;
 use crate::{
     local::{decode, encode},
-    operations::{Host as RuntimeHost, SyncRuntime},
+    operations::SyncRuntime,
 };
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
@@ -36,7 +36,7 @@ extern "C" {
     fn clear_presence(this: &Socket) -> Result<(), JsValue>;
 
     #[derive(Clone)]
-    #[wasm_bindgen(extends = RuntimeHost, typescript_type = "import('./runtime/host').SessionIO")]
+    #[wasm_bindgen(typescript_type = "import('./runtime/host').SessionIO")]
     pub type Io;
     #[wasm_bindgen(method, catch)]
     async fn credentials(this: &Io) -> Result<JsValue, JsValue>;
@@ -211,28 +211,27 @@ impl connection::Host for Run {
         self.app.signal(self.app.reset_presence())
     }
     async fn unblock(&self, socket: &Socket) -> Result<bool, JsValue> {
-        let runtime = self.runtime();
-        runtime
-            .activity("local", async |_| {
-                let store = self.store()?;
-                let state = runtime.state()?;
-                let owners = self.io.owners(&store)?;
-                let count = crate::push::unblock(
-                    &state,
-                    &owners,
-                    store.unchecked_ref(),
-                    socket.file_limit(),
-                )
-                .await?;
-                if count > 0 {
-                    self.app.signal(self.app.blocked_changed())?;
-                }
-                Ok(count > 0)
-            })
+        self.activity("local", async |_| {
+            let store = self.store()?;
+            let state = self.state()?;
+            let owners = self.io.owners(&store)?;
+            let count = sync_runtime::push::blocked::unblock(
+                &state,
+                &owners,
+                store.unchecked_ref::<crate::store::Tables>(),
+                crate::push::exact(&socket.file_limit())?,
+            )
             .await
+            .map_err(|error| error.0)?;
+            if count > 0 {
+                self.app.signal(self.app.blocked_changed())?;
+            }
+            Ok(count > 0)
+        })
+        .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
-        if self.engine.core.pending_config(&self.runtime())? {
+        if self.engine.core.pending_config(self)? {
             return Ok(true);
         }
         let Some(host) = self.io.selection()? else {

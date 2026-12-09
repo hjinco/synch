@@ -31,6 +31,17 @@ When porting the CLI to Rust, implement the
 [sync-native](../../crates/sync-native) so the CLI can call the Rust runtime
 directly. Obsidian will continue to use Wasm.
 
+## Tests
+
+Test sync decisions, ordering and recovery in Rust. The shared
+[in-memory store](../../crates/sync-runtime/src/store/fixture.rs) applies the
+same transaction plans as the platform stores. Use controlled futures to
+exercise concurrent edits and interrupted writes.
+
+Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
+platform I/O. Adapter tests use the same Wasm constructor and `setStore()`
+as the apps. End-to-end tests exercise the server protocol.
+
 ## Build and verify
 
 Install `wasm-bindgen-cli` 0.2.130. Run these commands from the repository root

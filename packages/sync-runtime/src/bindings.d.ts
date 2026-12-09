@@ -181,16 +181,10 @@ export class SyncRuntime {
     getPathForEntryId(id: string): Promise<string | null>;
     handleLocalChange(source: import('./host/local').EventSource, event: import('./host/local').LocalChangeEvent, current: (() => boolean) | undefined): Promise<import('./host/local').LocalChangeResult>;
     hasInFlightSyncWork(): boolean;
-    hasNewlyIncludedFiles(io: import('./host/downloads').SelectionIO): Promise<boolean>;
     hasPendingMutations(): Promise<boolean>;
     hasPolledReconcileSources(): boolean;
     hasStore(): boolean;
     invalidateDeviceFileRules(): void;
-    /**
-     * For callers that only run individual local operations.
-     */
-    static isolated(host: import('./host/remote').RuntimeIO): SyncRuntime;
-    listBlockedFiles(store: import('./store/ports').SyncEntryTables, cipher: SyncCipher): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listBlockedSyncFiles(): Promise<import('./store/records').SyncBlockedSyncFile[]>;
     listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
     listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
@@ -220,10 +214,6 @@ export class SyncRuntime {
     restoreDeletedEntries(entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
     resumeAutoSyncConnection(): Promise<void>;
-    /**
-     * Individual operations can share locks without owning a closable store.
-     */
-    setLocalState(state: StateCoordinator): void;
     setPresenceWatchEntryIds(ids: string[]): void;
     setPresenceWatching(enabled: boolean): void;
     setStorageStatusWatching(enabled: boolean): void;
@@ -233,7 +223,6 @@ export class SyncRuntime {
     stopAutoSync(scope?: import('./scheduler/contracts').SyncStopScope | null): void;
     syncNow(): Promise<boolean>;
     tick(timer: import('./scheduler/contracts').Timer): Promise<void>;
-    unblockUploads(state: StateCoordinator, owners: StateStore, store: import('./store/ports').SyncEntryTables, limit: number): Promise<number>;
     updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitSync(): Promise<void>;
@@ -449,13 +438,10 @@ export interface InitOutput {
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_handleLocalChange: (a: number, b: unknown, c: unknown, d: number) => [number, number, number];
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
-    readonly syncruntime_hasNewlyIncludedFiles: (a: number, b: unknown) => unknown;
     readonly syncruntime_hasPendingMutations: (a: number) => unknown;
     readonly syncruntime_hasPolledReconcileSources: (a: number) => [number, number, number];
     readonly syncruntime_hasStore: (a: number) => number;
     readonly syncruntime_invalidateDeviceFileRules: (a: number) => void;
-    readonly syncruntime_isolated: (a: unknown) => number;
-    readonly syncruntime_listBlockedFiles: (a: number, b: unknown, c: number) => unknown;
     readonly syncruntime_listBlockedSyncFiles: (a: number) => unknown;
     readonly syncruntime_listDeletedEntries: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_listEntryVersionsForPath: (a: number, b: unknown, c: unknown, d: unknown) => unknown;
@@ -482,7 +468,6 @@ export interface InitOutput {
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeAutoSyncConnection: (a: number) => unknown;
-    readonly syncruntime_setLocalState: (a: number, b: number) => [number, number];
     readonly syncruntime_setPresenceWatchEntryIds: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setPresenceWatching: (a: number, b: number) => [number, number];
     readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
@@ -493,7 +478,6 @@ export interface InitOutput {
     readonly syncruntime_store: (a: number) => unknown;
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_tick: (a: number, b: unknown) => [number, number, number];
-    readonly syncruntime_unblockUploads: (a: number, b: number, c: unknown, d: unknown, e: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_version: (a: number) => number;
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
@@ -507,7 +491,7 @@ export interface InitOutput {
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_wasm_bindgen_20a81811e322bba6___JsValue__wasm_bindgen_20a81811e322bba6___JsValue___true_: (a: number, b: number, c: unknown, d: unknown) => [number, number, number];
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
     readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__170: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true__165: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
