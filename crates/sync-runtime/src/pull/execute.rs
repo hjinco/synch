@@ -1,6 +1,9 @@
-use super::{Application, AppliedFiles, Conflict, FileEvent, Locks, Row, Write};
+use super::payload;
+use super::{Application, AppliedFiles, Check, Conflict, FileEvent, Locks, Row, Write};
 use crate::store::{EntryRow, Invalid, Mutation, Op, Query, RemoteRow, Tables, query, run};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use sync_platform::Content;
 
 #[derive(serde::Deserialize)]
 pub struct ExpectedFile {
@@ -12,6 +15,16 @@ pub struct ExpectedFile {
 pub trait Apply {
     type Tables: Tables;
     type Error: From<<Self::Tables as Tables>::Error>;
+
+    type Content: payload::Host<Error = Self::Error>;
+    type Recovery<'a>: crate::recovery::host::Host<
+            Error = Self::Error,
+            Bytes = <Self::Content as Content>::Bytes,
+            Reservation = <Self::Content as Content>::Reservation,
+            Transfer = <Self::Content as Content>::Transfer,
+        >
+    where
+        Self: 'a;
 
     fn tables(&self) -> &Self::Tables;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
@@ -25,6 +38,13 @@ pub trait Apply {
     /// Change the spelling of one existing path in place.
     async fn respell(&self, from: &str, to: &str) -> Result<(), Self::Error>;
     async fn install(&self, id: &str) -> Result<(), Self::Error>;
+
+    fn payload(&self, id: &str) -> Result<Rc<payload::Payload<Self::Content>>, Self::Error>;
+    fn recovery_host<'a>(
+        &'a self,
+        check: Check<'a, Self::Error>,
+    ) -> Result<Self::Recovery<'a>, Self::Error>;
+
     async fn journal(
         &self,
         id: &str,
@@ -32,15 +52,23 @@ pub trait Apply {
         pending: Option<&str>,
         local_path: Option<&str>,
         text: bool,
-    ) -> Result<(), Self::Error>;
-    async fn replace(&self, id: &str, local: bool) -> Result<(), Self::Error>;
-    async fn preserve(&self, id: &str) -> Result<bool, Self::Error>;
-    async fn commit_merge(&self, id: &str) -> Result<(), Self::Error>;
+        check: Check<'_, Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.payload(id)?
+            .journal(
+                &self.recovery_host(check)?,
+                id,
+                expected,
+                pending,
+                local_path,
+                text,
+            )
+            .await
+    }
     async fn conflict_copy(&self, path: &str) -> Result<bool, Self::Error>;
     fn destination(&self, id: &str) -> Result<ExpectedFile, Self::Error>;
 
     fn event_gate(&self) -> &crate::local::events::EventGate;
-    fn check(&self) -> Result<(), Self::Error>;
     fn started(&self, file: &FileEvent) -> Result<(), Self::Error>;
     fn completed(&self, file: &FileEvent) -> Result<(), Self::Error>;
     fn conflict(&self, event: &Conflict) -> Result<(), Self::Error>;
@@ -160,7 +188,11 @@ async fn upsert<S: Tables>(
 }
 
 // The caller owns the path and entry locks throughout revalidation, writes and rollback.
-pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles, A::Error> {
+pub async fn execute<A: Apply>(
+    io: &A,
+    app: &Application,
+    check: Check<'_, A::Error>,
+) -> Result<AppliedFiles, A::Error> {
     let mut changed = Vec::new();
     for (path, expected) in &app.disk {
         if io.hash(path).await? != *expected {
@@ -172,7 +204,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
     }
 
     let snapshot = Snapshot::capture(io.tables(), &app.locks).await?;
-    io.check()?;
+    check("pull")?;
     for file in &app.files {
         io.started(file)?;
     }
@@ -182,7 +214,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
             let _hold = io
                 .event_gate()
                 .hold(app.suppress.iter().map(String::as_str));
-            writes(io, &app.writes).await?
+            writes(io, &app.writes, check).await?
         };
         for conflict in &app.collisions {
             io.conflict(conflict)?;
@@ -211,6 +243,7 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
             // A failed cleanup must be replayed without undoing the committed store updates.
             let cleanup = async {
                 for id in &app.cleanup {
+                    check("pull")?;
                     io.cleanup(id).await?;
                 }
                 if app.queued {
@@ -227,10 +260,17 @@ pub async fn execute<A: Apply>(io: &A, app: &Application) -> Result<AppliedFiles
     }
 }
 
-async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::Error> {
+async fn writes<A: Apply>(
+    io: &A,
+    writes: &[Write],
+    check: Check<'_, A::Error>,
+) -> Result<AppliedFiles, A::Error> {
     let store = io.tables();
     let mut result = AppliedFiles::default();
     let mut paths = HashMap::new();
+    // Admit the batch after start callbacks, which may reattach the store.
+    // Keep dependent moves together once file names start changing.
+    check("pull")?;
     for write in writes {
         match write {
             Write::Conflict { event, mutation_id } => {
@@ -318,15 +358,32 @@ async fn writes<A: Apply>(io: &A, writes: &[Write]) -> Result<AppliedFiles, A::E
                     pending.as_deref(),
                     paths.get(entry_id.as_str()).map(String::as_str),
                     *text,
+                    check,
                 )
                 .await?;
             }
-            Write::Replace { entry_id, local } => io.replace(entry_id, *local).await?,
+            Write::Replace { entry_id, local } => {
+                io.payload(entry_id)?
+                    .blob(entry_id)?
+                    .replace(&io.recovery_host(check)?, *local)
+                    .await?
+            }
             Write::Install { entry_id } => io.install(entry_id).await?,
             Write::Preserve { entry_id } => {
-                result.copies += u64::from(io.preserve(entry_id).await?)
+                let payload = io.payload(entry_id)?;
+                result.copies += u64::from(
+                    payload
+                        .blob(entry_id)?
+                        .preserve(&io.recovery_host(check)?, payload.reservation.clone())
+                        .await?,
+                )
             }
-            Write::CommitMerge { entry_id } => io.commit_merge(entry_id).await?,
+            Write::CommitMerge { entry_id } => {
+                io.payload(entry_id)?
+                    .blob(entry_id)?
+                    .commit_merge(&io.recovery_host(check)?)
+                    .await?
+            }
             Write::Upsert { row } => {
                 upsert(store, row, paths.get(row.entry_id.as_str()).cloned()).await?
             }

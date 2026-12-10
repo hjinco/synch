@@ -153,7 +153,11 @@ fn missing_pulled_revision_rolls_back_an_earlier_write() {
         },
         Write::Upsert { row },
     ];
-    let error = execute(&disk, &app).now_or_never().unwrap().err().unwrap();
+    let error = execute(&disk, &app, &|_| Ok(()))
+        .now_or_never()
+        .unwrap()
+        .err()
+        .unwrap();
     assert_eq!(error, "Missing pulled revision");
     assert_eq!(disk.state("a"), before);
     assert!(disk.state("b").is_null());

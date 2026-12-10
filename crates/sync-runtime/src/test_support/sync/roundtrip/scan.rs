@@ -23,7 +23,9 @@ impl Runtime for &Device {
     async fn recover(&self) -> Result<()> {
         let operation = operations::FileOperation::new(self, true);
         self.vault
-            .replay(&self.engine.coordinator().unwrap(), Some(operation))
+            .replay(&self.engine.coordinator().unwrap(), &|phase| {
+                operation.check(phase)
+            })
             .await
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {

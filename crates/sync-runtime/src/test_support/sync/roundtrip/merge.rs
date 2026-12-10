@@ -136,10 +136,7 @@ fn interrupted_remote_text_preserves_partial_bytes_and_clears_the_included_edit(
             b.disk().journals.borrow()[&id].intent,
             crate::recovery::host::Intent::Download(_)
         ));
-        b.vault
-            .recover(&b.engine.coordinator().unwrap())
-            .await
-            .unwrap();
+        (&b).recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(remote));
         let state = b.disk().state(&id);
@@ -413,10 +410,7 @@ fn changes_after_a_failed_merge_commit_survive_replay_and_the_next_page() {
             b.restart();
             b.vault.prefer_remote.set(true);
             // Replay without seeing the remote revision again, then fetch it with a later edit.
-            b.vault
-                .recover(&b.engine.coordinator().unwrap())
-                .await
-                .unwrap();
+            (&b).recover().await.unwrap();
             assert!(b.disk().journals.borrow().is_empty());
             a.edit("other.md", "other").await;
             a.push().await.unwrap();
@@ -527,10 +521,7 @@ fn replay_repairs_the_renamed_partial_download_before_uploading_it() {
         )
         .await;
         b.restart();
-        b.vault
-            .recover(&b.engine.coordinator().unwrap())
-            .await
-            .unwrap();
+        (&b).recover().await.unwrap();
         b.pull(PullMode::Scheduled).await.unwrap();
         assert!(b.disk().text(NOTE).is_none());
         assert_eq!(b.disk().text("renamed.md").as_deref(), Some(REMOTE));

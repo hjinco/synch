@@ -89,12 +89,17 @@ impl Replica<Store> for Session {
         &self,
         store: Store,
         socket: Socket,
-        work: impl AsyncFnOnce(&Self::Workspace, Options) -> Result<(), JsValue>,
+        work: impl AsyncFnOnce(
+            &Self::Workspace,
+            Options,
+            sync_runtime::pull::Check<'_, JsValue>,
+        ) -> Result<(), JsValue>,
     ) -> Result<(), JsValue> {
         self.run
             .activity(Kind::Pull, async |activity| {
-                let (io, options) = self.run.open_pull(store, &socket, activity);
-                work(&io, options).await
+                let policy = crate::rules::Policy::new(&self.run, store.deferred_files().is_some());
+                let (io, options) = self.run.open_pull(store, policy.clone(), &socket, activity);
+                work(&io, options, &|phase| policy.check(phase)).await
             })
             .await
     }

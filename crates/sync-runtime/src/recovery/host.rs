@@ -28,7 +28,11 @@ pub trait Host: sync_platform::VaultContent {
 
     /// Revalidate the attachment and rules immediately before each mutation.
     /// A failed replay leaves the journal available to the next attachment.
-    fn for_write(&self) -> Result<&Self, Self::Error>;
+    fn write_check(&self) -> crate::pull::Check<'_, Self::Error>;
+    fn for_write(&self) -> Result<&Self, Self::Error> {
+        self.write_check()("recovery")?;
+        Ok(self)
+    }
     fn invalid(message: &str) -> Self::Error;
     /// The files at `paths` changed while recovery read or wrote them.
     fn changed(&self, paths: Vec<String>) -> Self::Error;

@@ -54,8 +54,11 @@ Unicode 16 Node build to compare against the previous JavaScript behavior.
 [Session resources](../../crates/sync-runtime/src/operations/execution.rs)
 share the upload retry cache, progress and journal replay across operations.
 Scheduled pulls and recovery of individual entries use the same admission
-checks. Before each journal mutation, Rust verifies the store attachment and
-file rules. If either changes, the next recovery pass can resume the journal.
+checks. Rust checks the store attachment and file rules before applying a
+batch, changing a journal, updating selection markers or advancing the
+cursor. Dependent moves stay together once a batch starts. If the store or
+rules change, the next sync can resume unfinished journal entries. The Wasm
+adapter also checks the same operation before retrying network requests.
 Merge preparation, installation and replay use the same Rust journal type.
 
 Rust manages cancellation separately for auto sync, history and pull-only

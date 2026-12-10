@@ -124,6 +124,7 @@ impl crate::scheduler::Run {
     pub(crate) fn open_pull(
         &self,
         store: SyncStore,
+        policy: crate::rules::Policy,
         socket: &Socket,
         activity: u64,
     ) -> (Io, Options) {
@@ -134,8 +135,7 @@ impl crate::scheduler::Run {
             host.concurrency(),
             host.window(),
         );
-        options.selection = store.deferred_files().is_some();
-        let policy = crate::rules::Policy::new(self, options.selection);
+        options.selection = policy.tracks_deferred();
         let session = Session {
             host,
             vault: OnceCell::new(),
@@ -191,43 +191,21 @@ impl Store for Io {
     async fn remove_markers(&self, ids: &[String]) -> Result<(), JsValue> {
         self.store.remove_markers(ids).await
     }
-    async fn entry(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Entry(id.into())).await
-    }
-    async fn owner(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::EntryAt(path.into())).await
-    }
-    async fn remote(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Remote(id.into())).await
-    }
-    async fn remotes(&self) -> Result<Vec<Row>, JsValue> {
-        self.store.query(Query::Remotes).await
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::Local(id.into())).await
-    }
-    async fn local_at(&self, path: &str) -> Result<Option<Row>, JsValue> {
-        self.store.query(Query::LocalAt(path.into())).await
-    }
-    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, JsValue> {
-        self.store.query(Query::State(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>, JsValue> {
-        self.store.query(Query::Dirty(id.into())).await
-    }
-    async fn mutations(&self) -> Result<Vec<Pending>, JsValue> {
-        self.store
-            .query(Query::Pending {
-                limit: None,
-                exclude: Vec::new(),
-            })
-            .await
+    async fn query<T: serde::de::DeserializeOwned>(
+        &self,
+        query: Query,
+    ) -> std::result::Result<T, Self::Error> {
+        self.store.query(query).await
     }
     async fn cursor(&self) -> Result<u64, JsValue> {
         self.store.cursor().await
     }
-    async fn recover(&self, state: &sync_runtime::coordinator::Coordinator) -> Result<(), JsValue> {
-        self.policy.check("pull")?;
+    async fn recover(
+        &self,
+        state: &sync_runtime::coordinator::Coordinator,
+        _: Check<'_, JsValue>,
+    ) -> Result<(), JsValue> {
+        // The shared replay task owns a clone of this policy beyond the caller’s lifetime.
         self.policy
             .host
             .replay_writes(
@@ -252,10 +230,7 @@ impl Listing for Io {
     }
     async fn authorize(&self) -> Result<(), JsValue> {
         let blobs: &crate::blob::BlobFetch = self.session.host.as_ref();
-        let vault = self
-            .policy
-            .checked("pull", async || blobs.vault_id("download").await)
-            .await?;
+        let vault = blobs.vault_id("download").await?;
         self.session
             .vault
             .set(vault)
@@ -266,13 +241,9 @@ impl Listing for Io {
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
         let page = self
-            .policy
-            .checked("pull", async || {
-                self.session
-                    .socket
-                    .request(SocketRequest::States, encode(request)?)
-                    .await
-            })
+            .session
+            .socket
+            .request(SocketRequest::States, encode(request)?)
             .await?;
         check_sizes(&page)?;
         decode(page)
@@ -287,9 +258,6 @@ impl Listing for Io {
     }
     fn waiting(&self, ids: &[String]) -> JsValue {
         self.session.host.waiting(ids.to_vec())
-    }
-    fn check(&self) -> Result<(), JsValue> {
-        self.policy.check("pull")
     }
     fn changed(&self) -> Result<(), JsValue> {
         self.policy.host.app.notify_blocked()
@@ -321,8 +289,13 @@ impl Workspace for Io {
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, JsValue> {
         self.payloads()?.hash(slot, path).await
     }
-    async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), JsValue> {
-        self.payloads()?.content(slot, request).await
+    async fn content(
+        &self,
+        slot: usize,
+        request: &Download<'_>,
+        check: Check<'_, JsValue>,
+    ) -> Result<(), JsValue> {
+        self.payloads()?.content(slot, request, check).await
     }
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), JsValue> {
         self.payloads()?.copy(slot, path, destination).await
@@ -335,8 +308,12 @@ impl Workspace for Io {
             .open(&pending.encrypted_metadata, &context)
             .await
     }
-    async fn apply(&self, slot: usize, application: &Application) -> Result<AppliedFiles, JsValue> {
-        self.policy.check_store("pull")?;
+    async fn apply(
+        &self,
+        slot: usize,
+        application: &Application,
+        check: Check<'_, JsValue>,
+    ) -> Result<AppliedFiles, JsValue> {
         let io = execute::Io {
             store: self.store.clone(),
             policy: self.policy.clone(),
@@ -344,7 +321,7 @@ impl Workspace for Io {
             content: self.payloads()?.clone(),
             slot,
         };
-        sync_runtime::pull::execute(&io, application).await
+        sync_runtime::pull::execute(&io, application, check).await
     }
     async fn merge(
         &self,

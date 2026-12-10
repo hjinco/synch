@@ -275,10 +275,7 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
         assert_eq!(b.vault.cursor.get(), 1);
         assert_eq!(b.disk().journals.borrow().len(), 1);
         b.disk().put(PATH, "independent edit");
-        b.vault
-            .recover(&b.engine.coordinator().unwrap())
-            .await
-            .unwrap();
+        (&b).recover().await.unwrap();
         assert!(b.disk().journals.borrow().is_empty());
         assert_eq!(b.disk().text(PATH).as_deref(), Some("independent edit"));
         assert_eq!(b.vault.cursor.get(), 1);
@@ -421,9 +418,20 @@ fn authenticated_replay_preserves_the_pending_edit() {
     });
 }
 
+fn invalidate(device: &Device, reattach: bool) -> &'static str {
+    if reattach {
+        let store = device.engine.detach_store().unwrap();
+        device.engine.set_store(store, Default::default());
+        "store changed"
+    } else {
+        device.engine.core.invalidate();
+        "rules changed"
+    }
+}
+
 #[test]
 fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run() {
-    for reattach in [false, true] {
+    for (reattach, scheduled) in [(false, false), (true, false), (false, true), (true, true)] {
         crate::test_support::run_ready(async {
             let (a, mut b) = pair();
             a.publish(PATH, "remote body").await;
@@ -435,16 +443,15 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
             let id = a.entry_id(PATH).await;
             b.disk().journal_read.close();
             let device = &b;
-            let mut replay = Box::pin(device.recover());
+            let mut replay = Box::pin(async {
+                if scheduled {
+                    device.pull(PullMode::Scheduled).await
+                } else {
+                    device.recover().await
+                }
+            });
             assert!(replay.as_mut().now_or_never().is_none());
-            let error = if reattach {
-                let store = b.engine.detach_store().unwrap();
-                b.engine.set_store(store, Default::default());
-                "store changed"
-            } else {
-                b.engine.core.invalidate();
-                "rules changed"
-            };
+            let error = invalidate(&b, reattach);
             b.disk().journal_read.open();
             assert_eq!(replay.await.unwrap_err(), error);
             assert_eq!(b.cursor(), 0);
@@ -460,5 +467,68 @@ fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run
             assert!(b.disk().journals.borrow().is_empty());
             assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
         });
+    }
+}
+
+#[test]
+fn invalidated_pull_resumes_from_the_last_durable_write() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stage {
+        Targeted,
+        Download,
+        Apply,
+        Journal,
+        Installed,
+        Cleaned,
+    }
+    use Stage::*;
+    for reattach in [false, true] {
+        for stage in [Targeted, Download, Apply, Journal, Installed, Cleaned] {
+            crate::test_support::run_ready(async {
+                let (a, mut b) = pair();
+                a.publish(PATH, "remote body").await;
+                let id = a.entry_id(PATH).await;
+                let gate = match stage {
+                    Targeted => &b.vault.targeted,
+                    Download => &b.vault.download,
+                    Apply => &b.vault.write,
+                    Journal => &b.disk().journal_saved,
+                    Installed => &b.disk().installed,
+                    Cleaned => &b.disk().cleaned,
+                };
+                let mode = if stage == Targeted {
+                    PullMode::Recover(vec![id.clone()])
+                } else {
+                    PullMode::Scheduled
+                };
+                gate.close();
+                let mut pull = Box::pin(b.pull(mode));
+                assert!(pull.as_mut().now_or_never().is_none(), "{stage:?}");
+                let error = invalidate(&b, reattach);
+                gate.open();
+                assert_eq!(pull.await.unwrap_err(), error, "{stage:?}");
+                assert_eq!(b.cursor(), 0, "{stage:?}");
+                assert_eq!(
+                    b.disk().text(PATH).as_deref(),
+                    matches!(stage, Installed | Cleaned).then_some("remote body"),
+                    "{stage:?}"
+                );
+                assert_eq!(
+                    b.disk().journals.borrow().contains_key(&id),
+                    matches!(stage, Journal | Installed),
+                    "{stage:?}"
+                );
+                if stage == Targeted {
+                    assert!(b.vault.downloads.borrow().is_empty());
+                }
+                b.restart();
+                b.pull(PullMode::Scheduled).await.unwrap();
+                assert_eq!(b.cursor(), 1);
+                assert_eq!(b.disk().text(PATH).as_deref(), Some("remote body"));
+                assert!(b.disk().journals.borrow().is_empty());
+                assert!(b.copies().is_empty());
+                assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
+            });
+        }
     }
 }

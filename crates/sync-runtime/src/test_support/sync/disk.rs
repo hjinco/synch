@@ -47,6 +47,7 @@ pub(crate) struct Disk {
     pub interrupt_commit: Cell<bool>,
     pub fail_rebase: Cell<bool>,
     pub installed: Gate,
+    pub cleaned: Gate,
     pub journal_saved: Gate,
     pub journal_reads: Cell<usize>,
     pub journal_read: Gate,
@@ -249,6 +250,14 @@ impl Apply for Disk {
             self.write(path.into(), bytes.to_vec())
         })
     }
+    type Content = encrypted::Host<encrypted::Downloads>;
+    type Recovery<'a> = encrypted::Host<journal::JournalContext<'a>>;
+    fn payload(&self, id: &str) -> Result<Rc<Slot>> {
+        Ok(self.slot(id))
+    }
+    fn recovery_host<'a>(&'a self, check: Check<'a, String>) -> Result<Self::Recovery<'a>> {
+        Ok(self.journal_host(check))
+    }
     async fn journal(
         &self,
         id: &str,
@@ -256,38 +265,26 @@ impl Apply for Disk {
         pending: Option<&str>,
         local_path: Option<&str>,
         text: bool,
+        check: Check<'_, String>,
     ) -> Result<()> {
         if self.identity.is_some() {
-            let blob = self.loaded(id);
-            assert!(self.gate.contains(&blob.path));
-            blob.journal(
-                &self.journal_host(None),
-                &self.slot(id).reservation,
-                expected,
-                pending,
-                local_path,
-                text,
-            )
-            .await?;
+            assert!(self.gate.contains(&self.loaded(id).path));
+            self.payload(id)?
+                .journal(
+                    &self.recovery_host(check)?,
+                    id,
+                    expected,
+                    pending,
+                    local_path,
+                    text,
+                )
+                .await?;
             self.installed.wait().await;
             return Ok(());
         }
         let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
         assert_eq!(self.hash(&path).await?.as_deref(), expected);
         self.install(id).await
-    }
-    async fn replace(&self, id: &str, local: bool) -> Result<()> {
-        self.loaded(id)
-            .replace(&self.journal_host(None), local)
-            .await
-    }
-    async fn preserve(&self, id: &str) -> Result<bool> {
-        self.loaded(id)
-            .preserve(&self.journal_host(None), self.slot(id).reservation.clone())
-            .await
-    }
-    async fn commit_merge(&self, id: &str) -> Result<()> {
-        self.loaded(id).commit_merge(&self.journal_host(None)).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
@@ -312,9 +309,6 @@ impl Apply for Disk {
     }
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
-    }
-    fn check(&self) -> Result<()> {
-        Ok(())
     }
     fn started(&self, file: &FileEvent) -> Result<()> {
         if let Some(body) = self.save_on_start.take() {
@@ -354,6 +348,7 @@ impl Apply for Disk {
             Err("cleanup failed".into())
         } else {
             self.journals.borrow_mut().remove(id);
+            self.cleaned.wait().await;
             Ok(())
         }
     }
@@ -443,7 +438,7 @@ impl store::RemoteWrites for Disk {
         self.tables.transact_with(store::Plan::new(op), |indices| {
             for &i in indices {
                 let base = blobs[i].as_ref().unwrap();
-                self.journal_host(None)
+                self.host(())
                     .cache_blob(&base.blob_id, &base.hash, &base.bytes);
             }
         })

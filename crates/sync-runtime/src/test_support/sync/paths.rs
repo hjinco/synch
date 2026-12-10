@@ -723,7 +723,10 @@ fn superseding_without_a_replacement_keeps_only_historical_paths() {
             entry_id: "a".into(),
             incoming: None,
         });
-        execute(&disk, &app).now_or_never().unwrap().unwrap();
+        execute(&disk, &app, &|_| Ok(()))
+            .now_or_never()
+            .unwrap()
+            .unwrap();
         if !deleted {
             row["path"] = Value::Null;
         }

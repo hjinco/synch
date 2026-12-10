@@ -1,3 +1,7 @@
+// The release compiler expands the nested pull and recovery futures when
+// computing the layout of the pull-only session. Keep those futures unboxed.
+#![recursion_limit = "256"]
+
 mod app;
 mod blob;
 mod config;

@@ -3,27 +3,22 @@
 use super::*;
 use crate::{
     crypto::Cipher,
-    operations::FileOperation,
     recovery::{PathKind, host},
     test_support::TestCrypto,
 };
 use sync_platform::VaultContent;
 
-pub(super) struct JournalContext<'a> {
+pub(crate) struct JournalContext<'a> {
     disk: &'a Disk,
-    // Runtime replay checks its attachment before each write. Direct disk fixtures have none.
-    operation: Option<FileOperation<&'a Device>>,
+    check: Check<'a, String>,
 }
 
 impl Disk {
     pub(super) fn journal_host<'a>(
         &'a self,
-        operation: Option<FileOperation<&'a Device>>,
+        check: Check<'a, String>,
     ) -> encrypted::Host<JournalContext<'a>> {
-        self.host(JournalContext {
-            disk: self,
-            operation,
-        })
+        self.host(JournalContext { disk: self, check })
     }
 }
 
@@ -31,10 +26,10 @@ impl Vault {
     pub(super) async fn replay(
         &self,
         state: &crate::coordinator::Coordinator,
-        operation: Option<FileOperation<&Device>>,
+        check: Check<'_, String>,
     ) -> Result<()> {
         if self.disk.identity.is_some() {
-            let journals = host::Journals::new(self.disk.journal_host(operation));
+            let journals = host::Journals::new(self.disk.journal_host(check));
             crate::recovery::recover(state, &Owners(self), &&journals).await?;
         }
         self.recoveries.set(self.recoveries.get() + 1);
@@ -44,11 +39,8 @@ impl Vault {
 
 impl host::Host for encrypted::Host<JournalContext<'_>> {
     type Crypto = TestCrypto;
-    fn for_write(&self) -> Result<&Self> {
-        if let Some(operation) = &self.context.operation {
-            operation.check("recovery")?;
-        }
-        Ok(self)
+    fn write_check(&self) -> Check<'_, String> {
+        self.context.check
     }
     fn invalid(message: &str) -> String {
         message.into()

@@ -117,6 +117,7 @@ impl Selection {
         items: Vec<Entry>,
         completed: &mut HashSet<String>,
         progress: &mut HashSet<String>,
+        check: super::Check<'_, I::Error>,
     ) -> Result<Vec<Entry>, I::Error> {
         self.lookup(
             io,
@@ -159,6 +160,7 @@ impl Selection {
             }
         }
         if !skipped.is_empty() {
+            check("pull")?;
             io.save_markers(&skipped).await?;
             let skipped_ids: HashSet<_> = skipped.iter().map(|m| &m.entry_id).collect();
             self.included.retain(|id| !skipped_ids.contains(id));
@@ -172,6 +174,7 @@ impl Selection {
         &mut self,
         io: &I,
         completed: &HashSet<String>,
+        check: super::Check<'_, I::Error>,
     ) -> Result<(), I::Error> {
         let ids: Vec<_> = completed
             .iter()
@@ -179,6 +182,7 @@ impl Selection {
             .cloned()
             .collect();
         if !ids.is_empty() {
+            check("pull")?;
             io.remove_markers(&ids).await?;
             self.included.retain(|id| !completed.contains(id));
             for id in ids {

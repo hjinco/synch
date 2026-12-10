@@ -81,22 +81,25 @@ fn optional(value: JsValue) -> Result<Option<JsBytes>, JsValue> {
 }
 
 /// One recovery host with its cipher and tables resolved.
-pub struct RecoveryContext {
-    policy: crate::rules::Policy,
+pub struct RecoveryContext<'a> {
+    policy: &'a crate::rules::Policy,
+    check: sync_runtime::pull::Check<'a, JsValue>,
     tables: Store,
 }
-pub type JsRecovery = Platform<RecoveryHost, RecoveryContext>;
+pub type JsRecovery<'a> = Platform<RecoveryHost, RecoveryContext<'a>>;
 
-impl JsRecovery {
+impl<'a> JsRecovery<'a> {
     pub(crate) fn new(
         js: RecoveryHost,
         store: Store,
-        policy: crate::rules::Policy,
+        policy: &'a crate::rules::Policy,
+        check: sync_runtime::pull::Check<'a, JsValue>,
     ) -> Result<Self, JsValue> {
         Ok(Self {
             cipher: crate::crypto::open_cipher(&js)?,
             context: RecoveryContext {
                 policy,
+                check,
                 tables: store,
             },
             js,
@@ -104,10 +107,9 @@ impl JsRecovery {
     }
 }
 
-impl Host for JsRecovery {
-    fn for_write(&self) -> Result<&Self, JsValue> {
-        self.context.policy.check("recovery")?;
-        Ok(self)
+impl Host for JsRecovery<'_> {
+    fn write_check(&self) -> sync_runtime::pull::Check<'_, JsValue> {
+        self.context.check
     }
 
     type Crypto = crypto::CryptoHost;
@@ -276,7 +278,9 @@ impl crate::scheduler::Run {
                 operation,
                 async move |policy| {
                     let owners = policy.host.io.owners(&store);
-                    let journals = Journals::new(JsRecovery::new(host, store, policy)?);
+                    // Replay runs independently of its caller. Borrow the operation held by this task.
+                    let check = |phase: &str| policy.check(phase);
+                    let journals = Journals::new(JsRecovery::new(host, store, &policy, &check)?);
                     recover(&state, &owners, &&journals).await
                 },
                 |work| future_to_promise(async move { work.await.map(|_| JsValue::UNDEFINED) }),

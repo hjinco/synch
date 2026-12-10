@@ -30,7 +30,8 @@ impl SnapshotRevisions {
     }
 }
 
-pub struct PullService<'a, I> {
+pub struct PullService<'a, I: Listing> {
+    pub(super) check: Check<'a, I::Error>,
     pub(super) coordinator: crate::coordinator::Coordinator,
     pub(super) io: &'a I,
     pub(super) options: Options,
@@ -54,13 +55,46 @@ impl Work {
     }
 }
 impl<'a, I: Listing> PullService<'a, I> {
+    #[cfg(test)]
     pub fn new(coordinator: crate::coordinator::Coordinator, io: &'a I, options: Options) -> Self {
+        Self::guarded(coordinator, io, options, &|_| Ok(()))
+    }
+    pub(crate) fn guarded(
+        coordinator: crate::coordinator::Coordinator,
+        io: &'a I,
+        options: Options,
+        check: Check<'a, I::Error>,
+    ) -> Self {
         Self {
+            check,
             coordinator,
             io,
             options,
             claims: RefCell::default(),
         }
+    }
+    pub(super) fn check_pull(&self) -> Result<(), I::Error> {
+        (self.check)("pull")
+    }
+    pub(super) async fn recover_writes(&self) -> Result<(), I::Error> {
+        self.check_pull()?;
+        self.io.recover(&self.coordinator, self.check).await?;
+        self.check_pull()
+    }
+    async fn authorize(&self) -> Result<(), I::Error> {
+        self.check_pull()?;
+        self.io.authorize().await?;
+        self.check_pull()
+    }
+    pub(super) async fn list(&self, request: &Request) -> Result<Page, I::Error> {
+        self.check_pull()?;
+        let page = self.io.list(request).await?;
+        self.check_pull()?;
+        Ok(page)
+    }
+    async fn checkpoint(&self, cursor: u64) -> Result<(), I::Error> {
+        self.check_pull()?;
+        self.io.checkpoint(cursor).await
     }
     pub(super) async fn decode(&self, states: Vec<State>) -> Result<Vec<Entry>, I::Error> {
         // Drain even failed pages before returning the key to the caller. Preserve
@@ -85,7 +119,7 @@ impl<'a, I: Listing> PullService<'a, I> {
         request: Request,
         seen: &mut SnapshotRevisions,
     ) -> Result<(Page, Vec<Entry>), I::Error> {
-        let mut page = self.io.list(&request).await?;
+        let mut page = self.list(&request).await?;
         let mut states = Vec::with_capacity(page.entries.len());
         for state in page.entries.drain(..) {
             if seen.insert(&state).map_err(I::invalid)? {
@@ -123,8 +157,8 @@ impl<I: Workspace> PullService<'_, I> {
             return Ok(());
         }
         let io = self.io;
-        io.recover(&self.coordinator).await?;
-        io.authorize().await?;
+        self.recover_writes().await?;
+        self.authorize().await?;
         let mut work = Work::default();
         work.report(io).await?;
         let mut selection = Selection::load(io, false).await?;
@@ -133,7 +167,7 @@ impl<I: Workspace> PullService<'_, I> {
         work.report(io).await?;
         let changed = !items.is_empty();
         let result = async {
-            io.check()?;
+            self.check_pull()?;
             self.window(&mut selection, items, true, &mut work).await?;
             work.report(io).await
         }
@@ -146,9 +180,9 @@ impl<I: Workspace> PullService<'_, I> {
     pub async fn pull_once(&self) -> Result<ResultSummary, I::Error> {
         let io = self.io;
         if !self.options.read_only {
-            io.recover(&self.coordinator).await?
+            self.recover_writes().await?
         }
-        io.authorize().await?;
+        self.authorize().await?;
         let cursor = io.cursor().await?;
         let mut selection = Selection::load(io, io.needs_scan()).await?;
         let since_cursor = if self.options.check_exclusions && selection::needs_replay(io).await? {
@@ -181,7 +215,7 @@ impl<I: Workspace> PullService<'_, I> {
                 .await?;
             loop {
                 let (page, items) = current;
-                io.check()?;
+                self.check_pull()?;
                 work.registered.extend(items.iter().map(Entry::key));
                 window.extend(items);
                 let target = page.target_cursor;
@@ -214,7 +248,7 @@ impl<I: Workspace> PullService<'_, I> {
                     work.sealed = !more;
                     work.report(io).await?;
                     if matches!(action, PageAction::Apply | PageAction::IncludeDeferred) {
-                        io.check()?;
+                        self.check_pull()?;
                         changed = true;
                         let sequences = window.iter().map(|e| e.state.updated_seq).collect();
                         let (totals, deferred) = self
@@ -232,7 +266,7 @@ impl<I: Workspace> PullService<'_, I> {
                             totals,
                         };
                         if let Some(write) = run.applied(applied).map_err(I::invalid)? {
-                            io.checkpoint(write).await?
+                            self.checkpoint(write).await?
                         }
                         work.report(io).await?;
                     }
@@ -250,7 +284,7 @@ impl<I: Workspace> PullService<'_, I> {
             io.changed()?
         }
         result?;
-        io.check()?;
+        self.check_pull()?;
         io.remember(!selection.included.is_empty());
         let durable = if run.needs_final_cursor() {
             Some(io.cursor().await?)
@@ -259,7 +293,7 @@ impl<I: Workspace> PullService<'_, I> {
         };
         let summary = run.finish(durable).map_err(I::invalid)?;
         if durable.is_some_and(|c| summary.cursor > c) {
-            io.checkpoint(summary.cursor).await?
+            self.checkpoint(summary.cursor).await?
         }
         Ok(summary)
     }

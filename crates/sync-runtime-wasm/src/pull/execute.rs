@@ -6,7 +6,10 @@ use crate::recovery::JsRecovery;
 use js_sys::{Error, Reflect};
 use sync_platform::Content as _;
 use sync_runtime::diagnostics::files::FileStatus::*;
-use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, payload::Loaded};
+use sync_runtime::pull::{
+    Apply, Conflict, ExpectedFile, FileEvent,
+    payload::{Loaded, Payload},
+};
 use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
 
@@ -29,20 +32,29 @@ pub(super) struct Io {
 }
 
 impl Io {
-    fn recovery_host(&self) -> Result<JsRecovery, JsValue> {
-        JsRecovery::new(
-            self.host.clone().into(),
-            self.store.clone(),
-            self.policy.clone(),
-        )
-    }
-
     fn blob(&self, id: &str) -> Result<std::rc::Rc<Loaded<JsHost>>, JsValue> {
-        self.content.slot(self.slot)?.blob(id)
+        self.payload(id)?.blob(id)
     }
 }
 
 impl Apply for Io {
+    type Content = JsHost;
+    type Recovery<'a> = JsRecovery<'a>;
+    fn payload(&self, _: &str) -> Result<std::rc::Rc<Payload<JsHost>>, JsValue> {
+        self.content.slot(self.slot)
+    }
+    fn recovery_host<'a>(
+        &'a self,
+        check: sync_runtime::pull::Check<'a, JsValue>,
+    ) -> Result<JsRecovery<'a>, JsValue> {
+        JsRecovery::new(
+            self.host.clone().into(),
+            self.store.clone(),
+            &self.policy,
+            check,
+        )
+    }
+
     async fn hidden(&self, path: &str) -> Result<bool, JsValue> {
         Primitives::hidden(self.host.as_ref(), path).await
     }
@@ -66,13 +78,6 @@ impl Apply for Io {
     fn tables(&self) -> &Self::Tables {
         &self.store
     }
-    async fn preserve(&self, id: &str) -> Result<bool, JsValue> {
-        let payload = self.content.slot(self.slot)?;
-        payload
-            .blob(id)?
-            .preserve(&self.recovery_host()?, payload.reservation.clone())
-            .await
-    }
     async fn hash(&self, path: &str) -> Result<Option<String>, JsValue> {
         self.content.hash(self.slot, path).await
     }
@@ -87,33 +92,6 @@ impl Apply for Io {
         )
         .await;
         host.finish_stage(&blob.transfer, "write", result, |_| true)
-    }
-    async fn journal(
-        &self,
-        id: &str,
-        expected: Option<&str>,
-        pending: Option<&str>,
-        local_path: Option<&str>,
-        text: bool,
-    ) -> Result<(), JsValue> {
-        let payload = self.content.slot(self.slot)?;
-        payload
-            .blob(id)?
-            .journal(
-                &self.recovery_host()?,
-                &payload.reservation,
-                expected,
-                pending,
-                local_path,
-                text,
-            )
-            .await
-    }
-    async fn replace(&self, id: &str, local: bool) -> Result<(), JsValue> {
-        self.blob(id)?.replace(&self.recovery_host()?, local).await
-    }
-    async fn commit_merge(&self, id: &str) -> Result<(), JsValue> {
-        self.blob(id)?.commit_merge(&self.recovery_host()?).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool, JsValue> {
         let bytes = {
@@ -141,9 +119,6 @@ impl Apply for Io {
     }
     fn event_gate(&self) -> &sync_runtime::local::events::EventGate {
         &self.policy.host.engine.core.event_gate
-    }
-    fn check(&self) -> Result<(), JsValue> {
-        self.policy.check("pull")
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> {
         vault::writable(&Primitives::writer(self.host.as_ref()), path)

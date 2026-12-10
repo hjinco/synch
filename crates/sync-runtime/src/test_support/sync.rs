@@ -223,39 +223,11 @@ impl Store for Vault {
         self.cursor.set(cursor);
         Ok(())
     }
-    async fn entry(&self, id: &str) -> Result<Option<Row>> {
-        store::query(self.disk.tables(), Query::Entry(id.into())).await
-    }
-    async fn owner(&self, path: &str) -> Result<Option<Row>> {
-        store::query(self.disk.tables(), Query::EntryAt(path.into())).await
-    }
-    async fn remote(&self, id: &str) -> Result<Option<Row>> {
-        store::query(self.disk.tables(), Query::Remote(id.into())).await
-    }
-    async fn remotes(&self) -> Result<Vec<Row>> {
-        store::query(self.disk.tables(), Query::Remotes).await
-    }
-    async fn local(&self, id: &str) -> Result<Option<Row>> {
-        store::query(self.disk.tables(), Query::Local(id.into())).await
-    }
-    async fn local_at(&self, path: &str) -> Result<Option<Row>> {
-        store::query(self.disk.tables(), Query::LocalAt(path.into())).await
-    }
-    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>> {
-        store::query(self.disk.tables(), Query::State(id.into())).await
-    }
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>> {
-        store::query(self.disk.tables(), Query::Dirty(id.into())).await
-    }
-    async fn mutations(&self) -> Result<Vec<Pending>> {
-        store::query(
-            self.disk.tables(),
-            Query::Pending {
-                limit: None,
-                exclude: vec![],
-            },
-        )
-        .await
+    async fn query<T: serde::de::DeserializeOwned>(
+        &self,
+        query: Query,
+    ) -> std::result::Result<T, Self::Error> {
+        store::query(self.disk.tables(), query).await
     }
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>> {
         self.lookups.borrow_mut().push(ids.to_vec());
@@ -283,8 +255,12 @@ impl Store for Vault {
             .retain(|m| !ids.contains(&m.entry_id));
         Ok(())
     }
-    async fn recover(&self, state: &crate::coordinator::Coordinator) -> Result<()> {
-        self.replay(state, None).await
+    async fn recover(
+        &self,
+        state: &crate::coordinator::Coordinator,
+        check: Check<'_, String>,
+    ) -> Result<()> {
+        self.replay(state, check).await
     }
 }
 impl Listing for Vault {
@@ -354,9 +330,6 @@ impl Listing for Vault {
             dependencies: ids.to_vec(),
         })
         .unwrap()
-    }
-    fn check(&self) -> Result<()> {
-        Ok(())
     }
     fn changed(&self) -> Result<()> {
         Ok(())
@@ -460,13 +433,13 @@ impl Workspace for Vault {
         self.queued_edits.set(self.queued_edits.get() + 1);
         Ok(())
     }
-    async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
+    async fn content(&self, slot: usize, r: &Download<'_>, check: Check<'_, String>) -> Result<()> {
         assert!(self.reserved.borrow().contains(&slot));
         let id = &r.state.entry_id;
         if r.content == Content::Adopt
             && let Some(payloads) = &self.encrypted
         {
-            return payloads.content(slot, r).await;
+            return payloads.content(slot, r, check).await;
         }
         if !matches!(r.content, Content::Download) {
             return Ok(());
@@ -484,7 +457,7 @@ impl Workspace for Vault {
         }
         if self.execution.is_some() {
             if let Some(payloads) = &self.encrypted {
-                payloads.content(slot, r).await?;
+                payloads.content(slot, r, check).await?;
                 self.disk.encrypted(id, &payloads.slot(slot)?);
             } else {
                 let bytes = self.disk.blobs[r.state.blob_id.as_ref().unwrap()].clone();
@@ -521,7 +494,12 @@ impl Workspace for Vault {
     fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         Ok(())
     }
-    async fn apply(&self, slot: usize, app: &Application) -> Result<AppliedFiles> {
+    async fn apply(
+        &self,
+        slot: usize,
+        app: &Application,
+        check: Check<'_, String>,
+    ) -> Result<AppliedFiles> {
         assert!(self.reserved.borrow().contains(&slot));
         self.write.wait().await;
         if self.fail_apply {
@@ -533,7 +511,7 @@ impl Workspace for Vault {
         }
         self.applied.borrow_mut().push(app.clone());
         if self.execution.is_some() {
-            execute(&self.disk, app).await
+            execute(&self.disk, app, check).await
         } else {
             Ok(AppliedFiles::default())
         }

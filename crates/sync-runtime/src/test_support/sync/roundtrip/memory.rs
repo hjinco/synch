@@ -193,8 +193,8 @@ fn recovery_waits_for_exclusive_memory_before_loading_the_journal_once() {
         );
         assert_eq!(b.disk().journals.borrow().len(), 1);
         let held = b.disk().budget().request(1.).await.unwrap();
-        let state = b.engine.coordinator().unwrap();
-        let mut recovery = Box::pin(b.vault.recover(&state));
+        let device = &b;
+        let mut recovery = Box::pin(device.recover());
         assert!(recovery.as_mut().now_or_never().is_none());
         assert_eq!(b.disk().budget().pending(), 1);
         assert_eq!(b.disk().journal_reads.get(), 0);

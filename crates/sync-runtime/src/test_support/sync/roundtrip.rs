@@ -270,8 +270,8 @@ impl Device {
     }
     async fn pull_with(&self, mode: PullMode, options: Options) -> Result<()> {
         self.engine
-            .pull::<_, Vault, _>(&self, mode, |store| {
-                self.refresh_selection(&store);
+            .pull::<_, Vault, _>(&self, mode, |store, policy| {
+                store.selection.replace(Some(policy.selection()));
                 (
                     store,
                     Options {

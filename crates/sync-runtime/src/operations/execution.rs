@@ -135,6 +135,10 @@ impl<H: FileHost> FileOperation<H> {
         }
     }
 
+    pub fn tracks_deferred(&self) -> bool {
+        self.deferred
+    }
+
     pub fn selection(&self) -> SelectionCheck<(u64, u32)> {
         // Before the first explicit invalidation the host may change rules silently.
         let key = (self.version != 0).then_some((self.epoch, self.version));

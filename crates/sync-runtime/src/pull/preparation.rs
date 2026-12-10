@@ -238,7 +238,7 @@ impl<I: Workspace> PullService<'_, I> {
         mut batch: Batch,
     ) -> Result<Option<Application>, I::Error> {
         let io = self.io;
-        io.check()?;
+        self.check_pull()?;
         let mut disk = vec![];
         for path in &batch.snapshot {
             disk.push((path.clone(), io.hash(slot, path).await?))
@@ -252,7 +252,7 @@ impl<I: Workspace> PullService<'_, I> {
             if !matches!(p.content, Content::Download | Content::Adopt) {
                 continue;
             }
-            io.check()?;
+            self.check_pull()?;
             io.content(
                 slot,
                 &Download {
@@ -271,6 +271,7 @@ impl<I: Workspace> PullService<'_, I> {
                     cache_base: p.cache_base,
                     content: p.content,
                 },
+                self.check,
             )
             .await?;
         }

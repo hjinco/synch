@@ -165,7 +165,9 @@ impl Run {
     ) -> Result<(), JsValue> {
         self.activity(ActivityKind::Pull, async |activity| {
             self.engine
-                .pull(self, mode, |store| self.open_pull(store, session, activity))
+                .pull(self, mode, |store, policy| {
+                    self.open_pull(store, policy, session, activity)
+                })
                 .await
         })
         .await

@@ -76,7 +76,7 @@ impl<I: Listing> PullService<'_, I> {
             let mut after = None;
             let start = manifest.len();
             while remaining > 0 {
-                let page = io
+                let page = self
                     .list(&Request {
                         since_cursor: 0,
                         target_cursor: target,

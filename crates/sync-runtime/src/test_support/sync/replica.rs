@@ -119,14 +119,23 @@ impl Replica<Rc<Vault>> for Session {
         &self,
         vault: Rc<Vault>,
         socket: Rc<Server>,
-        work: impl AsyncFnOnce(&Vault, Options) -> Result<()>,
+        work: impl AsyncFnOnce(&Vault, Options, Check<'_, String>) -> Result<()>,
     ) -> Result<()> {
         assert!(Rc::ptr_eq(&socket, &self.server));
+        let watch = self.engine.core.watch_store();
+        let version = self.engine.core.version();
         work(
             &vault,
             Options {
                 atomic_writes: false,
                 ..options()
+            },
+            &|_| {
+                watch.check(|| crate::operations::SESSION_STORE_CHANGED.to_string())?;
+                if self.engine.core.version() != version {
+                    return Err("rules changed".into());
+                }
+                Ok(())
             },
         )
         .await

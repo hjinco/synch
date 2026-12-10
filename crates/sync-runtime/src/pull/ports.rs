@@ -1,6 +1,10 @@
 #![allow(async_fn_in_trait)]
 use super::*;
-use crate::coordinator::Coordinator;
+use crate::{coordinator::Coordinator, store::Query};
+
+/// Bound to one pull, including its prefetched pages, retries and journal writes.
+/// A borrowed check cannot outlive the operation or be replaced by a later pull.
+pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
 
 pub trait SelectionStore {
     type Error;
@@ -13,19 +17,46 @@ pub trait Store: SelectionStore {
     fn invalid(message: &str) -> Self::Error;
     async fn cursor(&self) -> Result<u64, Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
-    async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error>;
-    async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error>;
-    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error>;
-    async fn remotes(&self) -> Result<Vec<Row>, Self::Error>;
-    async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error>;
-    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error>;
-    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error>;
-    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error>;
-    async fn mutations(&self) -> Result<Vec<Pending>, Self::Error>;
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
+    async fn entry(&self, id: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::Entry(id.into())).await
+    }
+    async fn owner(&self, path: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::EntryAt(path.into())).await
+    }
+    async fn remote(&self, id: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::Remote(id.into())).await
+    }
+    async fn remotes(&self) -> Result<Vec<Row>, Self::Error> {
+        self.query(Query::Remotes).await
+    }
+    async fn local(&self, id: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::Local(id.into())).await
+    }
+    async fn local_at(&self, path: &str) -> Result<Option<Row>, Self::Error> {
+        self.query(Query::LocalAt(path.into())).await
+    }
+    async fn stored(&self, id: &str) -> Result<Option<StoredEntry>, Self::Error> {
+        self.query(Query::State(id.into())).await
+    }
+    async fn dirty(&self, id: &str) -> Result<Option<Pending>, Self::Error> {
+        self.query(Query::Dirty(id.into())).await
+    }
+    async fn mutations(&self) -> Result<Vec<Pending>, Self::Error> {
+        self.query(Query::Pending {
+            limit: None,
+            exclude: Vec::new(),
+        })
+        .await
+    }
     async fn lookup_markers(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
     async fn save_markers(&self, files: &[Marker]) -> Result<(), Self::Error>;
     async fn remove_markers(&self, ids: &[String]) -> Result<(), Self::Error>;
-    async fn recover(&self, state: &Coordinator) -> Result<(), Self::Error>;
+    async fn recover(
+        &self,
+        state: &Coordinator,
+        check: Check<'_, Self::Error>,
+    ) -> Result<(), Self::Error>;
 }
 pub trait Listing: Store {
     async fn authorize(&self) -> Result<(), Self::Error>;
@@ -34,7 +65,6 @@ pub trait Listing: Store {
     async fn progress(&self, progress: &Progress) -> Result<(), Self::Error>;
     fn behind(&self) -> Self::Error;
     fn waiting(&self, ids: &[String]) -> Self::Error;
-    fn check(&self) -> Result<(), Self::Error>;
     fn changed(&self) -> Result<(), Self::Error>;
     fn rollback(&self, event: Rollback<'_>) -> Result<(), Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
@@ -67,7 +97,12 @@ pub trait Workspace: Listing {
         &self,
     ) -> Result<impl crate::local::events::Events<Error = Self::Error>, Self::Error>;
     fn local_queued(&self) -> Result<(), Self::Error>;
-    async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), Self::Error>;
+    async fn content(
+        &self,
+        slot: usize,
+        request: &Download<'_>,
+        check: Check<'_, Self::Error>,
+    ) -> Result<(), Self::Error>;
     async fn merge(
         &self,
         slot: usize,
@@ -82,5 +117,6 @@ pub trait Workspace: Listing {
         &self,
         slot: usize,
         application: &Application,
+        check: Check<'_, Self::Error>,
     ) -> Result<AppliedFiles, Self::Error>;
 }

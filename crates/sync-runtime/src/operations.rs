@@ -212,7 +212,8 @@ impl Operations {
     }
 
     pub(crate) async fn pull<
-        R: Runtime,
+        R: FileHost,
+        T: crate::SessionStore<Error = R::Error>,
         I: pull::Workspace<Error = R::Error>,
         B: std::borrow::Borrow<I>,
     >(
@@ -220,7 +221,8 @@ impl Operations {
         host: &R,
         state: Coordinator,
         mode: PullMode,
-        open: impl FnOnce() -> (B, pull::Options),
+        store: T,
+        open: impl FnOnce(T, FileOperation<R>) -> (B, pull::Options),
     ) -> Result<(), R::Error> {
         let epoch = self.store_epoch();
         match &mode {
@@ -235,10 +237,14 @@ impl Operations {
         if matches!(&mode, PullMode::Recover(ids) if ids.is_empty()) {
             return Ok(());
         }
-        let (io, mut options) = open();
+        let deferred = store.deferred();
+        self.check_store(host, epoch, "pull")?;
+        let operation = FileOperation::new(host, deferred);
+        let (io, mut options) = open(store, operation.clone());
         self.check_store(host, epoch, "pull")?;
         options.read_only = false;
-        let service = pull::PullService::new(state, io.borrow(), options);
+        let check = |phase: &str| operation.check(phase);
+        let service = pull::PullService::guarded(state, io.borrow(), options, &check);
         if let PullMode::Recover(ids) = mode {
             service.recover_entry_states(ids).await?;
             return self.check_store(host, epoch, "pull");

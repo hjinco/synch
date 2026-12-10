@@ -118,6 +118,33 @@ describe("interrupted download recovery", () => {
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
   });
 
+  it("stops before writing when the JS journal callback changes file rules", async () => {
+    const path = "note.md";
+    const t = await fixture(path);
+    const onRetryScheduled = vi.fn();
+    const loop = t.service().openLoop(t.session(), { onError: vi.fn(), onRetryScheduled });
+    const put = t.store.textMerges.put.bind(t.store.textMerges);
+    vi.spyOn(t.store.textMerges, "put").mockImplementationOnce(async intent => {
+      await put(intent);
+      loop.invalidateDeviceFileRules();
+    });
+    try {
+      await loop.startAutoSync();
+      loop.advanceCursor();
+      await loop.flushDebouncedPushAndWaitForInFlight();
+      expect(onRetryScheduled).toHaveBeenCalledOnce();
+      expect(t.adapter.files.has(path)).toBe(false);
+      expect(await t.store.textMerges.listEntryIds()).toEqual(["entry"]);
+      expect(await t.store.getCursor()).toBe(0);
+    } finally {
+      await loop.dispose();
+    }
+    await t.service().pullOnce(t.session());
+    expect(t.adapter.text(path)).toBe(remote);
+    expect(await t.store.textMerges.listEntryIds()).toEqual([]);
+    expect(await t.store.getCursor()).toBe(3);
+  });
+
   it.each(["store", "rules"])("leaves the journal for retry if the %s changes during replay", async change => {
     const path = "note.md";
     const t = await fixture(path);

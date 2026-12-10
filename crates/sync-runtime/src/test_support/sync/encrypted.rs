@@ -6,13 +6,13 @@ use crate::{crypto::Cipher, test_support::TestCrypto};
 pub(super) type Budget = crate::memory::ByteBudget<Vec<u8>, String>;
 pub(super) type Reservation = crate::memory::ContentReservation<Vec<u8>, String>;
 
-pub(super) struct Downloads {
+pub(crate) struct Downloads {
     pub cipher: Cipher<TestCrypto>,
     pub blobs: std::rc::Rc<RefCell<HashMap<String, Vec<u8>>>>,
 }
 
 // Downloads and journal replay see the same local files and encrypted base cache.
-pub(super) struct Host<T> {
+pub(crate) struct Host<T> {
     pub context: T,
     pub budget: Budget,
     pub files: disk::Files,
@@ -137,9 +137,6 @@ impl payload::Host for Host<Downloads> {
             .get(id)
             .cloned()
             .ok_or_else(|| format!("Missing blob {id}"))
-    }
-    fn check(&self) -> Result<()> {
-        Ok(())
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
         Ok(self.cached_blob(id))

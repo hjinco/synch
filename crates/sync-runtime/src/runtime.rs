@@ -1,6 +1,6 @@
 use crate::{
     coordinator::Coordinator,
-    operations::{FileHost, FileOperation, FileSelection, Operations, PullMode, Runtime},
+    operations::{FileHost, FileOperation, FileSelection, Operations, PullMode},
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Tick, Timer,
@@ -28,7 +28,11 @@ pub trait Replica<T>: Isolated {
         &self,
         store: T,
         socket: Self::Socket,
-        work: impl AsyncFnOnce(&Self::Workspace, Options) -> Result<(), Self::Error>,
+        work: impl AsyncFnOnce(
+            &Self::Workspace,
+            Options,
+            crate::pull::Check<'_, Self::Error>,
+        ) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 }
 
@@ -55,17 +59,17 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     }
 
     pub async fn pull<
-        R: Runtime<Error = S::Error>,
+        R: FileHost<Error = S::Error>,
         I: Workspace<Error = S::Error>,
         B: std::borrow::Borrow<I>,
     >(
         &self,
         host: &R,
         mode: PullMode,
-        open: impl FnOnce(T) -> (B, Options),
+        open: impl FnOnce(T, FileOperation<R>) -> (B, Options),
     ) -> Result<(), S::Error> {
         let (store, state) = self.attachment()?;
-        self.core.pull(host, state, mode, || open(store)).await
+        self.core.pull(host, state, mode, store, open).await
     }
 
     pub async fn push<
@@ -194,10 +198,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             }
             lease.check_open().map_err(I::invalid)?;
             isolated(&io, &watch, true, async |socket| {
-                io.with_workspace(store, socket, async |workspace, mut options| {
+                io.with_workspace(store, socket, async |workspace, mut options, check| {
                     check_session::<I>(&watch)?;
                     options.read_only = true;
-                    PullService::new(coordinator, workspace, options)
+                    PullService::guarded(coordinator, workspace, options, check)
                         .pull_once()
                         .await?;
                     check_session::<I>(&watch)

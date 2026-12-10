@@ -57,7 +57,6 @@ impl Host for JsHost {
         transfer.observe(plaintext_bytes)
     }
     async fn download(&self, blob_id: &str, transfer: &Transfer) -> Result<JsBytes, JsValue> {
-        self.check()?;
         let policy = self.context.policy.clone();
         let transfers = policy.host.transfers.clone();
         let js = crate::blob::BlobFetch::blobs(self.js.as_ref());
@@ -72,9 +71,6 @@ impl Host for JsHost {
                 bytes(wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await?)
             })
             .await
-    }
-    fn check(&self) -> Result<(), JsValue> {
-        self.context.policy.check("pull")
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
         self.context.store.cached_blob(blob_id).await

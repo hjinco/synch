@@ -49,7 +49,11 @@ impl<I: Workspace> PullService<'_, I> {
                 Owners(self.io),
                 self.io.local_events()?,
                 path.clone(),
-                self.io.hash(slot, path),
+                async {
+                    let hash = self.io.hash(slot, path).await?;
+                    self.check_pull()?;
+                    Ok(hash)
+                },
             )
             .await?;
             if queued {
@@ -73,7 +77,7 @@ impl<I: Workspace> PullService<'_, I> {
             .extend(items.iter().filter(|e| e.context_only).map(Entry::key));
         let items = if self.options.selection {
             selection
-                .filter(io, items, &mut completed, &mut work.completed)
+                .filter(io, items, &mut completed, &mut work.completed, self.check)
                 .await?
         } else {
             items
@@ -82,7 +86,7 @@ impl<I: Workspace> PullService<'_, I> {
         if !items.is_empty() {
             for attempt in 0..3 {
                 if !self.options.read_only {
-                    io.recover(&self.coordinator).await?
+                    self.recover_writes().await?
                 }
                 self.reset_claims();
                 let watch = self.coordinator.watch();
@@ -108,7 +112,7 @@ impl<I: Workspace> PullService<'_, I> {
         }
         // Remove markers only after every allowed write succeeds.
         if self.options.selection {
-            selection.finish(io, &completed).await?
+            selection.finish(io, &completed, self.check).await?
         }
         work.completed.extend(
             items
@@ -247,7 +251,8 @@ impl<I: Workspace> PullService<'_, I> {
                     paths: locks.paths.clone(),
                 };
                 let guard = watch.request(resources).resolve(&Owners(self.io)).await?;
-                let result = self.io.apply(slot, application).await;
+                self.check_pull()?;
+                let result = self.io.apply(slot, application, self.check).await;
                 // Recording a concurrent local edit takes the same path lock.
                 drop(guard);
                 if let Err(error) = &result

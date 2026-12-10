@@ -46,8 +46,6 @@ pub trait Host: sync_platform::VaultContent {
         blob_id: &str,
         transfer: &Self::Transfer,
     ) -> Result<Self::Bytes, Self::Error>;
-    /// Fails when the device file selection changed.
-    fn check(&self) -> Result<(), Self::Error>;
 
     async fn cached(
         &self,
@@ -110,13 +108,11 @@ impl<H: Host> Payload<H> {
             .cloned()
             .ok_or_else(|| H::invalid("Missing prepared pull content"))
     }
-}
 
-impl<H: Host> Loaded<H> {
-    pub async fn journal<R>(
+    pub(crate) async fn journal<R>(
         &self,
         host: &R,
-        reservation: &H::Reservation,
+        id: &str,
         expected: Option<&str>,
         pending: Option<&str>,
         local_path: Option<&str>,
@@ -130,7 +126,8 @@ impl<H: Host> Loaded<H> {
                 Reservation = H::Reservation,
             >,
     {
-        let merge = self.merge.borrow().clone();
+        let blob = self.blob(id)?;
+        let merge = blob.merge.borrow().clone();
         let merge_source = match merge.as_deref() {
             Some(Prepared::RemoteText { source }) => Some(source),
             _ => None,
@@ -138,10 +135,10 @@ impl<H: Host> Loaded<H> {
         recovery::install_download(
             host,
             recovery::Download {
-                plan: &self.plan,
-                bytes: &self.bytes,
-                transfer: &self.transfer,
-                ciphertext: self.ciphertext.as_ref(),
+                plan: &blob.plan,
+                bytes: &blob.bytes,
+                transfer: &blob.transfer,
+                ciphertext: blob.ciphertext.as_ref(),
             },
             recovery::InstallPlan {
                 expected,
@@ -150,11 +147,13 @@ impl<H: Host> Loaded<H> {
                 text,
                 merge_source,
             },
-            reservation,
+            &self.reservation,
         )
         .await
     }
+}
 
+impl<H: Host> Loaded<H> {
     pub async fn replace<R>(&self, host: &R, local: bool) -> Result<(), H::Error>
     where
         R: recovery::Host<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
@@ -294,10 +293,15 @@ impl<H: Host> Payloads<H> {
         Ok(())
     }
 
-    pub async fn content(&self, slot: usize, plan: &Download<'_>) -> Result<(), H::Error> {
+    pub async fn content(
+        &self,
+        slot: usize,
+        plan: &Download<'_>,
+        check: super::Check<'_, H::Error>,
+    ) -> Result<(), H::Error> {
         let payload = self.slot(slot)?;
         if plan.content == super::Content::Adopt {
-            return self.adopt(&payload, plan).await;
+            return self.adopt(&payload, plan, check).await;
         }
         let state = plan.state;
         let blob_id = state
@@ -306,8 +310,9 @@ impl<H: Host> Payloads<H> {
             .ok_or_else(|| H::invalid("Missing pull blob"))?;
         let host = &self.host;
         let transfer = host.transfer(plan.final_path, state.blob_size.map(plaintext_hint))?;
+        check("pull")?;
         let encrypted = host.download(blob_id, &transfer).await?;
-        host.check()?;
+        check("pull")?;
         let stored = encrypted.len() as f64;
         if state.blob_size.is_some_and(|size| size != stored) {
             return Err(H::invalid(&format!(
@@ -341,6 +346,7 @@ impl<H: Host> Payloads<H> {
             })
             .await?;
         if plan.cache_base {
+            check("pull")?;
             host.cache(Cached {
                 blob_id,
                 hash: &hash,
@@ -379,7 +385,12 @@ impl<H: Host> Payloads<H> {
 
     /// The local file already holds the remote content. Verify it and cache
     /// it as the merge base when needed.
-    async fn adopt(&self, payload: &Payload<H>, plan: &Download<'_>) -> Result<(), H::Error> {
+    async fn adopt(
+        &self,
+        payload: &Payload<H>,
+        plan: &Download<'_>,
+        check: super::Check<'_, H::Error>,
+    ) -> Result<(), H::Error> {
         let path = plan.final_path;
         let host = &self.host;
         if !host.exists(path).await? {
@@ -409,6 +420,7 @@ impl<H: Host> Payloads<H> {
             .encrypt_blob(&bytes, blob_id)
             .await
             .map_err(cipher_error::<H>)?;
+        check("pull")?;
         host.cache(Cached {
             blob_id,
             hash: &hash,
