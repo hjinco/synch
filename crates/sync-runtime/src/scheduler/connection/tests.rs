@@ -13,7 +13,9 @@ struct Device {
     replace_on: Cell<Option<&'static str>>,
     log: RefCell<Vec<String>>,
     stopped: Cell<bool>,
-    fail_send: Cell<bool>,
+    fail_send: Cell<Option<&'static str>>,
+    watch_on_storage: RefCell<Option<Vec<String>>>,
+    storage_attached: RefCell<Vec<bool>>,
     token_gate: Gate,
     open_gate: Gate,
     init_gate: Gate,
@@ -31,8 +33,8 @@ impl Device {
     }
     fn send(&self, event: impl Into<String>) -> Result {
         self.record(event);
-        if self.fail_send.replace(false) {
-            Err("send failed")
+        if let Some(error) = self.fail_send.take() {
+            Err(error)
         } else {
             Ok(())
         }
@@ -73,6 +75,7 @@ impl FailureHost<&'static str> for Rc<Device> {
         self.replace_if_requested("classify")?;
         Ok(match *error {
             "paused" => Some(Kind::Paused),
+            "closed" => Some(Kind::Connection),
             "history" => Some(Kind::History),
             "unavailable" => Some(Kind::Unavailable),
             _ => None,
@@ -166,7 +169,11 @@ impl Host for Rc<Device> {
     fn cancel_retry(&self) {
         self.retry.set(None)
     }
-    fn storage(&self, _: Option<&Self>) -> Result {
+    fn storage(&self, socket: Option<&Self>) -> Result {
+        self.storage_attached.borrow_mut().push(socket.is_some());
+        if let Some(ids) = self.watch_on_storage.take() {
+            self.links.change(self, Change::Entries(ids))?;
+        }
         Ok(())
     }
     fn availability(&self, enabled: bool) -> Result {
@@ -273,7 +280,7 @@ fn only_successful_watches_replace_the_last_sent_list() {
         ["connecting", "token", "open", "watch a,b", "live", "ready"]
     );
     change(Change::Entries(vec!["b".into(), "a".into()]));
-    io.fail_send.set(true);
+    io.fail_send.set(Some("send failed"));
     change(Change::Entries(vec!["new".into()]));
     change(Change::Watching(false));
     change(Change::Watching(false));
@@ -282,7 +289,7 @@ fn only_successful_watches_replace_the_last_sent_list() {
         io.take(),
         ["watch new", "send failed", "reset", "unwatch", "watch "]
     );
-    io.fail_send.set(true);
+    io.fail_send.set(Some("send failed"));
     for _ in 0..3 {
         change(Change::Entries(vec!["retry".into()]));
     }
@@ -298,7 +305,7 @@ fn clear_is_deduplicated_only_after_success_and_until_publication_or_availabilit
     io.take();
     change(Change::Clear);
     change(Change::Availability(true));
-    io.fail_send.set(true);
+    io.fail_send.set(Some("send failed"));
     for _ in 0..3 {
         change(Change::Clear);
     }
@@ -517,6 +524,7 @@ fn reconnect_restores_watches_using_the_new_sockets_capabilities() {
     assert!(io.take().is_empty());
     change(Change::Availability(true));
     change(Change::Clear);
+    change(Change::Clear);
     assert_eq!(io.take(), ["available", "clear"]);
     links.disconnected(&ops, &io).unwrap();
     assert_eq!(
@@ -623,7 +631,16 @@ fn replaced_listener_cannot_stop_or_reconnect_the_current_run() {
     io.take();
     old.error(&"paused").unwrap();
     old.closed(1006, "", None).unwrap();
-    old.notify(Notification::Cursor(1)).unwrap();
+    for event in [
+        Notification::Cursor(1),
+        Notification::Storage(Default::default()),
+        Notification::Policy(Default::default(), Default::default()),
+        Notification::Presence(serde_json::json!({})),
+        Notification::Cleared("old".into()),
+        Notification::Availability(true),
+    ] {
+        old.notify(event).unwrap();
+    }
     io.listener().notify(Notification::Cursor(2)).unwrap();
     assert_eq!(io.take(), ["pull"]);
     assert_eq!(io.retry.get(), None);
@@ -684,4 +701,118 @@ fn cancellation_rotates_only_the_restartable_group() {
     assert!(groups.replica().signal().get());
     assert!(!groups.history().signal().get());
     assert!(!groups.signal().get());
+}
+
+#[test]
+fn storage_restoration_can_replace_the_watch_list_before_presence_is_sent() {
+    let io = listening_device();
+    io.links.change(&io, Change::Storage(true)).unwrap();
+    io.links.change(&io, Change::Watching(true)).unwrap();
+    io.links
+        .change(&io, Change::Entries(vec!["old".into()]))
+        .unwrap();
+    io.watch_on_storage.replace(Some(vec!["new".into()]));
+    io.links
+        .ensure(&io.ops, &io)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        io.take(),
+        [
+            "connecting",
+            "token",
+            "open",
+            "storage",
+            "watch new",
+            "live",
+            "ready"
+        ]
+    );
+    io.links.stop(&io).unwrap();
+}
+
+#[test]
+fn policy_notifications_follow_the_current_storage_subscription() {
+    let io = listening_device();
+    io.links
+        .ensure(&io.ops, &io)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    io.take();
+    for enabled in [true, false] {
+        for _ in 0..2 {
+            io.links.change(&io, Change::Storage(enabled)).unwrap();
+        }
+        io.listener()
+            .notify(crate::realtime::Notification::Policy(
+                Default::default(),
+                Default::default(),
+            ))
+            .unwrap();
+    }
+    assert_eq!(io.storage_attached.take(), [true, false]);
+    assert_eq!(
+        io.take(),
+        ["storage", "storage", "policy", "unwatch storage", "policy"]
+    );
+    io.links.stop(&io).unwrap();
+}
+
+#[test]
+fn a_transport_error_and_repeated_close_schedule_one_reconnect() {
+    for error_first in [false, true] {
+        let io = listening_device();
+        io.links
+            .ensure(&io.ops, &io)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        io.take();
+        let old = io.listener();
+        if error_first {
+            old.error(&"closed").unwrap();
+        }
+        old.closed(1006, "", None).unwrap();
+        old.closed(1006, "", None).unwrap();
+        assert_eq!(io.take(), ["abort", "reset", "close", "reconnecting"]);
+        assert_eq!(io.retry.take(), Some(10.));
+        io.links
+            .ensure(&io.ops, &io)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(io.take(), ["connecting", "token", "open", "live", "ready"]);
+        assert_eq!(io.retry.get(), None);
+        io.links.stop(&io).unwrap();
+    }
+}
+
+#[test]
+fn a_closed_socket_during_watch_restores_the_subscription_without_reporting_an_error() {
+    let io = listening_device();
+    io.links.change(&io, Change::Watching(true)).unwrap();
+    io.fail_send.set(Some("closed"));
+    io.links
+        .ensure(&io.ops, &io)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        io.take(),
+        ["connecting", "token", "open", "watch ", "live", "ready"]
+    );
+    io.links.disconnected(&io.ops, &io).unwrap();
+    io.take();
+    io.links
+        .resume(&io.ops, &io)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        io.take(),
+        ["connecting", "token", "open", "watch ", "live", "ready"]
+    );
+    io.links.stop(&io).unwrap();
 }

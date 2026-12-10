@@ -135,11 +135,17 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
 | Interrupted merges, partial downloads and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
 | Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
+| Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |
+| Presence, storage subscriptions and policy notifications | [Connection tests](../../crates/sync-runtime/src/scheduler/connection/tests.rs) |
 | Rename and delete ordering | [Watcher events](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Conflict names and concurrent writes to the same path | [Scripted pull pages](../../crates/sync-runtime/src/test_support/sync/paths.rs) |
 
+In Rust, advance timers and call `finish_connection` explicitly to control when
+work resumes after connection setup. Test JavaScript timer and callback ordering
+in TypeScript.
+
 Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
-platform I/O. All suites load the same Wasm module as the applications.
+platform I/O. These suites load the same Wasm module as the applications.
 Drive uploads and downloads through the Rust scheduler. Check the vault,
 persisted cursor and callbacks. Reuse the runtime across reconnects to
 exercise upload retries with the same staged blobs.

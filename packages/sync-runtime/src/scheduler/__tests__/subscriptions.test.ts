@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { SyncRealtimeConnectionError } from "../../realtime-contracts";
 import { type SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import { createAutoLoop, observeSessions } from "./helpers";
 
@@ -58,18 +57,6 @@ describe("SyncRuntime subscriptions", () => {
     expect(sessions[0]!.updatePresence).toHaveBeenCalledExactlyOnceWith("entry-1", selection);
   });
 
-  it("uses the latest watch list when storage restoration changes it synchronously", async () => {
-    const { autoLoop, sessions, onStorageStatusChange } = createSubscriptionsTest();
-    autoLoop.setStorageStatusWatching(true);
-    autoLoop.setPresenceWatchEntryIds(["old"]);
-    autoLoop.setPresenceWatching(true);
-    onStorageStatusChange.mockImplementationOnce(() => {
-      autoLoop.setPresenceWatchEntryIds(["new"]);
-    });
-    await autoLoop.startAutoSync();
-    expect(sessions[0]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["new"]);
-  });
-
   it("restores subscriptions on reconnect and waits for fresh presence availability", async () => {
     const context = createSubscriptionsTest((session, index) => {
       session.presenceSupported = index > 0;
@@ -96,6 +83,12 @@ describe("SyncRuntime subscriptions", () => {
       storageUsedBytes: 0,
       storageLimitBytes: 100_000_000,
     });
+    const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
+    callbacks[1]!.onPolicyUpdated({ storageLimitBytes: 200, maxFileSizeBytes: 100 }, status);
+    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(status);
+    autoLoop.setStorageStatusWatching(false);
+    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(null);
+
     autoLoop.clearPresence();
     expect(sessions[1]!.clearPresence).not.toHaveBeenCalled();
     callbacks[1]!.onPresenceAvailabilityChanged(true);
@@ -108,18 +101,6 @@ describe("SyncRuntime subscriptions", () => {
     expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(2);
   });
 
-  it("restores a failed presence watch on a new socket without surfacing a connection error", async () => {
-    const { autoLoop, callbacks, sessions, onError } = createSubscriptionsTest((session, index) => {
-      if (!index) session.watchPresence = vi.fn(() => { throw new SyncRealtimeConnectionError("closed"); });
-    });
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.startAutoSync();
-    callbacks[0]!.onClose({ code: 1006, reason: "closed" });
-    await autoLoop.resumeAutoSyncConnection();
-    expect(sessions[1]!.watchPresence).toHaveBeenCalledOnce();
-    expect(onError).not.toHaveBeenCalled();
-  });
-
   it("reports subscription errors through the loop error handler", async () => {
     const error = new Error("watch failed");
     const { autoLoop, onError } = createSubscriptionsTest((session) => {
@@ -129,26 +110,5 @@ describe("SyncRuntime subscriptions", () => {
     await autoLoop.startAutoSync();
 
     expect(onError).toHaveBeenCalledExactlyOnceWith(error);
-  });
-
-  it("only reports policy storage changes while storage watching is enabled", async () => {
-    const { autoLoop, sessions, callbacks, onStorageStatusChange } = createSubscriptionsTest();
-    await autoLoop.startAutoSync();
-    const policy = { storageLimitBytes: 200, maxFileSizeBytes: 100 };
-    const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
-    callbacks[0]!.onPolicyUpdated(policy, status);
-    expect(onStorageStatusChange).not.toHaveBeenCalled();
-
-    autoLoop.setStorageStatusWatching(true);
-    autoLoop.setStorageStatusWatching(true);
-    callbacks[0]!.onPolicyUpdated(policy, status);
-    expect(sessions[0]!.watchStorageStatus).toHaveBeenCalledTimes(1);
-    expect(onStorageStatusChange).toHaveBeenLastCalledWith(status);
-
-    autoLoop.setStorageStatusWatching(false);
-    autoLoop.setStorageStatusWatching(false);
-    callbacks[0]!.onPolicyUpdated(policy, status);
-    expect(sessions[0]!.unwatchStorageStatus).toHaveBeenCalledTimes(1);
-    expect(onStorageStatusChange).toHaveBeenLastCalledWith(null);
   });
 });

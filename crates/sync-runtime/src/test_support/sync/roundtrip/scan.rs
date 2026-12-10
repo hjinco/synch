@@ -18,18 +18,7 @@ impl Runtime for &Device {
         "store changed".into()
     }
     async fn scan(&self) -> Result<()> {
-        self.engine
-            .core
-            .reconcile(
-                &self.engine.coordinator().unwrap(),
-                reconcile::Options::new(true, false, false, None),
-                || "rules changed".into(),
-                || "store changed".into(),
-                async || Ok(self.disk()),
-                |e| e == "stale",
-            )
-            .await
-            .map(drop)
+        operations::LocalHost::queue_scan(*self)?.await.map(drop)
     }
     async fn recover(&self) -> Result<()> {
         Ok(())
@@ -143,5 +132,33 @@ impl reconcile::Scan for &Disk {
         store::run(self.tables(), Op::Reconcile(batch))
             .await
             .map(drop)
+    }
+}
+
+impl operations::LocalHost for &Device {
+    fn invalid(message: &'static str) -> String {
+        message.into()
+    }
+    async fn local_activity<T>(&self, work: impl AsyncFnOnce() -> Result<T>) -> Result<T> {
+        work().await
+    }
+    fn scanning(&self, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn deleted(&self, _: Vec<String>) -> Result<()> {
+        Ok(())
+    }
+    async fn scan_files(&self) -> Result<reconcile::Summary> {
+        self.engine
+            .core
+            .reconcile(
+                &self.engine.coordinator().unwrap(),
+                reconcile::Options::new(true, false, false, None),
+                || "rules changed".into(),
+                || "store changed".into(),
+                async || Ok(self.disk()),
+                |e| e == "stale",
+            )
+            .await
     }
 }

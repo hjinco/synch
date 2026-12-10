@@ -11,7 +11,7 @@ import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../te
 export { createAutoLoop, createRealtimeClient, type LoopOptions };
 export { createToken } from "../../test-support/fixtures/sync";
 
-export async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>, encryptedBytes = 200) {
+export async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>, encryptedBytes: number) {
   await markEntryDirty(store, {
     entryId: "entry-blocked",
     mutationId: "mutation-blocked",
@@ -41,16 +41,15 @@ export function beforeBlockedRead(store: SyncStore, before: () => Promise<void>)
 export function observeSessions(prepare?: (session: SyncRealtimeSession, index: number) => void) {
   const callbacks: SyncRealtimeCallbacks[] = [];
   const sessions: SyncRealtimeSession[] = [];
-  const closed = vi.fn();
   const realtimeClient = createRealtimeClient(
     (next) => callbacks.push(next),
     (session) => {
-      session.close = vi.fn(() => closed(session));
+      session.close = vi.fn();
       prepare?.(session, sessions.length);
       sessions.push(session);
     },
   );
-  return { realtimeClient, sessions, callbacks, closed };
+  return { realtimeClient, sessions, callbacks };
 }
 
 function autoSyncFixture(

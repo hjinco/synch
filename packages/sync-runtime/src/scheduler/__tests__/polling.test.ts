@@ -1,33 +1,18 @@
 import { expect, vi } from "vitest";
-import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
-import { createDeferred } from "../../test-support/clock/deferred";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { createAutoLoop, it } from "./helpers";
 
-it("shares a single polling timer, skips overlapping scans and stops cleanly", async ({ store }) => {
+it("starts one JS polling timer and clears it on stop", async ({ store }) => {
   useTestTimers();
-  const pending = createDeferred();
-  await store.upsertEntry(syncedEntry({ ...testFile("gone"), revision: 1, hash: "old" }));
-  const listFiles = vi.fn(async () => {
-    await pending.promise;
-    return [];
-  });
-  const notified = createDeferred();
-  const notify = vi.fn(() => notified.resolve());
-  const loop = createAutoLoop(store, {
-    scanner: { listFiles },
-    poll: true,
-    onLocalChangeQueued: notify,
-    onSyncError: error => notified.reject(error),
-  });
+  const listFiles = vi.fn(async () => []);
+  const loop = createAutoLoop(store, { scanner: { listFiles }, poll: true });
   await loop.startAutoSync();
   await loop.startAutoSync();
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(listFiles).toHaveBeenCalledTimes(1);
-  pending.resolve();
-  await notified.promise;
-  expect(notify).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(listFiles).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(listFiles).toHaveBeenCalledOnce();
   loop.stopAutoSync();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(listFiles).toHaveBeenCalledTimes(1);
+  expect(listFiles).toHaveBeenCalledOnce();
 });

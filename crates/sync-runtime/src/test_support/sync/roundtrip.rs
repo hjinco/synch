@@ -119,14 +119,14 @@ impl crate::SessionStore for Rc<Vault> {
 pub(crate) struct Device {
     live: live::Network,
     interrupted: Cell<bool>,
-    engine: SyncRuntime<Rc<replica::Server>, Rc<Vault>>,
+    engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
     vault: Rc<Vault>,
     remote: Rc<Remote>,
 }
 impl Device {
     fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
         let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
-        let engine = SyncRuntime::default();
+        let engine = Rc::new(SyncRuntime::default());
         let mut vault = Vault::live(vec![], &[]);
         vault.disk.schedule = Some(engine.core.schedule.clone());
         vault.disk.identity = Some(Identity {
@@ -159,7 +159,7 @@ impl Device {
         self.vault.owner(path).await.unwrap().unwrap().entry_id
     }
     pub(crate) fn restart(&mut self) {
-        self.engine = SyncRuntime::default();
+        self.engine = Rc::new(SyncRuntime::default());
         Rc::get_mut(&mut self.vault)
             .expect("no active operations")
             .disk

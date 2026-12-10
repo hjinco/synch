@@ -1,5 +1,7 @@
 //! Run a connected sync batch with real encrypted pushes, pulls and targeted recovery.
 //! Tests fire scheduler timers explicitly so retries never depend on wall time.
+mod connection;
+mod sessions;
 use super::*;
 use crate::scheduler::{
     self, Control, Timer,
@@ -13,18 +15,39 @@ const COMMIT_FAILED: &str = "commit failed";
 #[derive(Default)]
 pub(super) struct Network {
     pub(super) limit: Cell<Option<u64>>,
-    fail_upload: Cell<bool>,
+    fail_upload: Cell<Option<&'static str>>,
     fail_commit: Cell<bool>,
     pub(super) lose_reply: Cell<bool>,
+    opens: Cell<usize>,
+    offline: Cell<bool>,
+    ready: Cell<bool>,
+    deferred: Cell<bool>,
+    events: RefCell<Vec<String>>,
+    unblock: Gate,
+    initializing: Gate,
+    last_socket: RefCell<Option<Rc<replica::Server>>>,
+    fail_unblock: Cell<bool>,
+    polling: Cell<bool>,
+    poll: Cell<Option<f64>>,
+    scanning: Gate,
+    push: Cell<Option<f64>>,
     retry: Cell<Option<f64>>,
     reconnect: Cell<Option<f64>>,
     errors: RefCell<Vec<String>>,
 }
 
 impl Network {
+    fn delay(&self, t: Timer) -> &Cell<Option<f64>> {
+        match t {
+            Timer::Push => &self.push,
+            Timer::Poll => &self.poll,
+            Timer::Reconnect => &self.reconnect,
+            Timer::SyncRetry => &self.retry,
+        }
+    }
     pub(super) fn upload(&self) -> Result<()> {
-        if self.fail_upload.replace(false) {
-            return Err(UPLOAD_FAILED.into());
+        if let Some(error) = self.fail_upload.take() {
+            return Err(error.into());
         }
         Ok(())
     }
@@ -44,12 +67,9 @@ impl Device {
 
     pub(crate) async fn sync(&self) -> Result<()> {
         let ops = &self.engine.core;
-        {
-            let mut schedule = ops.schedule.borrow_mut();
-            if !schedule.active() {
-                schedule.start().map_err(str::to_owned)?;
-                schedule.dispatch(scheduler::Event::Connected);
-            }
+        if !ops.schedule.borrow().active() {
+            self.engine.start(self).await?;
+            self.finish_connection().await?;
         }
         if !ops.sync_now(self).await? {
             return Err("sync did not drain".into());
@@ -61,39 +81,37 @@ impl Device {
 impl scheduler::Control for Device {
     type Error = String;
     fn armed(&self, t: Timer) -> bool {
-        match t {
-            Timer::SyncRetry => self.live.retry.get().is_some(),
-            Timer::Reconnect => self.live.reconnect.get().is_some(),
-            Timer::Push | Timer::Poll => false,
-        }
+        self.live.delay(t).get().is_some()
     }
     fn timer(&self, t: Timer, delay: Option<f64>) {
-        match t {
-            Timer::SyncRetry => self.live.retry.set(delay),
-            Timer::Reconnect => self.live.reconnect.set(delay),
-            Timer::Push | Timer::Poll => assert!(delay.is_none(), "unexpected timer {t:?}"),
-        }
+        self.live.delay(t).set(delay)
     }
     fn defer(&self) -> bool {
-        false
+        self.live.deferred.get()
     }
     fn scheduled(&self, _: bool) -> Result<()> {
         Ok(())
     }
     fn idle(&self) -> Result<()> {
+        self.live.events.borrow_mut().push("idle".into());
         Ok(())
     }
     fn polling(&self) -> bool {
-        false
+        self.live.polling.get()
     }
     fn ready_to_poll(&self) -> bool {
-        false
+        self.engine.store().is_some()
     }
     async fn scan(&self) -> Result<scheduler::lifecycle::Changes> {
-        unreachable!()
+        self.live.events.borrow_mut().push("scan".into());
+        self.live.scanning.wait().await;
+        operations::LocalHost::queue_scan(self)?
+            .await
+            .map(Into::into)
     }
     fn changed(&self) {
-        unreachable!()
+        self.live.events.borrow_mut().push("changed".into());
+        self.engine.core.notify_local(self).unwrap();
     }
     fn scan_error(&self, error: String) {
         panic!("{error}")
@@ -102,33 +120,48 @@ impl scheduler::Control for Device {
 impl FailureHost<String> for Device {
     fn classify(&self, error: &String) -> Result<Option<Kind>> {
         match error.as_str() {
-            UPLOAD_FAILED | COMMIT_FAILED | REPLY_LOST => Ok(None),
+            UPLOAD_FAILED | COMMIT_FAILED | REPLY_LOST | "offline" | "unblock failed" => Ok(None),
+            "history" => Ok(Some(Kind::History)),
+            "closed" => Ok(Some(Kind::Connection)),
+            "paused" => Ok(Some(Kind::Paused)),
             _ => Err(error.clone()),
         }
     }
     fn stop_active(&self) -> Result<bool> {
-        unreachable!()
+        self.engine.stop_if_active(self)
     }
     fn surface(&self, error: &String) -> Result<()> {
         self.live.errors.borrow_mut().push(error.clone());
         Ok(())
     }
-    fn stopped(&self, _: Stopped<'_, String>) -> Result<()> {
-        unreachable!()
+    fn stopped(&self, reason: Stopped<'_, String>) -> Result<()> {
+        let Stopped::Error(stop, _) = reason else {
+            unreachable!()
+        };
+        self.live.events.borrow_mut().push(stop.name().into());
+        Ok(())
     }
     fn unavailable(&self, _: &String) -> Result<()> {
         unreachable!()
     }
 }
 impl scheduler::Driver for Device {
-    type Session = ();
-    async fn connect(&self) -> Result<Option<()>> {
-        Ok((!self.armed(Timer::Reconnect)).then_some(()))
+    type Session = Rc<replica::Server>;
+    async fn connect(&self) -> Result<Option<Self::Session>> {
+        self.engine.links.ensure(&self.engine.core, self).await?;
+        Ok(self.engine.links.session())
     }
-    async fn pull(&self, _: &()) -> Result<()> {
+    async fn pull(&self, socket: &Self::Session) -> Result<()> {
+        self.record_work("pull", socket);
         self.pull(PullMode::Scheduled).await
     }
-    async fn push(&self, _: &(), _: u64, priority: Vec<String>) -> Result<scheduler::PushResult> {
+    async fn push(
+        &self,
+        socket: &Self::Session,
+        _: u64,
+        priority: Vec<String>,
+    ) -> Result<scheduler::PushResult> {
+        self.record_work("push", socket);
         self.push_priority(priority).await
     }
     async fn quota(&self) -> Result<()> {
@@ -140,7 +173,7 @@ impl scheduler::Driver for Device {
     async fn deferred(&self, id: &str) -> Result<bool> {
         Ok(self.vault.lookup_markers(&[id.into()]).await?[0].is_some())
     }
-    async fn recover(&self, _: &(), ids: Vec<String>) -> Result<()> {
+    async fn recover(&self, _: &Self::Session, ids: Vec<String>) -> Result<()> {
         self.pull(PullMode::Recover(ids)).await
     }
     fn stale(&self) -> String {
@@ -168,7 +201,7 @@ fn staged_retry_checks_the_latest_encrypted_size_limit() {
         a.live.limit.set(Some(size));
         let ops = &a.engine.core;
 
-        a.live.fail_upload.set(true);
+        a.live.fail_upload.set(Some(UPLOAD_FAILED));
         ops.push_due(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), [UPLOAD_FAILED]);
         assert_eq!(a.remote.uploads.get(), 1);
@@ -207,13 +240,8 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         let (a, b) = pair();
         a.sync().await.unwrap();
         let ops = &a.engine.core;
-        let run = ops.schedule.borrow().status().generation;
-        let (delay, _) = ops
-            .schedule
-            .borrow_mut()
-            .reconnect(run, 500., 30000.)
-            .unwrap();
-        a.timer(Timer::Reconnect, Some(delay));
+        a.engine.links.disconnected(ops, &a).unwrap();
+        a.live.offline.set(true);
         a.edit(PATH, "offline edit").await;
         b.edit("other.md", "remote edit").await;
         b.sync().await.unwrap();
@@ -223,11 +251,8 @@ fn reconnect_drains_queued_download_and_upload_without_a_second_retry_timer() {
         assert_eq!(a.disk().text("other.md"), None);
         assert!(!a.armed(Timer::SyncRetry));
 
-        assert_eq!(a.live.reconnect.take(), Some(500.));
-        ops.schedule
-            .borrow_mut()
-            .dispatch(scheduler::Event::Connected);
-        ops.connected(&a).await.unwrap();
+        a.live.offline.set(false);
+        a.fire_reconnect().await;
         assert_eq!(a.disk().text("other.md").as_deref(), Some("remote edit"));
         assert_eq!(a.remote.uploads.get(), 2);
         assert!(a.vault.mutations().await.unwrap().is_empty());

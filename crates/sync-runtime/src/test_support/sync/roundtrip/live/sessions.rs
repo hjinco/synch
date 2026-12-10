@@ -1,0 +1,422 @@
+use super::*;
+
+async fn blocked(a: &Device) -> String {
+    a.live.limit.set(Some(1));
+    a.edit(PATH, "waiting").await;
+    a.push().await.unwrap();
+    let id = a.entry_id(PATH).await;
+    assert_eq!(a.disk().state(&id)["dirty"]["status"], "blocked");
+    id
+}
+
+#[test]
+fn manual_sync_joins_initialization_and_waits_for_the_unblocked_upload() {
+    async {
+        let (a, b) = pair();
+        blocked(&a).await;
+        a.live.limit.set(None);
+        a.live.deferred.set(true);
+        a.live.initializing.close();
+        let mut start = Box::pin(a.engine.start(&a));
+        assert!(start.as_mut().now_or_never().is_none());
+        let mut sync = Box::pin(a.engine.core.sync_now(&a));
+        assert!(sync.as_mut().now_or_never().is_none());
+        assert_eq!(*a.live.events.borrow(), ["connecting"]);
+        a.live.initializing.open();
+        assert!(start.await.unwrap());
+        assert!(sync.await.unwrap());
+        assert_eq!(a.live.opens.get(), 1);
+        assert_eq!(a.remote.uploads.get(), 1);
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn reconnect_keeps_an_unblock_saved_by_the_previous_socket() {
+    for policy in [false, true] {
+        async {
+            let (a, b) = pair();
+            let id = blocked(&a).await;
+            if policy {
+                a.engine.start(&a).await.unwrap();
+                a.finish_connection().await.unwrap();
+                assert_eq!(a.disk().state(&id)["dirty"]["status"], "blocked");
+            }
+            a.live.limit.set(None);
+            a.live.unblock.close();
+            let mut update = Box::pin(async {
+                if policy {
+                    a.engine.apply_policy(&a).await.unwrap();
+                } else {
+                    a.engine.start(&a).await.unwrap();
+                }
+            });
+            assert!(update.as_mut().now_or_never().is_none());
+            assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+            let old = a.engine.links.session().unwrap();
+            a.engine.links.disconnected(&a.engine.core, &a).unwrap();
+            let mut resume = Box::pin(a.engine.resume(&a));
+            let pending = resume
+                .as_mut()
+                .now_or_never()
+                .transpose()
+                .unwrap()
+                .is_none();
+            a.live.unblock.open();
+            update.await;
+            if pending {
+                resume.await.unwrap();
+            }
+            a.finish_connection().await.unwrap();
+            a.engine.resume(&a).await.unwrap();
+            assert_eq!(old.closed.get(), 1);
+            assert_eq!(a.live.opens.get(), 2);
+            assert_eq!(a.remote.uploads.get(), 1);
+            assert_eq!(
+                a.live
+                    .events
+                    .borrow()
+                    .iter()
+                    .filter(|e| *e == "unblocked")
+                    .count(),
+                1
+            );
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn failed_initialization_closes_the_socket_then_retries_only_the_unblocked_push() {
+    async {
+        let (a, _) = pair();
+        blocked(&a).await;
+        a.live.limit.set(None);
+        a.live.fail_unblock.set(true);
+        a.engine.start(&a).await.unwrap();
+        assert_eq!(a.live.errors.take(), ["unblock failed"]);
+        assert_eq!(
+            a.live.last_socket.borrow().as_ref().unwrap().closed.get(),
+            1
+        );
+        assert!(a.engine.links.session().is_none());
+        a.fire_reconnect().await;
+        assert_eq!(a.live.opens.get(), 2);
+        assert_eq!(a.remote.uploads.get(), 1);
+        assert!(!a.live.events.borrow().iter().any(|e| e == "pull"));
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn manual_sync_and_resume_cancel_reconnect_backoff() {
+    for manual in [false, true] {
+        async {
+            let (a, _) = pair();
+            a.engine.start(&a).await.unwrap();
+            a.finish_connection().await.unwrap();
+            a.engine.links.disconnected(&a.engine.core, &a).unwrap();
+            assert!(a.armed(Timer::Reconnect));
+            if manual {
+                assert!(a.engine.core.sync_now(&a).await.unwrap());
+            } else {
+                a.engine.resume(&a).await.unwrap();
+            }
+            assert_eq!(a.live.opens.get(), 2);
+            assert!(!a.armed(Timer::Reconnect));
+            assert!(a.engine.links.session().is_some());
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn restart_waits_for_the_previous_pull_then_uses_the_new_socket() {
+    async {
+        let (a, b) = pair();
+        b.edit(PATH, "remote").await;
+        b.push().await.unwrap();
+        a.engine.start(&a).await.unwrap();
+        a.download().close();
+        let mut old = Box::pin(a.engine.core.sync_now(&a));
+        assert!(old.as_mut().now_or_never().is_none());
+        a.engine.stop(&a, false).unwrap();
+        a.engine.start(&a).await.unwrap();
+        let mut new = Box::pin(a.engine.core.sync_now(&a));
+        assert!(new.as_mut().now_or_never().is_none());
+        a.download().open();
+        assert!(!old.await.unwrap());
+        assert!(new.await.unwrap());
+        assert_eq!(a.live.opens.get(), 2);
+        let work: Vec<_> = a
+            .live
+            .events
+            .take()
+            .into_iter()
+            .filter(|e| e == "pull" || e == "push")
+            .collect();
+        assert_eq!(work, ["pull", "pull", "push"]);
+        assert_eq!(a.disk().text(PATH).as_deref(), Some("remote"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn manual_sync_reports_live_before_work_and_idle_after_both_directions() {
+    async {
+        let (a, _) = pair();
+        a.live.initializing.close();
+        let mut start = Box::pin(a.engine.start(&a));
+        assert!(start.as_mut().now_or_never().is_none());
+        let mut sync = Box::pin(a.engine.core.sync_now(&a));
+        assert!(sync.as_mut().now_or_never().is_none());
+        a.live.initializing.open();
+        start.await.unwrap();
+        assert!(sync.await.unwrap());
+        assert_eq!(
+            a.live.events.take(),
+            ["connecting", "live", "pull", "push", "idle"]
+        );
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
+    for fail in [false, true] {
+        async {
+            let (a, b) = pair();
+            b.edit(PATH, "body").await;
+            b.push().await.unwrap();
+            let socket = replica::Server::at_cursor(1);
+            let session = || replica::Session::new(&a.engine, &socket);
+            a.download().close();
+            if fail {
+                a.disk().fail_write.set(Some(PATH));
+            }
+            let mut pull = Box::pin(a.engine.pull_only(session()).unwrap());
+            assert!(pull.as_mut().now_or_never().is_none());
+            assert!(a.engine.core.sync_busy());
+            assert!(a.engine.start(&a).await.unwrap_err().contains("pull-only"));
+            let shared = a
+                .engine
+                .with_session(&a, None::<replica::Session>, async |_| Ok(()))
+                .await;
+            assert!(shared.unwrap_err().contains("pull-only"));
+            assert!(a.engine.pull_only(session()).is_err());
+            assert_eq!(a.live.opens.get(), 0);
+            a.download().open();
+            assert_eq!(
+                pull.await,
+                if fail {
+                    Err("write failed".into())
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(socket.closed.get(), 1);
+            assert!(!a.engine.core.sync_busy());
+            assert!(a.engine.start(&a).await.unwrap());
+            a.finish_connection().await.unwrap();
+            assert_eq!(a.live.opens.get(), 1);
+            assert_eq!(a.disk().text(PATH).as_deref(), Some("body"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn cursor_mismatch_stops_before_any_file_work_or_retry() {
+    async {
+        let (a, _) = pair();
+        a.vault.cursor.set(10);
+        a.engine.start(&a).await.unwrap();
+        assert_eq!(a.live.errors.take(), ["history"]);
+        assert_eq!(
+            a.live.events.take(),
+            ["connecting", "sync_history_mismatch"]
+        );
+        assert!(!a.engine.core.schedule.borrow().active());
+        assert!(!a.armed(Timer::Reconnect));
+        assert!(!a.armed(Timer::SyncRetry));
+        assert_eq!(a.live.opens.get(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn a_single_poll_queues_the_deleted_file_and_stop_cancels_the_timer() {
+    async {
+        let (a, b) = pair();
+        a.edit(PATH, "body").await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        a.disk().writer.files.borrow_mut().remove(PATH);
+        a.live.polling.set(true);
+        assert!(a.engine.start(&a).await.unwrap());
+        assert!(!a.engine.start(&a).await.unwrap());
+        a.finish_connection().await.unwrap();
+        assert_eq!(a.live.poll.get(), Some(60_000.));
+        a.live.events.take();
+        a.live.scanning.close();
+        let mut poll = Box::pin(a.engine.tick(&a, Timer::Poll));
+        assert!(poll.as_mut().now_or_never().is_none());
+        a.engine.tick(&a, Timer::Poll).await.unwrap();
+        a.live.scanning.open();
+        poll.await.unwrap();
+        assert_eq!(a.live.events.take(), ["scan", "changed"]);
+        assert_eq!(a.live.push.take(), Some(100.));
+        a.engine.tick(&a, Timer::Push).await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.disk().text(PATH).is_none());
+        a.engine.stop(&a, false).unwrap();
+        assert!(!a.armed(Timer::Poll));
+        a.live.events.take();
+        a.engine.tick(&a, Timer::Poll).await.unwrap();
+        assert!(a.live.events.take().is_empty());
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
+    for error in [UPLOAD_FAILED, "closed"] {
+        async {
+            let (a, b) = pair();
+            a.engine.start(&a).await.unwrap();
+            a.finish_connection().await.unwrap();
+            a.live.events.take();
+            a.edit(PATH, "retry").await;
+            a.live.fail_upload.set(Some(error));
+            a.engine.core.notify_local(&a).unwrap();
+            assert_eq!(a.live.push.take(), Some(100.));
+            a.engine.tick(&a, Timer::Push).await.unwrap();
+            assert_eq!(a.live.events.take(), ["push"]);
+            assert_eq!(
+                a.live.errors.take(),
+                if error == "closed" {
+                    vec![]
+                } else {
+                    vec![error]
+                }
+            );
+            a.retry_after(1000.).await;
+            assert_eq!(a.live.events.take(), ["push", "idle"]);
+            assert!(!a.armed(Timer::SyncRetry));
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("retry"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_repair_pause_preserves_the_pending_upload_until_explicit_restart() {
+    async {
+        let (a, b) = pair();
+        a.engine.start(&a).await.unwrap();
+        a.finish_connection().await.unwrap();
+        a.live.events.take();
+        a.edit(PATH, "pending").await;
+        let id = a.entry_id(PATH).await;
+        let pending = a.disk().state(&id)["dirty"].clone();
+        a.live.fail_upload.set(Some("paused"));
+        assert!(!a.engine.core.sync_now(&a).await.unwrap());
+        assert_eq!(a.live.errors.take(), ["paused"]);
+        assert_eq!(a.live.events.take(), ["pull", "push", "sync_paused"]);
+        a.engine.core.notify_local(&a).unwrap();
+        a.engine.resume(&a).await.unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        assert!(!a.armed(Timer::Push));
+        assert!(!a.armed(Timer::Reconnect));
+        assert!(!a.armed(Timer::SyncRetry));
+        assert_eq!(a.disk().state(&id)["dirty"], pending);
+        a.sync().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
+    async {
+        let (a, b) = pair();
+        b.edit("other.md", "from b").await;
+        b.push().await.unwrap();
+        a.live.offline.set(true);
+        a.engine.start(&a).await.unwrap();
+        assert!(!a.engine.core.sync_now(&a).await.unwrap());
+        a.edit(PATH, "from a").await;
+        a.engine.core.notify_local(&a).unwrap();
+        assert_eq!(a.live.push.take(), Some(100.));
+        a.engine.tick(&a, Timer::Push).await.unwrap();
+        assert!(a.vault.requests.borrow().is_empty());
+        assert_eq!(a.remote.uploads.get(), 1);
+        assert!(!a.armed(Timer::SyncRetry));
+        a.live.offline.set(false);
+        a.fire_reconnect().await;
+        let work: Vec<_> = a
+            .live
+            .events
+            .take()
+            .into_iter()
+            .filter(|e| e == "pull" || e == "push")
+            .collect();
+        assert_eq!(work, ["pull", "push"]);
+        assert_eq!(a.disk().text("other.md").as_deref(), Some("from b"));
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("from a"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn abandoning_a_flush_wait_does_not_stop_the_upload_or_close_the_socket() {
+    async {
+        let (a, b) = pair();
+        a.engine.start(&a).await.unwrap();
+        a.finish_connection().await.unwrap();
+        let socket = a.engine.links.session().unwrap();
+        a.edit(PATH, "pending").await;
+        a.commit_reply().close();
+        let mut push = Box::pin(a.engine.core.push_due(&a));
+        assert!(push.as_mut().now_or_never().is_none());
+        // The caller times out while the commit is still in flight.
+        assert!(a.engine.core.flush_and_wait(&a).now_or_never().is_none());
+        let mut wait = Box::pin(a.engine.core.flush_and_wait(&a));
+        assert!(wait.as_mut().now_or_never().is_none());
+        assert!(a.engine.core.sync_busy());
+        assert_eq!(socket.closed.get(), 0);
+        a.commit_reply().open();
+        push.await.unwrap();
+        wait.await.unwrap();
+        assert!(!a.engine.core.sync_busy());
+        assert_eq!(socket.closed.get(), 0);
+        a.engine.stop(&a, false).unwrap();
+        assert_eq!(socket.closed.get(), 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
+    }
+    .now_or_never()
+    .unwrap()
+}

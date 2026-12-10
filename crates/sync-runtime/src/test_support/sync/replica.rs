@@ -13,12 +13,21 @@ use zeroize::Zeroizing;
 type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 
 #[derive(Default)]
-pub(super) struct Server {
+pub(crate) struct Server {
     cursor: Cell<u64>,
     opened: RefCell<Vec<u64>>,
-    closed: Cell<usize>,
+    pub(super) closed: Cell<usize>,
     sessions: IsolatedSessions<Rc<Server>>,
     authorizing: Gate,
+}
+
+impl Server {
+    pub(super) fn at_cursor(cursor: u64) -> Rc<Self> {
+        Rc::new(Self {
+            cursor: Cell::new(cursor),
+            ..Default::default()
+        })
+    }
 }
 
 impl Socket for Rc<Server> {
@@ -45,12 +54,21 @@ impl Socket for Rc<Server> {
     }
 }
 
-struct Session {
+pub(super) struct Session {
     engine: Rc<Engine>,
     epoch: u64,
     server: Rc<Server>,
 }
 
+impl Session {
+    pub(super) fn new(engine: &Rc<Engine>, server: &Rc<Server>) -> Self {
+        Self {
+            engine: engine.clone(),
+            epoch: engine.core.store_epoch(),
+            server: server.clone(),
+        }
+    }
+}
 impl Isolated for Session {
     type Error = String;
     type Token = ();
@@ -118,8 +136,7 @@ impl Device {
         let engine = Rc::new(Engine::default());
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
-        let server = Rc::new(Server::default());
-        server.cursor.set(cursor);
+        let server = Server::at_cursor(cursor);
         Self {
             engine,
             server,
@@ -127,11 +144,8 @@ impl Device {
         }
     }
     fn pull(&self) -> Result<impl Future<Output = Result<()>> + use<>> {
-        self.engine.pull_only(Session {
-            engine: self.engine.clone(),
-            epoch: self.engine.core.store_epoch(),
-            server: self.server.clone(),
-        })
+        self.engine
+            .pull_only(Session::new(&self.engine, &self.server))
     }
     fn run(&self) -> Result<()> {
         self.pull()?

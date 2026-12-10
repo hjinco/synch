@@ -4,8 +4,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
-import { createAutoLoop, createRealtimeClient, observeSessions, beforeBlockedRead, seedSizeBlockedMutation } from "./helpers";
-import { clearDirtyEntryByMutationId } from "../../test-support/entries";
+import { createAutoLoop, createRealtimeClient, observeSessions, beforeBlockedRead } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -19,7 +18,6 @@ function createLoop(overrides: LoopOptions = {}) {
   const onPull = vi.fn(async () => {});
   const onPush = vi.fn(async () => {});
   const onError = vi.fn();
-  const onIdle = vi.fn();
   const onTerminalStop = vi.fn();
   const onStorageStatusChange = vi.fn();
   const onPresenceAvailabilityChanged = vi.fn();
@@ -29,7 +27,6 @@ function createLoop(overrides: LoopOptions = {}) {
     onPush,
     realtimeClient,
     onError,
-    onIdle,
     onTerminalStop,
     onStorageStatusChange,
     onPresenceAvailabilityChanged,
@@ -42,23 +39,10 @@ function createLoop(overrides: LoopOptions = {}) {
     await store.close();
   });
   return {
-    store, autoLoop, callbacks, sessions, onPull, onPush,
-    onError, onIdle, onTerminalStop, onStorageStatusChange,
+    store, autoLoop, callbacks, sessions, onPull,
+    onError, onTerminalStop, onStorageStatusChange,
     onPresenceAvailabilityChanged, onStorageQuotaExceeded,
   };
-}
-
-function holdNextWrite(store: ReturnType<typeof createTestSyncStore>) {
-  const saved = createDeferred<void>();
-  const resume = createDeferred<void>();
-  const write = store.transactEntries.bind(store);
-  vi.spyOn(store, "transactEntries").mockImplementationOnce(async (reads, decide) => {
-    const result = await write(reads, decide);
-    saved.resolve();
-    await resume.promise;
-    return result;
-  });
-  return { saved: saved.promise, resume: () => resume.resolve() };
 }
 
 describe("SyncRuntime lifecycle", () => {
@@ -123,87 +107,6 @@ describe("SyncRuntime lifecycle", () => {
     expect(events).toEqual(["connecting", "live", "pull", "push", "idle"]);
   });
 
-  it("waits for connection initialization before completing manual sync", async () => {
-    const enteredUnblock = createDeferred<void>();
-    const finishUnblock = createDeferred<void>();
-    const uploaded: string[] = [];
-    const context = createLoop({
-      shouldDeferSyncWork: () => true,
-      onPush: async () => {
-        for (const mutation of await context.store.listDirtyEntries()) {
-          uploaded.push(mutation.entryId);
-          await clearDirtyEntryByMutationId(context.store, mutation.mutationId);
-        }
-      },
-    });
-    await seedSizeBlockedMutation(context.store);
-    beforeBlockedRead(context.store, async () => {
-      enteredUnblock.resolve();
-      await finishUnblock.promise;
-    });
-    const starting = context.autoLoop.startAutoSync();
-    await enteredUnblock.promise;
-    let syncSettled = false;
-    const syncing = context.autoLoop.syncNow().then((result) => {
-      syncSettled = true;
-      return result;
-    });
-    try {
-      // Let runnable work finish while initialization remains explicitly blocked.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(syncSettled).toBe(false);
-    } finally {
-      finishUnblock.resolve();
-      await starting;
-      await syncing;
-    }
-    expect(await syncing).toBe(true);
-    expect(uploaded).toEqual(["entry-blocked"]);
-    expect(await context.store.listDirtyEntries()).toEqual([]);
-  });
-
-  it.each(["initialization", "policy update"])(
-    "keeps durable unblock notifications across reconnect during %s",
-    async (phase) => {
-      const uploaded: string[] = [];
-      const context = createLoop({
-        syncRetryBaseDelayMs: 10,
-        onPush: async () => {
-          for (const mutation of await context.store.listDirtyEntries()) {
-            uploaded.push(mutation.entryId);
-            await clearDirtyEntryByMutationId(context.store, mutation.mutationId);
-          }
-        },
-      });
-      if (phase === "policy update") await context.autoLoop.startAutoSync();
-      await seedSizeBlockedMutation(context.store);
-      const hold = holdNextWrite(context.store);
-      const starting = phase === "initialization" ? context.autoLoop.startAutoSync() : Promise.resolve();
-      if (phase === "policy update") {
-        context.callbacks[0]!.onPolicyUpdated(
-          { storageLimitBytes: 1_000, maxFileSizeBytes: 300 },
-          { storageUsedBytes: 0, storageLimitBytes: 1_000 },
-        );
-      }
-      await hold.saved;
-      try {
-        expect(await context.store.listDirtyEntries()).toHaveLength(1);
-        context.callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
-        const reconnected = context.autoLoop.resumeAutoSyncConnection();
-        hold.resume();
-        await Promise.all([starting, reconnected]);
-        await context.autoLoop.resumeAutoSyncConnection();
-        await vi.waitFor(() => expect(uploaded).toEqual(["entry-blocked"]));
-        await context.autoLoop.flushDebouncedPushAndWaitForInFlight();
-        expect(await context.store.listDirtyEntries()).toEqual([]);
-        expect(context.sessions).toHaveLength(2);
-      } finally {
-        hold.resume();
-        await starting;
-      }
-    },
-  );
-
   it("joins the same handshake when a connecting callback requests a session", async () => {
     let joined: Promise<void> | undefined;
     const context = createLoop({
@@ -264,18 +167,6 @@ describe("SyncRuntime lifecycle", () => {
     },
   );
 
-  it.each(["manual sync", "resume"])("clears reconnect backoff on %s", async (mode) => {
-    useTestTimers();
-    const { autoLoop, callbacks, sessions } = createLoop();
-    await autoLoop.startAutoSync();
-    callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
-
-    if (mode === "resume") await autoLoop.resumeAutoSyncConnection();
-    else expect(await autoLoop.syncNow()).toBe(true);
-    expect(sessions).toHaveLength(2);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it("ignores events from a replaced connection", async () => {
     const onPresenceUpdated = vi.fn();
     const onPresenceCleared = vi.fn();
@@ -314,25 +205,6 @@ describe("SyncRuntime lifecycle", () => {
     expect(context.onPresenceAvailabilityChanged).not.toHaveBeenCalled();
     expect(context.onError).not.toHaveBeenCalled();
     expect(context.onTerminalStop).not.toHaveBeenCalled();
-  });
-
-  it("drains work requested by a new run after the previous pull finishes", async () => {
-    const pulled = createDeferred<void>();
-    const onPull = vi.fn(async () => {}).mockImplementationOnce(() => pulled.promise);
-    const { autoLoop, sessions, onPush } = createLoop({ onPull });
-    await autoLoop.startAutoSync();
-    const oldSync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
-    autoLoop.stopAutoSync();
-    await autoLoop.startAutoSync();
-    const newSync = autoLoop.syncNow();
-    pulled.resolve();
-
-    expect(await oldSync).toBe(false);
-    expect(await newSync).toBe(true);
-    expect(onPull).toHaveBeenCalledTimes(2);
-    expect(onPull).toHaveBeenLastCalledWith(sessions[1]);
-    expect(onPush).toHaveBeenCalledExactlyOnceWith(sessions[1]);
   });
 
   it("invalidates callbacks before closing a replaced session", async () => {

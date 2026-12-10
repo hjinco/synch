@@ -5,44 +5,6 @@ import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncRuntime pull-only", () => {
-  it.each(["success", "failure"])(
-    "excludes other sessions until a pull-only %s completes",
-    async (outcome) => {
-      const store = createTestSyncStore();
-      let finish!: () => void;
-      const pending = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      const onPull = vi.fn(async () => {
-        await pending;
-        if (outcome === "failure") throw new Error("pull failed");
-      });
-      const openSession = vi.fn(createRealtimeClient().openSession);
-      const autoLoop = createAutoLoop(store, { onPull, realtimeClient: { openSession } });
-      const pull = autoLoop.pullOnlyOnce();
-      const result = pull.catch((error: unknown) => error);
-      try {
-        await vi.waitFor(() => expect(onPull).toHaveBeenCalledTimes(1));
-        expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-        await expect(autoLoop.startAutoSync()).rejects.toThrow("pull-only session");
-        await expect(autoLoop.detachLocalVaultFromServer()).rejects.toThrow("pull-only session");
-        await expect(autoLoop.pullOnlyOnce()).rejects.toThrow("pull-only session");
-        expect(openSession).toHaveBeenCalledTimes(1);
-        finish();
-        if (outcome === "failure") expect(await result).toEqual(new Error("pull failed"));
-        else expect(await result).toBeUndefined();
-        expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-        expect(await autoLoop.startAutoSync()).toBe(true);
-        expect(openSession).toHaveBeenCalledTimes(2);
-      } finally {
-        finish();
-        await result;
-        autoLoop.stopAutoSync();
-        await store.close();
-      }
-    },
-  );
-
   it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
     await store.setCursor(4);
 

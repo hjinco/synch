@@ -12,7 +12,7 @@ import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncRuntime retry flow", () => {
-  it.for(["close", "error then close"])("reconnects once after %s", async (reason, { sync }) => {
+  it("fires the JS reconnect timer once after a connection error and close", async ({ sync }) => {
     useTestTimers();
 
     const states: string[] = [];
@@ -29,9 +29,7 @@ describe("SyncRuntime retry flow", () => {
     await autoLoop.startAutoSync();
     expect(sync.callbacks).toHaveLength(1);
 
-    if (reason === "error then close") {
-      sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
-    }
+    sync.callbacks[0]?.onError(new SyncRealtimeConnectionError("sync websocket connection failed"));
     sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
     expect(onError).not.toHaveBeenCalled();
     expect(states).toContain("reconnecting");
@@ -121,72 +119,6 @@ describe("SyncRuntime retry flow", () => {
       await store.close();
     },
   );
-
-  it.for(["offline", "closed request"])("retries a failed push after %s", async (reason, { sync }) => {
-    const closed = reason === "closed request";
-    useTestTimers();
-    const onPush = vi
-      .fn()
-      .mockRejectedValueOnce(closed ? new SyncRealtimeConnectionError("closed") : new Error("offline"))
-      .mockResolvedValue(undefined);
-
-    const onError = vi.fn();
-    const onIdle = vi.fn();
-    const autoLoop = sync.create({
-      onPush,
-      pushDebounceMs: 100,
-      syncRetryBaseDelayMs: 1_000,
-      syncRetryMaxDelayMs: 1_000,
-      onError,
-      onIdle,
-    });
-
-    await autoLoop.startAutoSync();
-    onIdle.mockClear();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(onPush).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(closed ? 0 : 1);
-    expect(onIdle).toHaveBeenCalledTimes(0);
-
-    await vi.advanceTimersByTimeAsync(999);
-
-    expect(onPush).toHaveBeenCalledTimes(1);
-
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(onPush).toHaveBeenCalledTimes(2);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
-    expect(onIdle).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps pending remote changes queued when realtime reconnect blocks sync", async ({ sync }) => {
-    useTestTimers();
-
-    const openSession = vi.fn(sync.realtimeClient.openSession)
-      .mockRejectedValue(new Error("offline"));
-    const autoLoop = sync.create({
-      realtimeClient: { openSession },
-      pushDebounceMs: 100,
-      reconnectDelayMs: 3_000,
-    });
-
-    await autoLoop.startAutoSync();
-    await autoLoop.syncNow();
-    autoLoop.notifyLocalChange();
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(sync.onPush).toHaveBeenCalledTimes(0);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
-    openSession.mockImplementation(sync.realtimeClient.openSession);
-    await vi.advanceTimersByTimeAsync(3_000);
-
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe("server pause terminal handling", () => {

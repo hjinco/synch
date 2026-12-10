@@ -1,0 +1,109 @@
+use super::*;
+use crate::{SessionHost, scheduler::connection::Host};
+
+type Socket = Rc<replica::Server>;
+impl Device {
+    pub(super) fn record_work(&self, work: &str, socket: &Socket) {
+        assert!(Rc::ptr_eq(socket, &self.engine.links.session().unwrap()));
+        self.live.events.borrow_mut().push(work.into());
+    }
+
+    // Tests drive the ready callback explicitly so they can suspend the handshake.
+    // JavaScript also tests reentrant callbacks while the handshake still owns the socket.
+    pub(super) async fn finish_connection(&self) -> Result<()> {
+        if self.live.ready.take() {
+            self.engine.core.connected(self).await?;
+        }
+        Ok(())
+    }
+    pub(super) async fn fire_reconnect(&self) {
+        assert_eq!(self.live.reconnect.take(), Some(500.));
+        self.engine.tick(self, Timer::Reconnect).await.unwrap();
+        self.finish_connection().await.unwrap();
+    }
+}
+impl SessionHost<Socket> for Device {
+    fn invalid(message: &'static str) -> String {
+        message.into()
+    }
+    fn cancel_history(&self) {}
+    fn cancel_replica(&self) {}
+}
+impl Host for Device {
+    type Error = String;
+    type Socket = Socket;
+    type Credentials = ();
+    async fn credentials(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn cursor(&self, _: &()) -> Result<u64> {
+        Ok(self.cursor())
+    }
+    async fn open(&self, _: (), cursor: u64) -> Result<Socket> {
+        assert_eq!(cursor, self.cursor());
+        self.live.opens.set(self.live.opens.get() + 1);
+        if self.live.offline.get() {
+            return Err("offline".into());
+        }
+        let socket = replica::Server::at_cursor(self.remote.cursor.get());
+        self.live.last_socket.replace(Some(socket.clone()));
+        Ok(socket)
+    }
+    fn abort(&self) {}
+    fn mismatch(&self, _: &str) -> String {
+        "history".into()
+    }
+    fn state(&self, name: &str) -> Result<()> {
+        self.live.events.borrow_mut().push(name.into());
+        Ok(())
+    }
+    fn retrying(&self) -> bool {
+        self.armed(Timer::Reconnect)
+    }
+    fn delays(&self) -> (f64, f64) {
+        (500., 30000.)
+    }
+    fn retry(&self, delay: f64) {
+        self.timer(Timer::Reconnect, Some(delay))
+    }
+    fn cancel_retry(&self) {
+        self.timer(Timer::Reconnect, None)
+    }
+    fn storage(&self, _: Option<&Socket>) -> Result<()> {
+        Ok(())
+    }
+    fn availability(&self, _: bool) -> Result<()> {
+        Ok(())
+    }
+    fn reset_presence(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn unblock(&self, _: &Socket) -> Result<bool> {
+        self.live.initializing.wait().await;
+        if self.live.fail_unblock.take() {
+            return Err("unblock failed".into());
+        }
+        let count = push::blocked::unblock(
+            &self.engine.coordinator().unwrap(),
+            self.disk(),
+            self.disk().tables(),
+            self.live.limit.get().unwrap_or(1_000_000),
+        )
+        .await?;
+        if count > 0 {
+            self.live.unblock.wait().await;
+            self.live.events.borrow_mut().push("unblocked".into());
+        }
+        Ok(count > 0)
+    }
+    async fn newly_included(&self) -> Result<bool> {
+        Ok(false)
+    }
+    fn scheduled(&self) -> Result<()> {
+        self.engine.core.scheduled(self)
+    }
+    fn ready(&self) -> Result<()> {
+        self.live.ready.set(true);
+        Ok(())
+    }
+}
