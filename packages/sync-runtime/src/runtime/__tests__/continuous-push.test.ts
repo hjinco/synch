@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -42,6 +41,7 @@ describe("continuous push", () => {
     const end = Number.MAX_SAFE_INTEGER;
     await store.setCursor(end - 3);
     let cursor = end - 3;
+    const completed = vi.fn();
     const batches: string[][] = [];
     session.commitMutations = async mutations => {
       batches.push(mutations.map(m => m.entryId));
@@ -54,7 +54,7 @@ describe("continuous push", () => {
     const errors: unknown[] = [];
     const loop = createAutoLoop(store, {
       realtimeClient: createRealtimeClient(undefined, next => { next.commitMutations = session.commitMutations; }, end - 3),
-      pushDeps: { ...deps, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } },
+      pushDeps: { ...deps, onFileSyncCompleted: completed, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } },
       onError: error => { errors.push(error); },
     });
     try {
@@ -63,6 +63,10 @@ describe("continuous push", () => {
       expect(errors).toEqual([]);
       expect(batches.some(batch => batch.length > 1)).toBe(true);
       expect(batches.flat().sort()).toEqual(["entry-0", "entry-1", "entry-2"]);
+      expect(completed).toHaveBeenCalledTimes(3);
+      for (let i = 0; i < 3; i++) {
+        expect(completed).toHaveBeenCalledWith({ operation: "upsert", path: `file-${i}.md`, revision: 1 });
+      }
       expect(await store.listDirtyEntries()).toEqual([]);
       expect(await store.getCursor()).toBe(end);
     } finally {
@@ -96,44 +100,6 @@ describe("continuous push", () => {
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
     } finally {
       await loop.dispose();
-      await deps.contentRuntime.dispose();
-      await store.close();
-    }
-  });
-
-  it("limits concurrent host uploads and reports each completion through Wasm", async () => {
-    const { store, session, deps } = await fixture(13);
-    const release = createDeferred();
-    const completed = vi.fn();
-    let active = 0;
-    let peak = 0;
-    const uploadBlob = vi.fn(async () => {
-      peak = Math.max(peak, ++active);
-      await release.promise;
-      active--;
-    });
-    const loop = createAutoLoop(store, {
-      realtimeClient: createRealtimeClient(undefined, next => { next.commitMutations = session.commitMutations; }),
-      pushDeps: { ...deps, blobClient: { uploadBlob }, onFileSyncCompleted: completed },
-    });
-    let drain: Promise<void> | undefined;
-    try {
-      await loop.startAutoSync();
-      drain = pushNow(loop);
-      await vi.waitFor(() => expect(uploadBlob).toHaveBeenCalledTimes(8));
-      expect(completed).not.toHaveBeenCalled();
-      release.resolve();
-      await drain;
-      expect(peak).toBe(8);
-      expect(uploadBlob).toHaveBeenCalledTimes(13);
-      expect(completed).toHaveBeenCalledTimes(13);
-      for (let i = 0; i < 13; i++) {
-        expect(completed).toHaveBeenCalledWith({ operation: "upsert", path: `file-${i}.md`, revision: 1 });
-      }
-    } finally {
-      release.resolve();
-      loop.stopAutoSync();
-      await drain;
       await deps.contentRuntime.dispose();
       await store.close();
     }

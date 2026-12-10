@@ -399,3 +399,79 @@ fn queued_scan_retries_interrupted_recovery_before_listing_files() {
         assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
     });
 }
+
+#[test]
+fn reattachment_during_scan_or_authorization_stops_both_directions_before_network_io() {
+    for push in [false, true] {
+        for scanning in [false, true] {
+            crate::test_support::run_ready(async {
+                let (a, b) = pair();
+                if push {
+                    a.edit("local.md", "local").await;
+                } else {
+                    b.edit("remote.md", "remote").await;
+                    b.push().await.unwrap();
+                }
+                let gate = if scanning {
+                    a.disk().put("scan.md", "scan");
+                    a.select(selection::DeviceRules::WithoutPdf);
+                    &a.disk().scan_read
+                } else {
+                    &a.vault.authorizing
+                };
+                let run = async || {
+                    if push {
+                        a.push().await.map(drop)
+                    } else {
+                        a.pull(PullMode::Scheduled).await
+                    }
+                };
+                let uploads = a.remote.uploads.get();
+                gate.close();
+                let mut work = Box::pin(run());
+                assert!(work.as_mut().now_or_never().is_none());
+                reattach(&a);
+                gate.open();
+                assert_eq!(work.await.unwrap_err(), "store changed");
+                assert!(a.vault.requests.borrow().is_empty());
+                assert_eq!(a.remote.uploads.get(), uploads);
+                assert_eq!(a.cursor(), 0);
+
+                run().await.unwrap();
+                if push {
+                    b.pull(PullMode::Scheduled).await.unwrap();
+                    assert_eq!(b.disk().text("local.md").as_deref(), Some("local"));
+                } else {
+                    assert_eq!(a.disk().text("remote.md").as_deref(), Some("remote"));
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn shutdown_waits_for_an_admitted_scan_to_commit_before_releasing_content() {
+    use operations::LocalHost;
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.disk().put("note.md", "pending");
+        a.disk().scan_read.close();
+        let mut scan = Box::pin((&a).queue_scan().unwrap());
+        assert!(scan.as_mut().now_or_never().is_none());
+        let released = Cell::new(false);
+        let mut shutdown = Box::pin(a.engine.core.shutdown(
+            || async { Ok::<_, String>(()) },
+            async || {
+                released.set(true);
+                Ok(())
+            },
+        ));
+        assert!(shutdown.as_mut().now_or_never().is_none());
+        assert!(!released.get());
+        a.disk().scan_read.open();
+        assert_eq!(scan.await.unwrap().files_queued_for_upsert, 1);
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+        shutdown.await.unwrap();
+        assert!(released.get());
+    });
+}

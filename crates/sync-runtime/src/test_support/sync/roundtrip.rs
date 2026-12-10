@@ -38,6 +38,7 @@ pub(super) struct Remote {
     blobs: Rc<RefCell<HashMap<String, Vec<u8>>>>,
     entries: RefCell<HashMap<String, State>>,
     receipts: RefCell<HashMap<String, (Value, Value)>>,
+    commit_order: RefCell<Vec<String>>,
     // Check each attempted base, including rejected requests and duplicate sends.
     expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
     cursor: Cell<u64>,
@@ -80,6 +81,7 @@ impl Remote {
     }
     fn commit(&self, row: Value) -> Value {
         let id = row["entryId"].as_str().unwrap();
+        self.commit_order.borrow_mut().push(id.into());
         let mutation = row["mutationId"].as_str().unwrap();
         let received = row["baseRevision"].as_u64().unwrap();
         if let Some(expected) = self.expected_bases.borrow_mut().get_mut(id) {
@@ -182,7 +184,15 @@ impl Device {
         Self::with_budget(name, remote, None)
     }
     fn with_budget(name: &'static str, remote: &Rc<Remote>, limit: Option<f64>) -> Self {
-        let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
+        Self::with_key(name, remote, limit, [7; 32])
+    }
+    fn with_key(
+        name: &'static str,
+        remote: &Rc<Remote>,
+        limit: Option<f64>,
+        key: [u8; 32],
+    ) -> Self {
+        let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(key.to_vec()));
         let engine = Rc::new(SyncRuntime::default());
         let mut vault = Vault::live(vec![], &[]);
         if let Some(bytes) = limit {
@@ -265,7 +275,10 @@ impl Device {
                 priority,
                 None,
                 || Ok(()),
-                async || Ok(VAULT_ID.into()),
+                async || {
+                    self.vault.authorizing.wait().await;
+                    Ok(VAULT_ID.into())
+                },
                 |_, state, _, vault| {
                     Ok(upload::Session {
                         device: self,

@@ -113,3 +113,56 @@ fn diagnostic_errors_release_slots_and_preserve_request_errors() {
     }
     assert_eq!(driver.close().now_or_never(), Some(()));
 }
+
+#[test]
+fn uploads_fill_eight_slots_and_admit_one_waiter_per_completion() {
+    let runtime = Runtime::default();
+    let driver = Driver::new(runtime.clone());
+    let log = Log::default();
+    let mut uploads = Vec::new();
+    for _ in 0..13 {
+        let mut upload = Box::pin(driver.upload(log.clone(), 1., async { Ok(()) }));
+        assert!(upload.as_mut().now_or_never().is_none());
+        uploads.push(upload);
+    }
+    assert!(log.ends.borrow().is_empty());
+    for (index, upload) in uploads.into_iter().enumerate() {
+        assert_eq!(runtime.scheduled(), (13 - index).min(8));
+        runtime.complete_one();
+        assert_eq!(upload.now_or_never(), Some(Ok(Uploaded::Ready)));
+    }
+    assert_eq!(*log.ends.borrow(), [true; 13]);
+    assert_eq!(runtime.scheduled(), 0);
+}
+
+#[test]
+fn only_congestion_delays_the_ninth_download_until_active_work_drops_below_four() {
+    for (error, remaining) in [("503", 3), ("ETIMEDOUT", 3), ("invalid response", 7)] {
+        let runtime = Runtime::default();
+        let driver = Driver::new(runtime.clone());
+        let mut downloads = Vec::new();
+        for index in 0..9 {
+            let mut download = Box::pin(driver.download(Log::default(), async move {
+                if index == 0 {
+                    Err(error)
+                } else {
+                    Ok(vec![index])
+                }
+            }));
+            assert!(download.as_mut().now_or_never().is_none());
+            downloads.push(download);
+        }
+        assert_eq!(runtime.scheduled(), 8);
+        runtime.complete_one();
+        assert_eq!(downloads.remove(0).now_or_never(), Some(Err(error)));
+        for active in (remaining + 1..=7).rev() {
+            assert_eq!(runtime.scheduled(), active);
+            runtime.complete_one();
+        }
+        assert_eq!(runtime.scheduled(), remaining + 1);
+        runtime.drain();
+        for (i, download) in downloads.into_iter().enumerate() {
+            assert_eq!(download.now_or_never(), Some(Ok(vec![i as u8 + 1])));
+        }
+    }
+}

@@ -317,3 +317,41 @@ fn changed_rules_preserve_the_server_ack_and_rebase_a_newer_edit_before_retry() 
         assert!(a.copies().is_empty());
     });
 }
+
+#[test]
+fn overlapping_stale_deletes_keep_each_vaults_key_and_store() {
+    crate::test_support::run_ready(async {
+        // Reuse device names, paths and entry IDs across two independently encrypted vaults.
+        let prepare = async |key| {
+            let remote = Rc::new(Remote::default());
+            let a = Device::with_key("a", &remote, None, key);
+            let b = Device::with_key("b", &remote, None, key);
+            a.publish("note.md", "base").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let id = a.entry_id("note.md").await;
+            a.remove("note.md").await;
+            b.remove("note.md").await;
+            b.push().await.unwrap();
+            (a, id)
+        };
+        let (first, first_id) = prepare([7; 32]).await;
+        let (second, second_id) = prepare([8; 32]).await;
+        assert_eq!(first_id, second_id);
+        let recover = async |device: &Device| {
+            let stale = device.push().await.unwrap().stale_mutations;
+            assert_eq!(stale.len(), 1);
+            device
+                .pull(PullMode::Recover(vec![stale[0].entry_id.clone()]))
+                .await
+                .unwrap();
+            assert!(device.vault.mutations().await.unwrap().is_empty());
+        };
+        first.commit_reply().close();
+        let mut pending = Box::pin(recover(&first));
+        assert!(pending.as_mut().now_or_never().is_none());
+        recover(&second).await;
+        assert_eq!(first.vault.mutations().await.unwrap().len(), 1);
+        first.commit_reply().open();
+        pending.await;
+    });
+}

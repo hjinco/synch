@@ -3,7 +3,7 @@ import { describe, expect, vi } from "vitest";
 import { it } from "./helpers";
 
 describe("SyncRuntime local changes", () => {
-  it("receives realtime cursor and storage updates while file sync is deferred", async ({ sync }) => {
+  it("forwards storage updates and the deferred-work notice to the host", async ({ sync }) => {
     const onStorageStatusChange = vi.fn();
 
     const onSyncDeferred = vi.fn();
@@ -11,22 +11,11 @@ describe("SyncRuntime local changes", () => {
 
     autoLoop.setStorageStatusWatching(true);
     await autoLoop.startAutoSync();
+    sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
     autoLoop.notifyLocalChange();
     expect(onSyncDeferred).toHaveBeenCalledOnce();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-    sync.callbacks[0]?.onCursorAdvanced(2);
-    sync.callbacks[0]?.onStorageStatusUpdated({ storageUsedBytes: 123, storageLimitBytes: 456 });
-    await Promise.resolve();
-
-    expect(sync.onPull).not.toHaveBeenCalled();
-    expect(sync.onPush).not.toHaveBeenCalled();
     // The negotiated policy wins over a stale limit in a usage update.
     expect(onStorageStatusChange).toHaveBeenLastCalledWith({ storageUsedBytes: 123, storageLimitBytes: 100_000_000 });
-
-    await autoLoop.syncNow();
-
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 });
 

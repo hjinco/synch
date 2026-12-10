@@ -45,6 +45,7 @@ struct Vault {
     remote: Option<std::rc::Rc<roundtrip::Remote>>,
     pages: RefCell<VecDeque<Result<Page>>>,
     requests: RefCell<Vec<Value>>,
+    authorizing: Gate,
     targeted: Gate,
     cursor: Cell<u64>,
     checkpoints: RefCell<Vec<u64>>,
@@ -267,6 +268,7 @@ impl Store for Vault {
 }
 impl Listing for Vault {
     async fn authorize(&self) -> Result<()> {
+        self.authorizing.wait().await;
         Ok(())
     }
     async fn list(&self, r: &Request) -> Result<Page> {

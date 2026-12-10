@@ -184,3 +184,27 @@ fn quota_stops_once_and_leaves_the_whole_batch_ready_for_restart() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn paused_upload_from_a_retired_session_cannot_stop_the_restarted_sync() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.start_connected().await.unwrap();
+        a.edit(PATH, "pending").await;
+        a.remote.upload_gate.close();
+        let mut old = Box::pin(a.engine.core.sync_now(&a));
+        assert!(old.as_mut().now_or_never().is_none());
+        assert_eq!(a.remote.uploads.get(), 1);
+        a.engine.stop(&a, false).unwrap();
+        a.engine.start(&a).await.unwrap();
+        a.live.fail_upload.set(Some("paused"));
+        a.remote.upload_gate.open();
+        assert!(!old.await.unwrap());
+        assert!(a.live.fail_upload.get().is_none());
+        assert!(a.live.errors.borrow().is_empty());
+        assert!(!a.live.events.borrow().iter().any(|e| e == "sync_paused"));
+        assert!(a.engine.core.sync_now(&a).await.unwrap());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
+    });
+}

@@ -116,7 +116,7 @@ impl Transport for Host {
             _ => panic!("unexpected request {kind:?}"),
         };
         self.reply.wait().await;
-        if self.reject.get() {
+        if self.reject.get() && matches!(kind, Request::Restore | Request::RestoreMany) {
             return Err("transport failed".into());
         }
         Ok(reply)
@@ -243,6 +243,20 @@ fn ambiguous_single_confirmation_recovers_once_without_resubmitting() {
 }
 
 #[test]
+fn rejected_restore_transport_never_resubmits_or_starts_a_recovery_pull() {
+    let host = Host::default();
+    host.reject.set(true);
+    let result = scope()
+        .restore_deleted(&host, &host, vec![entry("a")])
+        .now_or_never()
+        .unwrap();
+    assert_eq!(result.err().as_deref(), Some("transport failed"));
+    assert_eq!(host.submissions.get(), 1);
+    assert_eq!(host.recoveries.get(), 0);
+    assert_eq!(host.pulls.get(), 0);
+}
+
+#[test]
 fn partial_batch_pulls_once_and_keeps_local_and_remote_failures() {
     let host = Host::default();
     host.replies.replace(Some(vec![
@@ -258,6 +272,13 @@ fn partial_batch_pulls_once_and_keeps_local_and_remote_failures() {
         .now_or_never()
         .unwrap()
         .unwrap();
+    let submitted = host.submitted.borrow();
+    assert_eq!(submitted.len(), 2);
+    for (row, id) in submitted.iter().zip(["a", "b"]) {
+        assert_eq!(row["entryId"], id);
+        assert_eq!(row["baseRevision"], 3);
+        assert_eq!(row["blobId"], "blob");
+    }
     assert_eq!(
         serde_json::to_value(result).unwrap(),
         serde_json::json!({"restored":1,"failures":[{"entryId":"dirty","message":"Sync local changes before restoring this deleted file."},{"entryId":"b","message":"conflict"}]})

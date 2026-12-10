@@ -252,6 +252,9 @@ fn periodic_work_waits_for_manual_sync_and_waiters_join_without_repeating_it() {
     assert_eq!(io.calls.take(), ["deferred"]);
     assert!(!ops.sync_busy());
     assert!(!io.armed(Timer::Push));
+    run(ops.request_pull(&io));
+    assert_eq!(io.calls.take(), ["deferred"]);
+    assert!(!ops.sync_busy());
     io.push.close();
     let mut sync = std::pin::pin!(ops.sync_now(&io));
     assert!(sync.as_mut().now_or_never().is_none());

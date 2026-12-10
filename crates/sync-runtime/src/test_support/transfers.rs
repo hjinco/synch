@@ -7,6 +7,17 @@ use std::{cell::RefCell, rc::Rc};
 pub(crate) struct Runtime(Rc<RefCell<VecDeque<LocalBoxFuture<'static, ()>>>>);
 
 impl Runtime {
+    pub(crate) fn scheduled(&self) -> usize {
+        self.0.borrow().len()
+    }
+    // Finish one request and its deferred release before running other admitted jobs.
+    pub(crate) fn complete_one(&self) {
+        self.tick();
+        let release = self.0.borrow_mut().pop_back().expect("scheduled release");
+        release
+            .now_or_never()
+            .expect("release completes in one turn");
+    }
     pub(crate) fn tick(&self) {
         let task = self.0.borrow_mut().pop_front().expect("scheduled task");
         task.now_or_never()
@@ -38,8 +49,8 @@ impl Host for Runtime {
     fn closed() -> Self::Error {
         "closed"
     }
-    fn congested(_: &Self::Error) -> bool {
-        false
+    fn congested(error: &Self::Error) -> bool {
+        crate::transfer::congested(error.parse().ok(), None, Some(error))
     }
     async fn begin(log: &Log, _: &str) -> Result<(), Self::Error> {
         if log.fail_begin { Err("begin") } else { Ok(()) }

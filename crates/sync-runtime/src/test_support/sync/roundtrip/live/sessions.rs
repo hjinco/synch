@@ -693,6 +693,7 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             // The ordinary pull is caught up but the delete still has an older base.
             b.vault.cursor.set(a.cursor());
             b.start_connected().await.unwrap();
+            b.remote.commit_order.borrow_mut().clear();
             b.vault.targeted.close();
             let mut push = Box::pin(b.engine.core.push_due(&b));
             assert!(push.as_mut().now_or_never().is_none());
@@ -726,6 +727,10 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
             assert_eq!(b.disk().state(&owner)["dirty"], pending_owner);
             assert_eq!(b.cursor(), cursor);
             b.retry_after(1000.).await;
+            assert_eq!(
+                *b.remote.commit_order.borrow(),
+                [&old, &owner, &old].map(String::as_str)
+            );
             assert!(b.vault.mutations().await.unwrap().is_empty());
             assert_eq!(b.disk().writes.borrow().len(), writes);
             assert_eq!(b.disk().text(path).as_deref(), Some("owner"));

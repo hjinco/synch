@@ -1,4 +1,3 @@
-import { scriptedEvents } from "../test-support/remote/realtime-session";
 import { createSyncRuntime } from "./host";
 import { testPlatform } from "../test-support/platform";
 import { SyncBlobClient } from "../remote/transfer/blob-client";
@@ -136,7 +135,7 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it.for(["pull", "push"] as const)("rejects a store switch while preparing %s and releases progress", async (kind, { store }) => {
+  it("refreshes host progress when a scan callback switches stores during pull", async ({ store }) => {
     const replacement = createTestSyncStore();
     const session = singlePageSession(0, []);
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
@@ -152,14 +151,9 @@ describe("SyncRuntime", () => {
     try {
       await syncRuntime.startAutoSync();
       syncRuntime.invalidateDeviceFileRules();
-      if (kind === "pull") {
-        expect(await syncRuntime.syncNow()).toBe(false);
-      } else {
-        syncRuntime.notifyLocalChange();
-        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
-      }
+      expect(await syncRuntime.syncNow()).toBe(false);
       expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
-        new Error(`Sync store changed during ${kind}.`), "auto_sync",
+        new Error("Sync store changed during pull."), "auto_sync",
       );
       expect(setSyncProgress).toHaveBeenLastCalledWith(await replacement.countSyncProgress());
       expect(await syncRuntime.syncNow()).toBe(true);
@@ -171,11 +165,8 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it.for(["push", "pull"] as const)("rejects a reattached store during %s authorization", async (kind, { store }) => {
+  it("reports a store reattached by the JS push token callback", async ({ store }) => {
     const session = singlePageSession(0, []);
-    const events = scriptedEvents();
-    const transport = session.transport.bind(session);
-    session.transport = () => events.bind(transport());
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
     const list = vi.spyOn(session, "listEntryStates");
     const commit = vi.spyOn(session, "commitMutations");
@@ -191,15 +182,10 @@ describe("SyncRuntime", () => {
         syncRuntime.setStore(store);
         return createToken();
       });
-      if (kind === "push") {
-        syncRuntime.notifyLocalChange();
-        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
-      } else {
-        events.callbacks.onCursorAdvanced(1);
-        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
-      }
+      syncRuntime.notifyLocalChange();
+      await syncRuntime.flushDebouncedPushAndWaitForInFlight();
       expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
-        new Error("Sync store changed during " + kind + "."), "auto_sync",
+        new Error("Sync store changed during push."), "auto_sync",
       );
       expect(list).not.toHaveBeenCalled();
       expect(commit).not.toHaveBeenCalled();
@@ -242,33 +228,6 @@ describe("SyncRuntime", () => {
       }
     },
   );
-
-  it("waits for a pending scan before releasing content", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("a.md", "hello");
-    const started = createDeferred();
-    const resume = createDeferred();
-    const list = vault.listFiles.bind(vault);
-    vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
-      started.resolve();
-      await resume.promise;
-      return list();
-    });
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    const scan = syncRuntime.reconcileOnce();
-    await started.promise;
-    const closing = syncRuntime.dispose();
-    expect(syncRuntime.dispose()).toBe(closing);
-    const finished = vi.fn();
-    void closing.then(finished);
-    await nextTask();
-    expect(finished).not.toHaveBeenCalled();
-    resume.resolve();
-    expect((await scan).filesQueuedForUpsert).toBe(1);
-    await closing;
-    expect(finished).toHaveBeenCalledOnce();
-  });
 
   it("serializes watcher reads, skips stale events and schedules only recorded changes", async ({ store }) => {
     const notify = vi.fn();
@@ -618,7 +577,3 @@ describe("SyncRuntime", () => {
     }
   });
 });
-
-async function nextTask(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}

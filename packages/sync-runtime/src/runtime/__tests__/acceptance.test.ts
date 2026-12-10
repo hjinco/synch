@@ -1,9 +1,6 @@
 import { expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { createDeferred } from "../../test-support/clock/deferred";
-import { queueMutation, queueNewFile, syncedEntry } from "../../test-support/fixtures/sync";
-import { createRecorder } from "./event-helpers";
-import { webCryptoHost } from "../../crypto/web-crypto";
+import { queueNewFile } from "../../test-support/fixtures/sync";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
 import { createPushSession } from "./helpers";
@@ -30,52 +27,4 @@ it("passes the cached bytes to the transaction without serializing the file", as
   expect(uploaded).toBeDefined();
   expect(written).toEqual([uploaded]);
   expect(written[0]).toBe(uploaded);
-});
-
-it("joins concurrent rebases before reporting the original error and releasing the entry lock", async ({ store, onTestFinished }) => {
-  const ids = ["a", "b"];
-  async function queue(version: string) {
-    for (const entryId of ids) await queueMutation(store, {
-      entryId, mutationId: version + entryId, path: entryId + ".md", op: "delete", blobId: null, hash: null,
-    });
-  }
-  await store.upsertEntry(syncedEntry({ entryId: "a", path: "a.md", blobId: "base", hash: "base" }));
-  await queue("sent");
-  const failure = new Error("authentication failed");
-  const gate = createDeferred();
-  const started = createDeferred();
-  const events: string[] = [];
-  let rebasing = false;
-  // Rust opens the metadata during the rebase. Its authenticated data names the entry.
-  const open = webCryptoHost.open.bind(webCryptoHost);
-  const spy = vi.spyOn(webCryptoHost, "open").mockImplementation(async (key, nonce, aad, sealed, start) => {
-    const [format, , entryId] = new TextDecoder().decode(aad).split("\n");
-    if (rebasing && format === "synch.sync-metadata") {
-      if (entryId === "a") throw failure;
-      started.resolve();
-      await gate.promise;
-      events.push("decrypted");
-    }
-    return open(key, nonce, aad, sealed, start);
-  });
-  onTestFinished(() => { gate.resolve(); spy.mockRestore(); });
-  const transact = store.transactEntries.bind(store);
-  const commits: unknown[] = [];
-  vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) => {
-    if (reads.op === "commitPush") commits.push(reads);
-    return transact(reads, decide);
-  });
-  const session = createPushSession(async ({ entryId }) => {
-    await queue("edit");
-    rebasing = true;
-    return { entryId, revision: 1, cursor: 1 };
-  });
-  const syncing = syncOnce(store, createVaultAdapter(), {}, session);
-  await started.promise;
-  const next = createRecorder(store).delete("a.md").then(() => { events.push("unlocked"); });
-  gate.resolve();
-  const [{ errors }] = await Promise.all([syncing, next]);
-  expect(errors[0]).toBe(failure);
-  expect(events).toEqual(["decrypted", "unlocked"]);
-  expect(commits).toEqual([]);
 });

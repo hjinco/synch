@@ -18,14 +18,12 @@ function createLoop(overrides: LoopOptions = {}) {
   const onPush = vi.fn(async () => {});
   const onError = vi.fn();
   const onTerminalStop = vi.fn();
-  const onStorageQuotaExceeded = vi.fn();
   const autoLoop = createAutoLoop(store, {
     onPull,
     onPush,
     realtimeClient,
     onError,
     onTerminalStop,
-    onStorageQuotaExceeded,
     ...overrides,
   });
   cleanups.push(async () => {
@@ -34,8 +32,8 @@ function createLoop(overrides: LoopOptions = {}) {
     await store.close();
   });
   return {
-    store, autoLoop, callbacks, sessions, onPull,
-    onError, onTerminalStop, onStorageQuotaExceeded,
+    store, autoLoop, callbacks, sessions,
+    onError, onTerminalStop,
   };
 }
 
@@ -117,26 +115,5 @@ describe("SyncRuntime lifecycle", () => {
     expect(await sync).toBe(false);
     expect(onError).toHaveBeenCalledExactlyOnceWith(error);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_paused", error });
-  });
-
-  it("ignores a terminal JS rejection from a push before restart", async () => {
-    const pushed = createDeferred<void>();
-    const onPush = vi.fn(() => pushed.promise);
-    const context = createLoop({ onPush });
-    const { autoLoop } = context;
-    await autoLoop.startAutoSync();
-    const sync = autoLoop.syncNow();
-    await vi.waitFor(() => expect(onPush).toHaveBeenCalledTimes(1));
-    autoLoop.stopAutoSync();
-    await autoLoop.startAutoSync();
-
-    pushed.reject(new SyncRealtimeError("sync_paused", "old run paused"));
-    expect(await sync).toBe(false);
-
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-    expect(context.onError).not.toHaveBeenCalled();
-    expect(context.onTerminalStop).not.toHaveBeenCalled();
-    expect(context.onStorageQuotaExceeded).not.toHaveBeenCalled();
   });
 });

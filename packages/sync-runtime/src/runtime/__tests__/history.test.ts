@@ -39,10 +39,10 @@ function deletedHistory(...versions: EntryVersion[]) {
 }
 
 describe("Version history", () => {
-  it("passes a mixed restore batch through WASM and pulls confirmed changes once", async ({ store }) => {
+  it("returns local and server restore failures together through Wasm", async ({ store }) => {
     const good = await createEntryVersion({ entryId: "good" });
     const stale = await createEntryVersion({ entryId: "stale" });
-    const restoreEntryVersions = vi.fn(async () => ({
+    const restoreEntryVersions = async () => ({
       cursor: 4,
       results: [
         {
@@ -54,7 +54,7 @@ describe("Version history", () => {
           code: "stale_revision", message: "revision changed",
         },
       ],
-    }));
+    });
     const session = testSession({
       listEntryVersions: async ({ entryId }) => ({
         entryId,
@@ -75,22 +75,15 @@ describe("Version history", () => {
         { entryId: "stale", message: "revision changed" },
       ],
     });
-    expect(restoreEntryVersions).toHaveBeenCalledExactlyOnceWith([
-      expect.objectContaining({ entryId: "good", baseRevision: 3, blobId: "blob-old" }),
-      expect.objectContaining({ entryId: "stale", baseRevision: 3, blobId: "blob-old" }),
-    ]);
-    expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it("propagates transport errors without resubmitting the restore or starting a recovery pull", async ({ store }) => {
+  it("preserves the original JS restore transport error", async ({ store }) => {
     const version = await createEntryVersion({ entryId: "entry-deleted" });
     const error = new Error("Connection closed");
     const restoreEntryVersions = vi.fn().mockRejectedValue(error);
     const session = testSession({ listEntryVersions: deletedHistory(version), restoreEntryVersions });
     const service = createService(store, { session });
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).rejects.toBe(error);
-    expect(restoreEntryVersions).toHaveBeenCalledOnce();
-    expect(session.listEntryStates).not.toHaveBeenCalled();
   });
 
   it("recovers when a non-finite revision crosses the WASM boundary", async ({ store }) => {
@@ -121,37 +114,15 @@ describe("Version history", () => {
     expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it.for([
-    { error: Object.assign(new Error("busy"), { status: 503 }), reduced: true },
-    { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), reduced: true },
-    { error: new SyntaxError("bad response"), reduced: false },
-  ])("preserves the download error and adjusts admission for $error", async ({ error, reduced }, { store }) => {
+  it("preserves the JS download error even when inspecting its status throws", async ({ store }) => {
     await store.upsertEntry(activeEntry);
-    const version = await createEntryVersion();
-    const bytes = await (await encryptedBlobs({ "blob-old": "old body" })).downloadBlob("v", "blob-old");
-    const pending = Array.from({ length: 9 }, () => createDeferred<Uint8Array>());
-    let started = 0;
-    const service = createService(store, { blobClient: { downloadBlob: () => pending[started++]!.promise } });
-    const jobs = Array.from({ length: 9 }, () => service.previewEntryVersionForPath("Folder/active.md", version));
-    let completed = 0;
-    const results = Promise.allSettled(jobs.map(job => job.finally(() => { completed++; })));
-    try {
-      await vi.waitFor(() => expect(started).toBe(8));
-      pending[0]!.reject(error);
-      await expect(Promise.race(jobs)).rejects.toBe(error);
-      for (const job of pending.slice(1, 4)) job.resolve(bytes);
-      if (!reduced) await vi.waitFor(() => expect(started).toBe(9));
-      else {
-        // Four downloads remain active at the reduced limit.
-        await vi.waitFor(() => expect(completed).toBe(4));
-        expect(started).toBe(8);
-        pending[4]!.resolve(bytes);
-        await vi.waitFor(() => expect(started).toBe(9));
-      }
-    } finally {
-      for (const job of pending) job.resolve(bytes);
-      await results;
-    }
+    const error = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    Object.defineProperty(error, "status", { get() { throw new Error("unreadable status"); } });
+    const service = createService(store, {
+      blobClient: { downloadBlob: async () => { throw error; } },
+    });
+    await expect(service.previewEntryVersionForPath("Folder/active.md", await createEntryVersion()))
+      .rejects.toBe(error);
   });
 
   it("returns verified image bytes even when the extension differs", async ({ store }) => {

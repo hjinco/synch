@@ -2,7 +2,7 @@ import { pushNow } from "../../test-support/scheduler";
 import { onTestFinished } from "vitest";
 import { testPush, testScan, type PushDeps, type ScanDeps } from "../../test-support/operations";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { createToken, encryptTestMetadata, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
+import { createToken, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { SyncRealtimeError } from "../../remote/realtime/contracts";
 import { type CommitAcceptedResult, type CommitMutationPayload, type CommitMutationsResult, type SyncRealtimeSession } from "../../test-support/remote/session-contracts";
@@ -66,19 +66,11 @@ export function createPushSession(
   });
 }
 
-
 export const unusedBlobClient = {
   async uploadBlob(): Promise<void> {
     throw new Error("this test should not upload blobs");
   },
 };
-
-export function encryptMutationMetadata({
-  baseRevision,
-  ...file
-}: Omit<Parameters<typeof encryptTestMetadata>[0], "revision"> & { baseRevision: number }) {
-  return encryptTestMetadata({ ...file, revision: baseRevision + 1 });
-}
 
 export function metadataContextFromPayload(payload: CommitMutationPayload | undefined) {
   if (!payload) {
@@ -139,14 +131,6 @@ export function readFiles(files: Record<string, Uint8Array>) {
       return bytes;
     },
   };
-}
-
-export function staleRevision(expectedBaseRevision: number, receivedBaseRevision: number) {
-  return new SyncRealtimeError(
-    "stale_revision",
-    `expected base revision ${expectedBaseRevision} but received ${receivedBaseRevision}`,
-    { expectedBaseRevision, receivedBaseRevision },
-  );
 }
 
 const unusedFileReader = {
