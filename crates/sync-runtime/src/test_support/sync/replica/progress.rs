@@ -223,3 +223,24 @@ fn retired_transfer_cannot_report_as_or_finish_the_new_transfer() {
         ]
     );
 }
+
+#[test]
+fn counts_that_finish_after_shutdown_never_reach_the_application() {
+    let (device, _) = pair();
+    let engine = device.engine.clone();
+    let host = Reports::default();
+    host.gate.close();
+    let mut refresh = Box::pin(engine.refresh_progress(&host));
+    assert!(refresh.as_mut().now_or_never().is_none());
+    let transfers =
+        crate::transfer::Driver::new(crate::test_support::transfers::Runtime::default());
+    engine
+        .clone()
+        .shutdown(device, transfers, async || Ok(()))
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    host.gate.open();
+    refresh.now_or_never().unwrap().unwrap();
+    assert!(host.events.borrow().is_empty());
+}

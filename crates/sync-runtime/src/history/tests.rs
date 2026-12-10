@@ -49,6 +49,7 @@ fn history(id: &str, next: Option<Cursor>) -> Page {
 
 #[derive(Default)]
 struct Host {
+    lookup: crate::test_support::Gate,
     reply: crate::test_support::Gate,
     reject: Cell<bool>,
     cursors: RefCell<Vec<Option<String>>>,
@@ -342,6 +343,7 @@ fn preview_sniffs_only_supported_headers() {
 
 impl Local for Host {
     async fn entry(&self, path: &str) -> Result<Option<Active>, String> {
+        self.lookup.wait().await;
         Ok((path != "missing").then(|| Active {
             entry_id: path.to_owned(),
             revision: if path == "local" { 0 } else { 3 },
@@ -572,4 +574,30 @@ fn stale_trash_actions_do_not_open_a_session() {
         Some(crate::operations::SESSION_STORE_CHANGED)
     );
     assert_eq!(sessions.opened.get(), 0);
+}
+
+#[test]
+fn disposal_during_entry_lookup_rejects_history_before_opening_a_session() {
+    use crate::operations::FileHost;
+    let (device, _) = crate::test_support::sync::pair();
+    let sessions = &device;
+    let ops = sessions.operations();
+    let history = History::new(ops, Host::invalid);
+    let local = Host::default();
+    local.lookup.close();
+    let mut lookup = Box::pin(history.list_versions(&local, &sessions, "a".into(), None, 1));
+    assert!(lookup.as_mut().now_or_never().is_none());
+    ops.shutdown(|| async { Ok::<_, String>(()) }, async || Ok(()))
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    local.lookup.open();
+    assert!(
+        lookup
+            .now_or_never()
+            .unwrap()
+            .err()
+            .unwrap()
+            .contains("disposed")
+    );
 }

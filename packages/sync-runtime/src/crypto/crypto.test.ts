@@ -1,15 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  createSyncCryptoContext,
-  decryptSyncBlob,
-  decryptSyncMetadata,
-  encryptSyncBlob,
-  encryptSyncMetadata,
-} from "../test-support/crypto";
+import { createSyncCryptoContext } from "../test-support/crypto";
 
 const TEST_VAULT_KEY = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
-const WRONG_VAULT_KEY = new Uint8Array(Array.from({ length: 32 }, (_, index) => 255 - index));
 const TEST_METADATA_CONTEXT = {
   entryId: "entry-1",
   revision: 1,
@@ -21,35 +14,6 @@ const TEST_BLOB_CONTEXT = {
 };
 
 describe("sync crypto", () => {
-  it("round-trips encrypted metadata", async () => {
-    const encrypted = await encryptSyncMetadata(TEST_VAULT_KEY, {
-      path: "Folder/note.md",
-      hash: "hash-1",
-    }, TEST_METADATA_CONTEXT);
-
-    expect(encrypted).not.toContain("Folder/note.md");
-    await expect(decryptSyncMetadata(TEST_VAULT_KEY, encrypted, TEST_METADATA_CONTEXT)).resolves.toEqual({
-      path: "Folder/note.md",
-      hash: "hash-1",
-    });
-  });
-
-  it("round-trips encrypted binary blobs", async () => {
-    const plaintext = new Uint8Array([1, 2, 3, 4, 5, 6]);
-    const encrypted = await encryptSyncBlob(
-      TEST_VAULT_KEY,
-      plaintext,
-      TEST_BLOB_CONTEXT,
-    );
-
-    expect(new TextDecoder().decode(encrypted.slice(0, 4))).toBe("SYNB");
-    expect(encrypted[4]).toBe(2);
-    expect(() => JSON.parse(new TextDecoder().decode(encrypted))).toThrow();
-    await expect(
-      decryptSyncBlob(TEST_VAULT_KEY, encrypted, TEST_BLOB_CONTEXT),
-    ).resolves.toEqual(plaintext);
-  });
-
   it("reuses a vault-scoped crypto context across payload types", async () => {
     const context = createSyncCryptoContext(TEST_VAULT_KEY);
     const metadata = await context.encryptMetadata({
@@ -82,16 +46,5 @@ describe("sync crypto", () => {
     await expect(
       context.encryptBlob(new Uint8Array([2]), TEST_BLOB_CONTEXT),
     ).rejects.toMatchObject({ code: "disposed" });
-  });
-
-  it("rejects the wrong vault key", async () => {
-    const encrypted = await encryptSyncMetadata(TEST_VAULT_KEY, {
-      path: "Folder/secret.md",
-      hash: "hash-1",
-    }, TEST_METADATA_CONTEXT);
-
-    await expect(
-      decryptSyncMetadata(WRONG_VAULT_KEY, encrypted, TEST_METADATA_CONTEXT),
-    ).rejects.toThrow();
   });
 });

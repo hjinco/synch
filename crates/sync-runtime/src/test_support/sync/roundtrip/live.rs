@@ -2,6 +2,7 @@
 //! Tests fire scheduler timers explicitly so retries never depend on wall time.
 mod admission;
 mod connection;
+mod failures;
 mod sessions;
 use super::*;
 use crate::scheduler::{
@@ -17,9 +18,12 @@ const COMMIT_FAILED: &str = "commit failed";
 pub(super) struct Network {
     lifetimes: scheduler::connection::Lifetimes<Rc<replica::Server>, replica::NoAbort>,
     pub(super) limit: Cell<Option<u64>>,
+    fail_pull: Cell<Option<&'static str>>,
+    pub(super) quota_exceeded: Cell<bool>,
     pub(super) fail_upload: Cell<Option<&'static str>>,
     pub(super) fail_commit: Cell<bool>,
     pub(super) lose_reply: Cell<bool>,
+    callback: RefCell<Option<Callback>>,
     opens: Cell<usize>,
     offline: Cell<bool>,
     ready: Cell<bool>,
@@ -36,7 +40,19 @@ pub(super) struct Network {
     errors: RefCell<Vec<String>>,
 }
 
+struct Callback {
+    on: &'static str,
+    run: Box<dyn FnOnce()>,
+}
+
 impl Network {
+    fn callback(&self, name: &str) {
+        let callback = self.callback.borrow_mut().take_if(|c| c.on == name);
+        if let Some(callback) = callback {
+            (callback.run)();
+        }
+    }
+
     pub(super) fn notify_blocked(&self) -> Result<()> {
         self.notices.set(self.notices.get() + 1);
         if self.fail_notice.take() {
@@ -59,6 +75,32 @@ impl Network {
 }
 
 impl Device {
+    // Poll once inside the callback, just as a JS caller starts a promise.
+    // Finish after the callback returns so the original socket can be released.
+    fn during_callback<T: 'static>(
+        self: &Rc<Self>,
+        on: &'static str,
+        action: impl AsyncFnOnce(Rc<Self>) -> T + 'static,
+    ) -> impl Future<Output = T> {
+        let pending = Rc::new(RefCell::new(None));
+        let result = pending.clone();
+        let device = Rc::downgrade(self);
+        self.live.callback.replace(Some(Callback {
+            on,
+            run: Box::new(move || {
+                let mut work = Box::pin(action(device.upgrade().unwrap()));
+                let ready = work.as_mut().now_or_never();
+                result.replace(Some(async move {
+                    match ready {
+                        Some(value) => value,
+                        None => work.await,
+                    }
+                }));
+            }),
+        }));
+        async move { pending.take().expect("callback never ran").await }
+    }
+
     pub(super) async fn with_history<O>(
         &self,
         socket: &Rc<replica::Server>,
@@ -167,13 +209,15 @@ impl FailureHost<String> for Device {
     }
     fn surface(&self, error: &String) -> Result<()> {
         self.live.errors.borrow_mut().push(error.clone());
+        self.live.callback("error");
         Ok(())
     }
     fn stopped(&self, reason: Stopped<'_, String>) -> Result<()> {
-        let Stopped::Error(stop, _) = reason else {
-            unreachable!()
+        let name = match reason {
+            Stopped::Error(stop, _) => stop.name(),
+            Stopped::Quota => "storage_quota_exceeded",
         };
-        self.live.events.borrow_mut().push(stop.name().into());
+        self.live.events.borrow_mut().push(name.into());
         Ok(())
     }
     fn unavailable(&self, _: &String) -> Result<()> {
@@ -188,6 +232,9 @@ impl scheduler::Driver for Device {
     }
     async fn pull(&self, socket: &Self::Session) -> Result<()> {
         self.record_work("pull", socket);
+        if let Some(error) = self.live.fail_pull.take() {
+            return Err(error.into());
+        }
         self.pull(PullMode::Scheduled).await
     }
     async fn push(
@@ -201,7 +248,8 @@ impl scheduler::Driver for Device {
             .await
     }
     async fn quota(&self) -> Result<()> {
-        unreachable!()
+        self.live.events.borrow_mut().push("quota".into());
+        Ok(())
     }
     async fn base(&self, id: &str) -> Result<Option<u64>> {
         Ok(self.vault.dirty(id).await?.map(|m| m.base_revision))
@@ -219,6 +267,7 @@ impl scheduler::Driver for Device {
 impl scheduler::Runtime for Device {
     fn retry(&self, retry: scheduler::Retry) -> Result<()> {
         assert_eq!(self.timers().delay(Timer::SyncRetry), Some(retry.delay_ms));
+        self.live.callback("retry");
         Ok(())
     }
 }

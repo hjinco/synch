@@ -7,7 +7,15 @@ const REMOTE: &str = "Remote title\n\noriginal line\n";
 const MERGED: &str = "Remote title\n\nlocal line\n";
 
 async fn divergent(base: &str, local: &str, remote: &str) -> (Device, Device, String) {
-    let (a, b) = pair();
+    divergent_on(pair(), base, local, remote).await
+}
+
+async fn divergent_on(
+    (a, b): (Device, Device),
+    base: &str,
+    local: &str,
+    remote: &str,
+) -> (Device, Device, String) {
     a.edit(NOTE, base).await;
     a.push().await.unwrap();
     b.pull(PullMode::Scheduled).await.unwrap();
@@ -19,14 +27,22 @@ async fn divergent(base: &str, local: &str, remote: &str) -> (Device, Device, St
 }
 
 #[test]
-fn clean_merge_rebases_and_publishes_exact_utf8_bytes() {
+fn clean_merge_rebases_and_publishes_exact_utf8_bytes_under_a_one_byte_budget() {
     async {
         let base = "\u{feff}one\u{2028}two\u{2029}three\n";
         let local = "\u{feff}intro\none\u{2028}two\u{2029}three\n";
         let remote = "\u{feff}ONE\u{2028}two\u{2029}three\n";
         let merged = "\u{feff}intro\nONE\u{2028}two\u{2029}three\n";
-        let (a, b, id) = divergent(base, local, remote).await;
+        let remote_store = Rc::new(Remote::default());
+        let devices = (
+            Device::new("a", &remote_store),
+            Device::with_budget("b", &remote_store, Some(1.)),
+        );
+        let (a, b, id) = divergent_on(devices, base, local, remote).await;
+        b.vault.prefer_remote.set(true);
+        let reads = b.vault.policy_reads.get();
         b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.vault.policy_reads.get(), reads);
         assert_eq!(b.disk().text(NOTE).as_deref(), Some(merged));
         assert!(b.disk().conflicts.borrow().is_empty());
         let state = b.disk().state(&id);

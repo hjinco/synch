@@ -1,6 +1,6 @@
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
+import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
 import { decryptSyncBlob } from "../../test-support/crypto";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
@@ -9,29 +9,6 @@ import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession, pushAcrossReconnects, readFiles, TEST_VAULT_KEY } from "./helpers";
 
 describe("Push retry uploads", () => {
-  it("keeps the edit queued when disposal cancels an upload waiting for memory", async ({ store }) => {
-    const { bytes } = await arrangePendingUpsert(store);
-    const runtime = createTestContentRuntime({ maxBytesInFlight: 1 });
-    const getFileSize = vi.fn(async () => bytes.length);
-    const readBytes = vi.fn(async () => bytes);
-    const service = createPushService(store, {
-      contentRuntime: runtime,
-      fileReader: { getFileSize, readBytes },
-      blobClient: { uploadBlob: async () => {} },
-    });
-    const release = await holdFileRead(runtime);
-    try {
-      const push = service.pushNow(createPushSession(accept));
-      await vi.waitFor(() => expect(getFileSize).toHaveBeenCalled());
-      await runtime.dispose();
-      await expect(push).rejects.toThrow("budget was disposed");
-      expect(readBytes).not.toHaveBeenCalled();
-      expect(await store.getDirtyEntryMutation("entry-note")).toMatchObject({ mutationId: "mutation-note" });
-    } finally {
-      await release();
-    }
-  });
-
   it("passes retained ciphertext through Wasm across reconnects", async ({ store }) => {
     const { bytes, blobId } = await arrangePendingUpsert(store);
     const runtime = createTestContentRuntime({ maxBytesInFlight: 4096 });
@@ -49,21 +26,6 @@ describe("Push retry uploads", () => {
     if (!base) throw new Error("Missing merge base");
     expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[0]![2]);
     await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
-  });
-
-  it("releases the memory reservation after a failed upload so the retry can finish", async ({ store }) => {
-    const { bytes } = await arrangePendingUpsert(store);
-    const failure = new Error("upload failed");
-    const uploadBlob = vi.fn(async () => {}).mockRejectedValueOnce(failure);
-    const service = createPushService(store, {
-      contentRuntime: createTestContentRuntime({ maxBytesInFlight: 1 }),
-      fileReader: { readBytes: async () => bytes }, blobClient: { uploadBlob },
-    });
-    const attempt = pushAcrossReconnects(service, createPushSession(accept));
-    await expect(attempt()).rejects.toBe(failure);
-    await attempt();
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(uploadBlob).toHaveBeenCalledTimes(2);
   });
 
   it("surfaces the store error if a commit cannot be saved through Wasm", async ({ store }) => {

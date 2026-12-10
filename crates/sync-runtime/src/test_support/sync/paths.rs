@@ -851,3 +851,58 @@ fn competing_creation_preserves_both_copies_and_reports_only_the_final_name() {
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0].conflict_path.as_deref(), Some(second));
 }
+
+#[test]
+fn incompatible_remote_warning_clears_once_on_rename_or_delete() {
+    use crate::push::{
+        blocked,
+        ports::{MetadataContext, MetadataReader},
+    };
+    struct NoLocalChanges;
+    impl MetadataReader for NoLocalChanges {
+        type Error = String;
+        async fn path(&self, _: &str, _: &MetadataContext) -> Result<String> {
+            panic!("unexpected blocked local mutation")
+        }
+    }
+    let path = "bad:name.md";
+    for delete in [false, true] {
+        let next = if delete {
+            deleted("a", path, 2, 2)
+        } else {
+            at("a", "safe.md", 2, 2)
+        };
+        let mut v = Vault::live(
+            vec![
+                page(1, false, vec![at("a", path, 1, 1)]),
+                page(2, false, vec![next]),
+                page(2, false, vec![]),
+            ],
+            &[("a", "remote")],
+        );
+        v.denied.insert(path.into());
+        let warnings = || {
+            blocked::list(v.disk.tables.as_ref(), &NoLocalChanges)
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+        };
+        v.pull().unwrap();
+        assert!(v.disk.writer.files.borrow().is_empty());
+        assert!(v.disk.state("a")["dirty"].is_null());
+        assert_eq!(
+            json!(warnings()),
+            json!([{"path":path,"reason":"incompatible_path","encryptedSizeBytes":null,"maxFileSizeBytes":null}])
+        );
+        assert_eq!(v.change_notices.get(), 1);
+        v.pull().unwrap();
+        assert!(warnings().is_empty());
+        assert_eq!(
+            v.disk.text("safe.md").as_deref(),
+            (!delete).then_some("remote")
+        );
+        assert_eq!(v.change_notices.get(), 2);
+        v.pull().unwrap();
+        assert_eq!(v.change_notices.get(), 2);
+    }
+}

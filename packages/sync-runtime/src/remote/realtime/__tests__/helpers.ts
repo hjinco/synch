@@ -14,8 +14,7 @@ export async function openRealtimeSession(
     callbacks?: Partial<SyncRealtimeCallbacks>;
     closeBeforeHello?: { phase: "connecting" | "open"; code: number; reason: string };
     clientOptions?: Partial<SyncRealtimeClientOptions>;
-    helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number } | "omitted";
-    helloPresenceSupported?: boolean | "omitted";
+    helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number };
   } = {},
 ) {
   const socket = input.socket ?? new MockWebSocket();
@@ -52,17 +51,12 @@ export async function openRealtimeSession(
       type: "hello_ack",
       requestId: hello.requestId,
       cursor: 0,
-      policy:
-        input.helloPolicy === "omitted"
-          ? undefined
-          : (input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 }),
+      policy: input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 },
+      presenceSupported: true,
       storageStatus: {
         storageUsedBytes: 24_300_000,
         storageLimitBytes: 100_000_000,
       },
-      ...(input.helloPresenceSupported === "omitted"
-        ? {}
-        : { presenceSupported: input.helloPresenceSupported ?? true }),
     });
 
     input.afterHello?.(socket);

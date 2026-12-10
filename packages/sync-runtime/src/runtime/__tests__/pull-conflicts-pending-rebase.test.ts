@@ -1,35 +1,9 @@
 import { expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { testFile, TEST_VAULT_KEY } from "../../test-support/fixtures/sync";
-import { decryptSyncBlob } from "../../test-support/crypto";
+import { testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
 import { createVaultAdapter, hashText, seedPendingEdit } from "../../test-support/scenarios/pull";
 import { syncPage } from "./sync-session";
-
-it("merges under a one-byte budget without calling the host conflict policy", async ({ store }) => {
-  const file = testFile("note");
-  const local = "\uFEFFintro\none\u2028two\u2029three\n";
-  const vault = createVaultAdapter({ [file.path]: local });
-  await seedPendingEdit(store, "\uFEFFone\u2028two\u2029three\n", await hashText(local));
-  const { errors, getConflictPolicy, upload } = await syncPage(
-    store,
-    vault,
-    3,
-    [{ ...file, revision: 3, blobId: "remote", text: "\uFEFFONE\u2028two\u2029three\n" }],
-    {
-      policy: "prefer-remote",
-      maxBytesInFlight: 1,
-      commit: async mutation => ({ entryId: mutation.entryId, revision: 4, cursor: 4 }),
-    },
-  );
-  expect(errors).toEqual([]);
-  expect(getConflictPolicy).not.toHaveBeenCalled();
-  const expected = new TextEncoder().encode("\uFEFFintro\nONE\u2028two\u2029three\n");
-  expect(vault.bytes(file.path)).toEqual(expected);
-  expect(upload).toHaveBeenCalledOnce();
-  const [, blobId, ciphertext] = upload.mock.calls[0]!;
-  expect(await decryptSyncBlob(TEST_VAULT_KEY, ciphertext, { blobId })).toEqual(expected);
-});
 
 it.for([undefined, "prefer-remote"] as const)(
   "reports the conflict path through Wasm for policy %s",

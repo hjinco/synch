@@ -3,7 +3,6 @@ import { it } from "../../test-support/memory/store-test";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { wireRuntime, replyToRequest } from "../../remote/realtime/__tests__/helpers";
-import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { createPushService, createPushSession } from "./helpers";
 
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();

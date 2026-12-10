@@ -62,40 +62,7 @@ function session(cursor: number, ...pages: ReturnType<typeof createCommit>[][]) 
   return createRealtimeSession({ pages: pages.map((commits) => ({ cursor, hasMore: false, commits })) });
 }
 
-async function expectRulesRetry(
-  push: ReturnType<typeof testPush>,
-  realtime: ReturnType<typeof session>,
-  prepare?: (runtime: ReturnType<typeof push.openLoop>) => void,
-) {
-  const onError = vi.fn();
-  const onRetryScheduled = vi.fn();
-  const loop = push.openLoop(realtime, { onError, onRetryScheduled });
-  try {
-    prepare?.(loop);
-    await loop.startAutoSync();
-    await pushNow(loop);
-    expect(onRetryScheduled).toHaveBeenCalledOnce();
-    expect(onError).not.toHaveBeenCalled();
-  } finally {
-    await loop.dispose();
-  }
-}
-
 describe("device file selection", () => {
-  it("checks live JS settings after the host read and before the first HTTP upload", async () => {
-    const { vault, fileRules, reconcile, push, uploadBlob } = setup();
-    fileRules.includePdf = true;
-    await vault.writeText("paper.pdf", "local");
-    await reconcile();
-    const read = vault.readBytes.bind(vault);
-    vi.spyOn(vault, "readBytes").mockImplementationOnce(async path => {
-      fileRules.includePdf = false;
-      return read(path);
-    });
-    await expectRulesRetry(push(), session(0));
-    expect(uploadBlob).not.toHaveBeenCalled();
-  });
-
   it("rejects an HTTP upload retry after the same JS store is reattached", async () => {
     const { vault, reconcile, push, uploadBlob, store } = setup();
     await vault.writeText("note.md", "local edit");
@@ -124,20 +91,18 @@ describe("device file selection", () => {
     }
   });
 
-  it.each(["HTTP retry", "write"])("discards a download if the store is reattached before %s", async phase => {
+  it("rejects a download retry after the same JS store is reattached", async () => {
     const { commit, pull, download, store, vault } = setup();
     const remote = await commit("note.md", "x", 1, "remote");
     const onError = vi.fn();
     const loop = pull().openLoop(session(1, [remote]), { onError });
-    download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
+    download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
       beforeRequest!();
       loop.detachStore();
       loop.setStore(store);
-      if (phase === "HTTP retry") {
-        expect(beforeRequest).toThrow("Sync store changed during pull.");
-        beforeRequest!();
-      }
-      return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
+      expect(beforeRequest).toThrow("Sync store changed during pull.");
+      beforeRequest!();
+      throw new Error("Retry should have stopped before sending");
     });
     try {
       await loop.startAutoSync();
@@ -159,35 +124,42 @@ describe("device file selection", () => {
     expect(pending).toHaveLength(1);
     const realtime = session(0);
     const send = vi.spyOn(realtime, "commitMutations");
-    await expectRulesRetry(push(), realtime, runtime => {
-      uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
-        beforeRequest!();
-        fileRules.includePdf = true;
-        runtime.invalidateDeviceFileRules();
-        expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
-        beforeRequest!();
-      });
+    const onError = vi.fn();
+    const onRetryScheduled = vi.fn();
+    const loop = push().openLoop(realtime, { onError, onRetryScheduled });
+    uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
+      beforeRequest!();
+      fileRules.includePdf = true;
+      loop.invalidateDeviceFileRules();
+      expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
+      beforeRequest!();
     });
+    try {
+      await loop.startAutoSync();
+      await pushNow(loop);
+      expect(onRetryScheduled).toHaveBeenCalledOnce();
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      await loop.dispose();
+    }
     expect(uploadBlob).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(await store.listDirtyEntries()).toEqual(pending);
     expect(await store.getCursor()).toBe(0);
   });
 
-  it.each(["HTTP retry", "write"])("rechecks the rules during a PDF download before %s", async phase => {
+  it("passes the JS rules error to the HTTP download retry", async () => {
     const { commit, pull, store, vault, fileRules, download } = setup();
     fileRules.includePdf = true;
     const service = pull();
     const pdf = await commit("paper.pdf", "x", 1, "remote");
-    download.mockImplementationOnce(async (_vaultId, blobId, beforeRequest) => {
+    download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
       beforeRequest!();
       fileRules.includePdf = false;
       loop.invalidateDeviceFileRules();
-      if (phase === "HTTP retry") {
-        expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
-        beforeRequest!();
-      }
-      return encryptTestBlob(blobId, new TextEncoder().encode("remote"));
+      expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
+      beforeRequest!();
+      throw new Error("Retry should have stopped before sending");
     });
     const onError = vi.fn();
     useTestTimers();

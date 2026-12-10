@@ -54,7 +54,8 @@ describe("Realtime subscriptions", () => {
     session.setPresenceWatchEntryIds(["entry-1", "entry-2"]);
     session.setPresenceWatching(true);
     socket.emitMessage({ type: "presence_availability", enabled: true });
-    session.updatePresence("entry-1", { anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 2 } });
+    const selection = { anchor: { line: 1, ch: 2 }, head: { line: 3, ch: 4 } };
+    session.updatePresence("entry-1", selection);
     expect(socket.sentMessageAt(1)).toMatchObject({
       type: "watch_presence",
       entryIds: ["entry-1", "entry-2"],
@@ -62,7 +63,7 @@ describe("Realtime subscriptions", () => {
     expect(socket.sentMessageAt(2)).toMatchObject({
       type: "presence_update",
       entryId: "entry-1",
-      selection: { anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 2 } },
+      selection,
     });
     session.clearPresence();
     expect(socket.sentMessageAt(3)).toMatchObject({ type: "presence_clear" });
@@ -88,17 +89,5 @@ describe("Realtime subscriptions", () => {
     ]);
     expect(cleared).toEqual(["peer-1"]);
     expect(availability).toEqual([true]);
-  });
-
-  it("marks presence unsupported when the hello acknowledgement omits it", async () => {
-    const { socket, session } = await openRealtimeSession({ helloPresenceSupported: "omitted" });
-
-    session.setPresenceWatching(true);
-    session.setPresenceWatchEntryIds(["entry-1"]);
-    session.updatePresence("entry-1", { anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 2 } });
-    session.clearPresence();
-    session.setPresenceWatching(false);
-    expect(socket.sent).toHaveLength(1);
-    session.stopAutoSync();
   });
 });

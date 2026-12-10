@@ -72,32 +72,31 @@ describe("continuous push", () => {
     }
   });
 
-  it.each([0, 1])("keeps uploads pending on quota rejection with %i advertised bytes left", async remaining => {
-    const { store, deps } = await fixture(2);
+  it.each([0, 1])("maps HTTP 413 to the quota callback with %i bytes left in the last JS usage report", async remaining => {
+    const { store, deps } = await fixture(1);
     const onTerminalStop = vi.fn();
-    const uploadBlob = vi.fn(async () => {
-      throw new SyncBlobUploadError(413, "quota_exceeded", "quota exceeded");
-    });
     const loop = createAutoLoop(store, {
       realtimeClient: createRealtimeClient(undefined, session => {
         session.storageLimitBytes = 100;
         session.storageUsedBytes = 100 - remaining;
       }),
-      pushDeps: { ...deps, blobClient: { uploadBlob } },
+      pushDeps: {
+        ...deps,
+        blobClient: {
+          async uploadBlob() {
+            throw new SyncBlobUploadError(413, "quota_exceeded", "quota exceeded");
+          },
+        },
+      },
       onTerminalStop,
     });
     try {
       await loop.startAutoSync();
       expect(await loop.syncNow()).toBe(false);
-      loop.notifyLocalChange();
-      expect(loop.hasInFlightSyncWork()).toBe(false);
       expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "storage_quota_exceeded" });
-      expect(uploadBlob).toHaveBeenCalledTimes(2);
-      const pending = await store.listDirtyEntries();
-      expect(pending.map(m => m.entryId)).toEqual(["entry-0", "entry-1"]);
-      expect(pending.every(m => !m.blockedReason)).toBe(true);
     } finally {
-      loop.stopAutoSync();
+      await loop.dispose();
+      await deps.contentRuntime.dispose();
       await store.close();
     }
   });

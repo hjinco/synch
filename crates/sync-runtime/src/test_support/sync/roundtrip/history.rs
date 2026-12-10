@@ -131,13 +131,19 @@ impl h::Transport for &Device {
                 h::Reply::Rejected { message, .. } => return Err(message),
             },
             Method::RestoreMany => {
-                let results: Vec<_> = row
+                self.remote
+                    .restore_requests
+                    .set(self.remote.restore_requests.get() + 1);
+                let mut results: Vec<_> = row
                     .as_array()
                     .unwrap()
                     .iter()
                     .cloned()
                     .map(|row| self.remote.restore(row))
                     .collect();
+                if self.remote.omit_restore_reply.take() {
+                    results.clear();
+                }
                 json!({"results":results})
             }
             _ => panic!("unexpected request {kind:?}"),
@@ -151,10 +157,15 @@ impl h::Recovery for &Device {
         Box::pin(Device::pull(self, PullMode::History)).await
     }
     fn sync_active(&self) -> bool {
-        false
+        self.engine.core.schedule.borrow().active()
     }
     fn schedule_pull(&self) {
-        unreachable!("isolated history session")
+        self.engine
+            .core
+            .request_pull(*self)
+            .now_or_never()
+            .expect("history pull blocked")
+            .unwrap()
     }
     fn recovery_error(message: &str, error: String) -> String {
         format!("{message} {error}")
@@ -185,7 +196,10 @@ async fn restore(device: &Device, version: h::Version) -> Result<()> {
         .await
 }
 
-async fn restore_deleted(device: &Device, entries: Vec<h::Entry>) -> Result<h::Restored> {
+pub(super) async fn restore_deleted(
+    device: &Device,
+    entries: Vec<h::Entry>,
+) -> Result<h::Restored> {
     history(device)
         .restore_entries(device, &device, || Ok((device, entries)))
         .await

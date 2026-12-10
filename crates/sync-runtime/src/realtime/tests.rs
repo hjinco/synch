@@ -150,6 +150,14 @@ fn invalid_policy_or_usage_never_partially_replaces_session_limits() {
         assert!(matches!(receive(&mut s, &update), Event::Error(_)));
         assert_eq!((s.policy, s.storage), old);
     }
+    for policy in [
+        Value::Null,
+        json!({"storageLimitBytes":60,"maxFileSizeBytes":-1}),
+    ] {
+        let update = json!({"type":"policy_updated","policy":policy,"storageStatus":{"storageUsedBytes":42}});
+        assert!(matches!(receive(&mut s, &update), Event::Error(_)));
+        assert_eq!((s.policy, s.storage), old);
+    }
     let update = json!({"type":"storage_status_updated","storageStatus":{"storageUsedBytes":42,"storageLimitBytes":1}});
     assert_eq!(
         receive(&mut s, &update),
@@ -170,6 +178,17 @@ fn presence_requires_negotiation_and_valid_positions_and_caps_unique_ids() {
     s.begin(Request::Hello, 1).unwrap();
     assert_eq!(receive(&mut s, &hello), Event::Reply(1, Ok(Request::Hello)));
     assert!(!s.presence);
+    for action in [
+        Subscription::WatchPresence(vec!["entry".into()]),
+        Subscription::UpdatePresence {
+            entry_id: "entry".into(),
+            selection: Value::Null,
+        },
+        Subscription::ClearPresence,
+        Subscription::UnwatchPresence,
+    ] {
+        assert!(s.subscription(action).is_none());
+    }
     let mut s = connected();
     let mut ids = vec!["\u{feff}0 ".into(), " ".into()];
     ids.extend((0..120).map(|i| i.to_string()));
@@ -200,5 +219,32 @@ fn failed_restore_leaves_concurrent_batch_pending() {
             "copied batch"
         )),
         Event::Reply(3, Ok(Request::RestoreMany))
+    );
+}
+
+#[test]
+fn policy_updates_replace_both_limits_and_govern_subsequent_usage_reports() {
+    let mut s = connected();
+    let update = json!({"type":"policy_updated","policy":{"storageLimitBytes":60,"maxFileSizeBytes":20},"storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}});
+    let policy = Policy {
+        storage_limit_bytes: 60,
+        max_file_size_bytes: 20,
+    };
+    let storage = Storage {
+        storage_used_bytes: 10,
+        storage_limit_bytes: 60,
+    };
+    assert_eq!(
+        receive(&mut s, &update),
+        Event::Notify(Notification::Policy(policy, storage))
+    );
+    assert_eq!((s.policy, s.storage), (policy, storage));
+    let usage = json!({"type":"storage_status_updated","storageStatus":{"storageUsedBytes":12,"storageLimitBytes":50}});
+    assert_eq!(
+        receive(&mut s, &usage),
+        Event::Notify(Notification::Storage(Storage {
+            storage_used_bytes: 12,
+            ..storage
+        }))
     );
 }

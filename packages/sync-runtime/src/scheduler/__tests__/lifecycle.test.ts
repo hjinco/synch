@@ -1,4 +1,3 @@
-import { useTestTimers } from "../../test-support/clock/timers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
@@ -84,66 +83,6 @@ describe("SyncRuntime lifecycle", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("joins the same handshake when a connecting callback requests a session", async () => {
-    let joined: Promise<void> | undefined;
-    const context = createLoop({
-      onConnectionStateChange(state) {
-        if (state === "connecting") joined = context.autoLoop.resumeAutoSyncConnection();
-      },
-    });
-    await context.autoLoop.startAutoSync();
-    await joined;
-    expect(context.sessions).toHaveLength(1);
-  });
-
-  it.each(["error", "reconnecting"])(
-    "does not apply the failed handshake's backoff to a restart from the %s callback",
-    async (trigger) => {
-      useTestTimers();
-      const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(new Error("offline"));
-      let restarted: Promise<boolean> | undefined;
-      function restart() {
-        context.autoLoop.stopAutoSync();
-        restarted = context.autoLoop.startAutoSync();
-      }
-      const context = createLoop({
-        realtimeClient: { openSession },
-        onError() {
-          if (trigger === "error") restart();
-        },
-        onConnectionStateChange(state) {
-          if (trigger === "reconnecting" && state === "reconnecting") restart();
-        },
-      });
-      await context.autoLoop.startAutoSync();
-      await restarted;
-      expect(openSession).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
-
-  it.each(["onError", "onRetryScheduled"] as const)(
-    "keeps a failed pull's retry timer out of a restart from %s",
-    async trigger => {
-      useTestTimers();
-      let restarted: Promise<boolean> | undefined;
-      const { autoLoop, onPull, callbacks } = createLoop({
-        [trigger]() {
-          autoLoop.stopAutoSync();
-          restarted = autoLoop.startAutoSync();
-        },
-      });
-      onPull.mockRejectedValueOnce(new Error("connection interrupted"));
-      await autoLoop.startAutoSync();
-      await autoLoop.syncNow();
-      await expect(restarted).resolves.toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-      callbacks[callbacks.length - 1]!.onCursorAdvanced(1);
-      await autoLoop.flushDebouncedPushAndWaitForInFlight();
-      expect(onPull).toHaveBeenCalledTimes(2);
-    },
-  );
-
   it("keeps a replacement session live when reading the previous handshake error restarts sync", async () => {
     const failure = new SyncRealtimeError("sync_paused", "old session paused");
     const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(failure);
@@ -161,22 +100,6 @@ describe("SyncRuntime lifecycle", () => {
     await autoLoop.startAutoSync();
     await expect(restarted).resolves.toBe(true);
     expect(openSession).toHaveBeenCalledTimes(2);
-    expect(onTerminalStop).not.toHaveBeenCalled();
-  });
-
-  it("invalidates callbacks before closing a replaced session", async () => {
-    const { autoLoop, sessions, callbacks, onTerminalStop } = createLoop();
-    await autoLoop.startAutoSync();
-    sessions[0]!.close = vi.fn(() => {
-      callbacks[0]!.onClose({ code: 1013, reason: "sync paused for repair" });
-    });
-    callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
-    await autoLoop.resumeAutoSyncConnection();
-
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-    expect(sessions).toHaveLength(2);
-    expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
     expect(onTerminalStop).not.toHaveBeenCalled();
   });
 

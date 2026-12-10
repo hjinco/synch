@@ -6,7 +6,6 @@ import { DEFAULT_SYNC_FILE_RULES } from "../rules/policy";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
 import { describe, expect, vi } from "vitest";
 import { createDeferred } from "../test-support/clock/deferred";
-import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
@@ -15,7 +14,6 @@ import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../test-support/crypto";
 import {
-  encryptRemoteMetadata,
   encryptTestBlob,
   hashText,
   remotePage,
@@ -90,30 +88,6 @@ describe("SyncRuntime", () => {
         hash: await hashText("{}"), localSize: 2, localMtime: 2,
       });
     } finally {
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("does not call the application with counts that arrive after disposal", async ({ store }) => {
-    const setSyncProgress = vi.fn();
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { setSyncProgress });
-    const started = createDeferred();
-    const resume = createDeferred();
-    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(async () => {
-      started.resolve();
-      await resume.promise;
-      return { completedEntries: 2, totalEntries: 3 };
-    });
-    syncRuntime.setStore(store);
-    const refresh = syncRuntime.refreshSyncProgress();
-    try {
-      await started.promise;
-      const disposed = syncRuntime.dispose();
-      resume.resolve();
-      await Promise.all([refresh, disposed]);
-      expect(setSyncProgress).not.toHaveBeenCalled();
-    } finally {
-      resume.resolve();
       await syncRuntime.dispose();
     }
   });
@@ -230,129 +204,6 @@ describe("SyncRuntime", () => {
       expect(list).not.toHaveBeenCalled();
       expect(commit).not.toHaveBeenCalled();
       expect(await syncRuntime.syncNow()).toBe(true);
-    } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("discards a file listing if the store was detached while scanning", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    try {
-      vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
-        syncRuntime.detachStore();
-        syncRuntime.setStore(store);
-        return [];
-      });
-      await expect(syncRuntime.reconcileOnce()).rejects.toThrow("Sync store changed during local work.");
-      expect(await syncRuntime.reconcileOnce()).toMatchObject({ filesScanned: 0 });
-    } finally {
-      await syncRuntime.dispose();
-    }
-  });
-
-  it.for([true, false])("recovers a missing confirmation without repeating the restore (auto sync=%s)", async (auto, { store }) => {
-    useTestTimers();
-    const vault = new InMemoryVaultAdapter();
-    const file = { entryId: "note", path: "note.md", blobId: "old-blob" };
-    const text = "restored note";
-    const hash = await hashText(text);
-    const encryptedMetadata = await encryptRemoteMetadata({ ...file, revision: 1, hash });
-    const bytes = await encryptSyncBlob(TEST_VAULT_KEY, encodeUtf8(text), { blobId: file.blobId });
-    const session = await remotePage(1, [{ ...file, revision: 3, hash }]);
-    const list = vi.spyOn(session, "listEntryStates");
-    session.listEntryVersions = async () => ({
-      entryId: file.entryId, hasMore: false, nextBefore: null,
-      versions: [{
-        versionId: "old", sourceRevision: 1, op: "upsert", blobId: file.blobId,
-        encryptedMetadata, reason: "before_delete", capturedAt: 1,
-      }],
-    });
-    const restore = vi.fn(async () => ({ cursor: 1, results: [] }));
-    session.restoreEntryVersions = restore;
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-    let defer = true;
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { shouldDeferSyncWork: () => defer });
-    setHttpHandler(async () => ({ status: 200, arrayBuffer: bytes.slice().buffer }));
-    syncRuntime.setStore(store);
-    try {
-      if (auto) await syncRuntime.startAutoSync();
-      await expect(syncRuntime.restoreDeletedEntries([{ entryId: file.entryId, revision: 2 }]))
-        .rejects.toThrow("Restore results do not match");
-      if (auto) {
-        expect(list).not.toHaveBeenCalled();
-        list.mockRejectedValueOnce(new Error("offline"));
-        defer = false;
-        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
-        expect(list).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(1_000);
-        await syncRuntime.flushDebouncedPushAndWaitForInFlight();
-        await vi.advanceTimersByTimeAsync(30_000);
-      }
-      expect(await vault.readBytes(file.path)).toEqual(encodeUtf8(text));
-      expect(await store.getCursor()).toBe(1);
-      expect(restore).toHaveBeenCalledOnce();
-      expect(list).toHaveBeenCalledTimes(auto ? 2 : 1);
-      expect(open).toHaveBeenCalledOnce();
-    } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("rejects a history lookup that finishes reading the store after disposal", async ({ store }) => {
-    const resume = createDeferred();
-    await store.upsertEntry(syncedEntry({ entryId: "note", path: "note.md", blobId: "blob", hash: "hash" }));
-    const read = store.readEntries.bind(store);
-    vi.spyOn(store, "readEntries").mockImplementationOnce(async lookups => {
-      await resume.promise;
-      return read(lookups);
-    });
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
-    syncRuntime.setStore(store);
-    const lookup = syncRuntime.listEntryVersionsForPath("note.md", null, 1);
-    await syncRuntime.dispose();
-    resume.resolve();
-    await expect(lookup).rejects.toThrow("disposed");
-  });
-
-  it.for(["history", "pull-only"] as const)("rejects %s authorization after store reattachment", async (kind, { store }) => {
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
-      getSyncToken: async () => {
-        syncRuntime.detachStore();
-        syncRuntime.setStore(store);
-        return createToken();
-      },
-    });
-    syncRuntime.setStore(store);
-    try {
-      const request = kind === "history" ? syncRuntime.listDeletedEntries(null, 1) : syncRuntime.pullOnlyOnce();
-      await expect(request).rejects.toThrow("Sync store changed during session.");
-      expect(open).not.toHaveBeenCalled();
-    } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("closes a late auto-sync socket if the store changed during the handshake", async ({ store }) => {
-    const session = singlePageSession(0, []);
-    const close = vi.spyOn(session, "close");
-    const onSyncError = vi.fn();
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { onSyncError });
-    syncRuntime.setStore(store);
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockImplementationOnce(async () => {
-      syncRuntime.detachStore();
-      syncRuntime.setStore(store);
-      return session;
-    });
-    try {
-      await syncRuntime.startAutoSync();
-      expect(close).toHaveBeenCalledOnce();
-      expect(onSyncError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during connection."));
     } finally {
       open.mockRestore();
       await syncRuntime.dispose();
@@ -542,41 +393,6 @@ describe("SyncRuntime", () => {
       expect(notify).toHaveBeenCalledOnce();
     } finally {
       await syncRuntime.dispose();
-    }
-  });
-
-  it("keeps queued and inspecting watcher events out of a replacement store", async ({ store }) => {
-    const replacement = createTestSyncStore();
-    const notify = vi.fn();
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), { onLocalChangeQueued: notify });
-    syncRuntime.setStore(store);
-    syncRuntime.registerVaultEvents();
-    const events = changeSource.requireContext();
-    const started = createDeferred();
-    const resume = createDeferred();
-    const readBytes = vi.fn(async () => encodeUtf8("old vault"));
-    try {
-      const watching = events.handleLocalChange({
-        operation: "watch", path: "old.md",
-        inspect: async () => {
-          started.resolve();
-          await resume.promise;
-          return { readBytes };
-        },
-      });
-      await started.promise;
-      const queued = events.handleLocalChange({ operation: "modify", path: "queued.md", file: { readBytes } });
-      syncRuntime.setStore(replacement);
-      const rejected = Promise.all([watching, queued].map(work => expect(work).rejects.toThrow("Sync store changed")));
-      resume.resolve();
-      await rejected;
-      expect(readBytes).not.toHaveBeenCalled();
-      expect(notify).not.toHaveBeenCalled();
-      expect(await replacement.listDirtyEntries()).toEqual([]);
-    } finally {
-      resume.resolve();
-      await syncRuntime.dispose();
-      await syncRuntime.closeStore();
     }
   });
 
@@ -849,51 +665,6 @@ describe("SyncRuntime", () => {
       expect(await store.listDirtyEntries()).toEqual([]);
     } finally {
       await syncRuntime.dispose();
-    }
-  });
-
-  it.for(["restart", "connected"])("runs the Wasm restore retry through the JS session without a new server revision (%s)", async (mode, { store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const path = `${CONFIG_DIR}/app.json`;
-    const bytes = encodeUtf8('{"theme":"remote"}');
-    const blobId = "blob-config";
-    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
-    await store.upsertEntry(syncedEntry({
-      entryId: "entry-config", path, revision: 1, blobId, hash: await hashBytes(bytes),
-    }));
-    let enabled = true;
-    const options = { getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled }) };
-    let context = createTestRuntime(vault, options);
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(singlePageSession(0, []));
-    let attempts = 0;
-    const download = async () => {
-      if (++attempts === 1) throw new Error("offline");
-      return { status: 200, arrayBuffer: encrypted.slice().buffer };
-    };
-    context.syncRuntime.setStore(store);
-    context.setHttpHandler(download);
-    try {
-      await context.syncRuntime.reconcileOnce();
-      enabled = false;
-      await context.syncRuntime.reconcileOnce();
-      if (mode === "connected") await context.syncRuntime.startAutoSync();
-      enabled = true;
-      await expect(context.syncRuntime.reapplyAllowedRemoteVaultConfig()).rejects.toThrow();
-      if (mode === "restart") {
-        await context.syncRuntime.dispose();
-        context = createTestRuntime(vault, options);
-        context.setHttpHandler(download);
-        context.syncRuntime.setStore(store);
-        await context.syncRuntime.reconcileOnce();
-        await context.syncRuntime.startAutoSync();
-      }
-      await context.syncRuntime.flushDebouncedPushAndWaitForInFlight();
-      expect(attempts).toBe(2);
-      expect(await vault.readBytes(path)).toEqual(bytes);
-      expect(await store.listDirtyEntries()).toEqual([]);
-    } finally {
-      open.mockRestore();
-      await context.syncRuntime.dispose();
     }
   });
 });

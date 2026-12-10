@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { it } from "../../../test-support/memory/store-test";
-import { syncedEntry, testFile } from "../../../test-support/fixtures/sync";
+import { encryptTestMetadata, syncedEntry, testFile } from "../../../test-support/fixtures/sync";
 import { waitForSentMessage, wireRuntime } from "./helpers";
 
 it("routes reversed history replies on the live socket and keeps vault paths off the wire", async ({ store }) => {
@@ -31,13 +31,22 @@ it("routes reversed history replies on the live socket and keeps vault paths off
 it("opens and closes an isolated socket for deleted history", async ({ store }) => {
   const { runtime, sockets } = wireRuntime(store);
   const before = { deletedAt: 10, entryId: "older" };
+  const entry = { entryId: "deleted", revision: 3, deletedAt: 9 };
+  const nextBefore = { deletedAt: entry.deletedAt, entryId: entry.entryId };
+  const path = "Folder/deleted.md";
+  const encryptedMetadata = await encryptTestMetadata({
+    entryId: entry.entryId, revision: entry.revision, op: "delete", blobId: null, path, hash: null,
+  });
   const page = runtime.listDeletedEntries(before, 25);
   await expect.poll(() => sockets[0]?.sent.length).toBe(2);
   const socket = sockets[0]!;
   const request = socket.sentMessageAt(1);
   expect(request).toMatchObject({ type: "list_deleted_entries", before, limit: 25 });
-  socket.emitMessage({ type: "deleted_entries_listed", requestId: request.requestId, entries: [], hasMore: false, nextBefore: null });
-  await expect(page).resolves.toMatchObject({ entries: [], hasMore: false });
+  socket.emitMessage({
+    type: "deleted_entries_listed", requestId: request.requestId,
+    entries: [{ ...entry, encryptedMetadata }], hasMore: true, nextBefore,
+  });
+  await expect(page).resolves.toEqual({ entries: [{ ...entry, path }], hasMore: true, nextBefore });
   expect(socket.closed).toBe(true);
   runtime.notifyLocalChange();
   expect(runtime.hasInFlightSyncWork()).toBe(false);

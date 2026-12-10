@@ -39,37 +39,6 @@ function deletedHistory(...versions: EntryVersion[]) {
 }
 
 describe("Version history", () => {
-  it("lists server deleted entries as decrypted pages", async ({ store }) => {
-    const encryptedMetadata = await encryptTestMetadata({
-      entryId: "entry-deleted",
-      revision: 3,
-      op: "delete",
-      blobId: null,
-      path: "Folder/deleted.md",
-      hash: null,
-    });
-    const listDeletedEntries = vi.fn(async () => ({
-      entries: [{ entryId: "entry-deleted", revision: 3, encryptedMetadata, deletedAt: 30 }],
-      hasMore: true,
-      nextBefore: { deletedAt: 30, entryId: "entry-deleted" },
-    }));
-    const service = createService(store, {
-      session: testSession({ listDeletedEntries }),
-    });
-
-    await expect(service.listDeletedEntries({ deletedAt: 40, entryId: "entry-before" }, 25)).resolves.toEqual(
-      {
-        entries: [{ entryId: "entry-deleted", path: "Folder/deleted.md", revision: 3, deletedAt: 30 }],
-        hasMore: true,
-        nextBefore: { deletedAt: 30, entryId: "entry-deleted" },
-      },
-    );
-    expect(listDeletedEntries).toHaveBeenCalledWith({
-      before: { deletedAt: 40, entryId: "entry-before" },
-      limit: 25,
-    });
-  });
-
   it("passes a mixed restore batch through WASM and pulls confirmed changes once", async ({ store }) => {
     const good = await createEntryVersion({ entryId: "good" });
     const stale = await createEntryVersion({ entryId: "stale" });
@@ -152,38 +121,6 @@ describe("Version history", () => {
     expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it("purges deleted entries through the realtime session", async ({ store }) => {
-    const purgeDeletedEntries = vi.fn(async () => ({
-      results: [
-        { status: "accepted" as const, entryId: "entry-purged" },
-        {
-          status: "rejected" as const,
-          entryId: "entry-failed",
-          code: "stale_revision",
-          message: "expected revision 4 but received 3",
-          expectedRevision: 4,
-        },
-      ],
-    }));
-    const service = createService(store, {
-      session: testSession({ purgeDeletedEntries }),
-    });
-
-    await expect(
-      service.purgeDeletedEntries([
-        { entryId: "entry-purged", revision: 3 },
-        { entryId: "entry-failed", revision: 3 },
-      ]),
-    ).resolves.toEqual({
-      purged: 1,
-      failures: [{ entryId: "entry-failed", message: "expected revision 4 but received 3" }],
-    });
-    expect(purgeDeletedEntries).toHaveBeenCalledWith([
-      { entryId: "entry-purged", revision: 3 },
-      { entryId: "entry-failed", revision: 3 },
-    ]);
-  });
-
   it("cancels waiting previews on disposal and joins admitted downloads", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const version = await createEntryVersion();
@@ -262,16 +199,6 @@ describe("Version history", () => {
       capturedAt: 200,
       mimeType: "image/jpeg",
       bytes,
-    });
-  });
-
-  it("keeps invalid UTF-8 unavailable after verifying the download", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const bytes = new Uint8Array([0xff, 0x00]);
-    const version = await createEntryVersion({ bytes });
-    const service = createService(store, { blobClient: await encryptedBlobs({ "blob-old": bytes }) });
-    await expect(service.previewEntryVersionForPath("Folder/active.md", version)).resolves.toMatchObject({
-      status: "unavailable", message: "This version is not a UTF-8 text file.",
     });
   });
 

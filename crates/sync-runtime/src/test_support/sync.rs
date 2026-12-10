@@ -77,6 +77,8 @@ struct Vault {
     execution: Option<Options>,
 
     prefer_remote: Cell<bool>,
+    policy_reads: Cell<usize>,
+    change_notices: Cell<usize>,
     denied: HashSet<String>,
     rollbacks: RefCell<Vec<Value>>,
     recoveries: Cell<usize>,
@@ -332,6 +334,7 @@ impl Listing for Vault {
         .unwrap()
     }
     fn changed(&self) -> Result<()> {
+        self.change_notices.set(self.change_notices.get() + 1);
         Ok(())
     }
     fn rollback(&self, e: Rollback<'_>) -> Result<()> {
@@ -480,6 +483,7 @@ impl Workspace for Vault {
         }
     }
     fn policy(&self) -> Result<String> {
+        self.policy_reads.set(self.policy_reads.get() + 1);
         Ok(if self.prefer_remote.get() {
             "prefer-remote"
         } else {

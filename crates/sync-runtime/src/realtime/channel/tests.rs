@@ -187,3 +187,73 @@ fn only_current_heartbeat_timeout_reports_and_disconnects() {
         ["detach", "cancel", "error", "closed", "disconnect"]
     );
 }
+
+#[test]
+fn missing_hello_policy_disconnects_before_starting_heartbeat() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let mut ack = super::super::tests::frames()["helloAck"].take();
+    ack.as_object_mut().unwrap().remove("policy");
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    assert!(
+        opening
+            .now_or_never()
+            .unwrap()
+            .unwrap_err()
+            .contains("policy")
+    );
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "detach", "disconnect"]
+    );
+}
+
+#[test]
+fn mismatched_heartbeat_rejects_pending_requests_and_cancels_both_deadlines() {
+    let (channel, trace) = setup();
+    let mut pending = pin!(channel.request(Request::States, Value::Null));
+    assert!(pending.as_mut().now_or_never().is_none());
+    channel.heartbeat(&Value::Null).unwrap();
+    trace.events.borrow_mut().clear();
+    channel
+        .receive(
+            "entry_states_listed",
+            Some("heartbeat"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    assert!(pending.now_or_never().unwrap().is_err());
+    channel.close().unwrap();
+    assert_eq!(
+        *trace.events.borrow(),
+        [
+            "cancel",
+            "detach",
+            "cancel",
+            "error",
+            "closed",
+            "disconnect"
+        ]
+    );
+}
+
+#[test]
+fn disconnect_after_hello_before_open_resumes_never_starts_heartbeat() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let ack = super::super::tests::frames()["helloAck"].take();
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    channel.disconnected(1000, "").unwrap();
+    assert!(opening.now_or_never().unwrap().is_err());
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "detach", "closed"]
+    );
+}

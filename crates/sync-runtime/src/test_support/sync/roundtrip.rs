@@ -46,6 +46,8 @@ pub(super) struct Remote {
     last_batch_size: Cell<usize>,
     upload_gate: Gate,
     reverse_replies: Cell<bool>,
+    omit_restore_reply: Cell<bool>,
+    restore_requests: Cell<usize>,
     uploads: Cell<usize>,
     reject_stale: Cell<bool>,
     unavailable: RefCell<Option<String>>,
@@ -160,7 +162,7 @@ pub(crate) struct Device {
     completed_uploads: RefCell<Vec<String>>,
     reading: Gate,
     size_only: Cell<bool>,
-    engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
+    pub(super) engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
     vault: Rc<Vault>,
     remote: Rc<Remote>,
 }

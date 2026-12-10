@@ -6,6 +6,7 @@ struct Incoming {
     inspection: Inspection<u8>,
     current: Cell<bool>,
     expire: bool,
+    inspecting: Rc<crate::test_support::Gate>,
 }
 
 impl Incoming {
@@ -15,6 +16,7 @@ impl Incoming {
             inspection,
             current: Cell::new(true),
             expire: false,
+            inspecting: Default::default(),
         }
     }
 }
@@ -42,6 +44,7 @@ impl Source for Incoming {
         })
     }
     async fn inspect(&self) -> Result<Inspection<u8>> {
+        self.inspecting.wait().await;
         assert!(self.current.get());
         self.current.set(!self.expire);
         Ok(self.inspection)
@@ -159,4 +162,26 @@ fn diagnostic_callback_cannot_notify_a_replacement_store() {
         host.events.take(),
         ["recover", "activity", "modify", "record"]
     );
+}
+
+#[test]
+fn replacing_the_store_rejects_both_inspecting_and_queued_events_before_observation() {
+    let host = Rc::new(Host::default());
+    let watching = Incoming::watch(Inspection::File(7));
+    let gate = watching.inspecting.clone();
+    gate.close();
+    let mut first = Box::pin(submit(host.clone(), watching).unwrap());
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(host.events.take(), ["recover", "activity"]);
+    let queued = Incoming {
+        kind: Kind::Modify,
+        ..Incoming::watch(Inspection::Ignore)
+    };
+    let mut second = Box::pin(submit(host.clone(), queued).unwrap());
+    assert!(second.as_mut().now_or_never().is_none());
+    host.ops.change_store();
+    gate.open();
+    assert_eq!(first.now_or_never(), Some(Err("store changed")));
+    assert_eq!(second.now_or_never(), Some(Err("store changed")));
+    assert!(host.events.borrow().is_empty());
 }

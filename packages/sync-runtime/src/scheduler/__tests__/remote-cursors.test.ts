@@ -45,32 +45,4 @@ describe("SyncRuntime remote cursors", () => {
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_history_mismatch", error: cursorError });
     expect(onError).toHaveBeenCalledBefore(onTerminalStop);
   });
-
-  it("stops without retrying when pull reports that the cursor is ahead", async ({ store, sync }) => {
-    useTestTimers();
-    await store.setCursor(10);
-    const cursorError = new SyncRealtimeError("cursor_ahead_of_server", "simulated cursor mismatch");
-    const onPull = vi.fn(async () => {
-      throw cursorError;
-    });
-    const onError = vi.fn();
-    const onTerminalStop = vi.fn();
-    const autoLoop = sync.create({
-      onPull,
-      realtimeClient: createRealtimeClient(undefined, undefined, 10),
-      syncRetryBaseDelayMs: 100,
-      onError,
-      onTerminalStop,
-    });
-
-    await autoLoop.startAutoSync();
-    autoLoop.advanceCursor();
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(onPull).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(cursorError);
-    expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_history_mismatch", error: cursorError });
-    expect(onError).toHaveBeenCalledBefore(onTerminalStop);
-  });
 });

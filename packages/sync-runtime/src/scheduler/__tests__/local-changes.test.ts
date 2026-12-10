@@ -1,7 +1,6 @@
-import { wireRuntime } from "../../remote/realtime/__tests__/helpers";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { it, seedSizeBlockedMutation } from "./helpers";
+import { it } from "./helpers";
 
 describe("SyncRuntime local changes", () => {
   it("receives realtime cursor and storage updates while file sync is deferred", async ({ sync }) => {
@@ -28,56 +27,6 @@ describe("SyncRuntime local changes", () => {
 
     expect(sync.onPull).toHaveBeenCalledTimes(1);
     expect(sync.onPush).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the latest debounce pending across stale callbacks and waits", async ({ sync }) => {
-    useTestTimers();
-
-    const autoLoop = sync.create({ pushDebounceMs: 100 });
-
-    await autoLoop.startAutoSync();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-    // A callback already queued by the host can arrive after clearTimeout.
-    const schedule = vi.spyOn(globalThis, "setTimeout");
-    try {
-      autoLoop.notifyLocalChange();
-      const previous = schedule.mock.calls.find(([, delay]) => delay === 100)?.[0];
-      if (typeof previous !== "function") throw new Error("Missing debounce callback");
-      autoLoop.notifyLocalChange();
-      previous();
-      await autoLoop.waitForSyncWork();
-      expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-      expect(sync.onPush).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(1);
-    } finally {
-      schedule.mockRestore();
-    }
-
-    await vi.advanceTimersByTimeAsync(100);
-
-    expect(sync.onPush).toHaveBeenCalledTimes(1);
-    expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-    expect(sync.onPush).toHaveBeenCalledWith(sync.sessions[0]);
-    expect(sync.onPull).toHaveBeenCalledTimes(0);
-  });
-
-  it("unblocks files using the new limit on the live socket", async ({ store }) => {
-    const changed = vi.fn();
-    const { runtime, sockets } = wireRuntime(store, {
-      onBlockedSyncFilesChange: changed,
-      shouldDeferSyncWork: () => true,
-    });
-    await seedSizeBlockedMutation(store, 4_000_000);
-    await runtime.startAutoSync();
-    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(1);
-    sockets[0]!.emitMessage({
-      type: "policy_updated",
-      policy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 5_000_000 },
-      storageStatus: { storageUsedBytes: 24_300_000, storageLimitBytes: 1_000_000_000 },
-    });
-    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
-    expect(await store.listBlockedDirtyEntriesByReason("file_too_large")).toHaveLength(0);
-    expect(await store.getDirtyEntryMutation("entry-blocked")).toMatchObject({ mutationId: "mutation-blocked" });
   });
 });
 

@@ -286,3 +286,23 @@ fn retry_persists_a_decryptable_merge_base_even_after_ciphertext_eviction() {
         });
     }
 }
+
+#[test]
+fn canceling_a_waiting_upload_preserves_the_mutation_without_reading_the_file() {
+    run_ready(async {
+        let a = limited(1.);
+        a.edit(PATH, "pending").await;
+        let id = a.entry_id(PATH).await;
+        let pending = a.disk().state(&id)["dirty"].clone();
+        let budget = a.disk().budget();
+        let held = budget.exclusive().await.unwrap();
+        let mut push = Box::pin(a.push());
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(budget.pending(), 1);
+        budget.cancel("disposed".into());
+        assert_eq!(push.await.err().unwrap(), "disposed");
+        assert_eq!(a.upload_reads.get(), 0);
+        assert_eq!(a.disk().state(&id)["dirty"], pending);
+        held.release();
+    })
+}

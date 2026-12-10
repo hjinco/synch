@@ -198,6 +198,7 @@ fn reads_and_reproduces_v1_metadata() {
         let wire = wire(&case.envelope);
         let context = case.context.borrow();
         let decrypted = block_on(cipher.decrypt_metadata(&wire, &context)).unwrap();
+        assert!(!wire.contains(&case.metadata.path));
         assert_eq!(decrypted.path, case.metadata.path);
         assert_eq!(decrypted.hash, case.metadata.hash);
 
@@ -215,6 +216,13 @@ fn rejects_changed_metadata_bindings() {
     let cipher = Cipher::new(NativeCrypto, secret(&vectors));
     let case = &vectors.metadata[0];
     let wire = wire(&case.envelope);
+    let mut other_key = secret(&vectors);
+    other_key[0] ^= 1;
+    let other = Cipher::new(NativeCrypto, other_key);
+    assert!(matches!(
+        block_on(other.decrypt_metadata(&wire, &case.context.borrow())),
+        Err(Error::Host(_))
+    ));
     let mut changes = vec![case.context.clone(); 4];
     changes[0].revision += 1;
     changes[1].op = Operation::Delete;
@@ -242,6 +250,7 @@ fn reads_and_reproduces_v2_blobs() {
     for case in &vectors.blobs {
         let plaintext = decode(&case.plaintext_base64);
         let wire = decode(&case.envelope_base64);
+        assert!(wire.starts_with(b"SYNB\x02"));
         assert_eq!(
             block_on(cipher.decrypt_blob(&wire, &case.blob_id)).unwrap(),
             plaintext

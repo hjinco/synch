@@ -47,16 +47,6 @@ function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession,
 }
 
 describe("SyncRuntime subscriptions", () => {
-  it("forwards the selection to the live socket when presence is available", async () => {
-    const { autoLoop, sessions, callbacks } = createSubscriptionsTest();
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.startAutoSync();
-    const selection = { anchor: { line: 1, ch: 2 }, head: { line: 3, ch: 4 } };
-    callbacks[0]!.onPresenceAvailabilityChanged(true);
-    autoLoop.updatePresence("entry-1", selection);
-    expect(sessions[0]!.updatePresence).toHaveBeenCalledExactlyOnceWith("entry-1", selection);
-  });
-
   it("restores subscriptions on reconnect and waits for fresh presence availability", async () => {
     const context = createSubscriptionsTest((session, index) => {
       session.presenceSupported = index > 0;

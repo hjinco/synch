@@ -1,6 +1,5 @@
 import type { SyncRuntime } from "../../bindings.js";
 import { vi } from "vitest";
-import { markEntryDirty } from "../../test-support/entries";
 import type { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it as storeTest } from "../../test-support/memory/store-test";
 import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
@@ -9,23 +8,6 @@ import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../te
 
 export { createAutoLoop, createRealtimeClient, type LoopOptions };
 export { createToken } from "../../test-support/fixtures/sync";
-
-export async function seedSizeBlockedMutation(store: ReturnType<typeof createTestSyncStore>, encryptedBytes: number) {
-  await markEntryDirty(store, {
-    entryId: "entry-blocked",
-    mutationId: "mutation-blocked",
-    op: "upsert",
-    status: "blocked",
-    blockedReason: "file_too_large",
-    blockedEncryptedSizeBytes: encryptedBytes,
-    blockedMaxFileSizeBytes: 100,
-    baseRevision: 0,
-    blobId: "blob-blocked",
-    hash: "hash-blocked",
-    encryptedMetadata: "encrypted-metadata",
-    createdAt: 1,
-  });
-}
 
 export function observeSessions(prepare?: (session: SyncRealtimeSession, index: number) => void) {
   const callbacks: SyncRealtimeCallbacks[] = [];

@@ -75,13 +75,4 @@ describe("sync format compatibility with 48f0f650", () => {
       ...upsert.context, revision: upsert.context.revision + 1,
     })).rejects.toThrow();
   });
-
-  it("rejects unsupported metadata versions", async () => {
-    const wire = JSON.stringify({ ...upsert.envelope, version: 2 });
-    await expect(decryptSyncMetadata(key, wire, upsert.context)).rejects.toThrow("Unsupported");
-  });
-
-  it.each(vectors.invalidBlobs)("rejects $name", async ({ blobId, envelopeBase64 }) => {
-    await expect(decryptSyncBlob(key, vaultCrypto.decodeBase64(envelopeBase64), { blobId })).rejects.toThrow();
-  });
 });

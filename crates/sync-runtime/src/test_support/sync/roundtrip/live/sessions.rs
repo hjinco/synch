@@ -339,35 +339,6 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
 }
 
 #[test]
-fn a_repair_pause_preserves_the_pending_upload_until_explicit_restart() {
-    async {
-        let (a, b) = pair();
-        a.engine.start(&a).await.unwrap();
-        a.finish_connection().await.unwrap();
-        a.live.events.take();
-        a.edit(PATH, "pending").await;
-        let id = a.entry_id(PATH).await;
-        let pending = a.disk().state(&id)["dirty"].clone();
-        a.live.fail_upload.set(Some("paused"));
-        assert!(!a.engine.core.sync_now(&a).await.unwrap());
-        assert_eq!(a.live.errors.take(), ["paused"]);
-        assert_eq!(a.live.events.take(), ["pull", "push", "sync_paused"]);
-        a.engine.core.notify_local(&a).unwrap();
-        a.engine.resume(&a).await.unwrap();
-        assert_eq!(a.live.opens.get(), 1);
-        assert!(!a.armed(Timer::Push));
-        assert!(!a.armed(Timer::Reconnect));
-        assert!(!a.armed(Timer::SyncRetry));
-        assert_eq!(a.disk().state(&id)["dirty"], pending);
-        a.sync().await.unwrap();
-        b.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
-    }
-    .now_or_never()
-    .unwrap()
-}
-
-#[test]
 fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
     async {
         let (a, b) = pair();
@@ -799,4 +770,40 @@ fn failed_unblock_notification_still_uploads_released_files_once() {
             assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
         });
     }
+}
+
+#[test]
+fn resume_from_connecting_joins_the_pending_handshake() {
+    async {
+        let a = Rc::new(pair().0);
+        let joined = a.during_callback("connecting", async |a| a.engine.resume(&*a).await);
+        a.start_connected().await.unwrap();
+        joined.await.unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        assert!(a.engine.links.session().is_some());
+    }
+    .now_or_never()
+    .expect("joined handshake stalled")
+}
+
+#[test]
+fn live_limit_change_releases_the_same_mutation_before_deferred_upload() {
+    async {
+        let (a, _) = pair();
+        let id = blocked(&a).await;
+        let original = a.disk().state(&id)["dirty"]["mutationId"].clone();
+        a.live.deferred.set(true);
+        a.start_connected().await.unwrap();
+        a.live.notices.set(0);
+        a.live.limit.set(Some(1_000_000));
+        a.engine.apply_policy(&a).await.unwrap();
+        assert_eq!(a.live.notices.get(), 1);
+        assert_eq!(a.remote.uploads.get(), 0);
+        let pending = a.vault.mutations().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].mutation_id, original);
+        assert_ne!(a.disk().state(&id)["dirty"]["status"], "blocked");
+    }
+    .now_or_never()
+    .unwrap()
 }

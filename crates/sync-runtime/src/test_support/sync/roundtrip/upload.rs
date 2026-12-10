@@ -60,6 +60,9 @@ impl Host for &Device {
         self.remote.uploads.set(self.remote.uploads.get() + 1);
         self.remote.upload_gate.wait().await;
         self.live.upload()?;
+        if self.live.quota_exceeded.get() {
+            return Ok(Uploaded::Quota);
+        }
         self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
         Ok(Uploaded::Ready)
     }

@@ -62,6 +62,7 @@ impl Host for Device {
     }
     fn state(&self, name: &str) -> Result<()> {
         self.live.events.borrow_mut().push(name.into());
+        self.live.callback(name);
         Ok(())
     }
     fn reconnect_delays(&self) -> (Option<f64>, Option<f64>) {

@@ -240,7 +240,21 @@ platform I/O. These suites load the same Wasm module as the applications.
 Drive uploads and downloads through the Rust scheduler. Check the vault,
 persisted cursor and callbacks. Reuse the runtime across reconnects to
 exercise upload retries with the same staged blobs.
-End-to-end tests exercise the server protocol.
+When a scenario crosses both layers, put the full sequence and failure cases
+in Rust. Keep a focused host test for the value or callback that crosses Wasm.
+For example, Rust checks that a quota rejection preserves every pending edit
+through restart. TypeScript checks that an HTTP 413 with the quota code reaches
+the app as `storage_quota_exceeded`.
+
+The [store contract](src/test-support/contracts/store.ts) runs against both the
+in-memory adapter and the [Obsidian Dexie adapter](../../apps/obsidian-plugin/src/adapters/dexie-store.test.ts).
+Keep those transaction checks shared. The [crypto vectors](fixtures/README.md)
+exercise both native Rust and Web Crypto. Rust covers malformed envelopes and
+the host suite checks interoperability with the archived bytes.
+
+Run `cargo test -p sync-runtime --locked` for the shared behavior, including
+the integration tests under `crates/sync-runtime/tests`. The [end-to-end suite](../../tests/sync-e2e/README.md)
+exercises the server protocol against Node and Cloudflare.
 
 ## Build and verify
 
