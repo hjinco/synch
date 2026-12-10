@@ -99,19 +99,10 @@ downloads remote changes.
 
 ### Self-hosted Synch
 
-The Cloudflare deployment guide deploys Synch to your own Cloudflare account. For
-a non-Cloudflare deployment, use the Docker/systemd guide.
-
-You can run Synch on:
-
-- Cloudflare
-- Docker
-- Your own hardware with systemd
-
-See the deployment guides:
+Deploy Synch to your own Cloudflare account or run it on your server with Docker Compose.
 
 - [Cloudflare deployment](https://synch.run/self-hosting)
-- [Docker/systemd deployment](https://synch.run/self-hosting-docker)
+- [Docker deployment](https://synch.run/self-hosting-docker)
 
 After deployment, set the custom API base URL in the plugin settings.
 

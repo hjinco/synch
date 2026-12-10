@@ -26,11 +26,6 @@ async function main(): Promise<void> {
 	const config = parseNodeServerConfig(process.env);
 	const blobStorage = createBlobStorage(config.blob);
 	if (blobStorage instanceof LocalDiskBlobObjectStorage) await blobStorage.initialize();
-	// Defaults to all interfaces (needed for Docker's port publishing to work
-	// at all - binding to 127.0.0.1 inside a container makes it unreachable
-	// from outside its own network namespace). Set HOST=127.0.0.1 for a
-	// bare-metal/systemd deployment that's only ever reached through a local
-	// reverse proxy (e.g. `tailscale serve`, nginx, Caddy).
 	const runtime = await createNodeRuntime({
 		dataDir: config.dataDir,
 		publicUrl: config.publicUrl,
