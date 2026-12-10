@@ -40,6 +40,7 @@ pub(super) struct Network {
     polling: Cell<bool>,
     scanning: Gate,
     fail_scan: Cell<bool>,
+    fail_report: Cell<bool>,
     errors: RefCell<Vec<String>>,
 }
 

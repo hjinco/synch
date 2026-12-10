@@ -8,6 +8,9 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
     }
     async fn failure(&self, error: String, _: &'static str) -> Result<()> {
         self.live.errors.borrow_mut().push(error);
+        if self.live.fail_report.take() {
+            return Err("report failed".into());
+        }
         Ok(())
     }
     fn can_sync(&self) -> bool {
@@ -388,6 +391,148 @@ fn dropping_a_rule_save_does_not_leave_realtime_transfers_deferred() {
         assert!(scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
         drop(save);
         assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn resume_reuses_the_socket_without_scanning_or_losing_the_next_remote_edit() {
+    async {
+        let (a, b) = pair();
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        let socket = a.engine.links.session().unwrap();
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        assert!(Rc::ptr_eq(&socket, &a.engine.links.session().unwrap()));
+        assert_eq!(scans(&a), 0);
+        b.publish(PATH, "after resume").await;
+        a.engine.sync_now(&a).await.unwrap();
+        assert_eq!(a.disk().text(PATH).as_deref(), Some("after resume"));
+        assert_eq!(a.live.opens.get(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn reporting_a_failed_scan_does_not_poison_the_queued_manual_sync() {
+    async {
+        let (a, b) = pair();
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        a.live.polling.set(true);
+        a.live.fail_scan.set(true);
+        a.live.fail_report.set(true);
+        a.live.scanning.close();
+        let mut first = Box::pin(a.engine.sync_now(&a));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut next = Box::pin(a.engine.sync_now(&a));
+        assert!(next.as_mut().now_or_never().is_none());
+        a.disk().put(PATH, "queued");
+        a.live.scanning.open();
+        assert_eq!(first.await.unwrap_err(), "report failed");
+        next.await.unwrap();
+        assert_eq!(a.live.errors.take(), ["scan failed"]);
+        assert_eq!(scans(&a), 2);
+        assert_eq!(a.live.opens.get(), 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("queued"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn stopped_periodic_timer_cannot_transfer_a_later_edit() {
+    async {
+        let (a, b) = pair();
+        a.live.interval.set(500.);
+        a.engine.start_auto_sync(&a).await.unwrap();
+        a.disk().put(PATH, "first");
+        a.engine
+            .tick(&a, a.timers().tick(Timer::Periodic))
+            .await
+            .unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        let late = a.timers().tick(Timer::Periodic);
+        a.engine.stop_auto_sync(&a, true).unwrap();
+        assert!(!a.armed(Timer::Periodic));
+        a.disk().put(PATH, "second");
+        a.engine.tick(&a, late).await.unwrap();
+        assert_eq!(scans(&a), 2);
+        assert!(!a.armed(Timer::Periodic));
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("first"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn queued_rule_saves_upload_only_the_final_selection_even_after_a_noop() {
+    use super::super::selection::DeviceRules;
+    async {
+        let (a, b) = pair();
+        a.engine.resume_auto_sync(&a).await.unwrap();
+        a.disk().put("private/note.md", "local");
+        a.disk().put(PATH, "shared");
+        a.engine
+            .update_device_file_rules(&a, async { Ok(false) })
+            .await
+            .unwrap();
+        assert_eq!(scans(&a), 0);
+        let gate = Gate::default();
+        gate.close();
+        let mut first = Box::pin(a.engine.update_device_file_rules(&a, async {
+            a.replace_rules(DeviceRules::RegularFiles);
+            a.engine.rules_changed(&a);
+            gate.wait().await;
+            Ok(true)
+        }));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut last = Box::pin(a.engine.update_device_file_rules(&a, async {
+            a.replace_rules(DeviceRules::WithoutFolder("private"));
+            a.engine.rules_changed(&a);
+            Ok(true)
+        }));
+        assert!(last.as_mut().now_or_never().is_none());
+        let mut noop = Box::pin(a.engine.update_device_file_rules(&a, async { Ok(false) }));
+        assert!(noop.as_mut().now_or_never().is_none());
+        gate.open();
+        first.await.unwrap();
+        last.await.unwrap();
+        noop.await.unwrap();
+        assert_eq!(scans(&a), 1);
+        assert_eq!(a.live.opens.get(), 1);
+        assert!(a.live.errors.borrow().is_empty());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("shared"));
+        assert_eq!(b.disk().text("private/note.md"), None);
+        assert_eq!(a.disk().text("private/note.md").as_deref(), Some("local"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn one_shot_pull_commits_each_page_and_resumes_after_a_failed_write() {
+    async {
+        let (a, b) = pair();
+        a.remote.page_limit.set(Some(1));
+        a.publish("first.md", "one").await;
+        a.publish("second.md", "two").await;
+        b.disk().fail_write.set(Some("second.md"));
+        let first = b.engine.sync_once(&b, |_| Ok(())).await;
+        assert!(!first.is_ok_and(|result| result.complete));
+        assert_eq!(b.cursor(), 1);
+        assert_eq!(b.disk().text("first.md").as_deref(), Some("one"));
+        assert!(b.disk().text("second.md").is_none());
+        assert!(b.engine.links.session().is_none());
+        let restart = b.vault.requests.borrow().len();
+        assert!(b.engine.sync_once(&b, |_| Ok(())).await.unwrap().complete);
+        assert_eq!(b.vault.requests.borrow()[restart]["sinceCursor"], 1);
+        assert_eq!(b.cursor(), 2);
+        assert_eq!(b.disk().text("second.md").as_deref(), Some("two"));
+        assert_eq!(b.entry_id("second.md").await, a.entry_id("second.md").await);
     }
     .now_or_never()
     .unwrap()
