@@ -9,14 +9,14 @@ import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../te
 export { createAutoLoop, createRealtimeClient, type LoopOptions };
 export { createToken } from "../../test-support/fixtures/sync";
 
-export function observeSessions(prepare?: (session: SyncRealtimeSession, index: number) => void) {
+export function observeSessions(prepare?: (session: SyncRealtimeSession) => void) {
   const callbacks: SyncRealtimeCallbacks[] = [];
   const sessions: SyncRealtimeSession[] = [];
   const realtimeClient = createRealtimeClient(
     (next) => callbacks.push(next),
     (session) => {
       session.close = vi.fn();
-      prepare?.(session, sessions.length);
+      prepare?.(session);
       sessions.push(session);
     },
   );

@@ -5,7 +5,11 @@ describe("Realtime subscriptions", () => {
   it("requests storage status watching and handles background storage updates", async () => {
     const storageStatuses: unknown[] = [];
     const { socket, session } = await openRealtimeSession({
-      helloPolicy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 3_000_000 },
+      afterHello: socket => socket.emitMessage({
+        type: "policy_updated",
+        policy: { storageLimitBytes: 1_000_000_000, maxFileSizeBytes: 3_000_000 },
+        storageStatus: { storageUsedBytes: 10, storageLimitBytes: 50 },
+      }),
       callbacks: {
         onStorageStatusUpdated(status) {
           storageStatuses.push(status);
@@ -16,6 +20,7 @@ describe("Realtime subscriptions", () => {
     session.setStorageStatusWatching(true);
     expect(socket.sentMessageAt(1)).toMatchObject({ type: "watch_storage_status" });
 
+    expect(storageStatuses[storageStatuses.length - 1]).toEqual({ storageUsedBytes: 10, storageLimitBytes: 1_000_000_000 });
     storageStatuses.length = 0;
     socket.emitMessage({
       type: "storage_status_updated",

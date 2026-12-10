@@ -50,6 +50,8 @@ pub(crate) struct Disk {
     pub cleaned: Gate,
     pub journal_saved: Gate,
     pub journal_reads: Cell<usize>,
+    pub interrupt_restore: Cell<bool>,
+    pub restore_attempts: Cell<usize>,
     pub journal_read: Gate,
     pub atomic_create: Cell<bool>,
     pub copy_started: Gate,

@@ -126,6 +126,11 @@ impl host::Host for encrypted::Host<JournalContext<'_>> {
         Ok(())
     }
     async fn restore_files(&self) -> Result<()> {
+        let disk = self.context.disk;
+        disk.restore_attempts.set(disk.restore_attempts.get() + 1);
+        if disk.interrupt_restore.take() {
+            return Err("interrupted".into());
+        }
         Ok(())
     }
     async fn excluded(&self, path: &str) -> Result<bool> {

@@ -410,28 +410,20 @@ describe("SyncRuntime", () => {
     close.mockRestore();
   });
 
-  it.each(["during", "after"])("rejects watcher events %s disposal", async when => {
-    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter());
+  it("shares disposal with reentrant callbacks and rejects new work immediately", async () => {
+    let reentrant: Promise<void> | undefined;
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), {
+      onPresenceSessionReset: () => { reentrant = syncRuntime.dispose(); },
+    });
     syncRuntime.registerVaultEvents();
     const events = changeSource.requireContext();
     const closing = syncRuntime.dispose();
-    if (when === "after") await closing;
-
+    expect(reentrant).toBe(closing);
     expect(events.hasActiveRemoteVaultSession()).toBe(false);
     const readBytes = vi.fn();
     await expect(events.handleLocalChange({ operation: "modify", path: "late.md", file: { readBytes } }))
       .rejects.toThrow("disposed");
     expect(readBytes).not.toHaveBeenCalled();
-    await closing;
-  });
-
-  it("shares disposal with reentrant callbacks and rejects new work immediately", async () => {
-    let reentrant: Promise<void> | undefined;
-    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), {
-      onPresenceSessionReset: () => { reentrant = syncRuntime.dispose(); },
-    });
-    const closing = syncRuntime.dispose();
-    expect(reentrant).toBe(closing);
     await expect(syncRuntime.startAutoSync()).rejects.toThrow("disposed");
     await expect(syncRuntime.pullOnlyOnce()).rejects.toThrow("disposed");
     await expect(syncRuntime.reconcileOnce()).rejects.toThrow("disposed");
@@ -503,27 +495,13 @@ describe("SyncRuntime", () => {
     syncRuntime.stopAutoSync();
   });
 
-  it("lists oversized files and incompatible paths without duplicate warnings", async ({ store }) => {
+  it("decodes blocked file sizes and nullable path warnings", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     vault.seedText("note.md", "body");
     await queueMutation(store, {
       entryId: "entry-large", path: "Folder/large.md", hash: "hash-large", blobId: "large", mutationId: "large",
       status: "blocked", blockedReason: "file_too_large",
       blockedEncryptedSizeBytes: 12_400_000, blockedMaxFileSizeBytes: 10_000_000,
-    });
-    await queueMutation(store, {
-      entryId: "entry-incompatible-path", path: "Folder/bad:name.md", hash: "hash-incompatible-path",
-      blobId: "bad", mutationId: "bad", status: "blocked", blockedReason: "incompatible_path", createdAt: 2,
-    });
-    // A remote copy and a blocked local mutation at the same path are one warning.
-    await applyRemoteState(store, {
-      entryId: "entry-incompatible-path",
-      path: "Folder/bad:name.md",
-      revision: 1,
-      blobId: "blob-remote",
-      hash: "remote-hash",
-      deleted: false,
-      updatedAt: 1,
     });
     await applyRemoteState(store, {
       entryId: "remote-only",
@@ -545,12 +523,6 @@ describe("SyncRuntime", () => {
         maxFileSizeBytes: 10_000_000,
       },
       {
-        path: "Folder/bad:name.md",
-        reason: "incompatible_path",
-        encryptedSizeBytes: null,
-        maxFileSizeBytes: null,
-      },
-      {
         path: "remote:only.md",
         reason: "incompatible_path",
         encryptedSizeBytes: null,
@@ -567,35 +539,13 @@ describe("SyncRuntime", () => {
     await expect(syncRuntime.listBlockedSyncFiles()).resolves.toEqual([]);
   });
 
-  it("uses the configured path policy for presence lookups", () => {
-    const vault = new InMemoryVaultAdapter();
-    const { syncRuntime } = createTestRuntime(vault, {
-      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
-    });
-
-    expect(syncRuntime.shouldSyncPath("Private/note.md")).toBe(false);
-    expect(syncRuntime.shouldSyncPath("Public/note.md")).toBe(true);
-  });
-
-  it("releases a failed scan and retries recovery before the next queued scan", async ({ store }) => {
-    const order: string[] = [];
-    const recoverInterruptedWrites = vi.fn(async () => { order.push("recovered"); })
-      .mockRejectedValueOnce(new Error("interrupted"));
+  it("forwards recovery errors and invokes the host again after reattachment", async ({ store }) => {
+    const failure = new Error("interrupted");
+    const recoverInterruptedWrites = vi.fn(async () => {}).mockRejectedValueOnce(failure);
     const vault = Object.assign(new InMemoryVaultAdapter(), { recoverInterruptedWrites });
-    vi.spyOn(vault, "listFiles").mockImplementation(async () => {
-      order.push("listed");
-      return [];
-    });
-    const { syncRuntime } = createTestRuntime(vault, {
-      onReconcileStatusChange: active => order.push(active ? "start" : "end"),
-    });
+    const { syncRuntime } = createTestRuntime(vault);
     syncRuntime.setStore(store);
-    const failed = expect(syncRuntime.reconcileOnce()).rejects.toThrow("interrupted");
-    const next = syncRuntime.reconcileOnce();
-    expect(order).toEqual(["start", "start"]);
-    await failed;
-    await next;
-    expect(order).toEqual(["start", "start", "end", "recovered", "listed", "end"]);
+    await expect(syncRuntime.reconcileOnce()).rejects.toBe(failure);
     await syncRuntime.reconcileOnce();
     expect(recoverInterruptedWrites).toHaveBeenCalledTimes(2);
     syncRuntime.detachStore();

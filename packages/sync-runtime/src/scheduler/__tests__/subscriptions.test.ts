@@ -1,104 +1,40 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { type SyncRealtimeSession } from "../../test-support/remote/session-contracts";
-import { createAutoLoop, observeSessions } from "./helpers";
+import { expect, vi } from "vitest";
+import { it, observeSessions } from "./helpers";
 
-const cleanups: Array<() => Promise<void>> = [];
+it("forwards policy and presence callbacks and resets host state on disconnect", async ({ sync }) => {
+  const storage = vi.fn();
+  const availability = vi.fn();
+  const reset = vi.fn();
+  const runtime = sync.create({
+    onStorageStatusChange: storage,
+    onPresenceAvailabilityChanged: availability,
+    onPresenceSessionReset: reset,
+  });
+  runtime.setStorageStatusWatching(true);
+  await runtime.startAutoSync();
+  expect(storage).toHaveBeenLastCalledWith({ storageUsedBytes: 0, storageLimitBytes: 100_000_000 });
 
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
+  const peer = sync.callbacks[0]!;
+  const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
+  peer.onPolicyUpdated({ storageLimitBytes: 200, maxFileSizeBytes: 100 }, status);
+  expect(storage).toHaveBeenLastCalledWith(status);
+  peer.onPresenceAvailabilityChanged(true);
+  expect(availability).toHaveBeenLastCalledWith(true);
+
+  peer.onClose({ code: 1006, reason: "connection closed" });
+  expect(storage).toHaveBeenLastCalledWith(null);
+  expect(availability).toHaveBeenLastCalledWith(false);
+  expect(reset).toHaveBeenCalledOnce();
 });
 
-function createSubscriptionsTest(prepareSession?: (session: SyncRealtimeSession, index: number) => void) {
-  const store = createTestSyncStore();
-  const onStorageStatusChange = vi.fn();
-  const onPresenceAvailabilityChanged = vi.fn();
-  const onPresenceSessionReset = vi.fn();
+it("forwards the original JS subscription error", async ({ sync }) => {
+  const error = new Error("watch failed");
   const onError = vi.fn();
-  const { callbacks, sessions, realtimeClient } = observeSessions((session, index) => {
-    session.watchStorageStatus = vi.fn();
-    session.unwatchStorageStatus = vi.fn();
-    session.watchPresence = vi.fn();
-    session.unwatchPresence = vi.fn();
-    session.updatePresence = vi.fn();
-    session.clearPresence = vi.fn();
-    prepareSession?.(session, index);
+  const { realtimeClient } = observeSessions(session => {
+    session.watchPresence = () => { throw error; };
   });
-  const autoLoop = createAutoLoop(store, {
-    realtimeClient,
-    onStorageStatusChange,
-    onPresenceAvailabilityChanged,
-    onPresenceSessionReset,
-    onError,
-  });
-  cleanups.push(async () => {
-    autoLoop.stopAutoSync();
-    await store.close();
-  });
-  return {
-    autoLoop,
-    sessions,
-    callbacks,
-    onStorageStatusChange,
-    onPresenceAvailabilityChanged,
-    onPresenceSessionReset,
-    onError,
-  };
-}
-
-describe("SyncRuntime subscriptions", () => {
-  it("restores subscriptions on reconnect and waits for fresh presence availability", async () => {
-    const context = createSubscriptionsTest((session, index) => {
-      session.presenceSupported = index > 0;
-    });
-    const { autoLoop, sessions, callbacks } = context;
-    autoLoop.setStorageStatusWatching(true);
-    autoLoop.setPresenceWatchEntryIds(["entry-1"]);
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.startAutoSync();
-    expect(sessions[0]!.watchPresence).not.toHaveBeenCalled();
-
-    callbacks[0]!.onClose({ code: 1006, reason: "connection closed" });
-
-    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(null);
-    expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(1);
-    expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
-
-    await autoLoop.resumeAutoSyncConnection();
-
-    expect(sessions).toHaveLength(2);
-    expect(sessions[1]!.watchStorageStatus).toHaveBeenCalledTimes(1);
-    expect(sessions[1]!.watchPresence).toHaveBeenCalledExactlyOnceWith(["entry-1"]);
-    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith({
-      storageUsedBytes: 0,
-      storageLimitBytes: 100_000_000,
-    });
-    const status = { storageUsedBytes: 50, storageLimitBytes: 200 };
-    callbacks[1]!.onPolicyUpdated({ storageLimitBytes: 200, maxFileSizeBytes: 100 }, status);
-    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(status);
-    autoLoop.setStorageStatusWatching(false);
-    expect(context.onStorageStatusChange).toHaveBeenLastCalledWith(null);
-
-    autoLoop.clearPresence();
-    expect(sessions[1]!.clearPresence).not.toHaveBeenCalled();
-    callbacks[1]!.onPresenceAvailabilityChanged(true);
-    autoLoop.clearPresence();
-    autoLoop.clearPresence();
-    expect(sessions[1]!.clearPresence).toHaveBeenCalledTimes(1);
-
-    autoLoop.stopAutoSync();
-    expect(context.onPresenceAvailabilityChanged).toHaveBeenLastCalledWith(false);
-    expect(context.onPresenceSessionReset).toHaveBeenCalledTimes(2);
-  });
-
-  it("reports subscription errors through the loop error handler", async () => {
-    const error = new Error("watch failed");
-    const { autoLoop, onError } = createSubscriptionsTest((session) => {
-      session.watchPresence = vi.fn(() => { throw error; });
-    });
-    autoLoop.setPresenceWatching(true);
-    await autoLoop.startAutoSync();
-
-    expect(onError).toHaveBeenCalledExactlyOnceWith(error);
-  });
+  const runtime = sync.create({ realtimeClient, onError });
+  runtime.setPresenceWatching(true);
+  await runtime.startAutoSync();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(error);
 });

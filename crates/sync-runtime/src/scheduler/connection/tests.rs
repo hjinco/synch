@@ -386,6 +386,21 @@ fn dropping_isolated_work_closes_exactly_once() {
 }
 
 #[test]
+fn isolated_error_during_open_skips_work_and_closes_the_socket() {
+    let io = Rc::new(Device::default());
+    io.open_gate.close();
+    let store = io.ops.watch_store();
+    let mut work = Box::pin(isolated(&io, &store, false, async |_| -> Result {
+        panic!("started work after the opening callback failed")
+    }));
+    assert!(work.as_mut().now_or_never().is_none());
+    io.events.borrow().as_ref().unwrap().fail("opening");
+    io.open_gate.open();
+    assert_eq!(work.now_or_never(), Some(Err("opening")));
+    assert_eq!(io.take(), ["token", "open", "close"]);
+}
+
+#[test]
 fn isolated_preserves_first_error_even_if_work_succeeds() {
     let io = Rc::new(Device::default());
     let result = isolated(&io, &io.ops.watch_store(), false, async |_| {

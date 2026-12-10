@@ -121,38 +121,6 @@ describe("Version history", () => {
     expect(session.listEntryStates).toHaveBeenCalledOnce();
   });
 
-  it("cancels waiting previews on disposal and joins admitted downloads", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const version = await createEntryVersion();
-    const blobs = await encryptedBlobs({ "blob-old": "old body" });
-    const release = createDeferred();
-    const downloadBlob = vi.fn(async (vault: string, id: string) => {
-      await release.promise;
-      return blobs.downloadBlob(vault, id);
-    });
-    const service = createService(store, { blobClient: { downloadBlob } });
-    const jobs = Array.from({ length: 9 }, () => service.previewEntryVersionForPath("Folder/active.md", version));
-    const results = Promise.allSettled(jobs);
-    try {
-      await vi.waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(8));
-      const closing = service.dispose();
-      expect(service.dispose()).toBe(closing);
-      const drained = vi.fn();
-      void closing.then(drained);
-      await expect(Promise.race(jobs)).rejects.toThrow(/closed|disposed/);
-      expect(drained).not.toHaveBeenCalled();
-      release.resolve();
-      await closing;
-      const settled = await results;
-      expect(settled.filter(job => job.status === "fulfilled")).toHaveLength(8);
-      expect(downloadBlob).toHaveBeenCalledTimes(8);
-      expect(drained).toHaveBeenCalledOnce();
-    } finally {
-      release.resolve();
-      await results;
-    }
-  });
-
   it.for([
     { error: Object.assign(new Error("busy"), { status: 503 }), reduced: true },
     { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }), reduced: true },
@@ -265,17 +233,6 @@ describe("Version history", () => {
 });
 
 describe("History sessions", () => {
-  it("rejects restores after disposal before scanning or opening a session", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const list = vi.spyOn(vault, "listFiles");
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    syncRuntime.invalidateDeviceFileRules();
-    await syncRuntime.dispose();
-    await expect(syncRuntime.restoreDeletedEntries([])).rejects.toThrow("disposed");
-    expect(list).not.toHaveBeenCalled();
-  });
-
   it("rejects a pending history promise when stop closes the transport", async ({ store }) => {
     const started = createDeferred();
     const release = createDeferred();

@@ -13,7 +13,8 @@ import {
   shouldSyncVaultConfigPath,
   vaultPathAliasKey,
 } from "../rules";
-import { testSessionRuntime } from "../test-support/platform";
+import { createSyncRuntime } from "../runtime/host";
+import { testPlatform, testSessionRuntime } from "../test-support/platform";
 
 const rules = {
   configDir: ".obsidian",
@@ -62,25 +63,26 @@ it("passes current file and configuration settings to Wasm", () => {
   expect(shouldSyncVaultConfigPath(path, config, rules.configDir)).toBe(true);
 });
 
-it("reads updated device rules from the host on the same runtime", () => {
+it("reads updated device rules from the host on the same runtime", async () => {
   const fileRules = { ...rules.fileRules, excludedFolders: ["Private"] };
   const vaultConfigRules = { ...rules.vaultConfigRules, enabled: true, mainSettings: true };
-  const runtime = testSessionRuntime({
-    rules: () => JSON.stringify({ configDir: ".settings", fileRules, vaultConfigRules }),
-  });
+  const runtime = createSyncRuntime(testPlatform({
+    getConfigDir: () => ".settings",
+    getSyncFileRules: () => fileRules,
+    getVaultConfigSyncRules: () => vaultConfigRules,
+  }));
   expect(runtime.shouldSyncPath("Private/a.md")).toBe(false);
   expect(runtime.shouldSyncPath(".settings/app.json")).toBe(true);
   fileRules.excludedFolders.length = 0;
   vaultConfigRules.enabled = false;
   expect(runtime.shouldSyncPath("Private/a.md")).toBe(true);
   expect(runtime.shouldSyncPath(".settings/app.json")).toBe(false);
+  await runtime.dispose();
 });
 
-it("reserves the configured directory only when checking managed paths", () => {
+it("forwards the optional config directory to Wasm", () => {
   expect(isReservedSyncPath(".custom/app.json", ".custom")).toBe(true);
-  expect(isReservedSyncPath(".custom/app.json")).toBe(false);
   expect(isNeverSyncReservedPath(".custom/app.json")).toBe(false);
-  expect(isNeverSyncReservedPath("folder/.git/config")).toBe(true);
   expect(() => isReservedSyncPath("note.md", "\uD800")).toThrow("Invalid Unicode in vault path");
 });
 

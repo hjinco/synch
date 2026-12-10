@@ -10,24 +10,22 @@ import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "..
 export async function openRealtimeSession(
   input: {
     socket?: MockWebSocket;
-    afterHello?: (socket: MockWebSocket) => void;
     callbacks?: Partial<SyncRealtimeCallbacks>;
     closeBeforeHello?: { phase: "connecting" | "open"; code: number; reason: string };
     clientOptions?: Partial<SyncRealtimeClientOptions>;
-    helloPolicy?: { storageLimitBytes: number; maxFileSizeBytes: number };
+    afterHello?: (socket: MockWebSocket) => void;
   } = {},
 ) {
   const socket = input.socket ?? new MockWebSocket();
   const store = createTestSyncStore();
   const errors: unknown[] = [];
   const states: string[] = [];
-  let status: { storageUsedBytes: number; storageLimitBytes: number } | null = null;
   const app = testPlatform({
     onSyncError(error) { errors.push(error); input.callbacks?.onError?.(error as Error); },
     onPresenceUpdated: input.callbacks?.onPresenceUpdated,
     onPresenceCleared: input.callbacks?.onPresenceCleared,
     onPresenceAvailabilityChanged: input.callbacks?.onPresenceAvailabilityChanged,
-    setStorageStatus(value) { status = value; if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
+    setStorageStatus(value) { if (value) input.callbacks?.onStorageStatusUpdated?.(value); },
   });
   app.diagnostics.record = event => { if (event.type === "connection_state_changed") states.push(event.state); };
   const client = new SyncRealtimeClient({
@@ -51,19 +49,18 @@ export async function openRealtimeSession(
       type: "hello_ack",
       requestId: hello.requestId,
       cursor: 0,
-      policy: input.helloPolicy ?? { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 },
+      policy: { storageLimitBytes: 100_000_000, maxFileSizeBytes: 3_000_000 },
       presenceSupported: true,
       storageStatus: {
         storageUsedBytes: 24_300_000,
         storageLimitBytes: 100_000_000,
       },
     });
-
     input.afterHello?.(socket);
   }
   await opening;
 
-  return { socket, session, states, errors, storage() { session.setStorageStatusWatching(true); return status; } };
+  return { socket, session, states, errors };
 }
 
 export async function waitForSentMessage(socket: MockWebSocket, index: number): Promise<void> {

@@ -14,13 +14,13 @@ import {
 } from "../../test-support/scenarios/pull";
 
 // Authentication binds the ciphertext to a revision, but a server can replay it.
-it("reports an authenticated rollback without overwriting the current file", async ({ store }) => {
+it("passes both authenticated revisions to the JS rollback callback", async ({ store }) => {
   const path = "Folder/note.md";
   const hash = await hashText("current");
   await store.setCursor(4);
   await store.upsertEntry(syncedEntry({ entryId: "note", path, revision: 5, blobId: "current", hash }));
   const vault = createVaultAdapter({ [path]: "current" });
-  const { rollback, errors, download } = await syncPage(store, vault, 5, [
+  const { rollback, errors } = await syncPage(store, vault, 5, [
     { entryId: "note", revision: 2, blobId: "old", path, text: "old" },
   ]);
   expect(errors).toEqual([]);
@@ -31,10 +31,6 @@ it("reports an authenticated rollback without overwriting the current file", asy
       remoteRevision: 2,
     }),
   );
-  expect(download).not.toHaveBeenCalled();
-  expect(vault.writes).toEqual([]);
-  expect(vault.text(path)).toBe("current");
-  expect(await store.getEntryById("note")).toMatchObject({ revision: 5, hash });
 });
 
 it("passes the pending owner through the Wasm recovery error and prioritizes it on retry", async ({ store }) => {

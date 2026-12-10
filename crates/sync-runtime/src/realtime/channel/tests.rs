@@ -93,8 +93,10 @@ impl Host for Socket {
     fn subscribe(&self, _: &Value) -> Result<(), String> {
         unreachable!()
     }
-    fn notify(&self, _: Notification) -> Result<(), String> {
-        unreachable!()
+    fn notify(&self, event: Notification) -> Result<(), String> {
+        assert!(matches!(event, Notification::Policy(..)));
+        self.trace.record("policy");
+        Ok(())
     }
     fn error(&self, _: &String) -> Result<(), String> {
         self.trace.record("error");
@@ -255,5 +257,84 @@ fn disconnect_after_hello_before_open_resumes_never_starts_heartbeat() {
     assert_eq!(
         *trace.events.borrow(),
         ["arm", "send", "cancel", "detach", "closed"]
+    );
+}
+
+#[test]
+fn repair_closes_reject_open_and_pending_requests_with_the_same_fault() {
+    let reason = "sync paused for vault repair";
+    let fault = Socket::fault(
+        &(),
+        Fault::Server {
+            code: "sync_paused".into(),
+            message: crate::scheduler::errors::REPAIR_MESSAGE.into(),
+        },
+    );
+    for code in [1013, 4403] {
+        let (channel, trace) = setup();
+        let opening = channel.open(async { Ok(Some((code, reason.into()))) }, Value::Null);
+        assert_eq!(opening.now_or_never(), Some(Err(fault.clone())));
+        assert_eq!(*trace.events.borrow(), ["detach", "disconnect"]);
+
+        let (channel, trace) = setup();
+        trace.immediate.set(true);
+        assert_eq!(
+            channel.open(async { Ok(None) }, Value::Null).now_or_never(),
+            Some(Ok(()))
+        );
+        trace.immediate.set(false);
+        let mut pending = pin!(channel.request(Request::States, Value::Null));
+        assert!(pending.as_mut().now_or_never().is_none());
+        trace.events.borrow_mut().clear();
+        channel.disconnected(code, reason).unwrap();
+        assert_eq!(pending.now_or_never(), Some(Err(fault.clone())));
+        assert_eq!(
+            *trace.events.borrow(),
+            ["detach", "cancel", "error", "closed"]
+        );
+    }
+}
+
+#[test]
+fn policy_received_before_open_resumes_survives_session_start() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let ack = super::super::tests::frames()["helloAck"].take();
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    let update = serde_json::json!({
+        "policy": {"storageLimitBytes":60,"maxFileSizeBytes":20},
+        "storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}
+    });
+    channel
+        .receive("policy_updated", None, &update, || update.clone())
+        .unwrap();
+    assert_eq!(opening.now_or_never(), Some(Ok(())));
+    assert_eq!(channel.storage().storage_used_bytes, 10);
+    assert_eq!(channel.storage().storage_limit_bytes, 60);
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "policy", "start"]
+    );
+}
+
+#[test]
+fn request_timeout_rejects_all_waiters_and_ignores_late_deadlines() {
+    let (channel, trace) = setup();
+    let mut a = pin!(channel.request(Request::States, Value::Null));
+    let mut b = pin!(channel.request(Request::States, Value::Null));
+    assert!(a.as_mut().now_or_never().is_none());
+    assert!(b.as_mut().now_or_never().is_none());
+    trace.events.borrow_mut().clear();
+    channel.timeout("sync-request-1", 1).unwrap();
+    channel.timeout("sync-request-2", 2).unwrap();
+    for result in [a.now_or_never(), b.now_or_never()] {
+        assert_eq!(result, Some(Err("sync websocket request timed out".into())));
+    }
+    assert_eq!(
+        *trace.events.borrow(),
+        ["detach", "cancel", "cancel", "closed", "disconnect"]
     );
 }

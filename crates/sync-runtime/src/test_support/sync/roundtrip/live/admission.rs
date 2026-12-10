@@ -381,3 +381,21 @@ fn stop_or_store_replacement_during_history_handshake_closes_any_late_socket_onc
         }
     }
 }
+
+#[test]
+fn queued_scan_retries_interrupted_recovery_before_listing_files() {
+    use operations::LocalHost;
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.disk().put("note.md", "pending");
+        a.disk().interrupt_restore.set(true);
+        let first = (&a).queue_scan().unwrap();
+        let mut next = Box::pin((&a).queue_scan().unwrap());
+        assert!(next.as_mut().now_or_never().is_none());
+        assert_eq!(first.await.err().as_deref(), Some("interrupted"));
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        next.await.unwrap();
+        assert_eq!(a.disk().restore_attempts.get(), 2);
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+    });
+}

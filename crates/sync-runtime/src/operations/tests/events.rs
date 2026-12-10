@@ -185,3 +185,19 @@ fn replacing_the_store_rejects_both_inspecting_and_queued_events_before_observat
     assert_eq!(second.now_or_never(), Some(Err("store changed")));
     assert!(host.events.borrow().is_empty());
 }
+
+#[test]
+fn shutdown_rejects_late_events_before_inspection_even_while_draining() {
+    let host = Rc::new(Host::default());
+    let shutdown = host
+        .ops
+        .shutdown(|| async { Ok::<_, &'static str>(()) }, async || Ok(()));
+    let reject = || {
+        let result = submit(host.clone(), Incoming::watch(Inspection::File(7)));
+        assert_eq!(result.err(), Some("Sync runtime is disposed."));
+        assert!(host.events.borrow().is_empty());
+    };
+    reject();
+    assert_eq!(shutdown.now_or_never(), Some(Ok(())));
+    reject();
+}

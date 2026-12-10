@@ -20,17 +20,23 @@ describe("Push retry uploads", () => {
     const commit = vi.fn(accept).mockRejectedValueOnce(offline);
     const attempt = pushAcrossReconnects(service, createPushSession(commit));
     await expect(attempt()).rejects.toBe(offline);
-    await attempt();
+    commit.mockRejectedValueOnce(new SyncRealtimeError("blob_not_staged", "missing blob"));
+    await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
     expect(uploadBlob).toHaveBeenCalledOnce();
+    await attempt();
+    expect(uploadBlob).toHaveBeenCalledTimes(2);
     const base = await store.getBlob(blobId);
     if (!base) throw new Error("Missing merge base");
-    expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[0]![2]);
+    expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[1]![2]);
     await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
   });
 
   it("surfaces the store error if a commit cannot be saved through Wasm", async ({ store }) => {
     const { bytes } = await arrangePendingUpsert(store);
-    const service = createRetryUploadService(store, { "Folder/note.md": bytes }, []);
+    const service = createPushService(store, {
+      fileReader: readFiles({ "Folder/note.md": bytes }),
+      blobClient: { async uploadBlob() {} },
+    });
     const attempt = pushAcrossReconnects(service, createPushSession(accept));
     const failure = new Error("local write failed");
     const transact = store.transactEntries.bind(store);
@@ -43,27 +49,6 @@ describe("Push retry uploads", () => {
     spy.mockRestore();
     await attempt();
     expect(await store.getCursor()).toBe(1);
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
-
-  it("propagates a missing staged blob through the session and retries the batch", async ({ store }) => {
-    const bytes = encodeUtf8("body");
-    const hash = await hashBytes(bytes);
-    for (const id of ["one", "two"]) {
-      await queueMutation(store, { entryId: id, mutationId: id, blobId: id, path: id + ".md", hash });
-    }
-    const uploads: string[] = [];
-    const service = createRetryUploadService(store, { "one.md": bytes, "two.md": bytes }, uploads);
-    let missing = true;
-    const attempt = pushAcrossReconnects(service, createPushSession(async mutation => {
-      if (missing) throw new SyncRealtimeError("blob_not_staged", "missing blob");
-      return { cursor: mutation.entryId === "one" ? 1 : 2, entryId: mutation.entryId, revision: 1 };
-    }));
-    await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
-    expect(uploads.slice().sort()).toEqual(["one", "two"]);
-    missing = false;
-    await attempt();
-    expect(uploads.sort()).toEqual(["one", "one", "two", "two"]);
     expect(await store.listDirtyEntries()).toEqual([]);
   });
 });
@@ -84,15 +69,4 @@ async function arrangePendingUpsert(store: SyncStore) {
     hash,
   });
   return { bytes, hash, blobId };
-}
-
-function createRetryUploadService(
-  store: SyncStore,
-  files: Record<string, Uint8Array>,
-  uploadedBlobIds: string[],
-) {
-  return createPushService(store, {
-    fileReader: readFiles(files),
-    blobClient: { async uploadBlob(_vaultId, blobId) { uploadedBlobIds.push(blobId); } },
-  });
 }

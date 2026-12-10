@@ -360,3 +360,12 @@ fn claimed_conflict_copy_names_are_skipped_without_a_lookup() {
     );
     assert_eq!(checked, ["note.sync-conflict-20260102-030405-2.md"]);
 }
+
+#[test]
+fn only_the_configured_root_is_managed_and_nested_git_is_always_reserved() {
+    assert!(classify(".custom/app.json", ".custom") == PathClass::ReservedConfigManaged);
+    assert!(classify(".custom/app.json", "") == PathClass::Normal);
+    assert!(classify("folder/.custom/app.json", ".custom") == PathClass::Normal);
+    assert!(classify("folder/.git/config", "") == PathClass::ReservedNeverSync);
+    assert!(classify(".custom/.git/config", ".custom") == PathClass::ReservedNeverSync);
+}

@@ -73,15 +73,6 @@ describe("SyncRealtimeClient connection health", () => {
     expect(socket.sent).toEqual([]);
   });
 
-  it("keeps a repair pause distinct from revoked access before opening", async () => {
-    const { errors, states, socket } = await openRealtimeSession({
-      closeBeforeHello: { phase: "connecting", code: 4403, reason: "sync paused for vault repair" },
-    });
-    expect(errors[0]).toMatchObject({ code: "sync_paused" });
-    expect(states).not.toContain("live");
-    expect(socket.sent).toEqual([]);
-  });
-
   it("keeps the server close code when a session error interrupts a heartbeat", async () => {
     vi.useFakeTimers();
     const onError = vi.fn();
@@ -98,26 +89,6 @@ describe("SyncRealtimeClient connection health", () => {
     expect(onError).toHaveBeenCalledOnce();
     session.stopAutoSync();
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("keeps a policy push delivered immediately after hello", async () => {
-    const { session, storage } = await openRealtimeSession({
-      afterHello: socket => socket.emitMessage({
-        type: "policy_updated",
-        policy: { storageLimitBytes: 60, maxFileSizeBytes: 20 },
-        storageStatus: { storageUsedBytes: 10, storageLimitBytes: 50 },
-      }),
-    });
-    expect(storage()).toEqual({ storageUsedBytes: 10, storageLimitBytes: 60 });
-    session.stopAutoSync();
-  });
-
-  it.each([1013, 4403])("reports repair pauses over websocket (%i)", async (code) => {
-    const onError = vi.fn();
-    const { socket, session } = await openRealtimeSession({ callbacks: { onError } });
-    socket.emit("close", { code, reason: "sync paused for vault repair" });
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "sync_paused" }));
-    session.stopAutoSync();
   });
 
   it("ignores non-text frames and detaches listeners on close", async () => {
@@ -205,29 +176,6 @@ describe("SyncRealtimeClient connection health", () => {
     });
   });
 
-  it("uses heartbeat messages to detect a stale websocket", async () => {
-    vi.useFakeTimers();
-
-    const errors: Error[] = [];
-    const { socket } = await openRealtimeSession({
-      clientOptions: { heartbeatIntervalMs: 1_000, heartbeatTimeoutMs: 250 },
-      callbacks: {
-        onError(error) {
-          errors.push(error);
-        },
-      },
-    });
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    await waitForSentMessage(socket, 1);
-    expect(socket.sentMessageAt(1)).toMatchObject({ type: "heartbeat" });
-
-    await vi.advanceTimersByTimeAsync(250);
-
-    expect(errors).toEqual([]);
-    expect(socket.closed).toBe(true);
-  });
-
   it("sends identical frames for Cloudflare auto-response across heartbeat ticks", async () => {
     vi.useFakeTimers();
 
@@ -250,6 +198,11 @@ describe("SyncRealtimeClient connection health", () => {
 
     expect(errors).toEqual([]);
     expect(socket.closed).toBe(false);
+
+    // Leave the next heartbeat unanswered to exercise the host deadline.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(socket.closed).toBe(true);
+    expect(errors).toEqual([]);
     session.stopAutoSync();
   });
 });

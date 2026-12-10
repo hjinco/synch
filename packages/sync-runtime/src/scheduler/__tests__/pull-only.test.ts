@@ -1,7 +1,5 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
-import { createAutoLoop, createRealtimeClient, it } from "./helpers";
+import { createRealtimeClient, it } from "./helpers";
 
 describe("SyncRuntime pull-only", () => {
   it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
@@ -45,36 +43,11 @@ describe("SyncRuntime pull-only", () => {
     expect(sync.sessions).toHaveLength(1);
   });
 
-  it.each(["opening", "pulling"])(
-    "propagates session errors while %s and still closes the session",
-    async (phase) => {
-      const store = createTestSyncStore();
-      let sessionClosed = false;
-      const sessionError = new Error("session failed");
-      let callbacks: SyncRealtimeCallbacks | undefined;
-      const onPull = vi.fn(async () => {
-        callbacks?.onError(sessionError);
-        callbacks?.onError(new Error("later failure"));
-      });
-      const autoLoop = createAutoLoop(store, {
-        onPull,
-        realtimeClient: createRealtimeClient(
-          (openedCallbacks) => {
-            callbacks = openedCallbacks;
-            if (phase === "opening") callbacks.onError(sessionError);
-          },
-          (session) => {
-            session.close = () => {
-              sessionClosed = true;
-            };
-          },
-        ),
-      });
-
-      await expect(autoLoop.pullOnlyOnce()).rejects.toBe(sessionError);
-      expect(onPull).toHaveBeenCalledTimes(phase === "pulling" ? 1 : 0);
-      expect(sessionClosed).toBe(true);
-      await store.close();
-    },
-  );
+  it("preserves the JS session error from the opening callback", async ({ sync }) => {
+    const error = new Error("session failed");
+    const runtime = sync.create({
+      realtimeClient: createRealtimeClient(callbacks => callbacks.onError(error)),
+    });
+    await expect(runtime.pullOnlyOnce()).rejects.toBe(error);
+  });
 });
