@@ -53,7 +53,19 @@ impl Disk {
         })
     }
 }
-impl reconcile::Scan for &Disk {
+struct Scanner<'a> {
+    disk: &'a Disk,
+    policy: operations::FileOperation<&'a Device>,
+}
+impl<'a> reconcile::Scan for Scanner<'a> {
+    type Error = String;
+    type Local = &'a Disk;
+    fn local(&self) -> &Self::Local {
+        &self.disk
+    }
+    fn rules(&self) -> &impl reconcile::ScanRules<String> {
+        &self.policy
+    }
     fn stale(&self) -> String {
         "stale".into()
     }
@@ -63,13 +75,14 @@ impl reconcile::Scan for &Disk {
         offset: usize,
         count: usize,
     ) -> Result<Vec<reconcile::Listed>> {
-        let rules = self.identity.as_ref().unwrap().rules.borrow();
+        let rules = self.disk.identity.as_ref().unwrap().rules.borrow();
         let mut paths: Vec<_> = self
+            .disk
             .writer
             .files
             .borrow()
             .keys()
-            .filter(|p| !self.spellings.unlisted.borrow().contains(*p))
+            .filter(|p| !self.disk.spellings.unlisted.borrow().contains(*p))
             .filter(|p| {
                 let selection = rules.rules.select(p, false);
                 selection.included
@@ -85,31 +98,19 @@ impl reconcile::Scan for &Disk {
             .take(count)
             .map(|(handle, path)| reconcile::Listed {
                 handle,
-                stat: self.stat_for(&path).unwrap(),
+                stat: self.disk.stat_for(&path).unwrap(),
                 path,
             })
             .collect())
     }
-    async fn entries(&self) -> Result<Vec<reconcile::Entry>> {
-        store::query(self.tables(), Query::ReconcileStates).await
-    }
-    fn included(&self, path: &str) -> Result<bool> {
-        Ok(self.selection(path, false).unwrap().included)
-    }
-    fn device(&self, path: &str) -> Result<bool> {
-        Ok(self.selection(path, false).unwrap().excluded_by_device)
-    }
-    async fn excluded_alias(&self, path: &str) -> Result<Option<crate::rules::Exclusion>> {
-        self.alias(path).await.map(Some)
-    }
     async fn hidden(&self, path: &str) -> Result<bool> {
-        Ok(self.hidden.contains(path))
+        Ok(self.disk.hidden.contains(path))
     }
     async fn lookup(&self, path: &str) -> Result<Option<reconcile::Listed>> {
-        let Some(path) = self.indexed_path(path) else {
+        let Some(path) = self.disk.indexed_path(path) else {
             return Ok(None);
         };
-        Ok(self.stat_for(&path).map(|stat| reconcile::Listed {
+        Ok(self.disk.stat_for(&path).map(|stat| reconcile::Listed {
             handle: 0,
             path,
             stat,
@@ -118,26 +119,9 @@ impl reconcile::Scan for &Disk {
     type Budget = ();
     fn budget(&self) {}
     async fn hash(&self, _: &(), file: &reconcile::Listed) -> Result<String> {
-        let hash = disk::hash(&self.writer.files.borrow()[&file.path]);
-        self.scan_read.wait().await;
+        let hash = disk::hash(&self.disk.writer.files.borrow()[&file.path]);
+        self.disk.scan_read.wait().await;
         Ok(hash)
-    }
-    type Batch = Vec<store::Reconcile>;
-    fn prepare(&self, updates: &[crate::mutation::Update]) -> Result<Self::Batch> {
-        updates
-            .iter()
-            .map(|u| store::Reconcile::try_from(u).map_err(|_| "invalid update".into()))
-            .collect()
-    }
-    async fn clear_local(&self, id: &str) -> Result<()> {
-        store::run(self.tables(), Op::ClearLocal(id.into()))
-            .await
-            .map(drop)
-    }
-    async fn apply_batch(&self, batch: Self::Batch) -> Result<()> {
-        store::run(self.tables(), Op::Reconcile(batch))
-            .await
-            .map(drop)
     }
 }
 
@@ -156,13 +140,19 @@ impl operations::LocalHost for &Device {
     }
     async fn scan_files(&self) -> Result<reconcile::Summary> {
         self.engine
-            .core
-            .reconcile(
-                &self.engine.coordinator().unwrap(),
-                reconcile::Options::new(true, true, !self.disk().hidden.is_empty(), None),
-                || "rules changed".into(),
-                || "store changed".into(),
-                async || Ok(self.disk()),
+            .scan(
+                self,
+                |_, policy| {
+                    let disk = self.disk();
+                    let options =
+                        reconcile::Options::new(true, true, !disk.hidden.is_empty(), None);
+                    Ok((options, async move || {
+                        Ok(Scanner {
+                            disk,
+                            policy: policy.clone(),
+                        })
+                    }))
+                },
                 |e| e == "stale",
             )
             .await
@@ -246,4 +236,47 @@ fn mixed_scan_encrypts_both_paths_and_replicates_the_deletion() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn scan_setup_cannot_attach_an_old_listing_to_a_new_operation() {
+    for reattach in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, _) = pair();
+            a.disk().put("note.md", "local");
+            let error = a
+                .engine
+                .scan(
+                    &&a,
+                    |_, policy| {
+                        invalidate(&a, reattach);
+                        let disk = a.disk();
+                        Ok((
+                            reconcile::Options::new(true, true, false, None),
+                            async move || {
+                                Ok(Scanner {
+                                    disk,
+                                    policy: policy.clone(),
+                                })
+                            },
+                        ))
+                    },
+                    |_| false,
+                )
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                if reattach {
+                    "store changed"
+                } else {
+                    "rules changed"
+                }
+            );
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            (&a).scan().await.unwrap();
+            assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+        });
+    }
 }

@@ -25,10 +25,9 @@ fn reattachment_while_hashing_discards_the_scan_before_any_write() {
     let reconcile = || {
         ops.reconcile(
             &state,
-            opts,
             || "rules",
             || "store",
-            async || Ok(next.borrow_mut().take().unwrap()),
+            || Ok((opts, async || Ok(next.borrow_mut().take().unwrap()))),
             |_| false,
         )
     };
@@ -130,9 +129,15 @@ fn omitted_files_still_on_disk_are_neither_deleted_nor_reused_for_identical_cont
 fn lookup_failure_never_turns_into_a_delete() {
     let mut v = vault(&[], vec![entry("a", "photo.jpg", 2)]);
     v.fail_lookup = true;
-    let result = attempt(&v, options(&v), Coordinator::default().watch(), || Ok(()))
-        .now_or_never()
-        .unwrap();
+    let result = attempt(
+        &v,
+        options(&v),
+        Coordinator::default().watch(),
+        || Ok(()),
+        || {},
+    )
+    .now_or_never()
+    .unwrap();
     assert_eq!(result.err(), Some("storage unavailable"));
     assert!(v.log.calls.borrow().is_empty() && v.log.updates.borrow().is_empty());
 }

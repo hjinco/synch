@@ -58,6 +58,34 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.store.borrow().clone().ok_or_else(T::missing)
     }
 
+    /// Bind the store before reading host options. A stale path snapshot can
+    /// reopen the listing, but every attempt belongs to the same attachment.
+    pub async fn scan<R, I, F>(
+        &self,
+        host: &R,
+        prepare: impl FnOnce(T, FileOperation<R>) -> Result<(crate::reconcile::Options, F), S::Error>,
+        stale: impl Fn(&S::Error) -> bool,
+    ) -> Result<crate::reconcile::Summary, S::Error>
+    where
+        R: FileHost<Error = S::Error>,
+        I: crate::reconcile::Scan<Error = S::Error>,
+        F: AsyncFn() -> Result<I, S::Error>,
+    {
+        let (store, state) = self.attachment()?;
+        self.core
+            .reconcile(
+                &state,
+                || host.changed(),
+                || host.store_changed("local work"),
+                || {
+                    let policy = FileOperation::new(host, store.deferred());
+                    prepare(store, policy)
+                },
+                stale,
+            )
+            .await
+    }
+
     pub async fn pull<
         R: FileHost<Error = S::Error>,
         I: Workspace<Error = S::Error>,

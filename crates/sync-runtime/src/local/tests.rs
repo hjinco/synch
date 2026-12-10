@@ -160,7 +160,7 @@ fn write(hash: &str, mtime: f64, old: Option<&str>, during_pull: bool) -> Event 
     }
 }
 fn run(s: &Store, path: &str, event: Event) -> Result<bool> {
-    record(s, path, event).now_or_never().unwrap()
+    record(s, path, event, &|| Ok(())).now_or_never().unwrap()
 }
 
 #[test]
@@ -367,10 +367,17 @@ fn pull_claims_the_path_before_polling_but_reads_only_after_the_previous_writer(
         .unwrap()
         .unwrap();
     let read = Cell::new(false);
-    let work = observe_pull(state.clone(), EmptyOwners, synced(), "a.md".into(), async {
-        read.set(true);
-        Ok(Some("same".into()))
-    });
+    let work = observe_pull(
+        state.clone(),
+        EmptyOwners,
+        synced(),
+        "a.md".into(),
+        async {
+            read.set(true);
+            Ok(Some("same".into()))
+        },
+        || Ok(()),
+    );
     let mut work = std::pin::pin!(work);
     assert!(work.as_mut().now_or_never().is_none());
     assert!(!read.get());
@@ -397,8 +404,11 @@ fn queued_delete_is_visible_to_push_before_polling_and_cancel_releases_it() {
         synced(),
         "a.md".into(),
         Change::Delete,
-        false,
-        &gate,
+        Observation {
+            local_only: false,
+            gate: &gate,
+            check: &|| Ok(()),
+        },
     );
     assert!(!watch.can_dispatch(&keys));
     drop(work);
@@ -418,8 +428,11 @@ fn file_read_retries_while_rename_keeps_its_original_identity() {
         synced(),
         "b.md".into(),
         change,
-        false,
-        &EventGate::default(),
+        Observation {
+            local_only: false,
+            gate: &EventGate::default(),
+            check: &|| Ok(()),
+        },
     )
     .now_or_never()
     .unwrap()
@@ -445,8 +458,11 @@ fn suppressed_rename_and_untracked_delete_have_distinct_results() {
             Store::default(),
             "new".into(),
             change,
-            false,
-            &gate,
+            Observation {
+                local_only: false,
+                gate: &gate,
+                check: &|| Ok(()),
+            },
         )
         .now_or_never()
         .unwrap()

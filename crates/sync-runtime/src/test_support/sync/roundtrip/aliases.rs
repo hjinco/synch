@@ -81,7 +81,12 @@ fn scan_and_delayed_watcher_use_the_stored_folder_spelling() {
             if excluded {
                 a.disk().spellings.map("archive", "Archive");
             }
+            // An excluded storage spelling must be filtered before opening the file.
+            if excluded {
+                a.disk().scan_read.close();
+            }
             a.edit(NOTE, "private").await;
+            a.disk().scan_read.open();
             assert_eq!(
                 a.vault.mutations().await.unwrap().len(),
                 usize::from(!excluded)

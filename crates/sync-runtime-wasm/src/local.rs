@@ -15,8 +15,8 @@ use sync_runtime::{
     },
     mutation::*,
     pull::Metadata,
-    reconcile::{Entry, FileSource, Listed, Scan},
-    store::{Op, Query, Reconcile},
+    reconcile::{FileSource, Listed, Scan, ScanRules},
+    store::{Op, Query},
 };
 use wasm_bindgen::prelude::*;
 
@@ -165,6 +165,14 @@ pub(crate) struct ScanSource {
 }
 type Scanner = Io<ScanSource>;
 impl Scan for Scanner {
+    type Error = JsValue;
+    type Local = Self;
+    fn local(&self) -> &Self {
+        self
+    }
+    fn rules(&self) -> &impl ScanRules<JsValue> {
+        &self.source.policy
+    }
     async fn files(
         &self,
         source: FileSource,
@@ -194,41 +202,8 @@ impl Scan for Scanner {
             .hash_local(budget, file.handle, &file.path, file.stat.size)
             .await
     }
-    async fn excluded_alias(
-        &self,
-        path: &str,
-    ) -> Result<Option<sync_runtime::rules::Exclusion>, JsValue> {
-        self.source.policy.alias(path).await.map(Some)
-    }
-    async fn entries(&self) -> Result<Vec<Entry>, JsValue> {
-        self.tables.query(Query::ReconcileStates).await
-    }
-    type Batch = Vec<Reconcile>;
-    fn prepare(&self, updates: &[Update]) -> Result<Vec<Reconcile>, JsValue> {
-        updates
-            .iter()
-            .map(|update| {
-                Reconcile::try_from(update).map_err(|_| Error::new("Invalid sync update").into())
-            })
-            .collect()
-    }
-    async fn clear_local(&self, id: &str) -> Result<(), JsValue> {
-        self.tables.run(Op::ClearLocal(id.into())).await.map(drop)
-    }
-    async fn apply_batch(&self, batch: Vec<Reconcile>) -> Result<(), JsValue> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        self.tables.run(Op::Reconcile(batch)).await.map(drop)
-    }
     fn stale(&self) -> JsValue {
         self.host.stale()
-    }
-    fn included(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.source.policy.select(path, false)?.included)
-    }
-    fn device(&self, path: &str) -> Result<bool, JsValue> {
-        self.source.policy.device(path)
     }
 }
 

@@ -1,5 +1,9 @@
 use super::*;
-use crate::{Operation, local_fixture::*, mutation::Update};
+use crate::{
+    Operation,
+    local_fixture::*,
+    store::{Op, Query},
+};
 use futures_util::FutureExt;
 use std::{
     cell::{Cell, RefCell},
@@ -32,6 +36,14 @@ impl Logged for Vault {
     }
 }
 impl Scan for Vault {
+    type Error = &'static str;
+    type Local = Self;
+    fn local(&self) -> &Self {
+        self
+    }
+    fn rules(&self) -> &impl ScanRules<Self::Error> {
+        self
+    }
     fn stale(&self) -> &'static str {
         "stale"
     }
@@ -55,32 +67,6 @@ impl Scan for Vault {
                 },
             })
             .collect())
-    }
-    async fn entries(&self) -> Result<Vec<Entry>> {
-        Ok(self
-            .entries
-            .iter()
-            .map(|e| Entry {
-                entry_id: e.entry_id.clone(),
-                local: e.local.clone(),
-                remote: e.remote.clone(),
-                dirty: e.dirty.clone(),
-                delete_path: None,
-            })
-            .collect())
-    }
-    fn included(&self, p: &str) -> Result<bool> {
-        Ok(!self.excluded.contains(p) && !self.disabled.contains(p))
-    }
-    fn device(&self, p: &str) -> Result<bool> {
-        Ok(self.excluded.contains(p))
-    }
-    async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>> {
-        Ok(Some(if self.excluded_aliases.contains(path) {
-            Exclusion::Storage(true)
-        } else {
-            Exclusion::Rule(false)
-        }))
     }
     async fn hidden(&self, p: &str) -> Result<bool> {
         Ok(self.hidden.contains(p))
@@ -120,21 +106,41 @@ impl Scan for Vault {
         }
         Ok("same".into())
     }
-    type Batch = usize;
-    fn prepare(&self, updates: &[Update]) -> Result<usize> {
-        for u in updates {
-            self.log.save(u)
-        }
-        Ok(updates.len())
+}
+impl ScanRules<&'static str> for Vault {
+    fn included(&self, p: &str) -> Result<bool> {
+        Ok(!self.excluded.contains(p) && !self.disabled.contains(p))
     }
-    async fn clear_local(&self, id: &str) -> Result<()> {
-        self.log.call(&format!("clear {id}"));
-        Ok(())
+    fn device(&self, p: &str) -> Result<bool> {
+        Ok(self.excluded.contains(p))
     }
-    async fn apply_batch(&self, count: usize) -> Result<()> {
-        self.log.call(&format!("commit {count}"));
-        if self.fail_commit {
-            return Err("stale");
+    async fn excluded_alias(&self, path: &str) -> Result<Exclusion> {
+        Ok(if self.excluded_aliases.contains(path) {
+            Exclusion::Storage(true)
+        } else {
+            Exclusion::Rule(false)
+        })
+    }
+}
+impl crate::local::events::Events for Vault {
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T> {
+        assert!(matches!(query, Query::ReconcileStates));
+        Ok(serde_json::from_value(serde_json::to_value(&self.entries).unwrap()).unwrap())
+    }
+    async fn commit(&self, op: Op) -> Result<()> {
+        match op {
+            Op::ClearLocal(id) => self.log.call(&format!("clear {id}")),
+            Op::Reconcile(rows) => {
+                self.log.call(&format!("commit {}", rows.len()));
+                if self.fail_commit {
+                    return Err("stale");
+                }
+                self.log.updates.borrow_mut().extend(
+                    rows.into_iter()
+                        .map(|row| serde_json::to_value(row).unwrap()),
+                );
+            }
+            _ => panic!("unexpected scan write"),
         }
         Ok(())
     }
@@ -169,6 +175,7 @@ fn run(v: &Vault) -> Summary {
         options(v),
         crate::coordinator::Coordinator::default().watch(),
         || Ok(()),
+        || {},
     )
     .now_or_never()
     .unwrap()
@@ -336,6 +343,7 @@ fn completed_hashes_wait_for_listing_order_before_any_write() {
         options(&v),
         crate::coordinator::Coordinator::default().watch(),
         || Ok(()),
+        || {},
     ));
     assert!(work.as_mut().now_or_never().is_none());
     assert_eq!(*v.reads.borrow(), [0, 1, 2]);
@@ -408,6 +416,7 @@ fn failed_hash_drains_admitted_reads_without_starting_more_or_committing() {
         options(&v),
         crate::coordinator::Coordinator::default().watch(),
         || Ok(()),
+        || {},
     ));
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.reads.borrow(), [0, 1]);
@@ -433,13 +442,19 @@ fn a_scan_rechecks_the_attachment_before_sending_the_next_batch() {
         ..Default::default()
     };
     let state = crate::coordinator::Coordinator::default();
-    let result = attempt(&v, options(&v), state.watch(), || {
-        if v.log.calls.borrow().is_empty() {
-            Ok(())
-        } else {
-            Err("store changed")
-        }
-    })
+    let result = attempt(
+        &v,
+        options(&v),
+        state.watch(),
+        || {
+            if v.log.calls.borrow().is_empty() {
+                Ok(())
+            } else {
+                Err("store changed")
+            }
+        },
+        || {},
+    )
     .now_or_never()
     .unwrap();
     assert_eq!(result.err(), Some("store changed"));
@@ -464,7 +479,7 @@ fn a_discarded_rows_original_path_still_invalidates_the_scan() {
             .unwrap()
             .unwrap(),
     );
-    let result = attempt(&v, options(&v), watch, || Ok(()))
+    let result = attempt(&v, options(&v), watch, || Ok(()), || {})
         .now_or_never()
         .unwrap();
     assert_eq!(result.err(), Some("stale"));
@@ -489,21 +504,22 @@ fn operations_rebuild_a_stale_snapshot_but_do_not_repeat_a_failed_commit() {
     let result = ops
         .reconcile(
             &state,
-            options(&Vault::default()),
             || "rules changed",
             || "store changed",
-            async || {
-                attempts.set(attempts.get() + 1);
-                if attempts.get() == 1 {
-                    let keys = Resources {
-                        entries: vec![],
-                        paths: vec!["a.md".into()],
-                    };
-                    drop(state.acquire(&keys, &[]).await.unwrap());
-                }
-                let mut v = vault(&["a.md"], vec![]);
-                v.fail_commit = true;
-                Ok(v)
+            || {
+                Ok((options(&Vault::default()), async || {
+                    attempts.set(attempts.get() + 1);
+                    if attempts.get() == 1 {
+                        let keys = Resources {
+                            entries: vec![],
+                            paths: vec!["a.md".into()],
+                        };
+                        drop(state.acquire(&keys, &[]).await.unwrap());
+                    }
+                    let mut v = vault(&["a.md"], vec![]);
+                    v.fail_commit = true;
+                    Ok(v)
+                }))
             },
             |e| *e == "stale",
         )
@@ -524,14 +540,15 @@ fn rejects_a_snapshot_invalidated_by_rules_or_store_changes_and_accepts_a_fresh_
         let scan = || {
             ops.reconcile(
                 &state,
-                options(&Vault::default()),
                 || "rules changed",
                 || "store changed",
-                async || {
-                    let mut v = vault(&["new.md"], vec![]);
-                    v.listing = gate.clone();
-                    v.log = log.clone();
-                    Ok(v)
+                || {
+                    Ok((options(&Vault::default()), async || {
+                        let mut v = vault(&["new.md"], vec![]);
+                        v.listing = gate.clone();
+                        v.log = log.clone();
+                        Ok(v)
+                    }))
                 },
                 |_| false,
             )
@@ -552,8 +569,8 @@ fn rejects_a_snapshot_invalidated_by_rules_or_store_changes_and_accepts_a_fresh_
                 "rules changed"
             })
         );
-        // Preparation can finish after invalidation, but no batch may reach storage.
-        assert_eq!(log.updates.borrow().len(), 1);
+        // A stale listing must not start hashing or preparing updates.
+        assert!(log.updates.borrow().is_empty());
         assert!(log.calls.borrow().is_empty());
         scan().now_or_never().unwrap().unwrap();
         assert_eq!(*log.calls.borrow(), ["commit 1"]);
@@ -567,4 +584,29 @@ fn hash_workers_default_floor_and_fall_back_to_one() {
     assert_eq!(workers(Some(3.7)), 3);
     assert_eq!(workers(Some(f64::INFINITY)), 1);
     assert_eq!(workers(Some(0.0)), 1);
+}
+
+#[test]
+fn invalidation_drains_the_running_hash_without_reading_the_next_file() {
+    let v = vault(&["first.md", "second.md"], vec![]);
+    v.defer_first.set(true);
+    let current = Cell::new(true);
+    let mut scan = Box::pin(attempt(
+        &v,
+        Options {
+            concurrency: 1,
+            ..options(&v)
+        },
+        crate::coordinator::Coordinator::default().watch(),
+        || current.get().then_some(()).ok_or("rules changed"),
+        || panic!("stale scan wrote entries"),
+    ));
+    assert!(scan.as_mut().now_or_never().is_none());
+    current.set(false);
+    assert!(scan.as_mut().now_or_never().is_none());
+    v.finish.set(true);
+    assert_eq!(scan.now_or_never().unwrap().err(), Some("rules changed"));
+    assert_eq!(*v.reads.borrow(), [0]);
+    assert_eq!(*v.log.calls.borrow(), ["drained"]);
+    assert!(v.log.seals.borrow().is_empty());
 }

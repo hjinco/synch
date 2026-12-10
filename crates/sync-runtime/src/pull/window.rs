@@ -49,14 +49,12 @@ impl<I: Workspace> PullService<'_, I> {
                 Owners(self.io),
                 self.io.local_events()?,
                 path.clone(),
-                async {
-                    let hash = self.io.hash(slot, path).await?;
-                    self.check_pull()?;
-                    Ok(hash)
-                },
+                self.io.hash(slot, path),
+                || self.check_pull(),
             )
             .await?;
             if queued {
+                self.check_pull()?;
                 self.io.local_queued()?;
             }
         }

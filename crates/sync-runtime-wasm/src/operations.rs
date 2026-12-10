@@ -185,8 +185,7 @@ impl LocalHost for Run {
         self.io.scanning(active)
     }
     async fn scan_files(&self) -> Result<sync_runtime::reconcile::Summary, JsValue> {
-        let state = self.state()?;
-        Scan::from(self.vault.clone()).run(self, &state).await
+        Scan::from(self.vault.clone()).run(self).await
     }
     fn deleted(&self, paths: Vec<String>) -> Result<(), JsValue> {
         Scan::from(self.vault.clone()).deleted(paths)

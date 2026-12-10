@@ -88,6 +88,7 @@ impl EventHost for Run {
         path: String,
         change: Change,
         file: Option<JsValue>,
+        check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
         let state = self.state()?;
         let store = self.store()?;
@@ -99,8 +100,11 @@ impl EventHost for Run {
                 .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
             path,
             change,
-            source.check_hidden(),
-            &self.engine.core.event_gate,
+            events::Observation {
+                local_only: source.check_hidden(),
+                gate: &self.engine.core.event_gate,
+                check,
+            },
         )
         .await
     }

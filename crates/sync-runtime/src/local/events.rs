@@ -24,9 +24,20 @@ async fn visible<E: Events>(io: &E, path: &str) -> Result<Option<String>, E::Err
     Ok(entry.map(|row| row.entry_id))
 }
 
-async fn apply<E: Events>(io: &E, update: Update) -> Result<(), E::Error> {
-    let row = Reconcile::try_from(&update).map_err(|_| E::invalid("Invalid sync update"))?;
-    io.commit(Op::Reconcile(vec![row])).await
+pub(crate) fn reconcile_op<'a, E: Events>(
+    updates: impl IntoIterator<Item = &'a Update>,
+) -> Result<Op, E::Error> {
+    let rows = updates
+        .into_iter()
+        .map(|u| Reconcile::try_from(u).map_err(|_| E::invalid("Invalid sync update")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Op::Reconcile(rows))
+}
+
+enum Recording {
+    Ignore,
+    Local(Op),
+    Queue(Op),
 }
 
 pub(super) enum Event {
@@ -82,7 +93,23 @@ async fn owner<E: Events>(
 }
 
 /// The caller holds both event paths through the read and the final store write.
-pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Result<bool, E::Error> {
+pub(super) async fn record<E: Events>(
+    io: &E,
+    path: &str,
+    event: Event,
+    check: &dyn Fn() -> Result<(), E::Error>,
+) -> Result<bool, E::Error> {
+    let (op, queued) = match plan(io, path, event).await? {
+        Recording::Ignore => return Ok(false),
+        Recording::Local(op) => (op, false),
+        Recording::Queue(op) => (op, true),
+    };
+    check()?;
+    io.commit(op).await?;
+    Ok(queued)
+}
+
+async fn plan<E: Events>(io: &E, path: &str, event: Event) -> Result<Recording, E::Error> {
     let (hash, stat, old, pull) = match event {
         Event::Delete { local_only } => {
             let id = if local_only {
@@ -92,20 +119,17 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
             } else {
                 visible(io, path).await?
             };
-            let Some(id) = id else { return Ok(false) };
+            let Some(id) = id else {
+                return Ok(Recording::Ignore);
+            };
             let base: Option<Row> = io.query(Query::Remote(id.clone())).await?;
             if !server_backed(base.as_ref()) {
-                io.commit(Op::Delete(id)).await?;
-                return Ok(false);
+                return Ok(Recording::Local(Op::Delete(id)));
             }
-            apply(
-                io,
-                mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
-                    .await?
-                    .into(),
-            )
-            .await?;
-            return Ok(true);
+            let update = mutation::prepare(io, &id, path, base.as_ref(), Edit::Delete, None)
+                .await?
+                .into();
+            return Ok(Recording::Queue(reconcile_op::<E>([&update])?));
         }
         Event::Write {
             hash,
@@ -139,10 +163,9 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
         if let Some(stat) = stat
             && !row.matches_stat(stat)
         {
-            io.commit(Op::ApplyLocal(refresh(row.clone(), stat)))
-                .await?;
+            return Ok(Recording::Local(Op::ApplyLocal(refresh(row.clone(), stat))));
         }
-        return Ok(false);
+        return Ok(Recording::Ignore);
     }
     let mut target = path.to_owned();
     if !rename && let Some(remote) = alias(io, path, existing.as_ref(), base.as_ref()).await? {
@@ -162,21 +185,17 @@ pub(super) async fn record<E: Events>(io: &E, path: &str, event: Event) -> Resul
         previous: existing.as_ref(),
         stat,
     };
-    apply(
+    let update = mutation::prepare(
         io,
-        mutation::prepare(
-            io,
-            &id,
-            &target,
-            base.as_ref(),
-            edit,
-            Some(require_base_blob),
-        )
-        .await?
-        .into(),
+        &id,
+        &target,
+        base.as_ref(),
+        edit,
+        Some(require_base_blob),
     )
-    .await?;
-    Ok(true)
+    .await?
+    .into();
+    Ok(Recording::Queue(reconcile_op::<E>([&update])?))
 }
 
 mod change;

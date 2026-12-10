@@ -76,6 +76,7 @@ impl Default for Record {
 /// A pending mutation as written by the runtime. Optional fields default.
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Mutation {
     pub mutation_id: String,
     pub entry_id: String,

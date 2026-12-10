@@ -1,5 +1,9 @@
 use super::{owners::Files, service::Changes, *};
-use crate::{Operation, mutation::Update};
+use crate::{
+    Operation,
+    local::Paths,
+    mutation::{Update, Writer},
+};
 
 /// Reuse storage lookups only within this scan attempt. Device rules are live.
 #[derive(Default)]
@@ -7,19 +11,15 @@ pub(super) struct Exclusions(HashMap<String, bool>);
 
 impl Exclusions {
     pub async fn excluded<S: Scan>(&mut self, io: &S, path: &str) -> Result<bool, S::Error> {
-        if io.device(path)? {
+        if io.rules().device(path)? {
             return Ok(true);
         }
         if let Some(&known) = self.0.get(path) {
             return Ok(known);
         }
-        let excluded = match io.excluded_alias(path).await? {
-            Some(Exclusion::Rule(value)) => return Ok(value),
-            Some(Exclusion::Storage(value)) => value,
-            None => match io.lookup(path).await? {
-                Some(file) => io.device(&file.path)?,
-                None => false,
-            },
+        let excluded = match io.rules().excluded_alias(path).await? {
+            Exclusion::Rule(value) => return Ok(value),
+            Exclusion::Storage(value) => value,
         };
         self.0.insert(path.into(), excluded);
         Ok(excluded)
@@ -55,7 +55,7 @@ pub(super) async fn select<S: Scan>(
         let deletion = e.dirty.as_ref().is_some_and(|p| p.op == Operation::Delete);
         let mutation = match &e.dirty {
             Some(p) if deletion || options.exclusions || local.is_none_or(str::is_empty) => {
-                Some(io.decrypt(p).await?)
+                Some(io.local().decrypt(p).await?)
             }
             _ => None,
         };
@@ -86,7 +86,7 @@ pub(super) async fn select<S: Scan>(
         {
             excluded.insert(e.entry_id.clone());
         } else if let Some(path) = delete.filter(|s| !s.is_empty())
-            && !io.included(path)?
+            && !io.rules().included(path)?
         {
             changes.clear(&e, false);
             cancel(changes, &e);
@@ -104,7 +104,7 @@ pub(super) async fn select<S: Scan>(
                 let mut row = e
                     .remote
                     .clone()
-                    .ok_or_else(|| S::invalid("Missing remote scan baseline"))?;
+                    .ok_or_else(|| S::Local::invalid("Missing remote scan baseline"))?;
                 row.revision = None;
                 row.local_mtime = None;
                 row.local_size = None;
@@ -141,7 +141,7 @@ pub(super) async fn select<S: Scan>(
             .filter(|r| !r.deleted)
             .and_then(|r| r.path.as_deref())
             .filter(|s| !s.is_empty())
-            && (!io.included(path)?
+            && (!io.rules().included(path)?
                 || (!files.contains(path) && exclusions.excluded(io, path).await?))
         {
             if e.dirty.is_some() || e.remote.as_ref().and_then(|r| r.revision).unwrap_or(0) == 0 {

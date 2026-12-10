@@ -50,7 +50,13 @@ impl Source for Incoming {
 
 impl EventHost for Rc<Host> {
     type File = u8;
-    async fn observe(&self, path: String, change: Change, file: Option<u8>) -> Result<Outcome> {
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        file: Option<u8>,
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<Outcome> {
         assert_eq!(path, "new.md");
         let (operation, old_path) = match change {
             Change::Delete => {

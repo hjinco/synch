@@ -30,6 +30,7 @@ impl Writer for Watch<'_> {
         hash: Option<&str>,
         context: mutation::Context<'_>,
     ) -> Result<String> {
+        self.disk.event_encrypt.wait().await;
         self.disk.encrypt(path, hash, context).await
     }
 }
@@ -56,6 +57,7 @@ impl Observer for Watch<'_> {
         Ok(())
     }
     async fn read_file(&self, _: &()) -> Result<events::Content> {
+        self.disk.event_read.wait().await;
         Ok(events::Content {
             hash: disk::hash(&self.disk.writer.files.borrow()[self.path]),
             stat: self.disk.stat_for(self.path),
@@ -67,6 +69,16 @@ impl Device {
         self.queue_event(path, change).await.unwrap();
     }
     async fn observe_change(&self, path: &str, change: Change) -> Result<events::Outcome> {
+        let version = self.engine.core.file_version();
+        self.observe_checked(path, change, &|| version.check_host(&self, "local work"))
+            .await
+    }
+    async fn observe_checked(
+        &self,
+        path: &str,
+        change: Change,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<events::Outcome> {
         let disk = self.disk();
         events::observe(
             self.engine.coordinator().unwrap(),
@@ -74,8 +86,11 @@ impl Device {
             Watch { disk, path },
             path.into(),
             change,
-            false,
-            &disk.gate,
+            events::Observation {
+                local_only: false,
+                gate: &disk.gate,
+                check,
+            },
         )
         .await
     }
@@ -134,8 +149,9 @@ impl dispatch::EventHost for &Device {
         path: String,
         change: Change,
         _: Option<()>,
+        check: &dyn Fn() -> Result<()>,
     ) -> Result<events::Outcome> {
-        self.observe_change(&path, change).await
+        self.observe_checked(&path, change, check).await
     }
     fn record(&self, _: &dispatch::QueuedEvent<'_>) -> Result<()> {
         Ok(())
@@ -329,4 +345,68 @@ fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
         assert_eq!(a.entry_id(path).await, id);
         assert_eq!(a.disk().text(path).as_deref(), Some("local"));
     });
+}
+
+#[test]
+fn stale_watcher_writes_leave_the_previous_base_for_the_next_scan() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stage {
+        Read,
+        Edit,
+        Rename,
+        Delete,
+    }
+    for reattach in [false, true] {
+        for stage in [Stage::Read, Stage::Edit, Stage::Rename, Stage::Delete] {
+            crate::test_support::run_ready(async {
+                let (a, b) = pair();
+                a.publish("note.md", "original").await;
+                b.pull(PullMode::Scheduled).await.unwrap();
+                let id = a.entry_id("note.md").await;
+                let before = a.disk().state(&id);
+                a.touch();
+                let (path, change) = match stage {
+                    Stage::Read | Stage::Edit => {
+                        a.disk().put("note.md", "edited");
+                        ("note.md", Change::Modify)
+                    }
+                    Stage::Rename => {
+                        a.disk().writer.files.borrow_mut().remove("note.md");
+                        a.disk().put("moved.md", "original");
+                        (
+                            "moved.md",
+                            Change::Rename {
+                                old_path: "note.md".into(),
+                                from_included: true,
+                                has_file: true,
+                            },
+                        )
+                    }
+                    Stage::Delete => {
+                        a.disk().writer.files.borrow_mut().remove("note.md");
+                        ("note.md", Change::Delete)
+                    }
+                };
+                let gate = if matches!(stage, Stage::Read) {
+                    &a.disk().event_read
+                } else {
+                    &a.disk().event_encrypt
+                };
+                gate.close();
+                let mut edit = Box::pin(a.queue_event(path, change));
+                assert!(edit.as_mut().now_or_never().is_none(), "{stage:?}");
+                let error = invalidate(&a, reattach);
+                gate.open();
+                assert_eq!(edit.await.unwrap_err(), error, "{stage:?}");
+                assert_eq!(a.disk().state(&id), before);
+                (&a).scan().await.unwrap();
+                assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+                b.pull(PullMode::Scheduled).await.unwrap();
+                assert_eq!(b.disk().text("note.md"), a.disk().text("note.md"));
+                assert_eq!(b.disk().text("moved.md"), a.disk().text("moved.md"));
+                assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
+                assert!(b.copies().is_empty());
+            });
+        }
+    }
 }

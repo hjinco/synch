@@ -58,6 +58,8 @@ pub(crate) struct Disk {
     pub cannot_compare: Rc<Cell<bool>>,
     pub fail_reconcile: Cell<bool>,
     pub scan_read: Gate,
+    pub event_read: Gate,
+    pub event_encrypt: Gate,
     pub event_commit: Gate,
     pub acceptance_read: Gate,
     pub writes: RefCell<Vec<(String, Vec<u8>)>>,

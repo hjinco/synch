@@ -78,7 +78,7 @@ impl<C, P> SessionResources<C, P> {
 
 impl<C, P: Clone + 'static> SessionResources<C, P> {
     pub fn invalidate_replay<H>(&self, operation: &FileOperation<H>) {
-        self.replay.invalidate(operation.epoch);
+        self.replay.invalidate(operation.version.epoch);
     }
 
     /// Join replay only for this attachment. The executor schedules the work
@@ -93,7 +93,7 @@ impl<C, P: Clone + 'static> SessionResources<C, P> {
         operation.check("local work")?;
         let admitted = operation.clone();
         let pending = self.replay.start(
-            operation.epoch,
+            operation.version.epoch,
             async move {
                 admitted
                     .checked("local work", async || work(admitted.clone()).await)
@@ -119,8 +119,7 @@ pub trait FileHost: Runtime + Clone {
 #[derive(Clone)]
 pub struct FileOperation<H> {
     pub host: H,
-    epoch: u64,
-    version: u32,
+    version: super::FileVersion,
     deferred: bool,
 }
 
@@ -129,8 +128,7 @@ impl<H: FileHost> FileOperation<H> {
         let ops = host.operations();
         Self {
             host: host.clone(),
-            epoch: ops.store_epoch(),
-            version: ops.version(),
+            version: ops.file_version(),
             deferred,
         }
     }
@@ -141,7 +139,7 @@ impl<H: FileHost> FileOperation<H> {
 
     pub fn selection(&self) -> SelectionCheck<(u64, u32)> {
         // Before the first explicit invalidation the host may change rules silently.
-        let key = (self.version != 0).then_some((self.epoch, self.version));
+        let key = (self.version.rules != 0).then_some((self.version.epoch, self.version.rules));
         self.host.operations().selection.begin(key)
     }
 
@@ -186,15 +184,11 @@ impl<H: FileHost> FileOperation<H> {
     pub fn check_store(&self, operation: &str) -> Result<(), H::Error> {
         self.host
             .operations()
-            .check_store(&self.host, self.epoch, operation)
+            .check_store(&self.host, self.version.epoch, operation)
     }
 
     pub fn check(&self, operation: &str) -> Result<(), H::Error> {
-        self.check_store(operation)?;
-        if self.host.operations().version() != self.version {
-            return Err(self.host.changed());
-        }
-        Ok(())
+        self.version.check_host(&self.host, operation)
     }
 
     pub fn upload(&self, path: &str) -> Result<(), H::Error> {

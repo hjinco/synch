@@ -418,17 +418,6 @@ fn authenticated_replay_preserves_the_pending_edit() {
     });
 }
 
-fn invalidate(device: &Device, reattach: bool) -> &'static str {
-    if reattach {
-        let store = device.engine.detach_store().unwrap();
-        device.engine.set_store(store, Default::default());
-        "store changed"
-    } else {
-        device.engine.core.invalidate();
-        "rules changed"
-    }
-}
-
 #[test]
 fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run() {
     for (reattach, scheduled) in [(false, false), (true, false), (false, true), (true, true)] {

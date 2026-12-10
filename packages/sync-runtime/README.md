@@ -37,6 +37,13 @@ native tests and Wasm. A transport failure propagates to the caller. An
 unreadable restore acknowledgement can follow a successful write, so the
 service requests a pull without resubmitting the restore.
 
+Scans and file events use the same Rust code to prepare entry writes. A scan
+captures the store and rule versions before opening the listing. If either
+changes, Rust drains active reads, stops starting new hashes and checks again
+before each batch. File events keep the versions from queue admission through
+the final write, including time spent reading files and encrypting metadata.
+A fresh scan picks up edits that were still on disk when work stopped.
+
 Rust applies the same live file and folder rules during scans, uploads,
 downloads and recovery. When two spellings could name the same folder,
 the host resolves the path on disk. Rust checks the current rules again

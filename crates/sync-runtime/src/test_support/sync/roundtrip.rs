@@ -158,6 +158,17 @@ pub(crate) struct Device {
     vault: Rc<Vault>,
     remote: Rc<Remote>,
 }
+fn invalidate(device: &Device, reattach: bool) -> &'static str {
+    if reattach {
+        let store = device.engine.detach_store().unwrap();
+        device.engine.set_store(store, Default::default());
+        "store changed"
+    } else {
+        device.engine.core.invalidate();
+        "rules changed"
+    }
+}
+
 impl Device {
     fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
         Self::with_budget(name, remote, None)

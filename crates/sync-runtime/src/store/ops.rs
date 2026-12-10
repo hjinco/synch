@@ -24,11 +24,16 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 /// `null` clears it.
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Reconcile {
     pub entry_id: String,
     #[serde(default)]
     pub local: Option<Row>,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub dirty: Option<Option<Mutation>>,
     #[serde(default)]
     pub clear_dirty: bool,

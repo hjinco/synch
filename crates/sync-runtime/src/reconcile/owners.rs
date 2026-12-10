@@ -1,5 +1,8 @@
 use super::{service::Changes, *};
-use crate::{local::Spellings, mutation::Row};
+use crate::{
+    local::{Paths, Spellings},
+    mutation::Row,
+};
 
 // Preserve listing order when stale spellings are removed and reinserted.
 #[derive(Default)]
@@ -108,7 +111,9 @@ impl<S: Scan> Lookup<'_, S> {
         };
         let io = self.io;
         Ok(index
-            .find(path, async |candidate| io.same(path, candidate).await)
+            .find(path, async |candidate| {
+                io.local().same(path, candidate).await
+            })
             .await?
             .map(str::to_owned))
     }
@@ -122,7 +127,7 @@ impl<S: Scan> Lookup<'_, S> {
                 Missing
             });
         }
-        if !io.included(path)? || io.device(path)? {
+        if !io.rules().included(path)? || io.rules().device(path)? {
             return Ok(Missing);
         }
         let file = io.lookup(path).await?;
@@ -130,25 +135,21 @@ impl<S: Scan> Lookup<'_, S> {
             self.files.remove(path);
         }
         let Some(file) = file else {
-            return Ok(
-                if io
-                    .excluded_alias(path)
-                    .await?
-                    .is_some_and(Exclusion::excluded)
-                {
-                    Excluded
-                } else {
-                    Missing
-                },
-            );
+            return Ok(if io.rules().excluded_alias(path).await?.excluded() {
+                Excluded
+            } else {
+                Missing
+            });
         };
-        if io.device(&file.path)? {
+        if io.rules().device(&file.path)? {
             return Ok(Excluded);
         }
         if e.local.is_none() && file.path == path {
             return Ok(Missing);
         }
-        if !io.included(&file.path)? || (self.options.exclusions && io.hidden(&file.path).await?) {
+        if !io.rules().included(&file.path)?
+            || (self.options.exclusions && io.hidden(&file.path).await?)
+        {
             if e.local.is_some() || e.dirty.is_some() {
                 self.changes.clear(e, true)
             }

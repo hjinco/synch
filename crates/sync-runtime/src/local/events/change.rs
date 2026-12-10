@@ -109,6 +109,12 @@ impl Plan {
     }
 }
 
+pub struct Observation<'a, E> {
+    pub local_only: bool,
+    pub gate: &'a EventGate,
+    pub check: &'a dyn Fn() -> Result<(), E>,
+}
+
 /// Register a delete synchronously, before push can dispatch.
 /// A watcher must reserve bytes before claiming paths, since pull may hold those
 /// bytes while waiting for the same paths. Pull already owns a reservation.
@@ -118,9 +124,13 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
     io: I,
     path: String,
     change: Change,
-    local_only: bool,
-    gate: &EventGate,
+    observation: Observation<'_, I::Error>,
 ) -> impl Future<Output = Result<Outcome, I::Error>> {
+    let Observation {
+        local_only,
+        gate,
+        check,
+    } = observation;
     let plan = change.plan(path);
     enum Admission {
         Skip(Outcome),
@@ -152,6 +162,7 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             Admission::Skip(outcome) => return Ok(outcome),
             Admission::Ready(p, request) => (p, request, None),
             Admission::Reserve(p, keys) => {
+                check()?;
                 let file = io.reserve().await?;
                 (p, state.request(keys, None), Some(file))
             }
@@ -162,8 +173,14 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         }
         let event = match &file {
             Some(file) => {
-                let Content { hash, stat } =
-                    retry(async || io.read_file(file).await, |e| store.changed(e)).await?;
+                let Content { hash, stat } = retry(
+                    async || {
+                        check()?;
+                        io.read_file(file).await
+                    },
+                    |e| store.changed(e),
+                )
+                .await?;
                 if p.suppressed(gate) {
                     return Ok(p.skipped());
                 }
@@ -176,7 +193,8 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
             }
             None => Event::Delete { local_only },
         };
-        if !record(&io, &p.path, event).await? {
+        check()?;
+        if !record(&io, &p.path, event, check).await? {
             return Ok(p.skipped());
         }
         Ok(Outcome::Queued {
@@ -196,6 +214,7 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
     io: I,
     path: String,
     hash: impl Future<Output = Result<Option<String>, I::Error>>,
+    check: impl Fn() -> Result<(), I::Error>,
 ) -> impl Future<Output = Result<bool, I::Error>> {
     let request = state.request(
         Resources {
@@ -206,6 +225,7 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
     );
     async move {
         let _guard = request.resolve(&store).await?;
+        check()?;
         let event = match hash.await? {
             Some(hash) => Event::Write {
                 hash,
@@ -215,7 +235,8 @@ pub fn observe_pull<I: Events, S: Store<Error = I::Error>>(
             },
             None => Event::Delete { local_only: true },
         };
-        record(&io, &path, event).await
+        check()?;
+        record(&io, &path, event, &check).await
     }
 }
 

@@ -58,19 +58,6 @@ describe("Reconcile queueing", () => {
     });
   });
 
-  it("checks the spelling returned by storage before reading an excluded file", async ({ store }) => {
-    const path = "private/photo.jpg";
-    await store.upsertEntry(syncedEntry({ ...testFile("photo", path), revision: 2, hash: "old" }));
-    const file = localFile("Private/photo.jpg", encodeUtf8("excluded"));
-    const read = vi.spyOn(file, "readBytes");
-    await createScan(store, {
-      scanner: { listFiles: async () => [{ ...file, path }], lookupFile: async () => file },
-      fileRules: { excludedFolders: ["Private"] },
-    }).reconcileOnce();
-    expect(read).not.toHaveBeenCalled();
-    expect(await store.listDirtyEntries()).toEqual([]);
-  });
-
   it.for(["same", "distinct"])("shares scan invalidation by store object identity (%s)", async (kind, { store, onTestFinished }) => {
     const writer = kind === "same" ? store : createTestSyncStore(await store.readLocalVaultId());
     if (writer !== store) onTestFinished(() => writer.close());

@@ -443,6 +443,41 @@ describe("SyncRuntime", () => {
     }
   });
 
+  it("rechecks the store after the JS key callback and before recording a delete", async ({ store }) => {
+    const path = "note.md";
+    await store.upsertEntry(syncedEntry({ entryId: "note", path, revision: 2, blobId: "base", hash: "base" }));
+    const key = vi.fn(() => TEST_VAULT_KEY);
+    const notify = vi.fn();
+    const { syncRuntime, changeSource } = createTestRuntime(new InMemoryVaultAdapter(), {
+      getRemoteVaultKey: key, onLocalChangeQueued: notify,
+    });
+    syncRuntime.setStore(store);
+    syncRuntime.registerVaultEvents();
+    // Arm the key callback after journal recovery, when the watcher sees the deletion.
+    const remove = (readKey: () => typeof TEST_VAULT_KEY) => changeSource.requireContext().handleLocalChange({
+      operation: "watch", path,
+      inspect: async () => {
+        key.mockImplementationOnce(readKey);
+        return "missing" as const;
+      },
+    });
+    try {
+      const locked = new Error("vault locked");
+      await expect(remove(() => { throw locked; })).rejects.toBe(locked);
+      await expect(remove(() => {
+        syncRuntime.detachStore();
+        syncRuntime.setStore(store);
+        return TEST_VAULT_KEY;
+      })).rejects.toThrow("Sync store changed during local work.");
+      expect(await store.listDirtyEntries()).toEqual([]);
+      expect(notify).not.toHaveBeenCalled();
+      await expect(remove(() => TEST_VAULT_KEY)).resolves.toBe("queued");
+      expect(notify).toHaveBeenCalledOnce();
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("keeps queued and inspecting watcher events out of a replacement store", async ({ store }) => {
     const replacement = createTestSyncStore();
     const notify = vi.fn();

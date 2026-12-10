@@ -65,7 +65,47 @@ impl StoreWatch {
     }
 }
 
+/// Identifies the store attachment and selection rules that admitted file work.
+#[derive(Clone, Copy)]
+pub(crate) struct FileVersion {
+    epoch: u64,
+    rules: u32,
+}
+impl FileVersion {
+    pub(crate) fn check_host<H: FileHost>(
+        &self,
+        host: &H,
+        operation: &str,
+    ) -> Result<(), H::Error> {
+        self.check(
+            host.operations(),
+            || host.store_changed(operation),
+            || host.changed(),
+        )
+    }
+
+    pub(crate) fn check<E>(
+        &self,
+        ops: &Operations,
+        store_changed: impl FnOnce() -> E,
+        rules_changed: impl FnOnce() -> E,
+    ) -> Result<(), E> {
+        if ops.store_epoch() != self.epoch {
+            return Err(store_changed());
+        }
+        if ops.version() != self.rules {
+            return Err(rules_changed());
+        }
+        Ok(())
+    }
+}
 impl Operations {
+    pub(crate) fn file_version(&self) -> FileVersion {
+        FileVersion {
+            epoch: self.store_epoch(),
+            rules: self.version(),
+        }
+    }
     pub fn watch_store(&self) -> StoreWatch {
         StoreWatch {
             current: self.store_epoch.clone(),
@@ -157,28 +197,19 @@ impl Operations {
         Ok(())
     }
 
-    pub async fn reconcile<I: reconcile::Scan>(
+    pub(crate) async fn reconcile<I: reconcile::Scan, F: AsyncFn() -> Result<I, I::Error>>(
         &self,
         state: &Coordinator,
-        options: reconcile::Options,
         rules_changed: impl Fn() -> I::Error,
         store_changed: impl Fn() -> I::Error,
-        open: impl AsyncFn() -> Result<I, I::Error>,
+        prepare: impl FnOnce() -> Result<(reconcile::Options, F), I::Error>,
         changed: impl Fn(&I::Error) -> bool,
     ) -> Result<reconcile::Summary, I::Error> {
-        let store = self.store_epoch();
-        // Watch before listing files. A failed commit may already have persisted
-        // part of the batch, so only rebuild snapshots before the first write.
-        let version = self.version();
-        let check = || {
-            if self.store_epoch() != store {
-                return Err(store_changed());
-            }
-            if self.version() != version {
-                return Err(rules_changed());
-            }
-            Ok(())
-        };
+        // Only rebuild snapshots before the first write. A failed commit may
+        // already have persisted part of the batch.
+        let version = self.file_version();
+        let check = || version.check(self, &store_changed, &rules_changed);
+        let (options, open) = prepare()?;
         let writing = Cell::new(false);
         let mut summary = crate::coordinator::retry(
             async || {
@@ -186,18 +217,13 @@ impl Operations {
                 let watch = state.watch();
                 let io = open().await?;
                 check()?;
-                reconcile::attempt(&io, options, watch, || {
-                    check()?;
-                    writing.set(true);
-                    Ok(())
-                })
-                .await
+                reconcile::attempt(&io, options, watch, check, || writing.set(true)).await
             },
             |error| !writing.get() && changed(error),
         )
         .await?;
         check()?;
-        self.finish_scan(version, std::mem::take(&mut summary.canceled_deletes));
+        self.finish_scan(version.rules, std::mem::take(&mut summary.canceled_deletes));
         Ok(summary)
     }
 

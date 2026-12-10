@@ -1,8 +1,13 @@
 use super::*;
 use crate::coordinator::{Resources, Watch};
 use crate::{
-    local::{self, Paths},
-    mutation::{self, Edit, Row, Update},
+    local::{
+        self,
+        events::{Events, reconcile_op},
+    },
+    mutation::{self, Edit, Row, Update, Writer},
+    operations::{FileHost, FileOperation},
+    store::{Op, Query},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
@@ -15,6 +20,7 @@ pub struct Listed {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Entry {
     pub entry_id: String,
     pub local: Option<Row>,
@@ -58,7 +64,29 @@ pub enum FileSource {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Scan: Paths {
+pub trait ScanRules<E> {
+    fn included(&self, path: &str) -> Result<bool, E>;
+    fn device(&self, path: &str) -> Result<bool, E>;
+    async fn excluded_alias(&self, path: &str) -> Result<Exclusion, E>;
+}
+impl<H: FileHost> ScanRules<H::Error> for FileOperation<H> {
+    fn included(&self, path: &str) -> Result<bool, H::Error> {
+        Ok(self.select(path, false)?.included)
+    }
+    fn device(&self, path: &str) -> Result<bool, H::Error> {
+        self.device(path)
+    }
+    async fn excluded_alias(&self, path: &str) -> Result<Exclusion, H::Error> {
+        self.alias(path).await
+    }
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Scan {
+    type Error;
+    type Local: Events<Error = Self::Error>;
+    fn local(&self) -> &Self::Local;
+    fn rules(&self) -> &impl ScanRules<Self::Error>;
     fn stale(&self) -> Self::Error;
     async fn files(
         &self,
@@ -66,21 +94,11 @@ pub trait Scan: Paths {
         offset: usize,
         count: usize,
     ) -> Result<Vec<Listed>, Self::Error>;
-    /// Every stored entry, read once after the vault listing.
-    async fn entries(&self) -> Result<Vec<Entry>, Self::Error>;
-    fn included(&self, path: &str) -> Result<bool, Self::Error>;
-    fn device(&self, path: &str) -> Result<bool, Self::Error>;
-    /// None asks the scan to check the spelling from lookup instead.
-    async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<Listed>, Self::Error>;
     type Budget;
     fn budget(&self) -> Self::Budget;
     async fn hash(&self, budget: &Self::Budget, file: &Listed) -> Result<String, Self::Error>;
-    type Batch;
-    fn prepare(&self, updates: &[Update]) -> Result<Self::Batch, Self::Error>;
-    async fn clear_local(&self, id: &str) -> Result<(), Self::Error>;
-    async fn apply_batch(&self, batch: Self::Batch) -> Result<(), Self::Error>;
 }
 
 const BATCH: usize = 500;
@@ -156,10 +174,10 @@ impl Changes {
             // Displaced path owners must be restored in a single transaction.
             let mut batches = vec![];
             if !self.baselines.is_empty() {
-                batches.push(io.prepare(&self.baselines)?);
+                batches.push(reconcile_op::<S::Local>(&self.baselines)?);
             }
             for chunk in remaining.chunks(BATCH) {
-                batches.push(io.prepare(chunk)?);
+                batches.push(reconcile_op::<S::Local>(chunk)?);
             }
             let updates = self.baselines.iter().chain(&remaining);
             let ids: HashSet<_> = updates.clone().map(|u| &u.entry_id).collect();
@@ -175,18 +193,23 @@ impl Changes {
             let _guard = watch.acquire(&resources).await.ok_or_else(|| io.stale())?;
             for id in self.excluded {
                 before_write()?;
-                io.clear_local(&id).await?;
+                io.local().commit(Op::ClearLocal(id)).await?;
             }
             for batch in batches {
                 before_write()?;
-                io.apply_batch(batch).await?;
+                io.local().commit(batch).await?;
             }
         }
         Ok(self.canceled)
     }
 }
 
-async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<String>, S::Error> {
+async fn hashes<S: Scan>(
+    io: &S,
+    files: &[Listed],
+    limit: usize,
+    check: &impl Fn() -> Result<(), S::Error>,
+) -> Result<Vec<String>, S::Error> {
     let budget = &io.budget();
     let mut results = vec![String::new(); files.len()];
     let mut next = files.iter().enumerate();
@@ -197,7 +220,13 @@ async fn hashes<S: Scan>(io: &S, files: &[Listed], limit: usize) -> Result<Vec<S
             let Some((index, file)) = next.next() else {
                 break;
             };
-            active.push(async move { (index, io.hash(budget, file).await) });
+            active.push(async move {
+                let result = match check() {
+                    Ok(()) => io.hash(budget, file).await,
+                    Err(error) => Err(error),
+                };
+                (index, result)
+            });
         }
         let Some((index, result)) = active.next().await else {
             break;
@@ -217,7 +246,8 @@ pub(crate) async fn attempt<S: Scan>(
     io: &S,
     options: Options,
     watch: Watch,
-    before_write: impl Fn() -> Result<(), S::Error>,
+    check: impl Fn() -> Result<(), S::Error>,
+    writing: impl Fn(),
 ) -> Result<Summary, S::Error> {
     let mut exclusions = selection::Exclusions::default();
     let mut files = owners::Files::default();
@@ -226,6 +256,7 @@ pub(crate) async fn attempt<S: Scan>(
         let mut offset = 0;
         loop {
             let batch = io.files(source, offset, BATCH).await?;
+            check()?;
             if batch.is_empty() {
                 break;
             }
@@ -236,7 +267,8 @@ pub(crate) async fn attempt<S: Scan>(
         }
     }
     files.exclude(io, &mut exclusions).await?;
-    let entries = io.entries().await?;
+    check()?;
+    let entries = io.local().query(Query::ReconcileStates).await?;
     let mut changes = Changes::default();
     let entries =
         selection::select(io, options, &files, entries, &mut changes, &mut exclusions).await?;
@@ -255,8 +287,9 @@ pub(crate) async fn attempt<S: Scan>(
         }
         requested.push(file);
     }
-    let hashes = hashes(io, &requested, options.concurrency).await?;
-    let now = io.now();
+    let hashes = hashes(io, &requested, options.concurrency, &check).await?;
+    check()?;
+    let now = io.local().now();
     // Match missing files in scan order. An exact owner always wins.
     let mut candidates = HashMap::<&str, VecDeque<usize>>::new();
     for &i in &owners.missing {
@@ -297,10 +330,10 @@ pub(crate) async fn attempt<S: Scan>(
         };
         let previous = existing.or_else(|| renamed?.local.as_ref());
         let base = renamed.and_then(|e| e.remote.as_ref()).or(current);
-        let target = match local::alias(io, path, existing, base).await? {
+        let target = match local::alias(io.local(), path, existing, base).await? {
             Some(remote) => {
                 local::spelling(
-                    io,
+                    io.local(),
                     remote,
                     owners
                         .tracked(&entries, path)
@@ -312,7 +345,7 @@ pub(crate) async fn attempt<S: Scan>(
         };
         let id = match previous.or(base) {
             Some(r) => r.entry_id.clone(),
-            None => io.uuid()?,
+            None => io.local().uuid()?,
         };
         let edit = Edit::Upsert {
             local_path: path,
@@ -322,7 +355,7 @@ pub(crate) async fn attempt<S: Scan>(
         };
         changes.updates.push(
             mutation::prepare(
-                io,
+                io.local(),
                 &id,
                 &target,
                 base,
@@ -344,10 +377,16 @@ pub(crate) async fn attempt<S: Scan>(
                 .local
                 .as_ref()
                 .and_then(|r| r.path.as_deref())
-                .ok_or_else(|| S::invalid("Missing local deletion path"))?;
-            let mut update =
-                mutation::prepare(io, &e.entry_id, path, e.remote.as_ref(), Edit::Delete, None)
-                    .await?;
+                .ok_or_else(|| S::Local::invalid("Missing local deletion path"))?;
+            let mut update = mutation::prepare(
+                io.local(),
+                &e.entry_id,
+                path,
+                e.remote.as_ref(),
+                Edit::Delete,
+                None,
+            )
+            .await?;
             update.local.updated_at = now;
             changes.updates.push(update.into());
             summary.queued_deletes.push(path.to_owned());
@@ -355,6 +394,17 @@ pub(crate) async fn attempt<S: Scan>(
             changes.clear(e, false);
         }
     }
-    summary.canceled_deletes = changes.persist(io, &watch, before_write, &entries).await?;
+    summary.canceled_deletes = changes
+        .persist(
+            io,
+            &watch,
+            || {
+                check()?;
+                writing();
+                Ok(())
+            },
+            &entries,
+        )
+        .await?;
     Ok(summary)
 }

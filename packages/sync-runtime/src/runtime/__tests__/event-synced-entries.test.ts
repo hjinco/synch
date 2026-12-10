@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { describe, expect, onTestFinished, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder } from "./event-helpers";
-import { getEntryStateById, getLocalStateByPath } from "../../test-support/entries";
+import { getLocalStateByPath } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
   it("returns a failed event read's reservation before processing the next edit", async ({ store }) => {
@@ -53,16 +53,6 @@ describe("local event synced entries", () => {
       localSize: disk.size, localMtime: Math.floor(disk.mtimeMs),
     });
     expect(await store.getDirtyEntryMutation("entry-1")).toMatchObject({ baseRevision: 2 });
-  });
-
-  it("preserves the local file and its queued edit when deletion encryption fails", async ({ store }) => {
-    const file = testFile("1", "Folder/file.md");
-    await store.upsertEntry(syncedEntry({ ...file, revision: 7, hash: "hash-1" }));
-    await queueMutation(store, { ...file, mutationId: "queued", baseRevision: 7, hash: "hash-1" });
-    const before = await getEntryStateById(store, file.entryId);
-    const recorder = createRecorder(store, { getRemoteVaultKey: () => { throw new Error("vault locked"); } });
-    await expect(recorder.delete(file.path)).rejects.toThrow("vault locked");
-    expect(await getEntryStateById(store, file.entryId)).toEqual(before);
   });
 
   it("rejects malformed Unicode before a delete can target the replacement character", async ({ store }) => {

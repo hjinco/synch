@@ -54,6 +54,7 @@ pub trait EventHost: LocalHost {
         path: String,
         change: Change,
         file: Option<Self::File>,
+        check: &dyn Fn() -> Result<(), Self::Error>,
     ) -> Result<Outcome, Self::Error>;
     fn record(&self, event: &QueuedEvent<'_>) -> Result<(), Self::Error>;
     fn notify(&self) -> Result<(), Self::Error>;
@@ -65,10 +66,11 @@ pub fn submit<H: EventHost>(
     event: impl Source<Error = H::Error, File = H::File>,
 ) -> Result<impl Future<Output = Result<&'static str, H::Error>>, H::Error> {
     host.operations().check_open().map_err(H::invalid)?;
+    let version = host.operations().file_version();
     let kind = event.kind()?;
-    let epoch = host.operations().store_epoch();
+    version.check_host(&host, "local work")?;
     Ok(host.local(matches!(kind, Kind::Rename), async move |host| {
-        let check = || host.operations().check_store(host, epoch, "local work");
+        let check = || version.check_host(host, "local work");
         if !event.current()? {
             return Ok("ignored");
         }
@@ -110,10 +112,11 @@ pub fn submit<H: EventHost>(
         };
         let path = path?;
         check()?;
-        match host.observe(path, change, file).await? {
+        let outcome = host.observe(path, change, file, &check).await?;
+        check()?;
+        match outcome {
             Outcome::Skipped(reason) => Ok(reason),
             queued @ Outcome::Queued { .. } => {
-                check()?;
                 host.record(&QueuedEvent {
                     kind: "local_file_queued",
                     source: "event",
