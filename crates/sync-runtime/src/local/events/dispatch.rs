@@ -1,5 +1,4 @@
-use super::{Change, Outcome};
-use crate::operations::LocalHost;
+use super::Change;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -37,95 +36,117 @@ pub trait Source {
     async fn inspect(&self) -> Result<Inspection<Self::File>, Self::Error>;
 }
 
-#[derive(serde::Serialize)]
-pub struct QueuedEvent<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    source: &'static str,
-    #[serde(flatten)]
-    change: &'a Outcome,
+pub(crate) struct Observed<F> {
+    pub path: String,
+    pub change: Change,
+    pub file: Option<F>,
 }
 
-#[allow(async_fn_in_trait)]
-pub trait EventHost: LocalHost {
-    type File;
-    async fn observe(
-        &self,
-        path: String,
-        change: Change,
-        file: Option<Self::File>,
-        check: &dyn Fn() -> Result<(), Self::Error>,
-    ) -> Result<Outcome, Self::Error>;
-    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), Self::Error>;
-    fn notify(&self) -> Result<(), Self::Error>;
-}
-
-/// Reserve synchronously. A rename must claim the old path before recovery.
-pub fn submit<H: EventHost>(
-    host: H,
-    event: impl Source<Error = H::Error, File = H::File>,
-) -> Result<impl Future<Output = Result<&'static str, H::Error>>, H::Error> {
-    host.operations().check_open().map_err(H::invalid)?;
-    let version = host.operations().file_version();
-    let kind = event.kind()?;
-    version.check_host(&host, "local work")?;
-    Ok(host.local(matches!(kind, Kind::Rename), async move |host| {
-        let check = || version.check_host(host, "local work");
-        if !event.current()? {
-            return Ok("ignored");
-        }
-        check()?;
-        // Bind the path before an asynchronous inspection, but ignore malformed
-        // paths for watcher events that do not describe a change.
-        let path = event.path();
-        let (change, file) = match kind {
-            Kind::Create => (Change::Create, Some(event.file())),
-            Kind::Modify => (Change::Modify, Some(event.file())),
-            Kind::Delete => (Change::Delete, None),
-            Kind::Rename => {
-                let Rename {
+/// Resolve the event only after admission. Inspection can yield to a newer watcher.
+pub(crate) async fn resolve<S: Source>(
+    event: &S,
+    kind: Kind,
+    check: &dyn Fn() -> Result<(), S::Error>,
+) -> Result<Option<Observed<S::File>>, S::Error> {
+    if !event.current()? {
+        return Ok(None);
+    }
+    check()?;
+    // Bind the path before an asynchronous inspection, but ignore malformed
+    // paths for watcher events that do not describe a change.
+    let path = event.path();
+    let (change, file) = match kind {
+        Kind::Create => (Change::Create, Some(event.file())),
+        Kind::Modify => (Change::Modify, Some(event.file())),
+        Kind::Delete => (Change::Delete, None),
+        Kind::Rename => {
+            let Rename {
+                old_path,
+                from_included,
+                file,
+            } = event.rename()?;
+            (
+                Change::Rename {
                     old_path,
                     from_included,
-                    file,
-                } = event.rename()?;
-                (
-                    Change::Rename {
-                        old_path,
-                        from_included,
-                        has_file: file.is_some(),
-                    },
-                    file,
-                )
+                    has_file: file.is_some(),
+                },
+                file,
+            )
+        }
+        Kind::Watch => {
+            let change = match event.inspect().await? {
+                Inspection::Ignore => return Ok(None),
+                Inspection::Missing => (Change::Delete, None),
+                Inspection::File(file) => (Change::Modify, Some(file)),
+            };
+            check()?;
+            if !event.current()? {
+                return Ok(None);
             }
-            Kind::Watch => {
-                let change = match event.inspect().await? {
-                    Inspection::Ignore => return Ok("ignored"),
-                    Inspection::Missing => (Change::Delete, None),
-                    Inspection::File(file) => (Change::Modify, Some(file)),
-                };
-                check()?;
-                if !event.current()? {
-                    return Ok("ignored");
-                }
-                change
-            }
-        };
-        let path = path?;
-        check()?;
-        let outcome = host.observe(path, change, file, &check).await?;
-        check()?;
-        match outcome {
-            Outcome::Skipped(reason) => Ok(reason),
-            queued @ Outcome::Queued { .. } => {
-                host.record(&QueuedEvent {
-                    kind: "local_file_queued",
-                    source: "event",
-                    change: &queued,
-                })?;
-                check()?;
-                host.notify()?;
-                Ok("queued")
+            change
+        }
+    };
+    let path = path?;
+    check()?;
+    Ok(Some(Observed { path, change, file }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+    use std::cell::Cell;
+
+    struct Watch {
+        current: Cell<bool>,
+        inspection: Inspection<u8>,
+        expire: bool,
+    }
+    impl Source for Watch {
+        type Error = &'static str;
+        type File = u8;
+        fn kind(&self) -> Result<Kind, Self::Error> {
+            Ok(Kind::Watch)
+        }
+        fn current(&self) -> Result<bool, Self::Error> {
+            Ok(self.current.get())
+        }
+        fn path(&self) -> Result<String, Self::Error> {
+            Err("invalid path")
+        }
+        fn file(&self) -> u8 {
+            panic!("watch must inspect the path")
+        }
+        fn rename(&self) -> Result<Rename<u8>, Self::Error> {
+            Err("unexpected rename")
+        }
+        async fn inspect(&self) -> Result<Inspection<u8>, Self::Error> {
+            self.current.set(!self.expire);
+            Ok(self.inspection)
+        }
+    }
+
+    #[test]
+    fn only_a_current_actionable_watch_requires_a_valid_path() {
+        for (inspection, expire, ignored) in [
+            (Inspection::Ignore, false, true),
+            (Inspection::Missing, true, true),
+            (Inspection::File(1), false, false),
+        ] {
+            let event = Watch {
+                current: Cell::new(true),
+                inspection,
+                expire,
+            };
+            let result = resolve(&event, Kind::Watch, &|| Ok(()))
+                .now_or_never()
+                .unwrap();
+            if ignored {
+                assert!(matches!(result, Ok(None)));
+            } else {
+                assert!(matches!(result, Err("invalid path")));
             }
         }
-    }))
+    }
 }

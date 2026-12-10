@@ -99,7 +99,7 @@ impl Device {
         path: &str,
         change: Change,
     ) -> impl Future<Output = Result<&'static str>> {
-        dispatch::submit(self, Incoming(path.into(), change)).unwrap()
+        crate::operations::events::submit(self, Incoming(path.into(), change)).unwrap()
     }
 }
 
@@ -142,7 +142,7 @@ impl dispatch::Source for Incoming {
         unreachable!("typed file events need no inspection")
     }
 }
-impl dispatch::EventHost for &Device {
+impl crate::operations::events::EventHost for &Device {
     type File = ();
     async fn observe(
         &self,
@@ -153,7 +153,7 @@ impl dispatch::EventHost for &Device {
     ) -> Result<events::Outcome> {
         self.observe_checked(&path, change, check).await
     }
-    fn record(&self, _: &dispatch::QueuedEvent<'_>) -> Result<()> {
+    fn record(&self, _: &crate::operations::events::QueuedEvent<'_>) -> Result<()> {
         Ok(())
     }
     fn notify(&self) -> Result<()> {

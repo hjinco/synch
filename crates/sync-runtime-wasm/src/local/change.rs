@@ -2,10 +2,9 @@ use super::{EventFile, Io};
 use crate::rules::path as valid_path;
 use crate::scheduler::Run;
 use js_sys::{Error, Function, Promise};
-use sync_runtime::local::events::dispatch::{
-    self, EventHost, Inspection, Kind, QueuedEvent, Rename, Source,
-};
+use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
 use sync_runtime::local::events::{self, Change, Outcome};
+use sync_runtime::operations::events::{EventHost, QueuedEvent, submit};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -118,7 +117,7 @@ impl EventHost for Run {
 
 impl Run {
     pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
-        match dispatch::submit(self, Incoming { event, current }) {
+        match submit(self, Incoming { event, current }) {
             Ok(work) => future_to_promise(async move { work.await.map(JsValue::from) }),
             Err(error) => Promise::reject(&error),
         }

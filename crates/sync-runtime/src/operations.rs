@@ -1,4 +1,5 @@
 pub mod config;
+pub mod events;
 mod execution;
 mod local;
 pub use crate::scheduler::{SESSION_STORE_CHANGED, StoreWatch};

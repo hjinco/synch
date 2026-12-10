@@ -1,5 +1,6 @@
 use super::*;
 use crate::local::events::{Change, Outcome, dispatch::*};
+use crate::operations::events::*;
 
 struct Incoming {
     kind: Kind,
