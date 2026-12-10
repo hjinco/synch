@@ -50,9 +50,12 @@ impl Session for Socket {
     fn subscribe(&self) -> Result<(), Self::Error> {
         self.record("subscribe")
     }
-    async fn unblock(&self) -> Result<bool, Self::Error> {
+    async fn unblock(&self, _: impl Fn() -> bool) -> PolicyUpdate<Self::Error> {
         self.detached.set(self.replace_on_unblock);
-        Ok(self.unblocked)
+        PolicyUpdate {
+            push: self.unblocked,
+            result: Ok(()),
+        }
     }
     async fn newly_included(&self) -> Result<bool, Self::Error> {
         self.record("rules")?;

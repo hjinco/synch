@@ -703,3 +703,33 @@ fn stale_delete_waits_for_the_new_path_owner_to_publish() {
         assert!(a.disk().text(previous).is_none());
     });
 }
+
+#[test]
+fn failed_unblock_notification_still_uploads_released_files_once() {
+    for live in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            blocked(&a).await;
+            assert_eq!(a.live.notices.get(), 1);
+            if live {
+                a.start_connected().await.unwrap();
+            }
+            assert_eq!(a.live.notices.get(), 1);
+            a.live.limit.set(None);
+            a.live.fail_notice.set(true);
+            if live {
+                a.engine.apply_policy(&a).await.unwrap();
+            } else {
+                a.engine.start(&a).await.unwrap();
+                a.fire_reconnect().await;
+            }
+            assert_eq!(a.live.errors.take(), ["notification failed"]);
+            assert_eq!(a.remote.uploads.get(), 1);
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            a.engine.apply_policy(&a).await.unwrap();
+            assert_eq!(a.live.notices.get(), 2);
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("waiting"));
+        });
+    }
+}

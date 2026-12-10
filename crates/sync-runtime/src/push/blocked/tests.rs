@@ -25,7 +25,9 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
     path["blockedReason"] = json!("incompatible_path");
     apply(&store, json!({"markDirty":{"mutation":path}})).unwrap();
 
-    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 100)), Ok(1));
+    let changes = Changes::default();
+    block_on(unblock(&state, &EmptyOwners, &store, 100, &changes)).unwrap();
+    assert!(changes.changed());
     let row = ask(&store, json!({"dirty":"equal"}));
     assert_eq!(row["mutationId"], "m-equal");
     assert_eq!(row["encryptedMetadata"], "sealed");
@@ -45,8 +47,12 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
             .pending_blocked_encrypted_size_bytes,
         Some(101)
     );
-    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 0)), Ok(2));
-    assert_eq!(block_on(unblock(&state, &EmptyOwners, &store, 0)), Ok(0));
+    let changes = Changes::default();
+    block_on(unblock(&state, &EmptyOwners, &store, 0, &changes)).unwrap();
+    assert!(changes.changed());
+    let changes = Changes::default();
+    block_on(unblock(&state, &EmptyOwners, &store, 0, &changes)).unwrap();
+    assert!(!changes.changed());
     assert_eq!(
         store.get("path").unwrap().pending_status,
         Some(store::Status::Blocked)
@@ -76,12 +82,14 @@ fn rechecks_the_current_mutation_after_waiting_for_the_entry_lock() {
                 .resolve(&EmptyOwners),
         )
         .unwrap();
-        let mut work = pin!(unblock(&state, &EmptyOwners, &store, 100));
+        let changes = Changes::default();
+        let mut work = pin!(unblock(&state, &EmptyOwners, &store, 100, &changes));
         assert!(work.as_mut().now_or_never().is_none());
         row[field] = value.clone();
         apply(&store, json!({"markDirty":{"mutation":row}})).unwrap();
         drop(guard);
-        assert_eq!(block_on(work), Ok(0), "{field}");
+        block_on(work).unwrap();
+        assert!(!changes.changed(), "{field}");
         let current = ask(&store, json!({"dirty":"a"}));
         assert_eq!(current["status"], "blocked");
         assert_eq!(current[field], value);
@@ -122,4 +130,40 @@ fn remote_warnings_replace_local_sizes_in_place_and_ignore_deleted_or_portable_p
         assert_eq!(warning.encrypted_size_bytes, None);
         assert_eq!(warning.max_file_size_bytes, None);
     }
+}
+
+#[test]
+fn a_later_store_failure_preserves_the_release_and_its_notification() {
+    let store = Memory::default();
+    let state = Coordinator::default();
+    for id in ["a", "b"] {
+        block(&store, id, Some(20));
+    }
+    let guard = block_on(
+        state
+            .request(
+                Resources {
+                    entries: vec!["b".into()],
+                    paths: vec![],
+                },
+                None,
+            )
+            .resolve(&EmptyOwners),
+    )
+    .unwrap();
+    let changes = Changes::default();
+    let mut work = pin!(unblock(&state, &EmptyOwners, &store, 20, &changes));
+    assert!(work.as_mut().now_or_never().is_none());
+    assert!(changes.changed());
+    store.offline.set(true);
+    drop(guard);
+    let mut notified = false;
+    let result = changes.finish(block_on(work), || {
+        notified = true;
+        Err("notification failed".into())
+    });
+    assert_eq!(result.unwrap_err(), "store offline");
+    assert!(notified);
+    assert!(ask(&store, json!({"dirty":"a"})).get("status").is_none());
+    assert_eq!(ask(&store, json!({"dirty":"b"}))["status"], "blocked");
 }

@@ -183,13 +183,13 @@ impl Files for Vault {
 fn blocks_only_a_current_mutation_and_keeps_unlimited_server_rejections() {
     let v = Vault::pending();
     let file = input(Operation::Upsert);
-    run(v.work(0).block(file.request(), Some(99))).unwrap();
+    assert!(run(v.work(0).block(file.request(), Some(99))).unwrap());
     assert_eq!(
         v.writes.borrow()[0],
         json!({"status":"blocked","blockedReason":"file_too_large","blockedEncryptedSizeBytes":99,"blockedMaxFileSizeBytes":null})
     );
     let stale = Vault::default();
-    run(stale.work(1).block(file.request(), None)).unwrap();
+    assert!(!run(stale.work(1).block(file.request(), None)).unwrap());
     assert!(stale.writes.borrow().is_empty());
 }
 

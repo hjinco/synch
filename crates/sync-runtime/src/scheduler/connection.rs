@@ -51,7 +51,12 @@ pub trait Host: Clock + errors::FailureHost<Self::Error> {
     fn storage(&self, socket: Option<&Self::Socket>) -> Result<(), Self::Error>;
     fn availability(&self, enabled: bool) -> Result<(), Self::Error>;
     fn reset_presence(&self) -> Result<(), Self::Error>;
-    async fn unblock(&self, socket: &Self::Socket) -> Result<bool, Self::Error>;
+    async fn unblock(
+        &self,
+        socket: &Self::Socket,
+        changes: &crate::push::blocked::Changes,
+    ) -> Result<(), Self::Error>;
+    fn notify_blocked(&self) -> Result<(), Self::Error>;
     async fn newly_included(&self) -> Result<bool, Self::Error>;
     fn scheduled(&self) -> Result<(), Self::Error>;
     fn ready(&self) -> Result<(), Self::Error>;
@@ -321,15 +326,15 @@ impl<S: Socket> Connections<S> {
             store: ops.watch_store(),
             epoch: self.epoch.get(),
         };
-        match lifecycle::policy(&ops.schedule, run, &session).await {
-            Ok(changed) => Ok(changed),
-            Err(error) => {
-                if self.current(ops, run, session.epoch) {
-                    report(io, &error)?;
-                }
-                Ok(false)
-            }
+        let update = lifecycle::policy(&ops.schedule, run, &session).await;
+        if let Err(error) = update.result
+            && self.current(ops, run, session.epoch)
+        {
+            report(io, &error)?;
         }
+        Ok(update.push
+            && ops.schedule.borrow().is_current(run)
+            && session.store.check(connection_changed::<H>).is_ok())
     }
 }
 
@@ -369,12 +374,26 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
         self.links.restore(self.io, &self.socket)?;
         self.store.check(connection_changed::<H>)
     }
-    async fn unblock(&self) -> Result<bool, H::Error> {
-        self.store
-            .during(connection_changed::<H>, async || {
-                self.io.unblock(&self.socket).await
-            })
-            .await
+    async fn unblock(&self, current: impl Fn() -> bool) -> lifecycle::PolicyUpdate<H::Error> {
+        let changes = crate::push::blocked::Changes::default();
+        let result = async {
+            self.store.check(connection_changed::<H>)?;
+            self.io.unblock(&self.socket, &changes).await
+        }
+        .await;
+        let result = changes.finish(result, || {
+            self.store.check(connection_changed::<H>)?;
+            if current() {
+                self.io.notify_blocked()?;
+            }
+            Ok(())
+        });
+        // A notification can synchronously replace the store.
+        let attached = self.store.check(connection_changed::<H>);
+        lifecycle::PolicyUpdate {
+            push: changes.changed() && attached.is_ok(),
+            result: result.and(attached),
+        }
     }
     async fn newly_included(&self) -> Result<bool, H::Error> {
         self.store

@@ -99,13 +99,19 @@ impl ReadOnly {
     }
 }
 
+/// A later failure cannot undo files already returned to the upload queue.
+pub struct PolicyUpdate<E> {
+    pub push: bool,
+    pub result: Result<(), E>,
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Session {
     type Error;
     fn attached(&self) -> bool;
     fn mismatch(&self) -> Self::Error;
     fn subscribe(&self) -> Result<(), Self::Error>;
-    async fn unblock(&self) -> Result<bool, Self::Error>;
+    async fn unblock(&self, current: impl Fn() -> bool) -> PolicyUpdate<Self::Error>;
     async fn newly_included(&self) -> Result<bool, Self::Error>;
     fn scheduled(&self) -> Result<(), Self::Error>;
     fn live(&self) -> Result<(), Self::Error>;
@@ -116,14 +122,16 @@ pub async fn policy<I: Session>(
     schedule: &RefCell<Schedule>,
     run: u64,
     io: &I,
-) -> Result<bool, I::Error> {
+) -> PolicyUpdate<I::Error> {
+    let current = || schedule.borrow().is_current(run);
+    let mut update = io.unblock(current).await;
     // A replacement socket in this run still needs to upload durable changes.
-    if !io.unblock().await? || !schedule.borrow().is_current(run) {
-        return Ok(false);
+    update.push &= current();
+    if update.push {
+        schedule.borrow_mut().queue(Work::Push);
+        update.result = update.result.and(io.scheduled());
     }
-    schedule.borrow_mut().queue(Work::Push);
-    io.scheduled()?;
-    Ok(true)
+    update
 }
 
 pub async fn initialize<I: Session>(
@@ -145,7 +153,7 @@ pub async fn initialize<I: Session>(
     if !current() {
         return Ok(());
     }
-    policy(schedule, run, io).await?;
+    policy(schedule, run, io).await.result?;
     if !current() {
         return Ok(());
     }

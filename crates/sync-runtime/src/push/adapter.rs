@@ -19,7 +19,25 @@ use std::{
 };
 use sync_platform::Content as _;
 
-pub(crate) struct Drain<H>(pub H);
+struct Drain<H> {
+    host: H,
+    changes: super::blocked::Changes,
+}
+pub(crate) async fn drain<H: Host>(
+    host: H,
+    service: PushService,
+    check_store: impl FnOnce() -> Result<(), H::Error>,
+) -> Result<PushResult, H::Error> {
+    let io = Drain {
+        host,
+        changes: Default::default(),
+    };
+    let result = service.push_pending(&io).await;
+    io.changes.finish(result, || {
+        check_store()?;
+        io.host.notify_blocked()
+    })
+}
 type Item<H> = Rc<File<<H as Host>::Uploads>>;
 type Transfer<H> = <<H as Host>::Uploads as sync_platform::Content>::Transfer;
 
@@ -43,6 +61,7 @@ pub trait Host: Sized {
     fn started(&self, file: &File<Self::Uploads>) -> Result<(), Self::Error>;
     fn failed(&self, file: &File<Self::Uploads>, reason: &str) -> Result<(), Self::Error>;
     fn completed(&self, file: &File<Self::Uploads>, revision: u64) -> Result<(), Self::Error>;
+    fn notify_blocked(&self) -> Result<(), Self::Error>;
     fn interrupted(&self) -> bool;
     fn memory_waiting(&self) -> bool;
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
@@ -136,7 +155,7 @@ impl<H: Host> Upload for Drain<H> {
             .context()
             .ok_or_else(|| Self::invalid("Invalid pending revision"))?;
         let metadata = self
-            .0
+            .host
             .uploads()
             .cipher()
             .decrypt_metadata(&pending.encrypted_metadata, &context)
@@ -155,22 +174,22 @@ impl<H: Host> Upload for Drain<H> {
         File::<H::Uploads>::decode(&file.row["mutationId"])
     }
     async fn open(&self, file: &Item<H>) -> Result<Open, H::Error> {
-        self.0.started(file)?;
-        self.0
+        self.host.started(file)?;
+        self.host
             .workspace()
-            .open(file.input()?, self.0.check_hidden())
+            .open(file.input()?, self.host.check_hidden())
             .await
     }
     async fn size(&self, file: &Item<H>) -> Result<Option<u64>, H::Error> {
         let input = file.input()?;
         let path = input.path();
-        let stat: Option<Stat> = self.0.stat(path).await?;
+        let stat: Option<Stat> = self.host.stat(path).await?;
         let plaintext = match &stat {
             Some(stat) => Some(stat.size),
-            None => match self.0.file_size(path).await? {
+            None => match self.host.file_size(path).await? {
                 Some(size) => Some(size),
                 None => self
-                    .0
+                    .host
                     .workspace()
                     .store
                     .entry(input.entry_id())
@@ -183,13 +202,18 @@ impl<H: Host> Upload for Drain<H> {
             return Ok(None);
         };
         let stored = payload::sizes(stat.size).stored_bytes;
-        self.0.workspace().oversized(input, stat, stored).await
+        self.host.workspace().oversized(input, stat, stored).await
     }
     async fn block(&self, file: &Item<H>, bytes: Option<u64>) -> Result<(), H::Error> {
-        self.0
+        if self
+            .host
             .workspace()
             .block(file.input()?.request(), bytes)
-            .await
+            .await?
+        {
+            self.changes.record();
+        }
+        Ok(())
     }
     async fn stage(&self, file: &Item<H>, reuse: bool, retain: bool) -> Result<Staged, H::Error> {
         let input = file.input()?;
@@ -198,28 +222,34 @@ impl<H: Host> Upload for Drain<H> {
         let hash = input.hash().ok_or_else(missing)?;
         let metadata: String = File::<H::Uploads>::decode(&file.row["encryptedMetadata"])?;
         let plaintext_bytes = *file.plaintext_bytes.borrow();
-        let transfer = self.0.transfer(input.path(), plaintext_bytes)?;
+        let transfer = self.host.transfer(input.path(), plaintext_bytes)?;
         let request = payload::Request {
             path: input.path(),
             blob_id: blob,
             hash,
             metadata: &metadata,
             plaintext_bytes,
-            limit: self.0.workspace().limit,
+            limit: self.host.workspace().limit,
         };
-        let upload = Rc::new(Content::reserve(self.0.uploads().clone(), request, transfer).await?);
+        let upload =
+            Rc::new(Content::reserve(self.host.uploads().clone(), request, transfer).await?);
         *file.upload.borrow_mut() = Some(upload.clone());
-        let staged = self
-            .0
-            .tracking()
-            .stage(upload.as_ref(), self.0.vault(), blob, reuse, retain);
-        self.0
+        let staged =
+            self.host
+                .tracking()
+                .stage(upload.as_ref(), self.host.vault(), blob, reuse, retain);
+        let outcome = self
+            .host
             .workspace()
             .stage(input, staged, || self.release(file))
-            .await
+            .await?;
+        if matches!(outcome, Staged::Blocked) {
+            self.changes.record();
+        }
+        Ok(outcome)
     }
     fn failed(&self, file: &Item<H>, reason: &str) -> Result<(), H::Error> {
-        self.0.failed(file, reason)
+        self.host.failed(file, reason)
     }
     fn release(&self, file: &Item<H>) {
         if let Some(upload) = file.upload.borrow_mut().take() {
@@ -230,17 +260,17 @@ impl<H: Host> Upload for Drain<H> {
 
 impl<H: Host> QueueIo for Drain<H> {
     fn interrupted(&self) -> Result<bool, H::Error> {
-        Ok(self.0.interrupted())
+        Ok(self.host.interrupted())
     }
     fn memory_waiting(&self) -> Result<bool, H::Error> {
-        Ok(self.0.memory_waiting())
+        Ok(self.host.memory_waiting())
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, H::Error> {
-        self.0.markers(ids).await
+        self.host.markers(ids).await
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Item<H>)>, H::Error> {
         let row: Option<Value> = self
-            .0
+            .host
             .workspace()
             .store
             .query(Query::Dirty(id.into()))
@@ -254,7 +284,7 @@ impl<H: Host> QueueIo for Drain<H> {
     ) -> Result<Vec<(Candidate, Item<H>)>, H::Error> {
         let limit = Some(u32::try_from(limit).unwrap_or(u32::MAX));
         let rows: Vec<Value> = self
-            .0
+            .host
             .workspace()
             .store
             .query(Query::Pending {
@@ -265,14 +295,14 @@ impl<H: Host> QueueIo for Drain<H> {
         rows.into_iter().map(File::candidate).collect()
     }
     fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
-        self.0.delay(ms)
+        self.host.delay(ms)
     }
     async fn reconcile(&self) -> Result<(), H::Error> {
-        self.0.reconcile().await
+        self.host.reconcile().await
     }
     async fn still_pending(&self, file: &Item<H>) -> Result<bool, H::Error> {
         Ok(self
-            .0
+            .host
             .workspace()
             .store
             .current(file.input()?.request())
@@ -280,10 +310,10 @@ impl<H: Host> QueueIo for Drain<H> {
             .is_some())
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), H::Error> {
-        self.0.checkpoint(cursor).await
+        self.host.checkpoint(cursor).await
     }
     fn stalled(&self) -> H::Error {
-        self.0.stalled()
+        self.host.stalled()
     }
 }
 
@@ -295,7 +325,7 @@ impl<H: Host> Commit for Drain<H> {
     ) -> Result<(Vec<Option<Deferral>>, Dispatch), H::Error> {
         // Start every checkpoint together and drain them all before returning
         // the first error in manifest order.
-        let uploads = self.0.uploads();
+        let uploads = self.host.uploads();
         let starts = files
             .iter()
             .filter_map(|file| file.upload())
@@ -307,7 +337,7 @@ impl<H: Host> Commit for Drain<H> {
             .iter()
             .map(|f| f.input())
             .collect::<Result<Vec<_>, _>>()?;
-        self.0.workspace().verify(&inputs).await
+        self.host.workspace().verify(&inputs).await
     }
     async fn send(
         &self,
@@ -315,28 +345,30 @@ impl<H: Host> Commit for Drain<H> {
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, H::Error> {
         for file in files {
-            self.0.check_upload(file.input()?.path())?;
+            self.host.check_upload(file.input()?.path())?;
         }
-        self.0
+        self.host
             .send(files.iter().map(|f| f.payload()).collect(), dispatch)
             .await
     }
     fn forget(&self, id: &str) -> Result<(), H::Error> {
-        self.0.tracking().forget(self.0.vault(), id);
-        self.0.uploads().retry_cache().forget(id);
+        self.host.tracking().forget(self.host.vault(), id);
+        self.host.uploads().retry_cache().forget(id);
         Ok(())
     }
     fn end_transfer(&self, file: &Item<H>, accepted: bool) -> Result<(), H::Error> {
         if let Some(upload) = file.upload() {
-            self.0.uploads().end(&upload.transfer, "commit", accepted)?;
+            self.host
+                .uploads()
+                .end(&upload.transfer, "commit", accepted)?;
         }
         Ok(())
     }
     fn completed(&self, file: &Item<H>, revision: u64) -> Result<(), H::Error> {
-        self.0.completed(file, revision)
+        self.host.completed(file, revision)
     }
     async fn persist(&self, accepted: &[(Item<H>, u64)]) -> Result<(), H::Error> {
-        let workspace = self.0.workspace();
+        let workspace = self.host.workspace();
         let mut rows = Vec::with_capacity(accepted.len());
         let mut blobs = Vec::with_capacity(accepted.len());
         for (file, revision) in accepted {
@@ -368,7 +400,7 @@ impl<H: Host> Commit for Drain<H> {
             workspace.state,
             workspace.owners,
             &store,
-            &Metadata(self.0.uploads()),
+            &Metadata(self.host.uploads()),
             &rows,
         )
         .await
@@ -386,13 +418,13 @@ impl<H: Host> Commit for Drain<H> {
         error: &commit::ServerRejection,
         action: commit::Action,
     ) -> Result<bool, H::Error> {
-        self.0
+        self.host
             .workspace()
             .repair(file.input()?, error, action)
             .await
     }
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), H::Error> {
-        self.0.progress(snapshot).await
+        self.host.progress(snapshot).await
     }
 }
 

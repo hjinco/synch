@@ -79,7 +79,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         started: impl FnOnce() -> Result<(), S::Error>,
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, Coordinator, FileOperation<R>, String) -> Result<H, S::Error>,
-    ) -> Result<crate::push::service::PushReport, S::Error> {
+    ) -> Result<crate::push::service::PushResult, S::Error> {
         let epoch = self.core.store_epoch();
         let (store, state) = self.attachment()?;
         self.core.ensure_scanned(host).await?;
@@ -96,10 +96,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let (vault, cursor) = policy
             .prepare_push(authorize, async || store.cursor().await)
             .await?;
-        let io = crate::push::adapter::Drain(open(store, state, policy, vault)?);
+        let io = open(store, state, policy, vault)?;
         self.core.check_store(host, epoch, "push")?;
-        crate::push::service::PushService::new(cursor, priority, workers)
-            .push_pending(&io)
+        let service = crate::push::service::PushService::new(cursor, priority, workers);
+        crate::push::adapter::drain(io, service, || self.core.check_store(host, epoch, "push"))
             .await
     }
 }

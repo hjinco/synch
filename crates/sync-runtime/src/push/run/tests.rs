@@ -21,9 +21,8 @@ fn quota_stops_admission_but_preserves_the_ready_prefix() {
     assert_eq!(run.queue.capacity(), 0);
     run.accepted(vec![accepted(12)]);
     assert_eq!(run.checkpoint(), 10);
-    let report = run.finish(false);
-    let result = report.result;
-    assert!(result.stop_reason.is_some() && !report.blocked && result.should_pull_after_push);
+    let result = run.finish(false);
+    assert!(result.stop_reason.is_some() && result.should_pull_after_push);
     assert_eq!(result.cursor, 12);
 }
 
@@ -47,7 +46,7 @@ fn acknowledgement_closes_gaps_and_resets_only_that_entrys_retries() {
     assert_eq!(run.queue.capacity(), 0);
     assert_eq!(run.checkpoint(), 13);
     assert!(run.stalled());
-    let result = run.finish(false).result;
+    let result = run.finish(false);
     assert_eq!(result.cursor, 13);
     assert_eq!(
         (result.files_deleted, result.files_created_or_updated),
@@ -70,8 +69,7 @@ fn stale_rejection_requests_a_pull_even_without_a_cursor_gap() {
         conflicts_created: 1,
     });
     assert!(run.stopped());
-    let report = run.finish(false);
-    let result = report.result;
+    let result = run.finish(false);
     assert!(result.should_pull_after_push);
     assert_eq!(result.stale_mutations[0].base_revision, 3);
 }

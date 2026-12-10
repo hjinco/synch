@@ -1,7 +1,7 @@
 //! One drain owns its workers, timer and receipt. File handles retain the
 //! adapter's reservations until the corresponding local commit has settled.
 pub use super::driver::Deferral;
-pub use super::run::{PushReport, PushResult, Stale, StopReason};
+pub use super::run::{PushResult, Stale, StopReason};
 use super::{
     Candidate, Prepared,
     commit::{Action, Reply, Request, ServerRejection},
@@ -295,7 +295,7 @@ impl PushService {
             driver: Driver::new(cursor, priority, workers),
         }
     }
-    pub async fn push_pending<I: QueueIo + Commit>(self, io: &I) -> Result<PushReport, I::Error> {
+    pub async fn push_pending<I: QueueIo + Commit>(self, io: &I) -> Result<PushResult, I::Error> {
         let run = RefCell::new(self.driver);
         let progress = Progress::default();
         let mut workers = Workers {

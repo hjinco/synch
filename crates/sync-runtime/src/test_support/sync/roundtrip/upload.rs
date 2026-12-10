@@ -208,6 +208,9 @@ impl<'a> adapter::Host for Session<'a> {
     fn failed(&self, _: &File<'a>, _: &str) -> Result<()> {
         Ok(())
     }
+    fn notify_blocked(&self) -> Result<()> {
+        self.device.live.notify_blocked()
+    }
     fn completed(&self, _: &File<'a>, _: u64) -> Result<()> {
         Ok(())
     }

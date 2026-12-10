@@ -26,6 +26,8 @@ pub(super) struct Network {
     deferred: Cell<bool>,
     events: RefCell<Vec<String>>,
     unblock: Gate,
+    pub(super) notices: Cell<usize>,
+    pub(super) fail_notice: Cell<bool>,
     initializing: Gate,
     last_socket: RefCell<Option<Rc<replica::Server>>>,
     fail_unblock: Cell<bool>,
@@ -35,6 +37,13 @@ pub(super) struct Network {
 }
 
 impl Network {
+    pub(super) fn notify_blocked(&self) -> Result<()> {
+        self.notices.set(self.notices.get() + 1);
+        if self.fail_notice.take() {
+            return Err("notification failed".into());
+        }
+        Ok(())
+    }
     pub(super) fn upload(&self) -> Result<()> {
         if let Some(error) = self.fail_upload.take() {
             return Err(error.into());
@@ -141,6 +150,7 @@ impl FailureHost<String> for Device {
             | COMMIT_FAILED
             | REPLY_LOST
             | "offline"
+            | "notification failed"
             | "unblock failed"
             | "unresolved stale revision" => Ok(None),
             "rules changed" => Ok(Some(Kind::Rules)),

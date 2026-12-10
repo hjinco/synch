@@ -28,10 +28,7 @@ fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(*v.persisted.borrow(), [1, 2]);
     v.files[0].gate.open();
-    assert_eq!(
-        run.now_or_never().unwrap().unwrap().result.mutations_pushed,
-        3
-    );
+    assert_eq!(run.now_or_never().unwrap().unwrap().mutations_pushed, 3);
     assert_eq!(*v.persisted.borrow(), [1, 2, 0]);
     assert!(v.pending.borrow().is_empty());
     assert!(v.owned.borrow().is_empty());
@@ -79,7 +76,7 @@ fn failed_push_joins_in_flight_uploads_and_retries_only_missing_content() {
         let report = v.finish();
         // If the first file was already persisted, the retry only sees cursor 2.
         // Pull must fill that gap before the durable checkpoint can advance.
-        assert_eq!(report.result.should_pull_after_push, !fail_send);
+        assert_eq!(report.should_pull_after_push, !fail_send);
         assert_eq!(v.attempts(), if fail_send { [1, 1] } else { [1, 2] });
         assert!(v.pending.borrow().is_empty());
         assert_eq!(v.cursor.get(), if fail_send { 2 } else { 0 });
@@ -100,7 +97,7 @@ fn missing_blobs_are_all_forgotten_before_the_first_rejection_is_returned() {
         assert_eq!(v.pending.borrow().len(), count);
         assert_eq!(v.cursor.get(), 0);
         v.missing.set(false);
-        assert_eq!(v.finish().result.mutations_pushed, count);
+        assert_eq!(v.finish().mutations_pushed, count);
         assert_eq!(v.attempts(), vec![2; count]);
         assert!(v.pending.borrow().is_empty());
     }
@@ -116,9 +113,7 @@ fn quota_commits_only_the_prefix_and_releases_later_files() {
     files[1].uploaded.set(Some(payload::Uploaded::Quota));
     let v = Vault::with_files(&files);
     let done = v.finish();
-    assert!(
-        done.result.stop_reason == Some(StopReason::StorageQuotaExceeded) && done.result.has_more
-    );
+    assert!(done.stop_reason == Some(StopReason::StorageQuotaExceeded) && done.has_more);
     assert_eq!(*v.persisted.borrow(), [0]);
     assert_eq!(*v.pending.borrow(), BTreeSet::from([1, 2]));
     assert_eq!(v.released.borrow().len(), 3);
@@ -146,7 +141,7 @@ fn interruption_drains_started_workers_and_resumes_from_the_checkpoint() {
     assert!(run.as_mut().now_or_never().is_none());
     files[0].gate.open();
     let report = run.now_or_never().unwrap().unwrap();
-    assert!(report.result.has_more);
+    assert!(report.has_more);
     assert_eq!(v.persisted.borrow().len(), 12);
     assert_eq!(v.pending.borrow().len(), 113);
     assert_eq!(v.cursor.get(), 12);

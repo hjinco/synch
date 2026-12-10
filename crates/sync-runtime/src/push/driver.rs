@@ -1,4 +1,4 @@
-use super::run::{Prepared, PushReport, PushRun};
+use super::run::{Prepared, PushResult, PushRun};
 use super::{Candidate, commit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +79,7 @@ impl Driver {
     pub fn checkpoint(&self) -> u64 {
         self.run.checkpoint()
     }
-    pub fn finish(self) -> PushReport {
+    pub fn finish(self) -> PushResult {
         self.run.finish(self.has_more)
     }
 

@@ -136,6 +136,7 @@ fn same_size_edits_refresh_blocked_metadata_without_a_matching_stat() {
             a.push().await.unwrap();
             let state = a.disk().state(&id);
             assert_eq!(state["dirty"]["blockedReason"], "file_too_large");
+            assert_eq!(a.live.notices.get(), 1);
             assert_eq!(state["dirty"]["hash"], disk::hash(b"new"));
             let pending = a.vault.dirty(&id).await.unwrap().unwrap();
             let metadata = a.vault.pending_metadata(&pending).await.unwrap();
@@ -210,4 +211,49 @@ fn interrupt_finishes_started_uploads_and_restart_drains_only_the_remainder() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn blocked_files_notify_once_even_when_a_sibling_commit_and_notification_fail() {
+    for fail_notice in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            for path in ["a:b.md", "c:d.md", "good.md"] {
+                a.edit(path, "body").await;
+            }
+            a.live.fail_commit.set(true);
+            a.live.fail_notice.set(fail_notice);
+            assert_eq!(a.push().await.err().unwrap(), "commit failed");
+            assert_eq!(a.live.notices.get(), 1);
+            for path in ["a:b.md", "c:d.md"] {
+                let id = a.entry_id(path).await;
+                assert_eq!(
+                    a.disk().state(&id)["dirty"]["blockedReason"],
+                    "incompatible_path"
+                );
+            }
+            assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+            assert_eq!(a.live.notices.get(), 1);
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("good.md").as_deref(), Some("body"));
+        });
+    }
+}
+
+#[test]
+fn replacing_the_store_before_a_batch_finishes_suppresses_the_old_notification() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.edit("a:b.md", "blocked").await;
+        a.edit("good.md", "sent").await;
+        let id = a.entry_id("a:b.md").await;
+        a.commit_reply().close();
+        let mut push = Box::pin(a.push());
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(a.disk().state(&id)["dirty"]["status"], "blocked");
+        a.engine.detach_store();
+        a.commit_reply().open();
+        assert!(push.await.is_err());
+        assert_eq!(a.live.notices.get(), 0);
+    });
 }

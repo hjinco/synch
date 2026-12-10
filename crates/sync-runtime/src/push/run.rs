@@ -53,11 +53,6 @@ pub enum StopReason {
     StorageQuotaExceeded,
 }
 
-pub struct PushReport {
-    pub blocked: bool,
-    pub result: PushResult,
-}
-
 /// Uploads may acknowledge revisions beyond a gap. Report the highest
 /// acknowledgement to the caller but persist only the contiguous prefix.
 pub struct PushRun {
@@ -70,7 +65,6 @@ pub struct PushRun {
     deleted: usize,
     conflicts: u64,
     quota: bool,
-    blocked: bool,
     repeated_retry: bool,
 }
 
@@ -86,7 +80,6 @@ impl PushRun {
             deleted: 0,
             conflicts: 0,
             quota: false,
-            blocked: false,
             repeated_retry: false,
         }
     }
@@ -106,10 +99,9 @@ impl PushRun {
         let count = batch.len();
         for (index, (entry_id, item)) in batch.iter().enumerate() {
             match item {
-                Prepared::Ready => {}
+                Prepared::Ready | Prepared::Blocked => {}
                 Prepared::Deferred => self.queue.defer(entry_id.clone()),
                 Prepared::Retry => self.retry(entry_id.clone()),
-                Prepared::Blocked => self.blocked = true,
                 Prepared::Quota => {
                     self.quota = true;
                     self.queue.yield_work();
@@ -161,21 +153,18 @@ impl PushRun {
         self.repeated_retry && !self.needs_pull()
     }
 
-    pub fn finish(self, has_more: bool) -> PushReport {
-        PushReport {
-            blocked: self.blocked,
-            result: PushResult {
-                cursor: self.checkpoint.highest(),
-                mutations_pushed: self.pushed,
-                mutations_requeued: self.retries,
-                files_created_or_updated: self.pushed - self.deleted,
-                files_deleted: self.deleted,
-                conflicts_created: self.conflicts,
-                should_pull_after_push: self.needs_pull(),
-                stale_mutations: self.stale,
-                stop_reason: self.quota.then_some(StopReason::StorageQuotaExceeded),
-                has_more,
-            },
+    pub fn finish(self, has_more: bool) -> PushResult {
+        PushResult {
+            cursor: self.checkpoint.highest(),
+            mutations_pushed: self.pushed,
+            mutations_requeued: self.retries,
+            files_created_or_updated: self.pushed - self.deleted,
+            files_deleted: self.deleted,
+            conflicts_created: self.conflicts,
+            should_pull_after_push: self.needs_pull(),
+            stale_mutations: self.stale,
+            stop_reason: self.quota.then_some(StopReason::StorageQuotaExceeded),
+            has_more,
         }
     }
 }

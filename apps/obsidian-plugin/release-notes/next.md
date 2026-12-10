@@ -12,6 +12,7 @@
 
 ## Fixed
 
+- The blocked files list now refreshes even if another upload fails. Files that fit a new size limit can resume syncing even if the notification fails.
 - Sync can now finish when you move a file into the path of another file whose deletion is still waiting to sync.
 - Restarting sync while Synch handles an earlier connection error no longer lets that error pause the new session or schedule a retry.
 - When uploads are waiting for memory, Synch saves completed uploads without waiting for the batch timer.

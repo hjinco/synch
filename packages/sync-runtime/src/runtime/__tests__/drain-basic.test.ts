@@ -34,6 +34,27 @@ describe("Push drain: basic queue", () => {
     });
   });
 
+  it("preserves the original JS error when the blocked files callback also throws", async ({ store }) => {
+    const bytes = encodeUtf8("body");
+    await queueMutation(store, {
+      entryId: "blocked", mutationId: "m-blocked", blobId: "blocked-blob",
+      path: "a:b.md", hash: await hashBytes(bytes),
+    });
+    await queueNewFile(store, "upload", bytes);
+    const failure = new Error("commit failed");
+    const changed = vi.fn(() => { throw new Error("notification failed"); });
+    const service = createPushService(store, {
+      fileReader: readFiles({ "a:b.md": bytes, "Folder/upload.md": bytes }),
+      blobClient: { async uploadBlob() {} },
+      onBlockedSyncFilesChange: changed,
+    });
+    await expect(service.pushNow(createPushSession(async () => { throw failure; }))).rejects.toBe(failure);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(await store.getDirtyEntryMutation("blocked")).toMatchObject({
+      status: "blocked", blockedReason: "incompatible_path",
+    });
+  });
+
   it("reports failed verification and the successful retry in JS diagnostics", async ({ store }) => {
     await queueNewFile(store, "note", encodeUtf8("stale body"));
     const diagnostics = new InMemorySyncDiagnostics("test");

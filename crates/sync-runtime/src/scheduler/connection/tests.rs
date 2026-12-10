@@ -188,9 +188,16 @@ impl Host for Rc<Device> {
         self.record("reset");
         Ok(())
     }
-    async fn unblock(&self, _: &Self) -> Result<bool> {
+    async fn unblock(&self, _: &Self, changes: &crate::push::blocked::Changes) -> Result {
         self.init_gate.wait().await;
-        Ok(self.unblocked.get())
+        if self.unblocked.get() {
+            changes.record();
+        }
+        Ok(())
+    }
+    fn notify_blocked(&self) -> Result {
+        self.record("blocked");
+        Ok(())
     }
     async fn newly_included(&self) -> Result<bool> {
         Ok(false)
@@ -459,6 +466,22 @@ fn late_initialization_cannot_publish_a_stopped_session_or_queue_uploads() {
     let state = ops.schedule.borrow().status();
     assert!(!state.active && !state.pending_push);
     assert!(links.session().is_none());
+}
+
+#[test]
+fn switching_stores_during_unblock_neither_notifies_nor_schedules_the_replacement() {
+    let (ops, links, io) = setup();
+    links.ensure(&ops, &io).now_or_never().unwrap().unwrap();
+    io.take();
+    io.init_gate.close();
+    io.unblocked.set(true);
+    let mut policy = std::pin::pin!(links.policy(&ops, &io));
+    assert!(policy.as_mut().now_or_never().is_none());
+    ops.change_store();
+    io.init_gate.open();
+    assert!(!policy.now_or_never().unwrap().unwrap());
+    assert!(!ops.schedule.borrow().status().pending_push);
+    assert!(!io.take().iter().any(|event| event == "blocked"));
 }
 
 #[test]

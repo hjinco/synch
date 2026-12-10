@@ -61,7 +61,7 @@ fn priority_owner_blocks_regular_work_until_local_apply_and_checkpoint_follows_p
     assert_eq!(d.checkpoint(), end);
     assert_eq!(next(&mut d), Step::Done);
     assert!(!d.has_more);
-    assert!(d.finish().blocked);
+    assert_eq!(d.finish().cursor, end);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn quota_releases_the_whole_batch_and_reconciles_restored_deletes_after_drain() 
     assert_eq!(next(&mut d), Step::Reconcile);
     assert_eq!(next(&mut d), Step::Done);
     let report = d.finish();
-    assert!(report.result.has_more && report.result.stop_reason.is_some() && !report.blocked);
+    assert!(report.has_more && report.stop_reason.is_some());
 }
 
 #[test]

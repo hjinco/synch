@@ -104,6 +104,12 @@ impl Warnings {
     }
 }
 
+/// Zero means unlimited. An unknown encrypted size cannot clear an existing
+/// block under a finite limit.
+pub(super) fn fits(limit: u64, encrypted_bytes: Option<u64>) -> bool {
+    limit == 0 || encrypted_bytes.is_some_and(|size| size <= limit)
+}
+
 const FILE_TOO_LARGE: &str = "file_too_large";
 
 pub async fn list<S: Tables, C: MetadataReader>(
@@ -138,6 +144,33 @@ struct Candidate {
     blocked_encrypted_size_bytes: Option<u64>,
 }
 
+/// Record durable writes even when another worker fails or a quota response
+/// shortens the commit batch. Notify once, after releasing all entry locks.
+#[derive(Default)]
+pub struct Changes(std::cell::Cell<bool>);
+impl Changes {
+    pub(crate) fn record(&self) {
+        self.0.set(true);
+    }
+    pub fn changed(&self) -> bool {
+        self.0.get()
+    }
+    pub(crate) fn finish<T, E>(
+        &self,
+        result: Result<T, E>,
+        notify: impl FnOnce() -> Result<(), E>,
+    ) -> Result<T, E> {
+        if !self.0.get() {
+            return result;
+        }
+        // Always notify, but preserve the operation error for retry classification.
+        let notification = notify();
+        let value = result?;
+        notification?;
+        Ok(value)
+    }
+}
+
 /// A policy update can wait behind a local edit. Recheck the mutation under
 /// the same entry lock used by push before making it eligible for upload.
 pub async fn unblock<S: Tables, O: coordinator::Store>(
@@ -145,18 +178,15 @@ pub async fn unblock<S: Tables, O: coordinator::Store>(
     owners: &O,
     store: &S,
     limit: u64,
-) -> Result<usize, S::Error>
+    changes: &Changes,
+) -> Result<(), S::Error>
 where
     S::Error: From<O::Error>,
 {
     let rows: Vec<Candidate> = store::query(store, Query::Blocked(FILE_TOO_LARGE.into())).await?;
-    let mut count = 0;
+
     for expected in rows {
-        if limit != 0
-            && !expected
-                .blocked_encrypted_size_bytes
-                .is_some_and(|size| size <= limit)
-        {
+        if !fits(limit, expected.blocked_encrypted_size_bytes) {
             continue;
         }
         let id = expected.entry_id;
@@ -178,6 +208,7 @@ where
         if current.entry_id != id
             || current.mutation_id != expected.mutation_id
             || current.base_revision != expected.base_revision
+            || current.status != Some(store::Status::Blocked)
             || current.blocked_reason.as_deref() != Some(FILE_TOO_LARGE)
             || current.blocked_encrypted_size_bytes != expected.blocked_encrypted_size_bytes
         {
@@ -195,9 +226,9 @@ where
             },
         )
         .await?;
-        count += 1;
+        changes.record();
     }
-    Ok(count)
+    Ok(())
 }
 
 #[cfg(test)]

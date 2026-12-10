@@ -200,23 +200,27 @@ impl connection::Host for Run {
     fn reset_presence(&self) -> Result<(), JsValue> {
         self.app.signal(self.app.reset_presence())
     }
-    async fn unblock(&self, socket: &Socket) -> Result<bool, JsValue> {
+    fn notify_blocked(&self) -> Result<(), JsValue> {
+        self.app.notify_blocked()
+    }
+    async fn unblock(
+        &self,
+        socket: &Socket,
+        changes: &sync_runtime::push::blocked::Changes,
+    ) -> Result<(), JsValue> {
         self.activity(ActivityKind::Local, async |_| {
             let store = self.store()?;
             let state = self.state()?;
             let owners = self.io.owners(&store);
-            let count = sync_runtime::push::blocked::unblock(
+            sync_runtime::push::blocked::unblock(
                 &state,
                 &owners,
                 store.unchecked_ref::<crate::store::Tables>(),
                 socket.file_limit(),
+                changes,
             )
             .await
-            .map_err(|error| error.0)?;
-            if count > 0 {
-                self.app.notify_blocked()?;
-            }
-            Ok(count > 0)
+            .map_err(|error| error.0)
         })
         .await
     }

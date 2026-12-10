@@ -180,6 +180,9 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         decode(&crate::platform::get(&reply, "results")?)
     }
 
+    fn notify_blocked(&self) -> Result<(), JsValue> {
+        self.runtime.app.notify_blocked()
+    }
     fn completed(&self, file: &File, revision: u64) -> Result<(), JsValue> {
         self.io()
             .upload_log()
@@ -212,7 +215,7 @@ impl Io {
         let workers = self
             .concurrency()
             .map(|n| if n.is_finite() { n as usize } else { 1 });
-        let completed = runtime
+        runtime
             .engine
             .push(
                 runtime,
@@ -253,10 +256,6 @@ impl Io {
                     })
                 },
             )
-            .await?;
-        if completed.blocked {
-            runtime.app.notify_blocked()?;
-        }
-        Ok(completed.result)
+            .await
     }
 }

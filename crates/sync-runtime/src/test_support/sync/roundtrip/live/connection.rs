@@ -76,23 +76,27 @@ impl Host for Device {
     fn reset_presence(&self) -> Result<()> {
         Ok(())
     }
-    async fn unblock(&self, _: &Socket) -> Result<bool> {
+    fn notify_blocked(&self) -> Result<()> {
+        self.live.events.borrow_mut().push("unblocked".into());
+        self.live.notify_blocked()
+    }
+    async fn unblock(&self, _: &Socket, changes: &push::blocked::Changes) -> Result<()> {
         self.live.initializing.wait().await;
         if self.live.fail_unblock.take() {
             return Err("unblock failed".into());
         }
-        let count = push::blocked::unblock(
+        push::blocked::unblock(
             &self.engine.coordinator().unwrap(),
             self.disk(),
             self.disk().tables(),
             self.live.limit.get().unwrap_or(1_000_000),
+            changes,
         )
         .await?;
-        if count > 0 {
+        if changes.changed() {
             self.live.unblock.wait().await;
-            self.live.events.borrow_mut().push("unblocked".into());
         }
-        Ok(count > 0)
+        Ok(())
     }
     async fn newly_included(&self) -> Result<bool> {
         self.engine

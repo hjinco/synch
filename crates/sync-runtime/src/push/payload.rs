@@ -83,7 +83,7 @@ fn working_bytes(sizes: &Sizes, streaming: bool) -> f64 {
 }
 
 fn oversized(sizes: &Sizes, limit: u64) -> Option<UploadResult> {
-    (limit > 0 && sizes.stored_bytes > limit).then_some(UploadResult::TooLarge {
+    (!super::blocked::fits(limit, Some(sizes.stored_bytes))).then_some(UploadResult::TooLarge {
         stored_bytes: sizes.stored_bytes,
     })
 }

@@ -97,10 +97,10 @@ impl<'a> Vault<'a> {
             "baseRevision":0,"blobId":id.to_string(),"hash":hash,"metadataHash":hash,
             "path":path})
     }
-    fn run(&self) -> impl Future<Output = Result<PushReport, String>> {
+    fn run(&self) -> impl Future<Output = Result<PushResult, String>> {
         PushService::new(self.cursor.get(), vec![], None).push_pending(self)
     }
-    fn finish(&self) -> PushReport {
+    fn finish(&self) -> PushResult {
         let result = self
             .run()
             .now_or_never()
@@ -378,7 +378,7 @@ impl Commit for Vault<'_> {
 #[test]
 fn empty_queue_never_contacts_session() {
     let v = Vault::new(0);
-    assert!(!v.finish().result.has_more);
+    assert!(!v.finish().has_more);
     assert!(v.sent.borrow().is_empty());
 }
 
@@ -395,8 +395,8 @@ fn priority_does_not_override_a_deferred_remote_path() {
         .unwrap();
     assert_eq!(*v.opened.borrow(), [1]);
     assert_eq!(*v.pending.borrow(), BTreeSet::from([0]));
-    assert_eq!(done.result.mutations_pushed, 1);
-    assert!(!done.result.has_more);
+    assert_eq!(done.mutations_pushed, 1);
+    assert!(!done.has_more);
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn priority_then_more_than_a_thousand_reordered_replies_checkpoint_after_release
     assert_eq!(sent[0], [2, 1]);
     assert_eq!(sent[1][0], 0);
     assert!(sent[1..].iter().flatten().all(|id| ![1, 2].contains(id)));
-    assert_eq!(done.result.mutations_pushed, 1005);
+    assert_eq!(done.mutations_pushed, 1005);
     assert_eq!(v.cursor.get(), 1005);
     assert!(v.peak.get() <= 100);
     assert_eq!(v.released.borrow().len(), 1005);
@@ -433,8 +433,8 @@ fn gap_reports_highest_without_advancing_checkpoint() {
         ..Vault::new(1)
     };
     let done = v.finish();
-    assert_eq!(done.result.cursor, 2);
-    assert!(done.result.should_pull_after_push);
+    assert_eq!(done.cursor, 2);
+    assert!(done.should_pull_after_push);
     assert_eq!(v.cursor.get(), 0);
 }
 
@@ -452,7 +452,7 @@ fn pull_before_or_during_selection_leaves_pending_work_visible() {
             v.interrupt.set(true);
             v.read.open();
         }
-        assert!(run.now_or_never().unwrap().unwrap().result.has_more);
+        assert!(run.now_or_never().unwrap().unwrap().has_more);
         assert!(v.opened.borrow().is_empty());
     }
 }
@@ -473,10 +473,7 @@ fn timer_flushes_while_a_reader_is_slow_and_workers_replenish_during_commit() {
     assert!(run.as_mut().now_or_never().is_none());
     assert_eq!(v.persisted.borrow().len(), 124);
     v.first.open();
-    assert_eq!(
-        run.now_or_never().unwrap().unwrap().result.mutations_pushed,
-        125
-    );
+    assert_eq!(run.now_or_never().unwrap().unwrap().mutations_pushed, 125);
     assert_eq!(v.cursor.get(), 125);
 }
 
@@ -540,7 +537,7 @@ fn ambiguous_replies_leave_the_whole_batch_available_for_replay() {
         assert_eq!(v.cursor.get(), 0);
         assert!(v.owned.borrow().is_empty());
     }
-    assert_eq!(v.finish().result.mutations_pushed, 2);
+    assert_eq!(v.finish().mutations_pushed, 2);
     v.completed.borrow_mut().sort_unstable();
     assert_eq!(*v.completed.borrow(), [0, 1]);
     assert!(v.pending.borrow().is_empty());
@@ -565,7 +562,7 @@ fn failed_transaction_replays_the_same_batch_before_checkpointing() {
     assert!(v.owned.borrow().is_empty());
     assert!(v.completed.borrow().is_empty());
     v.fail_write = false;
-    assert_eq!(v.finish().result.mutations_pushed, 2);
+    assert_eq!(v.finish().mutations_pushed, 2);
     assert_eq!(*v.sent.borrow(), [vec![0, 1], vec![0, 1]]);
     assert_eq!(v.cursor.get(), 9);
     assert!(v.pending.borrow().is_empty());
@@ -579,7 +576,7 @@ fn restored_deletes_reconcile_after_release_and_blocked_files_never_send() {
         ..Vault::new(3)
     };
     let done = v.finish();
-    assert!(done.blocked && done.result.has_more);
+    assert!(done.has_more);
     assert_eq!(*v.persisted.borrow(), [2]);
 }
 
@@ -601,10 +598,10 @@ fn mixed_stale_reply_preserves_the_gap_and_requests_pull() {
         ..Vault::new(2)
     };
     let done = v.finish();
-    assert!(done.result.should_pull_after_push);
-    assert!(done.result.has_more);
-    assert_eq!(done.result.mutations_requeued, 1);
-    assert_eq!(done.result.stale_mutations[0].entry_id, "0");
+    assert!(done.should_pull_after_push);
+    assert!(done.has_more);
+    assert_eq!(done.mutations_requeued, 1);
+    assert_eq!(done.stale_mutations[0].entry_id, "0");
     assert_eq!(*v.persisted.borrow(), [1]);
     assert_eq!(v.cursor.get(), 0);
 }
@@ -627,7 +624,7 @@ fn stale_reply_stops_admission_while_accepted_sibling_waits_for_storage() {
     assert_eq!(*v.opened.borrow(), [0, 1, 2, 3]);
     v.persist.open();
     let done = run.now_or_never().unwrap().unwrap();
-    assert!(done.result.should_pull_after_push);
+    assert!(done.should_pull_after_push);
     assert_eq!(*v.persisted.borrow(), [1]);
     assert_eq!(*v.pending.borrow(), BTreeSet::from([0, 2, 3, 4, 5]));
     assert!(v.owned.borrow().is_empty());

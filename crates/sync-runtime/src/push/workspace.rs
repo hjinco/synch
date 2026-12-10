@@ -201,7 +201,7 @@ impl<
         stat: Stat,
         bytes: u64,
     ) -> Result<Option<u64>, S::Error> {
-        if self.limit == 0 || bytes <= self.limit {
+        if super::blocked::fits(self.limit, Some(bytes)) {
             return Ok(None);
         }
         let local = self.store.local(&input.request.entry_id).await?;
@@ -211,7 +211,7 @@ impl<
         Ok((cached.is_some() && cached == input.request.mutation.hash.as_deref()).then_some(bytes))
     }
 
-    pub async fn block(&self, request: &Request, bytes: Option<u64>) -> Result<(), S::Error> {
+    pub async fn block(&self, request: &Request, bytes: Option<u64>) -> Result<bool, S::Error> {
         let _guard = self
             .state
             .request(resources(&request.entry_id, None), None)
@@ -234,8 +234,9 @@ impl<
                     },
                 )
                 .await?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     // Admission precedes the watch. Only a ready upload may retain its byte
@@ -314,7 +315,7 @@ impl<
         )
         .await?;
         update.local.local_size = Some(sizes.plaintext_bytes);
-        let blocked = self.limit != 0 && sizes.stored_bytes > self.limit;
+        let blocked = !super::blocked::fits(self.limit, Some(sizes.stored_bytes));
         if blocked {
             update.dirty.blocked = Some(mutation::Blocked {
                 status: "blocked",

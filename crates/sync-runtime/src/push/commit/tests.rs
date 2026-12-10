@@ -87,7 +87,7 @@ fn reordered_mixed_reply_forgets_consumed_blobs_and_counts_only_completed_repair
     assert!(r.pending());
     assert_eq!(r.repaired(&mut run, false).unwrap(), "requeued");
     assert_eq!(r.repaired(&mut run, true).unwrap(), "conflict");
-    let result = run.finish(false).result;
+    let result = run.finish(false);
     assert_eq!(result.cursor, MAX_SAFE_INTEGER);
     assert!(result.should_pull_after_push);
     assert_eq!(result.mutations_requeued, 1);

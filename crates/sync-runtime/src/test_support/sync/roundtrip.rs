@@ -257,7 +257,6 @@ impl Device {
                 },
             )
             .await
-            .map(|r| r.result)
     }
     fn refresh_selection(&self, store: &Vault) {
         store.selection.replace(Some(
