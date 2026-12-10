@@ -420,3 +420,45 @@ fn authenticated_replay_preserves_the_pending_edit() {
         assert_eq!(a.disk().text(PATH).as_deref(), Some("local"));
     });
 }
+
+#[test]
+fn invalidation_during_journal_read_leaves_the_partial_download_for_the_next_run() {
+    for reattach in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, mut b) = pair();
+            a.publish(PATH, "remote body").await;
+            b.disk().truncate_write.set(Some(3));
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "interrupted write"
+            );
+            let id = a.entry_id(PATH).await;
+            b.disk().journal_read.close();
+            let device = &b;
+            let mut replay = Box::pin(device.recover());
+            assert!(replay.as_mut().now_or_never().is_none());
+            let error = if reattach {
+                let store = b.engine.detach_store().unwrap();
+                b.engine.set_store(store, Default::default());
+                "store changed"
+            } else {
+                b.engine.core.invalidate();
+                "rules changed"
+            };
+            b.disk().journal_read.open();
+            assert_eq!(replay.await.unwrap_err(), error);
+            assert_eq!(b.cursor(), 0);
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
+            assert!(b.copies().is_empty());
+            assert!(b.disk().journals.borrow().contains_key(&id));
+
+            b.restart();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.cursor(), 1);
+            assert_eq!(b.disk().text(PATH).as_deref(), Some("remote body"));
+            assert_eq!(b.copies(), ["rem"]);
+            assert!(b.disk().journals.borrow().is_empty());
+            assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
+        });
+    }
+}

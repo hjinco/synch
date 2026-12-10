@@ -9,7 +9,10 @@ import { createPushService, createPushSession } from "./helpers";
 const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
 
 describe("Push stale revisions", () => {
-  it("keeps a pending delete when the server sends string revisions", async ({ store }) => {
+  it.for([
+    { kind: "strings", expectedBaseRevision: "10", receivedBaseRevision: "9" },
+    { kind: "unsafe numbers", expectedBaseRevision: 2 ** 53, receivedBaseRevision: 9 },
+  ])("keeps a pending delete when wire revisions are $kind", async ({ expectedBaseRevision, receivedBaseRevision }, { store }) => {
     await queueMutation(store, {
       mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
       baseRevision: 9, blobId: null, hash: null,
@@ -27,7 +30,7 @@ describe("Push stale revisions", () => {
         results: [{
           status: "rejected", mutationId: "delete-note", entryId: "note",
           code: "stale_revision", message: "Invalid revisions",
-          expectedBaseRevision: "10", receivedBaseRevision: "9",
+          expectedBaseRevision, receivedBaseRevision,
         }],
       });
       await push;
@@ -36,22 +39,6 @@ describe("Push stale revisions", () => {
     } finally {
       await runtime.dispose();
     }
-  });
-
-  it("keeps a pending delete when the server sends revisions beyond JavaScript precision", async ({ store }) => {
-    await queueMutation(store, {
-      mutationId: "delete-note", entryId: "note", path: "note.md", op: "delete",
-      baseRevision: 9, blobId: null, hash: null,
-    });
-    const session = createPushSession(async () => { throw new Error("unused"); }, async () => ({
-      cursor: 0,
-      results: [{
-        status: "rejected", mutationId: "delete-note", entryId: "note", code: "stale_revision",
-        message: "Invalid revisions", expectedBaseRevision: 2 ** 53, receivedBaseRevision: 9,
-      }],
-    }));
-    await expect(createPushService(store).pushNow(session)).rejects.toMatchObject({ code: "stale_revision" });
-    expect(await store.getDirtyEntryMutation("note")).toMatchObject({ mutationId: "delete-note" });
   });
 
   it("refuses to push from a stored cursor that a JavaScript number cannot hold exactly", async ({ store }) => {

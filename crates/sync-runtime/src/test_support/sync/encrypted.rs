@@ -16,6 +16,7 @@ pub(super) struct Host<T> {
     pub context: T,
     pub budget: Budget,
     pub files: disk::Files,
+    spellings: std::rc::Rc<roundtrip::aliases::Spellings>,
     pub cached: disk::Cache,
     cannot_compare: std::rc::Rc<Cell<bool>>,
     tables: std::rc::Rc<store::fixture::Memory>,
@@ -29,6 +30,7 @@ impl Disk {
             context,
             budget: self.budget().clone(),
             files: self.writer.files.clone(),
+            spellings: self.spellings.clone(),
             cached: self.cached.clone(),
             cannot_compare: self.cannot_compare.clone(),
             tables: self.tables.clone(),
@@ -39,6 +41,11 @@ impl Disk {
 }
 
 impl<T> Host<T> {
+    fn existing(&self, path: &str) -> Result<String> {
+        self.spellings
+            .existing(&self.files, path)
+            .ok_or_else(|| format!("Missing file {path}"))
+    }
     pub fn cached_blob(&self, id: &str) -> Option<(Option<String>, Vec<u8>)> {
         self.cached
             .borrow()
@@ -80,11 +87,7 @@ impl<T> sync_platform::Content for Host<T> {
         r.release()
     }
     async fn read(&self, path: &str) -> Result<Vec<u8>> {
-        self.files
-            .borrow()
-            .get(path)
-            .cloned()
-            .ok_or_else(|| format!("Missing file {path}"))
+        Ok(self.files.borrow()[&self.existing(path)?].clone())
     }
     async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&bytes), bytes))
@@ -99,14 +102,10 @@ impl<T> sync_platform::Content for Host<T> {
 
 impl<T> sync_platform::VaultContent for Host<T> {
     async fn exists(&self, path: &str) -> Result<bool> {
-        Ok(self.files.borrow().contains_key(path))
+        Ok(self.spellings.existing(&self.files, path).is_some())
     }
     async fn size(&self, path: &str) -> Result<f64> {
-        self.files
-            .borrow()
-            .get(path)
-            .map(|bytes| bytes.len() as f64)
-            .ok_or_else(|| format!("Missing file {path}"))
+        Ok(self.files.borrow()[&self.existing(path)?].len() as f64)
     }
     fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool> {
         Ok(path.ends_with(".md") && !self.cannot_compare.get())

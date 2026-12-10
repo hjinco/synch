@@ -166,9 +166,9 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
 | Three-device convergence, seeded offline edits, reconnect order and repeated sync | [Convergence](../../crates/sync-runtime/src/test_support/sync/roundtrip/convergence.rs) |
 | Watcher and scan metadata, file stats and deletions | [Scan round trips](../../crates/sync-runtime/src/test_support/sync/roundtrip/scan.rs) |
-| Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
+| Interrupted merges, staged copy cleanup, partial UTF-8 writes and edits after replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
 | Memory pressure, retry cache eviction and journal admission | [Shared byte budget](../../crates/sync-runtime/src/test_support/sync/roundtrip/memory.rs) |
-| Paged download recovery, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
+| Paged downloads, store and rule changes during replay, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs, partial batch acceptance and edits during retries | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
 | Queued history, remote detach, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
@@ -176,7 +176,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |
 | Connection setup, polling, interrupted uploads and stale deletes waiting for a rename or restore | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |
 | Presence, storage subscriptions and policy notifications | [Connection tests](../../crates/sync-runtime/src/scheduler/connection/tests.rs) |
-| Reused paths, excluded folder aliases and deferred deletions | [Stored path spellings](../../crates/sync-runtime/src/test_support/sync/roundtrip/aliases.rs) |
+| Case-only renames, folder spelling after restart, reused paths and deferred deletions | [Stored path spellings](../../crates/sync-runtime/src/test_support/sync/roundtrip/aliases.rs) |
 | Version restores, unsynced edits and stale trash entries | [History across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/history.rs) |
 | History authentication, pagination and preview formats | [History service](../../crates/sync-runtime/src/history/tests.rs) and [encrypted versions](../../crates/sync-runtime/src/history/tests/encrypted.rs) |
 | Settings restored after a canceled deletion, a rule change or a restart | [Config recovery](../../crates/sync-runtime/src/test_support/sync/roundtrip/config.rs) |

@@ -21,8 +21,9 @@ impl Runtime for &Device {
         operations::LocalHost::queue_scan(*self)?.await.map(drop)
     }
     async fn recover(&self) -> Result<()> {
+        let operation = operations::FileOperation::new(self, true);
         self.vault
-            .recover(&self.engine.coordinator().unwrap())
+            .replay(&self.engine.coordinator().unwrap(), Some(operation))
             .await
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {

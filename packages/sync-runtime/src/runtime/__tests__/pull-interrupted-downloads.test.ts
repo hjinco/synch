@@ -23,13 +23,12 @@ import {
 const chunkBytes = fileChunkBytes();
 
 const encode = (value: string) => new TextEncoder().encode(value);
-const base = "a\nb\nc\nd\ne\n";
 const remote = "A\nb\nC\nd\ne\n";
 const partial = remote.slice(0, -2);
 
-async function fixture(path: string, create = false, contentRuntime = createTestContentRuntime()) {
+async function fixture(path: string, contentRuntime = createTestContentRuntime()) {
   const store = createTestSyncStore();
-  const vault = createVaultAdapter(create ? {} : { [path]: base });
+  const vault = createVaultAdapter();
   const adapter = {
     ...vault,
     async writeBytesIfAbsent(path: string, bytes: Uint8Array) {
@@ -39,16 +38,6 @@ async function fixture(path: string, create = false, contentRuntime = createTest
     },
   };
   const hash = await hashText(remote);
-  if (!create) {
-    const hash = await hashText(base);
-    await store.upsertEntry({
-      entryId: "entry", path, hash, revision: 2, blobId: "base", deleted: false, updatedAt: 2,
-    });
-    await store.putBlob({
-      blobId: "base", hash, role: "remote", refEntryId: "entry", cachedAt: 2,
-      encryptedBytes: await encryptTestBlob("base", encode(base)),
-    });
-  }
   const commit = await remoteCommit({
     entryId: "entry",
     cursor: 3,
@@ -71,12 +60,21 @@ async function fixture(path: string, create = false, contentRuntime = createTest
         adapter.files.set(path, encode(partial));
         throw new Error("interrupted write");
       };
-      if (create) vi.spyOn(adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
-      else vi.spyOn(adapter, "writeText").mockImplementationOnce(interrupt);
+      vi.spyOn(adapter, "writeBytesIfAbsent").mockImplementationOnce(interrupt);
       await expect(testPull(deps).pullOnce(singlePageSession(3, [commit]))).rejects.toThrow("interrupted write");
     },
     session: () => singlePageSession(3, [commit]),
   };
+}
+
+async function nativeAttachment(path: string, bytes: Uint8Array, runtime: ReturnType<typeof createTestContentRuntime>) {
+  const test = await fixture(path, runtime);
+  test.adapter.files.set(path, bytes);
+  const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+  await test.store.upsertEntry({
+    entryId: "entry", path, hash, revision: 2, blobId: "original", deleted: false, updatedAt: 2,
+  });
+  return { ...test, hash };
 }
 
 describe("interrupted download recovery", () => {
@@ -107,12 +105,7 @@ describe("interrupted download recovery", () => {
         return stat;
       } },
     } });
-    const t = await fixture(path, false, runtime);
-    t.adapter.files.set(path, bytes);
-    await t.store.upsertEntry({
-      entryId: "entry", path, hash: crypto.createHash("sha256").update(bytes).digest("hex"),
-      revision: 2, blobId: "original", deleted: false, updatedAt: 2,
-    });
+    const t = await nativeAttachment(path, bytes, runtime);
     const put = t.store.textMerges.put.bind(t.store.textMerges);
     vi.spyOn(t.store.textMerges, "put").mockImplementation(async intent => {
       expect(await t.store.textMerges.listEntryIds()).toEqual([]);
@@ -127,7 +120,7 @@ describe("interrupted download recovery", () => {
 
   it.each(["store", "rules"])("leaves the journal for retry if the %s changes during replay", async change => {
     const path = "note.md";
-    const t = await fixture(path, true);
+    const t = await fixture(path);
     await t.interruptDownload();
     const journal = await t.store.textMerges.get("entry");
     expect(journal?.kind).toBe("download");
@@ -174,13 +167,8 @@ describe("interrupted download recovery", () => {
     const resolve = (name: string) => join(directory, name);
     const bytes = new Uint8Array(chunkBytes + 7).fill(42);
     await fs.writeFile(resolve(path), bytes);
-    const hash = crypto.createHash("sha256").update(bytes).digest("hex");
     const runtime = createTestContentRuntime({ nativeFiles: { fs, crypto, resolve } });
-    const t = await fixture(path, false, runtime);
-    await t.store.upsertEntry({
-      entryId: "entry", path, hash, revision: 2, blobId: "original", deleted: false, updatedAt: 2,
-    });
-    t.adapter.files.set(path, bytes);
+    const t = await nativeAttachment(path, bytes, runtime);
     const read = vi.spyOn(t.adapter, "readBytes");
     const write = vi.spyOn(t.adapter, "writeBinary").mockRejectedValueOnce(new Error("interrupted write"));
     await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
@@ -191,7 +179,7 @@ describe("interrupted download recovery", () => {
       throw new Error("Expected encrypted source backup");
     }
     const restored = await decryptSyncBlob(TEST_VAULT_KEY, intent.source.ciphertext, { blobId: intent.source.blobId });
-    expect(crypto.createHash("sha256").update(restored).digest("hex")).toBe(hash);
+    expect(crypto.createHash("sha256").update(restored).digest("hex")).toBe(t.hash);
     t.adapter.files.set(path, encode("independent edit"));
     await t.service().recoverPendingWrites();
     expect(t.adapter.text(path)).toBe("independent edit");
@@ -199,7 +187,7 @@ describe("interrupted download recovery", () => {
 
   it("recovers a legacy Base64 download journal", async () => {
     const path = "picture.bin";
-    const t = await fixture(path, true);
+    const t = await fixture(path);
     await t.interruptDownload();
     const intent = await t.store.textMerges.get("entry");
     if (intent?.kind !== "download" || !(intent.target.ciphertext instanceof Uint8Array)) {

@@ -284,12 +284,7 @@ impl Store for Vault {
         Ok(())
     }
     async fn recover(&self, state: &crate::coordinator::Coordinator) -> Result<()> {
-        if self.disk.identity.is_some() {
-            let journals = crate::recovery::host::Journals::new(self.disk.host(&self.disk));
-            crate::recovery::recover(state, &Owners(self), &&journals).await?;
-        }
-        self.recoveries.set(self.recoveries.get() + 1);
-        Ok(())
+        self.replay(state, None).await
     }
 }
 impl Listing for Vault {
@@ -414,7 +409,7 @@ impl Workspace for Vault {
         })
     }
     async fn exists(&self, path: &str) -> Result<bool> {
-        Ok(self.disk.writer.files.borrow().contains_key(path))
+        Ok(self.disk.indexed_path(path).is_some())
     }
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
         Ok(TEST_TIME)

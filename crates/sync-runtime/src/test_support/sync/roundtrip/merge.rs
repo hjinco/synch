@@ -699,3 +699,54 @@ fn rename_preserves_identity_on_either_side_of_merge_recovery() {
         .unwrap()
     }
 }
+
+#[test]
+fn replay_after_saving_a_copy_discards_its_stage_and_publishes_once() {
+    for edit_again in [false, true] {
+        crate::test_support::run_ready(async {
+            let remote = "원격 제목\n\noriginal line\n";
+            let merged = "원격 제목\n\nlocal line\n";
+            let (a, mut b, id) = divergent(BASE, LOCAL, remote).await;
+            // Lose power during the first UTF-8 character, then again after
+            // the recovery copy reaches disk but before its stage is removed.
+            b.disk().truncate_write.set(Some(2));
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "interrupted write"
+            );
+            b.restart();
+            b.disk().interrupt_copy.set(true);
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "interrupted after saving copy"
+            );
+            assert!(b.disk().staged_copy.borrow().is_some());
+            assert!(b.disk().journals.borrow().contains_key(&id));
+            assert_eq!(b.cursor(), 1);
+            b.restart();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert!(b.disk().staged_copy.borrow().is_none());
+            assert_preserved(&b, &id, merged.as_bytes(), &[&merged.as_bytes()[..2]]).await;
+
+            let expected = if edit_again {
+                b.touch();
+                b.disk().put(NOTE, "edited after recovery");
+                "edited after recovery"
+            } else {
+                merged
+            };
+            b.restart();
+            let uploads = a.remote.uploads.get();
+            assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+            assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
+            assert_eq!(a.remote.uploads.get(), uploads + 1);
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(a.entry_id(NOTE).await, id);
+            assert_eq!(a.disk().text(NOTE).as_deref(), Some(expected));
+            assert_eq!(a.disk().state(&id)["remote"]["revision"], 3);
+            let files = b.disk().writer.files.borrow();
+            assert_eq!(files.len(), 2);
+            assert!(files.values().any(|bytes| bytes == &merged.as_bytes()[..2]));
+        });
+    }
+}

@@ -49,8 +49,11 @@ pub(crate) struct Disk {
     pub installed: Gate,
     pub journal_saved: Gate,
     pub journal_reads: Cell<usize>,
+    pub journal_read: Gate,
     pub atomic_create: Cell<bool>,
     pub copy_started: Gate,
+    pub interrupt_copy: Cell<bool>,
+    pub staged_copy: RefCell<Option<String>>,
     pub cannot_compare: Rc<Cell<bool>>,
     pub fail_reconcile: Cell<bool>,
     pub scan_read: Gate,
@@ -64,7 +67,7 @@ pub(crate) struct Disk {
     pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
-    pub spellings: roundtrip::aliases::Spellings,
+    pub spellings: Rc<roundtrip::aliases::Spellings>,
     pub blobs: HashMap<String, Vec<u8>>,
     pub cached: Cache,
     pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
@@ -167,6 +170,7 @@ impl Disk {
             .insert(to.into(), self.writer.files.borrow()[from].clone());
     }
     pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
+        let path = self.indexed_path(&path).unwrap_or(path);
         if let Some(len) = self.truncate_write.take() {
             self.writer
                 .files
@@ -194,7 +198,9 @@ impl Apply for Disk {
         Ok(self.hidden.contains(path))
     }
     async fn hash(&self, path: &str) -> Result<Option<String>> {
-        Ok(self.writer.files.borrow().get(path).map(|b| hash(b)))
+        Ok(self
+            .indexed_path(path)
+            .map(|name| hash(&self.writer.files.borrow()[&name])))
     }
     async fn remove(&self, path: &str) -> Result<bool> {
         self.removals.borrow_mut().push(path.into());
@@ -212,11 +218,30 @@ impl Apply for Disk {
     fn writable(&self, _: &str) -> Result<()> {
         Ok(())
     }
-    async fn only_child(&self, _: &str) -> Result<bool> {
-        unreachable!("case-sensitive disk")
+    async fn only_child(&self, path: &str) -> Result<bool> {
+        let prefix = path.rfind('/').map_or("", |i| &path[..=i]);
+        let subtree = format!("{path}/");
+        Ok(self.writer.files.borrow().keys().all(|other| {
+            !other.starts_with(prefix) || other == path || other.starts_with(&subtree)
+        }))
     }
-    async fn respell(&self, _: &str, _: &str) -> Result<()> {
-        unreachable!("case-sensitive disk")
+    async fn respell(&self, from: &str, to: &str) -> Result<()> {
+        assert!(self.spellings.same(from, to));
+        // A directory is represented by its descendants on the in-memory disk.
+        let prefix = format!("{from}/");
+        let mut files = self.writer.files.borrow_mut();
+        let names: Vec<_> = files
+            .keys()
+            .filter(|p| *p == from || p.starts_with(&prefix))
+            .cloned()
+            .collect();
+        assert!(!names.is_empty());
+        for name in names {
+            let target = format!("{to}{}", &name[from.len()..]);
+            let bytes = files.remove(&name).unwrap();
+            assert!(files.insert(target, bytes).is_none());
+        }
+        Ok(())
     }
     async fn install(&self, id: &str) -> Result<()> {
         self.prepared.borrow()[id].read(id, |path, bytes| {
@@ -236,7 +261,7 @@ impl Apply for Disk {
             let blob = self.loaded(id);
             assert!(self.gate.contains(&blob.path));
             blob.journal(
-                &self.host(self),
+                &self.journal_host(None),
                 &self.slot(id).reservation,
                 expected,
                 pending,
@@ -252,15 +277,17 @@ impl Apply for Disk {
         self.install(id).await
     }
     async fn replace(&self, id: &str, local: bool) -> Result<()> {
-        self.loaded(id).replace(&self.host(self), local).await
+        self.loaded(id)
+            .replace(&self.journal_host(None), local)
+            .await
     }
     async fn preserve(&self, id: &str) -> Result<bool> {
         self.loaded(id)
-            .preserve(&self.host(self), self.slot(id).reservation.clone())
+            .preserve(&self.journal_host(None), self.slot(id).reservation.clone())
             .await
     }
     async fn commit_merge(&self, id: &str) -> Result<()> {
-        self.loaded(id).commit_merge(&self.host(self)).await
+        self.loaded(id).commit_merge(&self.journal_host(None)).await
     }
     async fn conflict_copy(&self, path: &str) -> Result<bool> {
         // Local conflict copies must reach the watcher so they can be uploaded.
@@ -416,7 +443,7 @@ impl store::RemoteWrites for Disk {
         self.tables.transact_with(store::Plan::new(op), |indices| {
             for &i in indices {
                 let base = blobs[i].as_ref().unwrap();
-                self.host(self)
+                self.journal_host(None)
                     .cache_blob(&base.blob_id, &base.hash, &base.bytes);
             }
         })

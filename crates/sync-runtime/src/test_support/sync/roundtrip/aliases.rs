@@ -41,17 +41,20 @@ impl Spellings {
     }
 }
 
-impl Disk {
-    pub(super) fn indexed_path(&self, path: &str) -> Option<String> {
-        let files = self.writer.files.borrow();
+impl Spellings {
+    pub(crate) fn existing(&self, files: &disk::Files, path: &str) -> Option<String> {
+        let files = files.borrow();
         if files.contains_key(path) {
             return Some(path.into());
         }
-        self.spellings.alias.borrow().as_ref()?;
-        files
-            .keys()
-            .find(|name| self.spellings.same(path, name))
-            .cloned()
+        self.alias.borrow().as_ref()?;
+        files.keys().find(|name| self.same(path, name)).cloned()
+    }
+}
+
+impl Disk {
+    pub(crate) fn indexed_path(&self, path: &str) -> Option<String> {
+        self.spellings.existing(&self.writer.files, path)
     }
 
     pub(crate) async fn alias(&self, path: &str) -> Result<Exclusion> {
@@ -341,4 +344,83 @@ fn a_decomposed_folder_is_excluded_only_when_storage_confirms_the_alias() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn interrupted_download_recovers_the_directory_spelling_with_and_without_siblings() {
+    for shared in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, mut b) = pair();
+            let destination = "Archive/note.md";
+            a.publish(NOTE, "base").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let id = b.entry_id(NOTE).await;
+            if shared {
+                b.disk().put("archive/sibling.md", "sibling");
+            }
+            b.disk().spellings.map("Archive", "archive");
+            a.disk().writer.files.borrow_mut().remove(NOTE);
+            a.disk().put(destination, "remote");
+            a.notify(
+                destination,
+                Change::Rename {
+                    old_path: NOTE.into(),
+                    from_included: true,
+                    has_file: true,
+                },
+            )
+            .await;
+            a.push().await.unwrap();
+            // The full write landed, but its acknowledgement was lost.
+            b.disk().truncate_write.set(Some("remote".len()));
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "interrupted write"
+            );
+            assert!(b.disk().journals.borrow().contains_key(&id));
+            b.restart();
+            // Inspect replay before another server page can change the stored paths.
+            (&b).recover().await.unwrap();
+            assert_eq!(b.cursor(), 1);
+            let physical = if shared { NOTE } else { destination };
+            assert_eq!(b.disk().text(physical).as_deref(), Some("remote"));
+            assert_eq!(
+                b.disk().text("archive/sibling.md").as_deref(),
+                shared.then_some("sibling")
+            );
+            assert_eq!(
+                b.disk().writer.files.borrow().len(),
+                1 + usize::from(shared)
+            );
+            let state = b.disk().state(&id);
+            assert_eq!(state["local"]["path"], physical);
+            assert_eq!(state["remote"]["path"], destination);
+            assert_eq!(state["remote"]["revision"], 2);
+            assert!(b.disk().journals.borrow().is_empty());
+            assert!(b.vault.mutations().await.unwrap().is_empty());
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().state(&id), state);
+            assert_eq!(b.cursor(), 2);
+        });
+    }
+}
+
+#[test]
+fn case_only_remote_rename_keeps_the_entry_without_a_conflict_or_upload() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish("note.md", "base").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id("note.md").await;
+        b.disk().spellings.map("Note.md", "note.md");
+        a.rename("note.md", "Note.md").await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.entry_id("Note.md").await, id);
+        assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
+        assert_eq!(b.disk().text("Note.md").as_deref(), Some("base"));
+        assert_eq!(b.disk().writer.files.borrow().len(), 1);
+        assert!(b.disk().conflicts.borrow().is_empty());
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
+    });
 }
