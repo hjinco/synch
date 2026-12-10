@@ -19,6 +19,7 @@ const COMMIT_FAILED: &str = "commit failed";
 pub(super) struct Network {
     lifetimes: scheduler::connection::Lifetimes<Rc<replica::Server>, replica::NoAbort>,
     pub(super) limit: Cell<Option<u64>>,
+    fail_credentials: Cell<Option<&'static str>>,
     fail_pull: Cell<Option<&'static str>>,
     pub(super) quota_exceeded: Cell<bool>,
     pub(super) fail_upload: Cell<Option<&'static str>>,

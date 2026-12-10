@@ -459,7 +459,10 @@ fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
         a.engine.tick(&a, old).await.unwrap();
         assert!(a.armed(Timer::Push));
         assert_eq!(a.remote.uploads.get(), 0);
-        a.engine.core.flush_and_wait(&a).await.unwrap();
+        a.live.events.take();
+        a.engine.drain(&a).await.unwrap();
+        assert_eq!(a.live.events.take(), ["push", "idle"]);
+        assert!(!a.engine.has_in_flight_sync(&a));
         assert_eq!(a.remote.uploads.get(), 1);
         a.edit(PATH, "two").await;
         a.engine.core.notify_local(&a).unwrap();

@@ -208,3 +208,29 @@ fn paused_upload_from_a_retired_session_cannot_stop_the_restarted_sync() {
         assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
     });
 }
+
+#[test]
+fn paused_credentials_stop_retries_and_leave_edits_for_explicit_restart() {
+    async {
+        let (a, b) = pair();
+        a.edit(PATH, "pending").await;
+        a.live.fail_credentials.set(Some("paused"));
+        a.engine.start(&a).await.unwrap();
+        a.engine.core.notify_local(&a).unwrap();
+        a.engine.resume(&a).await.unwrap();
+        assert_eq!(a.live.errors.take(), ["paused"]);
+        assert_eq!(a.live.events.take(), ["connecting", "sync_paused"]);
+        assert_eq!(a.live.opens.get(), 0);
+        assert!(!a.armed(Timer::Reconnect));
+        assert!(!a.armed(Timer::SyncRetry));
+        assert!(!a.armed(Timer::Push));
+        assert!(a.engine.has_pending_mutations().await.unwrap());
+
+        a.engine.start_auto_sync(&a).await.unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("pending"));
+    }
+    .now_or_never()
+    .unwrap()
+}

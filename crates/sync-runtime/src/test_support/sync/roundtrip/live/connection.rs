@@ -39,7 +39,10 @@ impl Host for Device {
         message.into()
     }
     async fn credentials(&self) -> Result<()> {
-        Ok(())
+        self.live
+            .fail_credentials
+            .take()
+            .map_or(Ok(()), |error| Err(error.into()))
     }
     async fn cursor(&self, _: &()) -> Result<u64> {
         Ok(self.cursor())
