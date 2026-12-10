@@ -3,7 +3,9 @@ use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket}
 use std::cell::Cell;
 pub mod activity;
 mod driver;
+mod events;
 pub use driver::{TransferHost, Upload};
+pub use events::{Handshake, SessionFiles};
 mod resources;
 pub use resources::LiveSession;
 mod runtime;

@@ -16,23 +16,23 @@ extern "C" {
     ) -> Result<(), JsValue>;
 }
 
-pub(crate) fn check_open(core: &sync_runtime::operations::Operations) -> Result<(), JsValue> {
-    Ok(core.check_open().map_err(Error::new)?)
-}
-
 impl SyncRuntime {
     pub(crate) fn assert_open(&self) -> Result<(), JsValue> {
-        check_open(&self.engine.core)
+        self.engine
+            .check_open()
+            .map_err(|e| JsValue::from(Error::new(e)))
     }
 
     pub(crate) fn disposed(&self) -> bool {
-        self.engine.core.scheduler.disposed()
+        self.engine.disposed()
     }
 }
 
 impl crate::scheduler::Run {
     pub(crate) fn register_vault_events(&self) -> Result<(), JsValue> {
-        check_open(&self.engine.core)?;
+        self.engine
+            .check_open()
+            .map_err(|e| JsValue::from(Error::new(e)))?;
         // Watchers may outlive disposal. Never retain the host through its own callbacks.
         let session = self.session.clone();
         let change =
@@ -44,9 +44,7 @@ impl crate::scheduler::Run {
             });
         let engine = Rc::downgrade(&self.engine);
         let open = Closure::<dyn Fn() -> bool>::new(move || {
-            engine
-                .upgrade()
-                .is_some_and(|e| !e.core.scheduler.disposed())
+            engine.upgrade().is_some_and(|e| !e.disposed())
         });
         self.io
             .register_events(change.into_js_value(), open.into_js_value())

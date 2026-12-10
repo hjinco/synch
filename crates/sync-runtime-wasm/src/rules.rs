@@ -1,8 +1,5 @@
 use js_sys::{Array, JsString, Object};
-use sync_runtime::{
-    operations::{FileHost, FileOperation, Operations},
-    rules as core,
-};
+use sync_runtime::{application::SessionFiles, operations::FileOperation, rules as core};
 use wasm_bindgen::prelude::*;
 
 use crate::{local::decode, scheduler::Run};
@@ -14,12 +11,8 @@ extern "C" {
     fn resolver(this: &crate::connection::Io) -> Option<js_sys::Function>;
 }
 
-impl FileHost for Run {
+impl SessionFiles for Run {
     type Resolver = js_sys::Function;
-
-    fn operations(&self) -> &Operations {
-        &self.engine.core
-    }
 
     fn resolver(&self) -> Option<Self::Resolver> {
         self.io.resolver()

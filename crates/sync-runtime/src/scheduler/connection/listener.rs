@@ -3,10 +3,14 @@ use crate::realtime::{Notification, Storage};
 use serde_json::Value;
 use std::rc::Rc;
 
+pub struct ListenerState<'a, S: super::Socket> {
+    pub(crate) connections: &'a Connections<S>,
+    pub(crate) scheduler: &'a Scheduler,
+}
+
 pub trait ListenerHost: Host {
     type Vault;
-    fn connections(&self) -> &Connections<Self::Socket>;
-    fn scheduler(&self) -> &Scheduler;
+    fn listener_state(&self) -> ListenerState<'_, Self::Socket>;
     fn unavailable_close(
         &self,
         code: u16,
@@ -29,8 +33,8 @@ impl<H: ListenerHost> Listener<H> {
     fn active(&self) -> Option<&H> {
         match self {
             Self::Auto { run, epoch, .. }
-                if run.connections().epoch() == *epoch
-                    && run.scheduler().schedule.borrow().active() =>
+                if run.listener_state().connections.epoch() == *epoch
+                    && run.listener_state().scheduler.schedule.borrow().active() =>
             {
                 Some(run)
             }
@@ -73,7 +77,9 @@ impl<H: ListenerHost> Listener<H> {
                 return errors::stop_for(run, error, stop);
             }
         }
-        run.connections().disconnected(run.scheduler(), run)
+        run.listener_state()
+            .connections
+            .disconnected(run.listener_state().scheduler, run)
     }
 
     pub fn notify(&self, event: Notification) -> Result<(), H::Error> {
@@ -84,7 +90,7 @@ impl<H: ListenerHost> Listener<H> {
             Notification::Cursor(_) => run.request_pull(),
             Notification::Storage(status) => run.update_storage(&status)?,
             Notification::Policy(_, status) => {
-                if run.connections().watching_storage() {
+                if run.listener_state().connections.watching_storage() {
                     run.update_storage(&status)?;
                 }
                 if self.active().is_some() {
@@ -94,7 +100,8 @@ impl<H: ListenerHost> Listener<H> {
             Notification::Presence(value) => run.presence(&value)?,
             Notification::Cleared(id) => run.cleared(&id)?,
             Notification::Availability(enabled) => run
-                .connections()
+                .listener_state()
+                .connections
                 .change(run, Change::Availability(enabled))?,
         }
         Ok(())

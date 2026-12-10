@@ -56,7 +56,7 @@ impl Run {
     pub(crate) fn request_pull(&self) -> Promise {
         let run = self.clone();
         start(async move {
-            run.engine.core.scheduler.request_pull(&run).await?;
+            run.engine.request_pull(&run).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
@@ -65,7 +65,7 @@ impl Run {
         // let it join that handshake asynchronously.
         let run = self.clone();
         drop(start(async move {
-            run.engine.core.scheduler.connected(&run).await?;
+            run.engine.connected(&run).await?;
             Ok(JsValue::UNDEFINED)
         }));
     }
@@ -267,13 +267,13 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=waitForSyncWork, unchecked_return_type="Promise<void>")]
     pub fn wait_for_sync_work(&self) -> Promise {
         self.session_promise(async |run| {
-            run.engine.core.scheduler.wait_sync(&run).await?;
+            run.engine.wait_for_transfers(&run).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
 
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
-        self.session_promise(async |run| Ok(run.engine.core.scheduler.sync_now(&run).await?.into()))
+        self.session_promise(async |run| Ok(run.engine.transfer_now(&run).await?.into()))
     }
 }

@@ -637,11 +637,11 @@ fn vault_unavailability_takes_precedence_over_a_generic_close_fault() {
 
 impl ListenerHost for Rc<Device> {
     type Vault = ();
-    fn connections(&self) -> &Connections<Self> {
-        &self.links
-    }
-    fn scheduler(&self) -> &Scheduler {
-        &self.ops
+    fn listener_state(&self) -> ListenerState<'_, Self> {
+        ListenerState {
+            connections: &self.links,
+            scheduler: &self.ops,
+        }
     }
     fn unavailable_close(&self, code: u16, _: &str, _: &()) -> Result<Option<&'static str>> {
         self.replace_if_requested("close")?;

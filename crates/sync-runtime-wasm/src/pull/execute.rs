@@ -118,7 +118,7 @@ impl Apply for Io {
         })
     }
     fn event_gate(&self) -> &sync_runtime::local::events::EventGate {
-        &self.policy.host.engine.core.event_gate
+        self.policy.host.engine.event_gate()
     }
     fn writable(&self, path: &str) -> Result<(), JsValue> {
         vault::writable(&Primitives::writer(self.host.as_ref()), path)

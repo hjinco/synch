@@ -24,7 +24,7 @@ extern "C" {
 
 struct Adapter {
     runtime: crate::scheduler::Run,
-    epoch: u64,
+    policy: crate::rules::Policy,
     store: crate::operations::Store,
     authorization: std::cell::OnceCell<js_sys::Promise>,
     cipher: crate::crypto::OperationCipher,
@@ -52,7 +52,7 @@ impl Vault for Adapter {
             "Remote vault config {}@{} hash does not match metadata.",
             row.entry_id, row.revision
         );
-        self.runtime.check_store(self.epoch)?;
+        self.policy.check_store("local work")?;
         let cipher = self.cipher.get(|| crate::crypto::open_cipher(&self.io))?;
         let js = crate::blob::BlobFetch::from(self.io.clone());
         let authorization = match self.authorization.get() {
@@ -71,19 +71,19 @@ impl Vault for Adapter {
         sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
     fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
-        self.runtime.check_store(self.epoch)?;
-        Ok(&self.runtime.engine.core.event_gate)
+        self.policy.check_store("local work")?;
+        Ok(self.runtime.engine.event_gate())
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
-        self.runtime.check_store(self.epoch)?;
+        self.policy.check_store("local work")?;
         vault::remove(&self.io.writer(), path).await.map(drop)
     }
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
-        self.runtime.check_store(self.epoch)?;
+        self.policy.check_store("local work")?;
         vault::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        self.runtime.check_store(self.epoch)?;
+        self.policy.check_store("local work")?;
         vault::write(&self.io.writer(), path, bytes).await
     }
     type Tables = crate::store::Tables;
@@ -105,7 +105,7 @@ pub(crate) async fn restore(
 ) -> Result<usize, JsValue> {
     let store = runtime.store()?;
     let adapter = Adapter {
-        epoch: runtime.engine.core.scheduler.store_epoch(),
+        policy: crate::rules::Policy::new(runtime, false),
         runtime: runtime.clone(),
         owners: runtime.io.owners(&store),
         store,

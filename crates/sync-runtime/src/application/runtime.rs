@@ -174,9 +174,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 /// The host owns the store handle and may close it after shutdown has drained.
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
-    pub core: Operations,
+    pub(crate) core: Operations,
     uploads: crate::push::uploads::Uploads,
-    pub links: Connections<S>,
+    pub(crate) links: Connections<S>,
     pub(crate) activities: RefCell<super::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,

@@ -98,7 +98,7 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=invalidateDeviceFileRules)]
     pub fn invalidate(&self) {
-        self.engine.core.invalidate()
+        self.engine.invalidate_file_rules()
     }
 
     #[wasm_bindgen(js_name=shouldSyncPath)]
@@ -124,10 +124,6 @@ impl SyncRuntime {
 }
 
 impl Run {
-    pub(crate) fn check_store(&self, epoch: u64) -> Result<(), JsValue> {
-        self.engine.core.check_store(self, epoch, "local work")
-    }
-
     pub fn state(&self) -> Result<Coordinator, JsValue> {
         self.engine
             .coordinator()

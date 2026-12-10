@@ -101,7 +101,7 @@ impl EventHost for Run {
             change,
             events::Observation {
                 local_only: source.check_hidden(),
-                gate: &self.engine.core.event_gate,
+                gate: self.engine.event_gate(),
                 check,
             },
         )

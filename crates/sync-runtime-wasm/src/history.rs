@@ -37,7 +37,7 @@ impl Run {
         Io {
             host: self.vault.clone().into(),
             run: self.clone(),
-            history: History::new(self.engine.core.scheduler.watch_store(), Session::invalid),
+            history: self.engine.history(Session::invalid),
             cipher: Default::default(),
         }
     }
@@ -141,7 +141,7 @@ impl Recovery for Session {
     }
 
     fn sync_active(&self) -> bool {
-        self.run.engine.core.scheduler.active()
+        self.run.engine.active()
     }
 
     fn schedule_pull(&self) {

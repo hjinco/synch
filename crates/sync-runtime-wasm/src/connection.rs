@@ -52,11 +52,8 @@ pub(crate) type Events = connection::Listener<Run>;
 
 impl connection::ListenerHost for Run {
     type Vault = JsValue;
-    fn connections(&self) -> &connection::Connections<Socket> {
-        &self.engine.links
-    }
-    fn scheduler(&self) -> &sync_runtime::scheduler::Scheduler {
-        &self.engine.core.scheduler
+    fn listener_state(&self) -> connection::ListenerState<'_, Socket> {
+        self.engine.listener_state()
     }
     fn unavailable_close(
         &self,
@@ -130,10 +127,8 @@ impl errors::FailureHost<JsValue> for Run {
 }
 
 pub(crate) struct Credentials {
-    store: crate::operations::Store,
+    handshake: sync_runtime::application::Handshake<crate::operations::Store, Signal>,
     token: JsValue,
-    signal: Signal,
-    connection_epoch: u64,
 }
 
 impl connection::Host for Run {
@@ -145,26 +140,23 @@ impl connection::Host for Run {
     }
     async fn credentials(&self) -> Result<Credentials, JsValue> {
         Ok(Credentials {
-            store: self.store()?,
-            signal: self.live.connections.signal(),
-            connection_epoch: self.engine.links.epoch(),
+            handshake: self.engine.handshake(|| self.live.connections.signal())?,
             token: self.app.token().await?,
         })
     }
     async fn cursor(&self, auth: &Credentials) -> Result<u64, JsValue> {
-        auth.store.cursor().await
+        auth.handshake.cursor().await
     }
     async fn open(&self, auth: Credentials, cursor: u64) -> Result<Socket, JsValue> {
         self.io
             .open(
                 auth.token.clone(),
                 cursor as f64,
-                &auth.signal,
-                Events::Auto {
-                    run: self.clone(),
-                    epoch: auth.connection_epoch,
-                    vault: js_sys::Reflect::get(&auth.token, &"vaultId".into())?,
-                },
+                &auth.handshake.signal,
+                auth.handshake.listener(
+                    self.clone(),
+                    js_sys::Reflect::get(&auth.token, &"vaultId".into())?,
+                ),
             )
             .await
     }
@@ -221,12 +213,7 @@ impl connection::Host for Run {
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
         self.engine
-            .core
-            .newly_included(self, async || {
-                let Some(store) = self.engine.store() else {
-                    return Ok(false);
-                };
-                let policy = crate::rules::Policy::new(self, store.deferred_files().is_some());
+            .newly_included(self, async |store, policy| {
                 sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
                     policy,
                     store,
@@ -237,7 +224,7 @@ impl connection::Host for Run {
             .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
-        self.engine.core.scheduler.scheduled(self)
+        self.engine.scheduled(self)
     }
     fn ready(&self) -> Result<(), JsValue> {
         self.on_connected();
@@ -262,18 +249,16 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine
-            .links
-            .change(&self.run()?, Change::Storage(enabled))
+            .subscription(&self.run()?, Change::Storage(enabled))
     }
     #[wasm_bindgen(js_name=setPresenceWatching)]
     pub fn watch_presence(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine
-            .links
-            .change(&self.run()?, Change::Watching(enabled))
+            .subscription(&self.run()?, Change::Watching(enabled))
     }
     #[wasm_bindgen(js_name=setPresenceWatchEntryIds)]
     pub fn presence_entries(&self, ids: Vec<String>) -> Result<(), JsValue> {
-        self.engine.links.change(&self.run()?, Change::Entries(ids))
+        self.engine.subscription(&self.run()?, Change::Entries(ids))
     }
     #[wasm_bindgen(js_name=updatePresence)]
     pub fn publish_presence(
@@ -285,12 +270,11 @@ impl SyncRuntime {
         selection: JsValue,
     ) -> Result<(), JsValue> {
         self.engine
-            .links
-            .change(&self.run()?, Change::Publish(id, selection))
+            .subscription(&self.run()?, Change::Publish(id, selection))
     }
     #[wasm_bindgen(js_name=clearPresence)]
     pub fn clear_presence(&self) -> Result<(), JsValue> {
-        self.engine.links.change(&self.run()?, Change::Clear)
+        self.engine.subscription(&self.run()?, Change::Clear)
     }
 }
 

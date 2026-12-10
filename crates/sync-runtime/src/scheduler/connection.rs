@@ -1,7 +1,7 @@
 mod lifetimes;
 mod listener;
 pub use lifetimes::{Abort, Lifetime, Lifetimes};
-pub use listener::{Listener, ListenerHost};
+pub use listener::{Listener, ListenerHost, ListenerState};
 mod isolated;
 mod subscriptions;
 use super::{Clock, Event, Timer, errors, lifecycle};

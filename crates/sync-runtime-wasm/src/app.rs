@@ -87,6 +87,6 @@ impl Run {
     }
 
     pub(crate) fn notify_local(&self) -> Result<(), JsValue> {
-        self.engine.core.scheduler.notify_local(self)
+        self.engine.local_changed(self)
     }
 }
