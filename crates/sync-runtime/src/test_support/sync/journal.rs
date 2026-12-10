@@ -228,9 +228,6 @@ impl host::BlobIo for encrypted::Host<JournalContext<'_>> {
     fn cipher(&self) -> &Cipher<TestCrypto> {
         &self.context.disk.identity.as_ref().unwrap().cipher
     }
-    async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
-        unreachable!()
-    }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
         Ok(self.cached_blob(id))
     }

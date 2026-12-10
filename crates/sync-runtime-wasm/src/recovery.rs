@@ -236,15 +236,6 @@ impl BlobIo for JsRecovery<'_> {
     fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
         self.cipher.inner()
     }
-    async fn seal_stream(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, JsBytes), JsValue> {
-        self.cipher.seal_file(reader, path, size, blob_id).await
-    }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
         self.context.tables.cached_blob(blob_id).await
     }

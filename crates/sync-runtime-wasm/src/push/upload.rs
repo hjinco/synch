@@ -43,15 +43,6 @@ impl Host for JsUploads {
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
         self.context.cache.budget().request(bytes).await
     }
-    async fn seal_stream(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, JsBytes), JsValue> {
-        self.cipher.seal_file(reader, path, size, blob_id).await
-    }
     fn observe(&self, transfer: &Transfer, plaintext_bytes: f64) {
         transfer.observe(plaintext_bytes)
     }

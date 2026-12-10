@@ -124,18 +124,6 @@ impl sync_platform::Content for Fake {
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
-    type Reader = ();
-    async fn open_reader(&self) -> Result<Option<()>, Error> {
-        Ok(Some(()))
-    }
-    async fn hash_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-    ) -> std::result::Result<String, Self::Error> {
-        unreachable!()
-    }
     fn retain(&self, _: &(), bytes: f64) -> Result<(), Error> {
         if self.reject_reservation {
             return Err(Error::Invalid(format!("reservation denied: {bytes}")));
@@ -331,15 +319,6 @@ impl BlobIo for Fake {
 
     fn cipher(&self) -> &crypto::Cipher<TestCrypto<Error>> {
         &self.cipher
-    }
-    async fn seal_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-        _: &str,
-    ) -> Result<(String, Vec<u8>), Error> {
-        unreachable!()
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
         Ok(self
@@ -827,10 +806,9 @@ fn recovery_keeps_an_edit_saved_over_a_torn_download() {
 mod interrupted_merge;
 
 #[test]
-fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
+fn hash_and_capture_charge_the_existing_reservation_before_reading() {
     let mut host = Fake::new(&[]);
-    let chunk = crate::memory::FILE_CHUNK_BYTES as usize;
-    let size = chunk + 1;
+    let size = 1024;
     host.files
         .borrow_mut()
         .insert("large.bin".into(), vec![0; size]);
@@ -840,7 +818,7 @@ fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
         reservation: (),
     };
     let denied = |bytes| Error::Invalid(format!("reservation denied: {bytes}"));
-    assert_eq!(run(files.read_hash("large.bin")), Err(denied(chunk)));
+    assert_eq!(run(files.read_hash("large.bin")), Err(denied(8 * size)));
     assert_eq!(
         run(capture_source(
             &files,
@@ -850,7 +828,7 @@ fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
             false
         ))
         .err(),
-        Some(denied(2 * size))
+        Some(denied(8 * size))
     );
 }
 

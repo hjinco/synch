@@ -41,7 +41,7 @@ impl<C: Clone> OperationCipher<C> {
 const METADATA_VERSION: u8 = 1;
 const BLOB_VERSION: u8 = 2;
 pub const METADATA_USAGE: &str = "sync-metadata:v1";
-pub const BLOB_USAGE: &str = "sync-blob:v2";
+const BLOB_USAGE: &str = "sync-blob:v2";
 const BLOB_MAGIC: &[u8; 4] = b"SYNB";
 const BLOB_VERSION_OFFSET: usize = BLOB_MAGIC.len();
 const BLOB_NONCE_OFFSET: usize = BLOB_VERSION_OFFSET + 1;
@@ -62,15 +62,14 @@ fn format<E>(message: impl Into<String>) -> Error<E> {
     Error::Format(message.into())
 }
 
-/// Framing for a v2 blob. A host that streams the encryption writes
-/// `header`, then the AES-256-GCM ciphertext and tag for `aad`.
-pub struct BlobFrame {
-    pub header: [u8; BLOB_HEADER_BYTES],
-    pub aad: Vec<u8>,
+/// Authenticated header and associated data for a v2 blob.
+struct BlobFrame {
+    header: [u8; BLOB_HEADER_BYTES],
+    aad: Vec<u8>,
 }
 
 impl BlobFrame {
-    pub fn new(nonce: [u8; NONCE_BYTES], blob_id: &str) -> Self {
+    fn new(nonce: [u8; NONCE_BYTES], blob_id: &str) -> Self {
         let mut header = [0; BLOB_HEADER_BYTES];
         header[..BLOB_VERSION_OFFSET].copy_from_slice(BLOB_MAGIC);
         header[BLOB_VERSION_OFFSET] = BLOB_VERSION;
@@ -80,7 +79,7 @@ impl BlobFrame {
             aad: blob_aad(blob_id),
         }
     }
-    pub fn nonce(&self) -> [u8; NONCE_BYTES] {
+    fn nonce(&self) -> [u8; NONCE_BYTES] {
         nonce(&self.header[BLOB_NONCE_OFFSET..])
     }
 }
@@ -96,36 +95,6 @@ pub struct Cipher<C: Crypto> {
     secret: C::Secret,
     metadata: RefCell<Option<C::Key>>,
     blob: RefCell<Option<C::Key>>,
-}
-
-/// A platform that can hash and seal a file in one pass without buffering plaintext.
-#[allow(async_fn_in_trait)]
-pub trait StreamCrypto: Crypto {
-    type Reader;
-    async fn seal_file(
-        &self,
-        secret: &Self::Secret,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-        frame: BlobFrame,
-    ) -> Result<(String, Self::Bytes), Self::Error>;
-}
-
-impl<C: StreamCrypto> Cipher<C> {
-    pub async fn encrypt_file(
-        &self,
-        reader: &C::Reader,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, C::Bytes), Error<C::Error>> {
-        let frame = self.blob_frame(blob_id)?;
-        self.crypto
-            .seal_file(&self.secret, reader, path, size, frame)
-            .await
-            .map_err(Error::Host)
-    }
 }
 
 impl<C: Crypto> Cipher<C> {
@@ -204,7 +173,7 @@ impl<C: Crypto> Cipher<C> {
         blob_id: &str,
     ) -> Result<C::Bytes, Error<C::Error>> {
         let key = self.key(&self.blob, BLOB_USAGE).await?;
-        let frame = self.blob_frame(blob_id)?;
+        let frame = BlobFrame::new(self.nonce()?, blob_id);
         let sealed = self
             .crypto
             .seal(&key, &frame.nonce(), &frame.aad, &frame.header, plaintext)
@@ -248,11 +217,6 @@ impl<C: Crypto> Cipher<C> {
             )
             .await
             .map_err(Error::Host)
-    }
-
-    /// Framing with a fresh nonce for hosts that stream file encryption.
-    fn blob_frame(&self, blob_id: &str) -> Result<BlobFrame, Error<C::Error>> {
-        Ok(BlobFrame::new(self.nonce()?, blob_id))
     }
 
     fn nonce(&self) -> Result<[u8; NONCE_BYTES], Error<C::Error>> {

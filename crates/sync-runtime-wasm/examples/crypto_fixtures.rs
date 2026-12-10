@@ -1,18 +1,26 @@
 //! Test peers use the same envelope implementation and JS primitives as production.
 #[path = "../src/crypto_host.rs"]
 mod crypto_host;
-use crypto_host::{CryptoHost, JsBytes, error, object};
-use js_sys::{Error, Uint8Array};
+use crypto_host::{CryptoHost, JsBytes, error};
+use js_sys::{Error, Object, Reflect, Uint8Array};
 use sync_runtime::{Operation, crypto::Cipher, mutation::Context, mutation::Metadata};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = encryptedBlobSize)]
 pub fn encrypted_blob_size(plaintext: f64) -> f64 {
-    crypto_host::encrypted_blob_size(plaintext)
+    plaintext + sync_runtime::crypto::encrypted_blob_size(0) as f64
 }
 
 #[wasm_bindgen]
 pub struct SyncCipher(Cipher<CryptoHost>);
+
+fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
+    let object = Object::new();
+    for (name, value) in fields {
+        Reflect::set(&object, &(*name).into(), value)?;
+    }
+    Ok(object.into())
+}
 
 fn operation(op: &str) -> Result<Operation, JsValue> {
     match op {
@@ -114,24 +122,5 @@ impl SyncCipher {
             .await
             .map_err(error)?
             .0)
-    }
-
-    #[wasm_bindgen(js_name = encryptFile, unchecked_return_type = "{ hash: string; encryptedBytes: Uint8Array }")]
-    pub async fn encrypt_file(
-        &self,
-        #[wasm_bindgen(
-            unchecked_param_type = "import('../../src/content/native-files').NativeFileAccess"
-        )]
-        reader: JsValue,
-        path: String,
-        size: f64,
-        blob_id: String,
-    ) -> Result<JsValue, JsValue> {
-        let (hash, bytes) = self
-            .0
-            .encrypt_file(&reader, &path, size, &blob_id)
-            .await
-            .map_err(error)?;
-        object(&[("hash", hash.into()), ("encryptedBytes", bytes.0.into())])
     }
 }

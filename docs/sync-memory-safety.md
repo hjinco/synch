@@ -1,10 +1,10 @@
 # Sync memory safety and large-file handling
 
-Desktop scans and upload encryption now process large files incrementally.
-The v2 transport still requires a complete encrypted body. Mobile file reads,
-download decryption and text merges can still allocate whole files.
+Obsidian reads whole files on desktop and mobile. A large attachment can
+exceed the memory budget even when it is the only active transfer.
+The v2 transport also requires a complete encrypted body.
 
-Last reviewed on 2026-12-04.
+Last reviewed on 2026-12-10.
 
 ## Incident summary
 
@@ -28,17 +28,16 @@ large buffers that are passed through those layers.
 
 ### Local reconciliation and file events
 
-On Obsidian desktop with a filesystem vault, files larger than 4 MiB use one
-reusable 4 MiB read buffer per active hash. The reader checks the file handle
-before reading and compares the path's identity, size and timestamps after
-reading. A changed file cannot produce a successful result. The same reader
-handles local hash checks during pull.
+Scans and local edits reserve the listed file size before reading the file
+and hashing it with the SHA-256 worker pool. A scan restarts if the disk
+metadata no longer matches the listing. If an event needs more memory, it
+releases its path locks and reservation before requesting the larger amount.
+A file can still grow during a read. Synch discards unexpected bytes before
+hashing, but the host may already have allocated them.
 
-Small files and hosts without native file access use the existing whole-file
-reader and SHA-256 worker pool. The public mobile adapter exposes
-`readBinary(path)` and `appendBinary(path, bytes)`. It does not expose a
-bounded range read. Splitting the result of `readBinary` would retain the
-original allocation.
+Obsidian exposes whole-file
+reads through `readBinary`. Splitting the returned buffer into chunks would
+still keep the original allocation alive.
 
 ### Push preparation
 
@@ -50,14 +49,11 @@ gets new encrypted metadata and can be blocked in the same pass. Both paths
 count the v2 envelope overhead. Raising the limit unblocks eligible mutations,
 which still verify content before upload.
 
-Desktop hashes and encrypts large files in a single pass. Every chunk feeds
-one SHA-256 digest and one AES-GCM operation. The nonce, authenticated blob
-identity, key derivation and final tag follow the existing v2 format. The
-client verifies the hash against the queued mutation before sending anything.
-A staged retry still verifies the local content.
+The client verifies the plaintext hash against the queued mutation before
+upload, including when retrying a staged upload. WebCrypto encrypts the
+verified bytes with AES-GCM using the v2 envelope format.
 
-The shared budget reserves space for the request body, a transport copy and
-the input and output chunks. Whole-file uploads reserve plaintext plus three
+The shared budget reserves space for plaintext plus three
 envelope-sized buffers. Reservations last through commit. Only Markdown needs
 a retained encrypted merge base. These estimates control how much work can
 start concurrently. Native allocations and garbage collection affect RSS.
@@ -111,8 +107,12 @@ rechecks the state snapshot under the entry and path locks. If that snapshot
 is stale, recovery reloads the intent. A single interrupted write can still
 require the complete source, target and on-disk content in memory.
 
-When replacing a large desktop attachment, the client encrypts the previous
-file incrementally for recovery and checks its hash again before writing.
+When replacing a large attachment, the client encrypts the previous file
+for recovery and checks its hash again before writing. On Obsidian, Synch
+compares the size, modification time and creation time before reading and
+after hashing. A replacement that preserves all three values can escape
+detection. Binary writes also have a gap between the last check and the write
+because Obsidian exposes no atomic conditional binary replacement.
 It retains the existing conflict checks and only advances the cursor after a
 safe application. Text merges may still require complete local bytes.
 
@@ -167,7 +167,7 @@ larger than the budget may run alone. Neither ceiling bounds the process RSS.
 4. Measure conflict copies, history preview, large Markdown merges and restart
    recovery separately. These paths may still need complete buffers.
 
-## Local measurements
+## Historical measurements with the former desktop reader
 
 On 2026-12-04, the Node benchmark compared the changes with `2dcd16fc`
 on an Apple M4 running Node 24.13.0. Each cell is the median of three runs.
@@ -185,16 +185,18 @@ for the batching timer.
 | Download four 100 MB files | 1,494 MiB | 986 MiB | 6,786 ms | 693 ms |
 
 Upload timing excludes the initial scan. Lower upload concurrency trades
-some local throughput for a smaller peak. The isolated desktop hash check
+some local throughput for a smaller peak. The former streaming hash check
 used about 4 MiB of additional ArrayBuffers at 10 MB, 100 MB and 1 GB.
-Whole encrypted requests and responses still scale with file size.
+With the whole-file reader used by Obsidian, the same Node hash check
+needed roughly one file-sized ArrayBuffer. Actual renderer memory can be
+higher. Revisit streaming when the vault API supports bounded reads.
 
 ## Verification
 
 Use the [memory benchmark suite](../benchmarks/sync/README.md) for repeatable
 Node comparisons. It verifies the receiving vault and records scan and transfer
-memory separately. See the [native file tests](../packages/sync-runtime/tests/host/content/native-files.test.ts)
-for buffer reuse, replacement detection and WebCrypto compatibility.
+memory separately. The [compatibility tests](../packages/sync-runtime/tests/compatibility/crypto.test.ts)
+check that large attachments still produce the original v2 ciphertext.
 
 For release testing, use a disposable vault with synthetic attachments and
 a server whose limits allow the encrypted fixtures. Run an initial scan,

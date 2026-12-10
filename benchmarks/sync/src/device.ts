@@ -1,6 +1,4 @@
 import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/access";
-import * as fs from "node:fs/promises";
-import * as crypto from "node:crypto";
 import * as runtime from "@synch/sync-runtime";
 import * as testing from "@synch/sync-runtime/testing";
 import type { SyncEngine as SyncRuntime, SyncEngineDeps } from "@synch/sync-runtime/testing";
@@ -114,7 +112,6 @@ export class Device {
       } },
     };
     this.runtime = createRuntime({
-      nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.
       ...requests,

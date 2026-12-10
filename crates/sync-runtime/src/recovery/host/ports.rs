@@ -60,13 +60,6 @@ pub trait BlobIo: sync_platform::Content + WriteGuard<Self::Error> {
     type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
 
     fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;
-    async fn seal_stream(
-        &self,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, Self::Bytes), Self::Error>;
 
     async fn cached(
         &self,

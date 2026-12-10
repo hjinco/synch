@@ -68,18 +68,6 @@ impl<T> sync_platform::Content for Host<T> {
     type Bytes = Vec<u8>;
     type Reservation = encrypted::Reservation;
     type Transfer = ();
-    type Reader = ();
-    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
-        Ok(None)
-    }
-    async fn hash_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-    ) -> std::result::Result<String, Self::Error> {
-        unreachable!()
-    }
     fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
         r.retain(bytes)
     }

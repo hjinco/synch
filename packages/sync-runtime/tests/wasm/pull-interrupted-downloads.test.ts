@@ -1,12 +1,8 @@
-import { fileChunkBytes } from "../../src/wasm/bindings.js";
 import { testPull } from "../support/operations";
 import * as crypto from "node:crypto";
-import * as fs from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { decryptSyncBlob } from "../support/crypto";
 import { encodeBase64 } from "@synch/vault-crypto";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../support/fixtures/content-runtime";
 import { createTestSyncStore } from "../support/memory/in-memory-sync-store";
 import {
@@ -20,13 +16,11 @@ import {
   TEST_VAULT_KEY,
 } from "../support/scenarios/pull";
 
-const chunkBytes = fileChunkBytes();
-
 const encode = (value: string) => new TextEncoder().encode(value);
 const remote = "A\nb\nC\nd\ne\n";
 const partial = remote.slice(0, -2);
 
-async function fixture(path: string, contentRuntime = createTestContentRuntime()) {
+async function fixture(path: string) {
   const store = createTestSyncStore();
   const vault = createVaultAdapter();
   const adapter = {
@@ -48,11 +42,12 @@ async function fixture(path: string, contentRuntime = createTestContentRuntime()
   });
   const deps = {
     getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
-    contentRuntime, getSyncToken: async () => createToken(), vaultAdapter: adapter,
+    contentRuntime: createTestContentRuntime(), getSyncToken: async () => createToken(), vaultAdapter: adapter,
     blobClient: createBlobClient({ blobs: { remote: await encryptTestBlob("remote", encode(remote)) } }),
   };
   return {
     store,
+    runtime: deps.contentRuntime,
     adapter,
     service: () => testPull(deps),
     async interruptDownload() {
@@ -67,8 +62,8 @@ async function fixture(path: string, contentRuntime = createTestContentRuntime()
   };
 }
 
-async function nativeAttachment(path: string, bytes: Uint8Array, runtime: ReturnType<typeof createTestContentRuntime>) {
-  const test = await fixture(path, runtime);
+async function attachment(path: string, bytes: Uint8Array) {
+  const test = await fixture(path);
   test.adapter.files.set(path, bytes);
   const hash = crypto.createHash("sha256").update(bytes).digest("hex");
   await test.store.upsertEntry({
@@ -78,60 +73,37 @@ async function nativeAttachment(path: string, bytes: Uint8Array, runtime: Return
 }
 
 describe("interrupted download recovery", () => {
-  it.each(["snapshot", "backup", "final check"])("replans a native read race during %s", async phase => {
-    const directory = await fs.mkdtemp(join(tmpdir(), "synch-race-"));
-    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+  it.each(["mtime", "ctime"] as const)("preserves a replacement that changes only %s during the final hash", async field => {
     const path = "picture.bin";
-    const resolve = (name: string) => join(directory, name);
-    const bytes = new Uint8Array(chunkBytes + 1);
-    await fs.writeFile(resolve(path), bytes);
-    let injected = false;
-    let journaled = false;
-    let encrypting = false;
-    const runtime = createTestContentRuntime({ nativeFiles: {
-      resolve,
-      crypto: { ...crypto, createCipheriv(...args) {
-        encrypting = true;
-        return crypto.createCipheriv(...args);
-      } },
-      fs: { open: fs.open, async stat(filename) {
-        const stat = await fs.stat(filename);
-        const stage = journaled ? "final check" : encrypting ? "backup" : "snapshot";
-        encrypting = false;
-        if (!injected && stage === phase) {
-          injected = true;
-          stat.mtimeMs++;
-        }
-        return stat;
-      } },
-    } });
-    const t = await nativeAttachment(path, bytes, runtime);
+    const t = await attachment(path, encode("original"));
+    const times = { mtime: 1, ctime: 1 };
+    Object.assign(t.adapter, {
+      statFile: async (name: string) => ({ size: await t.adapter.getFileSize(name), ...times }),
+    });
     const put = t.store.textMerges.put.bind(t.store.textMerges);
-    vi.spyOn(t.store.textMerges, "put").mockImplementation(async intent => {
-      expect(await t.store.textMerges.listEntryIds()).toEqual([]);
-      journaled = true;
+    vi.spyOn(t.store.textMerges, "put").mockImplementationOnce(async intent => {
       await put(intent);
+      const hash = t.runtime.hashAndReturnBytes.bind(t.runtime);
+      vi.spyOn(t.runtime, "hashAndReturnBytes").mockImplementationOnce(async bytes => {
+        t.adapter.files.set(path, encode("replaced"));
+        times[field]++;
+        return hash(bytes);
+      });
     });
     await t.service().pullOnce(t.session());
-    expect(injected).toBe(true);
-    expect(t.adapter.text(path)).toBe(remote);
+    expect(times[field]).toBe(2);
+    expect([...t.adapter.files.keys()].map(name => t.adapter.text(name))).toContain("replaced");
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
   });
 
-  it("backs up a large desktop attachment without a whole plaintext read and preserves a concurrent edit", async () => {
-    const directory = await fs.mkdtemp(join(tmpdir(), "synch-backup-"));
-    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+  it("backs up a large attachment and preserves a concurrent edit", async () => {
     const path = "picture.bin";
-    const resolve = (name: string) => join(directory, name);
-    const bytes = new Uint8Array(chunkBytes + 7).fill(42);
-    await fs.writeFile(resolve(path), bytes);
-    const runtime = createTestContentRuntime({ nativeFiles: { fs, crypto, resolve } });
-    const t = await nativeAttachment(path, bytes, runtime);
+    const t = await attachment(path, new Uint8Array(5 * 1024 * 1024).fill(42));
     const read = vi.spyOn(t.adapter, "readBytes");
     const write = vi.spyOn(t.adapter, "writeBinary").mockRejectedValueOnce(new Error("interrupted write"));
     await expect(t.service().pullOnce(t.session())).rejects.toThrow("interrupted write");
     expect(write).toHaveBeenCalledOnce();
-    expect(read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalled();
     const intent = await t.store.textMerges.get("entry");
     if (intent?.kind !== "download" || !(intent.source?.ciphertext instanceof Uint8Array)) {
       throw new Error("Expected encrypted source backup");

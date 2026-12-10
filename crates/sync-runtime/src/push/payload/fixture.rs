@@ -7,16 +7,12 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-pub(super) const CHUNK: f64 = crate::memory::FILE_CHUNK_BYTES as f64;
-
 #[derive(Default)]
 pub(crate) struct Fake {
     pub(crate) gate: Gate,
     pub(crate) fail_upload: Cell<bool>,
     pub(crate) attempts: Cell<usize>,
     pub(crate) file: Vec<u8>,
-    /// Streaming applies to files larger than one chunk.
-    streams: bool,
     pub(super) reserved: RefCell<Vec<f64>>,
     pub(super) retained: RefCell<Vec<f64>>,
     pub(super) log: RefCell<Vec<String>>,
@@ -32,10 +28,9 @@ pub(crate) fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(crate) fn fake(body: &[u8], streams: bool) -> Fake {
+pub(crate) fn fake(body: &[u8]) -> Fake {
     Fake {
         file: body.to_vec(),
-        streams,
         cipher: Some(Cipher::new(
             TestCrypto::default(),
             Zeroizing::new(vec![3; 32]),
@@ -55,14 +50,6 @@ impl sync_platform::Content for &Fake {
     type Bytes = Vec<u8>;
     type Reservation = ();
     type Transfer = ();
-    type Reader = ();
-    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
-        Ok(self.streams.then_some(()))
-    }
-    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String, String> {
-        self.record("hash stream");
-        Ok(sha(&self.file))
-    }
     fn retain(&self, _: &(), bytes: f64) -> Result<(), String> {
         self.retained.borrow_mut().push(bytes);
         Ok(())
@@ -98,22 +85,6 @@ impl Host for &Fake {
     async fn reserve(&self, bytes: f64) -> Result<(), String> {
         self.reserved.borrow_mut().push(bytes);
         Ok(())
-    }
-    async fn seal_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-        blob: &str,
-    ) -> Result<(String, Vec<u8>), String> {
-        self.record("seal stream");
-        let bytes = self.file.clone();
-        let sealed = self
-            .cipher()
-            .encrypt_blob(&bytes, blob)
-            .await
-            .map_err(|_| "seal")?;
-        Ok((sha(&bytes), sealed))
     }
     fn observe(&self, _: &(), bytes: f64) {
         self.record(format!("observe {bytes}"));

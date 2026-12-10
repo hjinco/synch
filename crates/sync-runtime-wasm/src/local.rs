@@ -3,7 +3,6 @@ pub(crate) mod change;
 use crate::{
     crypto::SyncCipher,
     memory::{ByteBudget, ContentReservation},
-    platform::NativeSource,
 };
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
@@ -11,7 +10,7 @@ use sync_runtime::{
     local::{
         Paths,
         events::{self, Events, Observer},
-        read::{self, EventRead},
+        read,
     },
     mutation::Metadata,
     mutation::*,
@@ -44,7 +43,6 @@ extern "C" {
     #[wasm_bindgen(extends = crate::platform::Primitives, extends = crate::crypto::KeySource)]
     #[derive(Clone)]
     pub type Host;
-    #[wasm_bindgen(extends = NativeSource)]
     pub type Listing;
     #[wasm_bindgen(method, catch)]
     async fn files(
@@ -55,7 +53,6 @@ extern "C" {
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn lookup(this: &Listing, path: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(extends = NativeSource)]
     pub type EventFile;
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
@@ -190,7 +187,7 @@ impl Scan for Scanner {
     }
     async fn hash(&self, budget: &ByteBudget, file: &Listed) -> Result<String, JsValue> {
         self.source
-            .hash_local(budget, file.handle, &file.path, file.stat.size)
+            .hash_local(budget, file.handle, file.stat.size)
             .await
     }
     fn stale(&self) -> JsValue {
@@ -200,22 +197,12 @@ impl Scan for Scanner {
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(method, getter)]
-    fn initial(this: &EventFile) -> JsValue;
-    #[wasm_bindgen(method, getter, js_name = tracksPath)]
-    fn tracks_path(this: &EventFile) -> bool;
-    #[wasm_bindgen(method, catch)]
-    fn current(this: &EventFile) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, getter, js_name = initialSize)]
+    fn initial_size(this: &EventFile) -> f64;
     #[wasm_bindgen(method, catch, js_name = hashListed)]
     async fn hash_listed(this: &Listing, handle: usize) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = hashBuffered)]
-    async fn hash_buffered(this: &EventFile) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = readStream)]
-    async fn read_stream(
-        this: &EventFile,
-        native: &JsValue,
-        path: &str,
-    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = hashCurrent)]
+    async fn hash_current(this: &EventFile, reserved: f64) -> Result<JsValue, JsValue>;
 }
 
 fn local_hash(value: JsValue) -> Result<String, JsValue> {
@@ -229,12 +216,11 @@ fn local_hash(value: JsValue) -> Result<String, JsValue> {
 pub async fn hash_local_file(
     shared: &crate::memory::SharedBudget,
     #[wasm_bindgen(unchecked_param_type = "import('../content/runtime').LocalReader")] io: Listing,
-    path: String,
     size: f64,
 ) -> Result<String, JsValue> {
     let budget = shared.budget();
     budget.check()?;
-    io.hash_local(&budget, 0, &path, size).await
+    io.hash_local(&budget, 0, size).await
 }
 
 impl Listing {
@@ -242,38 +228,27 @@ impl Listing {
         &self,
         budget: &ByteBudget,
         handle: usize,
-        path: &str,
         size: f64,
     ) -> Result<String, JsValue> {
         read::hash_listed(
             size,
-            async || self.open_native().await,
             async |bytes| budget.request(bytes).await,
             async || local_hash(self.hash_listed(handle).await?),
-            async |native| self.stream_hash(&native, path, size).await,
         )
         .await
     }
 }
 
 impl Observer for Io<EventFile> {
-    type FileRead = EventRead<JsValue, ContentReservation>;
-    async fn reserve(&self) -> Result<Self::FileRead, JsValue> {
-        EventRead::reserve(
-            decode(self.source.initial())?,
-            self.source.tracks_path(),
-            async || self.source.open_native().await,
-            async |bytes| self.budget.request(bytes).await,
-        )
-        .await
+    type Reservation = (f64, ContentReservation);
+    async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, JsValue> {
+        let size = self.source.initial_size().max(minimum);
+        Ok((size, self.budget.request(size).await?))
     }
-    async fn read_file(&self, read: &Self::FileRead) -> Result<events::Content, JsValue> {
-        read.read(
-            decode(self.source.current()?)?,
-            |message| Error::new(message).into(),
-            async || local_hash(self.source.hash_buffered().await?),
-            async |native, path| decode(self.source.read_stream(native, path).await?),
-        )
-        .await
+    async fn read_file(
+        &self,
+        reservation: &Self::Reservation,
+    ) -> Result<events::FileRead, JsValue> {
+        decode(self.source.hash_current(reservation.0).await?)
     }
 }

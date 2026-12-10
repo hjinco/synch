@@ -179,7 +179,7 @@ fn upload_failure_releases_the_budget_for_retry() {
 fn recovery_waits_for_exclusive_memory_before_loading_the_journal_once() {
     run_ready(async {
         let a = limited(1024.);
-        let body = "a".repeat(crate::memory::FILE_CHUNK_BYTES as usize + 1);
+        let body = "a".repeat(5 * 1024 * 1024);
         a.live
             .limit
             .set(Some(crate::crypto::encrypted_blob_size(body.len()) as u64));

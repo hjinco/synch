@@ -1,3 +1,4 @@
+import { createTestContentRuntime, holdFileRead } from "../support/fixtures/content-runtime";
 import { describe, expect, vi } from "vitest";
 import { encodeUtf8, hashBytes } from "@synch/sync-runtime/content";
 import { SyncStateChangedError } from "../../src/errors";
@@ -16,6 +17,32 @@ describe("Reconcile queueing", () => {
     expect(await getLocalStateByPath(store, file.path)).toMatchObject({
       localMtime: file.mtime, localSize: file.size,
     });
+  });
+
+  it("rebuilds a stale listing before reading a file that grew in the budget queue", async ({ store }) => {
+    const runtime = createTestContentRuntime({ maxBytesInFlight: 1 });
+    const release = await holdFileRead(runtime);
+    const path = "growing.bin";
+    const stale = { ...localFile(path, new Uint8Array(1)), readBytes: vi.fn(async () => new Uint8Array(2)) };
+    const fresh = localFile(path, new Uint8Array(2));
+    const listFiles = vi.fn(async () => [fresh]).mockResolvedValueOnce([stale]);
+    const scan = createScan(store, {
+      contentRuntime: runtime, scanner: { listFiles, statFile: async () => fresh },
+    }).reconcileOnce();
+    await vi.waitFor(() => expect(listFiles).toHaveBeenCalled());
+    await release();
+    await expect(scan).resolves.toMatchObject({ filesQueuedForUpsert: 1 });
+    expect(stale.readBytes).not.toHaveBeenCalled();
+    expect(await getLocalStateByPath(store, path)).toMatchObject({ localSize: 2 });
+  });
+
+  it("rejects a short read even when the reported metadata stays the same", async ({ store }) => {
+    const file = { ...localFile("partial.bin", new Uint8Array(1)), size: 2 };
+    const scan = createScan(store, {
+      scanner: { listFiles: async () => [file], statFile: async () => file },
+    });
+    await expect(scan.reconcileOnce()).rejects.toBeInstanceOf(SyncStateChangedError);
+    expect(await store.listDirtyEntries()).toEqual([]);
   });
 
   it("preserves the file receiver when reading bytes for hashing", async ({ store }) => {

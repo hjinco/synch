@@ -71,23 +71,5 @@ impl<K: PartialEq, V> Budget<K, V> {
     }
 }
 
-pub const FILE_CHUNK_BYTES: u32 = 4 * 1024 * 1024;
-
-pub fn should_stream(size: f64) -> bool {
-    size > f64::from(FILE_CHUNK_BYTES)
-}
-
 #[cfg(test)]
 mod budget_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stream_only_when_a_file_exceeds_one_chunk() {
-        let chunk = f64::from(FILE_CHUNK_BYTES);
-        assert!(!should_stream(chunk));
-        assert!(should_stream(chunk + 1.0));
-    }
-}

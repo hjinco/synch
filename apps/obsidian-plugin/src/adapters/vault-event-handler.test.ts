@@ -37,7 +37,8 @@ describe("SyncVaultEventHandler", () => {
     expect(removed).toEqual({ operation: "delete", path: "moved.md" });
     expect(readFile).not.toHaveBeenCalled();
     if (edit.operation !== "modify") throw new Error("Expected a modification");
-    expect(edit.file.currentFile?.().path).toBe("moved.md");
+    file.stat = { ...file.stat, size: 42 };
+    expect(edit.file.stat?.size).toBe(42);
     await edit.file.readBytes();
     expect(readFile).toHaveBeenCalledWith(file);
     expect(current?.()).toBe(true);

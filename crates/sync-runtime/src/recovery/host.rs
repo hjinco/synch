@@ -230,20 +230,13 @@ impl<H: FileIo> Files<'_, H> {
     /// The bytes and hash of a regular file, charging its working memory.
     pub async fn read_file(&self, path: &str) -> Result<Option<(String, H::Bytes)>, H::Error> {
         self.read_existing(path, async |size| {
-            let bytes = self
-                .host
-                .read_for_merge(path, size, &self.reservation)
-                .await?;
-            self.host.hash(bytes).await
+            self.host.verified_read(path, size, &self.reservation).await
         })
         .await
     }
 
     pub async fn read_hash(&self, path: &str) -> Result<Option<String>, H::Error> {
-        self.read_existing(path, async |size| {
-            crate::local::read::hash_file(self.host, path, size, &self.reservation).await
-        })
-        .await
+        Ok(self.read_file(path).await?.map(|(hash, _)| hash))
     }
 }
 impl<H: BlobIo> Files<'_, H> {
@@ -660,21 +653,6 @@ async fn capture_source<H: FileIo + BlobIo>(
         return Ok((None, None, None));
     };
     let changed = || host.changed(vec![path.into()]);
-    if !text {
-        if !host.exists(path).await? {
-            return Err(changed());
-        }
-        let size = host.size(path).await?;
-        let blob_id = host.uuid()?;
-        if let Some(reader) = crate::local::read::open_stream(host, size).await? {
-            host.retain(&files.reservation, size * 2.)?;
-            let (hash, sealed) = host.seal_stream(&reader, path, size, &blob_id).await?;
-            if hash != expected {
-                return Err(changed());
-            }
-            return Ok((Some(Blob { blob_id, hash }), Some(sealed), None));
-        }
-    }
     let Some((hash, bytes)) = files.read_file(path).await? else {
         return Err(changed());
     };

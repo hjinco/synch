@@ -7,11 +7,6 @@ pub fn memory_budget(total: Option<f64>, mobile: bool) -> f64 {
     memory::budget(total, mobile)
 }
 
-#[wasm_bindgen(js_name = fileChunkBytes)]
-pub fn file_chunk_bytes() -> u32 {
-    memory::FILE_CHUNK_BYTES
-}
-
 pub(crate) type ByteBudget = memory::ByteBudget<JsBytes, JsValue>;
 pub(crate) type ContentReservation = memory::ContentReservation<JsBytes, JsValue>;
 pub(crate) type RetryCache = memory::RetryCache<JsBytes, JsValue>;

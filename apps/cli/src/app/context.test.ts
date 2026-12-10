@@ -115,8 +115,10 @@ it("finishes queued local writes before closing the store and disposes the conte
   const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
   const closeStore = vi.spyOn(store, "close");
   vi.spyOn(ctx, "getActiveRemoteVaultKey").mockReturnValue(new Uint8Array(32).fill(7));
+  const stat = { mtime: 1, size: 4 };
+  vi.spyOn(ctx.vaultAdapter, "statFile").mockResolvedValue(stat);
   vi.spyOn(ctx.vaultAdapter, "listFiles").mockResolvedValue([{
-    path: "note.md", mtime: 1, size: 4,
+    path: "note.md", ...stat,
     readBytes: () => { reading.resolve(); return read.promise; },
   }]);
 

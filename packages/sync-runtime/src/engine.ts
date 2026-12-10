@@ -24,7 +24,7 @@ export type SyncEngine = Pick<WasmRuntime,
 
 export function createSyncEngine(deps: SyncEngineDeps): SyncEngine {
   const ownsContent = !deps.contentRuntime;
-  const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
+  const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight });
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)

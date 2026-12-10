@@ -26,13 +26,6 @@ impl sync_platform::Content for &Device {
     type Bytes = Vec<u8>;
     type Reservation = encrypted::Reservation;
     type Transfer = ();
-    type Reader = ();
-    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
-        Ok(None)
-    }
-    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
-        unreachable!()
-    }
     fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
         r.retain(bytes)
     }
@@ -72,9 +65,6 @@ impl Host for &Device {
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
         self.disk().budget().request(bytes).await
-    }
-    async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
-        unreachable!()
     }
     fn observe(&self, _: &Self::Transfer, _: f64) {}
     async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {

@@ -21,7 +21,7 @@ export function createTestContentRuntime(options: SyncContentRuntimeOptions = {}
 export async function holdFileRead(runtime: SyncContentRuntime, size = 1) {
   const started = createDeferred();
   const finish = createDeferred();
-  const hash = runtime.hashFile("held.bin", size, async () => {
+  const hash = runtime.hashFile(size, async () => {
     started.resolve();
     await finish.promise;
     return new Uint8Array(size);

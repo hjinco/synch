@@ -323,7 +323,7 @@ async fn discover<S: Store>(store: &S, requested: &Resources) -> Result<Resource
     Ok(Resources { entries, paths })
 }
 
-const RETRIES: usize = 2;
+pub(crate) const RETRIES: usize = 2;
 
 pub async fn retry<T, E>(
     mut work: impl AsyncFnMut() -> Result<T, E>,

@@ -51,11 +51,9 @@ from concurrent validation runs or different environments.
 The separate `memory` suite runs `push-large`, `pull-large`, `push-large-batch`
 and `pull-large-batch`. The single-file cases use one 100,000,000-byte
 attachment. Batch cases use four. Use a local server that permits the
-encrypted size and total storage. The benchmark supplies native file access
-to exercise the desktop path. Older clients ignore this option.
+encrypted size and total storage.
 
-To isolate desktop hashing from HTTP, run the following from the repository
-root. Each process creates a sparse file, samples allocation growth and
+To isolate file hashing from HTTP, run the following from the repository root. Each process creates a sparse file, samples allocation growth and
 verifies its digest independently. This checks memory scaling only. Sparse
 files do not represent physical disk throughput.
 

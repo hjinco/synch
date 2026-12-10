@@ -7,15 +7,6 @@ pub trait Content {
     type Bytes: Bytes + Clone;
     type Reservation: Clone;
     type Transfer: Clone;
-    type Reader;
-    /// Return a streaming handle when the host supports one.
-    async fn open_reader(&self) -> Result<Option<Self::Reader>, Self::Error>;
-    async fn hash_stream(
-        &self,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-    ) -> Result<String, Self::Error>;
     /// Charges more bytes to a reservation without waiting.
     fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
     fn release(&self, reservation: &Self::Reservation);
@@ -45,8 +36,25 @@ pub trait Content {
 pub trait VaultContent: Content {
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     async fn size(&self, path: &str) -> Result<f64, Self::Error>;
-    /// Charge local bytes and merge working space before reading. A file can
-    /// grow between the stat and the read, so charge the difference as well.
+    /// Hosts with file metadata must check that the file stayed stable through hashing.
+    async fn read_and_hash(&self, path: &str) -> Result<(String, Self::Bytes), Self::Error> {
+        self.hash(self.read(path).await?).await
+    }
+
+    /// The file can grow between the initial stat and the read.
+    fn charge_growth(
+        &self,
+        reservation: &Self::Reservation,
+        size: f64,
+        bytes: &Self::Bytes,
+    ) -> Result<(), Self::Error> {
+        let extra = bytes.len() as f64 - size;
+        if extra > 0.0 {
+            self.retain(reservation, extra * 8.0)?;
+        }
+        Ok(())
+    }
+
     async fn read_for_merge(
         &self,
         path: &str,
@@ -55,11 +63,20 @@ pub trait VaultContent: Content {
     ) -> Result<Self::Bytes, Self::Error> {
         self.retain(reservation, size * 8.0)?;
         let bytes = self.read(path).await?;
-        let extra = bytes.len() as f64 - size;
-        if extra > 0.0 {
-            self.retain(reservation, extra * 8.0)?;
-        }
+        self.charge_growth(reservation, size, &bytes)?;
         Ok(bytes)
+    }
+
+    async fn verified_read(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &Self::Reservation,
+    ) -> Result<(String, Self::Bytes), Self::Error> {
+        self.retain(reservation, size * 8.0)?;
+        let (hash, bytes) = self.read_and_hash(path).await?;
+        self.charge_growth(reservation, size, &bytes)?;
+        Ok((hash, bytes))
     }
 
     /// Whether the host can compare `text` before replacing the file.

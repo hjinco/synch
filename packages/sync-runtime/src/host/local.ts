@@ -1,14 +1,14 @@
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/runtime";
-import { readNativeFile } from "../content/native-files";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { LocalFileStat, SyncVaultFile, SyncVaultScanner } from "./vault-ports";
+import { SyncStateChangedError } from "../errors";
+import type { FileSnapshot, LocalFileStat, SyncVaultFile, SyncVaultScanner } from "./vault-ports";
 import { wasmPath } from "../rules/wasm-path";
-import { pathAccess } from "./files";
+import { hashSnapshot, hashVaultFile, pathAccess } from "./files";
 
 export interface ChangedFile {
   readBytes: () => Promise<Uint8Array>;
-  readonly stat?: LocalFileStat;
-  currentFile?: () => LocalFileStat & { path: string };
+  readonly stat?: FileSnapshot;
+  currentStat?(): Promise<FileSnapshot | null>;
 }
 
 export type LocalChangeEvent =
@@ -59,10 +59,16 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
       const config = await configFiles?.() ?? [];
       // Each lookup may return a different receiver for the same spelling.
       // Keep the exact handle Rust selects until hashing completes.
-      const handles: SyncVaultFile[] = [];
-      const describe = (file: SyncVaultFile) => ({
-        path: wasmPath(file.path), mtime: file.mtime, size: file.size, handle: handles.push(file) - 1,
-      });
+      const handles: Array<() => Promise<string>> = [];
+      const describe = (file: SyncVaultFile) => {
+        const snapshot = { path: wasmPath(file.path), mtime: file.mtime, size: file.size };
+        const handle = handles.push(async () => {
+          if (file.size !== snapshot.size || file.mtime !== snapshot.mtime) throw new SyncStateChangedError();
+          const result = await hashVaultFile(deps.contentRuntime, scanner, snapshot.path, () => file.readBytes(), snapshot);
+          return result.hash;
+        }) - 1;
+        return { ...snapshot, handle };
+      };
       const vaultFiles = listed.map(describe);
       const settings = config.map(describe);
       return {
@@ -71,29 +77,29 @@ export function listing(deps: ScanDeps, configFiles?: () => Promise<SyncVaultFil
           const file = await scanner.lookupFile?.(path);
           return file ? describe(file) : null;
         },
-        ...deps.contentRuntime.localReader(handle => handles[handle].readBytes()),
+        hashListed: handle => handles[handle](),
       };
     },
   };
 }
 
 export function openEvent({ contentRuntime }: SyncContentRuntimeDeps, file: ChangedFile | null) {
-  const initial = file?.stat;
-  const currentFile = file?.currentFile;
-  const readBytes = file?.readBytes;
   return {
-    initial: initial && { size: initial.size, mtime: initial.mtime },
-    tracksPath: !!currentFile,
-    current() {
-      if (!currentFile) return undefined;
-      const { path, size, mtime } = currentFile();
-      return { path: wasmPath(path), size, mtime };
-    },
-    native: () => contentRuntime.openNativeReader(),
-    readStream: readNativeFile,
-    async hashBuffered() {
-      if (!readBytes) throw new Error("Missing local file reader.");
-      return (await contentRuntime.hashAndReturnBytes(await readBytes())).hash;
+    initialSize: file?.stat?.size ?? 0,
+    async hashCurrent(reserved: number) {
+      if (!file) throw new Error("Missing local file reader.");
+      const refresh = file.currentStat?.bind(file);
+      const current = refresh ? await refresh() : file.stat;
+      if (current === null) throw new SyncStateChangedError();
+      const before = current && { size: current.size, mtime: current.mtime, ctime: current.ctime };
+      if (before && before.size > reserved) return { required: before.size };
+      const bytes = await file.readBytes();
+      if (refresh && bytes.length > reserved) return { required: bytes.length };
+      const result = before && refresh
+        ? await hashSnapshot(contentRuntime, bytes, before, refresh, () => new SyncStateChangedError())
+        : await contentRuntime.hashAndReturnBytes(bytes);
+      const stat = before && { size: before.size, mtime: before.mtime };
+      return { hash: result.hash, stat };
     },
   };
 }

@@ -3,11 +3,7 @@ use crate::push::payload::fixture::fake;
 
 #[test]
 fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {
-    let files = [
-        fake(b"first", false),
-        fake(b"second", false),
-        fake(b"third", false),
-    ];
+    let files = [fake(b"first"), fake(b"second"), fake(b"third")];
     let v = Vault::with_files(&files);
     for file in &files {
         file.gate.close();
@@ -37,7 +33,7 @@ fn slow_uploads_bound_concurrency_but_do_not_delay_ready_commits() {
 #[test]
 fn failed_push_joins_in_flight_uploads_and_retries_only_missing_content() {
     for fail_send in [false, true] {
-        let files = [fake(b"note", false), fake(b"note", false)];
+        let files = [fake(b"note"), fake(b"note")];
         let mut v = Vault {
             fail_send,
             ..Vault::with_files(&files)
@@ -86,7 +82,7 @@ fn failed_push_joins_in_flight_uploads_and_retries_only_missing_content() {
 #[test]
 fn missing_blobs_are_all_forgotten_before_the_first_rejection_is_returned() {
     for count in [1, 2] {
-        let files: Vec<_> = (0..count).map(|_| fake(b"note", false)).collect();
+        let files: Vec<_> = (0..count).map(|_| fake(b"note")).collect();
         let v = Vault::with_files(&files);
         v.missing.set(true);
         assert_eq!(
@@ -105,11 +101,7 @@ fn missing_blobs_are_all_forgotten_before_the_first_rejection_is_returned() {
 
 #[test]
 fn quota_commits_only_the_prefix_and_releases_later_files() {
-    let files = [
-        fake(b"one", false),
-        fake(b"two", false),
-        fake(b"three", false),
-    ];
+    let files = [fake(b"one"), fake(b"two"), fake(b"three")];
     files[1].uploaded.set(Some(payload::Uploaded::Quota));
     let v = Vault::with_files(&files);
     let done = v.finish();
@@ -126,7 +118,7 @@ fn quota_commits_only_the_prefix_and_releases_later_files() {
 
 #[test]
 fn interruption_drains_started_workers_and_resumes_from_the_checkpoint() {
-    let files: Vec<_> = (0..125).map(|_| fake(b"note", false)).collect();
+    let files: Vec<_> = (0..125).map(|_| fake(b"note")).collect();
     for file in &files {
         file.gate.close();
     }

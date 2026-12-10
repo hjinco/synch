@@ -65,7 +65,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       throw new Error(`Cannot stat vault file: ${path}`);
     }
 
-    return { size: stat.size, mtime: stat.mtime };
+    return { size: stat.size, mtime: stat.mtime, ctime: stat.ctime };
   }
 
   async getFileSize(path: string): Promise<number> {

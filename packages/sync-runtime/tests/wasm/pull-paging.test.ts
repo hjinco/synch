@@ -40,7 +40,7 @@ describe("Pull paging", () => {
     checkpoint.resolve();
     await expect(pull).rejects.toBe(failure);
     // A JS file read shares the reservation pool with the failed Wasm download.
-    await contentRuntime.hashFile("probe.bin", 1, async () => new Uint8Array(1));
+    await contentRuntime.hashFile(1, async () => new Uint8Array(1));
     expect(diagnostics.getSnapshot().text).toContain('stage="download" status="failed"');
     expect(onFileSyncFailed).toHaveBeenCalledExactlyOnceWith({
       operation: "upsert", path: "note.md", reason: "prepare_failed",

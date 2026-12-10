@@ -13,25 +13,10 @@ const production = process.argv[2] === "production";
 const pluginDir = process.env.OBSIDIAN_PLUGIN_DIR?.trim();
 const injectedApiBaseUrl = process.env.API_BASE_URL?.trim() || "http://localhost:8787";
 
-const emptyNodeBuiltinPlugin = {
-  name: "empty-node-builtins",
-  setup(build) {
-    build.onResolve({ filter: /^node:(fs|crypto)$/ }, (args) => ({
-      path: args.path,
-      namespace: "empty-node-builtin",
-    }));
-
-    build.onLoad({ filter: /.*/, namespace: "empty-node-builtin" }, () => ({
-      contents: "export default {};",
-      loader: "js",
-    }));
-  },
-};
-
 const shared = {
   entryPoints: ["src/main.ts"],
   bundle: true,
-  external: ["fs/promises", "crypto", "path", "obsidian", "electron", "@codemirror/state", "@codemirror/view"],
+  external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view"],
   define: {
     __SYNCH_API_BASE_URL__: JSON.stringify(injectedApiBaseUrl),
   },
@@ -44,7 +29,6 @@ const shared = {
   logLevel: "info",
   sourcemap: production ? false : "inline",
   minify: production,
-  plugins: [emptyNodeBuiltinPlugin],
 };
 
 async function stageReleaseArtifacts() {

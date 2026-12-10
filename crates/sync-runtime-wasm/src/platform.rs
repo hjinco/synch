@@ -51,9 +51,6 @@ extern "C" {
     pub(crate) fn atomic_writes(this: &Primitives) -> bool;
 
     #[derive(Clone)]
-    pub type NativeSource;
-    #[wasm_bindgen(extends = NativeSource)]
-    #[derive(Clone)]
     pub type Files;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn read(this: &Files, path: &str) -> Result<Promise, JsValue>;
@@ -62,17 +59,10 @@ extern "C" {
     #[wasm_bindgen(extends = Files)]
     #[derive(Clone)]
     pub type VaultFiles;
+    #[wasm_bindgen(method, catch, js_name = readAndHash)]
+    async fn read_and_hash(this: &VaultFiles, path: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn size(this: &VaultFiles, path: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch)]
-    fn native(this: &NativeSource) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, catch, js_name = hashStream)]
-    fn hash_stream(
-        this: &NativeSource,
-        native: &JsValue,
-        path: &str,
-        size: f64,
-    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn comparable(
         this: &VaultFiles,
@@ -134,18 +124,6 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     type Bytes = JsBytes;
     type Reservation = ContentReservation;
     type Transfer = Transfer;
-    type Reader = JsValue;
-    async fn open_reader(&self) -> Result<Option<JsValue>, JsValue> {
-        self.js.as_ref().open_native().await
-    }
-    async fn hash_stream(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-    ) -> Result<String, JsValue> {
-        self.js.as_ref().stream_hash(reader, path, size).await
-    }
     fn retain(&self, reservation: &ContentReservation, bytes: f64) -> Result<(), JsValue> {
         reservation.retain(bytes)
     }
@@ -166,25 +144,6 @@ impl<J: AsRef<Files>, T> sync_platform::Content for Platform<J, T> {
     }
 }
 
-impl NativeSource {
-    pub(crate) async fn stream_hash(
-        &self,
-        native: &JsValue,
-        path: &str,
-        size: f64,
-    ) -> Result<String, JsValue> {
-        wait(self.hash_stream(native, path, size))
-            .await?
-            .as_string()
-            .ok_or_else(|| Error::new("Expected a file hash").into())
-    }
-
-    pub(crate) async fn open_native(&self) -> Result<Option<JsValue>, JsValue> {
-        let reader = wait(self.native()).await?;
-        Ok((!reader.is_undefined()).then_some(reader))
-    }
-}
-
 impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>, T>
     sync_platform::VaultContent for Platform<J, T>
 {
@@ -196,6 +155,9 @@ impl<J: std::ops::Deref<Target = VaultFiles> + AsRef<Files> + AsRef<Primitives>,
             .await?
             .as_f64()
             .ok_or_else(|| Error::new("Expected a file size").into())
+    }
+    async fn read_and_hash(&self, path: &str) -> Result<(String, JsBytes), JsValue> {
+        hashed(self.js.read_and_hash(path).await?)
     }
     fn comparable(&self, text: &JsBytes, path: &str) -> Result<bool, JsValue> {
         self.js.comparable(&text.0, path)

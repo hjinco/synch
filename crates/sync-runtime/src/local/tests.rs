@@ -335,18 +335,18 @@ fn restored_delete_beyond_the_first_hundred_keeps_its_identity() {
 }
 
 impl Observer for Store {
-    type FileRead = ();
-    async fn reserve(&self) -> Result<()> {
+    type Reservation = ();
+    async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
     }
-    async fn read_file(&self, _: &()) -> Result<Content> {
+    async fn read_file(&self, _: &()) -> Result<FileRead> {
         if self.reads.replace(self.reads.get() + 1) == 0 {
             return Err("stale");
         }
-        Ok(Content {
+        Ok(FileRead::Ready(Content {
             hash: "edited".into(),
             stat: None,
-        })
+        }))
     }
 }
 

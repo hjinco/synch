@@ -1,13 +1,10 @@
 import * as crypto from "node:crypto";
-import * as fs from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as vaultCrypto from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  createSyncCryptoContext, decryptSyncBlob, decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata,
+  decryptSyncBlob, decryptSyncMetadata, encryptSyncBlob, encryptSyncMetadata,
 } from "../support/crypto";
-import { deriveNativeUsageKey, deriveUsageKey } from "../../src/crypto/usage-key";
+import { deriveUsageKey } from "../../src/crypto/usage-key";
 import vectors from "../fixtures/crypto.json";
 
 const key = vaultCrypto.decodeBase64(vectors.vaultKeyBase64);
@@ -27,9 +24,7 @@ function replayNonce(nonce: Uint8Array) {
 }
 
 describe("sync format compatibility with 48f0f650", () => {
-  it.each(vectors.hkdf)("derives the same $info key on both hosts", async ({ info, keyBase64 }) => {
-    expect(vaultCrypto.encodeBase64(deriveNativeUsageKey(crypto, key, info))).toBe(keyBase64);
-
+  it.each(vectors.hkdf)("derives the same $info key", async ({ info, keyBase64 }) => {
     const root = await globalThis.crypto.subtle.importKey("raw", vaultCrypto.toArrayBuffer(key), "HKDF", false, ["deriveKey"]);
     const derived = await deriveUsageKey(root, info);
     // WebCrypto keeps derived keys non-extractable. Compare tags for an empty test message.
@@ -55,18 +50,11 @@ describe("sync format compatibility with 48f0f650", () => {
     await expect(encryptSyncBlob(key, bytes, { blobId })).resolves.toEqual(wire);
   });
 
-  it("matches the original v2 writer across native read boundaries", async () => {
-    const directory = await fs.mkdtemp(join(tmpdir(), "synch-format-"));
-    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
-    const host = { fs, crypto, resolve: (name: string) => join(directory, name) };
-    // Fixed fixture length, independent of the current native buffer size.
+  it("matches the original v2 writer for a large attachment", async () => {
     const { length: size, fillByte, nonceBase64, blobId, envelopeSha256 } = vectors.largeBlob;
-    await fs.writeFile(host.resolve("large"), new Uint8Array(size).fill(fillByte));
-    const context = createSyncCryptoContext(key);
-    onTestFinished(() => context.dispose());
     replayNonce(vaultCrypto.decodeBase64(nonceBase64));
-    const sealed = await context.encryptFile(host, "large", size, { blobId });
-    expect(crypto.createHash("sha256").update(sealed.encryptedBytes).digest("hex"))
+    const sealed = await encryptSyncBlob(key, new Uint8Array(size).fill(fillByte), { blobId });
+    expect(crypto.createHash("sha256").update(sealed).digest("hex"))
       .toBe(envelopeSha256);
   });
 

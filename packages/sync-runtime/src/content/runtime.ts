@@ -1,6 +1,4 @@
-import { wasmPath } from "../rules/wasm-path";
 import { SharedBudget, hashLocalFile } from "../wasm/bindings.js";
-import { hashNativeFile, type NativeFileAccess } from "./native-files";
 import {
   type HashedBytes,
   type SyncContentHasher,
@@ -16,7 +14,7 @@ export function createBytesInFlightBudget(limit?: number): SharedBudget {
   return new SharedBudget(limit);
 }
 
-export interface LocalReader extends ReturnType<SyncContentRuntime["fileAccess"]> {
+export interface LocalReader {
   hashListed(handle: number): Promise<string>;
 }
 
@@ -26,7 +24,6 @@ export interface SyncContentRuntimeDeps {
 }
 
 export interface SyncContentRuntimeOptions {
-  nativeFiles?: NativeFileAccess | (() => Promise<NativeFileAccess>);
   hasher?: SyncContentHasher;
   byteBudget?: SharedBudget;
   maxBytesInFlight?: number;
@@ -38,7 +35,6 @@ export interface SyncContentRuntimeOptions {
  * allowing a file reservation to outlive preparation until its final consumer.
  */
 export class SyncContentRuntime {
-  private readonly nativeFiles: SyncContentRuntimeOptions["nativeFiles"];
   private readonly hasher: SyncContentHasher;
   readonly [runtimeBudget]: SharedBudget;
   private readonly ownsHasher: boolean;
@@ -49,7 +45,6 @@ export class SyncContentRuntime {
     this[runtimeBudget] = options.byteBudget ?? createBytesInFlightBudget(options.maxBytesInFlight);
     this.ownsHasher = !options.hasher;
     this.ownsByteBudget = !options.byteBudget;
-    this.nativeFiles = options.nativeFiles;
     this.hasher = options.hasher ?? createDefaultSha256ContentHasher();
   }
 
@@ -61,26 +56,10 @@ export class SyncContentRuntime {
     return await this.hasher.hashAndReturnBytes(bytes);
   }
 
-  async openNativeReader(): Promise<NativeFileAccess | undefined> {
-    return typeof this.nativeFiles === "function" ? this.nativeFiles() : this.nativeFiles;
-  }
-
-  fileAccess() {
-    return {
-      native: () => this.openNativeReader(),
-      hashStream: hashNativeFile,
-    };
-  }
-
-  localReader(readBytes: (handle: number) => Promise<Uint8Array>): LocalReader {
-    return {
-      ...this.fileAccess(),
-      hashListed: async handle => (await this.hashAndReturnBytes(await readBytes(handle))).hash,
-    };
-  }
-
-  async hashFile(path: string, size: number, readBytes: () => Promise<Uint8Array>) {
-    return hashLocalFile(this[runtimeBudget], this.localReader(readBytes), wasmPath(path), size);
+  async hashFile(size: number, readBytes: () => Promise<Uint8Array>) {
+    return hashLocalFile(this[runtimeBudget], {
+      hashListed: async () => (await this.hashAndReturnBytes(await readBytes())).hash,
+    }, size);
   }
 
   async dispose(): Promise<void> {

@@ -26,12 +26,19 @@ pub struct Content {
     pub stat: Option<Stat>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum FileRead {
+    Grow { required: f64 },
+    Ready(Content),
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Observer: Events {
     /// Held across path admission, retries and the final entry update.
-    type FileRead;
-    async fn reserve(&self) -> Result<Self::FileRead, Self::Error>;
-    async fn read_file(&self, read: &Self::FileRead) -> Result<Content, Self::Error>;
+    type Reservation;
+    async fn reserve(&self, minimum: f64) -> Result<Self::Reservation, Self::Error>;
+    async fn read_file(&self, reservation: &Self::Reservation) -> Result<FileRead, Self::Error>;
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -159,41 +166,56 @@ pub fn observe<I: Observer, S: Store<Error = I::Error>>(
         }
     };
     async move {
-        let (p, request, file) = match admission {
+        let (p, _guard, _reservation, event) = match admission {
             Admission::Skip(outcome) => return Ok(outcome),
-            Admission::Ready(p, request) => (p, request, None),
+            Admission::Ready(p, request) => {
+                let guard = request.resolve(&store).await?;
+                (p, guard, None, Event::Delete { local_only })
+            }
             Admission::Reserve(p, keys) => {
-                check()?;
-                let file = io.reserve().await?;
-                (p, state.request(keys, None), Some(file))
+                let mut minimum = 0.;
+                let mut remaining = crate::coordinator::RETRIES;
+                loop {
+                    check()?;
+                    let reservation = io.reserve(minimum).await?;
+                    let guard = state.request(keys.clone(), None).resolve(&store).await?;
+                    if p.suppressed(gate) {
+                        return Ok(p.skipped());
+                    }
+                    let read = retry(
+                        async || {
+                            check()?;
+                            io.read_file(&reservation).await
+                        },
+                        |e| store.changed(e),
+                    )
+                    .await?;
+                    match read {
+                        // Drop both guards before waiting for more memory. A pull
+                        // may hold the bytes while waiting for these same paths.
+                        FileRead::Grow { required } => {
+                            if remaining == 0 {
+                                return Err(store.stale());
+                            }
+                            remaining -= 1;
+                            minimum = required;
+                        }
+                        FileRead::Ready(Content { hash, stat }) => {
+                            let event = Event::Write {
+                                hash,
+                                stat,
+                                old_path: p.rename_from.clone(),
+                                during_pull: false,
+                            };
+                            break (p, guard, Some(reservation), event);
+                        }
+                    }
+                }
             }
         };
-        let _guard = request.resolve(&store).await?;
         if p.suppressed(gate) {
             return Ok(p.skipped());
         }
-        let event = match &file {
-            Some(file) => {
-                let Content { hash, stat } = retry(
-                    async || {
-                        check()?;
-                        io.read_file(file).await
-                    },
-                    |e| store.changed(e),
-                )
-                .await?;
-                if p.suppressed(gate) {
-                    return Ok(p.skipped());
-                }
-                Event::Write {
-                    hash,
-                    stat,
-                    old_path: p.rename_from.clone(),
-                    during_pull: false,
-                }
-            }
-            None => Event::Delete { local_only },
-        };
         check()?;
         if !record(&io, &p.path, event, check).await? {
             return Ok(p.skipped());

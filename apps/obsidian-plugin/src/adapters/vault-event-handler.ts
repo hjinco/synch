@@ -68,7 +68,7 @@ export class SyncVaultEventHandler {
     return {
       readBytes: () => this.deps.vaultAdapter.readFile(file),
       get stat() { return file.stat; },
-      currentFile: () => ({ path: file.path, ...file.stat }),
+      currentStat: () => this.deps.vaultAdapter.statFile(file.path),
     };
   }
 

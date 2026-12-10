@@ -1,5 +1,4 @@
 import type { SyncedEntryMetadata } from "../../src/store/entries";
-import type { NativeFileAccess } from "../../src/content/native-files";
 import { SyncCipher } from "../wasm/crypto-fixtures.js";
 import { webCryptoHost } from "../../src/crypto/web-crypto";
 
@@ -37,7 +36,6 @@ export interface SyncCryptoContext {
     encryptedMetadata: string,
     context: SyncMetadataCryptoContext,
   ): Promise<SyncedEntryMetadata>;
-  encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
   encryptBlob(
     plaintext: Uint8Array,
     context: SyncBlobCryptoContext,
@@ -113,11 +111,6 @@ class VaultSyncCryptoContext implements SyncCryptoContext {
     { entryId, revision, op, blobId }: SyncMetadataCryptoContext,
   ): Promise<SyncedEntryMetadata> {
     return await this.cipher().decryptMetadata(encryptedMetadata, entryId, revision, op, blobId);
-  }
-
-  /** One v2 authentication tag covers the entire file, including across read boundaries. */
-  async encryptFile(host: NativeFileAccess, path: string, size: number, context: SyncBlobCryptoContext) {
-    return this.cipher().encryptFile(host, path, size, context.blobId);
   }
 
   async encryptBlob(

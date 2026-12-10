@@ -1,7 +1,6 @@
 import { createSyncAccess } from "@synch/sync-client/access";
 import type { Plugin } from "obsidian";
 
-import { desktopFiles } from "./native-files";
 import { getSyncMemoryBudget } from "./device-memory";
 import { defaultHttpClient } from "./http";
 import {
@@ -15,7 +14,6 @@ import { ObsidianSyncChangeSource } from "./change-source";
 
 export type ObsidianSyncRuntimeDeps = Omit<
   SyncRuntimeDeps,
-  | "nativeFiles"
   | "vaultAdapter"
   | "vaultConfigSource"
   | "authorizedRequests"
@@ -43,7 +41,6 @@ export function createObsidianSyncRuntime(
 
   return new SyncRuntime({
     ...runtime,
-    nativeFiles: desktopFiles(plugin),
     maxBytesInFlight: deps.maxBytesInFlight ?? getSyncMemoryBudget(),
     vaultAdapter,
     vaultConfigSource,

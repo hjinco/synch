@@ -52,16 +52,16 @@ impl Events for Watch<'_> {
     }
 }
 impl Observer for Watch<'_> {
-    type FileRead = ();
-    async fn reserve(&self) -> Result<()> {
+    type Reservation = ();
+    async fn reserve(&self, _: f64) -> Result<()> {
         Ok(())
     }
-    async fn read_file(&self, _: &()) -> Result<events::Content> {
+    async fn read_file(&self, _: &()) -> Result<events::FileRead> {
         self.disk.event_read.wait().await;
-        Ok(events::Content {
+        Ok(events::FileRead::Ready(events::Content {
             hash: disk::hash(&self.disk.writer.files.borrow()[self.path]),
             stat: self.disk.stat_for(self.path),
-        })
+        }))
     }
 }
 impl Device {

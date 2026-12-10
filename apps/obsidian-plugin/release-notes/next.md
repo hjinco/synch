@@ -4,6 +4,7 @@
 
 ## Changed
 
+- On desktop, Synch now reads large attachments through Obsidian. This can use more memory because Obsidian reads the whole file at once.
 - Synch now uses the same Unicode rules on every device when checking whether two file or folder names refer to the same path.
 - When you close the plugin, Synch cancels queued file transfers immediately and waits for transfers already in progress.
 - Synch rejects paths with malformed Unicode so they cannot be mistaken for a different file.
@@ -13,6 +14,8 @@
 
 ## Fixed
 
+- Synch checks for local file changes while hashing a download’s destination before overwriting it.
+- If a queued file grows, Synch checks its memory budget again before reading it.
 - Stopping sync during a periodic scan now prevents that scan from starting another transfer.
 - Switching vaults clears the previous vault’s active transfers from progress tracking and discards late lookups for file paths, file IDs, the vault ID and pending changes.
 - If you switch vaults or change file selection while Synch reads a local edit, Synch skips the outdated result. The next scan picks up changes still on disk.

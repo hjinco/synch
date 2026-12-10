@@ -10,7 +10,7 @@ function options(info?: DomElementInfo | string): DomElementInfo {
 }
 
 // Implement the subset of Obsidian's DOM helpers used by the plugin UI tests.
-const createElement: typeof createEl = (tag, info, callback) => {
+const createTestElement: typeof createEl = (tag, info, callback) => {
   const { parent, prepend, cls, text, attr, title, type, value, placeholder, href } = options(info);
   const element = htmlElement(parent?.ownerDocument ?? document, tag);
   if (cls) element.className = Array.isArray(cls) ? cls.join(" ") : cls;
@@ -24,13 +24,13 @@ const createElement: typeof createEl = (tag, info, callback) => {
 };
 
 export function installObsidianDom(): void {
-  Object.assign(window, { createEl: createElement });
+  Object.assign(window, { createEl: createTestElement });
   Object.assign(Node.prototype, {
     createEl(this: Node, tag, info, callback) {
-      return createElement(tag, { ...options(info), parent: this }, callback);
+      return createTestElement(tag, { ...options(info), parent: this }, callback);
     },
     createSpan(this: Node, info, callback) {
-      return this.createEl("span", info, callback);
+      return createTestElement("span", { ...options(info), parent: this }, callback);
     },
     empty(this: Node) {
       while (this.firstChild) this.removeChild(this.firstChild);

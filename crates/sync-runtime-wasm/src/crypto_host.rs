@@ -1,6 +1,6 @@
-use js_sys::{Error, Object, Promise, Reflect, Uint8Array};
+use js_sys::{Error, Promise, Uint8Array};
 use sync_platform::{AES_GCM_NONCE_BYTES, Bytes, Crypto};
-use sync_runtime::crypto::{self, BLOB_USAGE};
+use sync_runtime::crypto;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -9,15 +9,6 @@ extern "C" {
     #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('../../src/crypto/web-crypto').CryptoHost")]
     pub type CryptoHost;
-    #[wasm_bindgen(method, catch, js_name = sealFile)]
-    fn js_seal_file(
-        this: &CryptoHost,
-        secret: &JsValue,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        frame: JsValue,
-    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = deriveAesKey)]
     fn js_derive_aes_key(
         this: &CryptoHost,
@@ -79,37 +70,6 @@ async fn bytes(promise: Result<Promise, JsValue>) -> Result<JsBytes, JsValue> {
         .map_err(|_| Error::new("Crypto host returned invalid bytes").into())
 }
 
-impl crypto::StreamCrypto for CryptoHost {
-    type Reader = JsValue;
-    async fn seal_file(
-        &self,
-        secret: &JsValue,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        frame: crypto::BlobFrame,
-    ) -> Result<(String, JsBytes), JsValue> {
-        let frame = object(&[
-            ("header", array(&frame.header).into()),
-            ("nonce", array(&frame.nonce()).into()),
-            ("aad", array(&frame.aad).into()),
-            ("info", BLOB_USAGE.into()),
-            ("outputSize", encrypted_blob_size(size).into()),
-        ])?;
-        let sealed = JsFuture::from(self.js_seal_file(secret, reader, path, size, frame)?).await?;
-        Ok((
-            Reflect::get(&sealed, &"hash".into())?
-                .as_string()
-                .ok_or_else(|| Error::new("Expected a file hash"))?,
-            JsBytes(
-                Reflect::get(&sealed, &"encryptedBytes".into())?
-                    .dyn_into()
-                    .map_err(|_| Error::new("Expected file bytes"))?,
-            ),
-        ))
-    }
-}
-
 impl Crypto for CryptoHost {
     type Error = JsValue;
     type Bytes = JsBytes;
@@ -157,17 +117,4 @@ pub fn error(error: crypto::Error<JsValue>) -> JsValue {
         crypto::Error::Host(error) => error,
         crypto::Error::Format(message) => Error::new(&message).into(),
     }
-}
-
-pub fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
-    let object = Object::new();
-    for (name, value) in fields {
-        Reflect::set(&object, &(*name).into(), value)?;
-    }
-    Ok(object.into())
-}
-
-/// Exact v2 envelope size. Sizes are JavaScript numbers, which exceed `usize` here.
-pub fn encrypted_blob_size(plaintext: f64) -> f64 {
-    plaintext + crypto::encrypted_blob_size(0) as f64
 }

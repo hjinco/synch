@@ -11,6 +11,10 @@ export class FilesystemVault implements SyncVaultAdapter {
     return result;
   }
   async readBytes(path: string) { return new Uint8Array(await readFile(this.path(path))); }
+  async statFile(path: string) {
+    const info = await stat(this.path(path));
+    return { size: info.size, mtime: info.mtimeMs, ctime: info.ctimeMs };
+  }
   async getFileSize(path: string) { return (await stat(this.path(path))).size; }
   async exists(path: string) {
     try { await stat(this.path(path)); return true; }

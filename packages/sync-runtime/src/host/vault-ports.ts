@@ -3,6 +3,14 @@ export interface LocalFileStat {
   size: number;
 }
 
+export interface FileSnapshot extends LocalFileStat {
+  ctime?: number;
+}
+
+interface FileStats {
+  statFile?(path: string): Promise<FileSnapshot | null>;
+}
+
 export interface SyncVaultWriter {
   exists(path: string): Promise<boolean>;
   mkdir(path: string): Promise<void>;
@@ -28,7 +36,7 @@ export interface SyncVaultPathAliases {
   areSameFilePaths?(first: string, second: string): Promise<boolean>;
 }
 
-export interface SyncVaultScanner extends SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultScanner extends FileStats, SyncVaultPathExclusions, SyncVaultPathAliases {
   listFiles(): Promise<SyncVaultFile[]>;
   /** Return the spelling stored on disk. Throw if absence or spelling is uncertain. */
   lookupFile?(path: string): Promise<SyncVaultFile | null>;
@@ -36,7 +44,7 @@ export interface SyncVaultScanner extends SyncVaultPathExclusions, SyncVaultPath
   resolvePath?(path: string): Promise<string>;
 }
 
-export interface SyncVaultAccess extends SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
+export interface SyncVaultAccess extends FileStats, SyncVaultWriter, SyncVaultPathExclusions, SyncVaultPathAliases {
   /** Count all siblings, including hidden or excluded files, before renaming a parent. */
   isOnlyChild?(path: string): Promise<boolean>;
   /** Content writes leave either the previous or the complete new file on disk. */

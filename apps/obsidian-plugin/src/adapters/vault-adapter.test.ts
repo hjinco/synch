@@ -73,8 +73,8 @@ describe("ObsidianSyncVaultAdapter", () => {
     vi.spyOn(plugin.app.vault.adapter, "stat")
       .mockResolvedValueOnce({ type: "file", size: 7, mtime: 10, ctime: 1 })
       .mockResolvedValueOnce({ type: "file", size: 7, mtime: 11, ctime: 1 });
-    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10 });
-    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 10, ctime: 1 });
+    expect(await adapter.statFile("note.md")).toEqual({ size: 7, mtime: 11, ctime: 1 });
   });
 
   it("compares the current note inside the host update and preserves newer content", async () => {

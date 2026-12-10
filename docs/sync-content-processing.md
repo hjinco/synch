@@ -43,13 +43,13 @@ WebCrypto implementation otherwise.
 | --- | --- | --- |
 | `hash(bytes)` | Hash bytes that the caller must keep unchanged. | Copies the input before sending it to a worker. It does not create a byte-budget reservation. |
 | `hashAndReturnBytes(bytes)` | Hash bytes while continuing with the same byte buffer. | The browser worker may transfer an exact input buffer and return it with the digest. Callers should use the returned bytes and treat the input as consumed. |
-| `hashFile(path, size, readBytes)` | Compute only a digest. | Uses a reusable 4 MiB buffer for large desktop files and the supplied whole-file reader elsewhere. |
+| `hashFile(size, readBytes)` | Compute only a digest. | Reserves the listed size before calling the supplied reader. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
-Local scans and single-file hashing share the same Rust reader selection.
+Local scans and single-file hashing share the same memory budget.
 Each scan keeps the exact file handle returned by listing or lookup. Event
-recording reserves memory before locking paths, then resolves the live file
-path on each read so queued renames can follow the file. Pull and recovery use
+recording reserves memory before locking paths, then reads the live file
+through the original handle so queued renames can follow the file. Pull and recovery use
 [`read_for_merge`](../crates/sync-platform/src/content.rs) to charge whole-file
 reads against an existing reservation, including growth since the last stat.
 
@@ -92,7 +92,7 @@ the returned `HashedBytes.bytes` value.
 
 [Content size calculations](../crates/sync-runtime/src/crypto.rs)
 keep three byte counts separate. For a 64-byte file with the current v2 envelope,
-the portable reader uses the following values.
+the runtime uses the following values.
 
 | Quantity | Example | Consumer |
 | --- | ---: | --- |
@@ -100,7 +100,6 @@ the portable reader uses the following values.
 | Stored ciphertext length | 97 B | File limit, blocked upload details and server blob accounting |
 | Estimated working memory | 355 B on upload, 291 B on download | Client memory admission |
 
-The native reader has a different memory estimate for the same stored bytes.
 An unknown upload length starts with the minimum envelope reservation. Reading
 the file supplies the actual sizes. A missing download size stays unknown until
 receipt. A known zero-length file still has an authenticated envelope.
@@ -132,10 +131,8 @@ the last consumer finishes.
 
 ### Local reconciliation
 
-Up to eight tasks compare local SHA-256 digests with sync state. Desktop
-filesystem vaults supply native file access to the runtime. Large reads use
-one buffer per task and verify the file's identity after the final read.
-Other hosts use whole-file reads.
+Up to eight tasks compare local SHA-256 digests with sync state. Obsidian reads
+whole files through its vault API on all platforms.
 
 ### Push
 
@@ -146,20 +143,17 @@ staging. A retry verifies the current file even when the server already has
 the ciphertext.
 
 Up to twelve tasks prepare mutations. Each reserves estimated working bytes
-before reading and holds the reservation through commit. Desktop encrypts
-large files into a single v2 request buffer while hashing. The whole-file
-path hashes before encryption. Both require the queued hash to match before
-upload. Only Markdown keeps an encrypted merge base after upload. When a
-reader is waiting for memory, push commits ready files immediately so their
-reservations can be released.
+before reading and holds the reservation through commit. The runtime checks
+the plaintext hash against the queued edit before encryption or reuse of a
+previous upload. Only Markdown keeps an encrypted merge base after upload.
+When a reader is waiting for memory, push commits ready files immediately
+so their reservations can be released.
 
-Rust selects the native reader once per upload attempt and keeps it with
-the reservation. Both upload and journal recovery call the same
-[`Cipher::encrypt_file`](../crates/sync-runtime/src/crypto.rs). Rust prepares
+Upload and journal recovery both use
+[`Cipher::encrypt_blob`](../crates/sync-runtime/src/crypto.rs). Rust prepares
 the v2 header, nonce and authenticated data. The
-[crypto host](../packages/sync-runtime/src/crypto/web-crypto.ts) hashes each
-plaintext chunk and writes ciphertext into one JavaScript buffer. One
-authentication tag covers the entire file.
+[crypto host](../packages/sync-runtime/src/crypto/web-crypto.ts) encrypts the
+file with WebCrypto and appends the ciphertext and tag to the header.
 
 ### Pull
 
@@ -190,7 +184,6 @@ an injected content runtime. This keeps tests
 and explicitly managed hosts able to supply a deterministic hasher or budget
 without creating hidden pools.
 
-If a host injects a runtime, configure native file access on that runtime.
 Each host must preserve digest verification before upload and authenticated
 decryption before applying remote bytes. See [memory safety](sync-memory-safety.md)
 for remaining limits and device verification.
@@ -199,7 +192,7 @@ for remaining limits and device verification.
 
 The behavior is covered by:
 
-- `packages/sync-runtime/tests/host/content/native-files.test.ts`
+- `packages/sync-runtime/tests/compatibility/crypto.test.ts`
 - `packages/sync-runtime/tests/host/content/worker-pool.test.ts`
 - `packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts`
 - `crates/sync-runtime/src/memory/budget_tests.rs`

@@ -1,5 +1,4 @@
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
-export type { NativeFileAccess } from "./content/native-files";
 export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {
   ChangedFile,

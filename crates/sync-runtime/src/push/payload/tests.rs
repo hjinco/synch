@@ -21,7 +21,7 @@ fn upload<'a>(host: &'a Fake, hash: &str, known: Option<f64>, limit: u64) -> Upl
 
 #[test]
 fn a_whole_read_is_verified_before_it_is_encrypted_and_uploaded() {
-    let host = fake(b"hello", false);
+    let host = fake(b"hello");
     let hash = sha(b"hello");
     let up = upload(&host, &hash, Some(5.0), 0);
 
@@ -53,7 +53,7 @@ fn a_whole_read_is_verified_before_it_is_encrypted_and_uploaded() {
 
 #[test]
 fn a_changed_file_reports_its_new_hash_without_encrypting() {
-    let host = fake(b"edited", false);
+    let host = fake(b"edited");
     let up = upload(&host, "stale hash", None, 0);
 
     assert_eq!(
@@ -70,7 +70,7 @@ fn a_changed_file_reports_its_new_hash_without_encrypting() {
 
 #[test]
 fn files_over_the_server_limit_are_reported_after_verification() {
-    let host = fake(b"0123456789", false);
+    let host = fake(b"0123456789");
     let hash = sha(b"0123456789");
     let limit = encrypted_blob_size(9) as u64;
     let up = upload(&host, &hash, None, limit);
@@ -80,42 +80,11 @@ fn files_over_the_server_limit_are_reported_after_verification() {
             stored_bytes: encrypted_blob_size(10) as u64
         })
     );
-
-    let size = crate::memory::FILE_CHUNK_BYTES as usize + 1;
-    let streamed = fake(&vec![0; size], true);
-    let hash = sha(&streamed.file);
-    let up = upload(&streamed, &hash, Some(size as f64), limit);
-    assert_eq!(
-        run(up.verify(true)),
-        Ok(UploadResult::TooLarge {
-            stored_bytes: encrypted_blob_size(size) as u64
-        })
-    );
-    // An oversized file is hashed, never sealed.
-    assert!(streamed.log.borrow().contains(&"hash stream".to_owned()));
-    assert!(!streamed.log.borrow().contains(&"seal stream".to_owned()));
-}
-
-#[test]
-fn large_files_stream_through_one_hash_and_seal_pass() {
-    let size = crate::memory::FILE_CHUNK_BYTES as usize + 1;
-    let host = fake(&vec![0; size], true);
-    let hash = sha(&host.file);
-    let up = upload(&host, &hash, Some(size as f64), 0);
-    assert_eq!(run(up.verify(true)), Ok(UploadResult::Ready));
-    let stored = encrypted_blob_size(size) as f64;
-    assert_eq!(*host.reserved.borrow(), [2.0 * stored + 2.0 * CHUNK]);
-    assert!(host.retained.borrow().is_empty());
-    assert_eq!(
-        *host.log.borrow(),
-        ["begin encrypt", "seal stream", "end encrypt true"]
-    );
-    assert!(up.ciphertext().is_some());
 }
 
 #[test]
 fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
-    let host = fake(b"hello", false);
+    let host = fake(b"hello");
     let hash = sha(b"hello");
     (&host).retry_cache().put(
         "vault",
@@ -144,7 +113,7 @@ fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
 
 #[test]
 fn rejected_uploads_map_to_quota_and_size_results() {
-    let host = fake(b"hello", false);
+    let host = fake(b"hello");
     let hash = sha(b"hello");
     let up = upload(&host, &hash, None, 0);
     assert_eq!(
@@ -164,18 +133,14 @@ fn rejected_uploads_map_to_quota_and_size_results() {
 }
 
 #[test]
-fn sizes_count_past_4_gib_and_change_only_working_memory_between_readers() {
+fn sizes_count_past_4_gib() {
     let large = sizes(2f64.powi(32) + 17.0);
     assert_eq!(
         large.stored_bytes,
         (1 << 32) + 17 + encrypted_blob_size(0) as u64
     );
     let stored = large.stored_bytes as f64;
-    assert_eq!(
-        working_bytes(&large, false),
-        large.plaintext_bytes + 3.0 * stored
-    );
-    assert_eq!(working_bytes(&large, true), 2.0 * stored + 2.0 * CHUNK);
+    assert_eq!(working_bytes(&large), large.plaintext_bytes + 3.0 * stored);
     for plaintext in [0usize, 1, 64] {
         assert_eq!(
             sizes(plaintext as f64).stored_bytes,
@@ -200,7 +165,7 @@ fn upload_rejections_distinguish_quota_from_file_size_only_for_413() {
 
 #[test]
 fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
-    let host = fake(b"note", false);
+    let host = fake(b"note");
     let uploads = crate::push::uploads::Uploads::default();
     let stage = || {
         let up = upload(&host, &sha(b"note"), None, 0);
@@ -225,7 +190,7 @@ fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
 
 #[test]
 fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
-    let host = fake(b"note", false);
+    let host = fake(b"note");
     let hash = sha(b"note");
     for retain in [false, true] {
         let uploads = crate::push::uploads::Uploads::default();
@@ -237,7 +202,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
         assert_eq!(up.ciphertext().is_some(), retain);
         up.release();
     }
-    let edited = fake(b"edit", false);
+    let edited = fake(b"edit");
     let up = upload(&edited, &hash, None, 0);
     let uploads = crate::push::uploads::Uploads::default();
     assert_eq!(
@@ -253,7 +218,7 @@ fn a_committed_rename_checks_the_live_file_even_with_a_fresh_upload_cache() {
 
 #[test]
 fn staged_retries_check_the_current_encrypted_size_limit() {
-    let host = fake(b"body", false);
+    let host = fake(b"body");
     let uploads = crate::push::uploads::Uploads::default();
     let size = encrypted_blob_size(4) as u64;
     let stage = |limit| {

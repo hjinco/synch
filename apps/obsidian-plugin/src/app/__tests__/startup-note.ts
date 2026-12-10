@@ -22,6 +22,9 @@ export async function seedStartupNote(plugin: Plugin, store: SyncStore, vaultKey
     readBinary: (current: TFile) => vault.adapter.readBinary(current.path),
   });
 
+  const stat = vault.adapter.stat.bind(vault.adapter);
+  vi.spyOn(vault.adapter, "stat").mockImplementation(async path =>
+    path === file.path ? { type: "file", ...file.stat } : stat(path));
   await vault.adapter.write(file.path, "seed");
   const bytes = new Uint8Array(await vault.readBinary(file));
   const entry = {

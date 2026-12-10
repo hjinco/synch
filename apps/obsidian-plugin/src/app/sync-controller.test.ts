@@ -147,6 +147,11 @@ describe("SyncController", () => {
     const vault = new InMemoryVaultAdapter();
     const rules: SyncFileRules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: [] };
     const controller = createController({ plugin, getSyncFileRules: () => rules });
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "statFile").mockImplementation(async path => {
+      const file = (await vault.listFiles()).find(file => file.path === path);
+      if (!file) throw new Error("Missing test file");
+      return { size: file.size, mtime: file.mtime, ctime: 1 };
+    });
     vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockImplementation(async () =>
       (await vault.listFiles()).filter(file => controller.shouldSyncPath(file.path)));
     await controller.initializeStore("vault-1", new AbortController().signal);

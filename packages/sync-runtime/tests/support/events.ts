@@ -30,10 +30,11 @@ export function testEvents(deps: LocalEventDeps) {
     await attachTestStore(ops, deps.getSyncStore());
     return await handleLocalChange(event) === "queued";
   };
-  function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {
-    return { readBytes: typeof content === "function" ? content : async () => content, stat: stat ?? undefined, currentFile };
+  function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null): ChangedFile {
+    return { readBytes: typeof content === "function" ? content : async () => content, stat: stat ?? undefined };
   }
   return {
+    send,
     delete: (path: string) => send({ operation: "delete", path }),
     edit: (path: string, ...args: Parameters<typeof file>) => send({ operation: "modify", path, file: file(...args) }),
     rename: (oldPath: string, path: string, ...args: Parameters<typeof file>) =>

@@ -28,6 +28,9 @@ it.each([
   Object.assign(plugin.app, {
     vault: {
       configDir: ".obsidian",
+      adapter: {
+        stat: async (path: string) => noteExists && path === note.path ? { type: "file", ctime: 1, ...note.stat } : null,
+      },
       getFiles: () => noteExists ? [note] : [],
       readBinary: async () => Uint8Array.of(7).buffer,
     },

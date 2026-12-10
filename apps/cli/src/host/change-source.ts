@@ -164,7 +164,11 @@ export class NodeFsChangeSource implements SyncChangeSource {
     const syncable = vaultAdapter.isSyncablePath(relativePath) || this.deps.isSyncableConfigPath?.(relativePath);
     const stat = await vaultAdapter.statFile(relativePath);
     if (!syncable) return null;
-    if (stat) return { stat, readBytes: () => vaultAdapter.readBytes(relativePath) };
+    if (stat) return {
+      stat,
+      currentStat: () => vaultAdapter.statFile(relativePath),
+      readBytes: () => vaultAdapter.readBytes(relativePath),
+    };
     // Directories have their own child events.
     return await vaultAdapter.exists(relativePath) ? null : "missing";
   }

@@ -520,7 +520,7 @@ fn changed_content_is_requeued_with_its_actual_size_before_blocking() {
     for body in [b"other".as_slice(), b"longer replacement"] {
         let v = Vault::pending();
         let file = input(Operation::Upsert);
-        let host = fake(body, false);
+        let host = fake(body);
         let size = payload::sizes(body.len() as f64).stored_bytes;
         let limit = size - 1;
         let request = payload::Request {

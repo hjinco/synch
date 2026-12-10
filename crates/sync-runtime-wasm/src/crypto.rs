@@ -38,18 +38,6 @@ pub(crate) fn open_cipher(source: &impl AsRef<KeySource>) -> Result<SyncCipher, 
 }
 
 impl SyncCipher {
-    pub(crate) async fn seal_file(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, JsBytes), JsValue> {
-        self.0
-            .encrypt_file(reader, path, size, blob_id)
-            .await
-            .map_err(error)
-    }
     pub(crate) fn inner(&self) -> &Cipher<CryptoHost> {
         &self.0
     }

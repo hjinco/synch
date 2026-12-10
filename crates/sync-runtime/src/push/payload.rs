@@ -20,15 +20,6 @@ pub trait Host: sync_platform::Content {
 
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
 
-    /// Hashes and encrypts a streamed file in one pass.
-    async fn seal_stream(
-        &self,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, Self::Bytes), Self::Error>;
-
     fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
     /// Uploads the ciphertext of the file at `path`.
     async fn upload(
@@ -70,16 +61,9 @@ pub fn sizes(plaintext_bytes: f64) -> Sizes {
     }
 }
 
-/// Working memory for one upload. Both paths allow for an HTTP body copy.
-/// Streaming holds two chunk buffers. A whole read can hold the input,
-/// ciphertext and envelope together.
-fn working_bytes(sizes: &Sizes, streaming: bool) -> f64 {
-    let stored = sizes.stored_bytes as f64;
-    if streaming {
-        2.0 * stored + 2.0 * f64::from(crate::memory::FILE_CHUNK_BYTES)
-    } else {
-        sizes.plaintext_bytes + 3.0 * stored
-    }
+/// Allow for plaintext, ciphertext, the envelope and an HTTP body copy.
+fn working_bytes(sizes: &Sizes) -> f64 {
+    sizes.plaintext_bytes + 3.0 * sizes.stored_bytes as f64
 }
 
 fn oversized(sizes: &Sizes, limit: u64) -> Option<UploadResult> {
@@ -107,7 +91,6 @@ pub struct Upload<H: Host> {
     hash: String,
     metadata: String,
     limit: u64,
-    stream: Option<(H::Reader, Sizes)>,
     reservation: H::Reservation,
     pub transfer: H::Transfer,
     bytes: RefCell<Option<H::Bytes>>,
@@ -119,12 +102,7 @@ impl<H: Host> Upload<H> {
         request: Request<'_>,
         transfer: H::Transfer,
     ) -> Result<Self, H::Error> {
-        let known = request.plaintext_bytes.map(sizes);
-        let stream = match &known {
-            Some(sizes) => crate::local::read::open_stream(&host, sizes.plaintext_bytes).await?,
-            None => None,
-        };
-        let estimate = working_bytes(known.as_ref().unwrap_or(&sizes(0.0)), stream.is_some());
+        let estimate = working_bytes(&sizes(request.plaintext_bytes.unwrap_or_default()));
         let reservation = host.reserve(estimate).await?;
         Ok(Self {
             host,
@@ -133,7 +111,6 @@ impl<H: Host> Upload<H> {
             hash: request.hash.into(),
             metadata: request.metadata.into(),
             limit: request.limit,
-            stream: stream.zip(known),
             reservation,
             transfer,
             bytes: RefCell::default(),
@@ -175,36 +152,6 @@ impl<H: Host> Upload<H> {
             self.blob_id.as_str(),
             self.hash.as_str(),
         );
-        if let Some((reader, sizes)) = &self.stream {
-            let too_large = oversized(sizes, self.limit);
-            let size = sizes.plaintext_bytes;
-            if encrypt && too_large.is_none() {
-                let (hash, sealed) = self
-                    .stage(
-                        "encrypt",
-                        async || host.seal_stream(reader, path, size, blob).await,
-                        |_| true,
-                    )
-                    .await?;
-                if hash != expected {
-                    return Ok(Self::changed(hash, sizes.clone()));
-                }
-                *self.bytes.borrow_mut() = Some(sealed);
-                return Ok(UploadResult::Ready);
-            }
-            let hash = self
-                .stage(
-                    "verify",
-                    async || host.hash_stream(reader, path, size).await,
-                    |h| h == expected,
-                )
-                .await?;
-            if hash != expected {
-                return Ok(Self::changed(hash, sizes.clone()));
-            }
-            // Without encryption, any retained ciphertext is the upload.
-            return Ok(too_large.unwrap_or(UploadResult::Ready));
-        }
         let (bytes, sizes) = self
             .stage(
                 "read",
@@ -212,7 +159,7 @@ impl<H: Host> Upload<H> {
                     let bytes = host.read(path).await?;
                     let sizes = sizes(bytes.len() as f64);
                     host.observe(&self.transfer, sizes.plaintext_bytes);
-                    host.retain(&self.reservation, working_bytes(&sizes, false))?;
+                    host.retain(&self.reservation, working_bytes(&sizes))?;
                     Ok((bytes, sizes))
                 },
                 |_| true,
