@@ -57,7 +57,7 @@ if ! command -v pnpm >/dev/null 2>&1; then
 	if command -v corepack >/dev/null 2>&1 && corepack enable 2>/dev/null; then
 		:
 	else
-		npm install -g pnpm@10.33.0
+		npm install -g "$(node -p 'require(process.argv[1]).packageManager' "$REPO_ROOT/package.json")"
 	fi
 fi
 command -v pnpm >/dev/null 2>&1 || die "pnpm still not on PATH after install"
@@ -80,7 +80,8 @@ fi
 
 log "Installing dependencies and building the Node artifact"
 cd "$INSTALL_DIR"
-pnpm install --frozen-lockfile --filter @synch/api...
+# The workspace build regenerates the standalone browser crypto bundle.
+pnpm install --frozen-lockfile --filter @synch/api... --filter @synch/vault-crypto...
 pnpm -C apps/api build:node
 CI=true pnpm install --frozen-lockfile --filter @synch/api... --prod --offline
 

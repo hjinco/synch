@@ -56,12 +56,26 @@ Run `pnpm lint:obsidian` to apply the full recommended preset from
 `pnpm lint:all` for both checks. CI runs Oxlint on every pull request
 and ESLint on changes that affect the plugin.
 
+## Type checking
+
+Run `pnpm typecheck` to check every package with the native TypeScript 7 compiler.
+The API and sync test kit still use the TypeScript 5 compiler API to inspect
+source files. The Obsidian ESLint parser also requires TypeScript 5. In packages
+where that version provides the local `tsc`, the check scripts invoke the
+workspace compiler directly.
+
 ## API lockfile
+
+Change API dependencies from the repository root with `pnpm --filter @synch/api add`
+or by editing `apps/api/package.json`. Running an install inside `apps/api` uses
+the standalone template's build permissions and lockfile.
 
 After changing API dependencies, run `pnpm install` at the workspace root,
 then `pnpm sync:api-lockfile`. The standalone lockfile in `apps/api` keeps
 the versions selected by the workspace for the API, including its build and
-test tools. The sync command reads the root lockfile without installing packages.
+test tools. When upgrading pnpm, update `packageManager` in both manifests.
+The sync command copies the pinned package manager and its platform binaries
+from the root lockfile without installing packages.
 Run `pnpm check:api-lockfile` to verify the result without changing it.
 
 ## Build the sync runtime

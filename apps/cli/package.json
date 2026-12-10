@@ -12,10 +12,10 @@
   },
   "scripts": {
     "dev": "node ../../scripts/build-sync-wasm.mjs && tsx src/main.ts",
-    "build": "node ../../scripts/build-sync-wasm.mjs && tsgo --noEmit --skipLibCheck && node esbuild.config.mjs",
+    "build": "node ../../scripts/build-sync-wasm.mjs && tsc --noEmit --skipLibCheck && node esbuild.config.mjs",
     "test": "vitest --config vitest.config.mts",
-    "typecheck": "tsgo --noEmit --skipLibCheck && pnpm run typecheck:tests",
-    "typecheck:tests": "tsgo --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit --skipLibCheck && pnpm run typecheck:tests",
+    "typecheck:tests": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "@synch/sync-client": "workspace:*",
@@ -24,8 +24,8 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "esbuild": "^0.25.0",
-    "tsx": "^4.21.0",
-    "vitest": "^4.1.4"
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "vitest": "^5.1.2"
   }
 }

@@ -45,7 +45,7 @@ function jsonResponse(body: unknown, status = 200): Response {
  * every other URL (including the request the test itself is driving) falls
  * through to the real `fetch`. This works because `@better-fetch/fetch` and
  * `jose`'s `fetchJwks`/`createRemoteJWKSet` both resolve `globalThis.fetch`
- * per call, and `@cloudflare/vitest-pool-workers`'s `main` worker shares the
+ * per call, and `@cloudflare/vitest-plugin`'s `main` worker shares the
  * isolate with the test file - no `vitest.config.mts` change is needed.
  *
  * Restores the original `fetch` in `onTestFinished`, per test rather than a

@@ -1,1 +1,1 @@
-import "@cloudflare/vitest-pool-workers/types";
+import "@cloudflare/vitest-plugin/types";

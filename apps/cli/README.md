@@ -70,6 +70,6 @@ operations; descriptor-relative OS APIs would be needed for that guarantee.
 ```sh
 pnpm -C apps/cli dev -- status       # run from sources via tsx
 pnpm -C apps/cli test                # vitest
-pnpm -C apps/cli typecheck           # tsgo
+pnpm -C apps/cli typecheck           # tsc
 pnpm -C apps/cli build               # bundle to dist/synch.js
 ```

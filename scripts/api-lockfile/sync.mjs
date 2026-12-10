@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWantedLockfile, writeWantedLockfile } from "@pnpm/lockfile.fs";
+import { readEnvLockfile, readWantedLockfile, writeEnvLockfile, writeWantedLockfile } from "@pnpm/lockfile.fs";
 import { pruneSharedLockfile } from "@pnpm/lockfile.pruner";
 
 const apiPath = "apps/api";
@@ -27,6 +27,13 @@ function importerEntries(manifest) {
 export async function syncApiLockfile(root, checkOnly = false) {
 	const apiDir = join(root, apiPath);
 	const manifest = JSON.parse(readFileSync(join(apiDir, "package.json"), "utf8"));
+	// pnpm 12 locks the package manager separately from application dependencies.
+	const environment = await readEnvLockfile(root);
+	const manager = environment?.importers["."].packageManagerDependencies?.pnpm;
+	if (!manager || manifest.packageManager !== `pnpm@${manager.specifier}`) {
+		throw new Error("Align apps/api packageManager with the workspace and run pnpm install.");
+	}
+
 	const lock = await readWantedLockfile(root, { ignoreIncompatible: false, wantedVersions: ["9.0"] });
 	const api = lock?.importers[apiPath];
 	if (!api) throw new Error("Missing apps/api in pnpm-lock.yaml. Run pnpm install.");
@@ -60,15 +67,20 @@ export async function syncApiLockfile(root, checkOnly = false) {
 		warn(message) { throw new Error(message); },
 	});
 
+	async function writeStandalone(dir) {
+		await writeEnvLockfile(dir, environment);
+		await writeWantedLockfile(dir, standalone);
+	}
+
 	if (!checkOnly) {
-		await writeWantedLockfile(apiDir, standalone);
+		await writeStandalone(apiDir);
 		return;
 	}
 
 	// Compare pnpm's canonical output without touching the checked-in file.
 	const temp = mkdtempSync(join(tmpdir(), "synch-api-lockfile-"));
 	try {
-		await writeWantedLockfile(temp, standalone);
+		await writeStandalone(temp);
 		const current = join(apiDir, "pnpm-lock.yaml");
 		const expected = readFileSync(join(temp, "pnpm-lock.yaml"));
 		if (!existsSync(current) || !expected.equals(readFileSync(current))) {

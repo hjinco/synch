@@ -9,7 +9,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit"
   },
   "devDependencies": {
     "@synch/sync-client": "workspace:*",
@@ -19,7 +19,7 @@
     "@types/node": "^25.6.0",
     "@types/ws": "^8.18.1",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.4",
+    "vitest": "^5.1.2",
     "ws": "^8.20.0"
   }
 }

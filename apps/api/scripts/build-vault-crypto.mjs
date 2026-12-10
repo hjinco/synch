@@ -9,7 +9,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import ts from "typescript";
+import ts from "typescript-legacy";
 
 const projectDir = fileURLToPath(new URL("../", import.meta.url));
 const sourceDir = path.resolve(projectDir, "../../packages/vault-crypto/src");

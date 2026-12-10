@@ -2,7 +2,7 @@
 	"name": "@synch/api",
 	"version": "0.0.0",
 	"private": true,
-	"packageManager": "pnpm@10.33.0",
+	"packageManager": "pnpm@12.28.0",
 	"scripts": {
 		"build:node": "pnpm run build:public && node ./scripts/build-node.mjs",
 		"build:public": "node ./scripts/build-public.mjs",
@@ -26,17 +26,17 @@
 		"test:unit": "pnpm run build:public && vitest run --config ./vitest.unit.config.mts --exclude test/self-host/**/*.test.ts",
 		"test:e2e:node": "pnpm run build:public && vitest run --config ./vitest.unit.config.mts test/self-host",
 		"cf-typegen": "wrangler types",
-		"typecheck": "pnpm run cf-typegen && tsgo --noEmit && pnpm run typecheck:web",
+		"typecheck": "pnpm run cf-typegen && tsc --noEmit && pnpm run typecheck:web",
 		"start:node": "node dist/server.mjs",
 		"start": "pnpm run start:node",
 		"dev:web": "vite --config vite.config.mts",
-		"typecheck:web": "tsgo --noEmit -p web/tsconfig.json",
+		"typecheck:web": "tsc --noEmit -p web/tsconfig.json",
 		"test:web": "vitest run --config vitest.web.config.mts",
 		"dev:web:api": "wrangler dev --env managed --var DEV_MODE:true --var BETTER_AUTH_URL:http://127.0.0.1:5173",
 		"check:vault-crypto": "node ./scripts/build-vault-crypto.mjs --check",
 		"storybook": "storybook dev -p 6006 --no-open --disable-telemetry",
 		"build:storybook": "storybook build --disable-telemetry",
-		"typecheck:storybook": "tsgo --noEmit -p .storybook/tsconfig.json"
+		"typecheck:storybook": "tsc --noEmit -p .storybook/tsconfig.json"
 	},
 	"cloudflare": {
 		"bindings": {
@@ -74,7 +74,7 @@
 	},
 	"devDependencies": {
 		"@base-ui/react": "^1.9.0",
-		"@cloudflare/vitest-pool-workers": "^0.14.6",
+		"@cloudflare/vitest-plugin": "^1.11.1",
 		"@fontsource-variable/inter": "^5.3.0",
 		"@storybook/react-vite": "10.6.0",
 		"@tailwindcss/vite": "^4.3.5",
@@ -87,7 +87,6 @@
 		"@types/react": "^19.3.0",
 		"@types/react-dom": "^19.3.0",
 		"@types/ws": "^8.18.1",
-		"@typescript/native-preview": "^7.0.0-dev.20260423.1",
 		"@untitledui/icons": "^0.0.23",
 		"@vitejs/plugin-react": "^6.1.1",
 		"class-variance-authority": "^0.7.1",
@@ -105,11 +104,12 @@
 		"storybook": "10.6.0",
 		"tailwind-merge": "^3.7.2",
 		"tailwindcss": "^4.3.5",
-		"tsx": "^4.21.0",
-		"typescript": "^5.9.3",
-		"vite": "^8.1.5",
-		"vitest": "^4.1.4",
-		"wrangler": "^4.82.2"
+		"tsx": "^4.23.15",
+		"typescript": "7.0.2",
+		"typescript-legacy": "npm:typescript@5.9.3",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2",
+		"wrangler": "^4.172.1"
 	},
 	"dependencies": {
 		"@better-auth/drizzle-adapter": "1.7.1",

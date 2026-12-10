@@ -10,6 +10,7 @@ export async function unwrapRemoteVaultKey(
     return await unwrapRemoteVaultKeyWithPassword(password, envelope, binding);
   } catch (error) {
     if (error instanceof DOMException && error.name === "OperationError") {
+      // eslint-disable-next-line preserve-caught-error -- Keep the Web Crypto error out of user-facing diagnostics.
       throw new Error("Unable to unlock vault. Check the password and try again.");
     }
 

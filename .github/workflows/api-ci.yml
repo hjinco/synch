@@ -51,8 +51,6 @@ jobs:
           fetch-depth: 0
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.33.0
 
       - id: affected
         uses: ./.github/actions/detect-affected
@@ -69,8 +67,6 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.33.0
 
       - uses: actions/setup-node@v6
         with:
@@ -102,8 +98,6 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.33.0
 
       - uses: actions/setup-node@v6
         with:
@@ -123,8 +117,6 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.33.0
 
       - uses: actions/setup-node@v6
         with:
@@ -151,8 +143,6 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 10.33.0
 
       - uses: actions/setup-node@v6
         with:

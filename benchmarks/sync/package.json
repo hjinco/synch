@@ -6,7 +6,7 @@
     "bench": "tsx src/cli.ts",
     "compare": "tsx src/compare.ts",
     "test": "vitest run",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsc --noEmit",
     "test:lifecycle": "vitest run --config vitest.integration.config.ts"
   },
   "devDependencies": {
@@ -15,10 +15,9 @@
     "@synch/vault-crypto": "workspace:*",
     "@types/node": "^25.6.0",
     "@types/ws": "^8.18.1",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.4",
+    "vitest": "^5.1.2",
     "ws": "^8.20.0",
     "@synch/sync-testkit": "workspace:*",
-    "tsx": "^4.21.0"
+    "tsx": "^4.23.15"
   }
 }
