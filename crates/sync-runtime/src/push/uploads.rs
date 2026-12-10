@@ -6,10 +6,10 @@ use std::{cell::RefCell, collections::HashSet};
 #[allow(async_fn_in_trait)]
 pub trait Transfer {
     type Error;
-    fn cached(&self) -> Result<bool, Self::Error>;
+    fn cached(&self, vault: &str) -> bool;
     async fn verify(&self, encrypt: bool) -> Result<UploadResult, Self::Error>;
     async fn upload(&self) -> Result<UploadResult, Self::Error>;
-    fn finish(&self, retain: bool) -> Result<(), Self::Error>;
+    fn finish(&self, vault: &str, retain: bool);
 }
 
 #[derive(Default)]
@@ -30,7 +30,7 @@ impl Uploads {
     ) -> Result<UploadResult, T::Error> {
         let key = (vault.to_owned(), blob.to_owned());
         let uploaded = || reuse_base || self.0.borrow().contains(&key);
-        let encrypt = !uploaded() || (retain && !transfer.cached()?);
+        let encrypt = !uploaded() || (retain && !transfer.cached(vault));
         // Even a cache hit must read and verify the live file before commit.
         match transfer.verify(encrypt).await? {
             UploadResult::Ready => (),
@@ -44,7 +44,7 @@ impl Uploads {
                 other => return Ok(other),
             }
         }
-        transfer.finish(retain)?;
+        transfer.finish(vault, retain);
         Ok(UploadResult::Ready)
     }
 }
@@ -65,8 +65,8 @@ mod tests {
     }
     impl Transfer for File {
         type Error = ();
-        fn cached(&self) -> Result<bool, ()> {
-            Ok(self.cached.get())
+        fn cached(&self, _: &str) -> bool {
+            self.cached.get()
         }
         async fn verify(&self, encrypt: bool) -> Result<UploadResult, ()> {
             self.verified.set(self.verified.get() + 1);
@@ -91,9 +91,8 @@ mod tests {
             }
             Ok(UploadResult::Ready)
         }
-        fn finish(&self, retain: bool) -> Result<(), ()> {
+        fn finish(&self, _: &str, retain: bool) {
             self.cached.set(retain);
-            Ok(())
         }
     }
 

@@ -155,10 +155,10 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
 | Watcher and scan metadata, file stats and deletions | [Scan round trips](../../crates/sync-runtime/src/test_support/sync/roundtrip/scan.rs) |
 | Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
-| Memory pressure, concurrent transfers and journal admission | [Shared byte budget](../../crates/sync-runtime/src/test_support/sync/roundtrip/memory.rs) |
-| Restarting a paged download after a write failure | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
+| Memory pressure, retry cache eviction and journal admission | [Shared byte budget](../../crates/sync-runtime/src/test_support/sync/roundtrip/memory.rs) |
+| Paged download recovery, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
-| Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
+| Missing blobs, partial batch acceptance and edits during retries | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
 | Queued history, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
 | File events during scans and flushes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |
@@ -169,7 +169,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | History authentication, pagination and preview formats | [History service](../../crates/sync-runtime/src/history/tests.rs) and [encrypted versions](../../crates/sync-runtime/src/history/tests/encrypted.rs) |
 | Settings restored after a canceled deletion, a rule change or a restart | [Config recovery](../../crates/sync-runtime/src/test_support/sync/roundtrip/config.rs) |
 | Changes to file rules during a transfer | [File selection](../../crates/sync-runtime/src/test_support/sync/roundtrip/selection.rs) |
-| Rename and delete ordering | [Watcher events](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
+| Binary attachments, rename and delete ordering | [Watcher events](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Conflict names and concurrent writes to the same path | [Scripted pull pages](../../crates/sync-runtime/src/test_support/sync/paths.rs) |
 
 In Rust, advance timers and call `finish_connection` explicitly to control when

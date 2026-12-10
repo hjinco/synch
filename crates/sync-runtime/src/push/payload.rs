@@ -39,9 +39,7 @@ pub trait Host: sync_platform::Content {
         transfer: &Self::Transfer,
     ) -> Result<Uploaded, Self::Error>;
 
-    /// Ciphertext a failed commit left behind for this blob and metadata.
-    fn retained(&self, blob_id: &str, metadata: &str) -> Option<Self::Bytes>;
-    fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &Self::Bytes);
+    fn retry_cache(&self) -> &crate::memory::RetryCache<Self::Bytes, Self::Error>;
 }
 
 /// The server's answer to one blob upload.
@@ -261,11 +259,14 @@ fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
 
 impl<H: Host> Transfer for Upload<H> {
     type Error = H::Error;
-    fn cached(&self) -> Result<bool, H::Error> {
-        let retained = self.host.retained(&self.blob_id, &self.metadata);
+    fn cached(&self, vault: &str) -> bool {
+        let retained = self
+            .host
+            .retry_cache()
+            .get(vault, &self.blob_id, &self.metadata);
         let found = retained.is_some();
         *self.bytes.borrow_mut() = retained;
-        Ok(found)
+        found
     }
     async fn verify(&self, encrypt: bool) -> Result<UploadResult, H::Error> {
         self.prepare(encrypt).await
@@ -290,14 +291,15 @@ impl<H: Host> Transfer for Upload<H> {
             },
         )
     }
-    fn finish(&self, retain: bool) -> Result<(), H::Error> {
+    fn finish(&self, vault: &str, retain: bool) {
         if !retain {
             self.bytes.borrow_mut().take();
         }
         if let Some(bytes) = self.bytes.borrow().as_ref() {
-            self.host.retain_blob(&self.blob_id, &self.metadata, bytes);
+            self.host
+                .retry_cache()
+                .put(vault, &self.blob_id, &self.metadata, bytes);
         }
-        Ok(())
     }
 }
 

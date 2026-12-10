@@ -236,3 +236,53 @@ fn active_pull_and_push_share_one_device_budget() {
         assert_released(&b);
     })
 }
+
+#[test]
+fn retry_persists_a_decryptable_merge_base_even_after_ciphertext_eviction() {
+    for evict in [false, true] {
+        run_ready(async {
+            let a = limited(4096.);
+            a.edit("note.md", "note body").await;
+            let id = a.entry_id("note.md").await;
+            a.live.fail_commit.set(true);
+            assert_eq!(a.push().await.err().unwrap(), "commit failed");
+            assert_eq!(a.cursor(), 0);
+            let dirty = a.disk().state(&id)["dirty"].clone();
+            let cached = || {
+                a.retry_cache.get(
+                    VAULT_ID,
+                    dirty["blobId"].as_str().unwrap(),
+                    dirty["encryptedMetadata"].as_str().unwrap(),
+                )
+            };
+            assert!(cached().is_some());
+            let reads = a.upload_reads.get();
+            if evict {
+                a.disk().budget().request(4096.).await.unwrap().release();
+            }
+            assert_eq!(cached().is_none(), evict);
+            assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+            assert_eq!(a.remote.uploads.get(), 1);
+            // A cache hit still verifies the current file before committing.
+            assert_eq!(a.upload_reads.get() - reads, 1);
+            assert!(cached().is_none());
+            let state = a.disk().state(&id);
+            let blob = state["remote"]["blobId"].as_str().unwrap();
+            let (hash, bytes) = a.disk().cached.borrow()[blob].clone();
+            assert_eq!(hash, disk::hash(b"note body"));
+            if !evict {
+                assert_eq!(bytes, a.remote.blobs.borrow()[blob]);
+            }
+            let host = &a.vault.encrypted.as_ref().unwrap().host;
+            assert_eq!(
+                host.context
+                    .cipher
+                    .decrypt_blob(&bytes, blob)
+                    .await
+                    .unwrap(),
+                b"note body"
+            );
+            assert_released(&a);
+        });
+    }
+}

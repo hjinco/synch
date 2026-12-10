@@ -32,7 +32,7 @@ describe("Push retry uploads", () => {
     }
   });
 
-  it.for([false, true])("persists a decryptable merge base across reconnects (evicted=%s)", async (evict, { store }) => {
+  it("passes retained ciphertext through Wasm across reconnects", async ({ store }) => {
     const { bytes, blobId } = await arrangePendingUpsert(store);
     const runtime = createTestContentRuntime({ maxBytesInFlight: 4096 });
     const uploadBlob = vi.fn(async (_vault: string, _id: string, _bytes: Uint8Array) => {});
@@ -43,12 +43,11 @@ describe("Push retry uploads", () => {
     const commit = vi.fn(accept).mockRejectedValueOnce(offline);
     const attempt = pushAcrossReconnects(service, createPushSession(commit));
     await expect(attempt()).rejects.toBe(offline);
-    if (evict) await runtime.hashFile("pressure.bin", 4096, async () => new Uint8Array(4096));
     await attempt();
     expect(uploadBlob).toHaveBeenCalledOnce();
     const base = await store.getBlob(blobId);
     if (!base) throw new Error("Missing merge base");
-    if (!evict) expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[0]![2]);
+    expect(base.encryptedBytes).toEqual(uploadBlob.mock.calls[0]![2]);
     await expect(decryptSyncBlob(TEST_VAULT_KEY, base.encryptedBytes, { blobId })).resolves.toEqual(bytes);
   });
 

@@ -327,3 +327,96 @@ fn paged_pull_restarts_at_the_last_committed_window_after_a_write_failure() {
         assert!(b.disk().journals.borrow().is_empty());
     });
 }
+
+#[test]
+fn interrupted_journal_replay_keeps_the_partial_file_and_resumes_once() {
+    crate::test_support::run_ready(async {
+        let (a, mut b) = pair();
+        a.publish(PATH, "remote body").await;
+        b.disk().truncate_write.set(Some(3));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "interrupted write"
+        );
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("rem"));
+        b.restart();
+        b.disk().fail_write.set(Some(PATH));
+        assert_eq!((&b).recover().await.unwrap_err(), "write failed");
+        assert_eq!(b.cursor(), 0);
+        assert_eq!(b.disk().journals.borrow().len(), 1);
+        b.restart();
+        (&b).recover().await.unwrap();
+        (&b).recover().await.unwrap();
+        assert!(b.disk().journals.borrow().is_empty());
+        assert_eq!(b.cursor(), 0);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.cursor(), 1);
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("remote body"));
+        assert_eq!(b.copies(), ["rem"]);
+    });
+}
+
+#[test]
+fn replayed_deletion_preserves_a_directory_at_the_old_file_path() {
+    crate::test_support::run_ready(async {
+        let (a, mut b) = pair();
+        a.edit("folder", "former file").await;
+        a.push().await.unwrap();
+        let id = a.entry_id("folder").await;
+        a.disk().writer.files.borrow_mut().remove("folder");
+        a.notify("folder", crate::local::events::Change::Delete)
+            .await;
+        a.push().await.unwrap();
+        b.disk().put("folder/note.md", "local note");
+        for known in [false, true] {
+            if known {
+                // Replay the same tombstone after a lost checkpoint.
+                b.vault.cursor.set(1);
+                b.restart();
+            }
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.cursor(), 2);
+            assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
+            assert_eq!(b.disk().state(&id)["remote"]["deleted"], true);
+            assert_eq!(
+                b.disk().text("folder/note.md").as_deref(),
+                Some("local note")
+            );
+            assert!(b.disk().removals.borrow().is_empty());
+            assert!(b.disk().conflicts.borrow().is_empty());
+            assert!(b.disk().journals.borrow().is_empty());
+        }
+    });
+}
+
+#[test]
+fn authenticated_replay_preserves_the_pending_edit() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish(PATH, "old").await;
+        let id = a.entry_id(PATH).await;
+        let old = a.remote.entries.borrow()[&id].clone();
+        a.publish(PATH, "current").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        b.edit(PATH, "local").await;
+        let before = b.disk().state(&id);
+        let downloads = b.vault.downloads.borrow().len();
+        // Replay genuine metadata and ciphertext under their original revision.
+        let current = a
+            .remote
+            .entries
+            .borrow_mut()
+            .insert(id.clone(), old)
+            .unwrap();
+        b.pull(PullMode::Recover(vec![id.clone()])).await.unwrap();
+        assert_eq!(*b.vault.rollbacks.borrow(), [json!([id, PATH, 2, 1])]);
+        assert_eq!(b.cursor(), 2);
+        assert_eq!(b.disk().state(&id), before);
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("local"));
+        assert_eq!(b.vault.downloads.borrow().len(), downloads);
+        a.remote.entries.borrow_mut().insert(id, current);
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.disk().text(PATH).as_deref(), Some("local"));
+    });
+}

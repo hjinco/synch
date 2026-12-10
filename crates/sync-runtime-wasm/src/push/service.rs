@@ -180,9 +180,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
         decode(&crate::platform::get(&reply, "results")?)
     }
 
-    fn forget(&self, id: &str) {
-        self.uploads.context.cache.forget(id);
-    }
     fn completed(&self, file: &File, revision: u64) -> Result<(), JsValue> {
         self.io()
             .upload_log()

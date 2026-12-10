@@ -1,11 +1,8 @@
-import type { TestCommit } from "./helpers";
-import { describe, expect, vi } from "vitest";
+import { describe, expect } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
 import { applyLocalState, applyRemoteState } from "../../test-support/entries";
 import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
 import { RecoveryPendingDependenciesError } from "../../errors";
-import type { SyncStore } from "../../store/ports";
 import { syncOnce, syncPage } from "./sync-session";
 import { createPushSession, staleRevision } from "./helpers";
 import {
@@ -13,33 +10,8 @@ import {
   createVaultAdapter,
   hashText,
   remoteCommit,
-  seedPendingEdit,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
-
-async function pendingNote(store: SyncStore, base: string, local: string) {
-  await seedPendingEdit(store, base, await hashText(local), {
-    entryId: "note", path: "note.md", baseBlobId: "base", localBlobId: "local", createdAt: 1,
-  });
-  await store.setCursor(100);
-  return createVaultAdapter({ "note.md": local, "other.md": "keep me" });
-}
-
-// The ordinary pull is already caught up. Only a targeted request can see
-// the revision that the server rejected the local edit against.
-async function syncStale(
-  store: SyncStore,
-  vault: ReturnType<typeof createVaultAdapter>,
-  blobs: Record<string, string>,
-  commit: TestCommit,
-  targeted: SyncRealtimeSession["listEntryStates"],
-) {
-  const session = createPushSession(commit);
-  const requests = vi.fn(targeted);
-  const list = session.listEntryStates;
-  session.listEntryStates = request => request.entryIds ? requests(request) : list(request);
-  return { ...(await syncOnce(store, vault, blobs, { ...session, serverCursor: 100 })), requests };
-}
 
 // Authentication binds the ciphertext to a revision, but a server can replay it.
 it("reports an authenticated rollback without overwriting the current file", async ({ store }) => {
@@ -66,26 +38,6 @@ it("reports an authenticated rollback without overwriting the current file", asy
 });
 
 describe("stale revisions through the live sync session", () => {
-  it("reports an older recovery snapshot and keeps the local edit queued", async ({ store }) => {
-    const vault = await pendingNote(store, "base", "local");
-    const pending = await store.getDirtyEntryMutation("note");
-    const { errors, requests } = await syncStale(
-      store,
-      vault,
-      {},
-      async () => {
-        throw staleRevision(3, 2);
-      },
-      singlePageSession(99, []).listEntryStates,
-    );
-    expect(errors).toEqual([expect.objectContaining({ code: "cursor_ahead_of_server" })]);
-    expect(await store.getDirtyEntryMutation("note")).toEqual(pending);
-    expect(await store.getCursor()).toBe(100);
-    expect(vault.writes).toEqual([]);
-    expect(vault.text("note.md")).toBe("local");
-    expect(vault.text("other.md")).toBe("keep me");
-  });
-
   it.for(["rename", "restore"] as const)(
     "publishes a pending %s before retrying its dependent stale delete",
     async (kind, { store }) => {
@@ -134,56 +86,54 @@ describe("stale revisions through the live sync session", () => {
         hash: await hashText("base"),
       });
       const committed: string[] = [];
-      const { runtime, errors } = await syncStale(
-        store,
-        vault,
-        { remote },
-        async (mutation) => {
-          committed.push(mutation.entryId);
-          if (mutation.entryId === "old") throw staleRevision(2, 1);
-          owner = createCommit({ ...mutation, revision: 2, cursor: 101 });
-          return { cursor: 101, entryId: mutation.entryId, revision: 2 };
-        },
-        async (request) => {
-          // The edit arrives after the stale push, before recovery discovers the owner.
-          if (request.entryIds?.[0] === "old" && !(await store.getEntryById("owner"))) {
-            await store.upsertEntry(
-              syncedEntry({ entryId: "owner", path, blobId: "base", hash, revision: 1 }),
-            );
-            await applyRemoteState(store, {
-              entryId: "owner",
-              path: previous,
-              revision: 1,
-              deleted,
-              blobId: deleted ? null : "base",
-              hash: deleted ? null : await hashText("base"),
-              updatedAt: 95,
-            });
-            await applyLocalState(store, {
-              entryId: "owner",
-              path,
-              blobId: "local",
-              hash,
-              deleted: false,
-              updatedAt: 101,
-              localMtime: null,
-              localSize: null,
-            });
-            await queueMutation(store, {
-              entryId: "owner",
-              mutationId: "edit",
-              baseRevision: 1,
-              blobId: "local",
-              hash,
-              path,
-              createdAt: 101,
-            });
-          }
-          return singlePageSession(owner.revision === 1 ? 100 : 101, [
-            request.entryIds?.[0] === "old" ? recovered : owner,
-          ]).listEntryStates(request);
-        },
-      );
+      const session = createPushSession(async mutation => {
+        committed.push(mutation.entryId);
+        if (mutation.entryId === "old") throw staleRevision(2, 1);
+        owner = createCommit({ ...mutation, revision: 2, cursor: 101 });
+        return { cursor: 101, entryId: mutation.entryId, revision: 2 };
+      });
+      const list = session.listEntryStates;
+      session.listEntryStates = async request => {
+        if (!request.entryIds) return list(request);
+        // The edit arrives after the stale push, before recovery discovers the owner.
+        if (request.entryIds[0] === "old" && !(await store.getEntryById("owner"))) {
+          await store.upsertEntry(
+            syncedEntry({ entryId: "owner", path, blobId: "base", hash, revision: 1 }),
+          );
+          await applyRemoteState(store, {
+            entryId: "owner",
+            path: previous,
+            revision: 1,
+            deleted,
+            blobId: deleted ? null : "base",
+            hash: deleted ? null : await hashText("base"),
+            updatedAt: 95,
+          });
+          await applyLocalState(store, {
+            entryId: "owner",
+            path,
+            blobId: "local",
+            hash,
+            deleted: false,
+            updatedAt: 101,
+            localMtime: null,
+            localSize: null,
+          });
+          await queueMutation(store, {
+            entryId: "owner",
+            mutationId: "edit",
+            baseRevision: 1,
+            blobId: "local",
+            hash,
+            path,
+            createdAt: 101,
+          });
+        }
+        return singlePageSession(owner.revision === 1 ? 100 : 101, [
+          request.entryIds[0] === "old" ? recovered : owner,
+        ]).listEntryStates(request);
+      };
+      const { runtime, errors } = await syncOnce(store, vault, { remote }, { ...session, serverCursor: 100 });
       expect(errors).toEqual([
         expect.objectContaining({ name: RecoveryPendingDependenciesError.name, entryIds: ["owner"] }),
       ]);

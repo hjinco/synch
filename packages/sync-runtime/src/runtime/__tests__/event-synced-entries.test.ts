@@ -6,31 +6,12 @@ import { tmpdir } from "node:os";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { describe, expect, onTestFinished, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { decryptPendingMetadata, queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createRecorder } from "./event-helpers";
 import { getEntryStateById, getLocalStateByPath } from "../../test-support/entries";
 
 describe("local event synced entries", () => {
-  it("tracks binary attachments with the same blob hash flow", async ({ store }) => {
-    const recorder = createRecorder(store);
-    const imageBytes = new Uint8Array([0, 255, 1, 2, 3, 4]);
-
-    await recorder.edit("Attachments/image.png", imageBytes);
-
-    const entry = await store.getEntryByPath("Attachments/image.png");
-    const pending = entry ? await store.getDirtyEntryMutation(entry.entryId) : null;
-    const expectedHash = await hashBytes(imageBytes);
-
-    expect(entry?.hash).toBe(expectedHash);
-    expect(pending?.blobId).toEqual(expect.any(String));
-    expect(pending?.hash).toBe(expectedHash);
-    await expect(decryptPendingMetadata(pending)).resolves.toEqual({
-      path: "Attachments/image.png",
-      hash: expectedHash,
-    });
-  });
-
   it("returns a failed event read's reservation before processing the next edit", async ({ store }) => {
     const runtime = createTestContentRuntime({ maxBytesInFlight: 4 });
     const recorder = createRecorder(store, { contentRuntime: runtime });
@@ -82,40 +63,6 @@ describe("local event synced entries", () => {
     const recorder = createRecorder(store, { getRemoteVaultKey: () => { throw new Error("vault locked"); } });
     await expect(recorder.delete(file.path)).rejects.toThrow("vault locked");
     expect(await getEntryStateById(store, file.entryId)).toEqual(before);
-  });
-
-  it("queues a delete mutation for a previously synced file", async ({ store }) => {
-    const recorder = createRecorder(store);
-
-    await store.upsertEntry(syncedEntry({ ...testFile("1", "Folder/file.md"), revision: 7, hash: "hash-1" }));
-
-    await recorder.delete("Folder/file.md");
-
-    expect(await store.getEntryById("entry-1")).toEqual({
-      entryId: "entry-1",
-      path: null,
-      revision: 7,
-      blobId: null,
-      hash: null,
-      deleted: true,
-      updatedAt: expect.any(Number),
-      localMtime: null,
-      localSize: null,
-    });
-
-    const pending = await store.listDirtyEntries();
-    expect(pending).toHaveLength(1);
-    expect(pending[0]).toMatchObject({
-      mutationId: expect.any(String),
-      entryId: "entry-1",
-      op: "delete",
-      baseRevision: 7,
-      blobId: null,
-      hash: null,
-      encryptedMetadata: expect.any(String),
-      createdAt: expect.any(Number),
-    });
-    await expect(decryptPendingMetadata(pending[0])).resolves.toEqual({ path: "Folder/file.md", hash: null });
   });
 
   it("rejects malformed Unicode before a delete can target the replacement character", async ({ store }) => {

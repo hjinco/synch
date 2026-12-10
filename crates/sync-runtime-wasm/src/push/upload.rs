@@ -91,14 +91,7 @@ impl Host for JsUploads {
             })
             .await
     }
-    fn retained(&self, blob_id: &str, metadata: &str) -> Option<JsBytes> {
-        self.context
-            .cache
-            .get(&self.context.vault, blob_id, metadata)
-    }
-    fn retain_blob(&self, blob_id: &str, metadata: &str, bytes: &JsBytes) {
-        self.context
-            .cache
-            .put(&self.context.vault, blob_id, metadata, bytes)
+    fn retry_cache(&self) -> &crate::memory::RetryCache {
+        &self.context.cache
     }
 }

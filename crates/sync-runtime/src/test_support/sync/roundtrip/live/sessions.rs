@@ -528,6 +528,7 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         a.start_connected().await.unwrap();
         a.edit(PATH, "first").await;
         let id = a.entry_id(PATH).await;
+        let first = a.disk().state(&id)["dirty"].clone();
         a.remote.reject_stale.set(true);
         a.engine.core.notify_local(&a).unwrap();
         a.engine.core.flush_and_wait(&a).await.unwrap();
@@ -535,7 +536,7 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
         assert!(a.vault.requests.borrow()[0].get("entryIds").is_none());
         assert_eq!(a.vault.requests.borrow()[1]["entryIds"], json!([id]));
         let old = a.timers().tick(Timer::SyncRetry);
-        let first = a.disk().state(&id)["dirty"].clone();
+        assert_eq!(a.disk().state(&id)["dirty"], first);
         a.edit(PATH, "newer").await;
         let newer = a.disk().state(&id)["dirty"].clone();
         assert_ne!(first["mutationId"], newer["mutationId"]);
@@ -602,4 +603,47 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
             }
         });
     }
+}
+
+#[test]
+fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.publish(PATH, "base").await;
+        a.start_connected().await.unwrap();
+        a.edit(PATH, "local").await;
+        let id = a.entry_id(PATH).await;
+        let before = a.disk().state(&id);
+        a.remote.reject_stale.set(true);
+        a.commit_reply().close();
+        let mut push = Box::pin(a.engine.core.push_due(&a));
+        assert!(push.as_mut().now_or_never().is_none());
+        // The ordinary pull was current. Only the targeted recovery sees the older server.
+        a.remote.cursor.set(0);
+        a.commit_reply().open();
+        push.await.unwrap();
+        assert_eq!(
+            a.vault.requests.borrow().last().unwrap()["entryIds"],
+            json!([id])
+        );
+        assert_eq!(a.live.errors.take(), ["behind"]);
+        assert!(
+            a.live
+                .events
+                .borrow()
+                .iter()
+                .any(|e| e == "sync_history_mismatch")
+        );
+        assert!(!a.engine.core.schedule.borrow().active());
+        assert!(!a.armed(Timer::SyncRetry));
+        assert_eq!(a.cursor(), 1);
+        assert_eq!(a.disk().state(&id), before);
+        assert_eq!(a.disk().text(PATH).as_deref(), Some("local"));
+
+        a.remote.cursor.set(1);
+        a.remote.reject_stale.set(false);
+        a.sync().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("local"));
+    });
 }

@@ -245,3 +245,54 @@ fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
         .unwrap()
     }
 }
+
+#[test]
+fn binary_creation_and_deletion_round_trip_through_encrypted_watcher_mutations() {
+    crate::test_support::run_ready(async {
+        let (a, mut b) = pair();
+        let path = "Attachments/image.bin";
+        let bytes = vec![137, 80, 78, 71, 13, 10, 26, 10, 0, 255];
+        let hash = disk::hash(&bytes);
+        a.disk()
+            .writer
+            .files
+            .borrow_mut()
+            .insert(path.into(), bytes.clone());
+        a.notify(path, Change::Create).await;
+        let id = a.entry_id(path).await;
+        let state = a.disk().state(&id);
+        assert_eq!(state["local"]["hash"], hash);
+        assert_eq!(state["dirty"]["hash"], hash);
+        assert!(state["dirty"]["blobId"].is_string());
+        let pending = a.vault.dirty(&id).await.unwrap().unwrap();
+        let metadata = a.vault.pending_metadata(&pending).await.unwrap();
+        assert_eq!(metadata.path, path);
+        assert_eq!(metadata.hash, Some(hash.clone()));
+        assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.cursor(), 1);
+        assert_eq!(b.disk().writer.files.borrow()[path], bytes);
+        assert_eq!(b.disk().state(&id)["remote"]["hash"], hash);
+
+        b.disk().writer.files.borrow_mut().remove(path);
+        b.notify(path, Change::Delete).await;
+        let state = b.disk().state(&id);
+        assert_eq!(state["local"]["deleted"], true);
+        assert_eq!(state["dirty"]["op"], "delete");
+        assert_eq!(state["dirty"]["baseRevision"], 1);
+        assert!(state["dirty"]["mutationId"].is_string());
+        for key in ["path", "blobId", "hash", "localMtime", "localSize"] {
+            assert_eq!(state["local"].get(key), Some(&Value::Null));
+        }
+        b.restart();
+        let pending = b.vault.dirty(&id).await.unwrap().unwrap();
+        let metadata = b.vault.pending_metadata(&pending).await.unwrap();
+        assert_eq!(metadata.path, path);
+        assert_eq!(metadata.hash, None);
+        b.push().await.unwrap();
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert!(!a.disk().writer.files.borrow().contains_key(path));
+        assert_eq!(a.disk().state(&id)["remote"]["deleted"], true);
+        assert_eq!(a.cursor(), 2);
+    });
+}

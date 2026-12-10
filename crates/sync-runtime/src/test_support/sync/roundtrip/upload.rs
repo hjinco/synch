@@ -71,10 +71,9 @@ impl Host for &Device {
         self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
         Ok(Uploaded::Ready)
     }
-    fn retained(&self, _: &str, _: &str) -> Option<Vec<u8>> {
-        None
+    fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {
+        &self.retry_cache
     }
-    fn retain_blob(&self, _: &str, _: &str, _: &Vec<u8>) {}
 }
 impl push::storage::Backend for Disk {
     fn invalid(m: &str) -> String {
@@ -284,7 +283,6 @@ impl<'a> adapter::Host for Session<'a> {
             })
             .await
     }
-    fn forget(&self, _: &str) {}
     async fn progress(&self, _: crate::pull::Progress) -> Result<()> {
         Ok(())
     }

@@ -1,5 +1,4 @@
 import { describe, expect, vi } from "vitest";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { it } from "../../test-support/memory/store-test";
 import { createSyncRuntime } from "../host";
 import { testPlatform } from "../../test-support/platform";
@@ -10,11 +9,9 @@ import {
   encryptedBlobs,
   encryptRemoteMetadata,
   hashText,
-  remoteCommit,
   remotePage,
   singlePageSession,
 } from "../../test-support/scenarios/pull";
-import { getRemoteStateById } from "../../test-support/entries";
 
 describe("Pull path operations", () => {
   it.for(["rename", "delete"] as const)(
@@ -65,37 +62,6 @@ describe("Pull path operations", () => {
 
       await service.pullOnce(singlePageSession(2, []));
       expect(onBlockedSyncFilesChange).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it.each([false, true])(
-    "preserves a directory at a tombstone's historical path (already known: %s)",
-    async (alreadyKnown) => {
-      const store = createTestSyncStore();
-      const adapter = createVaultAdapter({ "folder/note.md": "local note" });
-      await adapter.mkdir("folder");
-      if (alreadyKnown) {
-        await store.upsertEntry({
-          entryId: "old-file", path: "folder", revision: 2, blobId: null,
-          hash: null, deleted: true, updatedAt: 1,
-        });
-      }
-      const commit = await remoteCommit({
-        cursor: 2,
-        entryId: "old-file",
-        revision: 2,
-        op: "delete",
-        path: "folder",
-      });
-      const service = createPullService(store, adapter);
-
-      await service.pullOnce(singlePageSession(2, [commit]));
-      expect(await store.getCursor()).toBe(2);
-      expect(await getRemoteStateById(store, "old-file")).toMatchObject({ revision: 2, deleted: true });
-      expect(await adapter.exists("folder")).toBe(true);
-      expect(adapter.text("folder/note.md")).toBe("local note");
-      expect(adapter.removes).toEqual([]);
-      await store.close();
     },
   );
 });

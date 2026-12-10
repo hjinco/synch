@@ -20,7 +20,7 @@ pub(crate) struct Fake {
     pub(super) reserved: RefCell<Vec<f64>>,
     pub(super) retained: RefCell<Vec<f64>>,
     pub(super) log: RefCell<Vec<String>>,
-    pub(super) kept: RefCell<Option<Vec<u8>>>,
+    cache: std::cell::OnceCell<crate::memory::RetryCache<Vec<u8>, String>>,
     pub(crate) uploaded: Cell<Option<Uploaded>>,
     pub(super) cipher: Option<Cipher<TestCrypto>>,
 }
@@ -127,10 +127,12 @@ impl Host for &Fake {
         }
         Ok(self.uploaded.get().unwrap_or(Uploaded::Ready))
     }
-    fn retained(&self, _: &str, _: &str) -> Option<Vec<u8>> {
-        self.kept.borrow().clone()
-    }
-    fn retain_blob(&self, _: &str, _: &str, bytes: &Vec<u8>) {
-        *self.kept.borrow_mut() = Some(bytes.clone());
+    fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {
+        self.cache.get_or_init(|| {
+            crate::memory::ByteBudget::new(None, str::to_owned)
+                .unwrap()
+                .create_retry_cache()
+                .unwrap()
+        })
     }
 }

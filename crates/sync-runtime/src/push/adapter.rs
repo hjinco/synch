@@ -56,7 +56,6 @@ pub trait Host: Sized {
         payload: Vec<Value>,
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, Self::Error>;
-    fn forget(&self, id: &str);
 
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
 }
@@ -324,7 +323,7 @@ impl<H: Host> Commit for Drain<H> {
     }
     fn forget(&self, id: &str) -> Result<(), H::Error> {
         self.0.tracking().forget(self.0.vault(), id);
-        self.0.forget(id);
+        self.0.uploads().retry_cache().forget(id);
         Ok(())
     }
     fn end_transfer(&self, file: &Item<H>, accepted: bool) -> Result<(), H::Error> {

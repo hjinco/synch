@@ -55,6 +55,7 @@ pub(crate) struct Disk {
     pub scan_read: Gate,
     pub event_commit: Gate,
     pub writes: RefCell<Vec<(String, Vec<u8>)>>,
+    pub removals: RefCell<Vec<String>>,
     pub writer: crate::test_support::writer::MemoryWriter,
     pub push_copies: RefCell<Vec<(String, Option<String>)>>,
     pub competing_copy: RefCell<Option<Vec<u8>>>,
@@ -195,6 +196,7 @@ impl Apply for Disk {
         Ok(self.writer.files.borrow().get(path).map(|b| hash(b)))
     }
     async fn remove(&self, path: &str) -> Result<bool> {
+        self.removals.borrow_mut().push(path.into());
         Ok(self.writer.files.borrow_mut().remove(path).is_some())
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {

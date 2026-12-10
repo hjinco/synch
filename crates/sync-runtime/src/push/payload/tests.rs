@@ -117,18 +117,24 @@ fn large_files_stream_through_one_hash_and_seal_pass() {
 fn a_retry_reuses_retained_ciphertext_but_still_verifies_the_file() {
     let host = fake(b"hello", false);
     let hash = sha(b"hello");
-    *host.kept.borrow_mut() = Some(b"old ciphertext".to_vec());
+    (&host).retry_cache().put(
+        "vault",
+        "blob",
+        "sealed metadata",
+        &b"old ciphertext".to_vec(),
+    );
     let up = upload(&host, &hash, Some(5.0), 0);
 
-    assert_eq!(up.cached(), Ok(true));
+    assert!(!up.cached("other vault"));
+    assert!(up.cached("vault"));
     assert_eq!(run(up.verify(false)), Ok(UploadResult::Ready));
     assert_eq!(up.ciphertext().as_deref(), Some(&b"old ciphertext"[..]));
     assert!(host.log.borrow().contains(&"read".to_owned()));
     assert!(!host.log.borrow().iter().any(|e| e.contains("encrypt")));
 
-    up.finish(false).unwrap();
+    up.finish("vault", false);
     assert!(up.ciphertext().is_none());
-    up.finish(true).unwrap();
+    up.finish("vault", true);
     up.release();
     assert_eq!(
         host.log.borrow().last().map(String::as_str),
@@ -208,7 +214,7 @@ fn retry_after_eviction_rebuilds_a_decryptable_base_without_uploading_again() {
     };
     let first = stage();
     assert_eq!(stage(), first);
-    host.kept.borrow_mut().take();
+    (&host).retry_cache().forget("blob");
     let rebuilt = stage();
     assert_eq!(
         run(host.cipher.as_ref().unwrap().decrypt_blob(&rebuilt, "blob")).unwrap(),
@@ -265,5 +271,10 @@ fn staged_retries_check_the_current_encrypted_size_limit() {
     );
     assert_eq!(stage(size), Ok(UploadResult::Ready));
     assert_eq!(host.attempts.get(), 2);
-    assert!(host.kept.borrow().is_none());
+    assert!(
+        (&host)
+            .retry_cache()
+            .get("vault", "blob", "sealed metadata")
+            .is_none()
+    );
 }

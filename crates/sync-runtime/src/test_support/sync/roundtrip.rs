@@ -47,6 +47,7 @@ pub(super) struct Remote {
     reverse_replies: Cell<bool>,
     uploads: Cell<usize>,
     reject_stale: Cell<bool>,
+    unavailable: RefCell<Option<String>>,
     missing_blob: Cell<Option<&'static str>>,
 }
 impl Remote {
@@ -99,6 +100,9 @@ impl Remote {
         if expected != received {
             return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
         }
+        if self.unavailable.borrow().as_deref() == Some(id) {
+            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"unavailable","message":"service unavailable"});
+        }
         if let Some(code) = self.missing_blob.take() {
             return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":code});
         }
@@ -139,7 +143,10 @@ impl crate::SessionStore for Rc<Vault> {
         self.as_ref().cursor().await
     }
 }
+const VAULT_ID: &str = "vault";
+
 pub(crate) struct Device {
+    retry_cache: crate::memory::RetryCache<Vec<u8>, String>,
     live: live::Network,
     interrupted: Cell<bool>,
     upload_reads: Cell<usize>,
@@ -177,6 +184,7 @@ impl Device {
         let vault = Rc::new(vault);
         engine.set_store(vault.clone(), Default::default());
         Self {
+            retry_cache: vault.disk.budget().create_retry_cache().unwrap(),
             live: live::Network::default(),
             interrupted: Cell::new(false),
             upload_reads: Cell::default(),
@@ -194,6 +202,7 @@ impl Device {
         self.vault.owner(path).await.unwrap().unwrap().entry_id
     }
     pub(crate) fn restart(&mut self) {
+        self.retry_cache = self.disk().budget().create_retry_cache().unwrap();
         self.engine = Rc::new(SyncRuntime::default());
         Rc::get_mut(&mut self.vault)
             .expect("no active operations")
@@ -234,7 +243,7 @@ impl Device {
                 priority,
                 None,
                 || Ok(()),
-                async || Ok("vault".into()),
+                async || Ok(VAULT_ID.into()),
                 |_, state, policy, vault| {
                     Ok(upload::Session {
                         device: self,

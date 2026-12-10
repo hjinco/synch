@@ -6,7 +6,6 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
 import { testFile } from "../../test-support/fixtures/sync";
-import { hashBytes } from "../../content/content";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import type { UserVisibleSyncProgress } from "../../diagnostics/user-visible-status";
 import {
@@ -15,7 +14,6 @@ import {
   encryptedBlobs,
   remotePage,
   remotePages,
-  servePage,
 } from "../../test-support/scenarios/pull";
 
 describe("Pull paging", () => {
@@ -190,22 +188,5 @@ describe("Pull paging", () => {
       "started:upsert:Folder/note-b.md",
       "completed:upsert:Folder/note-b.md:1",
     ]);
-  });
-
-  it("writes binary attachments without decoding them as text first", async ({ store }) => {
-    const adapter = createVaultAdapter();
-    const binaryBlob = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-
-    const { session, blobClient } = await servePage(1, [
-      { ...testFile("image", "Attachments/image.png"), hash: await hashBytes(binaryBlob), body: binaryBlob },
-    ]);
-
-    const service = createPullService(store, adapter, { blobClient });
-
-    await service.pullOnce(session);
-
-    expect(await store.getCursor()).toBe(1);
-    expect(adapter.bytes("Attachments/image.png")).toEqual(binaryBlob);
-    expect((await store.getEntryById("entry-image"))?.hash).toBeTruthy();
   });
 });

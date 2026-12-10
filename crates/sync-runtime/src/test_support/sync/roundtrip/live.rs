@@ -134,7 +134,7 @@ impl FailureHost<String> for Device {
             | "unblock failed"
             | "unresolved stale revision" => Ok(None),
             "rules changed" => Ok(Some(Kind::Rules)),
-            "history" => Ok(Some(Kind::History)),
+            "history" | "behind" => Ok(Some(Kind::History)),
             "closed" => Ok(Some(Kind::Connection)),
             "paused" => Ok(Some(Kind::Paused)),
             _ => Err(error.clone()),
