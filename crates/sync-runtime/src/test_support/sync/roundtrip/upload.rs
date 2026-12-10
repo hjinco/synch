@@ -4,7 +4,6 @@ pub(super) struct Session<'a> {
     pub device: &'a Device,
     pub live: Option<Rc<replica::Server>>,
     pub writer: &'a Disk,
-    pub vault: String,
 }
 impl sync_platform::Content for &Device {
     type Error = String;
@@ -142,7 +141,7 @@ impl workspace::Files for Disk {
         "rejected".into()
     }
 }
-type File<'a> = adapter::File<&'a Device>;
+
 impl<'a> adapter::Host for Session<'a> {
     type Error = String;
     type Uploads = &'a Device;
@@ -162,14 +161,8 @@ impl<'a> adapter::Host for Session<'a> {
     fn files(&self) -> &Disk {
         self.writer
     }
-    fn limit(&self) -> u64 {
-        self.device.live.limit.get().unwrap_or(1_000_000)
-    }
     fn uploads(&self) -> &&'a Device {
         &self.device
-    }
-    fn vault(&self) -> &str {
-        &self.vault
     }
     fn check_hidden(&self) -> bool {
         !self.writer.hidden.is_empty()
@@ -190,43 +183,31 @@ impl<'a> adapter::Host for Session<'a> {
     fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
         Ok(())
     }
-    fn started(&self, _: &File<'a>) -> Result<()> {
-        Ok(())
-    }
-    fn failed(&self, _: &File<'a>, _: &str) -> Result<()> {
-        Ok(())
-    }
     fn notify_blocked(&self) -> Result<()> {
         self.device.live.notify_blocked()
     }
-    fn completed(&self, file: &File<'a>, _: u64) -> Result<()> {
-        self.device
-            .completed_uploads
-            .borrow_mut()
-            .push(file.path().into());
+    fn event(
+        &self,
+        _: &Value,
+        path: &str,
+        status: crate::diagnostics::files::FileStatus<'_>,
+    ) -> Result<()> {
+        if matches!(
+            status,
+            crate::diagnostics::files::FileStatus::FileSyncCompleted { .. }
+        ) {
+            self.device.completed_uploads.borrow_mut().push(path.into());
+        }
         Ok(())
     }
     fn interrupted(&self) -> bool {
         self.device.interrupted.get()
-    }
-    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
-        Ok(self
-            .device
-            .vault
-            .lookup_markers(ids)
-            .await?
-            .into_iter()
-            .map(|m| m.is_some())
-            .collect())
     }
     fn delay(&self, _: u32) -> futures_util::future::LocalBoxFuture<'_, ()> {
         Box::pin(std::future::pending())
     }
     async fn reconcile(&self) -> Result<()> {
         self.device.scan().await
-    }
-    async fn checkpoint(&self, c: u64) -> Result<()> {
-        self.device.vault.checkpoint(c).await
     }
     fn stalled(&self) -> String {
         "stalled".into()
@@ -260,8 +241,5 @@ impl<'a> adapter::Host for Session<'a> {
             return Err(live::REPLY_LOST.into());
         }
         Ok(replies)
-    }
-    async fn progress(&self, _: crate::Progress) -> Result<()> {
-        Ok(())
     }
 }

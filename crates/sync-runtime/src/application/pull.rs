@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 pub trait PullStore: SessionStore {
     async fn markers(&self) -> Result<Vec<Marker>, Self::Error>;
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, Self::Error>;
-    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+
     async fn save(&self, files: &[Marker]) -> Result<(), Self::Error>;
     async fn remove(&self, ids: &[String]) -> Result<(), Self::Error>;
 }

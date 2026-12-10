@@ -297,13 +297,12 @@ impl crate::application::TransferHost for Device {
     fn open_upload<'a>(
         &'a self,
         socket: &'a Rc<replica::Server>,
-        upload: crate::application::Upload<Self::Store, Self::Files<'a>>,
+        _upload: crate::application::Upload<Self::Store, Self::Files<'a>>,
     ) -> Result<impl adapter::Host<Error = String> + 'a> {
         Ok(upload::Session {
             device: self,
             live: Some(socket.clone()),
             writer: self.disk(),
-            vault: upload.vault,
         })
     }
     async fn quota_exceeded(&self) -> Result<()> {

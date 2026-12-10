@@ -340,9 +340,6 @@ impl Store {
     }
 }
 impl sync_runtime::application::pull::PullStore for Store {
-    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.checkpoint(cursor as f64).await
-    }
     async fn lookup(&self, ids: &[String]) -> Result<Vec<Option<Marker>>, JsValue> {
         self.lookup_markers(ids).await
     }

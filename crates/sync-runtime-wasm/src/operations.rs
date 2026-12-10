@@ -208,6 +208,17 @@ impl SyncRuntime {
 }
 
 impl sync_runtime::SessionStore for Store {
+    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
+        self.checkpoint(cursor as f64).await
+    }
+    async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
+        Ok(self
+            .lookup_markers::<serde_json::Value>(ids)
+            .await?
+            .into_iter()
+            .map(|m| m.is_some())
+            .collect())
+    }
     type Error = JsValue;
     fn changed() -> JsValue {
         js_sys::Error::new(sync_runtime::operations::SESSION_STORE_CHANGED).into()

@@ -6,7 +6,7 @@ use super::{
 use crate::{connection::Socket, local, operations::Store};
 use js_sys::Promise;
 use serde_json::Value;
-use sync_runtime::diagnostics::files::FileStatus::*;
+use sync_runtime::diagnostics::files::FileStatus;
 
 use sync_runtime::local::Stat;
 
@@ -54,7 +54,6 @@ extern "C" {
 
 }
 
-type File = sync_runtime::push::adapter::File<JsUploads>;
 struct Adapter<'a> {
     writer: local::Io,
     runtime: &'a Run,
@@ -64,8 +63,6 @@ struct Adapter<'a> {
     files: Vault,
     uploads: JsUploads,
     socket: &'a Socket,
-    activity: u64,
-    limit: u64,
 }
 impl Adapter<'_> {
     fn io(&self) -> &Io {
@@ -92,14 +89,8 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     fn files(&self) -> &Self::Files {
         &self.files
     }
-    fn limit(&self) -> u64 {
-        self.limit
-    }
     fn uploads(&self) -> &JsUploads {
         &self.uploads
-    }
-    fn vault(&self) -> &str {
-        &self.uploads.context.vault
     }
     fn check_hidden(&self) -> bool {
         self.io().check_hidden()
@@ -117,19 +108,8 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     ) -> Result<<JsUploads as sync_platform::Content>::Transfer, JsValue> {
         Ok(self.io().upload_log().transfer(path, size))
     }
-    fn started(&self, file: &File) -> Result<(), JsValue> {
-        self.io()
-            .upload_log()
-            .event(file.op(), file.path(), FileSyncStarted)
-    }
-    fn failed(&self, file: &File, reason: &str) -> Result<(), JsValue> {
-        self.io()
-            .upload_log()
-            .event(file.op(), file.path(), FileSyncFailed { reason })
-    }
-    async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
-        let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;
-        Ok(found.into_iter().map(|marker| marker.is_some()).collect())
+    fn event(&self, operation: &Value, path: &str, status: FileStatus<'_>) -> Result<(), JsValue> {
+        self.io().upload_log().event(operation, path, status)
     }
     fn delay(&self, ms: u32) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
         let timer = PendingTimer(self.io().timer(ms));
@@ -139,9 +119,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     }
     async fn reconcile(&self) -> Result<(), JsValue> {
         self.runtime.clone().reconcile()?.await.map(drop)
-    }
-    async fn checkpoint(&self, cursor: u64) -> Result<(), JsValue> {
-        self.store.checkpoint(cursor as f64).await
     }
     fn stalled(&self) -> JsValue {
         self.io().stalled()
@@ -160,16 +137,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
 
     fn notify_blocked(&self) -> Result<(), JsValue> {
         self.runtime.app.notify_blocked()
-    }
-    fn completed(&self, file: &File, revision: u64) -> Result<(), JsValue> {
-        self.io()
-            .upload_log()
-            .event(file.op(), file.path(), FileSyncCompleted { revision })
-    }
-    async fn progress(&self, snapshot: sync_runtime::Progress) -> Result<(), JsValue> {
-        self.runtime
-            .engine
-            .report_progress(&self.runtime.app, self.activity, snapshot)
     }
 }
 
@@ -194,8 +161,6 @@ impl Io {
         upload: sync_runtime::application::Upload<Store, Run>,
     ) -> Result<impl sync_runtime::push::adapter::Host<Error = JsValue> + 'a, JsValue> {
         let sync_runtime::application::Upload {
-            activity,
-            limit,
             store,
             policy,
             vault,
@@ -223,8 +188,6 @@ impl Io {
             store,
             uploads,
             socket,
-            activity,
-            limit,
         })
     }
 }

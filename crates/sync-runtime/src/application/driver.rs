@@ -6,15 +6,13 @@ use crate::{
     mutation::Pending,
     operations::{FileHost, FileOperation, PullMode},
     pull,
-    push::{adapter, progress::Progress},
+    push::adapter,
     scheduler::{self, Control, PushResult, connection::Host},
     store::{self, Query},
 };
 use std::{borrow::Borrow, rc::Rc};
 
 pub struct Upload<T, H> {
-    pub activity: u64,
-    pub limit: u64,
     pub store: T,
     pub policy: FileOperation<H>,
     pub vault: String,
@@ -98,24 +96,19 @@ impl<H: TransferHost + Control<Error = <H as Host>::Error>> scheduler::Driver fo
                     .push(
                         &self.files(),
                         adapter::Batch {
+                            limit,
+                            report: &|snapshot| {
+                                engine.report_progress(self.progress(), id, snapshot)
+                            },
                             priority,
                             workers,
                             generation: Some(run),
-                        },
-                        || {
-                            engine.report_progress(
-                                self.progress(),
-                                id,
-                                Progress::default().snapshot(),
-                            )
                         },
                         async || self.upload_vault().await,
                         |store, policy, vault| {
                             self.open_upload(
                                 socket,
                                 Upload {
-                                    activity: id,
-                                    limit,
                                     store,
                                     policy,
                                     vault,

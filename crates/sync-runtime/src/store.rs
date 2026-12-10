@@ -26,6 +26,8 @@ pub trait SessionStore: Clone {
     fn tables(&self) -> &impl Tables<Error: Into<Self::Error>>;
     fn deferred(&self) -> bool;
     async fn cursor(&self) -> Result<u64, Self::Error>;
+    async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
+    async fn marked(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
 }
 
 /// Ciphertext kept as the merge base for an accepted remote revision.

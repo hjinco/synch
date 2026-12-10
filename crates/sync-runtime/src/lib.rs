@@ -42,6 +42,14 @@ pub enum Operation {
     Delete,
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FileStatus<'a> {
+    FileSyncStarted,
+    FileSyncCompleted { revision: u64 },
+    FileSyncFailed { reason: &'a str },
+}
+
 fn trim_js(value: &str) -> &str {
     // Match ECMAScript trim, including BOM but excluding NEXT LINE.
     value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')

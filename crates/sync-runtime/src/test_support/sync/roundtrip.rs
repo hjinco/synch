@@ -180,6 +180,17 @@ impl Remote {
 }
 
 impl crate::SessionStore for Rc<Vault> {
+    async fn checkpoint(&self, cursor: u64) -> Result<()> {
+        self.as_ref().checkpoint(cursor).await
+    }
+    async fn marked(&self, ids: &[String]) -> Result<Vec<bool>> {
+        Ok(self
+            .lookup_markers(ids)
+            .await?
+            .into_iter()
+            .map(|m| m.is_some())
+            .collect())
+    }
     type Error = String;
     fn changed() -> String {
         crate::scheduler::SESSION_STORE_CHANGED.into()
@@ -335,21 +346,21 @@ impl Device {
             .push(
                 &self,
                 adapter::Batch {
+                    limit: self.live.limit.get().unwrap_or(1_000_000),
+                    report: &|_| Ok(()),
                     priority: vec![],
                     workers: None,
                     generation: None,
                 },
-                || Ok(()),
                 async || {
                     self.vault.authorizing.wait().await;
                     Ok(VAULT_ID.into())
                 },
-                |_, _, vault| {
+                |_, _, _| {
                     Ok(upload::Session {
                         device: self,
                         live: None,
                         writer: self.disk(),
-                        vault,
                     })
                 },
             )

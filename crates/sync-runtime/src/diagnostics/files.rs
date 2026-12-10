@@ -10,13 +10,7 @@ use std::{
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const CHECKPOINT_BYTES: f64 = 8. * 1024. * 1024.;
 
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum FileStatus<'a> {
-    FileSyncStarted,
-    FileSyncCompleted { revision: u64 },
-    FileSyncFailed { reason: &'a str },
-}
+pub use crate::FileStatus;
 
 #[derive(Serialize)]
 pub struct FileEvent<'a, O> {

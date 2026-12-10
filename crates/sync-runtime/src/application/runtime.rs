@@ -137,14 +137,13 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.core.pull(host, state, mode, store, open).await
     }
 
-    pub async fn push<
+    pub(crate) async fn push<
         R: FileHost<Error = S::Error>,
         H: crate::push::adapter::Host<Error = S::Error>,
     >(
         &self,
         host: &R,
-        batch: crate::push::adapter::Batch,
-        started: impl FnOnce() -> Result<(), S::Error>,
+        batch: crate::push::adapter::Batch<'_, S::Error>,
         authorize: impl AsyncFnOnce() -> Result<String, S::Error>,
         open: impl FnOnce(T, FileOperation<R>, String) -> Result<H, S::Error>,
     ) -> Result<crate::push::service::PushResult, S::Error> {
@@ -160,13 +159,25 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             return Err(host.changed());
         }
         let policy = FileOperation::new(host, deferred);
-        started()?;
+        (batch.report)(crate::push::progress::Progress::default().snapshot())?;
         let (vault, cursor) = policy
             .prepare_push(authorize, async || store.cursor().await)
             .await?;
-        let io = open(store, policy.clone(), vault)?;
+        let io = open(store.clone(), policy.clone(), vault.clone())?;
         self.core.check_store(host, epoch, "push")?;
-        crate::push::adapter::drain(io, cursor, batch, state, policy, &self.uploads).await
+        crate::push::adapter::drain(
+            io,
+            cursor,
+            batch,
+            crate::push::adapter::Session {
+                state,
+                store,
+                vault,
+                uploads: &self.uploads,
+            },
+            policy,
+        )
+        .await
     }
 }
 
