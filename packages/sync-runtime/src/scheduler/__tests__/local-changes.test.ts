@@ -40,16 +40,28 @@ describe("SyncRuntime local changes", () => {
     expect(sync.callbacks).toHaveLength(1);
   });
 
-  it("counts the JavaScript debounce timer as in-flight work until the session pushes", async ({ sync }) => {
+  it("keeps the latest debounce pending across stale callbacks and waits", async ({ sync }) => {
     useTestTimers();
 
     const autoLoop = sync.create({ pushDebounceMs: 100 });
 
     await autoLoop.startAutoSync();
     expect(autoLoop.hasInFlightSyncWork()).toBe(false);
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-    autoLoop.notifyLocalChange();
+    // A callback already queued by the host can arrive after clearTimeout.
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      autoLoop.notifyLocalChange();
+      const previous = schedule.mock.calls.find(([, delay]) => delay === 100)?.[0];
+      if (typeof previous !== "function") throw new Error("Missing debounce callback");
+      autoLoop.notifyLocalChange();
+      previous();
+      await autoLoop.waitForSyncWork();
+      expect(autoLoop.hasInFlightSyncWork()).toBe(true);
+      expect(sync.onPush).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      schedule.mockRestore();
+    }
 
     await vi.advanceTimersByTimeAsync(100);
 

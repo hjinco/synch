@@ -15,6 +15,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Operations {
+    pub timers: crate::scheduler::Timers,
     pub event_gate: crate::local::events::EventGate,
     pub schedule: Rc<RefCell<crate::scheduler::Schedule>>,
     pub local: queue::SerialQueue,

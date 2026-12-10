@@ -32,7 +32,7 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
 }
 
 export type Pipeline = Pick<SyncRuntimeDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
-  "rules" | "resolvePath" | "release">> & { vault?: TestVault };
+  "rules" | "resolvePath" | "release" | "timer">> & { vault?: TestVault };
 
 export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   const platform = testPlatform({

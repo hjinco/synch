@@ -150,8 +150,8 @@ mod driver {
         operations::Operations,
         push::service::Stale,
         scheduler::{
-            Control, Driver, PushResult, Retry, Runtime, StopReason, Timer, drain,
-            lifecycle::Changes,
+            CancelTimer, Clock, Control, Driver, PushResult, Retry, Runtime, StopReason, Tick,
+            Timer, Timers, drain, lifecycle::Changes,
         },
     };
     type Result<T> = std::result::Result<T, &'static str>;
@@ -159,7 +159,7 @@ mod driver {
     #[derive(Default)]
     struct Host {
         ops: Operations,
-        timers: RefCell<Vec<(Timer, f64)>>,
+        timers: std::rc::Rc<RefCell<Vec<f64>>>,
         defer: Cell<bool>,
         polling: Cell<bool>,
         pause: Cell<bool>,
@@ -177,17 +177,23 @@ mod driver {
         retries: RefCell<Vec<(u32, f64)>>,
         pause_push_at: Cell<usize>,
     }
+    impl Clock for Host {
+        fn timers(&self) -> &Timers {
+            &self.ops.timers
+        }
+        fn schedule(&self, tick: Tick) -> CancelTimer {
+            let timers = self.timers.clone();
+            let delay = tick.delay();
+            timers.borrow_mut().push(delay);
+            Box::new(move || {
+                let mut timers = timers.borrow_mut();
+                let index = timers.iter().position(|ms| *ms == delay).unwrap();
+                timers.remove(index);
+            })
+        }
+    }
     impl Control for Host {
         type Error = &'static str;
-        fn armed(&self, t: Timer) -> bool {
-            self.timers.borrow().iter().any(|(key, _)| *key == t)
-        }
-        fn timer(&self, t: Timer, delay: Option<f64>) {
-            self.timers.borrow_mut().retain(|(key, _)| *key != t);
-            if let Some(ms) = delay {
-                self.timers.borrow_mut().push((t, ms));
-            }
-        }
         fn delays(&self) -> (Option<f64>, Option<f64>) {
             (Some(100.), Some(500.))
         }
@@ -457,7 +463,8 @@ mod driver {
         h.can_resolve.set(true);
         h.ops.notify_local(&h).unwrap();
         h.ops.notify_local(&h).unwrap();
-        assert_eq!(*h.timers.borrow(), [(Timer::Push, 100.)]);
+        assert!(h.armed(Timer::Push));
+        assert_eq!(*h.timers.borrow(), [100.]);
         h.ops.flush_push(&h).unwrap();
         assert!(!h.armed(Timer::Push));
         h.defer.set(true);
@@ -477,7 +484,8 @@ mod driver {
         let h = Host::default();
         h.start();
         assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
-        assert_eq!(*h.timers.borrow(), [(Timer::SyncRetry, 100.)]);
+        assert!(h.armed(Timer::SyncRetry));
+        assert_eq!(*h.timers.borrow(), [100.]);
         h.calls.borrow_mut().clear();
         assert_eq!(h.ops.wait_sync(&h).now_or_never(), Some(Ok(())));
         assert!(h.calls.borrow().is_empty());
@@ -527,7 +535,8 @@ mod driver {
         assert!(!h.armed(Timer::Poll));
         h.ops.schedule.borrow_mut().start().unwrap();
         h.ops.refresh_polling(&h);
-        assert_eq!(*h.timers.borrow(), [(Timer::Poll, 60000.)]);
+        assert!(h.armed(Timer::Poll));
+        assert_eq!(*h.timers.borrow(), [60000.]);
         assert_eq!(h.ops.poll_sources(&h).now_or_never(), Some(()));
         h.polling.set(false);
         h.ops.refresh_polling(&h);

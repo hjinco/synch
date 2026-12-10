@@ -2,6 +2,7 @@ use super::*;
 use push::payload::{Host, Uploaded};
 pub(super) struct Session<'a> {
     pub device: &'a Device,
+    pub live: Option<(u64, Rc<replica::Server>)>,
     pub writer: &'a Disk,
     pub state: coordinator::Coordinator,
     pub vault: String,
@@ -213,6 +214,14 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn interrupted(&self) -> bool {
         self.device.interrupted.get()
+            || self.live.as_ref().is_some_and(|(run, _)| {
+                self.device
+                    .engine
+                    .core
+                    .schedule
+                    .borrow()
+                    .should_yield_push(*run)
+            })
     }
     fn memory_waiting(&self) -> bool {
         self.device.disk().budget().pending() != 0
@@ -250,6 +259,13 @@ impl<'a> adapter::Host for Session<'a> {
         self.policy.check("push")?;
         dispatch
             .send(self.writer, async || {
+                if self
+                    .live
+                    .as_ref()
+                    .is_some_and(|(_, socket)| socket.closed.get() != 0)
+                {
+                    return Err("closed".into());
+                }
                 self.device.live.commit()?;
                 let remote = &self.device.remote;
                 remote.last_batch_size.set(rows.len());

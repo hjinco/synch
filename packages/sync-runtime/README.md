@@ -66,7 +66,9 @@ interrupted writes and decides when to advance the
 The scheduler and history operations call the Rust realtime session directly.
 Rust creates the session, performs the handshake and routes incoming events.
 JavaScript forwards WebSocket events through callbacks that hold weak references
-to the Rust session. The host schedules timers with callbacks supplied by Rust.
+to the Rust session. Rust tracks each timer registration and ignores callbacks from canceled or
+replaced timers. The host schedules a timeout or interval and returns a
+cancellation function.
 Closing a session detaches listeners and rejects pending requests. The
 scheduler ignores events from replaced connections. Isolated history and
 pull sessions report failures only to their own operation.
@@ -159,6 +161,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
 | Queued history, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
 | File events during scans and flushes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
+| Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |
 | Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |
 | Presence, storage subscriptions and policy notifications | [Connection tests](../../crates/sync-runtime/src/scheduler/connection/tests.rs) |
 | Reused paths, excluded folder aliases and deferred deletions | [Stored path spellings](../../crates/sync-runtime/src/test_support/sync/roundtrip/aliases.rs) |

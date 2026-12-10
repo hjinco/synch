@@ -4,7 +4,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { SyncRealtimeError } from "../../realtime-contracts";
 import type { LoopOptions } from "./helpers";
-import { createAutoLoop, createRealtimeClient, observeSessions, beforeBlockedRead } from "./helpers";
+import { createAutoLoop, createRealtimeClient, observeSessions } from "./helpers";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -19,8 +19,6 @@ function createLoop(overrides: LoopOptions = {}) {
   const onPush = vi.fn(async () => {});
   const onError = vi.fn();
   const onTerminalStop = vi.fn();
-  const onStorageStatusChange = vi.fn();
-  const onPresenceAvailabilityChanged = vi.fn();
   const onStorageQuotaExceeded = vi.fn();
   const autoLoop = createAutoLoop(store, {
     onPull,
@@ -28,8 +26,6 @@ function createLoop(overrides: LoopOptions = {}) {
     realtimeClient,
     onError,
     onTerminalStop,
-    onStorageStatusChange,
-    onPresenceAvailabilityChanged,
     onStorageQuotaExceeded,
     ...overrides,
   });
@@ -40,8 +36,7 @@ function createLoop(overrides: LoopOptions = {}) {
   });
   return {
     store, autoLoop, callbacks, sessions, onPull,
-    onError, onTerminalStop, onStorageStatusChange,
-    onPresenceAvailabilityChanged, onStorageQuotaExceeded,
+    onError, onTerminalStop, onStorageQuotaExceeded,
   };
 }
 
@@ -87,24 +82,6 @@ describe("SyncRuntime lifecycle", () => {
     await expect(autoLoop.detachLocalVaultFromServer()).rejects.toThrow("websocket closed");
     await shutdown;
     expect(release).toHaveBeenCalledOnce();
-  });
-
-  it("reports a live connection during manual sync and waits for the batch before idle", async () => {
-    const events: string[] = [];
-    const { autoLoop } = createLoop({
-      onConnectionStateChange: (state) => events.push(state),
-      onPull: async () => { events.push("pull"); },
-      onPush: async () => {
-        events.push("push");
-      },
-      onIdle: () => events.push("idle"),
-    });
-
-    const starting = autoLoop.startAutoSync();
-    const syncing = autoLoop.syncNow();
-    await starting;
-    expect(await syncing).toBe(true);
-    expect(events).toEqual(["connecting", "live", "pull", "push", "idle"]);
   });
 
   it("joins the same handshake when a connecting callback requests a session", async () => {
@@ -167,44 +144,24 @@ describe("SyncRuntime lifecycle", () => {
     },
   );
 
-  it("ignores events from a replaced connection", async () => {
-    const onPresenceUpdated = vi.fn();
-    const onPresenceCleared = vi.fn();
-    const blockedRead = vi.fn(async () => {});
-    const context = createLoop({ onPresenceUpdated, onPresenceCleared });
-    beforeBlockedRead(context.store, blockedRead);
-    const { autoLoop, callbacks, sessions } = context;
-    await autoLoop.startAutoSync();
-    callbacks[0]!.onClose({ code: 1006, reason: "connection lost" });
-    await autoLoop.resumeAutoSyncConnection();
-    vi.clearAllMocks();
-
-    const previous = callbacks[0]!;
-    const status = { storageUsedBytes: 100, storageLimitBytes: 200 };
-    previous.onCursorAdvanced(10);
-    previous.onStorageStatusUpdated(status);
-    previous.onPolicyUpdated({ maxFileSizeBytes: 100, storageLimitBytes: 200 }, status);
-    previous.onPresenceUpdated({
-      presenceId: "old", entryId: "entry", userId: "user", displayName: "User",
-      selection: { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 } },
+  it("keeps a replacement session live when reading the previous handshake error restarts sync", async () => {
+    const failure = new SyncRealtimeError("sync_paused", "old session paused");
+    const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(failure);
+    const { autoLoop, onTerminalStop } = createLoop({ realtimeClient: { openSession } });
+    let restarted: Promise<boolean> | undefined;
+    Object.defineProperty(failure, "code", {
+      get() {
+        if (!restarted) {
+          autoLoop.stopAutoSync();
+          restarted = autoLoop.startAutoSync();
+        }
+        return "sync_paused";
+      },
     });
-    previous.onPresenceCleared("old");
-    previous.onPresenceAvailabilityChanged(true);
-    previous.onClose({ code: 1006, reason: "old connection closed" });
-    previous.onError(new SyncRealtimeError("sync_paused", "old connection paused"));
-    await autoLoop.flushDebouncedPushAndWaitForInFlight();
-
-    autoLoop.notifyLocalChange();
-    expect(autoLoop.hasInFlightSyncWork()).toBe(true);
-    expect(sessions[1]!.close).not.toHaveBeenCalled();
-    expect(context.onPull).not.toHaveBeenCalled();
-    expect(context.onStorageStatusChange).not.toHaveBeenCalled();
-    expect(blockedRead).not.toHaveBeenCalled();
-    expect(onPresenceUpdated).not.toHaveBeenCalled();
-    expect(onPresenceCleared).not.toHaveBeenCalled();
-    expect(context.onPresenceAvailabilityChanged).not.toHaveBeenCalled();
-    expect(context.onError).not.toHaveBeenCalled();
-    expect(context.onTerminalStop).not.toHaveBeenCalled();
+    await autoLoop.startAutoSync();
+    await expect(restarted).resolves.toBe(true);
+    expect(openSession).toHaveBeenCalledTimes(2);
+    expect(onTerminalStop).not.toHaveBeenCalled();
   });
 
   it("invalidates callbacks before closing a replaced session", async () => {

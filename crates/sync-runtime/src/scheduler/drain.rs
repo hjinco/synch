@@ -145,6 +145,9 @@ pub fn drain<D: Runtime>(
                     return Ok(());
                 }
                 let kind = io.classify(&error)?;
+                if !current() {
+                    return Ok(());
+                }
                 if let Some(stop) = errors::terminal(kind) {
                     return errors::stop_for(io, &error, stop);
                 }
@@ -171,10 +174,13 @@ pub fn drain<D: Runtime>(
             return io.scheduled(true);
         }
         let (base, max) = io.delays();
+        if !current() {
+            return Ok(());
+        }
         let retry = schedule
             .borrow_mut()
             .next_retry(base.unwrap_or(1_000.), max.unwrap_or(30_000.));
         io.timer(Timer::SyncRetry, Some(retry.delay_ms));
-        io.retry(retry)
+        if current() { io.retry(retry) } else { Ok(()) }
     }
 }

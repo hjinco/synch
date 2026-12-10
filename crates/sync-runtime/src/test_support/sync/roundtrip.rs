@@ -46,6 +46,7 @@ pub(super) struct Remote {
     upload_gate: Gate,
     reverse_replies: Cell<bool>,
     uploads: Cell<usize>,
+    reject_stale: Cell<bool>,
     missing_blob: Cell<Option<&'static str>>,
 }
 impl Remote {
@@ -89,6 +90,12 @@ impl Remote {
             return reply.clone();
         }
         let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
+        // Simulate a rejection whose newer revision is not yet visible to listing.
+        let expected = if self.reject_stale.get() {
+            received + 1
+        } else {
+            expected
+        };
         if expected != received {
             return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
         }
@@ -214,9 +221,13 @@ impl Device {
         self.scan().await.unwrap()
     }
     pub(crate) async fn push(&self) -> Result<push::service::PushResult> {
-        self.push_priority(vec![]).await
+        self.push_priority(vec![], None).await
     }
-    async fn push_priority(&self, priority: Vec<String>) -> Result<push::service::PushResult> {
+    async fn push_priority(
+        &self,
+        priority: Vec<String>,
+        live: Option<(u64, Rc<replica::Server>)>,
+    ) -> Result<push::service::PushResult> {
         self.engine
             .push(
                 &self,
@@ -227,6 +238,7 @@ impl Device {
                 |_, state, policy, vault| {
                     Ok(upload::Session {
                         device: self,
+                        live,
                         writer: self.disk(),
                         state,
                         policy,

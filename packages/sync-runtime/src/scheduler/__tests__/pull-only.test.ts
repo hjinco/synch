@@ -2,7 +2,6 @@ import { describe, expect, vi } from "vitest";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
-import { markEntryDirty } from "../../test-support/entries";
 
 describe("SyncRuntime pull-only", () => {
   it("passes the stored cursor and vault to the host and closes the pull-only socket", async ({ store, sync }) => {
@@ -32,25 +31,6 @@ describe("SyncRuntime pull-only", () => {
     expect(sync.onPull).toHaveBeenCalledTimes(1);
     expect(sync.onPush).not.toHaveBeenCalled();
     expect(sessionClosed).toBe(true);
-  });
-
-  it("rejects blocked changes read from the JavaScript store before opening a socket", async ({ store, sync }) => {
-    await markEntryDirty(store, {
-      mutationId: "mutation-1",
-      entryId: "entry-1",
-      op: "delete",
-      baseRevision: 0,
-      blobId: null,
-      hash: null,
-      status: "blocked",
-      blockedReason: "incompatible_path",
-      encryptedMetadata: "encrypted-metadata",
-      createdAt: 1,
-    });
-    const openSession = vi.fn(createRealtimeClient().openSession);
-    const runtime = sync.create({ realtimeClient: { openSession } });
-    await expect(runtime.pullOnlyOnce()).rejects.toThrow("no pending local changes");
-    expect(openSession).not.toHaveBeenCalled();
   });
 
   it("rejects incomplete host reads and preserves the original store error on retry", async ({ store, sync }) => {

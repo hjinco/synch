@@ -1,21 +1,9 @@
-use super::{Runtime, Work, drain, lifecycle};
+use super::{Clock, Runtime, Timer, Work, drain, lifecycle};
 use crate::operations::Operations;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Timer {
-    Push,
-    SyncRetry,
-    Reconnect,
-    Poll,
-}
 
 #[allow(async_fn_in_trait)]
-pub trait Control {
+pub trait Control: Clock {
     type Error;
-    fn armed(&self, timer: Timer) -> bool;
-    fn timer(&self, timer: Timer, delay: Option<f64>);
     fn debounce(&self) -> Option<f64> {
         None
     }
@@ -55,9 +43,7 @@ impl Operations {
     }
     pub fn stop_sync(&self, io: &impl Control) {
         self.schedule.borrow_mut().stop();
-        for timer in [Timer::Poll, Timer::Push, Timer::SyncRetry, Timer::Reconnect] {
-            io.timer(timer, None);
-        }
+        io.timers().cancel_all();
     }
     pub async fn poll_sources<I: Control>(&self, io: &I) {
         let run = self.schedule.borrow().generation;

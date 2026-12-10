@@ -4,10 +4,12 @@ pub mod errors;
 pub mod lifecycle;
 mod runner;
 pub mod status;
+mod timers;
 pub use crate::push::service::{PushResult, StopReason};
 pub use drain::{Driver, Runtime, drain};
-pub use runner::{Control, Timer};
+pub use runner::Control;
 use serde::Serialize;
+pub use timers::{CancelTimer, Clock, Tick, Timer, Timers};
 
 #[derive(Debug, PartialEq)]
 pub enum Settled {

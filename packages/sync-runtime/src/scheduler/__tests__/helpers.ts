@@ -5,7 +5,6 @@ import type { createTestSyncStore } from "../../test-support/memory/in-memory-sy
 import { it as storeTest } from "../../test-support/memory/store-test";
 import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";
-import type { SyncStore } from "../../store/ports";
 import { createAutoLoop, createRealtimeClient, type LoopOptions } from "../../test-support/scheduler";
 
 export { createAutoLoop, createRealtimeClient, type LoopOptions };
@@ -25,16 +24,6 @@ export async function seedSizeBlockedMutation(store: ReturnType<typeof createTes
     hash: "hash-blocked",
     encryptedMetadata: "encrypted-metadata",
     createdAt: 1,
-  });
-}
-
-export function beforeBlockedRead(store: SyncStore, before: () => Promise<void>) {
-  const read = store.readEntries.bind(store);
-  vi.spyOn(store, "readEntries").mockImplementation(async lookups => {
-    if (lookups.some(q => typeof q === "object" && "blocked" in q && q.blocked === "file_too_large")) {
-      await before();
-    }
-    return read(lookups);
   });
 }
 

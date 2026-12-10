@@ -17,8 +17,11 @@ impl Device {
         Ok(())
     }
     pub(super) async fn fire_reconnect(&self) {
-        assert_eq!(self.live.reconnect.take(), Some(500.));
-        self.engine.tick(self, Timer::Reconnect).await.unwrap();
+        assert_eq!(self.timers().delay(Timer::Reconnect), Some(500.));
+        self.engine
+            .tick(self, self.timers().tick(Timer::Reconnect))
+            .await
+            .unwrap();
         self.finish_connection().await.unwrap();
     }
 }
@@ -63,17 +66,8 @@ impl Host for Device {
         self.live.events.borrow_mut().push(name.into());
         Ok(())
     }
-    fn retrying(&self) -> bool {
-        self.armed(Timer::Reconnect)
-    }
-    fn delays(&self) -> (f64, f64) {
-        (500., 30000.)
-    }
-    fn retry(&self, delay: f64) {
-        self.timer(Timer::Reconnect, Some(delay))
-    }
-    fn cancel_retry(&self) {
-        self.timer(Timer::Reconnect, None)
+    fn reconnect_delays(&self) -> (Option<f64>, Option<f64>) {
+        (Some(500.), None)
     }
     fn storage(&self, _: Option<&Socket>) -> Result<()> {
         Ok(())

@@ -12,6 +12,7 @@
 
 ## Fixed
 
+- Restarting sync while Synch handles an earlier connection error no longer lets that error pause the new session or schedule a retry.
 - When uploads are waiting for memory, Synch saves completed uploads without waiting for the batch timer.
 - Switching vaults discards late history results and prevents a restore response from starting a sync in the new vault.
 - Synch cancels a queued version restore if you switch vaults, close the plugin, or change file selection without a new scan.

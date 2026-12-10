@@ -53,6 +53,7 @@ export class SyncRuntime {
     syncNow(): Promise<boolean>;
     updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
+    waitForSyncWork(): Promise<void>;
 }
 
 export function assertWritableVaultPath(writer: Pick<import('./vault/ports').SyncVaultWriter, 'isProtectedVaultPath'>, name: string): void;
@@ -211,6 +212,7 @@ export interface InitOutput {
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
+    readonly syncruntime_waitForSyncWork: (a: number) => unknown;
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly writeVaultBinary: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly writeVaultBinaryIfAbsent: (a: unknown, b: unknown, c: unknown, d: number, e: number) => unknown;

@@ -32,7 +32,7 @@ export type SyncRuntime = Pick<WasmRuntime,
   | "setStore" | "hasStore" | "detachStore" | "closeStore" | "dispose"
   | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
   | "startAutoSync" | "stopAutoSync" | "resumeAutoSyncConnection" | "syncNow" | "pullOnlyOnce"
-  | "notifyLocalChange" | "waitForLocalMutationWork" | "flushDebouncedPushAndWaitForInFlight"
+  | "notifyLocalChange" | "waitForLocalMutationWork" | "waitForSyncWork" | "flushDebouncedPushAndWaitForInFlight"
   | "hasInFlightSyncWork" | "hasPendingMutations" | "refreshSyncProgress" | "listBlockedSyncFiles"
   | "reconcileOnce" | "hasPolledReconcileSources" | "refreshHiddenFolderReconcileTimer"
   | "invalidateDeviceFileRules" | "shouldSyncPath" | "reapplyAllowedRemoteVaultConfig"

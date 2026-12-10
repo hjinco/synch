@@ -10,7 +10,7 @@ use sync_runtime::operations::Runtime as _;
 use sync_runtime::{
     operations,
     scheduler::{
-        self, Control, Driver, PushResult, Timer,
+        self, Clock, Control, Driver, PushResult, Timer,
         status::{Mode, Notice},
     },
 };
@@ -21,9 +21,7 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "import('./scheduler/contracts').SyncStopScope")]
     pub type StopScope;
     #[wasm_bindgen(method)]
-    fn armed(this: &Io, timer: &str) -> bool;
-    #[wasm_bindgen(method)]
-    fn timer(this: &Io, timer: &str, delay: Option<f64>, fire: JsValue);
+    fn timer(this: &Io, repeat: bool, delay: f64, fire: JsValue) -> js_sys::Function;
     #[wasm_bindgen(method, getter)]
     fn debounce(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method,getter,js_name=retryBase)]
@@ -34,15 +32,6 @@ extern "C" {
     fn stale(this: &Io) -> JsValue;
     #[wasm_bindgen(method, catch)]
     fn priority(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-}
-
-fn name(timer: Timer) -> &'static str {
-    match timer {
-        Timer::Push => "push",
-        Timer::SyncRetry => "syncRetry",
-        Timer::Poll => "poll",
-        Timer::Reconnect => "reconnect",
-    }
 }
 
 #[derive(Clone)]
@@ -96,28 +85,34 @@ impl sync_runtime::SessionHost<Socket> for Run {
     }
 }
 
+impl Clock for Run {
+    fn timers(&self) -> &scheduler::Timers {
+        &self.engine.core.timers
+    }
+    fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
+        let session = self.session.clone();
+        let repeat = tick.repeats();
+        let delay = tick.delay();
+        let fire = Closure::<dyn Fn()>::new(move || {
+            let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
+                return;
+            };
+            let tick = tick.clone();
+            drop(start(async move {
+                run.engine.tick(&run, tick).await?;
+                Ok(JsValue::UNDEFINED)
+            }));
+        });
+        let cancel = self.io.timer(repeat, delay, fire.into_js_value());
+        Box::new(move || {
+            if let Err(error) = cancel.call0(&JsValue::UNDEFINED) {
+                wasm_bindgen::throw_val(error)
+            }
+        })
+    }
+}
 impl Control for Run {
     type Error = JsValue;
-    fn armed(&self, t: Timer) -> bool {
-        self.io.armed(name(t))
-    }
-    fn timer(&self, t: Timer, delay: Option<f64>) {
-        let fire = delay.map(|_| {
-            let session = self.session.clone();
-            Closure::<dyn Fn()>::new(move || {
-                let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
-                    return;
-                };
-                drop(start(async move {
-                    run.engine.tick(&run, t).await?;
-                    Ok(JsValue::UNDEFINED)
-                }));
-            })
-            .into_js_value()
-        });
-        self.io
-            .timer(name(t), delay, fire.unwrap_or(JsValue::UNDEFINED))
-    }
     fn debounce(&self) -> Option<f64> {
         self.io.debounce()
     }
@@ -294,6 +289,14 @@ impl SyncRuntime {
             return Ok(());
         }
         self.run()?.notify_local()
+    }
+
+    #[wasm_bindgen(js_name=waitForSyncWork, unchecked_return_type="Promise<void>")]
+    pub fn wait_for_sync_work(&self) -> Promise {
+        self.session_promise(async |run| {
+            run.engine.core.wait_sync(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
     #[wasm_bindgen(js_name=flushDebouncedPushAndWaitForInFlight, unchecked_return_type="Promise<void>")]

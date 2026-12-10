@@ -4,7 +4,7 @@ pub use lifetimes::{Abort, Lifetime, Lifetimes};
 pub use listener::{Listener, ListenerHost};
 mod isolated;
 mod subscriptions;
-use super::{Event, errors, lifecycle};
+use super::{Clock, Event, Timer, errors, lifecycle};
 use crate::operations::{Operations, StoreWatch, queue::SerialQueue};
 pub use isolated::{Events, Isolated, IsolatedSessions};
 pub(crate) use isolated::{check_session, isolated};
@@ -33,7 +33,7 @@ pub trait Socket: Clone {
 }
 
 #[allow(async_fn_in_trait)]
-pub trait Host: errors::FailureHost<Self::Error> {
+pub trait Host: Clock + errors::FailureHost<Self::Error> {
     type Error: Clone;
     type Socket: Socket<Error = Self::Error>;
     type Credentials;
@@ -45,10 +45,9 @@ pub trait Host: errors::FailureHost<Self::Error> {
     fn abort(&self);
     fn mismatch(&self, message: &str) -> Self::Error;
     fn state(&self, name: &str) -> Result<(), Self::Error>;
-    fn retrying(&self) -> bool;
-    fn delays(&self) -> (f64, f64);
-    fn retry(&self, delay: f64);
-    fn cancel_retry(&self);
+    fn reconnect_delays(&self) -> (Option<f64>, Option<f64>) {
+        (None, None)
+    }
     fn storage(&self, socket: Option<&Self::Socket>) -> Result<(), Self::Error>;
     fn availability(&self, enabled: bool) -> Result<(), Self::Error>;
     fn reset_presence(&self) -> Result<(), Self::Error>;
@@ -141,7 +140,7 @@ impl<S: Socket> Connections<S> {
             };
             // A restart can join a stale attempt. Open with fresh credentials
             // unless the failure already scheduled a reconnect for this run.
-            if self.epoch.get() == epoch || io.retrying() {
+            if self.epoch.get() == epoch || io.armed(Timer::Reconnect) {
                 break;
             }
         }
@@ -214,6 +213,9 @@ impl<S: Socket> Connections<S> {
                 return Ok(());
             }
             let kind = io.classify(&error)?;
+            if !ops.schedule.borrow().is_current(run) {
+                return Ok(());
+            }
             if let Some(stop) = errors::terminal(kind) {
                 return errors::stop_for(io, &error, stop);
             }
@@ -229,14 +231,15 @@ impl<S: Socket> Connections<S> {
         io: &H,
         run: u64,
     ) -> Result<(), S::Error> {
-        if io.retrying() {
+        if io.armed(Timer::Reconnect) {
             return Ok(());
         }
-        let (base, max) = io.delays();
+        let (base, max) = io.reconnect_delays();
+        let (base, max) = (base.unwrap_or(3000.), max.unwrap_or(30000.));
         let plan = ops.schedule.borrow_mut().reconnect(run, base, max);
         if let Some((delay, notify)) = plan {
-            io.retry(delay);
-            if notify {
+            io.timer(Timer::Reconnect, Some(delay));
+            if notify && ops.schedule.borrow().is_current(run) {
                 io.state("reconnecting")?;
             }
         }
@@ -286,7 +289,7 @@ impl<S: Socket> Connections<S> {
         if !ops.schedule.borrow().active() {
             return Ok(());
         }
-        io.cancel_retry();
+        io.timer(Timer::Reconnect, None);
         self.ensure(ops, io).await
     }
     pub async fn policy<H: Host<Socket = S, Error = S::Error>>(
@@ -349,7 +352,7 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
         self.io.mismatch(MISMATCH)
     }
     fn subscribe(&self) -> Result<(), H::Error> {
-        self.io.cancel_retry();
+        self.io.timer(Timer::Reconnect, None);
         self.links.restore(self.io, &self.socket)?;
         self.store.check(connection_changed::<H>)
     }

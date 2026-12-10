@@ -18,15 +18,16 @@ fn run<T>(work: impl Future<Output = Result<T>>) -> T {
         .unwrap()
 }
 
-// The host owns timers. Tests fire them explicitly, after checking the delay.
 #[derive(Default)]
 struct Host {
-    timers: RefCell<Vec<(Timer, f64)>>,
+    timers: crate::scheduler::Timers,
     calls: RefCell<Vec<&'static str>>,
     retries: RefCell<Vec<(u32, f64)>>,
     deferred: Cell<bool>,
     notifications: Cell<usize>,
     switch_on_notification: RefCell<Option<Rc<Operations>>>,
+    restart_on_classify: RefCell<Option<Rc<Operations>>>,
+    restart_on_delay: RefCell<Option<Rc<Operations>>>,
     offline: Cell<bool>,
     fail_push: Cell<bool>,
     fail_pull: Cell<bool>,
@@ -37,27 +38,28 @@ struct Host {
 }
 impl Host {
     fn delay(&self, t: Timer) -> Option<f64> {
-        self.timers
-            .borrow()
-            .iter()
-            .find(|(k, _)| *k == t)
-            .map(|(_, d)| *d)
+        self.timers.delay(t)
     }
     fn log(&self, event: &'static str) {
         self.calls.borrow_mut().push(event)
     }
 }
+impl Clock for Host {
+    fn timers(&self) -> &crate::scheduler::Timers {
+        &self.timers
+    }
+    fn schedule(&self, _: crate::scheduler::Tick) -> crate::scheduler::CancelTimer {
+        Box::new(|| {})
+    }
+}
 impl Control for Host {
     type Error = &'static str;
-    fn armed(&self, t: Timer) -> bool {
-        self.delay(t).is_some()
-    }
-    fn timer(&self, t: Timer, delay: Option<f64>) {
-        let mut timers = self.timers.borrow_mut();
-        timers.retain(|(key, _)| *key != t);
-        if let Some(delay) = delay {
-            timers.push((t, delay))
+    fn delays(&self) -> (Option<f64>, Option<f64>) {
+        if let Some(ops) = self.restart_on_delay.take() {
+            ops.stop_sync(self);
+            start(&ops);
         }
+        (None, None)
     }
     fn local_queued(&self) -> Result {
         self.notifications.set(self.notifications.get() + 1);
@@ -102,6 +104,11 @@ impl Control for Host {
 }
 impl FailureHost<&'static str> for Host {
     fn classify(&self, _: &&'static str) -> Result<Option<Kind>> {
+        if let Some(ops) = self.restart_on_classify.take() {
+            ops.stop_sync(self);
+            start(&ops);
+            return Ok(Some(Kind::Paused));
+        }
         Ok(None)
     }
     fn stop_active(&self) -> Result<bool> {
@@ -311,7 +318,7 @@ fn a_pull_queued_while_opening_the_replacement_socket_runs_after_the_current_dra
     assert!(run(syncing));
     run(pull);
     assert_eq!(io.calls.take(), ["pull", "push", "pull", "idle"]);
-    assert!(io.timers.borrow().is_empty());
+    assert!(io.timers().is_empty());
 }
 
 #[test]
@@ -340,7 +347,7 @@ fn stopping_during_pull_cancels_push_and_a_restart_waits_for_the_old_drain() {
         assert!(old.as_mut().now_or_never().is_none());
         ops.notify_local(&io).unwrap();
         ops.stop_sync(&io);
-        assert!(io.timers.borrow().is_empty());
+        assert!(io.timers().is_empty());
         if restart {
             start(&ops);
         }
@@ -487,4 +494,26 @@ fn local_callbacks_run_while_stopped_but_cannot_schedule_for_a_replacement_store
     ops.schedule.borrow_mut().dispose();
     ops.notify_local(&io).unwrap();
     assert_eq!(io.notifications.get(), 2);
+}
+
+#[test]
+fn host_callbacks_cannot_stop_or_schedule_retries_for_a_restarted_run() {
+    for classify in [true, false] {
+        let (ops, io) = setup();
+        let ops = Rc::new(ops);
+        let hook = if classify {
+            &io.restart_on_classify
+        } else {
+            &io.restart_on_delay
+        };
+        hook.replace(Some(ops.clone()));
+        io.fail_push.set(true);
+        run(ops.push_due(&io));
+        assert!(hook.borrow().is_none());
+        assert!(ops.schedule.borrow().active());
+        assert!(!io.armed(Timer::SyncRetry));
+        assert!(io.retries.borrow().is_empty());
+        io.fail_push.set(false);
+        assert!(run(ops.sync_now(&io)));
+    }
 }

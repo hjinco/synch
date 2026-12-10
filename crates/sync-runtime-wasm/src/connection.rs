@@ -6,7 +6,7 @@ pub(crate) type Lifetimes = connection::Lifetimes<Socket, AbortController>;
 use js_sys::Promise;
 use sync_runtime::scheduler::connection::{self, Change};
 use sync_runtime::scheduler::errors::{self, Kind, Stopped};
-use sync_runtime::scheduler::{Control, Timer};
+
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -183,20 +183,8 @@ impl connection::Host for Run {
             sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
         )
     }
-    fn retrying(&self) -> bool {
-        self.armed(Timer::Reconnect)
-    }
-    fn delays(&self) -> (f64, f64) {
-        (
-            self.io.base().unwrap_or(3_000.),
-            self.io.max().unwrap_or(30_000.),
-        )
-    }
-    fn retry(&self, delay: f64) {
-        self.timer(Timer::Reconnect, Some(delay))
-    }
-    fn cancel_retry(&self) {
-        self.timer(Timer::Reconnect, None)
+    fn reconnect_delays(&self) -> (Option<f64>, Option<f64>) {
+        (self.io.base(), self.io.max())
     }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
         self.io.storage(

@@ -86,8 +86,8 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
   const pipeline = { ...testSelection(deps), vault, contentRuntime: deps.contentRuntime };
   type Session = Pick<SyncRealtimeSession, "listEntryStates"> & { maxFileSizeBytes?: number };
 
-  function openLoop(session: Session, hooks: Hooks) {
-    return sessionLoop(deps.getSyncStore(), () => session, pipeline, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
+  function openLoop(session: Session, hooks: Hooks, host: Pipeline = pipeline) {
+    return sessionLoop(deps.getSyncStore(), () => session, host, { ...hooks, setSyncProgress: deps.setSyncProgress, onBlockedSyncFilesChange: deps.onBlockedSyncFilesChange });
   }
 
   return {
@@ -106,13 +106,16 @@ export function testPull(deps: PullDeps & { scan?: ScanDeps }) {
           return session.listEntryStates(request);
         },
       };
-      await runSync(hooks => openLoop(socket, hooks), async (loop, checkErrors) => {
+      // Inspect merged local edits before upload. Keep the scripted clock still
+      // and wait for the pull without flushing the pending push.
+      const paused = { ...pipeline, timer: () => () => {} };
+      await runSync(hooks => openLoop(socket, hooks, paused), async (loop, checkErrors) => {
         await loop.startAutoSync();
         checkErrors();
-        await loop.flushDebouncedPushAndWaitForInFlight();
+        await loop.waitForSyncWork();
         if (!requested) {
           loop.advanceCursor();
-          await loop.flushDebouncedPushAndWaitForInFlight();
+          await loop.waitForSyncWork();
         }
       });
     },

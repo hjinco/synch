@@ -3,7 +3,7 @@ use crate::{
     operations::{FileHost, FileOperation, FileSelection, Operations, PullMode, Runtime},
     pull::{Options, PullService, Workspace},
     scheduler::{
-        self, Timer,
+        self, Tick, Timer,
         connection::{Connections, Host, Isolated, Socket, check_session, isolated},
         lifecycle::ReadOnly,
     },
@@ -290,7 +290,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         )
     }
 
-    pub async fn tick<H: SessionHost<S>>(&self, host: &H, timer: Timer) -> Result<(), S::Error> {
+    pub async fn tick<H: SessionHost<S>>(&self, host: &H, tick: Tick) -> Result<(), S::Error> {
+        let Some(timer) = host.timers().accept(tick) else {
+            return Ok(());
+        };
         match timer {
             Timer::Push => self.core.push_due(host).await?,
             Timer::SyncRetry => self.core.retry_due(host).await?,

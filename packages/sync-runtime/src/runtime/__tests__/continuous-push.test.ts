@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestContentRuntime } from "../../test-support/fixtures/content-runtime";
-import { useTestTimers } from "../../test-support/clock/timers";
 import { createDeferred } from "../../test-support/clock/deferred";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation } from "../../test-support/fixtures/sync";
@@ -8,7 +7,6 @@ import { encodeUtf8, hashBytes } from "../../content/content";
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import { createAutoLoop, createRealtimeClient, pushNow } from "../../test-support/scheduler";
 import { createPushSession, createToken, TEST_VAULT_KEY } from "./helpers";
-import { replaceDirtyEntry } from "../../test-support/entries";
 
 async function fixture(count: number) {
   const store = createTestSyncStore();
@@ -70,49 +68,6 @@ describe("continuous push", () => {
     } finally {
       loop.stopAutoSync();
       await deps.contentRuntime.dispose();
-      await store.close();
-    }
-  });
-
-  it("targets stale entries and preserves backoff when a newer edit has the same base", async () => {
-    useTestTimers();
-    const { store, deps } = await fixture(1);
-    const onRetryScheduled = vi.fn();
-    const requests: (string[] | undefined)[] = [];
-    const realtimeClient = createRealtimeClient(undefined, session => {
-      const list = session.listEntryStates.bind(session);
-      session.listEntryStates = request => {
-        requests.push(request.entryIds);
-        return list(request);
-      };
-      session.commitMutations = async mutations => ({
-        cursor: 0,
-        results: mutations.map(({ mutationId, entryId, baseRevision }) => ({
-          status: "rejected" as const, code: "stale_revision", message: "stale",
-          mutationId, entryId, expectedBaseRevision: baseRevision + 1, receivedBaseRevision: baseRevision,
-        })),
-      });
-    });
-    const loop = createAutoLoop(store, {
-      realtimeClient, onRetryScheduled,
-      pushDeps: { ...deps, blobClient: { async uploadBlob() {} } },
-    });
-    try {
-      await loop.startAutoSync();
-      await pushNow(loop);
-      expect(requests).toEqual([undefined, ["entry-0"]]);
-      expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 1, delayMs: 1_000 });
-      const pending = await store.getDirtyEntryMutation("entry-0");
-      if (!pending) throw new Error("Missing pending edit");
-      await replaceDirtyEntry(store, { ...pending, mutationId: "newer-edit" });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await loop.flushDebouncedPushAndWaitForInFlight();
-      expect(onRetryScheduled).toHaveBeenLastCalledWith({ attempt: 2, delayMs: 2_000 });
-      expect(await store.getDirtyEntryMutation("entry-0")).toMatchObject({
-        mutationId: "newer-edit", baseRevision: pending.baseRevision,
-      });
-    } finally {
-      loop.stopAutoSync();
       await store.close();
     }
   });

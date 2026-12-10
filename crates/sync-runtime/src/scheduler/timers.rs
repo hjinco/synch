@@ -1,0 +1,173 @@
+//! Hosts schedule callbacks. Rust decides which callbacks may still run.
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Timer {
+    Poll,
+    Push,
+    SyncRetry,
+    Reconnect,
+}
+
+struct Registration {
+    timer: Timer,
+    delay: f64,
+}
+
+/// One registration. Even identical delays must distinguish old callbacks
+/// that the host already queued before cancellation.
+#[derive(Clone)]
+pub struct Tick(Rc<Registration>);
+impl Tick {
+    pub fn repeats(&self) -> bool {
+        self.0.timer == Timer::Poll
+    }
+    pub fn delay(&self) -> f64 {
+        self.0.delay
+    }
+}
+
+pub type CancelTimer = Box<dyn FnOnce()>;
+struct Pending {
+    tick: Tick,
+    cancel: Option<CancelTimer>,
+}
+
+#[derive(Default)]
+pub struct Timers(RefCell<BTreeMap<Timer, Pending>>);
+impl Timers {
+    fn current(&self, tick: &Tick) -> bool {
+        self.0
+            .borrow()
+            .get(&tick.0.timer)
+            .is_some_and(|p| Rc::ptr_eq(&p.tick.0, &tick.0))
+    }
+    pub(crate) fn accept(&self, tick: Tick) -> Option<Timer> {
+        if !self.current(&tick) {
+            return None;
+        }
+        // Disarm before the handler can schedule its successor.
+        if !tick.repeats() {
+            self.0.borrow_mut().remove(&tick.0.timer);
+        }
+        Some(tick.0.timer)
+    }
+    pub(super) fn cancel_all(&self) {
+        // Detach the whole set before any cancellation callback can reenter.
+        let pending = self.0.take();
+        for cancel in pending.into_values().filter_map(|p| p.cancel) {
+            cancel();
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+    #[cfg(test)]
+    pub(crate) fn delay(&self, t: Timer) -> Option<f64> {
+        self.0.borrow().get(&t).map(|p| p.tick.delay())
+    }
+    #[cfg(test)]
+    pub(crate) fn tick(&self, t: Timer) -> Tick {
+        self.0.borrow()[&t].tick.clone()
+    }
+}
+
+pub trait Clock {
+    fn timers(&self) -> &Timers;
+    fn schedule(&self, tick: Tick) -> CancelTimer;
+
+    fn armed(&self, t: Timer) -> bool {
+        self.timers().0.borrow().contains_key(&t)
+    }
+    fn timer(&self, t: Timer, delay: Option<f64>) {
+        let timers = self.timers();
+        let next = delay.map(|delay| Tick(Rc::new(Registration { timer: t, delay })));
+        let old = match &next {
+            Some(tick) => timers.0.borrow_mut().insert(
+                t,
+                Pending {
+                    tick: tick.clone(),
+                    cancel: None,
+                },
+            ),
+            None => timers.0.borrow_mut().remove(&t),
+        };
+        // Neither host call runs under a borrow. Either may replace this timer.
+        if let Some(cancel) = old.and_then(|p| p.cancel) {
+            cancel();
+        }
+        let Some(tick) = next.filter(|tick| timers.current(tick)) else {
+            return;
+        };
+        let cancel = self.schedule(tick.clone());
+        if timers.current(&tick) {
+            timers.0.borrow_mut().get_mut(&t).unwrap().cancel = Some(cancel);
+        } else {
+            cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Host {
+        timers: Timers,
+        canceled: RefCell<Vec<f64>>,
+        replace_on_schedule: Cell<bool>,
+        replace_on_cancel: Cell<bool>,
+    }
+    impl Clock for Rc<Host> {
+        fn timers(&self) -> &Timers {
+            &self.timers
+        }
+        fn schedule(&self, tick: Tick) -> CancelTimer {
+            if self.replace_on_schedule.take() {
+                self.timer(Timer::Push, Some(2.));
+            }
+            let weak = Rc::downgrade(self);
+            Box::new(move || {
+                let host = weak.upgrade().unwrap();
+                assert_eq!(host.timers.accept(tick.clone()), None);
+                host.canceled.borrow_mut().push(tick.delay());
+                if host.replace_on_cancel.take() {
+                    host.timer(Timer::Push, Some(3.));
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn reentrant_registration_cancels_only_the_superseded_handle() {
+        let host = Rc::new(Host::default());
+        host.replace_on_schedule.set(true);
+        host.timer(Timer::Push, Some(1.));
+        assert_eq!(host.timers.delay(Timer::Push), Some(2.));
+        host.replace_on_cancel.set(true);
+        host.timer(Timer::Push, Some(4.));
+        assert_eq!(host.timers.delay(Timer::Push), Some(3.));
+        host.timers.cancel_all();
+        assert_eq!(*host.canceled.borrow(), [1., 2., 3.]);
+    }
+
+    #[test]
+    fn stopping_invalidates_all_callbacks_before_canceling_and_preserves_new_work() {
+        let host = Rc::new(Host::default());
+        host.timer(Timer::Poll, Some(60_000.));
+        host.timer(Timer::Push, Some(1.));
+        let old = host.timers.tick(Timer::Push);
+        host.replace_on_cancel.set(true);
+        host.timers.cancel_all();
+        assert_eq!(host.timers.accept(old), None);
+        assert_eq!(host.timers.delay(Timer::Push), Some(3.));
+        assert!(!host.armed(Timer::Poll));
+        let current = host.timers.tick(Timer::Push);
+        assert_eq!(host.timers.accept(current.clone()), Some(Timer::Push));
+        assert_eq!(host.timers.accept(current), None);
+        assert!(!host.armed(Timer::Push));
+    }
+}

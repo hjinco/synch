@@ -271,23 +271,27 @@ fn a_single_poll_queues_the_deleted_file_and_stop_cancels_the_timer() {
         assert!(a.engine.start(&a).await.unwrap());
         assert!(!a.engine.start(&a).await.unwrap());
         a.finish_connection().await.unwrap();
-        assert_eq!(a.live.poll.get(), Some(60_000.));
+        assert_eq!(a.timers().delay(Timer::Poll), Some(60_000.));
         a.live.events.take();
         a.live.scanning.close();
-        let mut poll = Box::pin(a.engine.tick(&a, Timer::Poll));
+        let interval = a.timers().tick(Timer::Poll);
+        let mut poll = Box::pin(a.engine.tick(&a, interval.clone()));
         assert!(poll.as_mut().now_or_never().is_none());
-        a.engine.tick(&a, Timer::Poll).await.unwrap();
+        a.engine.tick(&a, interval.clone()).await.unwrap();
         a.live.scanning.open();
         poll.await.unwrap();
         assert_eq!(a.live.events.take(), ["scan", "changed"]);
-        assert_eq!(a.live.push.take(), Some(100.));
-        a.engine.tick(&a, Timer::Push).await.unwrap();
+        assert_eq!(a.timers().delay(Timer::Push), Some(100.));
+        a.engine
+            .tick(&a, a.timers().tick(Timer::Push))
+            .await
+            .unwrap();
         b.pull(PullMode::Scheduled).await.unwrap();
         assert!(b.disk().text(PATH).is_none());
         a.engine.stop(&a, false).unwrap();
         assert!(!a.armed(Timer::Poll));
         a.live.events.take();
-        a.engine.tick(&a, Timer::Poll).await.unwrap();
+        a.engine.tick(&a, interval.clone()).await.unwrap();
         assert!(a.live.events.take().is_empty());
     }
     .now_or_never()
@@ -305,8 +309,11 @@ fn transient_upload_errors_retry_only_push_and_signal_idle_after_success() {
             a.edit(PATH, "retry").await;
             a.live.fail_upload.set(Some(error));
             a.engine.core.notify_local(&a).unwrap();
-            assert_eq!(a.live.push.take(), Some(100.));
-            a.engine.tick(&a, Timer::Push).await.unwrap();
+            assert_eq!(a.timers().delay(Timer::Push), Some(100.));
+            a.engine
+                .tick(&a, a.timers().tick(Timer::Push))
+                .await
+                .unwrap();
             assert_eq!(a.live.events.take(), ["push"]);
             assert_eq!(
                 a.live.errors.take(),
@@ -367,8 +374,11 @@ fn failed_initial_handshake_keeps_manual_and_debounced_work_until_reconnect() {
         assert!(!a.engine.core.sync_now(&a).await.unwrap());
         a.edit(PATH, "from a").await;
         a.engine.core.notify_local(&a).unwrap();
-        assert_eq!(a.live.push.take(), Some(100.));
-        a.engine.tick(&a, Timer::Push).await.unwrap();
+        assert_eq!(a.timers().delay(Timer::Push), Some(100.));
+        a.engine
+            .tick(&a, a.timers().tick(Timer::Push))
+            .await
+            .unwrap();
         assert!(a.vault.requests.borrow().is_empty());
         assert_eq!(a.remote.uploads.get(), 1);
         assert!(!a.armed(Timer::SyncRetry));
@@ -458,5 +468,138 @@ fn live_rules_are_rechecked_before_upload_and_before_commit() {
         }
         .now_or_never()
         .unwrap()
+    }
+}
+
+#[test]
+fn replaced_debounce_and_flushed_callbacks_cannot_publish_a_later_edit() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.start_connected().await.unwrap();
+        a.edit(PATH, "one").await;
+        a.engine.core.notify_local(&a).unwrap();
+        let old = a.timers().tick(Timer::Push);
+        a.engine.core.notify_local(&a).unwrap();
+        let flushed = a.timers().tick(Timer::Push);
+        a.engine.tick(&a, old).await.unwrap();
+        assert!(a.armed(Timer::Push));
+        assert_eq!(a.remote.uploads.get(), 0);
+        a.engine.core.flush_and_wait(&a).await.unwrap();
+        assert_eq!(a.remote.uploads.get(), 1);
+        a.edit(PATH, "two").await;
+        a.engine.core.notify_local(&a).unwrap();
+        a.engine.tick(&a, flushed).await.unwrap();
+        assert_eq!(a.remote.uploads.get(), 1);
+        let current = a.timers().tick(Timer::Push);
+        a.engine.tick(&a, current.clone()).await.unwrap();
+        a.engine.tick(&a, current).await.unwrap();
+        assert_eq!(a.remote.uploads.get(), 2);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("two"));
+    });
+}
+
+#[test]
+fn reconnect_from_a_previous_run_cannot_consume_the_new_backoff() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.live.offline.set(true);
+        a.start_connected().await.unwrap();
+        let old = a.timers().tick(Timer::Reconnect);
+        a.engine.stop(&a, false).unwrap();
+        a.start_connected().await.unwrap();
+        a.live.offline.set(false);
+        a.engine.tick(&a, old).await.unwrap();
+        assert_eq!(a.live.opens.get(), 2);
+        assert!(a.engine.links.session().is_none());
+        let next = a.timers().tick(Timer::Reconnect);
+        assert_eq!(next.delay(), 1000.);
+        a.engine.tick(&a, next).await.unwrap();
+        a.finish_connection().await.unwrap();
+        assert_eq!(a.live.opens.get(), 3);
+        assert!(a.engine.links.session().is_some());
+    });
+}
+
+#[test]
+fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.start_connected().await.unwrap();
+        a.edit(PATH, "first").await;
+        let id = a.entry_id(PATH).await;
+        a.remote.reject_stale.set(true);
+        a.engine.core.notify_local(&a).unwrap();
+        a.engine.core.flush_and_wait(&a).await.unwrap();
+        assert_eq!(a.vault.requests.borrow().len(), 2);
+        assert!(a.vault.requests.borrow()[0].get("entryIds").is_none());
+        assert_eq!(a.vault.requests.borrow()[1]["entryIds"], json!([id]));
+        let old = a.timers().tick(Timer::SyncRetry);
+        let first = a.disk().state(&id)["dirty"].clone();
+        a.edit(PATH, "newer").await;
+        let newer = a.disk().state(&id)["dirty"].clone();
+        assert_ne!(first["mutationId"], newer["mutationId"]);
+        assert_eq!(first["baseRevision"], newer["baseRevision"]);
+        a.retry_after(1000.).await;
+        assert_eq!(a.disk().state(&id)["dirty"], newer);
+        a.remote.reject_stale.set(false);
+        a.engine.tick(&a, old).await.unwrap();
+        assert_eq!(a.cursor(), 0);
+        a.retry_after(2000.).await;
+        assert!(!a.armed(Timer::SyncRetry));
+        assert_eq!(a.cursor(), 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("newer"));
+    });
+}
+
+#[test]
+fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
+    for stop in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            a.start_connected().await.unwrap();
+            if !stop {
+                b.edit("incoming.md", "remote").await;
+                b.push().await.unwrap();
+            }
+            for i in 0..32 {
+                a.disk().put(&format!("{i}.md"), &i.to_string());
+            }
+            (&a).scan().await.unwrap();
+            a.remote.upload_gate.close();
+            a.engine.core.notify_local(&a).unwrap();
+            let mut push = Box::pin(a.engine.core.flush_and_wait(&a));
+            assert!(push.as_mut().now_or_never().is_none());
+            let started = a.upload_reads.get();
+            assert_eq!(started, 12);
+            if stop {
+                a.engine.stop(&a, false).unwrap();
+                a.remote.upload_gate.open();
+                push.await.unwrap();
+                assert_eq!(a.cursor(), 0);
+                assert_eq!(a.vault.mutations().await.unwrap().len(), 32);
+                a.sync().await.unwrap();
+            } else {
+                a.vault.write.close();
+                let mut pull = Box::pin(a.engine.core.request_pull(&a));
+                assert!(pull.as_mut().now_or_never().is_none());
+                a.remote.upload_gate.open();
+                let mut jobs = Box::pin(futures_util::future::join(push, pull));
+                assert!(jobs.as_mut().now_or_never().is_none());
+                assert_eq!(a.vault.mutations().await.unwrap().len(), 32 - started);
+                assert_eq!(a.remote.uploads.get(), started + 1);
+                a.vault.write.open();
+                let (p, q) = jobs.await;
+                p.unwrap();
+                q.unwrap();
+                assert_eq!(a.disk().text("incoming.md").as_deref(), Some("remote"));
+            }
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            b.pull(PullMode::Scheduled).await.unwrap();
+            for i in 0..32 {
+                assert_eq!(b.disk().text(&format!("{i}.md")), Some(i.to_string()));
+            }
+        });
     }
 }

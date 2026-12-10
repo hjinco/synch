@@ -102,12 +102,6 @@ export function testSessionRuntime(
     app,
     ...localStateErrors,
     ...socket,
-    timer(kind, delay, fire) {
-      // Pull fixtures leave local edits queued for inspection. Only arm uploads
-      // when the scripted session provides a push host.
-      if (kind === "push" && !blobs?.uploadBlob) return;
-      socket.timer(kind, delay, fire);
-    },
     rules: io.rules ?? testSelection().rules,
     scanning() {},
     vault: {

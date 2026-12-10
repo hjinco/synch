@@ -5,7 +5,7 @@ mod connection;
 mod sessions;
 use super::*;
 use crate::scheduler::{
-    self, Control, Timer,
+    self, Clock, Timer,
     errors::{FailureHost, Kind, Stopped},
 };
 
@@ -30,23 +30,11 @@ pub(super) struct Network {
     last_socket: RefCell<Option<Rc<replica::Server>>>,
     fail_unblock: Cell<bool>,
     polling: Cell<bool>,
-    poll: Cell<Option<f64>>,
     scanning: Gate,
-    push: Cell<Option<f64>>,
-    retry: Cell<Option<f64>>,
-    reconnect: Cell<Option<f64>>,
     errors: RefCell<Vec<String>>,
 }
 
 impl Network {
-    fn delay(&self, t: Timer) -> &Cell<Option<f64>> {
-        match t {
-            Timer::Push => &self.push,
-            Timer::Poll => &self.poll,
-            Timer::Reconnect => &self.reconnect,
-            Timer::SyncRetry => &self.retry,
-        }
-    }
     pub(super) fn upload(&self) -> Result<()> {
         if let Some(error) = self.fail_upload.take() {
             return Err(error.into());
@@ -71,8 +59,11 @@ impl Device {
     }
 
     async fn retry_after(&self, delay_ms: f64) {
-        assert_eq!(self.live.retry.take(), Some(delay_ms));
-        self.engine.core.retry_due(self).await.unwrap();
+        assert_eq!(self.timers().delay(Timer::SyncRetry), Some(delay_ms));
+        self.engine
+            .tick(self, self.timers().tick(Timer::SyncRetry))
+            .await
+            .unwrap();
     }
 
     pub(super) async fn start_connected(&self) -> Result<()> {
@@ -92,14 +83,16 @@ impl Device {
     }
 }
 
+impl Clock for Device {
+    fn timers(&self) -> &scheduler::Timers {
+        &self.engine.core.timers
+    }
+    fn schedule(&self, _: scheduler::Tick) -> scheduler::CancelTimer {
+        Box::new(|| {})
+    }
+}
 impl scheduler::Control for Device {
     type Error = String;
-    fn armed(&self, t: Timer) -> bool {
-        self.live.delay(t).get().is_some()
-    }
-    fn timer(&self, t: Timer, delay: Option<f64>) {
-        self.live.delay(t).set(delay)
-    }
     fn defer(&self) -> bool {
         self.live.deferred.get()
     }
@@ -134,7 +127,12 @@ impl scheduler::Control for Device {
 impl FailureHost<String> for Device {
     fn classify(&self, error: &String) -> Result<Option<Kind>> {
         match error.as_str() {
-            UPLOAD_FAILED | COMMIT_FAILED | REPLY_LOST | "offline" | "unblock failed" => Ok(None),
+            UPLOAD_FAILED
+            | COMMIT_FAILED
+            | REPLY_LOST
+            | "offline"
+            | "unblock failed"
+            | "unresolved stale revision" => Ok(None),
             "rules changed" => Ok(Some(Kind::Rules)),
             "history" => Ok(Some(Kind::History)),
             "closed" => Ok(Some(Kind::Connection)),
@@ -173,11 +171,12 @@ impl scheduler::Driver for Device {
     async fn push(
         &self,
         socket: &Self::Session,
-        _: u64,
+        run: u64,
         priority: Vec<String>,
     ) -> Result<scheduler::PushResult> {
         self.record_work("push", socket);
-        self.push_priority(priority).await
+        self.push_priority(priority, Some((run, socket.clone())))
+            .await
     }
     async fn quota(&self) -> Result<()> {
         unreachable!()
@@ -200,7 +199,7 @@ impl scheduler::Runtime for Device {
         Ok(None)
     }
     fn retry(&self, retry: scheduler::Retry) -> Result<()> {
-        assert_eq!(self.live.retry.get(), Some(retry.delay_ms));
+        assert_eq!(self.timers().delay(Timer::SyncRetry), Some(retry.delay_ms));
         Ok(())
     }
 }
