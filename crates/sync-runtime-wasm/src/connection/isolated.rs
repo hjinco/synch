@@ -93,7 +93,8 @@ impl Replica<Store> for Session {
         ) -> Result<(), JsValue>,
     ) -> Result<(), JsValue> {
         self.run
-            .activity(Kind::Pull, async |activity| {
+            .engine
+            .activity(&self.run.app, Kind::Pull, async |activity| {
                 let policy = crate::rules::Policy::new(&self.run, store.deferred_files().is_some());
                 let (io, options) = self.run.open_pull(store, policy.clone(), &socket, activity);
                 work(&io, options, &|phase| policy.check(phase)).await

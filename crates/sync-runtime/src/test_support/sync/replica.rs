@@ -1,4 +1,5 @@
 //! Run the same pull-only entry point as Wasm using native crypto and in-memory I/O.
+mod progress;
 use super::*;
 use crate::{
     Replica, SyncRuntime,

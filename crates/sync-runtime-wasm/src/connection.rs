@@ -208,21 +208,22 @@ impl connection::Host for Run {
         socket: &Socket,
         changes: &sync_runtime::push::blocked::Changes,
     ) -> Result<(), JsValue> {
-        self.activity(ActivityKind::Local, async |_| {
-            let store = self.store()?;
-            let state = self.state()?;
-            let owners = self.io.owners(&store);
-            sync_runtime::push::blocked::unblock(
-                &state,
-                &owners,
-                store.unchecked_ref::<crate::store::Tables>(),
-                socket.file_limit(),
-                changes,
-            )
+        self.engine
+            .activity(&self.app, ActivityKind::Local, async |_| {
+                let store = self.store()?;
+                let state = self.state()?;
+                let owners = self.io.owners(&store);
+                sync_runtime::push::blocked::unblock(
+                    &state,
+                    &owners,
+                    store.unchecked_ref::<crate::store::Tables>(),
+                    socket.file_limit(),
+                    changes,
+                )
+                .await
+                .map_err(|error| error.0)
+            })
             .await
-            .map_err(|error| error.0)
-        })
-        .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
         self.engine

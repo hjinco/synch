@@ -186,6 +186,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub core: Operations,
     pub links: Connections<S>,
+    pub(crate) activities: RefCell<crate::diagnostics::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,
 }
@@ -195,6 +196,7 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
         Self {
             core: Operations::default(),
             links: Connections::default(),
+            activities: RefCell::default(),
             rules: RefCell::default(),
             store: RefCell::new(None),
         }
@@ -230,6 +232,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     }
 
     fn change_store(&self) {
+        self.activities.borrow_mut().invalidate();
         self.core.change_store();
     }
 
@@ -393,6 +396,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         transfers: crate::transfer::Driver<D>,
         release: R,
     ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
+        self.activities.borrow_mut().invalidate();
         let runtime = self.clone();
         self.core.shutdown(
             move || {

@@ -58,7 +58,7 @@ impl SyncRuntime {
 
     #[wasm_bindgen(js_name=refreshSyncProgress)]
     pub async fn refresh_progress(&self) -> Result<(), JsValue> {
-        self.run()?.refresh_progress().await
+        self.engine.refresh_progress(&self.run()?.app).await
     }
 
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]

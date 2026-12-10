@@ -1,21 +1,16 @@
 use super::{Operations, Runtime};
 use crate::{
-    diagnostics::activity::{Activities, Kind, Update},
-    pull::{Progress, SelectionCheck},
+    pull::SelectionCheck,
     recovery::ReplayGate,
     rules::{Exclusion, Selection},
 };
-use std::{
-    cell::{OnceCell, RefCell},
-    rc::Rc,
-};
+use std::{cell::OnceCell, rc::Rc};
 
 /// Owned by the running session. Dropping it after shutdown releases cached
 /// ciphertext even when the caller keeps the closed runtime to retrieve its store.
 pub struct SessionResources<C, P> {
     retry: OnceCell<Rc<C>>,
     replay: ReplayGate<P>,
-    activities: RefCell<Activities>,
 }
 
 impl<C, P> Default for SessionResources<C, P> {
@@ -23,7 +18,6 @@ impl<C, P> Default for SessionResources<C, P> {
         Self {
             retry: OnceCell::new(),
             replay: ReplayGate::default(),
-            activities: RefCell::default(),
         }
     }
 }
@@ -35,44 +29,6 @@ impl<C, P> SessionResources<C, P> {
         }
         let cache = Rc::new(create()?);
         Ok(self.retry.get_or_init(|| cache).clone())
-    }
-
-    pub fn progress(&self, id: u64, progress: Progress) -> Option<Update> {
-        self.activities.borrow_mut().report(id, progress)
-    }
-
-    pub async fn refresh<T, E>(
-        &self,
-        ops: &Operations,
-        read: impl AsyncFnOnce() -> Result<T, E>,
-        publish: impl FnOnce(T) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let epoch = ops.store_epoch();
-        let ticket = self.activities.borrow_mut().refresh();
-        let result = read().await;
-        if ops.store_epoch() == epoch && self.activities.borrow().can_publish(ticket) {
-            publish(result?)?;
-        }
-        Ok(())
-    }
-
-    pub async fn activity<T, E>(
-        &self,
-        kind: Kind,
-        work: impl AsyncFnOnce(u64) -> Result<T, E>,
-        publish: impl FnOnce(Option<Update>) -> Result<(), E>,
-        refresh: impl AsyncFnOnce() -> Result<(), E>,
-    ) -> Result<T, E> {
-        let id = self.activities.borrow_mut().begin(kind);
-        let result = work(id).await;
-        let next = self.activities.borrow_mut().finish(id);
-        let handoff = publish(next);
-        let refreshed = refresh().await;
-        // Finish reporting even on failure. Preserve the original error for retries.
-        let value = result?;
-        handoff?;
-        refreshed?;
-        Ok(value)
     }
 }
 

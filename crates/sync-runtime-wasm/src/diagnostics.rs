@@ -124,48 +124,17 @@ extern "C" {
     fn publish_progress(this: &crate::app::App, progress: &JsValue) -> Result<(), JsValue>;
 }
 
-impl crate::scheduler::Run {
-    pub(crate) async fn refresh_progress(&self) -> Result<(), JsValue> {
-        self.resources
-            .refresh(
-                &self.engine.core,
-                async || match self.engine.store() {
-                    Some(store) => store.counts().await,
-                    None => crate::local::encode(&sync_runtime::store::Progress::default()),
-                },
-                |progress| self.app.publish_progress(&progress),
-            )
-            .await
-    }
+impl diagnostics::activity::Host<crate::operations::Store> for crate::app::App {
+    type Error = JsValue;
 
-    fn publish_update(&self, update: Option<diagnostics::activity::Update>) -> Result<(), JsValue> {
-        if let Some(update) = update {
-            self.app.publish_progress(&crate::local::encode(&update)?)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn progress(
+    async fn counts(
         &self,
-        id: u64,
-        progress: &sync_runtime::pull::Progress,
-    ) -> Result<(), JsValue> {
-        let update = self.resources.progress(id, *progress);
-        self.publish_update(update)
+        store: &crate::operations::Store,
+    ) -> Result<sync_runtime::store::Progress, JsValue> {
+        crate::local::decode(store.counts().await?)
     }
 
-    pub(crate) async fn activity<T>(
-        &self,
-        kind: diagnostics::activity::Kind,
-        work: impl AsyncFnOnce(u64) -> Result<T, JsValue>,
-    ) -> Result<T, JsValue> {
-        self.resources
-            .activity(
-                kind,
-                work,
-                |update| self.publish_update(update),
-                async || self.refresh_progress().await,
-            )
-            .await
+    fn publish(&self, snapshot: diagnostics::activity::Snapshot) -> Result<(), JsValue> {
+        self.publish_progress(&crate::local::encode(&snapshot)?)
     }
 }

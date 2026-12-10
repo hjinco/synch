@@ -177,7 +177,9 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
             .event(file.op(), file.path(), FileSyncCompleted { revision })
     }
     async fn progress(&self, snapshot: sync_runtime::pull::Progress) -> Result<(), JsValue> {
-        self.runtime.progress(self.activity, &snapshot)
+        self.runtime
+            .engine
+            .report_progress(&self.runtime.app, self.activity, snapshot)
     }
 }
 
@@ -209,7 +211,13 @@ impl Io {
                 runtime,
                 priority,
                 workers,
-                || runtime.progress(activity, &Progress::default().snapshot()),
+                || {
+                    runtime.engine.report_progress(
+                        &runtime.app,
+                        activity,
+                        Progress::default().snapshot(),
+                    )
+                },
                 async || {
                     let blobs: &crate::blob::BlobFetch = self.as_ref();
                     blobs.vault_id("upload").await

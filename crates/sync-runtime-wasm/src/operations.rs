@@ -178,7 +178,8 @@ impl LocalHost for Run {
         &self,
         work: impl AsyncFnOnce() -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        self.activity(ActivityKind::Local, async |_| work().await)
+        self.engine
+            .activity(&self.app, ActivityKind::Local, async |_| work().await)
             .await
     }
     fn scanning(&self, active: bool) -> Result<(), JsValue> {

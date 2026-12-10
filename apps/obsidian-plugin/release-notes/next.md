@@ -12,7 +12,7 @@
 
 ## Fixed
 
-- Switching vaults discards late lookups for file paths, file IDs, the vault ID and pending changes.
+- Switching vaults clears the previous vault’s active transfers from progress tracking and discards late lookups for file paths, file IDs, the vault ID and pending changes.
 - If you switch vaults or change file selection while Synch reads a local edit, Synch skips the outdated result. The next scan picks up changes still on disk.
 - If you switch vaults while an upload is waiting for confirmation, Synch ignores the late reply and keeps the edit pending for the next sync.
 - The blocked files list now refreshes even if another upload fails. Files that fit a new size limit can resume syncing even if the notification fails.

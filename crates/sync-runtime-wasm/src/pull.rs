@@ -237,7 +237,9 @@ impl Listing for Io {
             .map_err(|_| Error::new("Pull already authorized").into())
     }
     async fn progress(&self, progress: &Progress) -> Result<(), JsValue> {
-        self.policy.host.progress(self.session.activity, progress)
+        let host = &self.policy.host;
+        host.engine
+            .report_progress(&host.app, self.session.activity, *progress)
     }
     async fn list(&self, request: &Request) -> Result<Page, JsValue> {
         let page = self

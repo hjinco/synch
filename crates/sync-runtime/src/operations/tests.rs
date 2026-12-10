@@ -279,68 +279,6 @@ fn waiting_covers_only_work_already_submitted() {
 }
 
 #[test]
-fn late_progress_cannot_replace_a_newer_count_or_cross_attachments() {
-    use crate::test_support::Gate;
-    for reattach in [false, true] {
-        let ops = Operations::default();
-        let session = SessionResources::<(), ()>::default();
-        let gate = Gate::default();
-        gate.close();
-        let published = RefCell::new(vec![]);
-        let publish = |n| {
-            published.borrow_mut().push(n);
-            Ok::<_, &str>(())
-        };
-        let mut old = std::pin::pin!(session.refresh(
-            &ops,
-            async || {
-                gate.wait().await;
-                Ok(9)
-            },
-            publish
-        ));
-        assert!(old.as_mut().now_or_never().is_none());
-        if reattach {
-            ops.change_store();
-        } else {
-            session
-                .refresh(&ops, async || Ok(3), publish)
-                .now_or_never()
-                .unwrap()
-                .unwrap();
-        }
-        gate.open();
-        old.now_or_never().unwrap().unwrap();
-        assert_eq!(published.take(), if reattach { vec![] } else { vec![3] });
-    }
-}
-
-#[test]
-fn failed_activity_finishes_reporting_and_preserves_the_work_error() {
-    use crate::diagnostics::activity::Kind;
-    let session = SessionResources::<(), ()>::default();
-    let events = RefCell::new(vec![]);
-    let result = session
-        .activity(
-            Kind::Local,
-            async |_| Err::<(), _>("scan failed"),
-            |next| {
-                assert!(next.is_none());
-                events.borrow_mut().push("finish");
-                Err("publish failed")
-            },
-            async || {
-                events.borrow_mut().push("refresh");
-                Err("refresh failed")
-            },
-        )
-        .now_or_never()
-        .unwrap();
-    assert_eq!(result, Err("scan failed"));
-    assert_eq!(events.take(), ["finish", "refresh"]);
-}
-
-#[test]
 fn replay_is_shared_only_until_the_store_changes_and_failed_work_can_retry() {
     let host = Rc::new(Host::default());
     let session = SessionResources::<(), _>::default();

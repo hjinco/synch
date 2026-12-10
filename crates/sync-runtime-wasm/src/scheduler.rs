@@ -163,14 +163,15 @@ impl Run {
         session: &Socket,
         mode: operations::PullMode,
     ) -> Result<(), JsValue> {
-        self.activity(ActivityKind::Pull, async |activity| {
-            self.engine
-                .pull(self, mode, |store, policy| {
-                    self.open_pull(store, policy, session, activity)
-                })
-                .await
-        })
-        .await
+        self.engine
+            .activity(&self.app, ActivityKind::Pull, async |activity| {
+                self.engine
+                    .pull(self, mode, |store, policy| {
+                        self.open_pull(store, policy, session, activity)
+                    })
+                    .await
+            })
+            .await
     }
 }
 
@@ -190,18 +191,19 @@ impl Driver for Run {
         run: u64,
         priority: Vec<String>,
     ) -> Result<PushResult, JsValue> {
-        self.activity(ActivityKind::Push, async |activity| {
-            crate::push::PushHost::execute(
-                self.vault.as_ref(),
-                self,
-                session,
-                activity,
-                priority,
-                run,
-            )
+        self.engine
+            .activity(&self.app, ActivityKind::Push, async |activity| {
+                crate::push::PushHost::execute(
+                    self.vault.as_ref(),
+                    self,
+                    session,
+                    activity,
+                    priority,
+                    run,
+                )
+                .await
+            })
             .await
-        })
-        .await
     }
     async fn quota(&self) -> Result<(), JsValue> {
         self.quota_exceeded().await

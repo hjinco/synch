@@ -94,6 +94,30 @@ describe("SyncRuntime", () => {
     }
   });
 
+  it("does not call the application with counts that arrive after disposal", async ({ store }) => {
+    const setSyncProgress = vi.fn();
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { setSyncProgress });
+    const started = createDeferred();
+    const resume = createDeferred();
+    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return { completedEntries: 2, totalEntries: 3 };
+    });
+    syncRuntime.setStore(store);
+    const refresh = syncRuntime.refreshSyncProgress();
+    try {
+      await started.promise;
+      const disposed = syncRuntime.dispose();
+      resume.resolve();
+      await Promise.all([refresh, disposed]);
+      expect(setSyncProgress).not.toHaveBeenCalled();
+    } finally {
+      resume.resolve();
+      await syncRuntime.dispose();
+    }
+  });
+
   it("restores vault progress after a failed scan and preserves the original error", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const error = new Error("scan failed");

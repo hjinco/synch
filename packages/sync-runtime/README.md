@@ -59,7 +59,7 @@ After updating Unicode data, rebuild Wasm and run
 Unicode 16 Node build to compare against the previous JavaScript behavior.
 
 [Session resources](../../crates/sync-runtime/src/operations/execution.rs)
-share the upload retry cache, progress and journal replay across operations.
+share the upload retry cache and journal replay across operations.
 Scheduled pulls and recovery of individual entries use the same admission
 checks. Rust checks the store attachment and file rules before applying a
 batch, changing a journal, updating selection markers or advancing the
@@ -115,8 +115,12 @@ Rust reads and writes recovery journals through the attached store. The
 [reader](src/store/journal.ts) separates binary ciphertext from metadata
 and decodes older Base64 records before Rust inspects the intent.
 
-Rust publishes progress for the first active push or pull. Once all work
-finishes, it publishes counts from the attached store and ignores stale reads.
+The [Rust runtime](../../crates/sync-runtime/src/diagnostics/activity.rs) reports
+the first active push or pull. When it finishes, the next transfer takes over
+with its latest counts. Once local and remote work finish, Rust requests vault
+counts. Switching stores retires outstanding reports and count requests, even
+when the same store is reattached. Wasm reads the counts and forwards updates
+to the application.
 
 On shutdown the runtime rejects queued transfers
 and waits for admitted requests to settle. Call `dispose()` to stop the session and drain pending work.

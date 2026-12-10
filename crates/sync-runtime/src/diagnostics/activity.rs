@@ -1,7 +1,8 @@
 //! Only the first active remote operation publishes progress. Local work
 //! postpones the whole-vault baseline until all operations have finished.
-use crate::pull::Progress;
+use crate::{SyncRuntime, pull::Progress, scheduler::connection::Socket, store};
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 pub fn percent(completed: f64, total: f64, known: bool) -> Option<f64> {
@@ -17,33 +18,55 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct Update {
-    direction: Kind,
-    #[serde(flatten)]
-    progress: Progress,
+#[serde(untagged)]
+pub enum Snapshot {
+    Vault(store::Progress),
+    Transfer {
+        direction: Kind,
+        #[serde(flatten)]
+        progress: Progress,
+    },
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Host<T> {
+    type Error;
+    async fn counts(&self, store: &T) -> Result<store::Progress, Self::Error>;
+    fn publish(&self, snapshot: Snapshot) -> Result<(), Self::Error>;
 }
 
 #[derive(Default)]
-pub struct Activities {
+pub(crate) struct Activities {
     next: u64,
     refresh: u64,
+    needs_counts: bool,
     active: BTreeMap<u64, (Kind, Option<Progress>)>,
 }
 
 impl Activities {
-    pub fn begin(&mut self, kind: Kind) -> u64 {
+    pub(crate) fn invalidate(&mut self) {
+        // Keep IDs monotonic. Late callbacks must never match a new transfer.
+        self.active.clear();
+        self.needs_counts = true;
+        self.refresh += 1;
+    }
+
+    fn begin(&mut self, kind: Kind) -> u64 {
+        self.refresh += 1;
+        self.needs_counts = true;
         self.next += 1;
         self.active.insert(self.next, (kind, None));
         self.next
     }
 
     /// Only the latest whole-vault read may publish, and only while idle.
-    pub fn refresh(&mut self) -> u64 {
+    fn refresh(&mut self) -> u64 {
+        self.needs_counts = false;
         self.refresh += 1;
         self.refresh
     }
 
-    pub fn can_publish(&self, refresh: u64) -> bool {
+    fn can_publish(&self, refresh: u64) -> bool {
         self.refresh == refresh && self.active.is_empty()
     }
 
@@ -54,85 +77,114 @@ impl Activities {
             .map(|(&id, _)| id)
     }
 
-    fn current(&self) -> Option<Update> {
+    fn current(&self) -> Option<Snapshot> {
         let &(direction, progress) = self.active.get(&self.visible()?)?;
-        Some(Update {
+        Some(Snapshot::Transfer {
             direction,
             progress: progress?,
         })
     }
 
-    pub fn report(&mut self, id: u64, progress: Progress) -> Option<Update> {
+    fn report(&mut self, id: u64, progress: Progress) -> Option<Snapshot> {
         let (direction, last) = self.active.get_mut(&id)?;
         *last = Some(progress);
         let direction = *direction;
-        (self.visible() == Some(id)).then_some(Update {
+        (self.visible() == Some(id)).then_some(Snapshot::Transfer {
             direction,
             progress,
         })
     }
+}
 
-    pub fn finish(&mut self, id: u64) -> Option<Update> {
-        let visible = self.visible() == Some(id);
-        self.active.remove(&id);
-        if visible { self.current() } else { None }
+// A native caller can drop a suspended future. Release its place even when
+// there is no executor left to refresh the vault counts.
+struct Active<'a> {
+    activities: &'a RefCell<Activities>,
+    id: u64,
+}
+
+impl Active<'_> {
+    fn finish(self) -> Option<Snapshot> {
+        let activities = self.activities;
+        let visible = activities.borrow().visible() == Some(self.id);
+        drop(self);
+        if visible {
+            activities.borrow().current()
+        } else {
+            None
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.activities.borrow_mut().active.remove(&self.id);
+    }
+}
 
-    fn progress(completed_entries: usize) -> Progress {
-        Progress {
-            total_known: true,
-            completed_entries,
-            total_entries: 5,
+impl<S: Socket, T: Clone> SyncRuntime<S, T> {
+    pub async fn refresh_progress(
+        &self,
+        host: &impl Host<T, Error = S::Error>,
+    ) -> Result<(), S::Error> {
+        if self.core.schedule.borrow().disposed() || !self.activities.borrow().active.is_empty() {
+            return Ok(());
         }
+        let ticket = self.activities.borrow_mut().refresh();
+        let result = match self.store() {
+            Some(store) => host.counts(&store).await,
+            None => Ok(store::Progress::default()),
+        };
+        if self.activities.borrow().can_publish(ticket) {
+            host.publish(Snapshot::Vault(result?))?;
+        }
+        Ok(())
     }
 
-    #[test]
-    fn hands_off_to_the_latest_report_and_ignores_late_reports() {
-        let mut activities = Activities::default();
-        let pull = activities.begin(Kind::Pull);
-        let push = activities.begin(Kind::Push);
-        assert_eq!(
-            activities.report(pull, progress(1)).unwrap().direction,
-            Kind::Pull
-        );
-        assert_eq!(activities.report(push, progress(2)), None);
-        assert_eq!(activities.report(push, progress(3)), None);
-        assert_eq!(
-            activities.finish(pull),
-            Some(Update {
-                direction: Kind::Push,
-                progress: progress(3)
-            })
-        );
-        assert_eq!(activities.report(pull, progress(4)), None);
-        assert_eq!(activities.finish(push), None);
+    pub fn report_progress(
+        &self,
+        host: &impl Host<T, Error = S::Error>,
+        id: u64,
+        progress: Progress,
+    ) -> Result<(), S::Error> {
+        if self.core.schedule.borrow().disposed() {
+            return Ok(());
+        }
+        let update = self.activities.borrow_mut().report(id, progress);
+        if let Some(update) = update {
+            host.publish(update)?;
+        }
+        Ok(())
     }
 
-    #[test]
-    fn local_work_defers_the_baseline_without_hiding_remote_progress() {
-        let mut activities = Activities::default();
-        let local = activities.begin(Kind::Local);
-        let pull = activities.begin(Kind::Pull);
-        assert!(activities.report(pull, progress(1)).is_some());
-        assert_eq!(activities.finish(local), None);
-        let read = activities.refresh();
-        assert!(!activities.can_publish(read));
-        activities.finish(pull);
-        let latest = activities.refresh();
-        assert!(!activities.can_publish(read));
-        assert!(activities.can_publish(latest));
-    }
-
-    #[test]
-    fn a_new_activity_blocks_a_pending_baseline_read() {
-        let mut activities = Activities::default();
-        let read = activities.refresh();
-        activities.begin(Kind::Pull);
-        assert!(!activities.can_publish(read));
+    pub async fn activity<V>(
+        &self,
+        host: &impl Host<T, Error = S::Error>,
+        kind: Kind,
+        work: impl AsyncFnOnce(u64) -> Result<V, S::Error>,
+    ) -> Result<V, S::Error> {
+        let active = Active {
+            activities: &self.activities,
+            id: self.activities.borrow_mut().begin(kind),
+        };
+        let result = work(active.id).await;
+        let next = active.finish();
+        let handoff = match next {
+            Some(update) => host.publish(update),
+            None => Ok(()),
+        };
+        // A retired operation may finish after the replacement store has
+        // already requested its counts. Leave that newer read in charge.
+        let needs_counts = self.activities.borrow().needs_counts;
+        let refreshed = if needs_counts {
+            self.refresh_progress(host).await
+        } else {
+            Ok(())
+        };
+        // Finish reporting even on failure. Preserve the original error for retries.
+        let value = result?;
+        handoff?;
+        refreshed?;
+        Ok(value)
     }
 }

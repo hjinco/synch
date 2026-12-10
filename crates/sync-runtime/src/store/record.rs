@@ -109,7 +109,7 @@ impl Mutation {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub completed_entries: i64,
