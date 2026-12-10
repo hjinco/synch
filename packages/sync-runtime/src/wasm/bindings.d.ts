@@ -18,6 +18,7 @@ export class SyncRuntime {
     detachStore(): import('../store/ports').SyncStore | null;
     dispose(): Promise<void>;
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
+    forgetScans(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
@@ -35,11 +36,13 @@ export class SyncRuntime {
     pullOnlyOnce(): Promise<void>;
     purgeDeletedEntries(entries: import('../types').PurgeDeletedEntryPayload[]): Promise<import('../types').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
+    realtime(startup: boolean, force: boolean): Promise<void>;
     reapplyAllowedRemoteVaultConfig(): Promise<number>;
     reconcileOnce(): Promise<import('../host/local').ScanResult>;
     refreshHiddenFolderReconcileTimer(): void;
     refreshSyncProgress(): Promise<void>;
     registerVaultEvents(): void;
+    requestReconcile(): Promise<void>;
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<void>;
     resumeAutoSyncConnection(): Promise<void>;
@@ -49,12 +52,14 @@ export class SyncRuntime {
     setStore(store: import('../store/ports').SyncStore): void;
     shouldSyncPath(path: string): boolean;
     startAutoSync(): Promise<boolean>;
+    startWatching(): Promise<void>;
     stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
     syncNow(): Promise<boolean>;
     syncOnce(scanned?: Function | null): Promise<import('../runtime').SyncResult>;
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitForSyncWork(): Promise<void>;
+    waitRescans(): Promise<void>;
 }
 
 export function assertWritableVaultPath(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'isProtectedVaultPath'>, name: string): void;
@@ -190,6 +195,7 @@ export interface InitOutput {
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
+    readonly syncruntime_forgetScans: (a: number) => void;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
@@ -207,11 +213,13 @@ export interface InitOutput {
     readonly syncruntime_pullOnlyOnce: (a: number) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
+    readonly syncruntime_realtime: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
     readonly syncruntime_refreshHiddenFolderReconcileTimer: (a: number) => [number, number];
     readonly syncruntime_refreshSyncProgress: (a: number) => unknown;
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
+    readonly syncruntime_requestReconcile: (a: number) => unknown;
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
     readonly syncruntime_resumeAutoSyncConnection: (a: number) => unknown;
@@ -221,12 +229,14 @@ export interface InitOutput {
     readonly syncruntime_setStore: (a: number, b: unknown) => [number, number];
     readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_startAutoSync: (a: number) => unknown;
+    readonly syncruntime_startWatching: (a: number) => [number, number, number];
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitForSyncWork: (a: number) => unknown;
+    readonly syncruntime_waitRescans: (a: number) => unknown;
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly writeVaultBinary: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly writeVaultBinaryIfAbsent: (a: unknown, b: unknown, c: unknown, d: number, e: number) => unknown;

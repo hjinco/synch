@@ -3,13 +3,32 @@ use crate::{
     SessionHost, SessionStore, SyncRuntime, operations::ScanResult, scheduler::connection::Socket,
 };
 use std::cell::Cell;
+mod requests;
+use crate::operations::queue::SerialQueue;
+use requests::Slot;
 
-#[derive(Default)]
-pub(crate) struct Session {
+pub(crate) struct Session<E> {
+    queued: Slot<E>,
+    scanning: Slot<E>,
+    rescan: Slot<E>,
+    rescans: SerialQueue,
     epoch: Cell<u64>,
 }
-impl Session {
+impl<E> Default for Session<E> {
+    fn default() -> Self {
+        Self {
+            epoch: Default::default(),
+            queued: Default::default(),
+            scanning: Default::default(),
+            rescan: Default::default(),
+            rescans: Default::default(),
+        }
+    }
+}
+impl<E> Session<E> {
     pub(crate) fn invalidate(&self) {
+        self.forget_scans();
+        self.rescan.clear();
         self.epoch.set(self.epoch.get().wrapping_add(1));
     }
     fn current(&self, epoch: u64) -> bool {
@@ -44,6 +63,11 @@ pub enum Event<'a> {
 
 #[allow(async_fn_in_trait)]
 pub trait ApplicationHost<S: Socket>: SessionHost<S> {
+    async fn yield_turn(&self) {}
+    async fn failure(&self, error: S::Error, phase: &'static str) -> Result<(), S::Error>;
+    fn clear_storage(&self) -> Result<(), S::Error> {
+        Ok(())
+    }
     fn can_sync(&self) -> bool;
     async fn scan_files_for_sync(&self) -> Result<ScanResult, S::Error>;
     fn report(&self, event: Event<'_>) -> Result<(), S::Error>;

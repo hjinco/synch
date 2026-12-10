@@ -184,7 +184,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 /// One session owns its queues and socket across starts, stops and store changes.
 /// The host owns the store handle and may close it after shutdown has drained.
 pub struct SyncRuntime<S: Socket, T> {
-    pub(crate) session: crate::application::Session,
+    pub(crate) session: crate::application::Session<S::Error>,
     pub core: Operations,
     pub links: Connections<S>,
     pub(crate) activities: RefCell<crate::diagnostics::activity::Activities>,

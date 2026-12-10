@@ -25,23 +25,12 @@ export interface SyncResult {
   complete: boolean;
 }
 
-interface RealtimeSyncRequest {
-  startAutoSync: boolean;
-  forceSync: boolean;
-  done: Promise<void>;
-}
-
-interface SyncSession {
-  queued?: RealtimeSyncRequest;
-  scanning?: RealtimeSyncRequest;
-}
+type SyncSession = object;
 
 export class SyncRuntime {
   private readonly engine: SyncEngine;
   // Replacing the session invalidates queued work, even if a new vault starts immediately.
   private session: SyncSession = {};
-  private rescan: Promise<void> = Promise.resolve();
-  private queuedRescan?: SyncSession;
   private changingFileRules = false;
   private pendingFileRuleChange: symbol | null = null;
   private fileRuleSaves: Promise<void> = Promise.resolve();
@@ -105,7 +94,7 @@ export class SyncRuntime {
     this.stopAutoSync();
     try {
       if (drain) await this.drain();
-      else await Promise.allSettled([this.periodic?.done, this.rescan]);
+      else await Promise.allSettled([this.periodic?.done, this.engine.waitRescans()]);
     } finally {
       try {
         await this.closeStore();
@@ -120,7 +109,7 @@ export class SyncRuntime {
   }
 
   async drain(): Promise<void> {
-    await Promise.all([this.engine.flushDebouncedPushAndWaitForInFlight(), this.periodic?.done, this.rescan]);
+    await Promise.all([this.engine.flushDebouncedPushAndWaitForInFlight(), this.periodic?.done, this.engine.waitRescans()]);
   }
 
   /** Run a complete cycle and release its connection before returning to a one-shot caller. */
@@ -132,42 +121,14 @@ export class SyncRuntime {
     return this.engine.pullOnlyOnce();
   }
 
-  /** A foreground watcher needs an initial pull even when the local scan is clean.
-   * Propagate startup failures so the caller never announces a failed watch as ready.
-   */
-  async startWatching(): Promise<void> {
-    const session = this.session;
-    this.registerVaultEvents();
-    const scan = await this.reconcileForSync("startup");
-    if (await this.transfer(session, scan, { startAutoSync: true, forceSync: true })) {
-      this.recordSyncCompleted("startup");
-    }
-  }
+  startWatching() { return this.engine.startWatching(); }
 
   async stopWatching(): Promise<void> {
     this.stopAutoSync();
-    await this.rescan;
+    await this.engine.waitRescans();
   }
 
-  /** Share queued scans, but scan again for changes received after listing started. */
-  requestReconcile(): Promise<void> {
-    const session = this.session;
-    if (this.queuedRescan === session) return this.rescan;
-    this.queuedRescan = session;
-    const run = async () => {
-      if (session !== this.session) return;
-      this.queuedRescan = undefined;
-      try {
-        await this.engine.reconcileOnce();
-        // Removing a symlink can expose remote files without queuing a local mutation.
-        if (session === this.session) this.engine.notifyLocalChange();
-      } catch (error) {
-        if (session === this.session) await this.deps.onSyncError(error, "reconcile");
-      }
-    };
-    this.rescan = this.rescan.then(run, run);
-    return this.rescan;
-  }
+  requestReconcile() { return this.engine.requestReconcile(); }
 
   startAutoSync(): Promise<void> {
     return this.activate("startup");
@@ -186,7 +147,7 @@ export class SyncRuntime {
       this.stopPeriodicSync();
       await this.periodic?.done;
       if (session !== this.session) return;
-      if (!resume) return this.requestRealtimeSync("startup", wasPeriodic);
+      if (!resume) return this.engine.realtime(true, wasPeriodic);
     }
 
     try {
@@ -221,7 +182,7 @@ export class SyncRuntime {
       return;
     }
 
-    await this.requestRealtimeSync("manual", true);
+    await this.engine.realtime(false, true);
   }
 
   updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
@@ -234,7 +195,7 @@ export class SyncRuntime {
         this.pendingFileRuleChange = Symbol();
         this.changingFileRules = true;
         this.clearPeriodicSyncTimer();
-        this.forgetRealtimeScans();
+        this.engine.forgetScans();
         this.engine.invalidateDeviceFileRules();
       });
       if (changed && !syncEnabled) this.pendingFileRuleChange = null;
@@ -273,7 +234,7 @@ export class SyncRuntime {
 
   async reconcileAfterFileRuleChange(): Promise<void> {
     const session = this.session;
-    this.forgetRealtimeScans();
+    this.engine.forgetScans();
     if (!this.deps.hasActiveRemoteVaultSession() || !this.engine.hasStore()) {
       return;
     }
@@ -347,82 +308,6 @@ export class SyncRuntime {
     }
   }
 
-  private requestRealtimeSync(source: "startup" | "manual", forceSync: boolean): Promise<void> {
-    const scope = this.session;
-    // A scan already in progress may have passed a hidden folder or config file.
-    // Those sources have no vault events to fill the gap for a later manual request.
-    const shared = scope.scanning && (source === "startup" || !this.engine.hasPolledReconcileSources())
-      ? scope.scanning
-      : scope.queued;
-    if (shared) {
-      shared.startAutoSync ||= source === "startup";
-      shared.forceSync ||= forceSync;
-      return shared.done;
-    }
-
-    const previous = scope.scanning?.done ?? Promise.resolve();
-    const run = () => this.runRealtimeSync(scope, request, source);
-    const request: RealtimeSyncRequest = {
-      startAutoSync: source === "startup",
-      forceSync,
-      done: previous.then(run, run),
-    };
-    scope.queued = request;
-    return request.done;
-  }
-
-  private forgetRealtimeScans(): void {
-    this.session.scanning = undefined;
-    this.session.queued = undefined;
-  }
-
-  private async runRealtimeSync(
-    scope: SyncSession,
-    request: RealtimeSyncRequest,
-    source: "startup" | "manual",
-  ): Promise<void> {
-    try {
-      if (scope !== this.session) return;
-      if (scope.queued === request) {
-        scope.queued = undefined;
-        scope.scanning = request;
-      }
-      const reconcile = await this.reconcileForSync(source);
-      if (scope !== this.session || !this.canSync()) return;
-
-      // A manual request received during the network phase needs a fresh scan.
-      if (scope.scanning === request) scope.scanning = undefined;
-      if (request.startAutoSync) this.engine.setStorageStatusWatching(true);
-      if (await this.transfer(scope, reconcile, request)) this.recordSyncCompleted(source);
-    } catch (error) {
-      if (scope !== this.session) return;
-      if (request.startAutoSync) {
-        this.engine.setStorageStatusWatching(false);
-        this.engine.setPresenceWatching(false);
-        this.deps.setStorageStatus(null);
-      }
-      await this.deps.onSyncError(error, request.startAutoSync ? "auto_sync_initialization" : "auto_sync");
-    } finally {
-      if (scope.scanning === request) scope.scanning = undefined;
-    }
-  }
-
-  private async transfer(
-    session: SyncSession,
-    scan: ReconcileOnceResult,
-    request: Pick<RealtimeSyncRequest, "startAutoSync" | "forceSync">,
-  ): Promise<boolean> {
-    const current = () => session === this.session && this.canSync();
-    if (!current()) return false;
-    if (request.startAutoSync) await this.engine.startAutoSync();
-    if (!current()) return false;
-    const needed = request.forceSync || scan.filesQueuedForUpsert > 0 ||
-      scan.filesQueuedForDelete > 0 || await this.engine.hasPendingMutations();
-    if (!current()) return false;
-    if (needed && !await this.engine.syncNow()) return false;
-    return current();
-  }
-
   private async reconcileForSync(
     source: "startup" | "manual" | "periodic" | "local_change",
   ): Promise<ReconcileOnceResult> {
@@ -471,7 +356,6 @@ export class SyncRuntime {
 
   private endSession(): void {
     this.session = {};
-    this.queuedRescan = undefined;
     this.stopPeriodicSync();
   }
 

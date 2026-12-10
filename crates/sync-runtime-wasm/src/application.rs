@@ -7,9 +7,25 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(method,getter,js_name=canSync)]
     fn allowed(this: &App) -> Option<Function>;
+    #[wasm_bindgen(method,catch,js_name=onSyncError)]
+    fn report_failure(this: &App, error: JsValue, phase: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method,catch,js_name=setStorageStatus)]
+    fn storage_status(this: &App, value: JsValue) -> Result<(), JsValue>;
 }
 
 impl ApplicationHost<Socket> for Run {
+    async fn yield_turn(&self) {
+        let _ = wasm_bindgen_futures::JsFuture::from(Promise::resolve(&JsValue::UNDEFINED)).await;
+    }
+    async fn failure(&self, error: JsValue, phase: &'static str) -> Result<(), JsValue> {
+        let value = self.app.report_failure(error, phase)?;
+        wasm_bindgen_futures::JsFuture::from(Promise::resolve(&value))
+            .await
+            .map(drop)
+    }
+    fn clear_storage(&self) -> Result<(), JsValue> {
+        self.app.storage_status(JsValue::NULL)
+    }
     fn can_sync(&self) -> bool {
         self.app.allowed().map_or_else(
             || self.app.active_vault(),
@@ -43,6 +59,42 @@ impl SyncRuntime {
                     .sync_once(&run, |scan| run.app.send(scanned, &encode(scan)?))
                     .await?,
             )
+        })
+    }
+}
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name=startWatching,unchecked_return_type="Promise<void>")]
+    pub fn start_watching(&self) -> Result<Promise, JsValue> {
+        self.register_events()?;
+        Ok(self.session_promise(async |r| {
+            r.engine.start_watching(&r).await?;
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+    #[wasm_bindgen(js_name=requestReconcile,unchecked_return_type="Promise<void>")]
+    pub fn request_reconcile(&self) -> Promise {
+        self.session_promise(async |r| {
+            r.engine.request_reconcile(&r).await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+    #[wasm_bindgen(js_name=waitRescans,unchecked_return_type="Promise<void>")]
+    pub fn wait_rescans(&self) -> Promise {
+        self.session_promise(async |r| {
+            r.engine.wait_rescans().await;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+    #[wasm_bindgen(js_name=forgetScans)]
+    pub fn forget_scans(&self) {
+        self.engine.forget_scans()
+    }
+    #[wasm_bindgen(js_name=realtime,unchecked_return_type="Promise<void>")]
+    pub fn realtime(&self, startup: bool, force: bool) -> Promise {
+        self.session_promise(async move |r| {
+            r.engine.realtime(&r, startup, force).await?;
+            Ok(JsValue::UNDEFINED)
         })
     }
 }

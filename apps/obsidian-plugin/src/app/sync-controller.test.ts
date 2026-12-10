@@ -1,3 +1,4 @@
+import { SyncRealtimeClient, createRealtimeSession } from "@synch/sync-runtime/testing/integration";
 import {
   DEFAULT_SYNC_FILE_RULES,
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
@@ -202,8 +203,9 @@ describe("SyncController", () => {
   it("records a sync failure once before showing the existing error notice", async () => {
     const diagnostics = new InMemorySyncDiagnostics("test");
     const notifyError = vi.fn();
-    vi.spyOn(engine, "reconcileOnce").mockRejectedValue(new Error("sync failed"));
+    vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new Error("sync failed"));
     const controller = createController({ diagnostics, notifyError });
+    await controller.initializeStore("vault-1", new AbortController().signal);
 
     await controller.syncNow();
 
@@ -237,11 +239,7 @@ describe("SyncController", () => {
           return listFiles.call(this);
         },
       );
-      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-      const pullAndPush = vi.spyOn(engine, "syncNow").mockImplementation(async () => {
-        expect(start).toHaveBeenCalledOnce();
-        return true;
-      });
+      const { start, pull: pullAndPush } = mockPeer();
       try {
         const initial = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
         await scanStarted.promise;
@@ -271,8 +269,7 @@ describe("SyncController", () => {
       const controller = new SyncController(deps);
       await controller.initializeStore("vault-1", new AbortController().signal);
       const scans = vi.spyOn(deps.plugin.app.vault, "getFiles");
-      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-      const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
+      const { start, pull: sync } = mockPeer();
       try {
         const firstRequest = first === "startup" ? controller.ensureAutoSyncState() : controller.syncNow();
         const secondRequest = first === "startup" ? controller.syncNow() : controller.ensureAutoSyncState();
@@ -319,8 +316,7 @@ describe("SyncController", () => {
         },
       );
       const scans = vi.spyOn(vault, "getFiles");
-      const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-      const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
+      const { start, pull: sync } = mockPeer();
       try {
         const startup = controller.ensureAutoSyncState();
         await listed.promise;
@@ -357,14 +353,12 @@ describe("SyncController", () => {
   });
 
   it("watches storage status while auto sync starts for a connected vault", async () => {
-    mockIdleAutoSync();
-    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
-
+    const { watch } = mockPeer();
     const controller = createController();
-
+    await controller.initializeStore("vault-1", new AbortController().signal);
     await controller.ensureAutoSyncState();
-
-    expect(setStorageStatusWatching).toHaveBeenCalledWith(true);
+    expect(watch).toHaveBeenCalled();
+    await controller.stop();
   });
 
   it("does not watch storage status without an active authenticated vault", async () => {
@@ -543,10 +537,12 @@ describe("SyncController", () => {
   });
 });
 
-function mockIdleAutoSync() {
-  vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
-  vi.spyOn(engine, "hasPendingMutations").mockResolvedValue(false);
-  vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+function mockPeer() {
+  const peer = createRealtimeSession({ pages: Array.from({ length: 6 }, () => ({ cursor: 0, commits: [], hasMore: false })) });
+  const pull = vi.spyOn(peer, "listEntryStates");
+  const watch = vi.spyOn(peer, "watchStorageStatus");
+  const start = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(peer);
+  return { start, pull, watch };
 }
 
 function createController(overrides?: Parameters<typeof createDeps>[0]) {

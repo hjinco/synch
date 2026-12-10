@@ -17,6 +17,7 @@ type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 pub(crate) struct Server {
     cursor: Cell<u64>,
     pub(super) opened: RefCell<Vec<u64>>,
+    pub(super) watching_storage: Cell<bool>,
     pub(super) closed: Cell<usize>,
     pub(super) authorizing: Gate,
     pub(super) opening: Gate,
@@ -44,8 +45,9 @@ impl Socket for Rc<Server> {
     fn supports_presence(&self) -> bool {
         false
     }
-    fn storage(&self, _: bool) -> Result<()> {
-        unreachable!()
+    fn storage(&self, enabled: bool) -> Result<()> {
+        self.watching_storage.set(enabled);
+        Ok(())
     }
     fn watch(&self, _: Option<&[String]>) -> Result<()> {
         unreachable!()
