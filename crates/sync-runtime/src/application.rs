@@ -2,6 +2,8 @@
 use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket};
 use std::cell::Cell;
 pub mod activity;
+mod blobs;
+pub use blobs::{BlobTransfers, UploadContent};
 mod driver;
 mod events;
 mod isolated;

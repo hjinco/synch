@@ -1,8 +1,4 @@
-use super::{
-    decode, encode,
-    files::Vault,
-    upload::{JsUploads, Uploads},
-};
+use super::{decode, encode, files::Vault, upload::JsUploads};
 use crate::{connection::Socket, local, operations::Store};
 use js_sys::Promise;
 use serde_json::Value;
@@ -170,15 +166,11 @@ impl Io {
             store.clone().into(),
             &runtime.live.budget,
         );
-        let cache = runtime.live.retry_cache()?;
+        let context = runtime.live.upload_content(vault, policy.clone())?;
         let uploads = JsUploads {
             js: self.clone(),
             cipher: writer.cipher()?,
-            context: Uploads {
-                cache,
-                vault,
-                policy: policy.clone(),
-            },
+            context,
         };
         Ok(Adapter {
             writer,

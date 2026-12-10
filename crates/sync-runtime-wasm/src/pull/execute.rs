@@ -5,7 +5,7 @@ use crate::platform::{Primitives, boolean};
 use crate::recovery::JsRecovery;
 use js_sys::{Error, Reflect};
 
-use sync_runtime::diagnostics::files::FileStatus::*;
+use sync_runtime::FileStatus;
 use sync_runtime::pull::{Apply, Conflict, ExpectedFile, FileEvent, payload::Payload};
 use sync_runtime::vault;
 use wasm_bindgen::prelude::*;
@@ -97,31 +97,11 @@ impl Apply for Io {
     fn writable(&self, path: &str) -> Result<(), JsValue> {
         vault::writable(&Primitives::writer(self.host.as_ref()), path)
     }
-    fn started(&self, file: &FileEvent) -> Result<(), JsValue> {
-        Primitives::download_log(self.host.as_ref()).event(
-            file.operation,
-            &file.path,
-            FileSyncStarted,
-        )
-    }
-    fn completed(&self, file: &FileEvent) -> Result<(), JsValue> {
-        Primitives::download_log(self.host.as_ref()).event(
-            file.operation,
-            &file.path,
-            FileSyncCompleted {
-                revision: file.revision,
-            },
-        )
+    fn event(&self, file: &FileEvent, status: FileStatus<'_>) -> Result<(), JsValue> {
+        Primitives::download_log(self.host.as_ref()).event(file.operation, &file.path, status)
     }
     fn conflict(&self, event: &Conflict) -> Result<(), JsValue> {
         self.host.conflict(encode(event)?)
-    }
-    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
-        Primitives::download_log(self.host.as_ref()).event(
-            file.operation,
-            &file.path,
-            FileSyncFailed { reason },
-        )
     }
     fn changed(&self, paths: Vec<String>) -> JsValue {
         self.host.changed(paths)

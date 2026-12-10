@@ -29,8 +29,9 @@ extern "C" {
 
 pub struct Download {
     store: Store,
-    vault: String,
-    policy: crate::rules::Policy,
+    transfers:
+        sync_runtime::application::BlobTransfers<crate::scheduler::Run, crate::transfer::Browser>,
+    budget: crate::memory::ByteBudget,
 }
 pub type JsHost = Platform<ContentHost, Download>;
 
@@ -47,7 +48,7 @@ impl Host for JsHost {
         self.cipher.inner()
     }
     async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, JsValue> {
-        self.context.policy.host.live.budget.request(bytes).await
+        self.context.budget.request(bytes).await
     }
     fn transfer(&self, path: &str, size: Option<f64>) -> Result<Transfer, JsValue> {
         Ok(Primitives::download_log(self.js.as_ref()).transfer(path, size))
@@ -56,17 +57,11 @@ impl Host for JsHost {
         transfer.observe(plaintext_bytes)
     }
     async fn download(&self, blob_id: &str, transfer: &Transfer) -> Result<JsBytes, JsValue> {
-        let policy = self.context.policy.clone();
-        let transfers = policy.host.live.transfers.clone();
         let js = crate::blob::BlobFetch::blobs(self.js.as_ref());
-        let vault = self.context.vault.clone();
-        let id = blob_id.to_owned();
-        let log = transfer.clone();
-        transfers
-            .download(log, async move {
-                let check =
-                    Closure::wrap(Box::new(move || policy.check("pull"))
-                        as Box<dyn Fn() -> Result<(), JsValue>>);
+        self.context
+            .transfers
+            .download(blob_id, transfer.clone(), async move |vault, id, check| {
+                let check = Closure::wrap(check);
                 bytes(wait(js.download(&vault, &id, Some(check.as_ref().unchecked_ref()))).await?)
             })
             .await
@@ -106,11 +101,12 @@ pub(super) fn open(
     vault: String,
     policy: crate::rules::Policy,
 ) -> JsHost {
+    let live = policy.host.live.clone();
     JsHost {
         context: Download {
             store,
-            vault,
-            policy,
+            budget: live.budget.clone(),
+            transfers: live.blob_transfers(vault, policy),
         },
         js: host,
         cipher,

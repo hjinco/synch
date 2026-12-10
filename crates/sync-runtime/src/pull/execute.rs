@@ -69,10 +69,9 @@ pub trait Apply {
     fn destination(&self, id: &str) -> Result<ExpectedFile, Self::Error>;
 
     fn event_gate(&self) -> &crate::local::events::EventGate;
-    fn started(&self, file: &FileEvent) -> Result<(), Self::Error>;
-    fn completed(&self, file: &FileEvent) -> Result<(), Self::Error>;
+    fn event(&self, file: &FileEvent, status: crate::FileStatus<'_>) -> Result<(), Self::Error>;
     fn conflict(&self, event: &Conflict) -> Result<(), Self::Error>;
-    fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
+
     fn changed(&self, paths: Vec<String>) -> Self::Error;
     fn notification_error(&self, error: Self::Error, notification: Self::Error) -> Self::Error;
     fn invalidate(&self);
@@ -206,7 +205,7 @@ pub async fn execute<A: Apply>(
     let snapshot = Snapshot::capture(io.tables(), &app.locks).await?;
     check("pull")?;
     for file in &app.files {
-        io.started(file)?;
+        io.event(file, crate::FileStatus::FileSyncStarted)?;
     }
 
     let result = async {
@@ -220,7 +219,12 @@ pub async fn execute<A: Apply>(
             io.conflict(conflict)?;
         }
         for file in &app.files {
-            io.completed(file)?;
+            io.event(
+                file,
+                crate::FileStatus::FileSyncCompleted {
+                    revision: file.revision,
+                },
+            )?;
         }
         Ok(applied)
     }
@@ -229,10 +233,14 @@ pub async fn execute<A: Apply>(
     match result {
         Err(error) => {
             io.invalidate();
-            let notification = app
-                .files
-                .iter()
-                .try_for_each(|file| io.failed(file, "apply_failed"));
+            let notification = app.files.iter().try_for_each(|file| {
+                io.event(
+                    file,
+                    crate::FileStatus::FileSyncFailed {
+                        reason: "apply_failed",
+                    },
+                )
+            });
             snapshot.restore(io.tables()).await?;
             Err(match notification {
                 Ok(()) => error,

@@ -321,28 +321,27 @@ impl Apply for Disk {
     fn event_gate(&self) -> &crate::local::events::EventGate {
         &self.gate
     }
-    fn started(&self, file: &FileEvent) -> Result<()> {
-        if let Some(body) = self.save_on_start.take() {
-            self.put(&file.path, &body);
-        }
-        Ok(())
-    }
-    fn completed(&self, _: &FileEvent) -> Result<()> {
-        if self.fail_complete.replace(false) {
-            return Err("completion failed".into());
+    fn event(&self, file: &FileEvent, status: crate::FileStatus<'_>) -> Result<()> {
+        use crate::FileStatus::*;
+        match status {
+            FileSyncStarted => {
+                if let Some(body) = self.save_on_start.take() {
+                    self.put(&file.path, &body);
+                }
+            }
+            FileSyncCompleted { .. } if self.fail_complete.replace(false) => {
+                return Err("completion failed".into());
+            }
+            FileSyncFailed { .. } if self.fail_notify.get() => {
+                return Err("notification failed".into());
+            }
+            _ => {}
         }
         Ok(())
     }
     fn conflict(&self, e: &Conflict) -> Result<()> {
         self.conflicts.borrow_mut().push(e.clone());
         Ok(())
-    }
-    fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
-        if self.fail_notify.get() {
-            Err("notification failed".into())
-        } else {
-            Ok(())
-        }
     }
     fn changed(&self, paths: Vec<String>) -> String {
         self.changed_paths.replace(paths);

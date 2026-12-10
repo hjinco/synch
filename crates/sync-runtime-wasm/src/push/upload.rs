@@ -24,13 +24,11 @@ extern "C" {
 
 }
 
-#[derive(Clone)]
-pub(super) struct Uploads {
-    pub cache: std::rc::Rc<crate::memory::RetryCache>,
-    pub vault: String,
-    pub policy: crate::rules::Policy,
-}
-
+type Uploads = sync_runtime::application::UploadContent<
+    crate::scheduler::Run,
+    crate::transfer::Browser,
+    JsBytes,
+>;
 pub(super) type JsUploads = Platform<Io, Uploads>;
 
 impl Host for JsUploads {
@@ -64,30 +62,27 @@ impl Host for JsUploads {
         bytes: &JsBytes,
         transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
-        let policy = self.context.policy.clone();
-        let transfers = policy.host.live.transfers.clone();
         let js = self.js.clone();
-        let vault = self.context.vault.clone();
-        let path = path.to_owned();
-        let id = blob_id.to_owned();
-        let size = f64::from(bytes.0.byte_length());
-        let bytes = bytes.0.clone();
-        let log = transfer.clone();
-        transfers
-            .upload(log, size, async move {
-                let check =
-                    Closure::wrap(Box::new(move || policy.upload(&path))
-                        as Box<dyn Fn() -> Result<(), JsValue>>);
-                wait(crate::blob::BlobFetch::blobs(js.as_ref()).upload_blob(
-                    &vault,
-                    &id,
-                    &bytes,
-                    check.as_ref().unchecked_ref(),
-                ))
-                .await
-                .map(drop)
-                .map_err(|error| js.upload_failure(error))
-            })
+        self.context
+            .transfers
+            .upload(
+                blob_id,
+                path,
+                bytes.clone(),
+                transfer.clone(),
+                async move |vault, id, bytes, check| {
+                    let check = Closure::wrap(check);
+                    wait(crate::blob::BlobFetch::blobs(js.as_ref()).upload_blob(
+                        &vault,
+                        &id,
+                        &bytes.0,
+                        check.as_ref().unchecked_ref(),
+                    ))
+                    .await
+                    .map(drop)
+                    .map_err(|error| js.upload_failure(error))
+                },
+            )
             .await
     }
     fn retry_cache(&self) -> &crate::memory::RetryCache {

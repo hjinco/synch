@@ -32,11 +32,22 @@ Build the host around these shared components.
   the vault byte budget and tasks from the same native executor that runs
   the command. Keep file bytes in `Vec<u8>` on native and `Uint8Array` on Wasm.
 - [TransferHost](../crates/sync-runtime/src/application/driver.rs) supplies
-  the socket, store, file access and upload and pull adapters. The shared
-  driver selects the pull mode, checks stale revisions and tracks progress.
-  Use [PullContent](../crates/sync-runtime/src/pull/session.rs) for lazy
-  payload creation after authorization. The runtime binds scan rules to
-  the store attachment before opening the first listing.
+  the socket, store and file adapters. Implement
+  [PullPlatform and PullStore](../crates/sync-runtime/src/application/pull.rs)
+  and return `PullWorkspace::open` from `pull_workspace`. Scheduled pulls,
+  recovery and read-only pulls then share selection and payload handling.
+  Push uses the attached store for marker checks and cursor checkpoints.
+- [AuxiliaryHost](../crates/sync-runtime/src/application/isolated.rs) opens
+  authenticated sockets for history and read-only pulls. The runtime keeps
+  their cancellation lifetimes separate from the live connection.
+- [BlobTransfers](../crates/sync-runtime/src/application/blobs.rs) queues
+  requests and supplies a check to run before each transport attempt.
+  Obtain it from `LiveSession::blob_transfers` for downloads and
+  `LiveSession::upload_content` for uploads with the session retry cache.
+- [Local operations](../crates/sync-runtime/src/application/local.rs) capture
+  the store and its path coordinator together. Use `observe` for watcher
+  changes and `restore_config` for settings. Supply a `JournalSource` to
+  `LiveSession::replay_writes` so concurrent callers share recovery work.
 - [ApplicationHost](../crates/sync-runtime/src/application.rs) supplies scans,
   event registration, session availability and diagnostics. Deliver timers
   to `SyncRuntime::tick`. Implement `CommandHost` for one-shot cleanup.
@@ -94,7 +105,7 @@ so duplicate uploads, pauses and stale cursors use the same decisions as Wasm.
    account identity and output without creating or migrating a database.
 2. Implement writable transactions, locking and recovery. Test both directions
    of store interchange before opening an existing vault for writes.
-3. Connect a scripted socket and implement one-shot pull through `Replica`.
+3. Connect a scripted socket and run `AuxiliaryHost::pull_only`.
    Verify rejection of pending local edits, interrupted downloads and rollback.
    Pull writes local files even though it never uploads.
 4. Add push and one-shot sync, then watch and reconnect. Compare exit codes,
