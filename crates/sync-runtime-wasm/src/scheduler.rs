@@ -118,7 +118,7 @@ impl Control for Run {
         self.app.signal(self.app.local_queued())
     }
     fn defer(&self) -> bool {
-        self.app.defer()
+        self.app.defer() || self.engine.defer_transfers(self)
     }
     fn scheduled(&self, deferred: bool) -> Result<(), JsValue> {
         self.publish(Notice::WorkScheduled {

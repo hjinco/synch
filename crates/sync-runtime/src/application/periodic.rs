@@ -15,7 +15,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
         let delay = h.interval_ms();
         if self.session.enabled.get()
-            && !self.session.changing.get()
+            && !self.session.rules.pending.get()
             && delay > 0.
             && !h.armed(Timer::Periodic)
         {
@@ -86,7 +86,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         Ok(())
     }
     pub async fn sync_now(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
-        if !h.can_sync() {
+        let epoch = self.session.epoch.get();
+        if self.session.rules.updates.busy() {
+            self.session.rules.updates.reserve().wait().await;
+        }
+        if !self.session.current(epoch) || !h.can_sync() {
             return Ok(());
         }
         if h.interval_ms() > 0. {
@@ -141,14 +145,5 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             self.schedule_periodic(h);
         }
         result
-    }
-    pub fn changing_rules(&self, h: &impl ApplicationHost<S>, changing: bool) {
-        self.session.changing.set(changing);
-        if changing {
-            h.timer(Timer::Periodic, None);
-            self.forget_scans();
-        } else {
-            self.schedule_periodic(h);
-        }
     }
 }

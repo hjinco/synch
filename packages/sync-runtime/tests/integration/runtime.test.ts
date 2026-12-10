@@ -3,12 +3,9 @@ import { SyncRealtimeClient, createRealtimeSession } from "../support/integratio
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncRuntime, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { SyncRuntime as WasmRuntime } from "../../src/wasm/bindings.js";
 import { createDeferred } from "../support/clock/deferred";
 import { testPlatform } from "../support/platform";
 
-const engine = WasmRuntime.prototype;
-const unchangedScan = { filesScanned: 1, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };
 
 describe("SyncRuntime", () => {
   const runtimes: SyncRuntime[] = [];
@@ -46,33 +43,29 @@ describe("SyncRuntime", () => {
 
   it("saves rapid rule changes before draining transfers and scans the latest selection once", async () => {
     const order: string[] = [];
-    const drain = vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockImplementation(async () => {
-      order.push("drain");
-    });
-    vi.spyOn(engine, "hasStore").mockReturnValue(true);
-    vi.spyOn(engine, "reconcileOnce").mockImplementation(async () => {
+    const platform = testPlatform();
+    vi.spyOn(platform.vaultAdapter, "listFiles").mockImplementation(async () => {
       order.push("scan");
-      return { filesScanned: 1, filesQueuedForUpsert: 1, filesQueuedForDelete: 0 };
+      return [];
     });
-    vi.spyOn(engine, "syncNow").mockImplementation(async () => {
-      order.push("sync");
-      return true;
+    const runtime = createRuntime(platform);
+    runtime.setStore(createTestSyncStore());
+    vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockImplementation(async () => {
+      order.push("connect");
+      return createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] });
     });
-    const runtime = createRuntime();
+    await runtime.resumeAutoSync();
+    order.length = 0;
     const update = () => runtime.updateDeviceFileRules(async (onChange) => {
       onChange();
       order.push("save");
       return true;
     });
     const noChange = () => runtime.updateDeviceFileRules(async () => false);
-    const invalidate = vi.spyOn(engine, "invalidateDeviceFileRules");
     await noChange();
-    expect(invalidate).not.toHaveBeenCalled();
     expect(order).toEqual([]);
     await Promise.all([update(), update(), noChange()]);
-    expect(invalidate).toHaveBeenCalledTimes(2);
-    expect(order).toEqual(["save", "save", "drain", "scan", "sync"]);
-    expect(drain).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["save", "save", "scan"]);
   });
 
   it("keeps one connection across periodic scans and cancels the host timer on stop", async () => {

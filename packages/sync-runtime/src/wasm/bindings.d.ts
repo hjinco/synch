@@ -13,14 +13,12 @@ export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
     activate(resume: boolean): Promise<void>;
-    changingRules(value: boolean): void;
     clearPresence(): void;
     closeStore(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
     detachStore(): import('../store/ports').SyncStore | null;
     dispose(): Promise<void>;
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
-    forgetScans(): void;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
@@ -40,6 +38,7 @@ export class SyncRuntime {
     purgeDeletedEntries(entries: import('../types').PurgeDeletedEntryPayload[]): Promise<import('../types').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
     reapplyAllowedRemoteVaultConfig(): Promise<number>;
+    reconcileAfterFileRuleChange(): Promise<void>;
     reconcileOnce(): Promise<import('../host/local').ScanResult>;
     refreshHiddenFolderReconcileTimer(): void;
     refreshSyncProgress(): Promise<void>;
@@ -59,6 +58,7 @@ export class SyncRuntime {
     syncFiles(): Promise<void>;
     syncNow(): Promise<boolean>;
     syncOnce(scanned?: Function | null): Promise<import('../runtime').SyncResult>;
+    updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>): Promise<void>;
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitForSyncWork(): Promise<void>;
@@ -194,14 +194,12 @@ export interface InitOutput {
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_activate: (a: number, b: number) => unknown;
-    readonly syncruntime_changingRules: (a: number, b: number) => [number, number];
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
-    readonly syncruntime_forgetScans: (a: number) => void;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
@@ -221,6 +219,7 @@ export interface InitOutput {
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
     readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
+    readonly syncruntime_reconcileAfterFileRuleChange: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
     readonly syncruntime_refreshHiddenFolderReconcileTimer: (a: number) => [number, number];
     readonly syncruntime_refreshSyncProgress: (a: number) => unknown;
@@ -240,6 +239,7 @@ export interface InitOutput {
     readonly syncruntime_syncFiles: (a: number) => unknown;
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
+    readonly syncruntime_updateDeviceFileRules: (a: number, b: unknown) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitForSyncWork: (a: number) => unknown;

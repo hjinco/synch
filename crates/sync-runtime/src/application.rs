@@ -5,13 +5,14 @@ use crate::{
 use std::cell::Cell;
 mod periodic;
 mod requests;
+mod rules;
 use crate::operations::queue::SerialQueue;
 use requests::Slot;
 
 pub(crate) struct Session<E> {
     periodic: Slot<E>,
     enabled: Cell<bool>,
-    changing: Cell<bool>,
+    rules: rules::RuleUpdates,
     queued: Slot<E>,
     scanning: Slot<E>,
     rescan: Slot<E>,
@@ -23,7 +24,7 @@ impl<E> Default for Session<E> {
         Self {
             periodic: Default::default(),
             enabled: Default::default(),
-            changing: Default::default(),
+            rules: Default::default(),
             epoch: Default::default(),
             queued: Default::default(),
             scanning: Default::default(),

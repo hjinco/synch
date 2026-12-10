@@ -1,7 +1,6 @@
 import { createSyncEngine, type SyncEngine } from "./engine";
 import type { SyncEngineDeps } from "./host/platform";
 import type { ReconcileOnceResult } from "./host/local";
-import type { SyncDiagnosticSource } from "./diagnostics/types";
 import type { SyncStopScope } from "./types";
 import type { SyncStore } from "./store";
 
@@ -24,20 +23,12 @@ export interface SyncResult {
   complete: boolean;
 }
 
-type SyncSession = object;
-
 export class SyncRuntime {
   private readonly engine: SyncEngine;
-  // Replacing the session invalidates queued work, even if a new vault starts immediately.
-  private session: SyncSession = {};
-  private changingFileRules = false;
-  private pendingFileRuleChange: symbol | null = null;
-  private fileRuleSaves: Promise<void> = Promise.resolve();
-  private fileRuleUpdates?: Promise<void>;
   constructor(private readonly deps: SyncRuntimeDeps) {
     this.engine = createSyncEngine({
       ...deps,
-      shouldDeferSyncWork: () => this.changingFileRules || this.intervalMs > 0,
+      shouldDeferSyncWork: () => false,
       onLocalChangeQueued: () => {
         if (this.intervalMs > 0 && !this.engine.periodicBusy()) deps.onPendingChange?.();
       },
@@ -48,26 +39,19 @@ export class SyncRuntime {
     return this.deps.getSyncIntervalMs?.() ?? 0;
   }
 
-  private canSync(): boolean {
-    return this.deps.canSync?.() ?? this.deps.hasActiveRemoteVaultSession();
-  }
-
   get presence(): SyncPresence { return this.engine; }
   get history(): SyncHistory { return this.engine; }
 
   hasStore() { return this.engine.hasStore(); }
   setStore(store: SyncStore) {
-    this.endSession();
     this.engine.setStore(store);
   }
 
   detachStore() {
-    this.endSession();
     return this.engine.detachStore();
   }
 
   closeStore() {
-    this.endSession();
     return this.engine.closeStore();
   }
 
@@ -128,134 +112,19 @@ export class SyncRuntime {
   startAutoSync() { return this.engine.activate(false); }
   resumeAutoSync() { return this.engine.activate(true); }
 
-  async syncNow(): Promise<void> {
-    const session = this.session;
-    if (this.fileRuleUpdates) await this.fileRuleUpdates;
-    if (session === this.session) await this.engine.syncFiles();
+  syncNow() { return this.engine.syncFiles(); }
+
+  updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>) {
+    return this.engine.updateDeviceFileRules(save);
   }
 
-  updateDeviceFileRules(save: (onChange: () => void) => Promise<boolean>): Promise<void> {
-    const session = this.session;
-    // A no-op queued behind a real change must still drain that change.
-    const saved = this.fileRuleSaves.then(async () => {
-      let changed = false;
-      const syncEnabled = await save(() => {
-        changed = true;
-        this.pendingFileRuleChange = Symbol();
-        this.changingFileRules = true;
-        this.engine.changingRules(true);
-        this.engine.invalidateDeviceFileRules();
-      });
-      if (changed && !syncEnabled) this.pendingFileRuleChange = null;
-    });
-    const latestSave = saved.then(() => {}, () => {});
-    this.fileRuleSaves = latestSave;
-    const update = (this.fileRuleUpdates ?? Promise.resolve()).then(async () => {
-      try {
-        await saved;
-        const change = this.pendingFileRuleChange;
-        if (session !== this.session || this.fileRuleSaves !== latestSave || !change) return;
-        if (!this.canSync() || !this.engine.hasStore()) return;
-        await this.engine.waitPeriodic();
-        if (session !== this.session) return;
-        await this.engine.flushDebouncedPushAndWaitForInFlight();
-        if (session !== this.session) return;
-        await this.reconcileForSync("local_change");
-        if (session !== this.session || this.pendingFileRuleChange !== change || !this.canSync()) return;
-        this.pendingFileRuleChange = null;
-        this.engine.refreshHiddenFolderReconcileTimer();
-        this.changingFileRules = false;
-        if (await this.engine.syncNow() && session === this.session) this.recordSyncCompleted("local_change");
-      } catch (error) {
-        if (session === this.session && this.fileRuleSaves === latestSave) await this.deps.onSyncError(error, "file_rule_update");
-      } finally {
-        if (this.fileRuleSaves === latestSave) {
-          this.pendingFileRuleChange = null;
-          this.changingFileRules = false;
-          this.fileRuleUpdates = undefined;
-          this.engine.changingRules(false);
-        }
-      }
-    });
-    this.fileRuleUpdates = update.catch(() => {});
-    return update;
-  }
-
-  async reconcileAfterFileRuleChange(): Promise<void> {
-    const session = this.session;
-    this.engine.forgetScans();
-    if (!this.deps.hasActiveRemoteVaultSession() || !this.engine.hasStore()) {
-      return;
-    }
-
-    try {
-      this.deps.setSyncStatus("syncing");
-      this.engine.refreshHiddenFolderReconcileTimer();
-      await this.engine.reapplyAllowedRemoteVaultConfig();
-      if (session !== this.session || !this.canSync()) return;
-      if (this.intervalMs > 0) {
-        await this.engine.syncFiles();
-        return;
-      }
-      this.recordSyncStarted("local_change");
-      const reconcile = await this.engine.reconcileOnce();
-      this.recordSyncReconciled("local_change", reconcile);
-      if (session !== this.session || !this.canSync()) return;
-      if (await this.engine.syncNow() && session === this.session) {
-        this.recordSyncCompleted("local_change");
-      }
-    } catch (error) {
-      if (session === this.session) await this.deps.onSyncError(error, "file_rule_update");
-    }
-  }
-
-  private recordSyncStarted(source: SyncDiagnosticSource): void {
-    this.deps.diagnostics.record({
-      type: "sync_started",
-      source,
-    });
-  }
-
-  private recordSyncReconciled(
-    source: SyncDiagnosticSource,
-    result: ReconcileOnceResult,
-  ): void {
-    this.deps.diagnostics.record({
-      type: "sync_reconciled",
-      source,
-      filesScanned: result.filesScanned,
-      filesQueuedForUpsert: result.filesQueuedForUpsert,
-      filesQueuedForDelete: result.filesQueuedForDelete,
-    });
-  }
-
-  private recordSyncCompleted(source: SyncDiagnosticSource): void {
-    this.deps.diagnostics.record({
-      type: "sync_completed",
-      source,
-    });
-  }
-
-  private async reconcileForSync(
-    source: "startup" | "manual" | "periodic" | "local_change",
-  ): Promise<ReconcileOnceResult> {
-    this.recordSyncStarted(source);
-    if (source !== "startup") this.deps.setSyncStatus("syncing");
-    const reconcile = await this.engine.reconcileOnce();
-    this.recordSyncReconciled(source, reconcile);
-    await this.engine.waitForLocalMutationWork();
-    return reconcile;
-  }
+  reconcileAfterFileRuleChange() { return this.engine.reconcileAfterFileRuleChange(); }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.endSession();
     this.engine.setStorageStatusWatching(false);
     this.engine.setPresenceWatching(false);
     this.engine.stopAutoSync(scope);
     this.deps.setStorageStatus(null);
   }
 
-  private endSession(): void {
-    this.session = {};
-  }
 }

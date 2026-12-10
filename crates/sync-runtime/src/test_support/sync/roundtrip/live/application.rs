@@ -219,3 +219,59 @@ fn replacement_periodic_session_waits_without_reusing_the_old_scan() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
+    async {
+        let (a, _) = pair();
+        let gate = Gate::default();
+        gate.close();
+        let mut first = Box::pin(a.engine.update_device_file_rules(&a, async {
+            a.engine.rules_changed(&a);
+            gate.wait().await;
+            Ok(true)
+        }));
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(a.engine.defer_transfers(&a));
+        let mut second = Box::pin(a.engine.update_device_file_rules(&a, async {
+            a.engine.rules_changed(&a);
+            Ok(true)
+        }));
+        assert!(second.as_mut().now_or_never().is_none());
+        let mut noop = Box::pin(a.engine.update_device_file_rules(&a, async { Ok(false) }));
+        assert!(noop.as_mut().now_or_never().is_none());
+        let mut manual = Box::pin(a.engine.sync_now(&a));
+        assert!(manual.as_mut().now_or_never().is_none());
+        gate.open();
+        first.await.unwrap();
+        second.await.unwrap();
+        noop.await.unwrap();
+        assert_eq!(scans(&a), 1);
+        assert!(!a.engine.defer_transfers(&a));
+        manual.await.unwrap();
+        assert_eq!(scans(&a), 2);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
+    async {
+        let (a, _) = pair();
+        for result in [Ok(false), Err("save failed".to_string())] {
+            a.engine
+                .update_device_file_rules(&a, async {
+                    a.engine.rules_changed(&a);
+                    result
+                })
+                .await
+                .unwrap();
+            assert!(!a.engine.defer_transfers(&a));
+            assert_eq!(scans(&a), 0);
+        }
+        assert_eq!(*a.live.errors.borrow(), ["save failed"]);
+    }
+    .now_or_never()
+    .unwrap()
+}

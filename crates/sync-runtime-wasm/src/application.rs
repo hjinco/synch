@@ -95,11 +95,6 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=changingRules)]
-    pub fn changing_rules(&self, value: bool) -> Result<(), JsValue> {
-        self.engine.changing_rules(&self.run()?, value);
-        Ok(())
-    }
     #[wasm_bindgen(js_name=periodicBusy)]
     pub fn periodic_busy(&self) -> bool {
         self.engine.periodic_busy()
@@ -129,8 +124,37 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         })
     }
-    #[wasm_bindgen(js_name=forgetScans)]
-    pub fn forget_scans(&self) {
-        self.engine.forget_scans()
+
+    #[wasm_bindgen(js_name=updateDeviceFileRules,unchecked_return_type="Promise<void>")]
+    pub fn update_rules(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "(changed: () => void) => Promise<boolean>")]
+        save: Function,
+    ) -> Promise {
+        self.session_promise(async move |r| {
+            r.engine
+                .update_device_file_rules(&r, async {
+                    let run = r.clone();
+                    let changed = Closure::<dyn Fn()>::new(move || run.engine.rules_changed(&run));
+                    let result = save.call1(&JsValue::UNDEFINED, changed.as_ref())?;
+                    let enabled =
+                        wasm_bindgen_futures::JsFuture::from(Promise::resolve(&result)).await?;
+                    Ok(enabled.is_truthy())
+                })
+                .await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+    #[wasm_bindgen(js_name=reconcileAfterFileRuleChange,unchecked_return_type="Promise<void>")]
+    pub fn reconcile_rules(&self) -> Promise {
+        self.session_promise(async |r| {
+            r.engine
+                .reconcile_after_file_rule_change(&r, || {
+                    drop(r.request_pull());
+                    Ok(())
+                })
+                .await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 }
