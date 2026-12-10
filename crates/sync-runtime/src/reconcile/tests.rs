@@ -46,9 +46,9 @@ impl Scan for Vault {
     }
     async fn files(&self, source: FileSource, offset: usize, count: usize) -> Result<Vec<Listed>> {
         self.listing.wait().await;
-        let (files, base) = match source {
-            FileSource::Vault => (&self.files, 0),
-            FileSource::Config => (&self.config, self.files.len()),
+        let (files, base, size) = match source {
+            FileSource::Vault => (&self.files, 0, 5.),
+            FileSource::Config => (&self.config, self.files.len(), 2.),
         };
         Ok(files
             .iter()
@@ -60,7 +60,7 @@ impl Scan for Vault {
                 path: path.clone(),
                 stat: Stat {
                     mtime: *mtime,
-                    size: 5.,
+                    size,
                 },
             })
             .collect())
@@ -101,7 +101,13 @@ impl Scan for Vault {
         if handle == 1 && self.fail_second {
             return Err("read failed");
         }
-        Ok("same".into())
+        let config_handles = self.files.len()..self.files.len() + self.config.len();
+        Ok(if config_handles.contains(&handle) {
+            "config"
+        } else {
+            "same"
+        }
+        .into())
     }
 }
 impl ScanRules<&'static str> for Vault {
@@ -189,6 +195,12 @@ fn later_sources_replace_handles_without_reordering_paths_across_pages() {
     v.config.push(("b".into(), 12.));
     assert_eq!(run(&v).files_scanned, 2);
     assert_eq!(*v.reads.borrow(), [500, 501]);
+    let updates = v.log.updates.borrow();
+    let config = &updates[1]["local"];
+    assert_eq!(config["path"], "b");
+    assert_eq!(config["hash"], "config");
+    assert_eq!(config["localSize"], 2.);
+    assert_eq!(config["localMtime"], 12.);
 }
 
 #[test]

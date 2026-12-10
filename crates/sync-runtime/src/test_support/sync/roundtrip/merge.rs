@@ -781,3 +781,39 @@ fn cold_replay_at_each_merge_write_preserves_both_edits_and_commits_once() {
         });
     }
 }
+
+#[test]
+fn pending_binary_edit_is_copied_unless_remote_is_preferred() {
+    crate::test_support::run_ready(async {
+        let path = "Folder/image.bin";
+        let local = [0, 255, 9, 3];
+        let remote = [0, 8, 254, 3];
+        for prefer_remote in [false, true] {
+            let (a, b) = pair();
+            a.publish(path, "base").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            b.vault.prefer_remote.set(prefer_remote);
+            for (device, bytes) in [(&b, local), (&a, remote)] {
+                device.touch();
+                device
+                    .disk()
+                    .writer
+                    .files
+                    .borrow_mut()
+                    .insert(path.into(), bytes.to_vec());
+                device.scan().await.unwrap();
+            }
+            a.push().await.unwrap();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let files = b.disk().writer.files.borrow();
+            assert_eq!(files[path], remote);
+            assert_eq!(files.len(), if prefer_remote { 1 } else { 2 });
+            if !prefer_remote {
+                assert!(files.iter().any(|(copy, bytes)| {
+                    crate::rules::conflict_original(copy).as_deref() == Some(path)
+                        && bytes == &local
+                }));
+            }
+        }
+    })
+}

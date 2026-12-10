@@ -19,12 +19,10 @@ it.for([undefined, "prefer-remote"] as const)(
       { binary: { remote }, policy },
     );
     expect(errors).toEqual([]);
-    expect(vault.bytes(path)).toEqual(remote);
-    const copies = vault.conflictPaths();
-    expect(copies).toHaveLength(policy === "prefer-remote" ? 0 : 1);
-    if (copies.length) expect(vault.bytes(copies[0]!)).toEqual(local);
+    const conflictPath = policy === "prefer-remote" ? null : vault.conflictPaths()[0];
+    if (!policy) expect(conflictPath).toEqual(expect.any(String));
     expect(conflict).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      entryId: "file", reason: "local_pending_mutation", originalPath: path, conflictPath: copies[0] ?? null,
+      entryId: "file", reason: "local_pending_mutation", originalPath: path, conflictPath,
     }));
   },
 );

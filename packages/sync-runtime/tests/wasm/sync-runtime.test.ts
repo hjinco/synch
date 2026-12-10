@@ -12,7 +12,6 @@ import { encodeUtf8, hashBytes, SyncContentRuntime } from "@synch/sync-runtime/c
 import { encryptSyncBlob } from "../support/crypto";
 import {
   encryptTestBlob,
-  hashText,
   remotePage,
   singlePageSession,
   TEST_VAULT_KEY,
@@ -20,7 +19,7 @@ import {
 import { SyncRealtimeClient } from "../../src/transport/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../support/remote/socket";
 import { CONFIG_DIR, createTestRuntime } from "./runtime-helpers";
-import { applyRemoteState, getLocalStateByPath } from "../support/entries";
+import { applyRemoteState } from "../support/entries";
 
 describe("SyncRuntime", () => {
   it("discards late store reads across reattachment and preserves host errors", async ({ store }) => {
@@ -66,7 +65,7 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it("reads the config handle once when both listings contain the same path", async ({ store }) => {
+  it("invokes the JS config reader when both listings supply the same path", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;
     const ordinary = vi.fn(async () => encodeUtf8("old"));
@@ -78,12 +77,9 @@ describe("SyncRuntime", () => {
     });
     syncRuntime.setStore(store);
     try {
-      expect(await syncRuntime.reconcileOnce()).toMatchObject({ filesScanned: 1 });
+      await syncRuntime.reconcileOnce();
       expect(ordinary).not.toHaveBeenCalled();
       expect(settings).toHaveBeenCalledOnce();
-      expect(await getLocalStateByPath(store, path)).toMatchObject({
-        hash: await hashText("{}"), localSize: 2, localMtime: 2,
-      });
     } finally {
       await syncRuntime.dispose();
     }

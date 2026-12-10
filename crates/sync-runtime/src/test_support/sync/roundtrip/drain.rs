@@ -124,14 +124,14 @@ fn matching_stat_blocks_before_read_and_the_exact_encrypted_limit_allows_retry()
 
 #[test]
 fn same_size_edits_refresh_blocked_metadata_without_a_matching_stat() {
-    for size_only in [false, true] {
+    for source in [upload::StatSource::Full, upload::StatSource::SizeOnly] {
         async {
             let (a, b) = pair();
             a.edit("note.md", "old").await;
             let id = a.entry_id("note.md").await;
             a.disk().put("note.md", "new");
             a.touch();
-            a.size_only.set(size_only);
+            a.upload_stat.set(source);
             a.live.limit.set(Some(3));
             a.push().await.unwrap();
             let state = a.disk().state(&id);
@@ -354,4 +354,92 @@ fn overlapping_stale_deletes_keep_each_vaults_key_and_store() {
         first.commit_reply().open();
         pending.await;
     });
+}
+
+#[test]
+fn upload_uses_the_stored_size_before_reading_when_stat_is_unavailable() {
+    crate::test_support::run_ready(async {
+        let (mut a, _) = pair();
+        let body = "stored size";
+        a.edit("note.md", body).await;
+        a.upload_log = Some(upload::Log::default());
+        a.upload_stat.set(upload::StatSource::Unavailable);
+        a.push().await.unwrap();
+        assert_eq!(
+            *a.upload_log.unwrap().sizes.borrow(),
+            [Some(body.len() as f64)]
+        );
+    })
+}
+
+#[test]
+fn mixed_push_commits_in_order_and_replicates_the_encrypted_file() {
+    crate::test_support::run_ready(async {
+        let (mut a, b) = pair();
+        a.publish("deleted.md", "old").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let deleted = a.entry_id("deleted.md").await;
+        a.edit("new.md", "new body").await;
+        let new = a.entry_id("new.md").await;
+        let blob = a.disk().state(&new)["dirty"]["blobId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        a.remove("deleted.md").await;
+        // The fixture clock is fixed. Queue the delete later, so creation time wins over entry ID.
+        let mut deletion = a.disk().state(&deleted)["dirty"].clone();
+        deletion["createdAt"] = json!(deletion["createdAt"].as_f64().unwrap() + 1.);
+        store::fixture::apply(
+            a.disk().tables(),
+            json!({"markDirty": {"mutation": deletion}}),
+        )
+        .unwrap();
+        a.upload_log = Some(upload::Log::default());
+        assert_eq!(a.push().await.unwrap().mutations_pushed, 2);
+        let log = a.upload_log.as_ref().unwrap();
+        let counts = |p: &crate::Progress| (p.total_known, p.completed_entries, p.total_entries);
+        assert_eq!(
+            log.progress.borrow().first().map(counts),
+            Some((false, 0, 0))
+        );
+        assert_eq!(log.progress.borrow().last().map(counts), Some((true, 2, 2)));
+        assert_eq!(
+            &a.remote.commit_order.borrow()[1..],
+            &[new.as_str(), deleted.as_str()]
+        );
+        assert_eq!(a.remote.uploads.get(), 2);
+        assert_eq!(
+            *log.stages.borrow(),
+            [
+                "read started",
+                "read completed",
+                "verify started",
+                "verify completed",
+                "encrypt started",
+                "encrypt completed",
+                "upload",
+                "commit started",
+                "commit completed"
+            ]
+        );
+        assert!(a.remote.blobs.borrow()[&blob].starts_with(b"SYNB"));
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        let state = a.disk().state(&new);
+        assert_eq!(state["remote"]["revision"], 1);
+        assert_eq!(state["remote"]["blobId"], blob);
+        assert_eq!(state["remote"]["hash"], disk::hash(b"new body"));
+        let removed = a.disk().state(&deleted);
+        assert_eq!(removed["remote"]["revision"], 2);
+        assert_eq!(removed["remote"]["deleted"], true);
+        for key in ["blobId", "hash"] {
+            assert_eq!(removed["remote"].get(key), Some(&Value::Null));
+        }
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("new.md").as_deref(), Some("new body"));
+        assert_eq!(b.disk().text("deleted.md"), None);
+        assert_eq!(
+            b.disk().state(&new)["remote"]["hash"],
+            disk::hash(b"new body")
+        );
+    })
 }

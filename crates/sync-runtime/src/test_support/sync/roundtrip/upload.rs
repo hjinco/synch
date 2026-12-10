@@ -1,5 +1,21 @@
 use super::*;
 use push::payload::{Host, Uploaded};
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum StatSource {
+    #[default]
+    Full,
+    SizeOnly,
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(super) struct Log {
+    pub sizes: RefCell<Vec<Option<f64>>>,
+    pub stages: RefCell<Vec<String>>,
+    pub progress: RefCell<Vec<crate::Progress>>,
+}
+
 pub(super) struct Session<'a> {
     pub device: &'a Device,
     pub live: Option<Rc<replica::Server>>,
@@ -32,10 +48,17 @@ impl sync_platform::Content for &Device {
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&b), b))
     }
-    async fn begin(&self, _: &Self::Transfer, _: &str) -> Result<()> {
+    async fn begin(&self, _: &(), stage: &str) -> Result<()> {
+        if let Some(log) = &self.upload_log {
+            log.stages.borrow_mut().push(format!("{stage} started"));
+        }
         Ok(())
     }
-    fn end(&self, _: &Self::Transfer, _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+    fn end(&self, _: &(), stage: &str, ok: bool) -> Result<()> {
+        if let Some(log) = &self.upload_log {
+            let status = if ok { "completed" } else { "failed" };
+            log.stages.borrow_mut().push(format!("{stage} {status}"));
+        }
         Ok(())
     }
 }
@@ -55,6 +78,9 @@ impl Host for &Device {
     }
     fn observe(&self, _: &Self::Transfer, _: f64) {}
     async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
+        if let Some(log) = &self.upload_log {
+            log.stages.borrow_mut().push("upload".into());
+        }
         self.remote.uploads.set(self.remote.uploads.get() + 1);
         self.remote.upload_gate.wait().await;
         self.live.upload()?;
@@ -171,16 +197,19 @@ impl<'a> adapter::Host for Session<'a> {
         Ok(self
             .writer
             .stat_for(p)
-            .filter(|_| !self.device.size_only.get()))
+            .filter(|_| matches!(self.device.upload_stat.get(), StatSource::Full)))
     }
     async fn file_size(&self, p: &str) -> Result<Option<f64>> {
-        if self.device.size_only.get() {
+        if matches!(self.device.upload_stat.get(), StatSource::SizeOnly) {
             Ok(self.writer.stat_for(p).map(|s| s.size))
         } else {
             Ok(None)
         }
     }
-    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
+    fn transfer(&self, _: &str, size: Option<f64>) -> Result<()> {
+        if let Some(log) = &self.device.upload_log {
+            log.sizes.borrow_mut().push(size);
+        }
         Ok(())
     }
     fn notify_blocked(&self) -> Result<()> {

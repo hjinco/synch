@@ -228,7 +228,8 @@ pub(crate) struct Device {
     upload_reads: Cell<usize>,
     completed_uploads: RefCell<Vec<String>>,
     reading: Gate,
-    size_only: Cell<bool>,
+    upload_stat: Cell<upload::StatSource>,
+    upload_log: Option<upload::Log>,
     pub(super) engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
     vault: Rc<Vault>,
     remote: Rc<Remote>,
@@ -296,7 +297,8 @@ impl Device {
             upload_reads: Cell::default(),
             completed_uploads: RefCell::default(),
             reading: Gate::default(),
-            size_only: Cell::default(),
+            upload_stat: Cell::default(),
+            upload_log: None,
             engine,
             vault,
             remote: remote.clone(),
@@ -347,7 +349,12 @@ impl Device {
                 &self,
                 adapter::Batch {
                     limit: self.live.limit.get().unwrap_or(1_000_000),
-                    report: &|_| Ok(()),
+                    report: &|progress| {
+                        if let Some(log) = &self.upload_log {
+                            log.progress.borrow_mut().push(progress);
+                        }
+                        Ok(())
+                    },
                     priority: vec![],
                     workers: None,
                     generation: None,

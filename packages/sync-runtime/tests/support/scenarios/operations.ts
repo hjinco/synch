@@ -72,19 +72,6 @@ export const unusedBlobClient = {
   },
 };
 
-export function metadataContextFromPayload(payload: CommitMutationPayload | undefined) {
-  if (!payload) {
-    throw new Error("missing committed payload");
-  }
-
-  return {
-    entryId: payload.entryId,
-    revision: payload.baseRevision + 1,
-    op: payload.op,
-    blobId: payload.blobId,
-  };
-}
-
 export function createPushService(
   store: NonNullable<ReturnType<PushDeps["getSyncStore"]>>,
   options: Partial<Parameters<typeof testPush>[0]> = {},
