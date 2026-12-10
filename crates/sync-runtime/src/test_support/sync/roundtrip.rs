@@ -1,4 +1,5 @@
 //! Two independent vaults share only the server's encrypted protocol state.
+pub(super) mod aliases;
 mod drain;
 mod live;
 mod merge;
@@ -124,6 +125,7 @@ pub(crate) struct Device {
     live: live::Network,
     interrupted: Cell<bool>,
     upload_reads: Cell<usize>,
+    reading: Gate,
     size_only: Cell<bool>,
     engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
     vault: Rc<Vault>,
@@ -154,6 +156,7 @@ impl Device {
             live: live::Network::default(),
             interrupted: Cell::new(false),
             upload_reads: Cell::default(),
+            reading: Gate::default(),
             size_only: Cell::default(),
             engine,
             vault,
@@ -227,6 +230,7 @@ impl Device {
                     store,
                     Options {
                         atomic_writes: false,
+                        check_exclusions: !self.disk().hidden.is_empty(),
                         ..options()
                     },
                 )

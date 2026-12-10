@@ -12,7 +12,7 @@ impl Runtime for &Device {
             .clone())
     }
     fn changed(&self) -> String {
-        "stale".into()
+        "rules changed".into()
     }
     fn store_changed(&self, _: &str) -> String {
         "store changed".into()
@@ -27,24 +27,25 @@ impl Runtime for &Device {
         unreachable!()
     }
 }
-impl operations::FileHost for &Device {
-    type Resolver = ();
+impl<'a> operations::FileHost for &'a Device {
+    type Resolver = &'a aliases::Spellings;
     fn operations(&self) -> &operations::Operations {
         &self.engine.core
     }
     fn fold(path: &str) -> String {
-        path.into()
+        aliases::fold(path)
     }
-    fn resolver(&self) -> Option<()> {
-        None
+    fn resolver(&self) -> Option<Self::Resolver> {
+        Some(&self.disk().spellings)
     }
-    async fn resolve(_: (), _: &str) -> Result<String> {
-        unreachable!()
+    async fn resolve(paths: Self::Resolver, path: &str) -> Result<String> {
+        paths.resolve(path).await
     }
 }
 impl Disk {
     pub(super) fn stat_for(&self, path: &str) -> Option<Stat> {
-        self.writer.files.borrow().get(path).map(|b| Stat {
+        let indexed = self.indexed_path(path)?;
+        self.writer.files.borrow().get(&indexed).map(|b| Stat {
             mtime: self.identity.as_ref().unwrap().modified.get().into(),
             size: b.len() as f64,
         })
@@ -68,6 +69,7 @@ impl reconcile::Scan for &Disk {
             .files
             .borrow()
             .keys()
+            .filter(|p| !self.spellings.unlisted.borrow().contains(*p))
             .filter(|p| self.selection(p, false).unwrap().included)
             .cloned()
             .collect();
@@ -94,18 +96,21 @@ impl reconcile::Scan for &Disk {
         Ok(self.selection(path, false).unwrap().excluded_by_device)
     }
     fn fold(&self, p: &str) -> Result<String> {
-        Ok(p.into())
+        Ok(aliases::fold(p))
     }
-    async fn excluded_alias(&self, _: &str) -> Result<Option<crate::rules::Exclusion>> {
-        Ok(None)
+    async fn excluded_alias(&self, path: &str) -> Result<Option<crate::rules::Exclusion>> {
+        self.alias(path).await.map(Some)
     }
-    async fn hidden(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn hidden(&self, path: &str) -> Result<bool> {
+        Ok(self.hidden.contains(path))
     }
     async fn lookup(&self, path: &str) -> Result<Option<reconcile::Listed>> {
-        Ok(self.stat_for(path).map(|stat| reconcile::Listed {
+        let Some(path) = self.indexed_path(path) else {
+            return Ok(None);
+        };
+        Ok(self.stat_for(&path).map(|stat| reconcile::Listed {
             handle: 0,
-            path: path.into(),
+            path,
             stat,
         }))
     }
@@ -153,7 +158,7 @@ impl operations::LocalHost for &Device {
             .core
             .reconcile(
                 &self.engine.coordinator().unwrap(),
-                reconcile::Options::new(true, false, false, None),
+                reconcile::Options::new(true, true, !self.disk().hidden.is_empty(), None),
                 || "rules changed".into(),
                 || "store changed".into(),
                 async || Ok(self.disk()),

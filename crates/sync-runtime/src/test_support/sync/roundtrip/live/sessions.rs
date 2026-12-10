@@ -420,3 +420,43 @@ fn abandoning_a_flush_wait_does_not_stop_the_upload_or_close_the_socket() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn live_rules_are_rechecked_before_upload_and_before_commit() {
+    use selection::DeviceRules;
+    const PDF: &str = "report.pdf";
+    for during_read in [true, false] {
+        async {
+            let (a, _) = pair();
+            a.sync().await.unwrap();
+            a.edit(PDF, "local").await;
+            let gate = if during_read {
+                &a.reading
+            } else {
+                &a.remote.upload_gate
+            };
+            gate.close();
+            let mut push = Box::pin(a.engine.core.push_due(&a));
+            assert!(push.as_mut().now_or_never().is_none());
+            // Settings can change without an explicit invalidation from the host.
+            a.replace_rules(DeviceRules::WithoutPdf);
+            gate.open();
+            push.await.unwrap();
+            assert!(a.armed(Timer::SyncRetry));
+            assert!(a.live.errors.borrow().is_empty());
+            assert_eq!(a.remote.uploads.get(), usize::from(!during_read));
+            assert_eq!(a.remote.cursor.get(), 0);
+            assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+            operations::LocalHost::queue_scan(&a)
+                .unwrap()
+                .await
+                .unwrap();
+            a.retry_after(1000.).await;
+            assert!(!a.armed(Timer::SyncRetry));
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            assert_eq!(a.disk().text(PDF).as_deref(), Some("local"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}

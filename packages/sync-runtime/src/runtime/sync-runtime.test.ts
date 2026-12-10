@@ -924,110 +924,24 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it.for(["private", "Private"])("checks stored folder spelling (%s) for scans and queued edits", async (folder, { store }) => {
-    const path = "private/photo.jpg";
+  it.for(["lookupFile", "resolvePath"] as const)("uses the host's %s for stored folder spelling", async (source, { store }) => {
     const vault = new InMemoryVaultAdapter();
-    vault.seedText(path, "photo");
+    vault.seedText("private/photo.jpg", "photo");
     const [listed] = await vault.listFiles();
-    const lookupFile = vi.fn(async () => ({ ...listed, path: `${folder}/photo.jpg` }));
-    const { syncRuntime, changeSource } = createTestRuntime(Object.assign(vault, { lookupFile }), {
+    const stored = "Private/photo.jpg";
+    // An explicit resolver takes precedence even when the index still uses the old spelling.
+    const adapter = Object.assign(vault, {
+      lookupFile: async () => source === "lookupFile" ? { ...listed, path: stored } : listed,
+      resolvePath: source === "resolvePath" ? async () => stored : undefined,
+    });
+    const { syncRuntime } = createTestRuntime(adapter, {
       getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
     });
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(singlePageSession(0, []));
     syncRuntime.setStore(store);
     try {
-      const scan = await syncRuntime.reconcileOnce();
-      expect(scan.filesQueuedForUpsert).toBe(folder === "Private" ? 0 : 1);
-      if (folder === "private") return;
-
-      // A delayed vault event can still queue an upload under the indexed name.
-      syncRuntime.registerVaultEvents();
-      await changeSource.requireContext().handleLocalChange({ operation: "modify", path, file: { readBytes: async () => encodeUtf8("photo") } });
-      expect(await store.listDirtyEntries()).toHaveLength(1);
-      const read = vi.spyOn(vault, "readBytes");
-      await syncRuntime.startAutoSync();
-      expect(await syncRuntime.syncNow()).toBe(true);
-      expect(read).not.toHaveBeenCalled();
-      await syncRuntime.reconcileOnce();
+      expect((await syncRuntime.reconcileOnce()).filesQueuedForUpsert).toBe(0);
       expect(await store.listDirtyEntries()).toEqual([]);
     } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it.for(["rule change", "folder rename"])("replays an excluded alias deletion after a %s", async (change, { store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const path = "private/photo.jpg";
-    const entryId = "photo";
-    vault.seedText(path, "photo");
-    const [listed] = await vault.listFiles();
-    let stored = { ...listed, path: "Private/photo.jpg" };
-    const rules = { ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] };
-    const { syncRuntime } = createTestRuntime(Object.assign(vault, { lookupFile: async () => stored }), {
-      getSyncFileRules: () => rules,
-    });
-    await store.upsertEntry(syncedEntry({ entryId, path, revision: 1, blobId: "base", hash: await hashText("photo") }));
-    const deletion = { entryId, path, revision: 2, op: "delete" as const };
-    const session = await remotePage(1, [deletion]);
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-    const read = vi.spyOn(vault, "readBytes");
-    syncRuntime.setStore(store);
-    try {
-      syncRuntime.invalidateDeviceFileRules();
-      await syncRuntime.reconcileOnce();
-      await syncRuntime.startAutoSync();
-      expect(await syncRuntime.syncNow()).toBe(true);
-      expect(read).not.toHaveBeenCalled();
-      expect(await vault.exists(path)).toBe(true);
-      expect(await store.deferredFiles.get(entryId)).toMatchObject({ revision: 2 });
-      expect(await store.getCursor()).toBe(1);
-
-      if (change === "rule change") {
-        rules.excludedFolders = [];
-        syncRuntime.invalidateDeviceFileRules();
-      } else {
-        stored = listed;
-      }
-      const delta = await remotePage(1, []);
-      const replay = await remotePage(1, [deletion]);
-      vi.spyOn(session, "listEntryStates").mockImplementationOnce(delta.listEntryStates)
-        .mockImplementationOnce(replay.listEntryStates);
-      expect(await syncRuntime.syncNow()).toBe(true);
-      expect(await store.deferredFiles.list()).toEqual([]);
-      expect(await getRemoteStateById(store, entryId)).toMatchObject({ revision: 2, deleted: true });
-    } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it("protects missing files under an excluded folder alias in both directions", async ({ store }) => {
-    const path = "private/photo.jpg";
-    const vault = Object.assign(new InMemoryVaultAdapter(), {
-      lookupFile: async () => null,
-      resolvePath: async (name: string) => name.replace(/^private\//, "Private/"),
-    });
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
-      getSyncFileRules: () => ({ ...DEFAULT_SYNC_FILE_RULES, excludedFolders: ["Private"] }),
-    });
-    await store.upsertEntry(syncedEntry({ entryId: "photo", path, revision: 1, blobId: "base", hash: "original" }));
-    const session = await remotePage(1, [{
-      entryId: "new", path: "private/new/photo.jpg", blobId: "new-blob", text: "new",
-    }]);
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-    const download = vi.fn(async () => { throw new Error("Unexpected download"); });
-    setHttpHandler(download);
-    syncRuntime.setStore(store);
-    try {
-      expect((await syncRuntime.reconcileOnce()).filesQueuedForDelete).toBe(0);
-      await syncRuntime.startAutoSync();
-      expect(await syncRuntime.syncNow()).toBe(true);
-      expect(download).not.toHaveBeenCalled();
-      expect(await store.deferredFiles.get("new")).toMatchObject({ revision: 1 });
-      expect(await getLocalStateById(store, "photo")).toMatchObject({ path, deleted: false });
-    } finally {
-      open.mockRestore();
       await syncRuntime.dispose();
     }
   });

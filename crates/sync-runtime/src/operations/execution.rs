@@ -161,11 +161,13 @@ impl<H: FileHost> FileOperation<H> {
         let Some(resolve) = self.host.resolver() else {
             return Ok(Exclusion::Rule(false));
         };
-        if let Some(excluded) = self.host.current_rules()?.alias_exclusion(name, H::fold) {
-            return Ok(Exclusion::Rule(excluded));
-        }
-        let stored = H::resolve(resolve, name).await?;
-        Ok(Exclusion::Storage(!self.select(&stored, false)?.included))
+        super::FileSelection::resolve_alias(
+            name,
+            || self.host.current_rules(),
+            H::fold,
+            async || H::resolve(resolve, name).await,
+        )
+        .await
     }
 
     pub async fn excluded(&self, path: &str) -> Result<Exclusion, H::Error> {

@@ -186,11 +186,19 @@ impl SelectionStore for Vault {
         self.remember.set(Some(clear))
     }
     async fn excluded(&self, path: &str) -> Result<bool> {
-        Ok(self
-            .disk
-            .selection(path, false)
-            .is_some_and(|s| s.excluded_by_device)
-            || self.excluded.contains(path))
+        if self.excluded.contains(path)
+            || self
+                .disk
+                .selection(path, false)
+                .is_some_and(|s| s.excluded_by_device)
+        {
+            return Ok(true);
+        }
+        let decision = self.disk.alias(path).await?;
+        Ok(match self.selection.borrow().as_ref() {
+            Some(check) => check.excluded(decision),
+            None => decision.excluded(),
+        })
     }
 }
 impl Store for Vault {
@@ -368,7 +376,7 @@ impl Listing for Vault {
             .map_or_else(|| path.starts_with(".obsidian/"), |s| s.prefer_remote))
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        Ok(a == b)
+        Ok(self.disk.spellings.same(a, b))
     }
 }
 impl Workspace for Vault {

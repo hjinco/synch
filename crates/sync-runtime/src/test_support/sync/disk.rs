@@ -55,6 +55,7 @@ pub(crate) struct Disk {
     pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
+    pub spellings: roundtrip::aliases::Spellings,
     pub blobs: HashMap<String, Vec<u8>>,
     pub cached: Cache,
     pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
@@ -342,7 +343,7 @@ impl crate::mutation::Writer for &Disk {
 }
 impl crate::local::Paths for &Disk {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        Ok(a == b)
+        Ok(self.spellings.same(a, b))
     }
     async fn decrypt(&self, p: &crate::mutation::Pending) -> Result<String> {
         if let Some(i) = &self.identity {

@@ -19,13 +19,17 @@ impl DeviceRules {
 }
 
 impl Device {
-    fn select(&self, rules: DeviceRules) {
+    pub(super) fn replace_rules(&self, rules: DeviceRules) {
         self.disk()
             .identity
             .as_ref()
             .unwrap()
             .rules
             .replace(rules.build());
+    }
+
+    pub(super) fn select(&self, rules: DeviceRules) {
+        self.replace_rules(rules);
         self.engine.core.invalidate();
     }
 
@@ -38,12 +42,12 @@ impl Device {
         self.scan().await.unwrap();
     }
 
-    async fn publish(&self, path: &str, body: &str) {
+    pub(super) async fn publish(&self, path: &str, body: &str) {
         self.edit(path, body).await;
         assert_eq!(self.push().await.unwrap().mutations_pushed, 1);
     }
 
-    async fn remove(&self, path: &str) {
+    pub(super) async fn remove(&self, path: &str) {
         self.disk().writer.files.borrow_mut().remove(path).unwrap();
         self.scan().await.unwrap();
     }
@@ -270,4 +274,34 @@ fn rename_replacing_a_deferred_owner_preserves_both_pending_edits() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn reattachment_or_rule_invalidation_during_upload_prevents_commit() {
+    for reattach in [false, true] {
+        async {
+            let (a, _) = pair();
+            a.edit(PATH, "local").await;
+            let id = a.entry_id(PATH).await;
+            let pending = a.disk().state(&id)["dirty"].clone();
+            a.remote.upload_gate.close();
+            let mut push = Box::pin(a.push());
+            assert!(push.as_mut().now_or_never().is_none());
+            let expected = if reattach {
+                let store = a.engine.detach_store().unwrap();
+                a.engine.set_store(store, Default::default());
+                "store changed"
+            } else {
+                a.select(DeviceRules::WithoutPdf);
+                "rules changed"
+            };
+            a.remote.upload_gate.open();
+            assert_eq!(push.await.err().as_deref(), Some(expected));
+            assert_eq!(a.remote.cursor.get(), 0);
+            assert_eq!(a.cursor(), 0);
+            assert_eq!(a.disk().state(&id)["dirty"], pending);
+        }
+        .now_or_never()
+        .unwrap()
+    }
 }

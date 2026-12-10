@@ -121,6 +121,7 @@ impl FailureHost<String> for Device {
     fn classify(&self, error: &String) -> Result<Option<Kind>> {
         match error.as_str() {
             UPLOAD_FAILED | COMMIT_FAILED | REPLY_LOST | "offline" | "unblock failed" => Ok(None),
+            "rules changed" => Ok(Some(Kind::Rules)),
             "history" => Ok(Some(Kind::History)),
             "closed" => Ok(Some(Kind::Connection)),
             "paused" => Ok(Some(Kind::Paused)),

@@ -1,4 +1,4 @@
-use crate::rules::PathRules;
+use crate::rules::{Exclusion, PathRules};
 use std::{cell::OnceCell, rc::Rc};
 
 pub struct FileSelection {
@@ -21,6 +21,23 @@ impl FileSelection {
         } else {
             deferred && policy.excluded_by_device
         }
+    }
+
+    /// Resolving a stored spelling can yield to a settings change. Read the rules
+    /// again before deciding whether the resolved path is included.
+    pub(crate) async fn resolve_alias<E>(
+        path: &str,
+        current: impl Fn() -> Result<Rc<Self>, E>,
+        fold: impl Fn(&str) -> String,
+        resolve: impl AsyncFnOnce() -> Result<String, E>,
+    ) -> Result<Exclusion, E> {
+        if let Some(excluded) = current()?.alias_exclusion(path, fold) {
+            return Ok(Exclusion::Rule(excluded));
+        }
+        let stored = resolve().await?;
+        Ok(Exclusion::Storage(
+            !current()?.rules.select(&stored, false).included,
+        ))
     }
 
     /// None requires looking up the actual spelling on disk and checking it

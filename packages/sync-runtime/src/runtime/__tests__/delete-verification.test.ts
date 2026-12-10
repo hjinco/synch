@@ -3,109 +3,22 @@ import { it } from "../../test-support/memory/store-test";
 import { syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
 import { createPushService, createPushSession, createScan, localFile } from "./helpers";
-import { getLocalStateByPath } from "../../test-support/entries";
 
-it("defers only the delete whose folder becomes excluded during verification", async ({ store }) => {
-  const path = "private/photo.jpg";
-  for (const [id, name] of [["photo", path], ["other", "other.jpg"]] as const) {
-    await store.upsertEntry(syncedEntry({ ...testFile(id, name), revision: 2, hash: "old" }));
-  }
+it("passes both original spellings to the JS host when NFC finds a possible delete owner", async ({ store }) => {
+  const path = "cafe\u0301.md";
+  const other = "Café.md";
+  const bytes = encodeUtf8("replacement");
+  await store.upsertEntry(syncedEntry({ ...testFile("old", path), hash: "old" }));
   await createScan(store).reconcileOnce();
-  let excluded = false;
-  const lookupFile = vi.fn(async () => null).mockImplementationOnce(async () => {
-    excluded = true;
-    return null;
-  });
-  const push = createPushService(store, {
-    fileRules: { excludedFolders: ["Private"] },
-    resolvePath: async name => excluded && name === path ? "Private/photo.jpg" : name,
-    lookupFile,
-  });
-  const committed: string[] = [];
-  const session = createPushSession(async mutation => {
-    committed.push(mutation.entryId);
-    return { cursor: committed.length, entryId: mutation.entryId, revision: 3 };
-  });
-  await push.pushNow(session);
-  expect(committed).toEqual(["entry-other"]);
-  expect(await store.getDirtyEntryMutation("entry-photo")).toMatchObject({ op: "delete" });
-  excluded = false;
-  await push.pushNow(session);
-  expect(committed).toEqual(["entry-other", "entry-photo"]);
-});
+  await store.upsertEntry(syncedEntry({ ...testFile("other", other), hash: await hashBytes(bytes) }));
 
-it("holds an upsert if its folder becomes excluded while staging the blob", async ({ store }) => {
-  const bytes = encodeUtf8("photo");
-  const path = "private/photo.jpg";
-  await createScan(store, { scanner: { listFiles: async () => [localFile(path, bytes)] } }).reconcileOnce();
-  let excluded = false;
-  const push = createPushService(store, {
-    fileRules: { excludedFolders: ["Private"] },
-    resolvePath: async name => excluded && name === path ? "Private/photo.jpg" : name,
-    fileReader: { readBytes: async () => bytes },
-    blobClient: { uploadBlob: async () => { excluded = true; } },
-  });
-  const session = createPushSession(async () => { throw new Error("unexpected commit"); });
-  const commit = vi.spyOn(session, "commitMutations");
-  await push.pushNow(session);
-  expect(commit).not.toHaveBeenCalled();
-  expect(await store.listDirtyEntries()).toMatchObject([{ op: "upsert" }]);
-});
-
-it("rechecks a queued deletion and restores an unlisted file without dropping other deletes", async ({ store }) => {
-  const path = "Attachments/restored.jpg";
-  const bytes = encodeUtf8("restored");
-  let restored = false;
-  const lookupFile = async (name: string) => restored && name === path ? localFile(path, bytes) : null;
-  const scan = createScan(store, { scanner: { listFiles: async () => [], lookupFile } });
-  for (const [id, name] of [["restored", path], ["gone", "gone.jpg"]] as const) {
-    await store.upsertEntry(syncedEntry({ ...testFile(id, name), revision: 2, hash: "old" }));
-  }
-  expect((await scan.reconcileOnce()).filesQueuedForDelete).toBe(2);
-
-  const committed: string[] = [];
-  const session = createPushSession(async mutation => {
-    committed.push(mutation.entryId);
-    if (mutation.entryId === "entry-restored") {
-      expect(mutation).toMatchObject({ op: "upsert", baseRevision: 2 });
-      expect(await store.getDirtyEntryMutation(mutation.entryId)).toMatchObject({ hash: await hashBytes(bytes) });
-    } else {
-      expect(mutation.op).toBe("delete");
-    }
-    return { cursor: committed.length, entryId: mutation.entryId, revision: mutation.baseRevision + 1 };
-  });
-  const push = createPushService(store, {
-    onFileSyncStarted: () => { restored = true; },
-    lookupFile,
-    scan: scan.deps,
-    fileReader: { readBytes: async () => bytes },
-    blobClient: { uploadBlob: async () => {} },
-  });
-  await push.pushNow(session);
-  expect(committed).toEqual(["entry-gone", "entry-restored"]);
-});
-
-it.for(["exact", "alias", "distinct"])("checks the stored owner before deleting a reused path (%s)", async (kind, { store }) => {
-  const path = "photo.jpg";
-  const other = kind === "exact" ? path : "Photo.jpg";
-  const bytes = encodeUtf8("restored");
-  await store.upsertEntry(syncedEntry({ ...testFile("old", path), revision: 2, hash: "old" }));
-  await createScan(store).reconcileOnce();
-  await store.upsertEntry(syncedEntry({ ...testFile("other", other), revision: 1, hash: await hashBytes(bytes) }));
-  const lookupFile = async (name: string) => localFile(name, bytes);
-  const areSameFilePaths = async () => kind !== "distinct";
-  const scan = createScan(store, {
-    scanner: { listFiles: async () => [localFile(other, bytes)], lookupFile, areSameFilePaths },
-  });
+  const areSameFilePaths = vi.fn(async () => true);
   const push = createPushService(store, {
     fileReader: { readBytes: async () => bytes, areSameFilePaths },
-    lookupFile, scan: scan.deps,
-    blobClient: { async uploadBlob() {} },
+    lookupFile: async name => localFile(name, bytes),
   });
-  const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-old", revision: 3 }));
+  const commit = vi.fn(async () => ({ cursor: 1, entryId: "entry-old", revision: 2 }));
   await push.pushNow(createPushSession(commit));
-  expect(commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    entryId: "entry-old", op: kind === "distinct" ? "upsert" : "delete",
-  }));
-  expect(await getLocalStateByPath(store, other)).toMatchObject({ entryId: "entry-other" });
+  expect(areSameFilePaths).toHaveBeenCalledWith(path, other);
+  expect(commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ entryId: "entry-old", op: "delete" }));
 });

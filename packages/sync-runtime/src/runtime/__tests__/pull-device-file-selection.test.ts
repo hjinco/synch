@@ -82,35 +82,21 @@ async function expectRulesRetry(
 }
 
 describe("device file selection", () => {
-  it.each(["read", "upload"])(
-    "rechecks selection after %s before sending the next request",
-    async (phase) => {
-      const { vault, fileRules, reconcile, push, uploadBlob, store } = setup();
-      fileRules.includePdf = true;
-      await vault.writeText("paper.pdf", "local");
-      await reconcile();
-      if (phase === "read") {
-        const read = vault.readBytes.bind(vault);
-        vi.spyOn(vault, "readBytes").mockImplementationOnce(async (path) => {
-          fileRules.includePdf = false;
-          return read(path);
-        });
-      } else {
-        uploadBlob.mockImplementationOnce(async () => { fileRules.includePdf = false; });
-      }
-      const realtime = session(0);
-      const send = vi.spyOn(realtime, "commitMutations");
-      await expectRulesRetry(push(), realtime);
-      expect(uploadBlob).toHaveBeenCalledTimes(phase === "read" ? 0 : 1);
-      expect(send).not.toHaveBeenCalled();
-      expect(await store.listDirtyEntries()).toHaveLength(1);
-      await reconcile();
-      expect(await store.listDirtyEntries()).toEqual([]);
-      expect(vault.text("paper.pdf")).toBe("local");
-    },
-  );
+  it("checks live JS settings after the host read and before the first HTTP upload", async () => {
+    const { vault, fileRules, reconcile, push, uploadBlob } = setup();
+    fileRules.includePdf = true;
+    await vault.writeText("paper.pdf", "local");
+    await reconcile();
+    const read = vault.readBytes.bind(vault);
+    vi.spyOn(vault, "readBytes").mockImplementationOnce(async path => {
+      fileRules.includePdf = false;
+      return read(path);
+    });
+    await expectRulesRetry(push(), session(0));
+    expect(uploadBlob).not.toHaveBeenCalled();
+  });
 
-  it.each(["HTTP retry", "commit"])("keeps an upload pending if the store is reattached before %s", async phase => {
+  it("rejects an HTTP upload retry after the same JS store is reattached", async () => {
     const { vault, reconcile, push, uploadBlob, store } = setup();
     await vault.writeText("note.md", "local edit");
     await reconcile();
@@ -123,10 +109,8 @@ describe("device file selection", () => {
       beforeRequest!();
       loop.detachStore();
       loop.setStore(store);
-      if (phase === "HTTP retry") {
-        expect(beforeRequest).toThrow("Sync store changed during push.");
-        beforeRequest!();
-      }
+      expect(beforeRequest).toThrow("Sync store changed during push.");
+      beforeRequest!();
     });
     try {
       await loop.startAutoSync();
@@ -167,7 +151,7 @@ describe("device file selection", () => {
     }
   });
 
-  it.each(["HTTP retry", "commit"])("keeps an upload pending when rules change before %s", async phase => {
+  it("rejects an HTTP upload retry with the JS rules error after invalidation", async () => {
     const { vault, reconcile, push, uploadBlob, store, fileRules } = setup();
     await vault.writeText("note.md", "local edit");
     await reconcile();
@@ -180,10 +164,8 @@ describe("device file selection", () => {
         beforeRequest!();
         fileRules.includePdf = true;
         runtime.invalidateDeviceFileRules();
-        if (phase === "HTTP retry") {
-          expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
-          beforeRequest!();
-        }
+        expect(beforeRequest).toThrow(DeviceFileRulesChangedError);
+        beforeRequest!();
       });
     });
     expect(uploadBlob).toHaveBeenCalledTimes(1);
@@ -253,31 +235,5 @@ describe("device file selection", () => {
     await expect(pull(async () => "Archive/\uD800.md").pullOnce(page)).rejects.toThrow("Invalid Unicode in vault path");
     expect(download).not.toHaveBeenCalled();
     expect(await store.getCursor()).toBe(0);
-  });
-
-  it("does not reread excluded markers on empty polls until the rules change", async () => {
-    const { commit, pull, store, fileRules } = setup();
-    const list = vi.spyOn(store.deferredFiles, "list");
-    const service = pull();
-    const pdf = await commit("paper.pdf", "x", 1, "doc");
-    const onError = vi.fn();
-    const loop = service.openLoop(session(1, [pdf], [], [], [pdf]), { onError });
-    loop.invalidateDeviceFileRules();
-    try {
-      await loop.startAutoSync();
-      loop.advanceCursor();
-      await loop.flushDebouncedPushAndWaitForInFlight();
-      loop.advanceCursor();
-      await loop.flushDebouncedPushAndWaitForInFlight();
-      expect(list).toHaveBeenCalledTimes(1);
-      fileRules.includePdf = true;
-      loop.invalidateDeviceFileRules();
-      loop.advanceCursor();
-      await loop.flushDebouncedPushAndWaitForInFlight();
-      expect(await store.deferredFiles.list()).toEqual([]);
-      expect(onError).not.toHaveBeenCalled();
-    } finally {
-      await loop.dispose();
-    }
   });
 });

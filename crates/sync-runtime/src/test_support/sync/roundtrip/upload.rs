@@ -7,11 +7,11 @@ pub(super) struct Session<'a> {
     pub vault: String,
     pub policy: operations::FileOperation<&'a Device>,
 }
-impl sync_platform::Content for &Device {
+impl<'a> sync_platform::Content for &'a Device {
     type Error = String;
     type Bytes = Vec<u8>;
     type Reservation = ();
-    type Transfer = ();
+    type Transfer = operations::FileOperation<&'a Device>;
     type Reader = ();
     async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
         Ok(None)
@@ -24,16 +24,18 @@ impl sync_platform::Content for &Device {
     }
     fn release(&self, _: &()) {}
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
+        self.reading.wait().await;
         self.upload_reads.set(self.upload_reads.get() + 1);
-        Ok(self.disk().writer.files.borrow()[p].clone())
+        let indexed = self.disk().indexed_path(p).ok_or("missing upload")?;
+        Ok(self.disk().writer.files.borrow()[&indexed].clone())
     }
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&b), b))
     }
-    async fn begin(&self, _: &(), _: &str) -> Result<()> {
+    async fn begin(&self, _: &Self::Transfer, _: &str) -> Result<()> {
         Ok(())
     }
-    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+    fn end(&self, _: &Self::Transfer, _: &str, _: bool) -> std::result::Result<(), Self::Error> {
         Ok(())
     }
 }
@@ -51,8 +53,15 @@ impl Host for &Device {
     async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
         unreachable!()
     }
-    fn observe(&self, _: &(), _: f64) {}
-    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &()) -> Result<Uploaded> {
+    fn observe(&self, _: &Self::Transfer, _: f64) {}
+    async fn upload(
+        &self,
+        id: &str,
+        path: &str,
+        b: &Vec<u8>,
+        policy: &Self::Transfer,
+    ) -> Result<Uploaded> {
+        policy.upload(path)?;
         self.remote.uploads.set(self.remote.uploads.get() + 1);
         self.remote.upload_gate.wait().await;
         self.live.upload()?;
@@ -128,17 +137,22 @@ impl workspace::Files for Disk {
             .borrow()
             .excludes_upload(path, true))
     }
-    async fn excluded(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn excluded(&self, path: &str) -> Result<bool> {
+        Ok(self.alias(path).await?.excluded())
     }
-    async fn hidden(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    async fn hidden(&self, path: &str) -> Result<bool> {
+        Ok(self.hidden.contains(path))
     }
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
-        Ok(a == b)
+        Ok(self.spellings.same(a, b))
+    }
+    fn alias_fold(&self) -> Option<fn(&str) -> String> {
+        Some(aliases::fold)
     }
     async fn lookup(&self, p: &str) -> Result<Option<String>> {
-        Ok(self.writer.files.borrow().contains_key(p).then(|| p.into()))
+        self.spellings.lookup.wait().await;
+        // The host may report the requested spelling. Verify ownership separately.
+        Ok(self.indexed_path(p).map(|_| p.into()))
     }
     async fn copy(&self, path: &str) -> Result<String> {
         crate::vault::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
@@ -184,7 +198,7 @@ impl<'a> adapter::Host for Session<'a> {
         &self.vault
     }
     fn check_hidden(&self) -> bool {
-        false
+        !self.writer.hidden.is_empty()
     }
     async fn stat(&self, p: &str) -> Result<Option<Stat>> {
         Ok(self
@@ -199,8 +213,8 @@ impl<'a> adapter::Host for Session<'a> {
             Ok(None)
         }
     }
-    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
-        Ok(())
+    fn transfer(&self, _: &str, _: Option<f64>) -> Result<operations::FileOperation<&'a Device>> {
+        Ok(self.policy.clone())
     }
     fn started(&self, _: &File<'a>) -> Result<()> {
         Ok(())
