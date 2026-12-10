@@ -148,6 +148,8 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |
 | Presence, storage subscriptions and policy notifications | [Connection tests](../../crates/sync-runtime/src/scheduler/connection/tests.rs) |
 | Reused paths, excluded folder aliases and deferred deletions | [Stored path spellings](../../crates/sync-runtime/src/test_support/sync/roundtrip/aliases.rs) |
+| Version restores, unsynced edits and stale trash entries | [History across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/history.rs) |
+| History authentication, pagination and preview formats | [History service](../../crates/sync-runtime/src/history/tests.rs) and [encrypted versions](../../crates/sync-runtime/src/history/tests/encrypted.rs) |
 | Settings restored after a canceled deletion, a rule change or a restart | [Config recovery](../../crates/sync-runtime/src/test_support/sync/roundtrip/config.rs) |
 | Changes to file rules during a transfer | [File selection](../../crates/sync-runtime/src/test_support/sync/roundtrip/selection.rs) |
 | Rename and delete ordering | [Watcher events](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |

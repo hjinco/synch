@@ -167,6 +167,26 @@ impl PreviewVault {
 }
 
 #[test]
+fn active_preview_returns_the_authenticated_path_and_exact_text() {
+    let body = "old body\n두 번째 줄";
+    let io = PreviewVault {
+        vault: vault(),
+        body: body.as_bytes(),
+    };
+    let result = run(preview_version(
+        &Host::default(),
+        &io,
+        "a".into(),
+        io.version(),
+    ))
+    .unwrap();
+    assert_eq!(result.path, "기록/note.md");
+    assert_eq!(result.reason.as_deref(), Some("manual"));
+    assert_eq!(result.captured_at, Some(10.));
+    assert!(matches!(result.content, Content::Text(text) if text == body));
+}
+
+#[test]
 fn preview_verifies_content_before_returning_images_or_binary_fallbacks() {
     let local = Host::default();
     let mut io = PreviewVault {

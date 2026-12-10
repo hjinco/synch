@@ -2,6 +2,7 @@
 pub(super) mod aliases;
 mod config;
 mod drain;
+mod history;
 mod live;
 mod merge;
 mod replication;

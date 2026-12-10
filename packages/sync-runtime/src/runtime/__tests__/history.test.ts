@@ -3,7 +3,7 @@ import { createDeferred } from "../../test-support/clock/deferred";
 import { encryptedBlobs } from "../../test-support/remote/blob-client";
 import { testSession } from "../../test-support/remote/realtime-session";
 import { it } from "../../test-support/memory/store-test";
-import { encryptTestMetadata, queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
+import { encryptTestMetadata, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
 import type { EntryVersion } from "../../history-contracts";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
@@ -39,29 +39,6 @@ function deletedHistory(...versions: EntryVersion[]) {
 }
 
 describe("Version history", () => {
-  it("checks stored local revisions and pending edits before opening a history socket", async ({ store }) => {
-    const open = vi.fn();
-    const service = createService(store, { open });
-    await store.upsertEntry({ ...activeEntry, revision: 0 });
-    await expect(service.listEntryVersionsForPath("Folder/active.md", null, 25)).resolves.toBeNull();
-
-    await store.upsertEntry(activeEntry);
-    await queueMutation(store, {
-      ...testFile("active"), mutationId: "edit", baseRevision: 3, hash: "local",
-    });
-    await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
-      .rejects.toThrow("Sync local changes");
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("rejects a history page for a different active entry", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const session = testSession({ listEntryVersions: deletedHistory() });
-    const service = createService(store, { session });
-    await expect(service.listEntryVersionsForPath("Folder/active.md", null, 25))
-      .rejects.toThrow("different entry");
-  });
-
   it("lists server deleted entries as decrypted pages", async ({ store }) => {
     const encryptedMetadata = await encryptTestMetadata({
       entryId: "entry-deleted",
@@ -120,7 +97,7 @@ describe("Version history", () => {
     });
     const service = createService(store, { session });
 
-    // The metadata for "good" cannot authenticate the entry named "wrong".
+    // A local authentication error and a server rejection both cross Wasm as failure messages.
     const entries = ["wrong", "good", "stale"].map((entryId) => ({ entryId, revision: 3 }));
     await expect(service.restoreDeletedEntries(entries)).resolves.toEqual({
       restored: 1,
@@ -272,22 +249,6 @@ describe("Version history", () => {
     }
   });
 
-  it("previews an active upsert version as verified text", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const body = "old body\nwith two lines";
-    const version = await createEntryVersion({ body });
-    const blobClient = await encryptedBlobs({ "blob-old": body });
-    const service = createService(store, { blobClient });
-
-    await expect(service.previewEntryVersionForPath("Folder/active.md", version)).resolves.toEqual({
-      status: "text",
-      path: "Folder/active.md",
-      reason: "before_delete",
-      capturedAt: 200,
-      text: body,
-    });
-  });
-
   it("returns verified image bytes even when the extension differs", async ({ store }) => {
     await store.upsertEntry({ ...activeEntry, path: "Images/photo.png" });
     const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
@@ -324,7 +285,7 @@ describe("Version history", () => {
   });
 
   it("passes a history cursor through WASM and downloads the selected version", async ({ store }) => {
-    const body = "deleted body";
+    const body = "deleted body\n두 번째 줄";
     const path = "Folder/deleted.md";
     const version = await createEntryVersion({ entryId: "entry-deleted", path, body });
     const cursor = { capturedAt: deletedVersion.capturedAt, versionId: deletedVersion.versionId };
@@ -336,40 +297,14 @@ describe("Version history", () => {
       session: testSession({ listEntryVersions }),
     });
 
-    await expect(service.previewDeletedEntry("entry-deleted", path)).resolves.toMatchObject({
-      status: "text", path, text: body,
+    await expect(service.previewDeletedEntry("entry-deleted", path)).resolves.toEqual({
+      status: "text", path, text: body, reason: version.reason, capturedAt: version.capturedAt,
     });
     expect(listEntryVersions).toHaveBeenNthCalledWith(1, expect.objectContaining({ before: null }));
     expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
   });
 
-  it("rejects active preview when the downloaded blob hash mismatches metadata", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const version = await createEntryVersion({ body: "expected body" });
-    const service = createService(store, {
-      blobClient: await encryptedBlobs({ "blob-old": "different body" }),
-    });
-
-    await expect(service.previewEntryVersionForPath("Folder/active.md", version)).rejects.toThrow();
-  });
-
-  it("rejects active preview when blob download fails", async ({ store }) => {
-    await store.upsertEntry(activeEntry);
-    const version = await createEntryVersion();
-    const service = createService(store, {
-      blobClient: {
-        async downloadBlob() {
-          throw new Error("download failed");
-        },
-      },
-    });
-
-    await expect(service.previewEntryVersionForPath("Folder/active.md", version)).rejects.toThrow(
-      "download failed",
-    );
-  });
-
-  it("restores a selected active file version and pulls the restored state", async ({ store }) => {
+  it("passes a listed version back through Wasm to the restore session", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const restoreEntryVersion = vi.fn(async () => ({
       entryId: "entry-active",
@@ -378,10 +313,16 @@ describe("Version history", () => {
       cursor: 4,
       revision: 4,
     }));
-    const session = testSession({ restoreEntryVersion });
+    const version = await createEntryVersion();
+    const session = testSession({
+      listEntryVersions: async ({ entryId }) => ({ entryId, versions: [version], hasMore: false, nextBefore: null }),
+      restoreEntryVersion,
+    });
     const service = createService(store, { session });
-
-    await service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion());
+    const page = await service.listEntryVersionsForPath("Folder/active.md", null, 25);
+    expect(page).toMatchObject({ path: "Folder/active.md", dirty: false, versions: [version] });
+    if (!page?.versions[0]) throw new Error("Missing listed version");
+    await service.restoreEntryVersionForPath(page.path, page.versions[0]);
 
     expect(restoreEntryVersion).toHaveBeenCalledWith(
       expect.objectContaining({

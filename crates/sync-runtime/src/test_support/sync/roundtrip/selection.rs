@@ -58,7 +58,7 @@ impl Device {
         self.scan().await.unwrap();
     }
 
-    fn copies(&self) -> Vec<String> {
+    pub(super) fn copies(&self) -> Vec<String> {
         let mut copies: Vec<_> = self
             .disk()
             .writer
