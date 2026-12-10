@@ -9,7 +9,7 @@ use sync_runtime::operations::Runtime as _;
 use sync_runtime::{
     operations,
     scheduler::{
-        self, Clock, Control, Driver, PushResult, Timer,
+        self, Clock, Control, Driver, PushResult,
         status::{Mode, Notice},
     },
 };
@@ -258,9 +258,7 @@ impl SyncRuntime {
 impl SyncRuntime {
     #[wasm_bindgen(js_name=hasInFlightSyncWork)]
     pub fn sync_busy(&self) -> bool {
-        self.engine.core.local.busy()
-            || self.engine.core.sync_busy()
-            || self.run().is_ok_and(|r| r.armed(Timer::Push))
+        self.run().is_ok_and(|r| self.engine.has_in_flight_sync(&r))
     }
     #[wasm_bindgen(js_name=refreshHiddenFolderReconcileTimer)]
     pub fn refresh_polling(&self) -> Result<(), JsValue> {

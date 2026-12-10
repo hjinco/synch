@@ -17,7 +17,9 @@ export class SyncRuntime {
     closeStore(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
     detachStore(): import('../store/ports').SyncStore | null;
+    disposeSession(drain: boolean): Promise<void>;
     dispose(): Promise<void>;
+    drain(): Promise<void>;
     flushDebouncedPushAndWaitForInFlight(): Promise<void>;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
@@ -55,6 +57,8 @@ export class SyncRuntime {
     startAutoSync(): Promise<boolean>;
     startWatching(): Promise<void>;
     stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
+    stopSession(scope?: import('../types').SyncStopScope | null): void;
+    stopWatching(): Promise<void>;
     syncFiles(): Promise<void>;
     syncNow(): Promise<boolean>;
     syncOnce(scanned?: Function | null): Promise<import('../runtime').SyncResult>;
@@ -62,8 +66,6 @@ export class SyncRuntime {
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitForSyncWork(): Promise<void>;
-    waitPeriodic(): Promise<void>;
-    waitRescans(): Promise<void>;
 }
 
 export function assertWritableVaultPath(writer: Pick<import('../host/vault-ports').SyncVaultWriter, 'isProtectedVaultPath'>, name: string): void;
@@ -199,6 +201,8 @@ export interface InitOutput {
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
     readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
+    readonly syncruntime_disposeSession: (a: number, b: number) => [number, number, number];
+    readonly syncruntime_drain: (a: number) => unknown;
     readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
@@ -236,6 +240,8 @@ export interface InitOutput {
     readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_startWatching: (a: number) => [number, number, number];
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
+    readonly syncruntime_stopSession: (a: number, b: number) => [number, number];
+    readonly syncruntime_stopWatching: (a: number) => unknown;
     readonly syncruntime_syncFiles: (a: number) => unknown;
     readonly syncruntime_syncNow: (a: number) => unknown;
     readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
@@ -243,8 +249,6 @@ export interface InitOutput {
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitForSyncWork: (a: number) => unknown;
-    readonly syncruntime_waitPeriodic: (a: number) => unknown;
-    readonly syncruntime_waitRescans: (a: number) => unknown;
     readonly vaultPathAliasKey: (a: unknown) => [number, number, number, number];
     readonly writeVaultBinary: (a: unknown, b: unknown, c: unknown) => unknown;
     readonly writeVaultBinaryIfAbsent: (a: unknown, b: unknown, c: unknown, d: number, e: number) => unknown;

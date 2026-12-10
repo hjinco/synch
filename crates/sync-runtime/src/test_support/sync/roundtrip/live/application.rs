@@ -275,3 +275,36 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
+    use crate::{test_support::transfers::Runtime, transfer::Driver};
+    async {
+        let (a, _) = pair();
+        let engine = a.engine.clone();
+        let write = engine.core.local.reserve();
+        let calls = RefCell::new(Vec::new());
+        let mut disposal = Box::pin(engine.clone().dispose(
+            a,
+            Driver::new(Runtime::default()),
+            false,
+            async |_| {
+                assert!(engine.store().is_none());
+                calls.borrow_mut().push("close");
+                Err("close failed".into())
+            },
+            async || {
+                calls.borrow_mut().push("release");
+                Ok(())
+            },
+        ));
+        assert!(disposal.as_mut().now_or_never().is_none());
+        assert!(engine.store().is_some());
+        assert!(calls.borrow().is_empty());
+        drop(write);
+        assert_eq!(disposal.await.unwrap_err(), "close failed");
+        assert_eq!(*calls.borrow(), ["close", "release"]);
+    }
+    .now_or_never()
+    .unwrap()
+}

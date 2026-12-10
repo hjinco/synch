@@ -69,27 +69,9 @@ export class SyncRuntime {
   shouldSyncPath(path: string) { return this.engine.shouldSyncPath(path); }
   listBlockedSyncFiles() { return this.engine.listBlockedSyncFiles(); }
 
-  async dispose({ drain = false } = {}): Promise<void> {
-    this.stopAutoSync();
-    try {
-      if (drain) await this.drain();
-      else await Promise.allSettled([this.engine.waitPeriodic(), this.engine.waitRescans()]);
-    } finally {
-      try {
-        await this.closeStore();
-      } finally {
-        await this.engine.dispose();
-      }
-    }
-  }
-
-  hasInFlightSync(): boolean {
-    return this.engine.periodicBusy() || this.engine.hasInFlightSyncWork();
-  }
-
-  async drain(): Promise<void> {
-    await Promise.all([this.engine.flushDebouncedPushAndWaitForInFlight(), this.engine.waitPeriodic(), this.engine.waitRescans()]);
-  }
+  dispose({ drain = false } = {}) { return this.engine.disposeSession(drain); }
+  hasInFlightSync() { return this.engine.hasInFlightSyncWork(); }
+  drain() { return this.engine.drain(); }
 
   /** Run a complete cycle and release its connection before returning to a one-shot caller. */
   syncOnce(onScan?: (scan: ReconcileOnceResult) => void): Promise<SyncResult> {
@@ -102,10 +84,7 @@ export class SyncRuntime {
 
   startWatching() { return this.engine.startWatching(); }
 
-  async stopWatching(): Promise<void> {
-    this.stopAutoSync();
-    await this.engine.waitRescans();
-  }
+  stopWatching() { return this.engine.stopWatching(); }
 
   requestReconcile() { return this.engine.requestReconcile(); }
 
@@ -121,10 +100,6 @@ export class SyncRuntime {
   reconcileAfterFileRuleChange() { return this.engine.reconcileAfterFileRuleChange(); }
 
   stopAutoSync(scope: SyncStopScope = "all-sessions"): void {
-    this.engine.setStorageStatusWatching(false);
-    this.engine.setPresenceWatching(false);
-    this.engine.stopAutoSync(scope);
-    this.deps.setStorageStatus(null);
+    this.engine.stopSession(scope);
   }
-
 }

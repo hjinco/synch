@@ -183,7 +183,7 @@ describe("SyncController", () => {
 
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
     const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
-    const stop = vi.spyOn(engine, "stopAutoSync");
+    const stop = vi.spyOn(engine, "stopSession");
     const detach = vi.spyOn(engine, "detachStore");
     const onSyncPaused = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
@@ -344,13 +344,11 @@ describe("SyncController", () => {
   );
 
   it("stops auto sync and reports paused", () => {
-    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
-    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const controller = createController();
 
     controller.stopAutoSyncAndMarkPaused();
 
-    expect(setStorageStatusWatching).toHaveBeenCalledWith(false);
     expect(stopAutoSync).toHaveBeenCalledTimes(1);
     expect(controller.getSyncState()).toBe("paused");
     expect(controller.getSyncPercent()).toBe(0);
@@ -366,8 +364,7 @@ describe("SyncController", () => {
   });
 
   it("does not watch storage status without an active authenticated vault", async () => {
-    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
-    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const controller = createController({
       hasActiveRemoteVaultSession: () => false,
       hasAuthenticatedSession: () => false,
@@ -375,20 +372,17 @@ describe("SyncController", () => {
 
     await controller.ensureAutoSyncState();
 
-    expect(setStorageStatusWatching).toHaveBeenCalledWith(false);
     expect(stopAutoSync).toHaveBeenCalledTimes(1);
     expect(controller.getStorageStatus()).toBeNull();
   });
 
   it("clears storage watching when local sync state is reset", async () => {
-    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     vi.spyOn(engine, "detachStore").mockReturnValue(null);
-    const setStorageStatusWatching = vi.spyOn(engine, "setStorageStatusWatching").mockImplementation(() => {});
     const controller = createController();
 
     await controller.resetLocalSyncState();
 
-    expect(setStorageStatusWatching).toHaveBeenCalledWith(false);
     expect(stopAutoSync).toHaveBeenCalledTimes(1);
     expect(controller.getStorageStatus()).toBeNull();
   });
@@ -448,10 +442,10 @@ describe("SyncController", () => {
 
   it("enqueues a quit wait while a periodic sync is in flight", async () => {
     mockPeer();
-    const flush = vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockResolvedValue();
+    const flush = vi.spyOn(engine, "drain");
     const sync = Promise.withResolvers<[]>();
     const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockReturnValue(sync.promise);
-    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController({ getSyncIntervalMs: () => 180_000 });
 
@@ -502,10 +496,10 @@ describe("SyncController", () => {
 
   it("resolves in-flight wait when the grace timeout elapses without stopping", async () => {
     vi.useFakeTimers();
-    vi.spyOn(engine, "flushDebouncedPushAndWaitForInFlight").mockImplementation(
+    vi.spyOn(engine, "drain").mockImplementation(
       async () => await new Promise<void>(() => {}),
     );
-    const stopAutoSync = vi.spyOn(engine, "stopAutoSync").mockImplementation(() => {});
+    const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
     const closeStore = vi.spyOn(engine, "closeStore").mockResolvedValue();
     const controller = createController();
 

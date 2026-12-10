@@ -300,10 +300,14 @@ impl Operations {
 }
 
 impl Operations {
+    pub(crate) fn session_task(&self) -> queue::Ticket {
+        self.session_tasks.reserve()
+    }
+
     /// Hold a place ahead of shutdown before the first host callback. Tasks
     /// run concurrently. Only shutdown waits at the front of this queue.
     pub fn track_session<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
-        let ticket = self.session_tasks.reserve();
+        let ticket = self.session_task();
         async move {
             let result = work.await;
             drop(ticket);

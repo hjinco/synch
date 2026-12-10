@@ -3,7 +3,6 @@ use crate::operations::SyncRuntime;
 use js_sys::{Error, Function, Promise};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
 
 #[wasm_bindgen]
 extern "C" {
@@ -63,6 +62,17 @@ impl SyncRuntime {
 
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn dispose(&self) -> Result<Promise, JsValue> {
+        self.release(None)
+    }
+
+    #[wasm_bindgen(js_name=disposeSession,unchecked_return_type="Promise<void>")]
+    pub fn dispose_session(&self, drain: bool) -> Result<Promise, JsValue> {
+        self.release(Some(drain))
+    }
+}
+
+impl SyncRuntime {
+    fn release(&self, drain: Option<bool>) -> Result<Promise, JsValue> {
         if let Some(promise) = self.disposal.borrow().as_ref() {
             return Ok(promise.clone());
         }
@@ -73,14 +83,31 @@ impl SyncRuntime {
         self.disposal.replace(Some(promise.clone()));
         let io = run.io.clone();
         let transfers = run.transfers.clone();
-        let work = self
-            .engine
-            .clone()
-            .shutdown(run, transfers, async move || io.release().await);
+        let engine = self.engine.clone();
+        let work = async move {
+            match drain {
+                Some(drain) => {
+                    engine
+                        .dispose(
+                            run,
+                            transfers,
+                            drain,
+                            async |store| store.close().await,
+                            async move || io.release().await,
+                        )
+                        .await
+                }
+                None => {
+                    engine
+                        .shutdown(run, transfers, async move || io.release().await)
+                        .await
+                }
+            }
+        };
         // Host callbacks can reference the JS wrapper. Break that cycle after
         // all queued work has drained, including when resource release fails.
         let session = self.session.clone();
-        let finished = future_to_promise(async move {
+        let finished = crate::connection::start(async move {
             let result = work.await;
             session.take();
             result?;

@@ -3,6 +3,7 @@ use crate::{
     SessionHost, SessionStore, SyncRuntime, operations::ScanResult, scheduler::connection::Socket,
 };
 use std::cell::Cell;
+mod lifecycle;
 mod periodic;
 mod requests;
 mod rules;
@@ -114,6 +115,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         host: &impl ApplicationHost<S>,
         scanned: impl FnOnce(&ScanResult) -> Result<(), S::Error>,
     ) -> Result<SyncResult, S::Error> {
+        let _task = self.core.session_task();
         let epoch = self.session.epoch.get();
         let result = async {
             let scan = self.scan_cycle(host, Source::Manual).await?;

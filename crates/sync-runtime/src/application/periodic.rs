@@ -29,6 +29,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         self.activate(h, true).await
     }
     async fn activate(&self, h: &impl ApplicationHost<S>, resume: bool) -> Result<(), S::Error> {
+        let _task = self.core.session_task();
         let state = &self.session;
         let epoch = state.epoch.get();
         let periodic = h.interval_ms() > 0.;

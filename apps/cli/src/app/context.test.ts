@@ -84,7 +84,7 @@ it("finishes queued local writes before closing the store and disposes the conte
   const read = Promise.withResolvers<Uint8Array>();
   const reading = Promise.withResolvers<void>();
   const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");
-  const closeStore = vi.spyOn(ctx.runtime, "closeStore");
+  const closeStore = vi.spyOn(store, "close");
   vi.spyOn(ctx, "getActiveRemoteVaultKey").mockReturnValue(new Uint8Array(32).fill(7));
   vi.spyOn(ctx.vaultAdapter, "listFiles").mockResolvedValue([{
     path: "note.md", mtime: 1, size: 4,
@@ -93,7 +93,7 @@ it("finishes queued local writes before closing the store and disposes the conte
 
   const reconcile = ctx.runtime.requestReconcile();
   await reading.promise;
-  const closing = ctx.close();
+  const closing = Promise.all([ctx.close(), ctx.runtime.dispose()]);
   try {
     expect(closeStore).not.toHaveBeenCalled();
   } finally {
@@ -101,6 +101,7 @@ it("finishes queued local writes before closing the store and disposes the conte
     await Promise.allSettled([closing, reconcile]);
   }
   await closing;
+  expect(closeStore).toHaveBeenCalledTimes(1);
   await expect(reconcile).resolves.toBeUndefined();
   expect(dispose).toHaveBeenCalledTimes(1);
 

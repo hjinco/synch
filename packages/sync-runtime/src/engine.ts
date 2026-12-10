@@ -6,7 +6,7 @@ import { createRuntimeHost } from "./host/index";
 
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.
 export type SyncEngine = Pick<WasmRuntime,
-  | "activate" | "syncFiles" | "periodicBusy" | "waitPeriodic" | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "waitRescans"
+  | "activate" | "syncFiles" | "periodicBusy" | "stopSession" | "disposeSession" | "drain" | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
   | "syncOnce" | "setStore" | "hasStore" | "detachStore" | "closeStore" | "dispose"
   | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
   | "startAutoSync" | "stopAutoSync" | "resumeAutoSyncConnection" | "syncNow" | "pullOnlyOnce"

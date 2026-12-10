@@ -25,7 +25,7 @@ extern "C" {
     #[derive(Clone)]
     pub type Store;
     #[wasm_bindgen(method, catch)]
-    async fn close(this: &Store) -> Result<(), JsValue>;
+    pub(crate) async fn close(this: &Store) -> Result<(), JsValue>;
 
     #[wasm_bindgen(method, catch)]
     fn rules(this: &Io) -> Result<JsValue, JsValue>;

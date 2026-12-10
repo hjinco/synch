@@ -120,6 +120,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     where
         H: ApplicationHost<S> + crate::operations::Runtime<Error = S::Error>,
     {
+        let _task = self.core.session_task();
         let epoch = self.session.epoch.get();
         self.session.forget_scans();
         if !h.can_sync() || self.store().is_none() {

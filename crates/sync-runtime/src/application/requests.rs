@@ -71,6 +71,7 @@ impl<E> Session<E> {
 }
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn start_watching(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+        let _task = self.core.session_task();
         let epoch = self.session.epoch.get();
         let scan = self.scan_cycle(h, Source::Startup).await?;
         if self.transfer_cycle(h, epoch, &scan, true, true).await? {
@@ -127,6 +128,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         startup: bool,
         force: bool,
     ) -> Result<(), S::Error> {
+        let _task = self.core.session_task();
         let state = &self.session;
         let previous = state.scanning.get();
         // A late manual request needs another listing for sources without events.

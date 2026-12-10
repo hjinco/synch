@@ -87,24 +87,33 @@ impl SyncRuntime {
             Ok(JsValue::UNDEFINED)
         })
     }
-    #[wasm_bindgen(js_name=waitRescans,unchecked_return_type="Promise<void>")]
-    pub fn wait_rescans(&self) -> Promise {
+    #[wasm_bindgen(js_name=stopWatching,unchecked_return_type="Promise<void>")]
+    pub fn stop_watching(&self) -> Promise {
         self.session_promise(async |r| {
-            r.engine.wait_rescans().await;
+            r.engine.stop_watching(&r).await?;
             Ok(JsValue::UNDEFINED)
         })
     }
-
+    #[wasm_bindgen(js_name=stopSession)]
+    pub fn stop_session(&self, scope: Option<crate::scheduler::StopScope>) -> Result<(), JsValue> {
+        if self.disposed() {
+            return Ok(());
+        }
+        self.engine.stop_auto_sync(
+            &self.run()?,
+            scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync"),
+        )
+    }
+    #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
+    pub fn drain(&self) -> Promise {
+        self.session_promise(async |r| {
+            r.engine.drain(&r).await?;
+            Ok(JsValue::UNDEFINED)
+        })
+    }
     #[wasm_bindgen(js_name=periodicBusy)]
     pub fn periodic_busy(&self) -> bool {
         self.engine.periodic_busy()
-    }
-    #[wasm_bindgen(js_name=waitPeriodic,unchecked_return_type="Promise<void>")]
-    pub fn wait_periodic(&self) -> Promise {
-        self.session_promise(async |r| {
-            r.engine.wait_periodic().await?;
-            Ok(JsValue::UNDEFINED)
-        })
     }
     #[wasm_bindgen(js_name=activate,unchecked_return_type="Promise<void>")]
     pub fn activate(&self, resume: bool) -> Promise {
