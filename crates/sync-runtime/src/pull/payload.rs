@@ -59,10 +59,7 @@ pub trait Host: sync_platform::VaultContent {
     fn now(&self) -> f64;
 }
 
-/// Working memory for a download: the envelope, plaintext and a copy.
-pub fn working_bytes(stored: f64) -> f64 {
-    3.0 * stored
-}
+pub use crate::memory::blob_working_bytes as working_bytes;
 
 fn plaintext_hint(stored: f64) -> f64 {
     (stored - crypto::encrypted_blob_size(0) as f64).max(0.0)

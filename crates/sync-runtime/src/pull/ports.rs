@@ -2,9 +2,7 @@
 use super::*;
 use crate::{coordinator::Coordinator, store::Query};
 
-/// Bound to one pull, including its prefetched pages, retries and journal writes.
-/// A borrowed check cannot outlive the operation or be replaced by a later pull.
-pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
+pub use crate::coordinator::Check;
 
 pub trait SelectionStore {
     type Error;

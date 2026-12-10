@@ -8,6 +8,9 @@ use std::{
     task::{Poll, Waker},
 };
 
+/// A borrowed validity check tied to the operation that admitted the work.
+pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
+
 #[derive(Default, Clone)]
 pub struct Resources {
     pub entries: Vec<String>,

@@ -15,8 +15,8 @@ use super::{
 };
 use crate::{
     Operation, crypto,
+    mutation::Metadata,
     mutation::{Context, Row, Update, Writer},
-    pull::Metadata,
     rules::{self, LocalTime},
     store::{EntryRow, Mutation, Op, Query, Reconcile, RemoteRow},
 };
@@ -28,7 +28,7 @@ pub trait Host: sync_platform::VaultContent {
 
     /// Revalidate the attachment and rules immediately before each mutation.
     /// A failed replay leaves the journal available to the next attachment.
-    fn write_check(&self) -> crate::pull::Check<'_, Self::Error>;
+    fn write_check(&self) -> crate::coordinator::Check<'_, Self::Error>;
     fn for_write(&self) -> Result<&Self, Self::Error> {
         self.write_check()("recovery")?;
         Ok(self)
@@ -1030,7 +1030,7 @@ impl<H: Host> DownloadReplay<'_, H> {
         };
         files.host.retain(
             &files.reservation,
-            crate::pull::payload::working_bytes(cached.len() as f64),
+            crate::memory::blob_working_bytes(cached.len() as f64),
         )?;
         files
             .verified(

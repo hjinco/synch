@@ -30,11 +30,7 @@ impl State {
         }
     }
 }
-#[derive(Clone, Deserialize, Serialize, Debug)]
-pub struct Metadata {
-    pub path: String,
-    pub hash: Option<String>,
-}
+pub use crate::mutation::Metadata;
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub state: State,

@@ -10,6 +10,11 @@ mod cache;
 use cache::Cache;
 use cache::CacheId;
 
+/// Working memory for a download: the envelope, plaintext and a copy.
+pub fn blob_working_bytes(stored: f64) -> f64 {
+    3.0 * stored
+}
+
 pub fn budget(total: Option<f64>, mobile: bool) -> f64 {
     let ceiling = if mobile { 128.0 } else { 512.0 } * 1024.0 * 1024.0;
     match total.filter(|n| n.is_finite() && *n > 0.0) {

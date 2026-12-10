@@ -1,6 +1,12 @@
 use crate::Operation;
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Deserialize, Serialize, Debug)]
+pub struct Metadata {
+    pub path: String,
+    pub hash: Option<String>,
+}
+
 #[derive(Clone, Deserialize, Serialize, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {

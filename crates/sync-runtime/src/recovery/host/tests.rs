@@ -171,7 +171,7 @@ impl sync_platform::VaultContent for Fake {
     }
 }
 impl Host for Fake {
-    fn write_check(&self) -> crate::pull::Check<'_, Self::Error> {
+    fn write_check(&self) -> crate::coordinator::Check<'_, Self::Error> {
         &|_| Ok(())
     }
     type Crypto = TestCrypto<Error>;
