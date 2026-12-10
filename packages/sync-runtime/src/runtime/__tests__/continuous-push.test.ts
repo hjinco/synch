@@ -102,61 +102,41 @@ describe("continuous push", () => {
     }
   });
 
-  it.each(["pull", "stop"] as const)(
-    "joins started work before %s and preserves the remaining queue",
-    async (action) => {
-      const { store, session, deps } = await fixture(125);
-      const uploads = createDeferred();
-      let started = 0;
-      let completed = 0;
-      let pulled = false;
-      const pushDeps = {
-        ...deps,
-        blobClient: {
-          async uploadBlob() {
-            started++;
-            await uploads.promise;
-          },
-        },
-        onFileSyncCompleted() { completed++; },
-      };
-      const loop = createAutoLoop(store, {
-        ...deps,
-        getApiBaseUrl: () => "http://127.0.0.1:8787",
-        realtimeClient: createRealtimeClient(undefined, (next) => {
-          next.commitMutations = session.commitMutations;
-        }),
-        pushDeps,
-        async onPull() {
-          expect(started).toBe(12);
-          expect(completed).toBe(12);
-          expect(await store.getCursor()).toBe(12);
-          expect(await store.listDirtyEntries()).toHaveLength(113);
-          pulled = true;
-        },
-      });
+  it("limits concurrent host uploads and reports each completion through Wasm", async () => {
+    const { store, session, deps } = await fixture(13);
+    const release = createDeferred();
+    const completed = vi.fn();
+    let active = 0;
+    let peak = 0;
+    const uploadBlob = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await release.promise;
+      active--;
+    });
+    const loop = createAutoLoop(store, {
+      realtimeClient: createRealtimeClient(undefined, next => { next.commitMutations = session.commitMutations; }),
+      pushDeps: { ...deps, blobClient: { uploadBlob }, onFileSyncCompleted: completed },
+    });
+    let drain: Promise<void> | undefined;
+    try {
       await loop.startAutoSync();
-      loop.notifyLocalChange();
-      const drain = loop.flushDebouncedPushAndWaitForInFlight();
-      try {
-        // Twelve files can be prepared, but only eight HTTP requests start initially.
-        await vi.waitFor(() => expect(started).toBe(8));
-        if (action === "pull") loop.advanceCursor();
-        else loop.stopAutoSync();
-        expect(pulled).toBe(false);
-        uploads.resolve();
-        await drain;
-        expect(pulled).toBe(action === "pull");
-        // Stopping closes the socket before the staged uploads can be committed.
-        expect(completed).toBe(action === "pull" ? 125 : 0);
-        expect(await store.listDirtyEntries()).toHaveLength(action === "pull" ? 0 : 125);
-        expect(await store.getCursor()).toBe(action === "pull" ? 125 : 0);
-      } finally {
-        uploads.resolve();
-        loop.stopAutoSync();
-        await drain;
-        await store.close();
+      drain = pushNow(loop);
+      await vi.waitFor(() => expect(uploadBlob).toHaveBeenCalledTimes(8));
+      expect(completed).not.toHaveBeenCalled();
+      release.resolve();
+      await drain;
+      expect(peak).toBe(8);
+      expect(uploadBlob).toHaveBeenCalledTimes(13);
+      expect(completed).toHaveBeenCalledTimes(13);
+      for (let i = 0; i < 13; i++) {
+        expect(completed).toHaveBeenCalledWith({ operation: "upsert", path: `file-${i}.md`, revision: 1 });
       }
-    },
-  );
+    } finally {
+      release.resolve();
+      loop.stopAutoSync();
+      await drain;
+      await deps.contentRuntime.dispose();
+      await store.close();
+    }
+  });
 });

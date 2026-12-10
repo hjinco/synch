@@ -30,16 +30,6 @@ describe("SyncRuntime local changes", () => {
     expect(sync.onPush).toHaveBeenCalledTimes(1);
   });
 
-  it("detaches the vault on the active session", async ({ sync }) => {
-    const autoLoop = sync.create();
-
-    await autoLoop.startAutoSync();
-    const detach = vi.spyOn(sync.sessions[0], "detachLocalVault");
-    await autoLoop.detachLocalVaultFromServer();
-    expect(detach).toHaveBeenCalledOnce();
-    expect(sync.callbacks).toHaveLength(1);
-  });
-
   it("keeps the latest debounce pending across stale callbacks and waits", async ({ sync }) => {
     useTestTimers();
 

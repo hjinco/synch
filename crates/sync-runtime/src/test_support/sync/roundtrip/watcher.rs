@@ -296,3 +296,37 @@ fn binary_creation_and_deletion_round_trip_through_encrypted_watcher_mutations()
         assert_eq!(a.cursor(), 2);
     });
 }
+
+#[test]
+fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let path = "note.md";
+        a.publish(path, "remote").await;
+        b.disk().installed.close();
+        let mut pull = Box::pin(b.pull(PullMode::Scheduled));
+        assert!(pull.as_mut().now_or_never().is_none());
+        assert_eq!(b.disk().text(path).as_deref(), Some("remote"));
+        // The observer sees suppression immediately. Dispatch also waits for journal recovery.
+        assert!(matches!(
+            b.observe_change(path, Change::Modify).await.unwrap(),
+            events::Outcome::Skipped("ignored")
+        ));
+        let mut echo = Box::pin(b.queue_event(path, Change::Modify));
+        assert!(echo.as_mut().now_or_never().is_none());
+        b.disk().installed.open();
+        let (pulled, observed) = futures_util::future::join(pull, echo).await;
+        pulled.unwrap();
+        assert_eq!(observed.unwrap(), "ignored");
+        assert!(b.vault.mutations().await.unwrap().is_empty());
+        let id = b.entry_id(path).await;
+        b.touch();
+        b.disk().put(path, "local");
+        assert_eq!(b.queue_event(path, Change::Modify).await.unwrap(), "queued");
+        assert_eq!(b.disk().state(&id)["dirty"]["baseRevision"], 1);
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.entry_id(path).await, id);
+        assert_eq!(a.disk().text(path).as_deref(), Some("local"));
+    });
+}

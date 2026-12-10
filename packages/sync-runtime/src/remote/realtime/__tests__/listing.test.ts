@@ -57,6 +57,7 @@ it("pulls a delta page over the live socket", async ({ store }) => {
     totalEntries: 0, entries: [], hasMore: false, nextAfter: null,
   });
   await pull;
+  expect(socket.sent).toHaveLength(2);
   expect(await store.getCursor()).toBe(10);
 });
 

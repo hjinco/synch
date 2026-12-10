@@ -5,21 +5,12 @@ import { SyncRealtimeError } from "../../realtime-contracts";
 import { createRealtimeClient, createToken, it } from "./helpers";
 
 describe("SyncRuntime remote cursors", () => {
-  it("stops without reconnecting when the local cursor is ahead of the server", async ({ store, sync }) => {
-    useTestTimers();
+  it("maps a locally detected cursor mismatch to a realtime error", async ({ store, sync }) => {
     await store.setCursor(10);
-
     const onError = vi.fn();
-    const openSession = vi.fn(createRealtimeClient(undefined, undefined, 9).openSession);
-    const autoLoop = sync.create({ realtimeClient: { openSession }, reconnectDelayMs: 100, onError });
-
-    await autoLoop.startAutoSync();
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(openSession).toHaveBeenCalledTimes(1);
-    expect(sync.onPush).not.toHaveBeenCalled();
-    expect(sync.onPull).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledTimes(1);
+    const loop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 9), onError });
+    await loop.startAutoSync();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(SyncRealtimeError));
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "cursor_ahead_of_server" });
   });
 
@@ -81,17 +72,5 @@ describe("SyncRuntime remote cursors", () => {
     expect(onError).toHaveBeenCalledWith(cursorError);
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({ type: "sync_history_mismatch", error: cursorError });
     expect(onError).toHaveBeenCalledBefore(onTerminalStop);
-  });
-
-  it("pulls when the realtime socket reports cursor advancement", async ({ sync }) => {
-    const autoLoop = sync.create();
-
-    await autoLoop.startAutoSync();
-    sync.callbacks[0]?.onCursorAdvanced(12);
-    await vi.waitFor(() => expect(sync.onPull).toHaveBeenCalled());
-
-    expect(sync.onPush).toHaveBeenCalledTimes(0);
-    expect(sync.onPull).toHaveBeenCalledTimes(1);
-    expect(sync.onPull).toHaveBeenCalledWith(expect.objectContaining({ serverCursor: 0 }));
   });
 });

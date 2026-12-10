@@ -385,7 +385,7 @@ describe("SyncRuntime", () => {
     await syncRuntime.dispose();
   });
 
-  it("ignores the watcher echo during a remote write and records the next edit", async ({ store }) => {
+  it("lets a reentrant JS watcher finish inside writeText without reading the file", async ({ store }) => {
     const path = "note.md";
     const vault = new InMemoryVaultAdapter();
     const { syncRuntime, changeSource } = createTestRuntime(vault);
@@ -409,10 +409,6 @@ describe("SyncRuntime", () => {
       await syncRuntime.syncNow();
       expect(echoes).toEqual(["ignored"]);
       expect(readBytes).not.toHaveBeenCalled();
-      syncRuntime.stopAutoSync();
-      await write(path, "local");
-      expect(await notify()).toBe("queued");
-      expect(readBytes).toHaveBeenCalledOnce();
     } finally {
       await syncRuntime.dispose();
       open.mockRestore();

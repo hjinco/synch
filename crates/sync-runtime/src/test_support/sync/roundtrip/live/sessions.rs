@@ -243,9 +243,13 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
 fn cursor_mismatch_stops_before_any_file_work_or_retry() {
     async {
         let (a, _) = pair();
+        a.edit(PATH, "pending").await;
         a.vault.cursor.set(10);
         a.engine.start(&a).await.unwrap();
         assert_eq!(a.live.errors.take(), ["history"]);
+        assert!(a.vault.requests.borrow().is_empty());
+        assert_eq!(a.upload_reads.get(), 0);
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
         assert_eq!(
             a.live.events.take(),
             ["connecting", "sync_history_mismatch"]
@@ -556,6 +560,7 @@ fn targeted_stale_retry_keeps_backoff_and_publishes_the_latest_edit() {
 
 #[test]
 fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
+    const FILES: usize = 125;
     for stop in [false, true] {
         crate::test_support::run_ready(async {
             let (a, b) = pair();
@@ -564,7 +569,7 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 b.edit("incoming.md", "remote").await;
                 b.push().await.unwrap();
             }
-            for i in 0..32 {
+            for i in 0..FILES {
                 a.disk().put(&format!("{i}.md"), &i.to_string());
             }
             (&a).scan().await.unwrap();
@@ -579,7 +584,9 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 a.remote.upload_gate.open();
                 push.await.unwrap();
                 assert_eq!(a.cursor(), 0);
-                assert_eq!(a.vault.mutations().await.unwrap().len(), 32);
+                assert_eq!(a.vault.mutations().await.unwrap().len(), FILES);
+                assert!(a.completed_uploads.borrow().is_empty());
+                assert_eq!(a.remote.cursor.get(), 0);
                 a.sync().await.unwrap();
             } else {
                 a.vault.write.close();
@@ -588,8 +595,11 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 a.remote.upload_gate.open();
                 let mut jobs = Box::pin(futures_util::future::join(push, pull));
                 assert!(jobs.as_mut().now_or_never().is_none());
-                assert_eq!(a.vault.mutations().await.unwrap().len(), 32 - started);
+                assert_eq!(a.vault.mutations().await.unwrap().len(), FILES - started);
                 assert_eq!(a.remote.uploads.get(), started + 1);
+                assert_eq!(a.completed_uploads.borrow().len(), started);
+                // The incoming revision precedes our acknowledgements.
+                assert_eq!(a.cursor(), 0);
                 a.vault.write.open();
                 let (p, q) = jobs.await;
                 p.unwrap();
@@ -597,8 +607,14 @@ fn live_upload_yields_to_pull_or_stop_and_resumes_without_losing_files() {
                 assert_eq!(a.disk().text("incoming.md").as_deref(), Some("remote"));
             }
             assert!(a.vault.mutations().await.unwrap().is_empty());
+            assert_eq!(a.cursor(), FILES as u64 + u64::from(!stop));
+            let mut completed = a.completed_uploads.take();
+            completed.sort();
+            let mut expected: Vec<_> = (0..FILES).map(|i| format!("{i}.md")).collect();
+            expected.sort();
+            assert_eq!(completed, expected);
             b.pull(PullMode::Scheduled).await.unwrap();
-            for i in 0..32 {
+            for i in 0..FILES {
                 assert_eq!(b.disk().text(&format!("{i}.md")), Some(i.to_string()));
             }
         });
@@ -648,60 +664,111 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
     });
 }
 
+// Recreate a pending restore against the tombstone, retaining its entry ID.
+async fn queue_restore(device: &Device, owner: &str, path: &str) {
+    use crate::{local::events::Events, mutation};
+    let base: mutation::Row =
+        serde_json::from_value(device.disk().state(owner)["remote"].clone()).unwrap();
+    assert!(base.deleted);
+    device.disk().put(path, "owner");
+    let edit = mutation::prepare(
+        &device.disk(),
+        owner,
+        path,
+        Some(&base),
+        mutation::Edit::Upsert {
+            local_path: path,
+            hash: &disk::hash(b"owner"),
+            previous: None,
+            stat: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let row = crate::store::Reconcile::try_from(&mutation::Update::from(edit)).unwrap();
+    device
+        .disk()
+        .commit(Op::Reconcile(vec![row]))
+        .await
+        .unwrap();
+}
+
 #[test]
 fn stale_delete_waits_for_the_new_path_owner_to_publish() {
-    crate::test_support::run_ready(async {
-        let (a, b) = pair();
-        let path = ".obsidian/app.json";
-        let previous = ".obsidian/snippets/owner.css";
-        for device in [&a, &b] {
-            device.select(selection::DeviceRules::WithConfig);
-        }
-        a.publish(path, "base").await;
-        a.publish(previous, "owner").await;
-        b.pull(PullMode::Scheduled).await.unwrap();
-        let old = b.entry_id(path).await;
-        let owner = b.entry_id(previous).await;
-        b.remove(path).await;
-        a.publish(path, "remote").await;
-        // The ordinary pull is caught up but the delete still has an older base.
-        b.vault.cursor.set(a.cursor());
-        b.start_connected().await.unwrap();
-        b.vault.targeted.close();
-        let mut push = Box::pin(b.engine.core.push_due(&b));
-        assert!(push.as_mut().now_or_never().is_none());
-        b.disk().writer.files.borrow_mut().remove(previous);
-        b.disk().put(path, "owner");
-        b.notify(
-            path,
-            crate::local::events::Change::Rename {
-                old_path: previous.into(),
-                from_included: true,
-                has_file: true,
-            },
-        )
-        .await;
-        assert_eq!(b.entry_id(path).await, owner);
-        let deletion = b.disk().state(&old)["dirty"].clone();
-        let renamed = b.disk().state(&owner)["dirty"].clone();
-        b.vault.targeted.open();
-        push.await.unwrap();
-        assert_eq!(
-            b.live.errors.take(),
-            [b.vault.waiting(std::slice::from_ref(&owner))]
-        );
-        assert_eq!(b.disk().state(&old)["dirty"], deletion);
-        assert_eq!(b.disk().state(&owner)["dirty"], renamed);
-        b.retry_after(1000.).await;
-        assert!(b.vault.mutations().await.unwrap().is_empty());
-        assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
-        assert_eq!(b.entry_id(path).await, owner);
-        assert_eq!(b.disk().state(&owner)["remote"]["revision"], 2);
-        a.pull(PullMode::Scheduled).await.unwrap();
-        assert_eq!(a.entry_id(path).await, owner);
-        assert_eq!(a.disk().text(path).as_deref(), Some("owner"));
-        assert!(a.disk().text(previous).is_none());
-    });
+    for restore in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            let path = ".obsidian/app.json";
+            let previous = ".obsidian/snippets/owner.css";
+            for device in [&a, &b] {
+                device.select(selection::DeviceRules::WithConfig);
+            }
+            let original = if restore { path } else { previous };
+            a.publish(original, "owner").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let owner = b.entry_id(original).await;
+            if restore {
+                a.remove(path).await;
+                a.push().await.unwrap();
+                b.pull(PullMode::Scheduled).await.unwrap();
+            }
+            a.publish(path, "base").await;
+            b.pull(PullMode::Scheduled).await.unwrap();
+            let old = b.entry_id(path).await;
+            assert_ne!(old, owner);
+            b.remove(path).await;
+            a.publish(path, "remote").await;
+            // The ordinary pull is caught up but the delete still has an older base.
+            b.vault.cursor.set(a.cursor());
+            b.start_connected().await.unwrap();
+            b.vault.targeted.close();
+            let mut push = Box::pin(b.engine.core.push_due(&b));
+            assert!(push.as_mut().now_or_never().is_none());
+            if restore {
+                queue_restore(&b, &owner, path).await;
+            } else {
+                b.disk().writer.files.borrow_mut().remove(previous);
+                b.disk().put(path, "owner");
+                b.notify(
+                    path,
+                    crate::local::events::Change::Rename {
+                        old_path: previous.into(),
+                        from_included: true,
+                        has_file: true,
+                    },
+                )
+                .await;
+            }
+            assert_eq!(b.entry_id(path).await, owner);
+            let deletion = b.disk().state(&old)["dirty"].clone();
+            let pending_owner = b.disk().state(&owner)["dirty"].clone();
+            let cursor = b.cursor();
+            let writes = b.disk().writes.borrow().len();
+            b.vault.targeted.open();
+            push.await.unwrap();
+            assert_eq!(
+                b.live.errors.take(),
+                [b.vault.waiting(std::slice::from_ref(&owner))]
+            );
+            assert_eq!(b.disk().state(&old)["dirty"], deletion);
+            assert_eq!(b.disk().state(&owner)["dirty"], pending_owner);
+            assert_eq!(b.cursor(), cursor);
+            b.retry_after(1000.).await;
+            assert!(b.vault.mutations().await.unwrap().is_empty());
+            assert_eq!(b.disk().writes.borrow().len(), writes);
+            assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
+            assert_eq!(b.entry_id(path).await, owner);
+            assert_eq!(
+                b.disk().state(&owner)["remote"]["revision"],
+                if restore { 3 } else { 2 }
+            );
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(a.entry_id(path).await, owner);
+            assert_eq!(a.disk().text(path).as_deref(), Some("owner"));
+            assert!(a.disk().text(previous).is_none());
+        });
+    }
 }
 
 #[test]

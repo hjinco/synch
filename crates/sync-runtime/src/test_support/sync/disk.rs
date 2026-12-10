@@ -46,6 +46,7 @@ pub(crate) struct Disk {
     pub next: Rc<Cell<usize>>,
     pub interrupt_commit: Cell<bool>,
     pub fail_rebase: Cell<bool>,
+    pub installed: Gate,
     pub journal_saved: Gate,
     pub journal_reads: Cell<usize>,
     pub atomic_create: Cell<bool>,
@@ -234,16 +235,17 @@ impl Apply for Disk {
         if self.identity.is_some() {
             let blob = self.loaded(id);
             assert!(self.gate.contains(&blob.path));
-            return blob
-                .journal(
-                    &self.host(self),
-                    &self.slot(id).reservation,
-                    expected,
-                    pending,
-                    local_path,
-                    text,
-                )
-                .await;
+            blob.journal(
+                &self.host(self),
+                &self.slot(id).reservation,
+                expected,
+                pending,
+                local_path,
+                text,
+            )
+            .await?;
+            self.installed.wait().await;
+            return Ok(());
         }
         let path = self.prepared.borrow()[id].read(id, |path, _| path.to_owned());
         assert_eq!(self.hash(&path).await?.as_deref(), expected);

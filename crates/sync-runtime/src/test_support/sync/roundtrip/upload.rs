@@ -211,7 +211,11 @@ impl<'a> adapter::Host for Session<'a> {
     fn notify_blocked(&self) -> Result<()> {
         self.device.live.notify_blocked()
     }
-    fn completed(&self, _: &File<'a>, _: u64) -> Result<()> {
+    fn completed(&self, file: &File<'a>, _: u64) -> Result<()> {
+        self.device
+            .completed_uploads
+            .borrow_mut()
+            .push(file.path().into());
         Ok(())
     }
     fn interrupted(&self) -> bool {
