@@ -1,0 +1,246 @@
+use super::{service::Changes, *};
+use crate::{
+    local::{Paths, Spellings},
+    mutation::Row,
+};
+
+// Preserve listing order when stale spellings are removed and reinserted.
+#[derive(Default)]
+pub(super) struct Files {
+    order: Vec<Option<Listed>>,
+    indices: HashMap<String, usize>,
+}
+impl Files {
+    pub fn insert(&mut self, file: Listed) {
+        if let Some(&i) = self.indices.get(&file.path) {
+            self.order[i] = Some(file);
+            return;
+        }
+        self.indices.insert(file.path.clone(), self.order.len());
+        self.order.push(Some(file));
+    }
+    // A later source can override a file across page boundaries. Evaluate
+    // live rules once per path, in the order of its first appearance.
+    pub async fn exclude<E>(
+        &mut self,
+        rules: &impl ScanRules<E>,
+        exclusions: &mut selection::Exclusions,
+    ) -> Result<(), E> {
+        for slot in &mut self.order {
+            if let Some(file) = slot
+                && exclusions.excluded(rules, &file.path).await?
+            {
+                self.indices.remove(&file.path);
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
+    fn remove(&mut self, path: &str) -> bool {
+        if let Some(i) = self.indices.remove(path) {
+            self.order[i] = None;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn contains(&self, path: &str) -> bool {
+        self.indices.contains_key(path)
+    }
+    pub fn ordered(self) -> impl Iterator<Item = Listed> {
+        self.order.into_iter().flatten()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Owners {
+    local: HashMap<String, usize>,
+    visible: HashMap<String, usize>,
+    deletes: HashMap<String, usize>,
+    pub missing: Vec<usize>,
+}
+impl Owners {
+    pub fn pending_delete(&self, entries: &[Entry], path: &str) -> bool {
+        self.tracked(entries, path)
+            .and_then(|e| e.dirty.as_ref())
+            .is_some_and(|p| p.op == crate::Operation::Delete)
+    }
+    pub fn tracked<'a>(&self, entries: &'a [Entry], path: &str) -> Option<&'a Entry> {
+        self.local.get(path).map(|&i| &entries[i])
+    }
+    pub fn rows<'a>(&self, entries: &'a [Entry], path: &str) -> (Option<&'a Row>, Option<&'a Row>) {
+        if let Some(&i) = self.local.get(path).or_else(|| self.deletes.get(path)) {
+            (entries[i].local.as_ref(), entries[i].remote.as_ref())
+        } else {
+            (
+                None,
+                self.visible
+                    .get(path)
+                    .and_then(|&i| entries[i].remote.as_ref()),
+            )
+        }
+    }
+}
+
+enum Resolution {
+    Excluded,
+    Missing,
+    Found(String),
+}
+struct Lookup<'a, S, R> {
+    rules: &'a R,
+    io: &'a S,
+    options: Options,
+    files: &'a mut Files,
+    owners: Owners,
+    changes: &'a mut Changes,
+    aliases: Option<Spellings>,
+}
+impl<S: Scan, R: ScanRules<S::Error>> Lookup<'_, S, R> {
+    async fn alias(&mut self, path: &str) -> Result<Option<String>, S::Error> {
+        if !self.options.aliases {
+            return Ok(None);
+        }
+        let index = if let Some(index) = &self.aliases {
+            index
+        } else {
+            let mut map = Spellings::default();
+            for f in self.files.order.iter().flatten() {
+                map.insert(f.path.clone());
+            }
+            self.aliases.insert(map)
+        };
+        let io = self.io;
+        Ok(index
+            .find(path, async |candidate| {
+                io.local().same(path, candidate).await
+            })
+            .await?
+            .map(str::to_owned))
+    }
+    async fn resolve(&mut self, e: &Entry, path: &str) -> Result<Resolution, S::Error> {
+        use Resolution::*;
+        let io = self.io;
+        if !self.options.lookup {
+            return Ok(if self.files.contains(path) {
+                Found(path.into())
+            } else {
+                Missing
+            });
+        }
+        if !self.rules.included(path)? || self.rules.device(path)? {
+            return Ok(Missing);
+        }
+        let file = io.lookup(path).await?;
+        if file.as_ref().is_none_or(|f| f.path != path) {
+            self.files.remove(path);
+        }
+        let Some(file) = file else {
+            return Ok(if self.rules.excluded_alias(path).await?.excluded() {
+                Excluded
+            } else {
+                Missing
+            });
+        };
+        if self.rules.device(&file.path)? {
+            return Ok(Excluded);
+        }
+        if e.local.is_none() && file.path == path {
+            return Ok(Missing);
+        }
+        if !self.rules.included(&file.path)?
+            || (self.options.exclusions && io.hidden(&file.path).await?)
+        {
+            if e.local.is_some() || e.dirty.is_some() {
+                self.changes.clear(e, true)
+            }
+            return Ok(Excluded);
+        }
+        let actual = file.path.clone();
+        if !self.files.contains(&actual) {
+            if let Some(alias) = self.alias(&actual).await?
+                && self.files.remove(&alias)
+                && let Some(&owner) = self.owners.local.get(&alias)
+            {
+                self.owners.local.entry(actual.clone()).or_insert(owner);
+            }
+            self.files.insert(file);
+        }
+        Ok(Found(actual))
+    }
+}
+fn live(row: Option<&Row>) -> Option<&str> {
+    row.filter(|r| !r.deleted)
+        .and_then(|r| r.path.as_deref())
+        .filter(|s| !s.is_empty())
+}
+pub(super) async fn index<S: Scan>(
+    io: &S,
+    rules: &impl ScanRules<S::Error>,
+    options: Options,
+    files: &mut Files,
+    entries: &[Entry],
+    changes: &mut Changes,
+) -> Result<Owners, S::Error> {
+    let mut scan = Lookup {
+        rules,
+        io,
+        options,
+        files,
+        owners: Owners::default(),
+        changes,
+        aliases: None,
+    };
+    for (i, e) in entries.iter().enumerate() {
+        if let Some(path) = live(e.local.as_ref()) {
+            scan.owners.local.insert(path.into(), i);
+        }
+        let unclaimed = e
+            .local
+            .as_ref()
+            .is_none_or(|r| r.deleted && e.dirty.is_none());
+        if let Some(path) = live(e.remote.as_ref())
+            && (unclaimed || e.local.as_ref().and_then(|r| r.path.as_deref()) == Some(path))
+        {
+            scan.owners.visible.insert(path.into(), i);
+        }
+    }
+    for (i, e) in entries.iter().enumerate() {
+        let Some(path) = live(e.local.as_ref()).filter(|p| !scan.files.contains(p)) else {
+            continue;
+        };
+        match scan.resolve(e, path).await? {
+            Resolution::Excluded => continue,
+            Resolution::Found(actual) if actual == path => continue,
+            Resolution::Found(actual) if !scan.owners.local.contains_key(&actual) => {
+                scan.owners.local.insert(actual, i);
+                continue;
+            }
+            _ => scan.owners.missing.push(i),
+        }
+    }
+    // Rebuild after live owners have claimed their spellings. A pending
+    // deletion must never take ownership of a replacement through an alias.
+    scan.aliases = None;
+    for (i, e) in entries.iter().enumerate() {
+        if let Some(path) = e.delete_path.as_deref()
+            && e.local.is_some()
+            && !scan.owners.local.contains_key(path)
+            && let Resolution::Found(actual) = scan.resolve(e, path).await?
+            && !scan.owners.local.contains_key(&actual)
+        {
+            scan.owners.deletes.insert(actual, i);
+        }
+    }
+    for (i, e) in entries.iter().enumerate() {
+        if e.local.is_none()
+            && e.dirty.is_none()
+            && let Some(path) = live(e.remote.as_ref())
+            && !scan.owners.local.contains_key(path)
+            && let Resolution::Found(actual) = scan.resolve(e, path).await?
+        {
+            scan.owners.visible.entry(actual).or_insert(i);
+        }
+    }
+    Ok(scan.owners)
+}

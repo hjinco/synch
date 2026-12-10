@@ -1,0 +1,98 @@
+//! Stored preferences may be incomplete. Only actual booleans override defaults.
+//! Keep this tolerant input path separate from the strict runtime snapshot.
+use super::{ConfigRules, FileRules, normalize_folders, prune};
+use std::{cmp::Ordering, convert::Infallible};
+
+impl FileRules {
+    pub fn from_settings<E>(
+        mut flag: impl FnMut(&str) -> Result<Option<bool>, E>,
+        excluded: &[String],
+        hidden: &[String],
+        config_dir: &str,
+        mut compare: impl FnMut(&str, &str) -> Ordering,
+    ) -> Result<Self, E> {
+        let mut folders = |entries: &[String], hidden, dir: &str| {
+            let mut paths = normalize_folders(entries, hidden, dir);
+            paths.sort_by(|a, b| compare(a, b));
+            prune(paths)
+        };
+        Ok(Self {
+            include_images: flag("includeImages")?.unwrap_or(true),
+            include_audio: flag("includeAudio")?.unwrap_or(true),
+            include_videos: flag("includeVideos")?.unwrap_or(true),
+            include_pdf: flag("includePdf")?.unwrap_or(true),
+            include_other_files: flag("includeOtherFiles")?.unwrap_or(false),
+            excluded_folders: folders(excluded, false, ""),
+            included_hidden_folders: folders(hidden, true, config_dir),
+        })
+    }
+}
+impl ConfigRules {
+    pub fn from_settings<E>(
+        mut flag: impl FnMut(&str) -> Result<Option<bool>, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            enabled: flag("enabled")?.unwrap_or(false),
+            main_settings: flag("mainSettings")?.unwrap_or(true),
+            appearance: flag("appearance")?.unwrap_or(true),
+            themes_and_snippets: flag("themesAndSnippets")?.unwrap_or(true),
+            hotkeys: flag("hotkeys")?.unwrap_or(true),
+            core_plugin_list: flag("corePluginList")?.unwrap_or(true),
+            core_plugin_data: flag("corePluginData")?.unwrap_or(true),
+            community_plugin_list: flag("communityPluginList")?.unwrap_or(false),
+            community_plugin_files: flag("communityPluginFiles")?.unwrap_or(false),
+            community_plugin_data: flag("communityPluginData")?.unwrap_or(false),
+        })
+    }
+}
+
+fn missing(_: &str) -> Result<Option<bool>, Infallible> {
+    Ok(None)
+}
+impl Default for FileRules {
+    fn default() -> Self {
+        Self::from_settings(missing, &[], &[], "", str::cmp).unwrap()
+    }
+}
+impl Default for ConfigRules {
+    fn default() -> Self {
+        Self::from_settings(missing).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn stored_flags_override_only_the_selected_defaults() {
+        let settings = json!({"includeImages":false,"includeAudio":"false","includeOtherFiles":true,"enabled":true,"communityPluginData":1});
+        let flag = |key: &str| Ok::<_, Infallible>(settings[key].as_bool());
+        assert_eq!(
+            FileRules::from_settings(flag, &[], &[], "", str::cmp).unwrap(),
+            FileRules {
+                include_images: false,
+                include_other_files: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            ConfigRules::from_settings(flag).unwrap(),
+            ConfigRules {
+                enabled: true,
+                ..Default::default()
+            }
+        );
+    }
+    #[test]
+    fn folders_follow_host_order_and_exclude_managed_configuration() {
+        let excluded = ["Z/child".into(), " A ".into(), "Z".into(), "Z".into()];
+        let hidden = [".settings".into(), ".assets".into(), "visible".into()];
+        let rules = FileRules::from_settings(missing, &excluded, &hidden, ".settings", |a, b| {
+            a.len().cmp(&b.len()).then_with(|| b.cmp(a))
+        })
+        .unwrap();
+        assert_eq!(rules.excluded_folders, ["Z", "A"]);
+        assert_eq!(rules.included_hidden_folders, [".assets"]);
+    }
+}

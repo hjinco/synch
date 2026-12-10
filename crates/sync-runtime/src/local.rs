@@ -1,162 +1,109 @@
-use crate::Operation;
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+pub mod events;
+pub mod read;
+pub use crate::mutation::Stat;
+use crate::{
+    mutation::{self, Row},
+    rules,
+};
 
-pub fn server_backed(revision: Option<u64>) -> bool {
-    revision.is_some_and(|revision| revision != 0)
-}
+impl Row {
+    fn matches_stat(&self, stat: Stat) -> bool {
+        self.local_mtime == Some(stat.mtime) && self.local_size == Some(stat.size)
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    Edit,
-    Pull,
-    Rename,
-}
-
-#[derive(Deserialize)]
-pub struct Pending {
-    pub op: Operation,
-    pub hash: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Change {
-    Delete {
-        base_revision: Option<u64>,
-    },
-    Upsert {
-        source: Source,
-        hash: String,
-        existing_hash: Option<String>,
-        same_path: bool,
-        stat_changed: bool,
-        pending: Option<Pending>,
-        needs_merge_base: bool,
-    },
-}
-
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Action {
-    Ignore,
-    Refresh,
-    Upsert { require_base_blob: bool },
-    Forget,
-    Delete,
-}
-
-pub fn plan_change(change: Change) -> Action {
-    match change {
-        Change::Delete { base_revision } => {
-            if server_backed(base_revision) {
-                Action::Delete
-            } else {
-                Action::Forget
-            }
+    pub fn live_hash(&self, path: &str) -> Option<&str> {
+        if self.deleted || self.path.as_deref() != Some(path) {
+            return None;
         }
-        Change::Upsert {
-            source,
-            hash,
-            existing_hash,
-            same_path,
-            stat_changed,
-            pending,
-            needs_merge_base,
-        } => {
-            let same_content = existing_hash.as_ref() == Some(&hash);
-            let moved = matches!(source, Source::Rename) && !same_path;
-            // Restoring identical content must still replace a queued deletion.
-            let pending_matches = pending.is_none_or(|item| {
-                item.op == Operation::Upsert && item.hash.as_ref() == Some(&hash)
-            });
-            if same_content && !moved && pending_matches {
-                return if stat_changed {
-                    Action::Refresh
-                } else {
-                    Action::Ignore
-                };
-            }
-            Action::Upsert {
-                require_base_blob: !matches!(source, Source::Pull) && needs_merge_base,
-            }
-        }
+        self.hash.as_deref()
+    }
+
+    pub fn cached_hash(&self, path: &str, stat: Stat) -> Option<&str> {
+        self.live_hash(path)
+            .filter(|hash| !hash.is_empty() && self.matches_stat(stat))
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BaselineEntry {
-    pub entry_id: String,
-    pub local_path: Option<String>,
-    pub remote_path: Option<String>,
-    pub revision: Option<u64>,
+pub(crate) fn server_backed(base: Option<&Row>) -> bool {
+    base.and_then(|r| r.revision)
+        .is_some_and(|revision| revision != 0)
+}
+pub(crate) fn requires_base(path: &str, base: Option<&Row>) -> bool {
+    base.is_some_and(|r| {
+        rules::requires_base(
+            path,
+            r.deleted,
+            r.blob_id.as_ref().is_some_and(|id| !id.is_empty()),
+        )
+    })
 }
 
-#[derive(Deserialize)]
-pub struct Baselines {
-    pub excluded: Vec<BaselineEntry>,
-    pub entries: Vec<BaselineEntry>,
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn refresh(mut row: Row, stat: Stat) -> Row {
+    row.local_mtime = Some(stat.mtime);
+    row.local_size = Some(stat.size);
+    row
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Restore {
-    /// Index into excluded followed by entries. An excluded entry may be absent from entries.
-    pub index: usize,
-    pub delete_entry: bool,
+#[allow(async_fn_in_trait)]
+pub trait Paths: mutation::Writer {
+    async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
+    async fn decrypt(&self, pending: &mutation::Pending) -> Result<String, Self::Error>;
 }
 
-/// Restoring a rename can displace another local path owner. Follow that chain
-/// in scan order, visiting each identity once even when two entries swapped paths.
-pub fn restore_baselines(input: &Baselines) -> Vec<Restore> {
-    let offset = input.excluded.len();
-    let owners: HashMap<_, _> = input
-        .entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            entry
-                .local_path
-                .as_deref()
-                .filter(|path| !path.is_empty())
-                .map(|path| (path, offset + index))
-        })
-        .collect();
-    let mut queue: VecDeque<_> = (0..offset).collect();
-    let mut seen = HashSet::new();
-    let mut updates = Vec::new();
-    while let Some(index) = queue.pop_front() {
-        let entry = if index < offset {
-            &input.excluded[index]
-        } else {
-            &input.entries[index - offset]
-        };
-        if !seen.insert(&entry.entry_id) {
-            continue;
-        }
-        let delete_entry = !server_backed(entry.revision);
-        updates.push(Restore {
-            index,
-            delete_entry,
-        });
-        if !delete_entry
-            && let Some(owner) = entry
-                .remote_path
-                .as_deref()
-                .and_then(|path| owners.get(path))
-        {
-            queue.push_back(*owner);
-        }
+// Only aliases need the pending encrypted spelling. An explicit rename wins.
+pub(crate) async fn alias<'a, P: Paths>(
+    io: &P,
+    path: &str,
+    local: Option<&Row>,
+    remote: Option<&'a Row>,
+) -> Result<Option<&'a str>, P::Error> {
+    let Some(other) = remote
+        .and_then(|r| r.path.as_deref())
+        .filter(|p| !p.is_empty() && *p != path)
+    else {
+        return Ok(None);
+    };
+    Ok(
+        (local.and_then(|r| r.path.as_deref()) == Some(path) && io.same(path, other).await?)
+            .then_some(other),
+    )
+}
+pub(crate) async fn spelling<P: Paths>(
+    io: &P,
+    remote: &str,
+    pending: Option<&mutation::Pending>,
+) -> Result<String, P::Error> {
+    match pending.filter(|p| p.op == crate::Operation::Upsert) {
+        Some(p) => io.decrypt(p).await,
+        None => Ok(remote.to_owned()),
     }
-    updates
+}
+
+// Folding only narrows the candidates. The filesystem must confirm identity.
+#[derive(Default)]
+pub(crate) struct Spellings(std::collections::HashMap<String, Vec<String>>);
+
+impl Spellings {
+    pub fn insert(&mut self, path: String) {
+        let key = crate::rules::path_alias_key(&path);
+        self.0.entry(key).or_default().push(path);
+    }
+
+    pub async fn find<E>(
+        &self,
+        name: &str,
+        same: impl AsyncFn(&str) -> Result<bool, E>,
+    ) -> Result<Option<&str>, E> {
+        if let Some(paths) = self.0.get(&crate::rules::path_alias_key(name)) {
+            for path in paths {
+                if same(path).await? {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    }
 }

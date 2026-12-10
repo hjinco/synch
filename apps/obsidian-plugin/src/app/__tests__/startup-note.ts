@@ -1,7 +1,8 @@
 import { TFile, type Plugin } from "obsidian";
 import { vi } from "vitest";
 
-import { encryptSyncBlob, hashBytes } from "@synch/sync-runtime/core";
+import { encryptSyncBlob } from "@synch/sync-runtime/testing/crypto";
+import { hashBytes } from "@synch/sync-runtime/content";
 import type { SyncStore } from "@synch/sync-runtime/store";
 
 /** A synced note whose TFile follows renames, as it does in Obsidian. */

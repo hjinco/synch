@@ -1,6 +1,6 @@
 import type { Plugin } from "obsidian";
 
-import type { PresenceSelection } from "@synch/sync-runtime/core";
+import type { PresenceSelection } from "@synch/sync-runtime";
 import {
   collectOpenMarkdownPresencePaths,
   collectActiveMarkdownPresenceFile,

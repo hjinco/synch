@@ -1,3 +1,6 @@
+import type { SyncProgressCounts } from "../store/records";
+import { syncPercent } from "../wasm/bindings.js";
+import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
   | "not_ready"
   | "paused"
@@ -9,33 +12,21 @@ export type UserVisibleSyncState =
   | "up_to_date"
   | "attention_needed";
 
-interface SyncProgressCounts {
-  completedEntries: number;
-  totalEntries: number;
-}
-
 /** Whole-vault status, independent of any active sync operation. */
 export interface VaultSyncProgress extends SyncProgressCounts {
   direction?: never;
   totalKnown?: never;
 }
 
-/** Work discovered and completed during a single push or pull invocation. */
-export interface SyncOperationProgress extends SyncProgressCounts {
-  direction: "push" | "pull";
-  totalKnown: boolean;
-}
+export type { SyncOperationProgress } from "./types";
 
 export type UserVisibleSyncProgress = VaultSyncProgress | SyncOperationProgress;
 
 export function getUserVisibleSyncPercent(
   progress: UserVisibleSyncProgress | null,
 ): number | null {
-  if (!progress || progress.totalKnown === false || progress.totalEntries <= 0) {
-    return null;
-  }
-
-  return Math.floor((progress.completedEntries / progress.totalEntries) * 100);
+  if (!progress) return null;
+  return syncPercent(progress.completedEntries, progress.totalEntries, progress.totalKnown !== false) ?? null;
 }
 
 export function getUserVisibleSyncDisplayPercent(

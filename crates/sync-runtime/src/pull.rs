@@ -1,99 +1,80 @@
+mod alias;
+mod application;
+mod content;
+mod execute;
+mod groups;
+mod manifest;
+mod model;
+pub mod payload;
+mod planning;
+mod ports;
+mod preparation;
+mod recovery;
+mod run;
+mod selection;
+mod service;
+mod session;
+pub use session::{ContentSource, PullContent};
+mod window;
+
+pub use application::{
+    Application, AppliedFiles, Conflict, Download, FileEvent, Merge, Remote, Write,
+};
+pub use content::Content;
+pub use execute::{Apply, ExpectedFile, execute};
+use model::{Adoption, Batch, Entry, Move, Plan, unique};
+pub use model::{
+    After, Base, Locks, Marker, Metadata, Options, Page, Pending, Progress, Request, Rollback, Row,
+    State, StoredEntry,
+};
+pub use ports::*;
+pub use run::{ResultSummary, Totals};
+pub use selection::{SelectionCache, SelectionCheck, has_newly_included_files};
+pub use service::PullService;
+
+use groups::group_applications;
+use manifest::{Inspection, Item, Manifest, Target};
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ManifestEntry {
-    pub path: String,
-    pub entry_id: String,
-    pub updated_seq: u64,
-    pub managed_live: bool,
-    pub applied: bool,
-    pub context_only: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ManifestDecision {
-    Inspect,
-    Supersede,
-    Ignore,
-}
-
-pub fn select_manifest(entries: &[ManifestEntry]) -> Vec<ManifestDecision> {
-    // Applied and recovery-only entries still participate in path ownership.
-    let mut latest: HashMap<&str, &ManifestEntry> = HashMap::new();
-    for item in entries.iter().filter(|item| item.managed_live) {
-        let owner = latest.entry(&item.path).or_insert(item);
-        // Preserve JavaScript's UTF-16 ordering when two updates have the same sequence.
-        if item.updated_seq > owner.updated_seq
-            || (item.updated_seq == owner.updated_seq
-                && item
-                    .entry_id
-                    .encode_utf16()
-                    .cmp(owner.entry_id.encode_utf16())
-                    .is_gt())
-        {
-            *owner = item;
-        }
-    }
-    entries
-        .iter()
-        .map(|item| {
-            if item.applied {
-                ManifestDecision::Ignore
-            } else if latest
-                .get(item.path.as_str())
-                .is_some_and(|owner| owner.entry_id != item.entry_id)
-            {
-                ManifestDecision::Supersede
-            } else if item.context_only {
-                ManifestDecision::Ignore
-            } else {
-                ManifestDecision::Inspect
-            }
-        })
-        .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullInput {
+struct PullInput {
     pub entries: Vec<Candidate>,
     pub final_window: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Candidate {
+struct Candidate {
     pub entry_id: String,
     pub updated_seq: u64,
     pub owner_id: Option<String>,
     pub moved: bool,
     pub prefer_latest: bool,
+    #[serde(default)]
+    rollback: bool,
+    #[serde(default)]
+    deleted: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Collision {
-    Supersede,
-    Conflict,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Decision {
+enum Destination {
     Apply,
     Defer,
+    Rollback,
+    Delete,
     Supersede,
     Conflict,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PullAction {
-    pub decision: Decision,
-    pub if_reserved: Collision,
+struct PullAction {
+    decision: Destination,
+    if_reserved: Destination,
 }
 
 // Hold the suffix starting at the first blocked change. If it contains a path
@@ -129,7 +110,7 @@ fn first_deferred(entries: &[Candidate], sequences: &HashMap<&str, u64>) -> Opti
     Some(boundary)
 }
 
-pub fn plan_pull(input: &PullInput) -> Vec<PullAction> {
+fn plan_pull(input: &PullInput) -> Vec<PullAction> {
     let sequences = input
         .entries
         .iter()
@@ -150,55 +131,32 @@ pub fn plan_pull(input: &PullInput) -> Vec<PullAction> {
                 .as_deref()
                 .is_some_and(|owner| sequences.get(owner).is_none_or(|seq| deferred(*seq)));
             let decision = if deferred(item.updated_seq) {
-                Decision::Defer
+                Destination::Defer
+            } else if item.rollback {
+                Destination::Rollback
+            } else if item.deleted {
+                Destination::Delete
             } else if !external {
-                Decision::Apply
+                Destination::Apply
             } else if item.moved || item.prefer_latest {
-                Decision::Supersede
+                Destination::Supersede
             } else {
-                Decision::Conflict
+                Destination::Conflict
             };
             PullAction {
                 decision,
                 if_reserved: if item.prefer_latest {
-                    Collision::Supersede
+                    Destination::Supersede
                 } else {
-                    Collision::Conflict
+                    Destination::Conflict
                 },
             }
         })
         .collect()
 }
 
-fn root(parent: &mut [usize], mut index: usize) -> usize {
-    while parent[index] != index {
-        parent[index] = parent[parent[index]];
-        index = parent[index];
-    }
-    index
-}
+#[cfg(test)]
+mod tests;
 
-/// Return indices in input order so the host can keep prepared file handles locally.
-pub fn group_by_resources(keys: &[Vec<String>]) -> Vec<Vec<usize>> {
-    let mut parent: Vec<_> = (0..keys.len()).collect();
-    let mut owners = HashMap::new();
-    for (index, resources) in keys.iter().enumerate() {
-        for key in resources {
-            let owner = *owners.entry(key).or_insert(index);
-            let current = root(&mut parent, index);
-            parent[current] = root(&mut parent, owner);
-        }
-    }
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut positions = HashMap::new();
-    for index in 0..keys.len() {
-        let position = *positions
-            .entry(root(&mut parent, index))
-            .or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-        groups[position].push(index);
-    }
-    groups
-}
+#[cfg(test)]
+pub(crate) use window::Owners;

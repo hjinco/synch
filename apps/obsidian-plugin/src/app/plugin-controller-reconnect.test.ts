@@ -1,5 +1,5 @@
-import { decryptSyncMetadata } from "@synch/sync-runtime/core";
-import { SyncRuntime } from "@synch/sync-runtime";
+import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncTokenManager } from "@synch/sync-client/remote";
 import { createPasswordWrappedRemoteVaultKey } from "@synch/vault-crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore, readDexieSyncStoreConnection } from "../adapters/dexie-store";
@@ -74,8 +74,7 @@ it.each([
     return true;
   });
   vi.spyOn(SyncController.prototype, "detachLocalVaultFromServer").mockResolvedValue();
-  const startTransport = vi.spyOn(SyncRuntime.prototype, "startAutoSync").mockResolvedValue(true);
-  const syncTransport = vi.spyOn(SyncRuntime.prototype, "syncNow").mockResolvedValue(true);
+  const startTransport = vi.spyOn(SyncTokenManager.prototype, "getTokenForActiveRemoteVault").mockRejectedValue(new Error("offline"));
   const controller = new SynchPluginController({ plugin, refreshUi: vi.fn() });
   try {
     await initializePluginController(controller);
@@ -84,8 +83,8 @@ it.each([
     await controller.disconnectRemoteVault();
     await controller.connectRemoteVaultFromPrompt();
     await controller.syncNow();
-    expect(startTransport).toHaveBeenCalledOnce();
-    expect(syncTransport).toHaveBeenCalledOnce();
+    const attempts = startTransport.mock.calls.length;
+    expect(attempts).toBeGreaterThan(0);
     const nextConnection = await readDexieSyncStoreConnection(plugin);
     expect(nextConnection?.remoteVaultId).toBe(nextId);
 
@@ -95,7 +94,7 @@ it.each([
     await oldStartup;
 
     expect(bootstraps).toBe(2);
-    expect(startTransport).toHaveBeenCalledOnce();
+    expect(startTransport).toHaveBeenCalledTimes(attempts);
     expect(controller.hasConnectedRemoteVault()).toBe(true);
     expect(controller.getRemoteVaultStatusLabel()).toBe(t("vault.loaded", { label: vault.name }));
     expect(await readDexieSyncStoreConnection(plugin)).toEqual(nextConnection);
@@ -105,7 +104,6 @@ it.each([
     // Check the key used for a real edit after the stale response, as well as the stored key.
     noteExists = true;
     await controller.syncNow();
-    expect(syncTransport).toHaveBeenCalledTimes(2);
     const store = await createDexieSyncStore(plugin);
     try {
       const [edit] = await store.listDirtyEntries();

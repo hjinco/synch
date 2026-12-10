@@ -54,6 +54,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - uses: ./.github/actions/setup-sync-wasm
       - name: Verify the release and push main, release/obsidian and the version tag together
         id: release
         env:

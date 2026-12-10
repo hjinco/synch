@@ -1,13 +1,15 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { type RemoteEntryState, type SyncRealtimeSession, SyncPullService, SyncLocalReconcileService, SyncPushService, SyncEventRecorder } from "@synch/sync-runtime/testing/engine";
+import { type RemoteEntryState, type SyncRealtimeSession, testPull, testScan, createAutoLoop, pushNow, createRealtimeClient, testEvents } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime, encryptSyncBlob, encryptSyncMetadata, hashBytes } from "@synch/sync-runtime/core";
+import { encryptSyncBlob, encryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/content";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
+import { getLocalStateById, getRemoteStateById, markEntryDirty } from "@synch/sync-runtime/testing";
 
 const key = new Uint8Array(32).fill(7);
 const token = {
@@ -120,7 +122,7 @@ function pull() {
     if (!blob) throw new Error(`Unexpected blob: ${blobId}`);
     return blob;
   });
-  const service = new SyncPullService({
+  const service = testPull({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getSyncToken: async () => token,
@@ -131,18 +133,48 @@ function pull() {
   return {
     listEntryStates,
     downloadBlob,
-    run: () =>
-      service.pullOnce({ listEntryStates } as unknown as SyncRealtimeSession),
+    run: () => service.pullOnce({ listEntryStates }),
   };
 }
 
+async function push(
+  commitMutations: SyncRealtimeSession["commitMutations"],
+  uploadBlob: () => Promise<void>,
+  onFileSyncFailed?: () => void,
+) {
+  const errors: unknown[] = [];
+  const loop = await createAutoLoop(store, {
+    realtimeClient: createRealtimeClient(undefined, session => {
+      session.commitMutations = commitMutations;
+    }, await store.getCursor()),
+    onError: error => { errors.push(error); },
+    pushDeps: {
+      contentRuntime: runtime,
+      getSyncToken: async () => token,
+      getRemoteVaultKey: () => key,
+      fileReader: adapter,
+      conflictFileWriter: adapter,
+      blobClient: { uploadBlob },
+      onFileSyncFailed,
+    },
+  });
+  try {
+    await loop.startAutoSync();
+    await pushNow(loop);
+    if (errors.length) throw errors[0];
+    expect(await store.listDirtyEntries()).toEqual([]);
+  } finally {
+    await loop.dispose();
+  }
+}
+
 function reconcile() {
-  return new SyncLocalReconcileService({
+  return testScan({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
     scanner: adapter,
-    shouldSyncPath: (filePath) => adapter.isSyncablePath(filePath),
+    fileRules: DEFAULT_SYNC_FILE_RULES,
   }).reconcileOnce();
 }
 
@@ -150,23 +182,25 @@ it("skips linked downloads while applying other files and advancing the cursor",
   await remote("linked/new/incoming.md", "excluded", 1);
   await remote("normal.md", "normal", 2);
   const sync = pull();
-  await expect(sync.run()).resolves.toMatchObject({
-    cursor: 2,
-    filesWritten: 1,
-  });
+  await sync.run();
+  expect(await store.getCursor()).toBe(2);
   expect(fs.readFileSync(path.join(vault, "normal.md"), "utf8")).toBe("remote");
   expect(sync.downloadBlob).toHaveBeenCalledTimes(1);
-  expect(await store.getRemoteStateById("excluded")).toMatchObject({
+  expect(await getRemoteStateById(store, "excluded")).toMatchObject({
     revision: 1,
   });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
 });
 
 it("keeps legacy unsafe remote paths excluded during subsequent reconciliation", async () => {
   await remote("bad:name.md", "incompatible", 1);
   await remote("../outside/note.md", "traversal", 2);
-  await expect(pull().run()).resolves.toMatchObject({ cursor: 2, filesWritten: 0 });
+  const sync = pull();
+  await sync.run();
+  expect(sync.downloadBlob).not.toHaveBeenCalled();
+  expect(fs.readdirSync(vault)).toEqual(["linked"]);
+  expect(await store.getCursor()).toBe(2);
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
   expect(await store.listDirtyEntries()).toEqual([]);
 });
@@ -181,8 +215,8 @@ it.skipIf(process.platform === "win32")("reconciles normal files alongside exclu
     filesQueuedForUpsert: 1,
     filesQueuedForDelete: 0,
   });
-  expect(await store.getLocalStateById("excluded-name")).toBeNull();
-  expect(await store.getRemoteStateById("excluded-name")).toMatchObject({ deleted: false });
+  expect(await getLocalStateById(store, "excluded-name")).toBeNull();
+  expect(await getRemoteStateById(store, "excluded-name")).toMatchObject({ deleted: false });
   expect(fs.readFileSync(path.join(vault, "bad:name.md"), "utf8")).toBe("excluded local content");
 });
 
@@ -207,8 +241,8 @@ it("does not turn previously synced excluded files into deletes or rename candid
     filesQueuedForDelete: 0,
     filesQueuedForUpsert: 1,
   });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
-  expect(await store.getRemoteStateById("excluded")).toMatchObject({
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
+  expect(await getRemoteStateById(store, "excluded")).toMatchObject({
     deleted: false,
   });
   const pending = await store.listDirtyEntries();
@@ -228,7 +262,8 @@ it("recovers excluded downloads after restart using the latest server snapshot",
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
   await remote("linked/note.md", "excluded", 2, "latest remote", 2);
   const sync = pull();
-  await expect(sync.run()).resolves.toMatchObject({ filesWritten: 1 });
+  await sync.run();
+  expect(await store.getCursor()).toBe(2);
   expect(sync.listEntryStates).toHaveBeenLastCalledWith(
     expect.objectContaining({ sinceCursor: 0 }),
   );
@@ -247,10 +282,8 @@ it("recovers a skipped revision even when no new remote change arrives", async (
   await pull().run();
   fs.unlinkSync(path.join(vault, "linked"));
   const sync = pull();
-  await expect(sync.run()).resolves.toMatchObject({
-    cursor: 1,
-    filesWritten: 1,
-  });
+  await sync.run();
+  expect(await store.getCursor()).toBe(1);
   expect(fs.readFileSync(path.join(vault, "linked/note.md"), "utf8")).toBe(
     "remote",
   );
@@ -260,12 +293,10 @@ it("skips tombstones under a link without blocking unrelated downloads", async (
   await store.upsertEntry(await remote("linked/note.md", "excluded", 1));
   await remote("linked/note.md", "excluded", 2, null, 2);
   await remote("normal.md", "normal", 3);
-  await expect(pull().run()).resolves.toMatchObject({
-    cursor: 3,
-    filesDeleted: 0,
-    filesWritten: 1,
-  });
-  expect(await store.getLocalStateById("excluded")).toBeNull();
+  await pull().run();
+  expect(await store.getCursor()).toBe(3);
+  expect(fs.readFileSync(path.join(vault, "normal.md"), "utf8")).toBe("remote");
+  expect(await getLocalStateById(store, "excluded")).toBeNull();
   fs.unlinkSync(path.join(vault, "linked"));
   const sync = pull();
   await sync.run();
@@ -278,10 +309,8 @@ it("skips tombstones under a link without blocking unrelated downloads", async (
 it("downloads a remote rename out of a linked tree without moving the external file", async () => {
   await store.upsertEntry(await remote("linked/note.md", "excluded", 1));
   await remote("normal.md", "excluded", 2, "moved remote", 2);
-  await expect(pull().run()).resolves.toMatchObject({
-    filesWritten: 1,
-    filesDeleted: 0,
-  });
+  await pull().run();
+  expect(await store.getCursor()).toBe(2);
   expect(fs.readFileSync(path.join(vault, "normal.md"), "utf8")).toBe(
     "moved remote",
   );
@@ -292,7 +321,7 @@ it.each(["upsert", "delete"] as const)(
   async (op) => {
     const row = await remote("linked/note.md", "excluded", 1);
     await store.upsertEntry(row);
-    await store.markEntryDirty({
+    await markEntryDirty(store, {
       mutationId: "pending",
       entryId: row.entryId,
       op,
@@ -317,27 +346,12 @@ it.each(["upsert", "delete"] as const)(
     const commitMutations = vi.fn();
     const uploadBlob = vi.fn();
     const onFileSyncFailed = vi.fn();
-    const service = new SyncPushService({
-      contentRuntime: runtime,
-      getSyncStore: () => store,
-      getSyncToken: async () => token,
-      getRemoteVaultKey: () => key,
-      fileReader: adapter,
-      conflictFileWriter: adapter,
-      blobClient: { uploadBlob },
-      onFileSyncFailed,
-    });
-    await expect(
-      service.pushPendingMutations({
-        commitMutations,
-        maxFileSizeBytes: 0,
-      } as unknown as SyncRealtimeSession),
-    ).resolves.toMatchObject({ mutationsPushed: 0, hasMore: false });
+    await push(commitMutations, uploadBlob, onFileSyncFailed);
     expect(uploadBlob).not.toHaveBeenCalled();
     expect(commitMutations).not.toHaveBeenCalled();
     expect(onFileSyncFailed).not.toHaveBeenCalled();
-    expect(await store.getLocalStateById("excluded")).toBeNull();
-    expect(await store.getRemoteStateById("excluded")).toMatchObject({
+    expect(await getLocalStateById(store, "excluded")).toBeNull();
+    expect(await getRemoteStateById(store, "excluded")).toMatchObject({
       deleted: false,
     });
   },
@@ -346,50 +360,50 @@ it.each(["upsert", "delete"] as const)(
 it("does not propagate watcher deletes for remote-only excluded entries", async () => {
   await remote("linked/note.md", "excluded", 1);
   await pull().run();
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
     requireLocalStateForDelete: true,
   });
-  expect(await recorder.recordDelete("linked/note.md")).toBe(false);
+  expect(await recorder.delete("linked/note.md")).toBe(false);
   expect(await store.listDirtyEntries()).toEqual([]);
 });
 
 it("clears an already queued delete when its path becomes excluded", async () => {
   const row = await remote("linked/note.md", "excluded", 1);
   await store.upsertEntry(row);
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
   });
-  await recorder.recordDelete(row.path);
-  expect((await store.getLocalStateById(row.entryId))?.path).toBeNull();
+  await recorder.delete(row.path);
+  expect((await getLocalStateById(store, row.entryId))?.path).toBeNull();
   await expect(reconcile()).resolves.toMatchObject({ filesQueuedForDelete: 0 });
   expect(await store.getDirtyEntryMutation(row.entryId)).toBeNull();
-  expect(await store.getLocalStateById(row.entryId)).toBeNull();
-  expect(await store.getRemoteStateById(row.entryId)).toMatchObject({
+  expect(await getLocalStateById(store, row.entryId)).toBeNull();
+  expect(await getRemoteStateById(store, row.entryId)).toMatchObject({
     deleted: false,
   });
 });
 
 it("continues uploading normal files when another queued upload becomes excluded", async () => {
-  const recorder = new SyncEventRecorder({
+  const recorder = testEvents({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => key,
   });
   const content = new TextEncoder().encode("local");
   // A mutation may have been queued before the link was installed.
-  await recorder.recordUpsert("linked/note.md", content);
+  await recorder.edit("linked/note.md", content);
   fs.writeFileSync(path.join(vault, "normal.md"), content);
-  await recorder.recordUpsert("normal.md", content);
+  await recorder.edit("normal.md", content);
   const uploadBlob = vi.fn(async () => {});
-  const commitMutations = vi.fn(async (mutations) => ({
+  const commitMutations = vi.fn<SyncRealtimeSession["commitMutations"]>(async (mutations) => ({
     cursor: 1,
     results: mutations.map(
-      (mutation: { mutationId: string; entryId: string }) => ({
+      mutation => ({
         mutationId: mutation.mutationId,
         entryId: mutation.entryId,
         status: "accepted",
@@ -398,21 +412,7 @@ it("continues uploading normal files when another queued upload becomes excluded
       }),
     ),
   }));
-  const service = new SyncPushService({
-    contentRuntime: runtime,
-    getSyncStore: () => store,
-    getSyncToken: async () => token,
-    getRemoteVaultKey: () => key,
-    fileReader: adapter,
-    conflictFileWriter: adapter,
-    blobClient: { uploadBlob },
-  });
-  await expect(
-    service.pushPendingMutations({
-      commitMutations,
-      maxFileSizeBytes: 0,
-    } as unknown as SyncRealtimeSession),
-  ).resolves.toMatchObject({ mutationsPushed: 1, hasMore: false });
+  await push(commitMutations, uploadBlob);
   expect(uploadBlob).toHaveBeenCalledTimes(1);
   expect(commitMutations).toHaveBeenCalledTimes(1);
   expect(commitMutations.mock.calls[0]![0]).toHaveLength(1);

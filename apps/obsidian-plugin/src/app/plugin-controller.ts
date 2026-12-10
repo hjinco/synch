@@ -8,7 +8,7 @@ import {
 } from "@synch/sync-runtime/rules";
 import { ObsidianKeyReceiverStore } from "../adapters/key-receiver-storage";
 import { SharingModal } from "../ui/sharing/sharing-modal";
-import type { UserVisibleSyncProgress } from "@synch/sync-runtime";
+import type { PresenceSelection, UserVisibleSyncProgress } from "@synch/sync-runtime";
 import { Notice, type Plugin, TFolder } from "obsidian";
 
 import { SynchReadinessCoordinator } from "./readiness-coordinator";
@@ -70,7 +70,6 @@ import type {
   SynchSyncState,
   SynchVersionPreview,
 } from "../ui/contracts";
-import type { PresenceSelection } from "@synch/sync-runtime/core";
 
 import { ObsidianSyncDiagnostics } from "../adapters/sync-diagnostics";
 import type { SyncFailurePhase } from "@synch/sync-runtime/diagnostics";
@@ -177,17 +176,19 @@ export class SynchPluginController implements SynchSettingsController {
   });
   private readonly syncController = new SyncController({
     plugin: this.plugin,
-    getApiBaseUrl: () => this.getApiBaseUrl(),
-    getSyncToken: async () => await this.getSyncTokenForActiveRemoteVault(),
-    invalidateSyncToken: () => {
-      this.clearSyncTokenState();
+    runtime: {
+      getApiBaseUrl: () => this.getApiBaseUrl(),
+      getSyncToken: async () => await this.getSyncTokenForActiveRemoteVault(),
+      invalidateSyncToken: () => {
+        this.clearSyncTokenState();
+      },
+      getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
+      getSyncFileRules: () => this.getSyncFileRules(),
+      getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
+      getSyncIntervalMs: () => this.getSyncIntervalMs(),
+      getConflictPolicy: () => this.getConflictPolicy(),
+      hasActiveRemoteVaultSession: () => this.hasActiveRemoteVaultSession(),
     },
-    getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
-    getSyncFileRules: () => this.getSyncFileRules(),
-    getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
-    getSyncIntervalMs: () => this.getSyncIntervalMs(),
-    getConflictPolicy: () => this.getConflictPolicy(),
-    hasActiveRemoteVaultSession: () => this.hasActiveRemoteVaultSession(),
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
     hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
     diagnostics: this.diagnostics,
@@ -1008,6 +1009,7 @@ function getErrorContextKeyForPhase(
       return "error.autoSyncInitialization";
     case "auto_sync_resume":
       return "error.autoSyncResume";
+    case "reconcile":
     case "sync_event_handling":
       return "error.syncEventHandling";
     case "file_rule_update":

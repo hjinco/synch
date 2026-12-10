@@ -7,18 +7,13 @@ export async function runSync(ctx: CliAppContext): Promise<number> {
   await ctx.openVaultSession();
 
   ctx.logger.log(`Syncing ${ctx.vaultPath} ...`);
-  const reconcile = await ctx.runtime.reconcileOnce();
-  await ctx.runtime.waitForLocalMutationWork();
-  ctx.logger.log(
-    `Scanned ${reconcile.filesScanned} files (${reconcile.filesQueuedForUpsert} to upload, ${reconcile.filesQueuedForDelete} to delete).`,
-  );
+  const result = await ctx.runtime.syncOnce((scan) => {
+    ctx.logger.log(
+      `Scanned ${scan.filesScanned} files (${scan.filesQueuedForUpsert} to upload, ${scan.filesQueuedForDelete} to delete).`,
+    );
+  });
 
-  await ctx.runtime.startAutoSync();
-  const drained = await ctx.runtime.syncNow();
-  const hasPending = await ctx.runtime.hasPendingMutations();
-  ctx.runtime.stopAutoSync();
-
-  if (!drained || hasPending) {
+  if (!result.complete) {
     const lastError = ctx.takeLastSyncError();
     ctx.logger.error(
       lastError

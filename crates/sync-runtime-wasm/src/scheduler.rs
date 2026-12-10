@@ -1,88 +1,279 @@
-use serde::Deserialize;
-use serde::de::{IntoDeserializer, value::Error};
-use sync_runtime::scheduler;
+use crate::{
+    connection::{Io, Socket, start},
+    operations::{Engine, SyncRuntime},
+};
+use js_sys::Promise;
+use std::rc::Rc;
+
+use sync_runtime::operations::Runtime as _;
+use sync_runtime::{
+    operations,
+    scheduler::{
+        self, Clock, Control,
+        status::{Mode, Notice},
+    },
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-#[derive(Default)]
-pub struct Schedule(scheduler::Schedule);
+extern "C" {
+    #[wasm_bindgen(typescript_type = "import('../types').SyncStopScope")]
+    pub type StopScope;
+    #[wasm_bindgen(method,js_name=intervalMs)]
+    fn interval_ms(this: &Io) -> f64;
+    #[wasm_bindgen(method)]
+    fn defer(this: &Io) -> bool;
+    #[wasm_bindgen(method)]
+    fn timer(this: &Io, repeat: bool, delay: f64, fire: JsValue) -> js_sys::Function;
+    #[wasm_bindgen(method)]
+    fn stale(this: &Io) -> JsValue;
+}
 
-#[wasm_bindgen]
-impl Schedule {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+pub(crate) type Live = sync_runtime::application::LiveSession<
+    Socket,
+    crate::connection::AbortController,
+    crate::transfer::Browser,
+    crate::crypto::JsBytes,
+>;
+
+#[derive(Clone)]
+pub(crate) struct Run {
+    pub(crate) session: std::rc::Weak<std::cell::RefCell<Option<Run>>>,
+    pub(crate) live: Rc<Live>,
+    pub(crate) engine: Rc<Engine>,
+    pub(crate) app: crate::app::App,
+    pub(crate) vault: crate::platform::Vault,
+    pub(crate) io: Io,
+}
+
+impl Run {
+    pub(crate) fn store(&self) -> Result<crate::operations::Store, JsValue> {
+        self.engine
+            .store()
+            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
     }
 
-    pub fn active(&self) -> bool {
-        self.0.active()
+    pub(crate) fn request_pull(&self) -> Promise {
+        let run = self.clone();
+        start(async move {
+            run.engine.request_pull(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
-    pub fn status(&self) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.status())?)
+    pub(crate) fn on_connected(&self) {
+        // Initialization still owns the handshake. Start the drain now but
+        // let it join that handshake asynchronously.
+        let run = self.clone();
+        drop(start(async move {
+            run.engine.connected(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        }));
     }
+    pub(crate) fn stop(&self, all: bool) -> Result<(), JsValue> {
+        self.engine.stop(self, all)
+    }
+}
 
-    #[wasm_bindgen(js_name = isCurrent)]
-    pub fn is_current(&self, generation: u64) -> bool {
-        self.0.is_current(generation)
+impl sync_runtime::SessionHost<Socket> for Run {
+    type Abort = crate::connection::AbortController;
+    fn lifetimes(&self) -> &crate::connection::Lifetimes {
+        &self.live.connections
     }
+}
 
-    #[wasm_bindgen(js_name = shouldYieldPush)]
-    pub fn should_yield_push(&self, generation: u64) -> bool {
-        self.0.should_yield_push(generation)
+impl Clock for Run {
+    fn schedule(&self, tick: scheduler::Tick) -> scheduler::CancelTimer {
+        let session = self.session.clone();
+        let repeat = tick.repeats();
+        let delay = tick.delay();
+        let fire = Closure::<dyn Fn()>::new(move || {
+            let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
+                return;
+            };
+            let tick = tick.clone();
+            drop(start(async move {
+                run.engine.tick(&run, tick).await?;
+                Ok(JsValue::UNDEFINED)
+            }));
+        });
+        let cancel = self.io.timer(repeat, delay, fire.into_js_value());
+        Box::new(move || {
+            if let Err(error) = cancel.call0(&JsValue::UNDEFINED) {
+                wasm_bindgen::throw_val(error)
+            }
+        })
     }
-
-    pub fn dispatch(&mut self, event: &str) -> Result<Option<String>, JsError> {
-        let event =
-            scheduler::Event::deserialize(IntoDeserializer::<Error>::into_deserializer(event))?;
-        Ok(self.0.dispatch(event).map(str::to_owned))
-    }
-
-    pub fn queue(&mut self, work: &str) -> Result<(), JsError> {
-        self.0.queue(scheduler::Work::deserialize(
-            IntoDeserializer::<Error>::into_deserializer(work),
-        )?);
+}
+impl Control for Run {
+    type Error = JsValue;
+    fn local_queued(&self) -> Result<(), JsValue> {
+        self.app.signal(self.app.local_queued())?;
+        if self.engine.pending_periodic_change(self) {
+            self.app.signal(self.app.pending_change())?;
+        }
         Ok(())
     }
+    fn interval_ms(&self) -> f64 {
+        self.io.interval_ms()
+    }
+    fn defer(&self) -> bool {
+        self.io.defer()
+    }
+    fn scheduled(&self, deferred: bool) -> Result<(), JsValue> {
+        self.publish(Notice::WorkScheduled {
+            mode: if deferred {
+                Mode::Deferred
+            } else {
+                Mode::Immediate
+            },
+        })
+    }
+    fn idle(&self) -> Result<(), JsValue> {
+        self.app.status("up_to_date")
+    }
+    fn polling(&self) -> bool {
+        match self.current_rules() {
+            Ok(selection) => selection.rules.needs_polling(),
+            Err(error) => {
+                self.scan_error(error);
+                false
+            }
+        }
+    }
+    fn ready_to_poll(&self) -> bool {
+        self.app.active_vault() && self.engine.store().is_some()
+    }
+    async fn scan(&self) -> Result<scheduler::lifecycle::Changes, JsValue> {
+        self.clone().reconcile()?.await.map(Into::into)
+    }
+    fn changed(&self) {
+        if let Err(error) = self.notify_local() {
+            self.scan_error(error);
+        }
+    }
+    fn scan_error(&self, error: JsValue) {
+        let _ = self.app.error(&error, "hidden_folder_scan");
+    }
+}
 
-    #[wasm_bindgen(js_name = localChange)]
-    pub fn local_change(&mut self, deferred: bool) -> String {
-        self.0.local_change(deferred).into()
+impl sync_runtime::application::TransferHost for Run {
+    type Store = crate::operations::Store;
+    type Files<'a> = Self;
+    type Workspace = crate::pull::Io;
+    fn runtime(&self) -> &Rc<Engine> {
+        &self.engine
+    }
+    fn files(&self) -> Self {
+        self.clone()
+    }
+    fn progress(
+        &self,
+    ) -> &impl sync_runtime::application::activity::Host<Self::Store, Error = JsValue> {
+        &self.app
+    }
+    fn pull_workspace(
+        &self,
+        store: Self::Store,
+        policy: operations::FileOperation<Self::Files<'_>>,
+        socket: &Socket,
+        activity: u64,
+    ) -> (
+        impl std::borrow::Borrow<Self::Workspace>,
+        sync_runtime::pull::Options,
+    ) {
+        self.open_pull(store, policy, socket, activity)
+    }
+    fn upload_limits(&self, socket: &Socket) -> (u64, Option<usize>) {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        (socket.file_limit(), io.workers())
+    }
+    async fn upload_vault(&self) -> Result<String, JsValue> {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        let blobs: &crate::blob::BlobFetch = io.as_ref();
+        blobs.vault_id("upload").await
+    }
+    fn open_upload<'a>(
+        &'a self,
+        socket: &'a Socket,
+        upload: sync_runtime::application::Upload<Self::Store, Self::Files<'a>>,
+    ) -> Result<impl sync_runtime::push::adapter::Host<Error = JsValue> + 'a, JsValue> {
+        let io: &crate::push::PushHost = self.vault.as_ref();
+        io.open(self, socket, upload)
+    }
+    async fn quota_exceeded(&self) -> Result<(), JsValue> {
+        self.notify_quota().await
+    }
+    async fn is_deferred(&self, id: &str) -> Result<bool, JsValue> {
+        let Some(markers) = self.store()?.deferred_files() else {
+            return Ok(false);
+        };
+        Ok(markers.get(id).await?.is_truthy())
+    }
+    fn stale_revision(&self) -> JsValue {
+        self.io.stale()
+    }
+}
+impl scheduler::Runtime for Run {
+    fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
+        self.publish(Notice::RetryScheduled(retry))
+    }
+}
+
+impl SyncRuntime {
+    // Poll immediately so session work is admitted before a reentrant shutdown.
+    // Failures, including a released host, must reject the returned promise.
+    pub(crate) fn session_promise(
+        &self,
+        work: impl AsyncFnOnce(Run) -> Result<JsValue, JsValue> + 'static,
+    ) -> Promise {
+        let run = self.run();
+        start(async move { work(run?).await })
     }
 
-    pub fn requeue(&mut self, priority: Option<Vec<String>>) {
-        self.0.requeue(priority);
+    pub(crate) fn run(&self) -> Result<Run, JsValue> {
+        self.session
+            .borrow()
+            .clone()
+            .ok_or_else(|| js_sys::Error::new("Sync runtime is disposed.").into())
+    }
+}
+
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name=hasInFlightSyncWork)]
+    pub fn sync_busy(&self) -> bool {
+        self.run().is_ok() && self.engine.has_in_flight_sync()
+    }
+    #[wasm_bindgen(js_name=startAutoSync, unchecked_return_type="Promise<boolean>")]
+    pub fn start(&self) -> Promise {
+        self.session_promise(async |run| Ok(run.engine.start(&run).await?.into()))
+    }
+    #[wasm_bindgen(js_name=stopAutoSync)]
+    pub fn stop(&self, scope: Option<StopScope>) -> Result<(), JsValue> {
+        if self.disposed() {
+            return Ok(());
+        }
+        self.run()?
+            .stop(scope.and_then(|s| s.as_string()).as_deref() != Some("auto-sync"))
+    }
+    #[wasm_bindgen(js_name=notifyLocalChange)]
+    pub fn notify_local(&self) -> Result<(), JsValue> {
+        if self.disposed() {
+            return Ok(());
+        }
+        self.run()?.notify_local()
     }
 
-    #[wasm_bindgen(js_name = beginBatch)]
-    pub fn begin_batch(&mut self, generation: u64) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.begin_batch(generation))?)
+    #[wasm_bindgen(js_name=waitForSyncWork, unchecked_return_type="Promise<void>")]
+    pub fn wait_for_sync_work(&self) -> Promise {
+        self.session_promise(async |run| {
+            run.engine.wait_for_transfers(&run).await?;
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
-    #[wasm_bindgen(js_name = advanceBatch)]
-    pub fn advance_batch(&mut self, generation: u64, completed: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.advance_batch(
-            generation,
-            serde_json::from_str(completed)?,
-        ))?)
-    }
-
-    #[wasm_bindgen(js_name = nextRetry)]
-    pub fn next_retry(&mut self, base_ms: f64, max_ms: f64) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.next_retry(base_ms, max_ms))?)
-    }
-
-    #[wasm_bindgen(js_name = resetRetry)]
-    pub fn reset_retry(&mut self) {
-        self.0.reset_retry();
-    }
-
-    #[wasm_bindgen(js_name = nextReconnect)]
-    pub fn next_reconnect(&mut self, base_ms: f64, max_ms: f64) -> f64 {
-        self.0.next_reconnect(base_ms, max_ms)
-    }
-
-    #[wasm_bindgen(js_name = resetReconnect)]
-    pub fn reset_reconnect(&mut self) {
-        self.0.reset_reconnect();
+    #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
+    pub fn sync_now(&self) -> Promise {
+        self.session_promise(async |run| Ok(run.engine.transfer_now(&run).await?.into()))
     }
 }

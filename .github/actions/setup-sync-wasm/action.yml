@@ -1,0 +1,21 @@
+name: Set up sync Wasm
+description: Install the matching wasm-bindgen CLI and cache Cargo build inputs.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      if: github.workflow != 'Release Obsidian plugin'
+      with:
+        path: |
+          ~/.cargo/bin/wasm-bindgen
+          ~/.cargo/registry
+          ~/.cargo/git
+          target/release
+          target/wasm32-unknown-unknown/release
+        key: sync-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.github/actions/setup-sync-wasm/action.yml') }}
+    - shell: bash
+      run: |
+        version=0.2.130
+        if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
+          cargo install wasm-bindgen-cli --version "=$version" --locked
+        fi

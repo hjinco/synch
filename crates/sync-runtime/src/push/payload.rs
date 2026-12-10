@@ -1,0 +1,309 @@
+//! Push content on host primitives. Rust decides how to read, verify,
+//! encrypt and upload one file. Plaintext and ciphertext stay in host buffers.
+
+use std::cell::RefCell;
+
+use sync_platform::{Bytes, Crypto};
+
+use super::{
+    uploads::Transfer,
+    workspace::{Sizes, UploadResult},
+};
+use crate::crypto::{self, Cipher, encrypted_blob_size};
+
+#[allow(async_fn_in_trait)]
+pub trait Host: sync_platform::Content {
+    type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
+
+    fn invalid(message: &str) -> Self::Error;
+    fn cipher(&self) -> &Cipher<Self::Crypto>;
+
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation, Self::Error>;
+
+    /// Hashes and encrypts a streamed file in one pass.
+    async fn seal_stream(
+        &self,
+        reader: &Self::Reader,
+        path: &str,
+        size: f64,
+        blob_id: &str,
+    ) -> Result<(String, Self::Bytes), Self::Error>;
+
+    fn observe(&self, transfer: &Self::Transfer, plaintext_bytes: f64);
+    /// Uploads the ciphertext of the file at `path`.
+    async fn upload(
+        &self,
+        blob_id: &str,
+        path: &str,
+        bytes: &Self::Bytes,
+        transfer: &Self::Transfer,
+    ) -> Result<Uploaded, Self::Error>;
+
+    fn retry_cache(&self) -> &crate::memory::RetryCache<Self::Bytes, Self::Error>;
+}
+
+/// The server's answer to one blob upload.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Uploaded {
+    Ready,
+    Quota,
+    TooLarge,
+}
+
+impl Uploaded {
+    /// Other failures keep their original error for retry and session handling.
+    pub fn rejection(status: u16, code: &str) -> Option<Self> {
+        match (status, code) {
+            (413, "quota_exceeded") => Some(Self::Quota),
+            (413, _) => Some(Self::TooLarge),
+            _ => None,
+        }
+    }
+}
+
+/// The stored size of a blob. Files may exceed 4 GiB, so this does not
+/// count in `usize`, which is 32 bits in Wasm.
+pub fn sizes(plaintext_bytes: f64) -> Sizes {
+    Sizes {
+        plaintext_bytes,
+        stored_bytes: plaintext_bytes as u64 + encrypted_blob_size(0) as u64,
+    }
+}
+
+/// Working memory for one upload. Both paths allow for an HTTP body copy.
+/// Streaming holds two chunk buffers. A whole read can hold the input,
+/// ciphertext and envelope together.
+fn working_bytes(sizes: &Sizes, streaming: bool) -> f64 {
+    let stored = sizes.stored_bytes as f64;
+    if streaming {
+        2.0 * stored + 2.0 * f64::from(crate::memory::FILE_CHUNK_BYTES)
+    } else {
+        sizes.plaintext_bytes + 3.0 * stored
+    }
+}
+
+fn oversized(sizes: &Sizes, limit: u64) -> Option<UploadResult> {
+    (!super::blocked::fits(limit, Some(sizes.stored_bytes))).then_some(UploadResult::TooLarge {
+        stored_bytes: sizes.stored_bytes,
+    })
+}
+
+/// What one upload needs to know about its mutation.
+pub struct Request<'a> {
+    pub path: &'a str,
+    pub blob_id: &'a str,
+    pub hash: &'a str,
+    pub metadata: &'a str,
+    /// The plaintext size, when the host knows it before reading.
+    pub plaintext_bytes: Option<f64>,
+    pub limit: u64,
+}
+
+/// One file's upload. It holds the reservation until released.
+pub struct Upload<H: Host> {
+    host: H,
+    path: String,
+    blob_id: String,
+    hash: String,
+    metadata: String,
+    limit: u64,
+    stream: Option<(H::Reader, Sizes)>,
+    reservation: H::Reservation,
+    pub transfer: H::Transfer,
+    bytes: RefCell<Option<H::Bytes>>,
+}
+
+impl<H: Host> Upload<H> {
+    pub async fn reserve(
+        host: H,
+        request: Request<'_>,
+        transfer: H::Transfer,
+    ) -> Result<Self, H::Error> {
+        let known = request.plaintext_bytes.map(sizes);
+        let stream = match &known {
+            Some(sizes) => crate::local::read::open_stream(&host, sizes.plaintext_bytes).await?,
+            None => None,
+        };
+        let estimate = working_bytes(known.as_ref().unwrap_or(&sizes(0.0)), stream.is_some());
+        let reservation = host.reserve(estimate).await?;
+        Ok(Self {
+            host,
+            path: request.path.into(),
+            blob_id: request.blob_id.into(),
+            hash: request.hash.into(),
+            metadata: request.metadata.into(),
+            limit: request.limit,
+            stream: stream.zip(known),
+            reservation,
+            transfer,
+            bytes: RefCell::default(),
+        })
+    }
+
+    /// Verified ciphertext that a commit may keep as the next merge base.
+    pub fn ciphertext(&self) -> Option<H::Bytes> {
+        self.bytes.borrow().clone()
+    }
+
+    pub fn release(&self) {
+        self.bytes.borrow_mut().take();
+        self.host.release(&self.reservation);
+    }
+
+    async fn stage<T>(
+        &self,
+        stage: &str,
+        work: impl AsyncFnOnce() -> Result<T, H::Error>,
+        ok: impl FnOnce(&T) -> bool,
+    ) -> Result<T, H::Error> {
+        self.host.begin(&self.transfer, stage).await?;
+        self.host
+            .finish_stage(&self.transfer, stage, work().await, ok)
+    }
+
+    fn changed(hash: String, sizes: Sizes) -> UploadResult {
+        UploadResult::Changed { hash, sizes }
+    }
+
+    /// Verifies the exact bytes used for encryption, including on retries
+    /// where the server already has the encrypted object. No plaintext
+    /// leaves this function.
+    async fn prepare(&self, encrypt: bool) -> Result<UploadResult, H::Error> {
+        let host = &self.host;
+        let (path, blob, expected) = (
+            self.path.as_str(),
+            self.blob_id.as_str(),
+            self.hash.as_str(),
+        );
+        if let Some((reader, sizes)) = &self.stream {
+            let too_large = oversized(sizes, self.limit);
+            let size = sizes.plaintext_bytes;
+            if encrypt && too_large.is_none() {
+                let (hash, sealed) = self
+                    .stage(
+                        "encrypt",
+                        async || host.seal_stream(reader, path, size, blob).await,
+                        |_| true,
+                    )
+                    .await?;
+                if hash != expected {
+                    return Ok(Self::changed(hash, sizes.clone()));
+                }
+                *self.bytes.borrow_mut() = Some(sealed);
+                return Ok(UploadResult::Ready);
+            }
+            let hash = self
+                .stage(
+                    "verify",
+                    async || host.hash_stream(reader, path, size).await,
+                    |h| h == expected,
+                )
+                .await?;
+            if hash != expected {
+                return Ok(Self::changed(hash, sizes.clone()));
+            }
+            // Without encryption, any retained ciphertext is the upload.
+            return Ok(too_large.unwrap_or(UploadResult::Ready));
+        }
+        let (bytes, sizes) = self
+            .stage(
+                "read",
+                async || {
+                    let bytes = host.read(path).await?;
+                    let sizes = sizes(bytes.len() as f64);
+                    host.observe(&self.transfer, sizes.plaintext_bytes);
+                    host.retain(&self.reservation, working_bytes(&sizes, false))?;
+                    Ok((bytes, sizes))
+                },
+                |_| true,
+            )
+            .await?;
+        let (hash, bytes) = self
+            .stage(
+                "verify",
+                async || host.hash(bytes).await,
+                |(h, _)| h == expected,
+            )
+            .await?;
+        if hash != expected {
+            return Ok(Self::changed(hash, sizes));
+        }
+        if let Some(too_large) = oversized(&sizes, self.limit) {
+            return Ok(too_large);
+        }
+        if encrypt {
+            let sealed = self
+                .stage(
+                    "encrypt",
+                    async || {
+                        host.cipher()
+                            .encrypt_blob(&bytes, blob)
+                            .await
+                            .map_err(cipher_error::<H>)
+                    },
+                    |_| true,
+                )
+                .await?;
+            *self.bytes.borrow_mut() = Some(sealed);
+        }
+        Ok(UploadResult::Ready)
+    }
+}
+
+fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
+    match error {
+        crypto::Error::Host(error) => error,
+        crypto::Error::Format(message) => H::invalid(&message),
+    }
+}
+
+impl<H: Host> Transfer for Upload<H> {
+    type Error = H::Error;
+    fn cached(&self, vault: &str) -> bool {
+        let retained = self
+            .host
+            .retry_cache()
+            .get(vault, &self.blob_id, &self.metadata);
+        let found = retained.is_some();
+        *self.bytes.borrow_mut() = retained;
+        found
+    }
+    async fn verify(&self, encrypt: bool) -> Result<UploadResult, H::Error> {
+        self.prepare(encrypt).await
+    }
+    async fn upload(&self) -> Result<UploadResult, H::Error> {
+        let bytes = self
+            .bytes
+            .borrow()
+            .clone()
+            .ok_or_else(|| H::invalid("Upload needs a verified encrypted payload."))?;
+        Ok(
+            match self
+                .host
+                .upload(&self.blob_id, &self.path, &bytes, &self.transfer)
+                .await?
+            {
+                Uploaded::Ready => UploadResult::Ready,
+                Uploaded::Quota => UploadResult::Quota,
+                Uploaded::TooLarge => UploadResult::TooLarge {
+                    stored_bytes: bytes.len() as u64,
+                },
+            },
+        )
+    }
+    fn finish(&self, vault: &str, retain: bool) {
+        if !retain {
+            self.bytes.borrow_mut().take();
+        }
+        if let Some(bytes) = self.bytes.borrow().as_ref() {
+            self.host
+                .retry_cache()
+                .put(vault, &self.blob_id, &self.metadata, bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod fixture;
+#[cfg(test)]
+mod tests;

@@ -1,33 +1,33 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
+import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
-import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
+import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { TestVault } from "./account";
 import { DeviceNetwork } from "./network";
 
-export type DeviceRuntime = Pick<SyncRuntime,
-  | "setStore" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
-  | "flushDebouncedPushAndWaitForInFlight" | "stopAutoSync" | "syncNow" | "dispose"
+export type DeviceRuntime = Pick<SyncEngine,
+  | "attachVault" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
+  | "drain" | "stopAutoSync" | "syncNow" | "dispose"
   | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
 >;
-export type RuntimeFactory = (deps: SyncRuntimeDeps) => DeviceRuntime;
-export const createTypeScriptRuntime: RuntimeFactory = deps => new SyncRuntime(deps);
+export type RuntimeFactory = (deps: SyncEngineDeps) => DeviceRuntime;
+export const createWasmRuntime: RuntimeFactory = createSyncEngine;
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
   readonly vault = new InMemoryVaultAdapter();
-  readonly store = createTestSyncStore();
+  readonly store = createTestSyncStore(undefined, null);
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
-  readonly conflicts: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0][] = [];
+  readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
   readonly runtime: DeviceRuntime;
   key: Uint8Array;
   private events!: SyncChangeSourceContext;
   private localVaultId = "";
 
-  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createTypeScriptRuntime) {
+  constructor(readonly name: string, baseUrl: string, remote: TestVault, key: Uint8Array, createRuntime: RuntimeFactory = createWasmRuntime) {
     this.key = key;
     this.runtime = createRuntime({
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: async () => [] },
@@ -47,13 +47,11 @@ export class Device {
       notifyRollbackDetected: event => { this.errors.push(event); },
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     });
-    this.runtime.setStore(this.store);
-    this.runtime.registerVaultEvents();
   }
 
   async initialize(remote: TestVault) {
-    this.localVaultId = await this.store.readLocalVaultId();
-    await this.store.writeSyncConnection({ localVaultId: this.localVaultId, remoteVaultId: remote.id, lastPulledCursor: 0 });
+    this.localVaultId = await this.runtime.attachVault(this.store, remote.id);
+    this.runtime.registerVaultEvents();
   }
   updateFileRules(changes: Partial<typeof this.fileRules>) {
     this.fileRules = { ...this.fileRules, ...changes };
@@ -61,12 +59,12 @@ export class Device {
   }
   async connect() { await this.runtime.startAutoSync(); }
   async disconnect() {
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.drain();
     this.runtime.stopAutoSync();
   }
   async sync() {
     await this.runtime.syncNow();
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.drain();
     if (this.errors.length) throw new AggregateError(this.errors, `${this.name}: sync failed`);
   }
   async write(path: string, content: string | Uint8Array) {

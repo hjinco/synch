@@ -1,0 +1,59 @@
+[
+  {
+    "mutations": [
+      {"entryId":"a","mutationId":"m1","baseRevision":0,"op":"upsert","blobId":null,"encryptedMetadata":"one"},
+      {"entryId":"b","mutationId":"m2","baseRevision":0,"op":"upsert","blobId":null,"encryptedMetadata":"two"}
+    ],
+    "results": [
+      {"entryId":"a","mutationId":"m1","status":"accepted","revision":1,"cursor":1},
+      {"entryId":"b","mutationId":"m2","status":"accepted","revision":1,"cursor":2}
+    ],
+    "cursor": 2
+  },
+  {
+    "list": {"sinceCursor":0,"targetCursor":null,"after":null,"limit":1},
+    "page": {"targetCursor":2,"hasMore":true,"nextAfter":{"entryId":"a","updatedSeq":1},"entries":[{"entryId":"a","revision":1,"updatedSeq":1,"deleted":false}]}
+  },
+  {
+    "mutations": [
+      {"entryId":"a","mutationId":"m1","baseRevision":0,"op":"upsert","blobId":null,"encryptedMetadata":"one"},
+      {"entryId":"b","mutationId":"stale","baseRevision":0,"op":"delete","blobId":null,"encryptedMetadata":"old"},
+      {"entryId":"b","mutationId":"m3","baseRevision":1,"op":"delete","blobId":null,"encryptedMetadata":"removed"},
+      {"entryId":"a","mutationId":"m3","baseRevision":1,"op":"delete","blobId":null,"encryptedMetadata":"duplicate"}
+    ],
+    "results": [
+      {"entryId":"a","mutationId":"m1","status":"accepted","revision":1,"cursor":1},
+      {"entryId":"b","mutationId":"stale","status":"rejected","code":"stale_revision","expectedBaseRevision":1,"receivedBaseRevision":0},
+      {"entryId":"b","mutationId":"m3","status":"accepted","revision":2,"cursor":3},
+      {"entryId":"a","mutationId":"m3","status":"rejected","code":"duplicate_mutation_id"}
+    ],
+    "cursor": 3
+  },
+  {
+    "list": {"sinceCursor":0,"targetCursor":2,"after":{"entryId":"a","updatedSeq":1},"limit":1},
+    "page": {"targetCursor":2,"hasMore":false,"nextAfter":null,"entries":[]}
+  },
+  {
+    "list": {"sinceCursor":2,"targetCursor":null,"after":null,"limit":1},
+    "page": {"targetCursor":3,"hasMore":false,"nextAfter":null,"entries":[{"entryId":"b","revision":2,"updatedSeq":3,"deleted":true}]}
+  },
+  {
+    "mutations": [
+      {"entryId":"b","mutationId":"m2","baseRevision":0,"op":"upsert","blobId":null,"encryptedMetadata":"two"},
+      {"entryId":"b","mutationId":"m4","baseRevision":2,"op":"upsert","blobId":null,"encryptedMetadata":"recreated"}
+    ],
+    "results": [
+      {"entryId":"b","mutationId":"m2","status":"rejected","code":"stale_revision","expectedBaseRevision":2,"receivedBaseRevision":0},
+      {"entryId":"b","mutationId":"m4","status":"accepted","revision":3,"cursor":4}
+    ],
+    "cursor": 4
+  },
+  {
+    "list": {"sinceCursor":0,"targetCursor":null,"after":null,"limit":10,"entryIds":["b"]},
+    "page": {"targetCursor":4,"hasMore":false,"nextAfter":null,"entries":[{"entryId":"b","revision":3,"updatedSeq":4,"deleted":false}]}
+  },
+  {"list":{"sinceCursor":5,"targetCursor":null,"after":null,"limit":1},"error":"cursor_ahead_of_server"},
+  {"list":{"sinceCursor":2,"targetCursor":1,"after":null,"limit":1},"error":"invalid_cursor_range"},
+  {"list":{"sinceCursor":0,"targetCursor":5,"after":null,"limit":1},"error":"invalid_cursor_range"},
+  {"list":{"sinceCursor":2,"targetCursor":4,"after":{"entryId":"a","updatedSeq":2},"limit":1},"error":"invalid_cursor_range"}
+]

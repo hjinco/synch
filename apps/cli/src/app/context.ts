@@ -5,7 +5,7 @@ import {
   type VaultConfigSyncRules,
 } from "@synch/sync-runtime/rules";
 import { totalmem } from "node:os";
-import { resolveSyncMemoryBudget } from "@synch/sync-runtime/core";
+import { resolveSyncMemoryBudget } from "@synch/sync-runtime/content";
 import { createSyncAccess } from "@synch/sync-client/access";
 import { AuthClient, AuthManager, type AuthReadiness } from "@synch/sync-client/auth";
 
@@ -183,13 +183,13 @@ export class CliAppContext {
       getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
       getSyncFileRules: () => this.getSyncFileRules(),
       getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
-      shouldDeferSyncWork: () => false,
       hasActiveRemoteVaultSession: () =>
         this.remoteVaultManager.getActiveSession() !== null,
       diagnostics: this.diagnostics,
       onSyncError: (error, phase) => {
         this.lastSyncError = error;
-        this.logger.error(`sync failed (${phase}): ${describeError(error)}`);
+        const message = phase === "reconcile" ? "reconcile failed" : `sync failed (${phase})`;
+        this.logger.error(`${message}: ${describeError(error)}`);
       },
       onSyncTerminalStop: (reason) => {
         this.onSyncTerminalStop?.(reason);
@@ -306,26 +306,22 @@ export class CliAppContext {
     this.lock ??= await VaultLock.acquire(vaultLockPath(this.options.vaultPath));
     if (!this.store) {
       await this.vaultAdapter.recoverInterruptedWrites();
-      this.store = SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
-      this.runtime.setStore(this.store);
     }
-    await this.runtime.getOrCreateLocalVaultId(remoteVaultId);
+    const store = this.store ?? SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
+    await this.runtime.attachVault(store, remoteVaultId);
+    this.store = store;
   }
 
   async close(): Promise<void> {
     this.changeSource.stop();
-    this.runtime.stopAutoSync();
-    // Finish writes while the store is open and the vault lock is still held.
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
-    await this.runtime.dispose();
-    if (this.runtime.hasStore()) {
-      await this.runtime.closeStore();
-    } else {
-      await this.store?.close();
+    try {
+      // Finish queued writes before closing SQLite and releasing the vault lock.
+      await this.runtime.dispose({ drain: true });
+    } finally {
+      this.store = null;
+      await this.lock?.release();
+      this.lock = null;
     }
-    this.store = null;
-    await this.lock?.release();
-    this.lock = null;
   }
 }
 

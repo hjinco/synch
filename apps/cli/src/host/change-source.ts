@@ -1,4 +1,4 @@
-import { normalizeVaultPath, isNeverSyncReservedPath } from "@synch/sync-runtime/rules";
+import { normalizeVaultPath, isReservedSyncPath } from "@synch/sync-runtime/rules";
 import path from "node:path";
 
 import { watch, type FSWatcher } from "chokidar";
@@ -116,7 +116,7 @@ export class NodeFsChangeSource implements SyncChangeSource {
     // the watcher entirely, which conserves inotify watches on Linux.
     return (
       relativePath.includes(VAULT_TMP_FILE_MARKER) ||
-      isNeverSyncReservedPath(relativePath)
+      isReservedSyncPath(relativePath)
     );
   }
 

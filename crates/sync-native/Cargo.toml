@@ -1,0 +1,16 @@
+[package]
+name = "sync-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sync-platform = { path = "../sync-platform" }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+getrandom = "0.3"
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = "1"
+futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false }
+sync-runtime = { path = "../sync-runtime" }

@@ -1,0 +1,280 @@
+use super::groups::OtherEntry;
+use super::*;
+use serde_json::{Value, from_value, json};
+
+fn item(id: &str, seq: u64) -> Value {
+    json!({
+        "entryId": id, "updatedSeq": seq, "revision": 2, "path": "config.json",
+        "managedLive": true, "applied": false, "contextOnly": false,
+        "deleted": false, "excluded": false
+    })
+}
+
+fn manifest(items: Value) -> Manifest {
+    Manifest::new(from_value(items).unwrap())
+}
+
+#[test]
+fn managed_ties_use_utf16_order_independent_of_input_order() {
+    for (a, b) in [("a", "b"), ("😀", "\u{e000}")] {
+        for (first, second, winner) in [(a, b, 1), (b, a, 0)] {
+            let mut m = manifest(json!([item(first, 2), item(second, 2), item("older", 1)]));
+            assert_eq!(m.inspect(winner, None), Ok(Inspection::Inspect));
+            assert_eq!(m.inspect(1 - winner, None), Ok(Inspection::Supersede));
+            assert_eq!(m.inspect(2, None), Ok(Inspection::Supersede));
+        }
+    }
+}
+
+#[test]
+fn recovery_and_applied_owners_compete_but_excluded_entries_do_not() {
+    for flag in ["contextOnly", "applied"] {
+        let mut winner = item("b", 2);
+        winner[flag] = json!(true);
+        let mut excluded = item("excluded", 4);
+        excluded["excluded"] = json!(true);
+        let mut ordinary = item("ordinary", 3);
+        ordinary["managedLive"] = json!(false);
+        let mut m = manifest(json!([winner, item("a", 1), ordinary, excluded]));
+        assert_eq!(m.lookups(), [3, 1, 2]);
+        assert_eq!(m.inspect(3, None), Ok(Inspection::Skip));
+        assert_eq!(m.inspect(1, None), Ok(Inspection::Supersede));
+        assert_eq!(m.inspect(2, Some(3)), Ok(Inspection::Rollback));
+    }
+}
+
+#[test]
+fn deferred_suffix_delays_rollback_and_reservations_never_override_deletes() {
+    let mut first = item("first", 1);
+    first["managedLive"] = json!(false);
+    let mut stale = item("stale", 2);
+    stale["managedLive"] = json!(false);
+    let mut deleted = item("deleted", 3);
+    deleted["deleted"] = json!(true);
+    let mut m = manifest(json!([first, stale, deleted]));
+    assert_eq!(m.inspect(0, Some(2)), Ok(Inspection::CheckMerge));
+    assert_eq!(m.inspect(1, Some(3)), Ok(Inspection::NoTarget));
+    assert_eq!(m.inspect(2, None), Ok(Inspection::Inspect));
+    let targets = json!([
+        {"index":0,"ownerId":"outside","moved":false},
+        {"index":1,"moved":false},
+        {"index":2,"moved":false}
+    ]);
+    m.plan(from_value(targets.clone()).unwrap(), false).unwrap();
+    for i in 0..3 {
+        assert_eq!(m.destination(i, true), Ok(Destination::Defer));
+    }
+    m.plan(from_value(targets).unwrap(), true).unwrap();
+    assert_eq!(m.destination(0, false), Ok(Destination::Conflict));
+    assert_eq!(m.destination(1, true), Ok(Destination::Rollback));
+    assert_eq!(m.destination(2, true), Ok(Destination::Delete));
+}
+
+#[test]
+fn a_late_reservation_uses_the_managed_path_policy() {
+    for (managed, expected) in [
+        (true, Destination::Supersede),
+        (false, Destination::Conflict),
+    ] {
+        let mut entry = item("entry", 1);
+        entry["managedLive"] = json!(managed);
+        let mut m = manifest(json!([entry]));
+        m.inspect(0, None).unwrap();
+        m.plan(
+            from_value(json!([{"index":0,"moved":false}])).unwrap(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(m.destination(0, false), Ok(Destination::Apply));
+        assert_eq!(m.destination(0, true), Ok(expected));
+    }
+}
+
+#[test]
+fn shared_window_dependencies() {
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../packages/sync-runtime/tests/fixtures/decisions.json"
+    ))
+    .unwrap();
+    for case in cases["pullWindows"].as_array().unwrap() {
+        let input = from_value(case["input"].clone()).unwrap();
+        assert_eq!(json!(plan_pull(&input)), case["expected"]);
+    }
+}
+
+fn owner(id: &str, path: &str) -> Row {
+    Row {
+        entry_id: id.into(),
+        path: Some(path.into()),
+        revision: Some(2),
+        blob_id: Some("blob".into()),
+        hash: Some("hash".into()),
+        ..Row::default()
+    }
+}
+fn plan(id: &str, path: &str) -> Plan {
+    Plan {
+        item: Entry {
+            state: State {
+                entry_id: id.into(),
+                revision: 2,
+                updated_seq: 1,
+                updated_at: 0.,
+                deleted: false,
+                blob_id: Some("blob".into()),
+                blob_size: None,
+                encrypted_metadata: String::new(),
+            },
+            metadata: Metadata {
+                path: path.into(),
+                hash: Some("hash".into()),
+            },
+            context_only: false,
+        },
+        path: Some(path.into()),
+        existing: None,
+        adopted: None,
+        displaced: None,
+        movement: None,
+        collision: false,
+        stored: None,
+        content: Content::None,
+        cache_base: false,
+    }
+}
+fn other(id: &str, path: &str, existing: &str) -> OtherEntry {
+    OtherEntry {
+        item: plan(id, path).item,
+        existing: Some(owner(id, existing)),
+    }
+}
+fn pending() -> Pending {
+    Pending {
+        entry_id: "draft".into(),
+        mutation_id: "m".into(),
+        op: crate::Operation::Upsert,
+        base_revision: 0,
+        blob_id: None,
+        encrypted_metadata: String::new(),
+    }
+}
+fn adopted(path: &str) -> Plan {
+    Plan {
+        adopted: Some(Adoption {
+            entry: owner("draft", path),
+            pending: pending(),
+            hash_matches: true,
+        }),
+        ..plan("remote", path)
+    }
+}
+
+#[test]
+fn transitive_groups_preserve_first_seen_order_and_separate_path_and_entry_keys() {
+    let bridge = Plan {
+        existing: Some(owner("bridge", "b")),
+        ..plan("bridge", "a")
+    };
+    let groups = group_applications(
+        vec![
+            plan("1", "a"),
+            plan("a", "other"),
+            plan("2", "b"),
+            bridge,
+            plan("3", "c"),
+            plan("4", "c"),
+        ],
+        vec![],
+        vec![],
+        false,
+    );
+    let ids: Vec<Vec<_>> = groups
+        .iter()
+        .map(|g| g.plans.iter().map(|p| p.item.id()).collect())
+        .collect();
+    assert_eq!(ids, [vec!["1", "2", "bridge"], vec!["a"], vec!["3", "4"]]);
+}
+#[test]
+fn historical_paths_lock_together_without_becoming_file_reads_or_deletes() {
+    let tombstone = Plan {
+        path: None,
+        existing: Some(owner("gone", "live")),
+        ..plan("gone", "historical")
+    };
+    let replacement = Plan {
+        displaced: Some(owner("old", "historical")),
+        ..plan("new", "claimed")
+    };
+    let groups = group_applications(
+        vec![tombstone, replacement],
+        vec![other("old", "historical", "claimed")],
+        vec![other("skip", "elsewhere", "historical")],
+        false,
+    );
+    assert_eq!(groups.len(), 1);
+    let g = &groups[0];
+    assert_eq!(g.locks.entry_ids, ["gone", "new", "old", "skip"]);
+    assert_eq!(g.locks.dirty_entry_ids, ["gone", "new", "old"]);
+    assert_eq!(
+        g.locks.paths,
+        ["live", "historical", "claimed", "elsewhere"]
+    );
+    assert_eq!(g.snapshot, ["live", "claimed"]);
+    assert_eq!(g.remove, ["live"]);
+    assert!(g.retire.is_empty());
+}
+#[test]
+fn adoption_can_skip_a_write_only_if_cleanup_will_leave_the_file_in_place() {
+    let mut p = adopted("note.md");
+    p.existing = Some(owner("remote", "Note.md"));
+    let g = group_applications(
+        vec![p.clone()],
+        vec![other("old", "note.md", "obsolete.md")],
+        vec![],
+        false,
+    );
+    assert_eq!(g[0].remove, ["Note.md"]);
+    assert_eq!(g[0].retire, ["obsolete.md"]);
+    assert!(g[0].plans[0].cache_base);
+    assert_eq!(g[0].plans[0].content, Content::Download);
+    p.movement = Some(Move::Alias);
+    let g = group_applications(vec![p], vec![], vec![], false);
+    assert!(g[0].remove.is_empty());
+    assert!(g[0].plans[0].cache_base);
+    assert_eq!(g[0].plans[0].content, Content::Adopt);
+}
+#[test]
+fn reuse_requires_matching_clean_local_and_remote_versions() {
+    let mut p = plan("note", "note.md");
+    let version = owner("note", "note.md");
+    p.stored = Some(StoredEntry {
+        remote: Some(version.clone()),
+        local: Some(version),
+        dirty: None,
+        base: Base {
+            hash: None,
+            blob_id: None,
+        },
+    });
+    assert_eq!(p.content(false, false), Content::Reuse);
+    assert_eq!(p.content(true, false), Content::Download);
+    let changes: [fn(&mut StoredEntry); 7] = [
+        |s: &mut StoredEntry| s.dirty = Some(pending()),
+        |s| s.remote.as_mut().unwrap().revision = Some(1),
+        |s| s.local.as_mut().unwrap().hash = Some("old".into()),
+        |s| s.remote.as_mut().unwrap().blob_id = Some("other".into()),
+        |s| s.local.as_mut().unwrap().path = Some("old.md".into()),
+        |s| s.remote.as_mut().unwrap().deleted = true,
+        |s| s.local = None,
+    ];
+    for change in changes {
+        let mut stale = p.clone();
+        change(stale.stored.as_mut().unwrap());
+        assert_eq!(stale.content(false, false), Content::Download);
+    }
+    let binary = adopted("image.png");
+    assert_eq!(binary.content(false, false), Content::Adopt);
+    assert_eq!(binary.content(true, false), Content::Download);
+    p.path = None;
+    assert_eq!(p.content(false, false), Content::None);
+}

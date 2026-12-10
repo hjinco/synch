@@ -1,6 +1,6 @@
 # Encrypted sync E2E
 
-Run from the repository root after `pnpm install --frozen-lockfile`:
+Run from the repository root after [building the sync runtime](../../CONTRIBUTING.md#build-the-sync-runtime):
 
 ```sh
 pnpm -C tests/sync-e2e test:e2e
@@ -56,9 +56,9 @@ both require it to succeed before their deployment or release job can start,
 including version bumps and tag creation. It can also be run independently with
 `workflow_dispatch`, without deploying or releasing anything.
 
-There are no PR/push triggers and no `test` script, so recursive unit-test commands
-in ordinary CI do not run this suite. The suite tests client and server code from
-the same checkout; compatibility with older deployed servers is outside its scope.
+Pull requests and pushes to `main` that change the sync runtime, its build inputs
+or the test harness run both runtimes against the API from the same checkout.
+These runs do not build a Docker image. Recursive unit tests skip this suite.
 
 On failure, the suite prints each device's files, pending mutations, cursor,
 errors, sync diagnostics and the local server log. All data and credentials are
@@ -76,7 +76,10 @@ assertion and scenario lifecycles are not reused as benchmark timing boundaries.
 
 ## Self-hosted Docker upgrade
 
-API CI also runs a separate upgrade test before publishing the candidate image.
+For API changes, API CI calls `sync-docker-upgrade.yml` before publishing.
+It builds the candidate image once, checks its health and tests the upgrade on
+the same runner. Changes to the Docker test or its workflow also run this check
+directly. You can run it manually from Actions.
 The first device writes an encrypted note to the currently published API. The test
 stops that container and starts the candidate on the same Docker volume and URL.
 A fresh device unlocks the vault with its password, reads the note, and edits it.
@@ -92,5 +95,5 @@ pnpm -C tests/sync-e2e test:docker-upgrade
 
 To replay a specific pair, set `SYNC_UPGRADE_FROM_IMAGE` and
 `SYNC_UPGRADE_TO_IMAGE` to locally available image references. The pull step
-in API CI logs the digest of the published baseline. Each run creates and removes
+in the upgrade workflow logs the digest of the published baseline. Each run creates and removes
 its own containers and data volume.

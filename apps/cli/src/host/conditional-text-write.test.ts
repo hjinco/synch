@@ -1,17 +1,23 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { SyncPullService } from "@synch/sync-runtime/testing/engine";
+import {
+  TEST_VAULT_KEY,
+  createBlobClient,
+  createCommit,
+  createRealtimeSession,
+  createToken,
+  encryptRemoteMetadata,
+  encryptTestBlob,
+  hashText,
+  testPull,
+} from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime } from "@synch/sync-runtime/core";
+import { SyncContentRuntime } from "@synch/sync-runtime/content";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { SqliteSyncStore } from "./sqlite-store";
-import {
-  createBlobClient, createCommit, createRealtimeSession, createToken, encryptRemoteMetadata,
-  encryptTestBlob, hashText, TEST_VAULT_KEY,
-} from "@synch/sync-runtime/testing/scenarios";
 
 let vaultPath: string;
 let note: string;
@@ -168,7 +174,7 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
   const merged = "REMOTE\nbase\nLOCAL\n";
   const blobs: Record<string, Uint8Array> = {};
   function createService() {
-    return new SyncPullService({
+    return testPull({
       contentRuntime: runtime, getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY,
       getSyncToken: async () => createToken(), vaultAdapter: adapter, blobClient: createBlobClient({ blobs }),
     });
@@ -233,7 +239,8 @@ it.each(["editor save", "restart", "watch retry", "unsupported volume"])("finish
       vi.spyOn(fs, "link").mockRejectedValueOnce(Object.assign(new Error("unsupported"), { code: "ENOTSUP" }));
       expected = local;
     }
-    await expect(pull(2, remote)).resolves.toMatchObject({ cursor: 2 });
+    await pull(2, remote);
+    expect(await store.getCursor()).toBe(2);
     expect(await fs.readFile(note, "utf8")).toBe(expected);
     expect(await store.getDirtyEntryMutation("note")).toMatchObject({
       baseRevision: 2, hash: await hashText(expected),

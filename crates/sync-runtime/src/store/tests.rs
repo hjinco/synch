@@ -1,0 +1,466 @@
+use super::{fixture::*, *};
+use serde_json::{Value, json};
+
+#[test]
+fn records_keep_the_stored_layout_and_unknown_fields() {
+    let stored: Value = serde_json::from_str(include_str!(
+        "../../../../packages/sync-runtime/tests/fixtures/entry-record.json"
+    ))
+    .unwrap();
+    let record: Record = serde_json::from_value(stored.clone()).unwrap();
+    assert_eq!(record.extra["legacy"], json!([1]));
+    let mut written = serde_json::to_value(&record).unwrap();
+    // Integral floats serialize with a fraction, which JSON.parse reads as the same number.
+    assert_eq!(written["localUpdatedAt"], json!(0.0));
+    written["localUpdatedAt"] = json!(0);
+    assert_eq!(written, stored);
+}
+
+#[test]
+fn applies_local_state_and_pending_mutations() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 1)})).unwrap();
+    apply(&store, json!({"reconcile": [{"entryId": "a", "local": local("a", "a.md"), "dirty": mutation("a")}]}))
+        .unwrap();
+    let row = store.get("a").unwrap();
+    assert_eq!(row.local_path_key.as_deref(), Some("a.md"));
+    assert_eq!(row.local_mtime, Some(3.5));
+    assert_eq!(row.pending_status, Some(Status::Pending));
+    assert_eq!(row.pending_blocked_reason, None);
+    assert_eq!(
+        (row.base_revision, row.base_blob_id.as_deref()),
+        (1, Some("base"))
+    );
+    assert_eq!(row.base_path.as_deref(), Some("a.md"));
+    assert!(!row.base_deleted);
+
+    apply(
+        &store,
+        json!({"reconcile": [{"entryId": "a", "clearDirty": true}]}),
+    )
+    .unwrap();
+    let row = store.get("a").unwrap();
+    assert!(!row.dirty && row.pending_mutation_id.is_none() && row.pending_base_revision.is_none());
+    // The base stays where the cleared mutation left it.
+    assert_eq!(row.base_revision, 1);
+}
+
+#[test]
+fn distinguishes_an_absent_mutation_from_null() {
+    let store = Memory::default();
+    apply(
+        &store,
+        json!({"reconcile": [{"entryId": "a", "dirty": mutation("a")}]}),
+    )
+    .unwrap();
+    apply(
+        &store,
+        json!({"reconcile": [{"entryId": "a", "local": local("a", "a.md")}]}),
+    )
+    .unwrap();
+    assert!(store.get("a").unwrap().dirty);
+    apply(
+        &store,
+        json!({"reconcile": [{"entryId": "a", "dirty": null}]}),
+    )
+    .unwrap();
+    assert!(!store.get("a").unwrap().dirty);
+}
+
+#[test]
+fn blocked_mutations_default_their_reason_and_unblock_by_reason() {
+    let store = Memory::default();
+    let mut blocked = mutation("a");
+    blocked["status"] = json!("blocked");
+    blocked["blockedEncryptedSizeBytes"] = json!(9);
+    apply(&store, json!({"markDirty": {"mutation": blocked}})).unwrap();
+    let row = store.get("a").unwrap();
+    assert_eq!(
+        row.pending_blocked_reason.as_deref(),
+        Some("file_too_large")
+    );
+    assert_eq!(row.pending_blocked_encrypted_size_bytes, Some(9));
+    assert!(!block_on(has_pending(&store)).unwrap());
+    assert!(block_on(has_local_changes(&store)).unwrap());
+    let listed = ask(&store, json!({"blocked": "file_too_large"}));
+    assert_eq!(listed[0]["status"], "blocked");
+    assert_eq!(listed[0]["blockedMaxFileSizeBytes"], Value::Null);
+    assert!(apply(&store, json!({"unblock": "incompatible_path"})).unwrap());
+    assert_eq!(
+        store.get("a").unwrap().pending_status,
+        Some(Status::Blocked)
+    );
+    apply(&store, json!({"unblock": "file_too_large"})).unwrap();
+    assert!(block_on(has_pending(&store)).unwrap());
+    let pending = ask(&store, json!({"dirty": "a"}));
+    assert!(pending.get("status").is_none() && pending.get("blockedReason").is_none());
+}
+
+#[test]
+fn rejects_the_whole_batch_without_its_required_base() {
+    let mut store = Memory::default();
+    let batch = json!({"reconcile": [
+        {"entryId": "a", "local": local("a", "a.md")},
+        {"entryId": "b", "dirty": mutation("b"), "requireBaseBlob": true},
+    ]});
+    assert_eq!(
+        apply(&store, batch.clone()),
+        Err("Dirty entry b requires cached base blob base.".into())
+    );
+    assert!(store.entries.borrow().is_empty());
+    store
+        .blobs
+        .get_mut()
+        .insert("base".into(), Some("other".into()));
+    assert!(apply(&store, batch.clone()).is_err());
+    store
+        .blobs
+        .get_mut()
+        .insert("base".into(), Some("base-hash".into()));
+    apply(&store, batch).unwrap();
+    assert_eq!(store.entries.borrow().len(), 2);
+    let dirty = json!({"markDirty": {"mutation": mutation("c"), "requireBaseBlob": true}});
+    store.blobs.get_mut().clear();
+    assert!(apply(&store, dirty).is_err());
+}
+
+#[test]
+fn swaps_unique_paths_within_one_batch() {
+    let store = Memory::default();
+    let batch = |a: &str, b: &str| {
+        json!({"reconcile": [
+            {"entryId": "a", "local": local("a", a)},
+            {"entryId": "b", "local": local("b", b)},
+        ]})
+    };
+    apply(&store, batch("x.md", "y.md")).unwrap();
+    apply(&store, batch("y.md", "x.md")).unwrap();
+    assert_eq!(
+        store.get("a").unwrap().local_path_key.as_deref(),
+        Some("y.md")
+    );
+    assert_eq!(ask(&store, json!({"localAt": "x.md"}))["entryId"], "b");
+}
+
+#[test]
+fn later_changes_see_earlier_ones_and_unchanged_records_are_not_written() {
+    let store = Memory::default();
+    apply(
+        &store,
+        json!({"reconcile": [
+            {"entryId": "a", "local": local("a", "a.md")},
+            {"entryId": "a", "dirty": mutation("a")},
+        ]}),
+    )
+    .unwrap();
+    let row = store.get("a").unwrap();
+    assert!(row.local_known && row.dirty);
+    let plan = Plan::new(serde_json::from_value(json!({"ensure": "a"})).unwrap());
+    let writes = plan.decide(vec![vec![row]], vec![]).unwrap().unwrap();
+    assert_eq!(writes, Writes::default());
+}
+
+#[test]
+fn clears_one_side_and_deletes_records_without_the_other() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 2)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "a.md")})).unwrap();
+    apply(&store, json!({"clearLocal": "a"})).unwrap();
+    let row = store.get("a").unwrap();
+    assert!(!row.local_known && row.local_path_key.is_none() && row.remote_known);
+    apply(&store, json!({"clearRemote": "a"})).unwrap();
+    assert!(store.get("a").is_none());
+    // A pending mutation keeps the record.
+    apply(&store, json!({"markDirty": {"mutation": mutation("b")}})).unwrap();
+    apply(&store, json!({"clearLocal": "b"})).unwrap();
+    assert!(store.get("b").is_some());
+    apply(&store, json!({"clearMutation": "m-b"})).unwrap();
+    assert!(!store.get("b").unwrap().dirty);
+}
+
+#[test]
+fn remote_updates_move_the_base_only_without_a_pending_edit() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 2)})).unwrap();
+    assert_eq!(store.get("a").unwrap().base_revision, 2);
+    apply(&store, json!({"markDirty": {"mutation": mutation("a")}})).unwrap();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 3)})).unwrap();
+    assert_eq!(store.get("a").unwrap().base_revision, 1);
+}
+
+#[test]
+fn commits_push_writes_only_when_every_snapshot_is_unchanged() {
+    let store = Memory::default();
+    apply(&store, json!({"applyLocal": local("a", "a.md")})).unwrap();
+    let expected = ask(&store, json!({"states": ["a", "new"]}));
+    assert_eq!(expected[1], Value::Null);
+    let mut next = expected[0].clone();
+    next["remote"] = remote("a", "a.md", 1);
+    let commit = |expected: &Value| {
+        json!({"commitPush": [
+            {"expected": expected, "next": next, "blob": true},
+        ]})
+    };
+    // A changed local edit rejects the batch.
+    apply(
+        &store,
+        json!({"applyLocal": {"entryId": "a", "path": "a.md", "blobId": "b", "hash": "h",
+        "deleted": false, "updatedAt": 2, "localMtime": 9, "localSize": 4}}),
+    )
+    .unwrap();
+    assert!(!apply(&store, commit(&expected[0])).unwrap());
+    assert!(!store.get("a").unwrap().remote_known);
+    let current = ask(&store, json!({"state": "a"}));
+    let plan = Plan::new(serde_json::from_value(commit(&current)).unwrap());
+    let writes = plan
+        .decide(vec![vec![store.get("a").unwrap()], vec![]], vec![])
+        .unwrap()
+        .unwrap();
+    assert_eq!(writes.blobs, [0]);
+    assert_eq!(
+        apply(&store, commit(&current)).unwrap_err(),
+        "Missing transaction blob"
+    );
+    let mut without_blob = commit(&current);
+    without_blob["commitPush"][0]["blob"] = json!(false);
+    assert!(apply(&store, without_blob).unwrap());
+    assert_eq!(store.get("a").unwrap().remote_revision, 1);
+}
+
+#[test]
+fn defers_a_moved_remote_path() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 1)})).unwrap();
+    apply(
+        &store,
+        json!({"defer": [{"entryId": "a", "path": "a.md", "revision": 2}]}),
+    )
+    .unwrap();
+    assert!(store.get("a").unwrap().remote_path.is_some());
+    apply(
+        &store,
+        json!({"defer": [{"entryId": "a", "path": "b.md", "revision": 1}]}),
+    )
+    .unwrap();
+    assert!(store.get("a").unwrap().remote_path.is_some());
+    apply(
+        &store,
+        json!({"defer": [{"entryId": "a", "path": "b.md", "revision": 2}]}),
+    )
+    .unwrap();
+    let row = store.get("a").unwrap();
+    assert!(row.remote_path.is_none() && row.remote_path_key.is_none());
+}
+
+#[test]
+fn upsert_replaces_the_record_and_keeps_a_local_spelling() {
+    let store = Memory::default();
+    apply(&store, json!({"markDirty": {"mutation": mutation("a")}})).unwrap();
+    let entry = json!({"entryId": "a", "path": "A.md", "revision": 4, "blobId": "b", "hash": "h",
+        "deleted": false, "updatedAt": 1, "localMtime": null, "localSize": null});
+    apply(
+        &store,
+        json!({"upsert": {"entry": entry, "localPath": "a.md"}}),
+    )
+    .unwrap();
+    let row = store.get("a").unwrap();
+    assert!(!row.dirty);
+    assert_eq!(
+        (row.remote_path.as_deref(), row.local_path.as_deref()),
+        (Some("A.md"), Some("a.md"))
+    );
+    assert_eq!(row.base_revision, 4);
+    apply(&store, json!({"delete": "a"})).unwrap();
+    assert!(store.get("a").is_none());
+}
+
+#[test]
+fn entry_lookup_by_path_prefers_the_local_file() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 1)})).unwrap();
+    assert_eq!(ask(&store, json!({"entryAt": "a.md"}))["entryId"], "a");
+    // A local rename displaces the remote path.
+    apply(&store, json!({"applyLocal": local("a", "moved.md")})).unwrap();
+    assert_eq!(
+        block_on(entry_id_for_path(&store, "a.md".into())).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on(entry_id_for_path(&store, "moved.md".into()))
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        block_on(path_for_entry(&store, "a".into()))
+            .unwrap()
+            .as_deref(),
+        Some("moved.md")
+    );
+    assert_eq!(ask(&store, json!({"entryAt": "a.md"})), Value::Null);
+    assert_eq!(
+        ask(&store, json!({"entryAt": "moved.md"}))["path"],
+        "moved.md"
+    );
+    assert_eq!(ask(&store, json!({"entry": "a"}))["revision"], 1);
+    assert_eq!(ask(&store, json!({"entry": "missing"})), Value::Null);
+}
+
+#[test]
+fn lists_rows_in_update_order_and_pending_mutations_in_queue_order() {
+    let store = Memory::default();
+    apply(
+        &store,
+        json!({"applyRemote": {"entryId": "b", "path": "b.md", "revision": 1, "blobId": null,
+        "hash": null, "deleted": false, "updatedAt": 1}}),
+    )
+    .unwrap();
+    apply(
+        &store,
+        json!({"applyRemote": {"entryId": "a", "path": "a.md", "revision": 1, "blobId": null,
+        "hash": null, "deleted": false, "updatedAt": 2}}),
+    )
+    .unwrap();
+    apply(
+        &store,
+        json!({"applyRemote": {"entryId": "c", "path": "c.md", "revision": 1, "blobId": null,
+        "hash": null, "deleted": false, "updatedAt": 1}}),
+    )
+    .unwrap();
+    let ids = |rows: Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["entryId"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(ask(&store, json!("remotes"))), ["b", "c", "a"]);
+    for (id, at) in [("a", 3), ("b", 1), ("c", 2)] {
+        let mut m = mutation(id);
+        m["createdAt"] = json!(at);
+        apply(&store, json!({"markDirty": {"mutation": m}})).unwrap();
+    }
+    let pending = ask(&store, json!({"pending": {"limit": 2, "exclude": ["b"]}}));
+    assert_eq!(ids(pending), ["c", "a"]);
+    assert_eq!(
+        ask(&store, json!("reconcileStates"))
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn progress_counts_visible_files_and_confirmed_ones() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "a.md", 1)})).unwrap();
+    apply(
+        &store,
+        json!({"applyRemote": {"entryId": "gone", "path": null, "revision": 2, "blobId": null,
+        "hash": null, "deleted": true, "updatedAt": 1}}),
+    )
+    .unwrap();
+    apply(&store, json!({"markDirty": {"mutation": mutation("b")}})).unwrap();
+    let counts = json!({"completedEntries": 1, "totalEntries": 2});
+    assert_eq!(ask(&store, json!("progress")), counts);
+    assert_eq!(
+        serde_json::to_value(*store.progress.borrow()).unwrap(),
+        counts
+    );
+    apply(&store, json!({"markClean": "b"})).unwrap();
+    assert_eq!(store.progress.borrow().total_entries, 1);
+}
+
+#[test]
+fn rejects_rows_that_do_not_match_the_reads() {
+    let plan = Plan::new(serde_json::from_value(json!({"markClean": "a"})).unwrap());
+    assert!(plan.decide(vec![], vec![]).is_err());
+    let query: Query = serde_json::from_value(json!("remotes")).unwrap();
+    assert!(query.answer(vec![]).is_err());
+}
+
+#[test]
+fn unchanged_remote_paths_need_no_owner_lookup_but_restores_do() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "note.md", 1)})).unwrap();
+    let mut expected = ask(&store, json!({"state": "a"}));
+    let mut next = expected.clone();
+    next["remote"] = remote("a", "note.md", 2);
+    let reads = |expected: &Value| {
+        let op = json!({"commitPush": [{"expected": expected, "next": next, "blob": false}]});
+        Plan::new(serde_json::from_value(op).unwrap())
+            .reads()
+            .entries
+    };
+    assert_eq!(reads(&expected), [Lookup::Id("a".into())]);
+    expected["remote"]["deleted"] = json!(true);
+    assert_eq!(
+        reads(&expected),
+        [Lookup::Id("a".into()), Lookup::RemotePath("note.md".into())]
+    );
+}
+
+#[test]
+fn acknowledgement_cannot_evict_an_unrelated_live_path_owner() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "note.md", 1)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "note.md")})).unwrap();
+    apply(&store, json!({"markDirty": {"mutation": mutation("a")}})).unwrap();
+    apply(&store, json!({"applyLocal": local("b", "other.md")})).unwrap();
+    let before = ask(&store, json!({"states":["a","b"]}));
+    let mut next = before[1].clone();
+    next["remote"] = remote("b", "note.md", 1);
+    let op = json!({"commitPush":[{"expected":before[1],"next":next,"blob":false}]});
+    assert!(apply(&store, op).unwrap_err().contains("ConstraintError"));
+    assert_eq!(ask(&store, json!({"states":["a","b"]})), before);
+}
+
+#[test]
+fn resolves_sparse_blobs_before_publishing_any_part_of_a_batch() {
+    let store = Memory::default();
+    let mut batch = vec![];
+    for id in ["a", "b", "c"] {
+        let path = format!("{id}.md");
+        apply(&store, json!({"applyLocal":local(id,&path)})).unwrap();
+        let expected = ask(&store, json!({"state":id}));
+        let mut next = expected.clone();
+        next["remote"] = remote(id, &path, 1);
+        batch.push(json!({"expected":expected,"next":next,"blob":id!="b"}));
+    }
+    let plan = || Plan::new(serde_json::from_value(json!({"commitPush":batch})).unwrap());
+    let blob = |id: &str| {
+        Some(RemoteBlob {
+            entry_id: id.into(),
+            blob_id: "rb".into(),
+            hash: "rh".into(),
+            bytes: vec![1],
+            cached_at: 0.,
+        })
+    };
+    let blobs = [blob("a"), None, blob("c")];
+    let before = store.entries.borrow().clone();
+    let progress = *store.progress.borrow();
+    assert_eq!(
+        store
+            .transact_remote(plan(), &blobs[..2], |_| panic!("partial cache write"))
+            .unwrap_err(),
+        "Missing transaction blob"
+    );
+    assert_eq!(*store.entries.borrow(), before);
+    assert_eq!(*store.progress.borrow(), progress);
+    assert!(
+        store
+            .transact_remote(plan(), &blobs, |selected| {
+                assert_eq!(selected.len(), 2);
+                assert!(std::ptr::eq(selected[0], blobs[0].as_ref().unwrap()));
+                assert!(std::ptr::eq(selected[1], blobs[2].as_ref().unwrap()));
+            })
+            .unwrap()
+    );
+    assert!(
+        !store
+            .transact_remote::<()>(plan(), &[], |_| panic!("stale batch"))
+            .unwrap()
+    );
+}

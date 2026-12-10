@@ -1,16 +1,26 @@
 import { DEFAULT_SYNC_FILE_RULES } from "@synch/sync-runtime/rules";
-import { SyncEventRecorder, SyncLocalReconcileService, SyncPullService } from "@synch/sync-runtime/testing/engine";
+import {
+  TEST_VAULT_KEY,
+  createBlobClient,
+  createCommit,
+  createRealtimeSession,
+  createToken,
+  encryptRemoteMetadata,
+  encryptTestBlob,
+  hashText,
+  testEvents,
+  testPull,
+  testScan,
+} from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { decryptSyncMetadata, SyncContentRuntime } from "@synch/sync-runtime/core";
-import {
-  createBlobClient, createCommit, createRealtimeSession, createToken,
-  encryptRemoteMetadata, encryptTestBlob, hashText, TEST_VAULT_KEY,
-} from "@synch/sync-runtime/testing/scenarios";
+import { decryptSyncMetadata } from "@synch/sync-runtime/testing/crypto";
+import { SyncContentRuntime } from "@synch/sync-runtime/content";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
+import { getLocalStateById, getRemoteStateById } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
@@ -53,12 +63,12 @@ async function prepareRename(destination: string, remote: string, source = "note
     }),
   });
   const deps = { getSyncStore: () => store, getRemoteVaultKey: () => TEST_VAULT_KEY, contentRuntime };
-  const service = new SyncPullService({
+  const service = testPull({
     ...deps, vaultAdapter: adapter, getSyncToken: async () => createToken(),
     blobClient: createBlobClient({ blobs: { new: await encryptTestBlob("new", new TextEncoder().encode(remote)) } }),
   });
-  const reconcile = new SyncLocalReconcileService({
-    ...deps, shouldSyncPath: () => true, scanner: adapter,
+  const reconcile = testScan({
+    ...deps, scanner: adapter,
   });
   return {
     pull: () => service.pullOnce(createRealtimeSession({ pages: [{ cursor: 2, hasMore: false, commits: [commit] }] })),
@@ -69,15 +79,16 @@ async function prepareRename(destination: string, remote: string, source = "note
       await service.pullOnce(session);
       return list.mock.calls[0]?.[0].sinceCursor;
     },
-    recordEdit: async (name: string) => new SyncEventRecorder({
+    recordEdit: async (name: string) => testEvents({
       ...deps, areSameFilePaths: adapter.areSameFilePaths.bind(adapter),
-    }).recordUpsert(name, await adapter.readBytes(name)),
+    }).edit(name, await adapter.readBytes(name)),
   };
 }
 
 it.each(["original", "edited remotely"])("keeps a case-only rename with content %s after the next scan", async (body) => {
   const { pull, reconcile } = await prepareRename("Note.md", body);
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: 0 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   expect(await fs.readdir(vault)).toEqual(["Note.md"]);
   expect(await fs.readFile(path.join(vault, "Note.md"), "utf8")).toBe(body);
   await reconcile();
@@ -89,7 +100,8 @@ it("keeps the original bytes available when a case-only rename's content update 
   vi.spyOn(adapter, "writeText").mockRejectedValueOnce(new Error("interrupted write"));
   await expect(pull()).rejects.toThrow("interrupted write");
   expect(await fs.readFile(path.join(vault, "Note.md"), "utf8")).toBe("original");
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: 0 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   expect(await fs.readFile(path.join(vault, "Note.md"), "utf8")).toBe("edited remotely");
   await reconcile();
   expect(await store.listDirtyEntries()).toEqual([]);
@@ -97,7 +109,8 @@ it("keeps the original bytes available when a case-only rename's content update 
 
 it("updates the spelling of a directory containing only the moved note", async () => {
   const { pull, reconcile } = await prepareRename("Folder/Note.md", "edited remotely", "folder/note.md");
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: 0 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   expect(await fs.readdir(vault)).toContain("Folder");
   expect(await fs.readdir(path.join(vault, "Folder"))).toEqual(["Note.md"]);
   await reconcile();
@@ -108,13 +121,14 @@ it.each(["scan", "watcher"])("preserves a shared directory and its entry identit
   const remote = "Folder/note.md";
   const { pull, reconcile, poll, recordEdit } = await prepareRename(remote, "edited remotely", "folder/note.md");
   await adapter.writeText("folder/.private", "local");
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: 0 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   expect(await fs.readdir(vault)).toContain("folder");
   expect(await fs.readFile(path.join(vault, "folder/.private"), "utf8")).toBe("local");
   expect(await fs.readFile(path.join(vault, remote), "utf8")).toBe("edited remotely");
   const disk = (await adapter.listFiles())[0]!.path;
-  expect((await store.getLocalStateById("note"))?.path).toBe(disk);
-  expect((await store.getRemoteStateById("note"))?.path).toBe(remote);
+  expect((await getLocalStateById(store, "note"))?.path).toBe(disk);
+  expect((await getRemoteStateById(store, "note"))?.path).toBe(remote);
   expect(await poll()).toBe(2);
   await reconcile();
   expect(await store.listDirtyEntries()).toEqual([]);
@@ -140,7 +154,8 @@ it.each([false, true])("retries a remote rename after its write fails (interveni
   expect(await fs.readFile(path.join(vault, "moved.md"), "utf8")).toBe("original");
   expect(await store.getCursor()).toBe(0);
   if (edited) await adapter.writeText("moved.md", "saved during retry");
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: edited ? 1 : 0 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   const files = await fs.readdir(vault);
   if (edited) {
     const [copy] = files.filter((name) => name.includes(".sync-conflict-"));
@@ -157,7 +172,8 @@ it.each(["copy", "hard link"])("preserves a separate destination that matches th
   const { pull } = await prepareRename("moved.md", "edited remotely");
   if (kind === "copy") await adapter.writeText("moved.md", "original");
   else await fs.link(path.join(vault, "note.md"), path.join(vault, "moved.md"));
-  await expect(pull()).resolves.toMatchObject({ cursor: 2, conflictsCreated: 1 });
+  await pull();
+  expect(await store.getCursor()).toBe(2);
   const [copy] = (await fs.readdir(vault)).filter((name) => name.includes(".sync-conflict-"));
   expect(await fs.readFile(path.join(vault, copy!), "utf8")).toBe("original");
   expect(await fs.readFile(path.join(vault, "moved.md"), "utf8")).toBe("edited remotely");

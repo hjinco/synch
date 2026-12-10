@@ -1,7 +1,7 @@
 import type {
   PresencePosition,
   PresenceSelection,
-} from "@synch/sync-runtime/core";
+} from "@synch/sync-runtime";
 import { getMarkdownEditorView } from "./presence-editor";
 
 export type PresenceWorkspaceLeaf = {

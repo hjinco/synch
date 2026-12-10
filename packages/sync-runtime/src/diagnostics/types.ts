@@ -1,3 +1,5 @@
+import type { SyncProgressCounts } from "../store/records";
+
 export type SyncDiagnosticSource =
   | "startup"
   | "manual"
@@ -10,6 +12,7 @@ export type SyncFailurePhase =
   | "auto_sync_initialization"
   | "auto_sync_resume"
   | "auto_sync"
+  | "reconcile"
   | "sync_event_handling"
   | "file_rule_update"
   | "local_state_reset"
@@ -135,4 +138,19 @@ export interface SyncDiagnostics {
   clear(): void | Promise<void>;
   getSnapshot(): SyncDiagnosticsSnapshot;
   subscribe(listener: () => void): () => void;
+}
+
+export type SyncDiagnosticLevel = "info" | "warn" | "error";
+
+export interface SyncDiagnosticRecord {
+  timestamp: string;
+  level: SyncDiagnosticLevel;
+  event: string;
+  details: Record<string, boolean | number | string>;
+}
+
+/** Work discovered and completed during a single push or pull invocation. */
+export interface SyncOperationProgress extends SyncProgressCounts {
+  direction: "push" | "pull";
+  totalKnown: boolean;
 }

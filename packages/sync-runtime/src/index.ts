@@ -1,12 +1,23 @@
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
 export type { NativeFileAccess } from "./content/native-files";
-export type { ReconcileOnceResult } from "./local/reconcile/reconcile";
-export type { SyncStopScope, SyncTerminalStopReason } from "./scheduler/contracts";
-export type * from "./runtime/change-source";
-export * from "./runtime/sync-runtime";
-export * from "./diagnostics/user-visible-status";
-export * from "./runtime/vault-config-source";
+export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {
+  ChangedFile,
+  LocalChangeEvent,
+  LocalFileEvent,
+  SyncChangeSource,
+  SyncChangeSourceContext,
+  SyncTerminalStopReason,
+  SyncVaultConfigSource,
+} from "./host/platform";
+export { SyncRuntime, type SyncRuntimeDeps, type SyncHistory, type SyncPresence } from "./runtime";
+export type { SyncBlockedSyncFile } from "./store/records";
+export * from "./diagnostics/user-visible-status";
+export type {
+  SyncStopScope,
+  DeletedEntryPageCursor,
+  EntryVersion,
+  EntryVersionPageCursor,
   SyncEntryVersionsPage,
   SyncDeletedEntriesPage,
   SyncDeletedEntry,
@@ -15,15 +26,7 @@ export type {
   SyncDeletedEntriesPurgeResult,
   SyncDeletedEntryPurgeFailure,
   SyncEntryVersionPreview,
-} from "./history/contracts";
-export { isSyncPausedError } from "./remote/sync-pause";
-export type {
-  DeletedEntryPageCursor,
-  EntryVersion,
-  EntryVersionPageCursor,
-  PresenceUpdatedPush,
-  SyncStorageStatus,
-  SyncSocket,
-  SyncSocketEvents,
-  WebSocketFactory,
-} from "./remote/realtime/protocol";
+} from "./types";
+export { isSyncPausedError } from "./transport/sync-pause";
+export type { PresencePosition, PresenceSelection, PresenceUpdatedPush, SyncStorageStatus } from "./transport/realtime/contracts";
+export type { SyncSocket, SyncSocketEvents, WebSocketFactory } from "./transport/realtime/protocol";

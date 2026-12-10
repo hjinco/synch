@@ -1,7 +1,5 @@
 # Sync content processing
 
-Last reviewed on 2026-12-04.
-
 This document describes how the sync client reads file content, computes
 SHA-256 hashes, and limits concurrent content work. The design keeps CPU
 concurrency and byte-based backpressure separate, while giving one
@@ -13,23 +11,29 @@ SyncRuntime a single content runtime shared by push and pull.
 flowchart TD
     engine[SyncRuntime] --> runtime[SyncContentRuntime]
     runtime --> pool[SHA-256 worker pool]
-    runtime --> budget[Bytes-in-flight budget]
+    runtime --> budget[Rust byte budget]
     engine --> reconcile[Local reconciliation]
     engine --> push[Push preparation]
     engine --> pull[Pull preparation and local merge]
     engine --> recorder[Event recording and version history]
-    reconcile --> runtime
-    push --> runtime
-    pull --> runtime
-    recorder --> runtime
+    reconcile --> budget
+    reconcile --> pool
+    push --> budget
+    pull --> budget
+    recovery[Journal recovery] --> budget
+    push --> pool
+    pull --> pool
+    recorder --> budget
+    recorder --> pool
 ~~~
 
-For one SyncRuntime, push and pull use the same SyncContentRuntime instance.
-That means they share both the SHA-256 worker pool and the byte budget; a
-pull-specific or push-specific hash pool is not created.
+Push, pull, journal recovery, local scans and vault events use the same
+[Rust reservation queue](../crates/sync-runtime/src/memory/admission.rs).
+JavaScript callers can join the queue through Wasm. Dropping a
+pending Rust request removes it from the queue and lets the next file proceed.
 
 The runtime is defined in
-packages/sync-runtime/src/content/content-runtime.ts. Its default components
+packages/sync-runtime/src/content/runtime.ts. Its default components
 are a browser SHA-256 worker pool when Web Workers are available and a direct
 WebCrypto implementation otherwise.
 
@@ -40,18 +44,19 @@ WebCrypto implementation otherwise.
 | `hash(bytes)` | Hash bytes that the caller must keep unchanged. | Copies the input before sending it to a worker. It does not create a byte-budget reservation. |
 | `hashAndReturnBytes(bytes)` | Hash bytes while continuing with the same byte buffer. | The browser worker may transfer an exact input buffer and return it with the digest. Callers should use the returned bytes and treat the input as consumed. |
 | `hashFile(path, size, readBytes)` | Compute only a digest. | Uses a reusable 4 MiB buffer for large desktop files and the supplied whole-file reader elsewhere. |
-| `readAndHash(size, readBytes)` | Read a local file and hash it. | Acquires `size` before invoking the reader and releases it after hashing succeeds or fails. |
-| `withReadBytes(size, readBytes, work)` | Read local bytes for a merge or conflict operation without necessarily hashing them. | Holds the reservation through the callback, then releases it in a `finally` path. |
 | `dispose()` | Stop content processing. | Disposes components created by the runtime and rejects queued work. Injected components remain owned by their caller. |
 
-Use `hashFile` when only the digest is needed. Event recording uses
-`fileHash` to reserve the estimated input before locking paths and start
-the read inside the lock. Pull can charge an existing group reservation.
+Local scans and single-file hashing share the same Rust reader selection.
+Each scan keeps the exact file handle returned by listing or lookup. Event
+recording reserves memory before locking paths, then resolves the live file
+path on each read so queued renames can follow the file. Pull and recovery use
+[`read_for_merge`](../crates/sync-platform/src/content.rs) to charge whole-file
+reads against an existing reservation, including growth since the last stat.
 
 ## SHA-256 worker pool
 
 The implementation in
-packages/sync-runtime/src/content/sha256-worker-pool.ts has these properties:
+packages/sync-runtime/src/content/worker-pool.ts has these properties:
 
 - The default concurrency is `max(1, min(4, floor(hardwareConcurrency / 2)))`.
   Explicit concurrency values are clamped to the same range.
@@ -85,7 +90,7 @@ the returned `HashedBytes.bytes` value.
 
 ## File size, storage and working memory
 
-[Content size calculations](../packages/sync-runtime/src/content-storage/sizes.ts)
+[Content size calculations](../crates/sync-runtime/src/crypto.rs)
 keep three byte counts separate. For a 64-byte file with the current v2 envelope,
 the portable reader uses the following values.
 
@@ -102,9 +107,9 @@ receipt. A known zero-length file still has an authenticated envelope.
 
 ## Byte-based backpressure
 
-`BytesInFlightBudget` in
-packages/sync-runtime/src/content/bytes-in-flight.ts uses a weighted
-reservation rather than a task count.
+The [Rust byte budget](../crates/sync-runtime/src/memory.rs) queues each
+request with its estimated size. The caller releases the reservation after
+the last consumer finishes.
 
 - The default is 512 MiB. Obsidian uses up to 20% of reported RAM on desktop
   and 10% on mobile, capped at 512 MiB and 128 MiB respectively. When RAM is
@@ -114,9 +119,14 @@ reservation rather than a task count.
 - A request larger than the limit is admitted exclusively when no other
   reservation is active. This prevents a single large file from waiting
   forever, while keeping it isolated from other reads.
-- Reservations are released in `finally`, including reader and hash errors.
+- Rust releases a reservation when its last owner drops it. Both Rust and
+  JavaScript callers can release it explicitly as soon as work finishes.
 - The queue admits requests in arrival order. An oversized waiter can
   therefore delay smaller files.
+- Each upload binding can retain up to 8 MiB of ciphertext for retries.
+  These bytes count against the shared budget. When active work needs space,
+  Rust drops the oldest cached entries across bindings until the request fits
+  or the caches are empty. A cache insertion never waits for space.
 
 ## Operation flows
 
@@ -129,7 +139,7 @@ Other hosts use whole-file reads.
 
 ### Push
 
-[Upload staging](../packages/sync-runtime/src/content-storage/stage.ts)
+[Upload staging](../crates/sync-runtime/src/push/payload.rs)
 reserves memory before push starts watching for local state changes. Push
 chooses whether it needs a Markdown merge base and passes that decision to
 staging. A retry verifies the current file even when the server already has
@@ -143,10 +153,18 @@ upload. Only Markdown keeps an encrypted merge base after upload. When a
 reader is waiting for memory, push commits ready files immediately so their
 reservations can be released.
 
+Rust selects the native reader once per upload attempt and keeps it with
+the reservation. Both upload and journal recovery call the same
+[`Cipher::encrypt_file`](../crates/sync-runtime/src/crypto.rs). Rust prepares
+the v2 header, nonce and authenticated data. The
+[crypto host](../packages/sync-runtime/src/crypto/web-crypto.ts) hashes each
+plaintext chunk and writes ciphertext into one JavaScript buffer. One
+authentication tag covers the entire file.
+
 ### Pull
 
 Pull, history preview and configuration restore use the same
-[verified download](../packages/sync-runtime/src/content-storage/read.ts).
+[verified download](../crates/sync-runtime/src/pull/payload.rs).
 Recovery decrypts journal or cached bytes locally and uses the same hash check.
 The caller decides whether to retain ciphertext after decryption.
 
@@ -181,9 +199,11 @@ for remaining limits and device verification.
 
 The behavior is covered by:
 
-- `packages/sync-runtime/src/content/native-files.test.ts`
-- `packages/sync-runtime/src/content/sha256-worker-pool.test.ts`
-- `packages/sync-runtime/src/content/bytes-in-flight.test.ts`
+- `packages/sync-runtime/tests/host/content/native-files.test.ts`
+- `packages/sync-runtime/tests/host/content/worker-pool.test.ts`
+- `packages/sync-runtime/tests/host/content/bytes-in-flight.test.ts`
+- `crates/sync-runtime/src/memory/budget_tests.rs`
+- `packages/sync-runtime/tests/wasm/retry-uploads.test.ts`
 
 Useful verification commands are:
 

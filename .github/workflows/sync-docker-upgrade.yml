@@ -1,0 +1,72 @@
+name: Sync Docker upgrade
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths: &upgrade-inputs
+      - "tests/sync-e2e/docker/**"
+      - ".github/workflows/sync-docker-upgrade.yml"
+  push:
+    branches: [main]
+    paths: *upgrade-inputs
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: synch-api:ci
+          cache-from: |
+            type=gha,scope=api-ci-amd64
+            type=gha,scope=api-image
+          # PRs restore main's cache; only main refreshes this shared scope.
+          # Keep it separate from the publisher's multi-platform cache.
+          cache-to: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'type=gha,mode=max,scope=api-ci-amd64' || '' }}
+
+      - name: Smoke test Docker image
+        run: |
+          docker run --detach --name synch-api-smoke \
+            --publish 127.0.0.1:8787:8787 \
+            --env PUBLIC_URL=http://127.0.0.1:8787 \
+            --env BETTER_AUTH_SECRET=ci-better-auth-secret-that-is-long-enough \
+            --env SYNC_TOKEN_SECRET=ci-sync-token-secret-that-is-long-enough \
+            --env AUTH_ALLOWED_EMAILS=ci@example.com \
+            synch-api:ci
+          trap 'docker rm --force synch-api-smoke >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8787/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs synch-api-smoke
+          exit 1
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-sync-wasm
+      - run: node scripts/build-sync-wasm.mjs
+      - name: Verify encrypted sync across a Docker upgrade
+        run: |
+          docker pull ghcr.io/hjinco/synch-api:latest
+          pnpm -C tests/sync-e2e typecheck
+          pnpm -C tests/sync-e2e test:docker-upgrade

@@ -1,23 +1,24 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { SyncLocalReconcileService } from "@synch/sync-runtime/testing/engine";
+import { SyncRealtimeClient, testScan } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/core";
-import type { CliAppContext } from "../app/context";
+import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/content";
+import { CliAppContext } from "../app/context";
 import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { NodeVaultConfigSource } from "./vault-config-source";
+import { listReconcileEntryStates } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
 let store: SqliteSyncStore;
 let runtime: SyncContentRuntime;
-let reconcile: SyncLocalReconcileService;
+let reconcile: ReturnType<typeof testScan>;
 
 beforeEach(async () => {
   temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "synch-scan-safety-")));
@@ -30,12 +31,13 @@ beforeEach(async () => {
     getConfigDir: () => ".obsidian",
     getSyncFileRules: () => DEFAULT_SYNC_FILE_RULES,
   });
+  const vaultConfigRules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
   const config = new NodeVaultConfigSource({
     vaultPath: vault,
     getConfigDir: () => ".obsidian",
-    getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
+    getVaultConfigSyncRules: () => vaultConfigRules,
   });
-  reconcile = new SyncLocalReconcileService({
+  reconcile = testScan({
     contentRuntime: runtime,
     getSyncStore: () => store,
     getRemoteVaultKey: () => new Uint8Array(32).fill(7),
@@ -43,7 +45,8 @@ beforeEach(async () => {
       isExcludedPath: (filePath) => adapter.isExcludedPath(filePath),
       listFiles: async () => [...await adapter.listFiles(), ...await config.listFiles()],
     },
-    shouldSyncPath: (filePath) => adapter.isSyncablePath(filePath) || config.isSyncablePath(filePath),
+    fileRules: DEFAULT_SYNC_FILE_RULES,
+    vaultConfigRules,
   });
 });
 
@@ -76,27 +79,31 @@ async function seedSynced(filePath: string) {
 function command() {
   // Keep the real scan/reconcile and command ordering; fail if networking starts
   // after a failed scan. main.ts turns a rejected runSync into exit code 1.
-  const startAutoSync = vi.fn(async () => {});
-  const syncNow = vi.fn(async () => true);
+  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockRejectedValue(new Error("Unexpected connection"));
   const log = vi.fn();
-  const ctx = {
+  const ctx = new CliAppContext({
     vaultPath: vault,
-    initializeAuth: async () => {},
-    requireVerifiedAuth: () => {},
-    openVaultSession: async () => {},
+    credentialsPath: path.join(temporary, "credentials.json"),
     logger: { log, error: vi.fn() },
-    syncProgress: { completedEntries: 0, totalEntries: 0 },
-    runtime: {
-      reconcileOnce: () => reconcile.reconcileOnce(),
-      waitForLocalMutationWork: async () => {},
-      startAutoSync,
-      syncNow,
-      hasPendingMutations: async () => (await store.listDirtyEntries()).length > 0,
-      stopAutoSync: () => {},
-    },
-    takeLastSyncError: () => null,
-  } as unknown as CliAppContext;
-  return { run: () => runSync(ctx), startAutoSync, syncNow, log };
+  });
+  vi.spyOn(ctx, "initializeAuth").mockResolvedValue({ state: "verified", token: "test-token" });
+  vi.spyOn(ctx, "requireVerifiedAuth").mockImplementation(() => {});
+  vi.spyOn(ctx, "openVaultSession").mockResolvedValue();
+  vi.spyOn(ctx, "getVaultConfigSyncRules").mockReturnValue({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true });
+  vi.spyOn(ctx.remoteVaultManager, "getActiveSession").mockReturnValue({
+    summary: { vaultId: "vault", vaultName: "vault", activeKeyVersion: 1, bootstrappedAt: null },
+    remoteVaultKey: new Uint8Array(32).fill(7),
+  });
+  // Keep the assertion handle open after the command disposes its own connection.
+  const run = async () => {
+    try {
+      await ctx.runtime.attachVault(SqliteSyncStore.open(path.join(temporary, "sync.sqlite")), "vault");
+      return await runSync(ctx);
+    } finally {
+      await ctx.close();
+    }
+  };
+  return { run, open, log };
 }
 
 const paths = ["restricted/important.md", ".obsidian/app.json"];
@@ -111,17 +118,16 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(
   const removed = await seedSynced("removed.md");
   fs.unlinkSync(removed);
   fs.writeFileSync(path.join(vault, "new.md"), "new content");
-  const before = await store.listReconcileEntryStates();
+  const before = await listReconcileEntryStates(store);
   const folder = path.dirname(original);
   const sync = command();
   fs.chmodSync(folder, mode);
   try {
     await expect(fsPromises.readdir(folder)).rejects.toMatchObject({ code: "EACCES" });
     await expect(sync.run()).rejects.toMatchObject({ code: "EACCES" });
-    expect(sync.startAutoSync).not.toHaveBeenCalled();
-    expect(sync.syncNow).not.toHaveBeenCalled();
+    expect(sync.open).not.toHaveBeenCalled();
     expect(sync.log).not.toHaveBeenCalledWith(expect.stringContaining("Sync complete"));
-    expect(await store.listReconcileEntryStates()).toEqual(before);
+    expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
   } finally {
     fs.chmodSync(folder, 0o700);
@@ -150,7 +156,7 @@ it.each(paths.flatMap((filePath) => ["readdir", "stat"].map((operation) => ({ fi
   async ({ filePath, operation }) => {
     await seedSynced(filePath);
     fs.writeFileSync(path.join(vault, "new.md"), "new content");
-    const before = await store.listReconcileEntryStates();
+    const before = await listReconcileEntryStates(store);
     const error = Object.assign(new Error("filesystem I/O failure"), { code: "EIO" });
     if (operation === "readdir") {
       const readdir = fsPromises.readdir.bind(fsPromises);
@@ -167,9 +173,8 @@ it.each(paths.flatMap((filePath) => ["readdir", "stat"].map((operation) => ({ fi
     }
     const sync = command();
     await expect(sync.run()).rejects.toBe(error);
-    expect(sync.startAutoSync).not.toHaveBeenCalled();
-    expect(sync.syncNow).not.toHaveBeenCalled();
-    expect(await store.listReconcileEntryStates()).toEqual(before);
+    expect(sync.open).not.toHaveBeenCalled();
+    expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
   },
 );

@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry, SyncedEntryMetadata } from "../entries";
+import type { LocalEntry, MutationOp, RemoteEntry } from "./entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */
@@ -16,14 +16,7 @@ export interface SyncEntryRow extends RemoteSyncEntryRow {
   localSize: number | null;
 }
 
-export interface BaseSyncEntryRow {
-  entryId: string;
-  path: string | null;
-  revision: number;
-  blobId: string | null;
-  hash: string | null;
-  deleted: boolean;
-}
+export type BaseSyncEntryRow = Omit<RemoteSyncEntryRow, "updatedAt">;
 
 export interface SyncEntryStateRow {
   entryId: string;
@@ -45,6 +38,13 @@ export interface CachedSyncBlobRow {
 export type SyncBlobRole = "base" | "remote" | "local-cache";
 
 export type PendingMutationBlockedReason = "file_too_large" | "incompatible_path";
+
+export interface SyncBlockedSyncFile {
+  path: string;
+  encryptedSizeBytes: number | null;
+  maxFileSizeBytes: number | null;
+  reason: PendingMutationBlockedReason;
+}
 
 export interface PendingMutationRow {
   mutationId: string;
@@ -145,14 +145,4 @@ export interface SyncConnection {
 export interface SyncProgressCounts {
   completedEntries: number;
   totalEntries: number;
-}
-
-export interface AcceptedPushMutationRow {
-  mutation: PendingMutationRow;
-  metadata: SyncedEntryMetadata;
-  acceptedRevision: number;
-  remoteBlobId: string | null;
-  localHash: string | null;
-  acceptedAt: number;
-  remoteCacheBlob?: CachedSyncBlobRow | null;
 }

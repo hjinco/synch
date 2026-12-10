@@ -1,0 +1,274 @@
+use super::*;
+use push::payload::{Host, Uploaded};
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum StatSource {
+    #[default]
+    Full,
+    SizeOnly,
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(super) struct Log {
+    pub sizes: RefCell<Vec<Option<f64>>>,
+    pub stages: RefCell<Vec<String>>,
+    pub progress: RefCell<Vec<crate::Progress>>,
+}
+
+pub(super) struct Session<'a> {
+    pub device: &'a Device,
+    pub live: Option<Rc<replica::Server>>,
+    pub writer: &'a Disk,
+}
+impl sync_platform::Content for &Device {
+    type Error = String;
+    type Bytes = Vec<u8>;
+    type Reservation = encrypted::Reservation;
+    type Transfer = ();
+    type Reader = ();
+    async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
+        Ok(None)
+    }
+    async fn hash_stream(&self, _: &(), _: &str, _: f64) -> Result<String> {
+        unreachable!()
+    }
+    fn retain(&self, r: &Self::Reservation, bytes: f64) -> Result<()> {
+        r.retain(bytes)
+    }
+    fn release(&self, r: &Self::Reservation) {
+        r.release()
+    }
+    async fn read(&self, p: &str) -> Result<Vec<u8>> {
+        self.reading.wait().await;
+        self.upload_reads.set(self.upload_reads.get() + 1);
+        let indexed = self.disk().indexed_path(p).ok_or("missing upload")?;
+        Ok(self.disk().writer.files.borrow()[&indexed].clone())
+    }
+    async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
+        Ok((disk::hash(&b), b))
+    }
+    async fn begin(&self, _: &(), stage: &str) -> Result<()> {
+        if let Some(log) = &self.upload_log {
+            log.stages.borrow_mut().push(format!("{stage} started"));
+        }
+        Ok(())
+    }
+    fn end(&self, _: &(), stage: &str, ok: bool) -> Result<()> {
+        if let Some(log) = &self.upload_log {
+            let status = if ok { "completed" } else { "failed" };
+            log.stages.borrow_mut().push(format!("{stage} {status}"));
+        }
+        Ok(())
+    }
+}
+impl Host for &Device {
+    type Crypto = TestCrypto;
+    fn invalid(m: &str) -> String {
+        m.into()
+    }
+    fn cipher(&self) -> &Cipher<TestCrypto> {
+        &self.disk().identity.as_ref().unwrap().cipher
+    }
+    async fn reserve(&self, bytes: f64) -> Result<Self::Reservation> {
+        self.disk().budget().request(bytes).await
+    }
+    async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
+        unreachable!()
+    }
+    fn observe(&self, _: &Self::Transfer, _: f64) {}
+    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
+        if let Some(log) = &self.upload_log {
+            log.stages.borrow_mut().push("upload".into());
+        }
+        self.remote.uploads.set(self.remote.uploads.get() + 1);
+        self.remote.upload_gate.wait().await;
+        self.live.upload()?;
+        if self.live.quota_exceeded.get() {
+            return Ok(Uploaded::Quota);
+        }
+        self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
+        Ok(Uploaded::Ready)
+    }
+    fn retry_cache(&self) -> &crate::memory::RetryCache<Vec<u8>, String> {
+        &self.retry_cache
+    }
+}
+impl push::storage::Backend for Disk {
+    fn invalid(m: &str) -> String {
+        m.into()
+    }
+    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        if matches!(q, Query::States(_)) {
+            self.acceptance_read.wait().await;
+        }
+        store::query(self.tables(), q).await
+    }
+    async fn run(&self, op: Op) -> Result<bool> {
+        store::run(self.tables(), op).await
+    }
+}
+impl coordinator::Store for Disk {
+    type Error = String;
+    async fn owner(&self, p: &str) -> Result<Option<String>> {
+        store::entry_id_for_path(self.tables(), p.into()).await
+    }
+    async fn path(&self, id: &str) -> Result<Option<String>> {
+        store::path_for_entry(self.tables(), id.into()).await
+    }
+    fn stale(&self) -> String {
+        "stale".into()
+    }
+    fn changed(&self, e: &String) -> bool {
+        e == "stale"
+    }
+}
+impl workspace::Files for Disk {
+    type Error = String;
+    fn device(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .identity
+            .as_ref()
+            .unwrap()
+            .rules
+            .borrow()
+            .excludes_upload(path, true))
+    }
+    async fn excluded(&self, path: &str) -> Result<bool> {
+        Ok(self.alias(path).await?.excluded())
+    }
+    async fn hidden(&self, path: &str) -> Result<bool> {
+        Ok(self.hidden.contains(path))
+    }
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(self.spellings.same(a, b))
+    }
+    fn supports_aliases(&self) -> bool {
+        true
+    }
+    async fn lookup(&self, p: &str) -> Result<Option<String>> {
+        self.spellings.lookup.wait().await;
+        // The host may report the requested spelling. Verify ownership separately.
+        Ok(self.indexed_path(p).map(|_| p.into()))
+    }
+    async fn copy(&self, path: &str) -> Result<String> {
+        crate::vault::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
+            Ok(self.writer.files.borrow()[path].clone())
+        })
+        .await
+    }
+    fn conflict(&self, id: &str, _: crate::Operation, _: &str, copy: Option<&str>) -> Result<()> {
+        self.push_copies
+            .borrow_mut()
+            .push((id.into(), copy.map(str::to_owned)));
+        Ok(())
+    }
+    fn rejected(&self, _: &push::commit::ServerRejection) -> String {
+        "rejected".into()
+    }
+}
+
+impl<'a> adapter::Host for Session<'a> {
+    type Error = String;
+    type Uploads = &'a Device;
+    type Store = Disk;
+    type Owners = Disk;
+    type Files = Disk;
+    type Writer = &'a Disk;
+    fn writer(&self) -> &Self::Writer {
+        &self.writer
+    }
+    fn owners(&self) -> &Disk {
+        self.writer
+    }
+    fn store(&self) -> &Disk {
+        self.writer
+    }
+    fn files(&self) -> &Disk {
+        self.writer
+    }
+    fn uploads(&self) -> &&'a Device {
+        &self.device
+    }
+    fn check_hidden(&self) -> bool {
+        !self.writer.hidden.is_empty()
+    }
+    async fn stat(&self, p: &str) -> Result<Option<Stat>> {
+        Ok(self
+            .writer
+            .stat_for(p)
+            .filter(|_| matches!(self.device.upload_stat.get(), StatSource::Full)))
+    }
+    async fn file_size(&self, p: &str) -> Result<Option<f64>> {
+        if matches!(self.device.upload_stat.get(), StatSource::SizeOnly) {
+            Ok(self.writer.stat_for(p).map(|s| s.size))
+        } else {
+            Ok(None)
+        }
+    }
+    fn transfer(&self, _: &str, size: Option<f64>) -> Result<()> {
+        if let Some(log) = &self.device.upload_log {
+            log.sizes.borrow_mut().push(size);
+        }
+        Ok(())
+    }
+    fn notify_blocked(&self) -> Result<()> {
+        self.device.live.notify_blocked()
+    }
+    fn event(
+        &self,
+        _: &Value,
+        path: &str,
+        status: crate::diagnostics::files::FileStatus<'_>,
+    ) -> Result<()> {
+        if matches!(
+            status,
+            crate::diagnostics::files::FileStatus::FileSyncCompleted { .. }
+        ) {
+            self.device.completed_uploads.borrow_mut().push(path.into());
+        }
+        Ok(())
+    }
+    fn interrupted(&self) -> bool {
+        self.device.interrupted.get()
+    }
+    fn delay(&self, _: u32) -> futures_util::future::LocalBoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    async fn reconcile(&self) -> Result<()> {
+        self.device.scan().await
+    }
+    fn stalled(&self) -> String {
+        "stalled".into()
+    }
+    type Payload = Vec<Value>;
+    fn encode(&self, rows: Vec<Value>) -> Result<Vec<Value>> {
+        Ok(rows)
+    }
+    async fn send(&self, rows: Vec<Value>) -> Result<Vec<push::commit::Reply>> {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|socket| socket.closed.get() != 0)
+        {
+            return Err("closed".into());
+        }
+        self.device.live.commit()?;
+        let remote = &self.device.remote;
+        remote.last_batch_size.set(rows.len());
+        let mut replies: Vec<_> = remote
+            .commit_batch(rows)
+            .into_iter()
+            .map(|r| serde_json::from_value(r).unwrap())
+            .collect();
+        if remote.reverse_replies.get() {
+            replies.reverse();
+        }
+        self.device.faults().hit(Point::ServerCommitted).await?;
+        remote.reply.wait().await;
+        if self.device.live.lose_reply.replace(false) {
+            return Err(live::REPLY_LOST.into());
+        }
+        Ok(replies)
+    }
+}

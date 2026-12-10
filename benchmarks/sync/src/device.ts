@@ -2,8 +2,9 @@ import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/ac
 import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
 import * as runtime from "@synch/sync-runtime";
-import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-runtime";
-import { createTestSyncStore } from "@synch/sync-runtime/testing";
+import * as testing from "@synch/sync-runtime/testing";
+import type { SyncEngine as SyncRuntime, SyncEngineDeps } from "@synch/sync-runtime/testing";
+import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
 import { SharedBandwidth } from "./bandwidth";
@@ -12,16 +13,39 @@ import { SyncMetrics } from "./metrics";
 import { directScenario, type Scenario } from "./profiles";
 
 // The comparison driver runs this same file against historical checkouts.
-function runtimeConstructor(exports: { SyncRuntime?: typeof SyncRuntime; SyncEngine?: typeof SyncRuntime }) {
-  const Runtime = exports.SyncRuntime ?? exports.SyncEngine;
+type LegacyConstructor = new (deps: SyncEngineDeps) => SyncRuntime;
+function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => SyncRuntime } | {
+  SyncRuntime?: LegacyConstructor;
+  SyncEngine?: LegacyConstructor;
+}) {
+  if ("createSyncRuntime" in exports && exports.createSyncRuntime) return exports.createSyncRuntime;
+  const Runtime = ("SyncRuntime" in exports && exports.SyncRuntime) || ("SyncEngine" in exports && exports.SyncEngine);
   if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
-  return Runtime;
+  return (deps: SyncEngineDeps) => new Runtime(deps);
 }
 
-const Runtime = runtimeConstructor(runtime);
+const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
+
+// Older comparison checkouts expose only the transfer-level drain.
+function drain(runtime: SyncRuntime | { flushDebouncedPushAndWaitForInFlight(): Promise<void> }) {
+  return "drain" in runtime ? runtime.drain() : runtime.flushDebouncedPushAndWaitForInFlight();
+}
+
+// The same benchmark runs against historical checkouts that only expose setStore.
+async function attachBenchmarkVault(
+  runtime: SyncRuntime | { setStore(store: Device["store"]): void },
+  store: Device["store"],
+  remoteVaultId: string,
+) {
+  if ("attachVault" in runtime) return runtime.attachVault(store, remoteVaultId);
+  runtime.setStore(store);
+  const localVaultId = await store.readLocalVaultId();
+  await store.writeSyncConnection({ localVaultId, remoteVaultId, lastPulledCursor: 0 });
+  return localVaultId;
+}
 
 export class Device {
-  readonly store = createTestSyncStore();
+  readonly store = createTestSyncStore(undefined, null);
   readonly vault: FilesystemVault;
   private readonly scan = new SyncMetrics();
   readonly metrics = new SyncMetrics();
@@ -89,7 +113,7 @@ export class Device {
         return response;
       } },
     };
-    this.runtime = new Runtime({
+    this.runtime = createRuntime({
       nativeFiles: { fs, crypto, resolve: path => this.vault.path(path) },
       vaultAdapter: this.vault, vaultConfigSource: { listFiles: () => Promise.resolve([]) }, changeSource: { start() {} },
       // Older comparison targets construct their own authorized HTTP client.
@@ -115,12 +139,10 @@ export class Device {
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
-    } satisfies SyncRuntimeDeps);
-    this.runtime.setStore(this.store);
+    } satisfies SyncEngineDeps);
   }
   async initialize(remote: TestVault) {
-    this.localId = await this.store.readLocalVaultId();
-    await this.store.writeSyncConnection({ localVaultId: this.localId, remoteVaultId: remote.id, lastPulledCursor: 0 });
+    this.localId = await attachBenchmarkVault(this.runtime, this.store, remote.id);
   }
   async connect() {
     if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);
@@ -128,7 +150,7 @@ export class Device {
   async queue(paths: string[]) {
     this.scan.start();
     try { await this.runtime.reconcileOnce(); } finally { this.scan.stop(); }
-    const entries = new Map((await this.store.listEntries()).map(e => [e.path, e]));
+    const entries = new Map((await listEntries(this.store)).map(e => [e.path, e]));
     const dirty = await this.store.listDirtyEntries();
     if (dirty.length !== paths.length) throw new Error(`Pending count ${dirty.length} != ${paths.length}`);
     const mutations = new Map(dirty.map(m => [m.entryId, m]));
@@ -136,14 +158,14 @@ export class Device {
       const id = entries.get(path)?.entryId;
       const mutation = id ? mutations.get(id) : undefined;
       if (!mutation) throw new Error(`Missing mutation: ${path}`);
-      await this.store.updateDirtyEntry({ ...mutation, createdAt: i + 1 });
+      await replaceDirtyEntry(this.store, { ...mutation, createdAt: i + 1 });
     }
   }
   async sync() {
     this.deferred = false;
     try {
       if (!(await this.runtime.syncNow())) throw new Error("syncNow did not complete successfully");
-      await this.runtime.flushDebouncedPushAndWaitForInFlight();
+      await drain(this.runtime);
       if (this.errors.length) throw new Error(this.errors.join("; "));
       if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");

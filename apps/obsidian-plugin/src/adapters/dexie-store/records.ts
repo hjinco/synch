@@ -3,7 +3,7 @@ export type {
   EntryRecord,
   PendingMutationOp,
   PendingMutationStatus,
-} from "@synch/sync-runtime/store/entry-record";
+} from "@synch/sync-runtime/store";
 
 export interface MetadataRecord {
   id: string;

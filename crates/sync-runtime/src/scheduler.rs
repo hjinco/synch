@@ -1,9 +1,32 @@
-use serde::{Deserialize, Serialize};
+pub(crate) mod queue;
+mod state;
+pub use state::{SESSION_STORE_CHANGED, Scheduler, StoreWatch};
+pub mod connection;
+mod drain;
+pub mod errors;
+pub mod lifecycle;
+mod runner;
+pub mod status;
+mod timers;
+pub use crate::push::service::{PushResult, StopReason};
+pub use drain::{Driver, Runtime, drain};
+pub use runner::Control;
+use serde::Serialize;
+pub use timers::{CancelTimer, Clock, Tick, Timer, Timers};
+
+#[derive(Debug, PartialEq)]
+pub enum Settled {
+    Continue,
+    Idle,
+    Done,
+}
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Connection {
     #[default]
     Stopped,
+    ReadOnly,
+    Disposed,
     Starting,
     Connecting,
     Live,
@@ -18,21 +41,12 @@ enum Execution {
     RetryWait,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Event {
-    Start,
-    Stop,
     Connect,
     Connected,
     Reconnect,
-    Drain,
-    Retry,
-    Idle,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Work {
     Pull,
     Push,
@@ -52,8 +66,6 @@ impl Batch {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub generation: u64,
     pub active: bool,
@@ -62,18 +74,6 @@ pub struct Status {
     pub pending_push: bool,
 }
 
-#[derive(Deserialize, Serialize, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum StopReason {
-    StorageQuotaExceeded,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
 pub enum Completed {
     Pull,
     Push {
@@ -83,15 +83,10 @@ pub enum Completed {
     },
 }
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(
-    tag = "kind",
-    rename_all = "lowercase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Action<'a> {
+#[derive(Debug, PartialEq)]
+pub enum Action {
     Pull,
-    Push { priority_entry_ids: &'a [String] },
+    Push { priority_entry_ids: Vec<String> },
     Stop { reason: StopReason },
 }
 
@@ -131,11 +126,21 @@ pub struct Schedule {
     priority: Vec<String>,
     sync_retry: Backoff,
     reconnect: Backoff,
+    polling: bool,
+    rules_pending: bool,
 }
 
 impl Schedule {
+    pub(crate) fn deferred(schedule: &std::cell::RefCell<Self>, io: &impl Control) -> bool {
+        let pending = schedule.borrow().rules_pending;
+        pending || io.interval_ms() > 0. || io.defer()
+    }
+
     pub fn active(&self) -> bool {
-        self.connection != Connection::Stopped
+        !matches!(
+            self.connection,
+            Connection::Stopped | Connection::ReadOnly | Connection::Disposed
+        )
     }
 
     pub fn status(&self) -> Status {
@@ -158,36 +163,7 @@ impl Schedule {
 
     pub fn dispatch(&mut self, event: Event) -> Option<&'static str> {
         let (connection, notification) = match event {
-            Event::Start => {
-                if !self.active() {
-                    self.generation += 1;
-                    self.connection = Connection::Starting;
-                }
-                return None;
-            }
-            Event::Stop => {
-                // Only a successful socket handshake resets the reconnect delay.
-                self.connection = Connection::Stopped;
-                self.execution = Execution::Idle;
-                self.pending = Batch::default();
-                self.running = Batch::default();
-                self.priority = Vec::new();
-                self.reset_retry();
-                return None;
-            }
             _ if !self.active() => return None,
-            Event::Drain => {
-                self.execution = Execution::Draining;
-                return None;
-            }
-            Event::Retry => {
-                self.execution = Execution::RetryWait;
-                return None;
-            }
-            Event::Idle => {
-                self.execution = Execution::Idle;
-                return None;
-            }
             Event::Connect => (Connection::Connecting, "connecting"),
             Event::Connected => (Connection::Live, "live"),
             Event::Reconnect => (Connection::Reconnecting, "reconnecting"),
@@ -212,17 +188,6 @@ impl Schedule {
         }
     }
 
-    pub fn local_change(&mut self, deferred: bool) -> &'static str {
-        if !self.active() {
-            return "ignore";
-        }
-        if !deferred {
-            return "debounce";
-        }
-        self.queue(Work::Push);
-        "queue"
-    }
-
     pub fn requeue(&mut self, priority: Option<Vec<String>>) {
         if let Some(entries) = priority {
             self.priority = entries;
@@ -231,20 +196,20 @@ impl Schedule {
         self.pending.take_from(&mut self.running);
     }
 
-    fn next(&self) -> Option<Action<'_>> {
+    fn next(&self) -> Option<Action> {
         // Recovery may need a local path owner to commit before the pull can proceed.
         if self.running.pull && (!self.running.push || self.priority.is_empty()) {
             Some(Action::Pull)
         } else if self.running.push {
             Some(Action::Push {
-                priority_entry_ids: &self.priority,
+                priority_entry_ids: self.priority.clone(),
             })
         } else {
             None
         }
     }
 
-    pub fn begin_batch(&mut self, generation: u64) -> Option<Action<'_>> {
+    pub fn begin_batch(&mut self, generation: u64) -> Option<Action> {
         if !self.is_current(generation) || !(self.pending.pull || self.pending.push) {
             return None;
         }
@@ -253,7 +218,7 @@ impl Schedule {
         self.next()
     }
 
-    pub fn advance_batch(&mut self, generation: u64, completed: Completed) -> Option<Action<'_>> {
+    pub fn advance_batch(&mut self, generation: u64, completed: Completed) -> Option<Action> {
         if !self.is_current(generation) {
             return None;
         }
@@ -276,6 +241,28 @@ impl Schedule {
             }
         }
         self.next()
+    }
+
+    // Notifications can arrive between the last batch and the host observing
+    // its completion. Check again before publishing an idle transition.
+    pub fn settle(&mut self, run: u64, retrying: bool, blocked: bool, debounced: bool) -> Settled {
+        if !self.is_current(run) {
+            return Settled::Done;
+        }
+        let pending = self.pending.pull || self.pending.push;
+        if pending && !retrying && !blocked {
+            return Settled::Continue;
+        }
+        self.execution = if retrying {
+            Execution::RetryWait
+        } else {
+            Execution::Idle
+        };
+        if self.connection == Connection::Live && !pending && !retrying && !debounced {
+            Settled::Idle
+        } else {
+            Settled::Done
+        }
     }
 
     pub fn next_retry(&mut self, base_ms: f64, max_ms: f64) -> Retry {

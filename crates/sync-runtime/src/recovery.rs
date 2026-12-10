@@ -1,4 +1,6 @@
+mod gate;
 use crate::Operation;
+pub use gate::ReplayGate;
 use serde::{Deserialize, Serialize};
 
 /// Only metadata crosses the boundary. The host verifies journal ciphertext
@@ -302,3 +304,15 @@ impl Merge {
         }
     }
 }
+
+mod copy;
+pub use copy::*;
+mod write;
+pub use write::*;
+mod journal;
+pub use journal::*;
+mod replay;
+pub use replay::*;
+pub mod host;
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,195 @@
+//! Application operations shared by native and Wasm hosts.
+use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket};
+use std::cell::Cell;
+pub mod activity;
+mod blobs;
+pub use blobs::{BlobTransfers, UploadContent};
+mod driver;
+mod events;
+mod isolated;
+pub use isolated::AuxiliaryHost;
+pub mod pull;
+pub use driver::{TransferHost, Upload};
+pub use events::{Handshake, SessionFiles};
+mod resources;
+pub use resources::LiveSession;
+mod runtime;
+pub use runtime::{Replica, SessionHost, SyncRuntime};
+mod command;
+mod lifecycle;
+mod local;
+mod vault;
+pub use command::{CommandHost, sync_once};
+pub use resources::JournalSource;
+mod periodic;
+mod requests;
+mod rules;
+use crate::scheduler::queue::SerialQueue;
+use requests::Slot;
+
+// Native executors can drop a suspended future. Restore timer and queue state
+// on cancellation as well as on normal completion.
+struct OnDrop<F: Fn()>(F);
+impl<F: Fn()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
+pub(crate) struct Session<E> {
+    periodic: Slot<E>,
+    enabled: Cell<bool>,
+    rules: rules::RuleUpdates,
+    queued: Slot<E>,
+    scanning: Slot<E>,
+    rescan: Slot<E>,
+    rescans: SerialQueue,
+    epoch: Cell<u64>,
+}
+impl<E> Default for Session<E> {
+    fn default() -> Self {
+        Self {
+            periodic: Default::default(),
+            enabled: Default::default(),
+            rules: Default::default(),
+            epoch: Default::default(),
+            queued: Default::default(),
+            scanning: Default::default(),
+            rescan: Default::default(),
+            rescans: Default::default(),
+        }
+    }
+}
+impl<E> Session<E> {
+    pub(crate) fn invalidate(&self) {
+        self.enabled.set(false);
+        self.forget_scans();
+        self.rescan.clear();
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+    }
+    fn current(&self, epoch: u64) -> bool {
+        self.epoch.get() == epoch
+    }
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Startup,
+    Manual,
+    Periodic,
+    LocalChange,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event<'a> {
+    SyncStarted {
+        source: Source,
+    },
+    SyncReconciled {
+        source: Source,
+        #[serde(flatten)]
+        scan: &'a ScanResult,
+    },
+    SyncCompleted {
+        source: Source,
+    },
+}
+
+#[allow(async_fn_in_trait)]
+pub trait ApplicationHost<S: Socket>: SessionHost<S> {
+    /// Let requests from the same event turn join before listing files.
+    async fn yield_turn(&self) {}
+    fn register_events(&self) -> Result<(), S::Error>;
+    async fn failure(&self, error: S::Error, phase: &'static str) -> Result<(), S::Error>;
+    fn clear_storage(&self) -> Result<(), S::Error> {
+        Ok(())
+    }
+    fn syncing(&self) -> Result<(), S::Error> {
+        Ok(())
+    }
+    fn can_sync(&self) -> bool;
+    async fn scan_files_for_sync(&self) -> Result<ScanResult, S::Error>;
+    fn report(&self, event: Event<'_>) -> Result<(), S::Error>;
+}
+
+#[derive(serde::Serialize)]
+pub struct SyncResult {
+    pub scan: ScanResult,
+    pub complete: bool,
+}
+
+impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
+    async fn scan_cycle(
+        &self,
+        host: &impl ApplicationHost<S>,
+        source: Source,
+    ) -> Result<ScanResult, S::Error> {
+        host.report(Event::SyncStarted { source })?;
+        if !matches!(source, Source::Startup) {
+            host.syncing()?;
+        }
+        let scan = host.scan_files_for_sync().await?;
+        host.report(Event::SyncReconciled {
+            source,
+            scan: &scan,
+        })?;
+        if let Some(wait) = self.core.local_barrier() {
+            wait.await;
+        }
+        Ok(scan)
+    }
+
+    pub async fn sync_once(
+        &self,
+        host: &impl ApplicationHost<S>,
+        scanned: impl FnOnce(&ScanResult) -> Result<(), S::Error>,
+    ) -> Result<SyncResult, S::Error> {
+        let _task = self.core.scheduler.session_task();
+        let epoch = self.session.epoch.get();
+        let result = async {
+            let scan = self.scan_cycle(host, Source::Manual).await?;
+            scanned(&scan)?;
+            let complete = self.transfer_cycle(host, epoch, &scan, true, true).await?
+                && !self.has_pending_mutations().await?
+                && self.session.current(epoch);
+            if complete {
+                host.report(Event::SyncCompleted {
+                    source: Source::Manual,
+                })?;
+            }
+            Ok(SyncResult { scan, complete })
+        }
+        .await;
+        if self.session.current(epoch) {
+            self.stop_auto_sync(host, true)?;
+        }
+        result
+    }
+
+    async fn transfer_cycle(
+        &self,
+        host: &impl ApplicationHost<S>,
+        epoch: u64,
+        scan: &ScanResult,
+        start: bool,
+        force: bool,
+    ) -> Result<bool, S::Error> {
+        let current = || self.session.current(epoch) && host.can_sync();
+        if !current() {
+            return Ok(false);
+        }
+        if start {
+            self.start(host).await?;
+        }
+        if !current() {
+            return Ok(false);
+        }
+        let needed = force
+            || scan.files_queued_for_upsert > 0
+            || scan.files_queued_for_delete > 0
+            || self.has_pending_mutations().await?;
+        Ok(current() && (!needed || self.core.scheduler.sync_now(host).await?) && current())
+    }
+}

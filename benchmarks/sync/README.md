@@ -7,7 +7,7 @@ store. Results do not represent deployed Cloudflare latency, Obsidian/Dexie, bro
 workers, mobile performance, or TCP behavior. Bandwidth profiles simulate shared body-byte
 capacity at the client transport boundary; they do not shape the loopback network.
 
-Requires Node 24, `pnpm install --frozen-lockfile`, and permission to listen on
+Requires Node 24, the [sync runtime build](../../CONTRIBUTING.md#build-the-sync-runtime), and permission to listen on
 loopback ports and start child processes. No deployed service, Cloudflare account,
 Obsidian installation, or local `.env` is needed. Temporary servers use synthetic
 accounts, real password-wrapped keys, and isolated storage.

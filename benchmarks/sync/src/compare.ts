@@ -108,6 +108,11 @@ async function main() {
         }
       }
       await command("pnpm", ["install", "--frozen-lockfile"], checkout);
+      // Older revisions ship their own bindings or predate the Rust runtime.
+      if (existsSync(join(checkout, "scripts/build-sync-wasm.mjs")) &&
+          !existsSync(join(checkout, "packages/sync-runtime/src/wasm/bindings.js"))) {
+        await command("pnpm", ["build:wasm"], checkout);
+      }
       // Snapshot source metadata before overlaying measurement-only files.
       const { createHash } = await import("node:crypto");
       identities.push({ commit, dirtyHash, lockfile: createHash("sha256").update(await readFile(join(checkout, "pnpm-lock.yaml"))).digest("hex") });

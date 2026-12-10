@@ -1,0 +1,412 @@
+//! Each notification reads its own path after the coordinator admits it.
+use super::*;
+use crate::{
+    local::{
+        Paths,
+        events::{self, Change, Events, Observer, dispatch},
+    },
+    mutation::{self, Writer},
+};
+
+struct Watch<'a> {
+    disk: &'a Disk,
+    path: &'a str,
+}
+
+impl Writer for Watch<'_> {
+    type Error = String;
+    fn invalid(message: &str) -> String {
+        message.into()
+    }
+    fn uuid(&self) -> Result<String> {
+        self.disk.uuid()
+    }
+    fn now(&self) -> f64 {
+        self.disk.now()
+    }
+    async fn encrypt(
+        &self,
+        path: &str,
+        hash: Option<&str>,
+        context: mutation::Context<'_>,
+    ) -> Result<String> {
+        self.disk.event_encrypt.wait().await;
+        self.disk.encrypt(path, hash, context).await
+    }
+}
+impl Paths for Watch<'_> {
+    async fn same(&self, a: &str, b: &str) -> Result<bool> {
+        Paths::same(&self.disk, a, b).await
+    }
+    async fn decrypt(&self, p: &mutation::Pending) -> Result<String> {
+        self.disk.decrypt(p).await
+    }
+}
+impl Events for Watch<'_> {
+    async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        self.disk.query(q).await
+    }
+    async fn commit(&self, op: Op) -> Result<()> {
+        self.disk.event_commit.wait().await;
+        self.disk.commit(op).await
+    }
+}
+impl Observer for Watch<'_> {
+    type FileRead = ();
+    async fn reserve(&self) -> Result<()> {
+        Ok(())
+    }
+    async fn read_file(&self, _: &()) -> Result<events::Content> {
+        self.disk.event_read.wait().await;
+        Ok(events::Content {
+            hash: disk::hash(&self.disk.writer.files.borrow()[self.path]),
+            stat: self.disk.stat_for(self.path),
+        })
+    }
+}
+impl Device {
+    pub(crate) async fn notify(&self, path: &str, change: Change) {
+        self.queue_event(path, change).await.unwrap();
+    }
+    async fn observe_change(&self, path: &str, change: Change) -> Result<events::Outcome> {
+        let version = self.engine.core.file_version();
+        self.observe_checked(path, change, &|| version.check_host(&self, "local work"))
+            .await
+    }
+    async fn observe_checked(
+        &self,
+        path: &str,
+        change: Change,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<events::Outcome> {
+        let disk = self.disk();
+        events::observe(
+            self.engine.coordinator().unwrap(),
+            Owners(self.vault.as_ref()),
+            Watch { disk, path },
+            path.into(),
+            change,
+            events::Observation {
+                local_only: false,
+                gate: &disk.gate,
+                check,
+            },
+        )
+        .await
+    }
+    pub(super) fn queue_event(
+        &self,
+        path: &str,
+        change: Change,
+    ) -> impl Future<Output = Result<&'static str>> {
+        crate::operations::events::submit(self, Incoming(path.into(), change)).unwrap()
+    }
+}
+
+struct Incoming(String, Change);
+impl dispatch::Source for Incoming {
+    type Error = String;
+    type File = ();
+    fn kind(&self) -> Result<dispatch::Kind> {
+        use dispatch::Kind;
+        Ok(match self.1 {
+            Change::Create => Kind::Create,
+            Change::Modify => Kind::Modify,
+            Change::Delete => Kind::Delete,
+            Change::Rename { .. } => Kind::Rename,
+        })
+    }
+    fn current(&self) -> Result<bool> {
+        Ok(true)
+    }
+    fn path(&self) -> Result<String> {
+        Ok(self.0.clone())
+    }
+    fn file(&self) {}
+    fn rename(&self) -> Result<dispatch::Rename<()>> {
+        let Change::Rename {
+            old_path,
+            from_included,
+            has_file,
+        } = &self.1
+        else {
+            unreachable!()
+        };
+        Ok(dispatch::Rename {
+            old_path: old_path.clone(),
+            from_included: *from_included,
+            file: has_file.then_some(()),
+        })
+    }
+    async fn inspect(&self) -> Result<dispatch::Inspection<()>> {
+        unreachable!("typed file events need no inspection")
+    }
+}
+impl crate::operations::events::EventHost for &Device {
+    type File = ();
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        _: Option<()>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<events::Outcome> {
+        self.observe_checked(&path, change, check).await
+    }
+    fn record(&self, _: &crate::operations::events::QueuedEvent<'_>) -> Result<()> {
+        Ok(())
+    }
+    fn notify(&self) -> Result<()> {
+        self.engine.core.scheduler.notify_local(*self)
+    }
+}
+
+#[test]
+fn delete_waits_for_rename_to_assign_the_destination_owner() {
+    async {
+        let (a, b) = pair();
+        a.edit("note.md", "base").await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id("note.md").await;
+        b.disk().writer.files.borrow_mut().remove("note.md");
+        b.disk().put("renamed.md", "base");
+        b.disk().event_commit.close();
+        // Bypass the serial event queue to test the coordinator's path locks directly.
+        let mut rename = Box::pin(b.observe_change(
+            "renamed.md",
+            Change::Rename {
+                old_path: "note.md".into(),
+                from_included: true,
+                has_file: true,
+            },
+        ));
+        assert!(rename.as_mut().now_or_never().is_none());
+        b.disk().writer.files.borrow_mut().remove("renamed.md");
+        let mut delete = Box::pin(b.observe_change("renamed.md", Change::Delete));
+        assert!(delete.as_mut().now_or_never().is_none());
+        b.disk().event_commit.open();
+        rename.await.unwrap();
+        delete.await.unwrap();
+        let state = b.disk().state(&id);
+        assert_eq!(state["local"]["deleted"], true);
+        assert!(state["local"]["path"].is_null());
+        assert_eq!(state["dirty"]["op"], "delete");
+        assert_eq!(state["dirty"]["baseRevision"], 1);
+        let pending: mutation::Pending = serde_json::from_value(state["dirty"].clone()).unwrap();
+        assert_eq!(b.disk().decrypt(&pending).await.unwrap(), "renamed.md");
+        assert_eq!(b.vault.mutations().await.unwrap().len(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn flush_waits_for_the_watcher_transaction() {
+    async {
+        let (a, _) = pair();
+        a.disk().put("note.md", "new");
+        a.disk().event_commit.close();
+        let mut edit = Box::pin(a.queue_event("note.md", Change::Create));
+        assert!(edit.as_mut().now_or_never().is_none());
+        assert!(a.engine.core.scheduler.local.busy());
+        let mut flush = Box::pin(a.engine.core.scheduler.flush_and_wait(&a));
+        assert!(flush.as_mut().now_or_never().is_none());
+        a.disk().event_commit.open();
+        assert_eq!(edit.await.unwrap(), "queued");
+        flush.await.unwrap();
+        assert!(!a.engine.core.scheduler.local.busy());
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
+    use operations::LocalHost;
+    for reattach in [false, true] {
+        async {
+            let (a, b) = pair();
+            a.disk().put("note.md", "old");
+            a.disk().scan_read.close();
+            let mut scan = Box::pin((&a).queue_scan().unwrap());
+            assert!(scan.as_mut().now_or_never().is_none());
+            a.touch();
+            a.disk().put("note.md", "new");
+            let mut edit = Box::pin(a.queue_event("note.md", Change::Modify));
+            assert!(edit.as_mut().now_or_never().is_none());
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            if reattach {
+                let store = a.engine.detach_store().unwrap();
+                a.engine.set_store(store, Default::default());
+            }
+            a.disk().scan_read.open();
+            if reattach {
+                assert!(scan.await.is_err());
+                assert!(edit.await.unwrap_err().contains("store changed"));
+                assert!(a.vault.mutations().await.unwrap().is_empty());
+                (&a).queue_scan().unwrap().await.unwrap();
+            } else {
+                scan.await.unwrap();
+                assert_eq!(edit.await.unwrap(), "queued");
+            }
+            let id = a.entry_id("note.md").await;
+            assert_eq!(a.disk().state(&id)["dirty"]["hash"], disk::hash(b"new"));
+            assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("note.md").as_deref(), Some("new"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn binary_creation_and_deletion_round_trip_through_encrypted_watcher_mutations() {
+    crate::test_support::run_ready(async {
+        let (a, mut b) = pair();
+        let path = "Attachments/image.bin";
+        let bytes = vec![137, 80, 78, 71, 13, 10, 26, 10, 0, 255];
+        let hash = disk::hash(&bytes);
+        a.disk()
+            .writer
+            .files
+            .borrow_mut()
+            .insert(path.into(), bytes.clone());
+        a.notify(path, Change::Create).await;
+        let id = a.entry_id(path).await;
+        let state = a.disk().state(&id);
+        assert_eq!(state["local"]["hash"], hash);
+        assert_eq!(state["dirty"]["hash"], hash);
+        assert!(state["dirty"]["blobId"].is_string());
+        let pending = a.vault.dirty(&id).await.unwrap().unwrap();
+        let metadata = a.vault.pending_metadata(&pending).await.unwrap();
+        assert_eq!(metadata.path, path);
+        assert_eq!(metadata.hash, Some(hash.clone()));
+        assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.cursor(), 1);
+        assert_eq!(b.disk().writer.files.borrow()[path], bytes);
+        assert_eq!(b.disk().state(&id)["remote"]["hash"], hash);
+
+        b.disk().writer.files.borrow_mut().remove(path);
+        b.notify(path, Change::Delete).await;
+        let state = b.disk().state(&id);
+        assert_eq!(state["local"]["deleted"], true);
+        assert_eq!(state["dirty"]["op"], "delete");
+        assert_eq!(state["dirty"]["baseRevision"], 1);
+        assert!(state["dirty"]["mutationId"].is_string());
+        for key in ["path", "blobId", "hash", "localMtime", "localSize"] {
+            assert_eq!(state["local"].get(key), Some(&Value::Null));
+        }
+        b.restart();
+        let pending = b.vault.dirty(&id).await.unwrap().unwrap();
+        let metadata = b.vault.pending_metadata(&pending).await.unwrap();
+        assert_eq!(metadata.path, path);
+        assert_eq!(metadata.hash, None);
+        b.push().await.unwrap();
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert!(!a.disk().writer.files.borrow().contains_key(path));
+        assert_eq!(a.disk().state(&id)["remote"]["deleted"], true);
+        assert_eq!(a.cursor(), 2);
+    });
+}
+
+#[test]
+fn remote_write_ignores_its_echo_but_the_next_edit_reaches_the_other_device() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let path = "note.md";
+        a.publish(path, "remote").await;
+        b.disk().installed.close();
+        let mut pull = Box::pin(b.pull(PullMode::Scheduled));
+        assert!(pull.as_mut().now_or_never().is_none());
+        assert_eq!(b.disk().text(path).as_deref(), Some("remote"));
+        // The observer sees suppression immediately. Dispatch also waits for journal recovery.
+        assert!(matches!(
+            b.observe_change(path, Change::Modify).await.unwrap(),
+            events::Outcome::Skipped("ignored")
+        ));
+        let mut echo = Box::pin(b.queue_event(path, Change::Modify));
+        assert!(echo.as_mut().now_or_never().is_none());
+        b.disk().installed.open();
+        let (pulled, observed) = futures_util::future::join(pull, echo).await;
+        pulled.unwrap();
+        assert_eq!(observed.unwrap(), "ignored");
+        assert!(b.vault.mutations().await.unwrap().is_empty());
+        let id = b.entry_id(path).await;
+        b.touch();
+        b.disk().put(path, "local");
+        assert_eq!(b.queue_event(path, Change::Modify).await.unwrap(), "queued");
+        assert_eq!(b.disk().state(&id)["dirty"]["baseRevision"], 1);
+        assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.entry_id(path).await, id);
+        assert_eq!(a.disk().text(path).as_deref(), Some("local"));
+    });
+}
+
+#[test]
+fn stale_watcher_writes_leave_the_previous_base_for_the_next_scan() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stage {
+        Read,
+        Edit,
+        Rename,
+        Delete,
+    }
+    for reattach in [false, true] {
+        for stage in [Stage::Read, Stage::Edit, Stage::Rename, Stage::Delete] {
+            crate::test_support::run_ready(async {
+                let (a, b) = pair();
+                a.publish("note.md", "original").await;
+                b.pull(PullMode::Scheduled).await.unwrap();
+                let id = a.entry_id("note.md").await;
+                let before = a.disk().state(&id);
+                a.touch();
+                let (path, change) = match stage {
+                    Stage::Read | Stage::Edit => {
+                        a.disk().put("note.md", "edited");
+                        ("note.md", Change::Modify)
+                    }
+                    Stage::Rename => {
+                        a.disk().writer.files.borrow_mut().remove("note.md");
+                        a.disk().put("moved.md", "original");
+                        (
+                            "moved.md",
+                            Change::Rename {
+                                old_path: "note.md".into(),
+                                from_included: true,
+                                has_file: true,
+                            },
+                        )
+                    }
+                    Stage::Delete => {
+                        a.disk().writer.files.borrow_mut().remove("note.md");
+                        ("note.md", Change::Delete)
+                    }
+                };
+                let gate = if matches!(stage, Stage::Read) {
+                    &a.disk().event_read
+                } else {
+                    &a.disk().event_encrypt
+                };
+                gate.close();
+                let mut edit = Box::pin(a.queue_event(path, change));
+                assert!(edit.as_mut().now_or_never().is_none(), "{stage:?}");
+                let error = invalidate(&a, reattach);
+                gate.open();
+                assert_eq!(edit.await.unwrap_err(), error, "{stage:?}");
+                assert_eq!(a.disk().state(&id), before);
+                (&a).scan().await.unwrap();
+                assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+                b.pull(PullMode::Scheduled).await.unwrap();
+                assert_eq!(b.disk().text("note.md"), a.disk().text("note.md"));
+                assert_eq!(b.disk().text("moved.md"), a.disk().text("moved.md"));
+                assert_eq!(b.disk().state(&id)["remote"]["revision"], 2);
+                assert!(b.copies().is_empty());
+            });
+        }
+    }
+}

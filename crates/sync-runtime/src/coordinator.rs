@@ -1,0 +1,342 @@
+//! One coordinator per store. Queue all keys together so overlapping renames
+//! cannot deadlock. Never hold a RefCell borrow across a wake or host call.
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    future::poll_fn,
+    rc::{Rc, Weak},
+    task::{Poll, Waker},
+};
+
+/// A borrowed validity check tied to the operation that admitted the work.
+pub type Check<'a, E> = &'a dyn Fn(&str) -> Result<(), E>;
+
+#[derive(Default, Clone)]
+pub struct Resources {
+    pub entries: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Connection,
+    Entry(String),
+    Path(String),
+}
+impl Resources {
+    fn keys(&self) -> HashSet<Key> {
+        self.entries
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .map(Key::Entry)
+            .chain(
+                self.paths
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .map(Key::Path),
+            )
+            .collect()
+    }
+}
+
+type Waiter = Rc<RefCell<Option<Waker>>>;
+#[derive(Default)]
+struct State {
+    queues: HashMap<Key, VecDeque<Waiter>>,
+    active: HashSet<Key>,
+    pending: Vec<Weak<HashSet<Key>>>,
+    watches: Vec<Weak<RefCell<HashSet<Key>>>>,
+}
+
+/// Keys must identify a store without retaining it. Only attached runtimes and
+/// outstanding operations keep the queues alive, including across reattachment.
+pub struct Coordinators<K>(Vec<(K, Weak<RefCell<State>>)>);
+
+impl<K> Default for Coordinators<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: PartialEq> Coordinators<K> {
+    pub fn for_store(&mut self, key: K) -> Coordinator {
+        self.0.retain(|(_, state)| state.strong_count() != 0);
+        if let Some(state) = self
+            .0
+            .iter()
+            .find(|(id, _)| *id == key)
+            .and_then(|(_, state)| state.upgrade())
+        {
+            return Coordinator(state);
+        }
+        let coordinator = Coordinator::default();
+        self.0.push((key, Rc::downgrade(&coordinator.0)));
+        coordinator
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Coordinator(Rc<RefCell<State>>);
+
+impl Coordinator {
+    pub(crate) fn same_store(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub struct Watch {
+    coordinator: Coordinator,
+    changed: Rc<RefCell<HashSet<Key>>>,
+}
+
+impl Watch {
+    pub fn request(&self, resources: Resources) -> Request {
+        self.coordinator.request(resources, Some(self))
+    }
+
+    // Dispatch cannot wait under a lock across network I/O. A local writer
+    // may still be discovering owners when the last delete check runs.
+    pub fn can_dispatch(&self, resources: &Resources) -> bool {
+        let keys = resources.keys();
+        let state = self.coordinator.0.borrow();
+        self.changed.borrow().is_disjoint(&keys)
+            && keys.iter().all(|k| !state.queues.contains_key(k))
+            && state
+                .pending
+                .iter()
+                .filter_map(Weak::upgrade)
+                .all(|p| p.is_disjoint(&keys))
+    }
+
+    pub fn current(&self, resources: &Resources) -> bool {
+        self.changed.borrow().is_disjoint(&resources.keys())
+    }
+
+    pub async fn acquire(&self, resources: &Resources) -> Option<Guard> {
+        self.coordinator.acquire(resources, &[self]).await
+    }
+}
+
+// Dropping a waiting future must unlink its ticket too, without allowing
+// later writers to bypass an earlier writer on another key.
+#[must_use]
+pub struct Guard {
+    coordinator: Coordinator,
+    keys: HashSet<Key>,
+    ticket: Waiter,
+    active: bool,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let mut wake = vec![];
+        {
+            let mut state = self.coordinator.0.borrow_mut();
+            for key in &self.keys {
+                if self.active {
+                    state.active.remove(key);
+                }
+                let queue = state.queues.get_mut(key).unwrap();
+                if Rc::ptr_eq(&queue[0], &self.ticket) {
+                    queue.pop_front();
+                    if let Some(next) = queue.front() {
+                        if let Some(waker) = next.borrow_mut().take() {
+                            wake.push(waker);
+                        }
+                    } else {
+                        state.queues.remove(key);
+                    }
+                } else {
+                    queue.retain(|t| !Rc::ptr_eq(t, &self.ticket));
+                }
+            }
+        }
+        for waker in wake {
+            waker.wake();
+        }
+    }
+}
+
+impl Coordinator {
+    pub fn watch(&self) -> Watch {
+        let mut state = self.0.borrow_mut();
+        let changed = Rc::new(RefCell::new(state.active.clone()));
+        state.watches.retain(|w| w.strong_count() != 0);
+        state.watches.push(Rc::downgrade(&changed));
+        Watch {
+            coordinator: self.clone(),
+            changed,
+        }
+    }
+
+    // Reserve before returning the future so two opens keep their call order.
+    // Connection binding is independent of file locks and path watches.
+    pub(crate) fn binding(&self) -> impl Future<Output = Guard> + use<> {
+        self.enqueue(HashSet::from([Key::Connection]))
+    }
+
+    // Called while holding the binding at the front of this queue.
+    pub(crate) fn has_waiting_binding(&self) -> bool {
+        self.0
+            .borrow()
+            .queues
+            .get(&Key::Connection)
+            .is_some_and(|queue| queue.len() > 1)
+    }
+
+    fn enqueue(&self, keys: HashSet<Key>) -> impl Future<Output = Guard> + use<> {
+        let guard = Guard {
+            coordinator: self.clone(),
+            keys,
+            ticket: Default::default(),
+            active: false,
+        };
+        {
+            let mut state = self.0.borrow_mut();
+            for key in &guard.keys {
+                state
+                    .queues
+                    .entry(key.clone())
+                    .or_default()
+                    .push_back(guard.ticket.clone());
+            }
+        }
+        async move {
+            poll_fn(|cx| {
+                let state = guard.coordinator.0.borrow();
+                if guard
+                    .keys
+                    .iter()
+                    .all(|k| Rc::ptr_eq(&state.queues[k][0], &guard.ticket))
+                {
+                    Poll::Ready(())
+                } else {
+                    *guard.ticket.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            guard
+        }
+    }
+
+    pub async fn acquire(&self, resources: &Resources, watches: &[&Watch]) -> Option<Guard> {
+        let mut guard = self.enqueue(resources.keys()).await;
+        if watches.iter().any(|w| {
+            !Rc::ptr_eq(&self.0, &w.coordinator.0) || !w.changed.borrow().is_disjoint(&guard.keys)
+        }) {
+            return None;
+        }
+        let mut state = self.0.borrow_mut();
+        state.active.extend(guard.keys.iter().cloned());
+        for changed in state.watches.iter().filter_map(Weak::upgrade) {
+            changed.borrow_mut().extend(guard.keys.iter().cloned());
+        }
+        guard.active = true;
+        Some(guard)
+    }
+
+    // Register synchronously, before the executor schedules the first lookup.
+    pub fn request(&self, resources: Resources, prepared: Option<&Watch>) -> Request {
+        let keys = Rc::new(resources.keys());
+        let mut state = self.0.borrow_mut();
+        state.pending.retain(|p| p.strong_count() != 0);
+        state.pending.push(Rc::downgrade(&keys));
+        Request {
+            coordinator: self.clone(),
+            resources,
+            prepared: prepared.cloned(),
+            _keys: keys,
+        }
+    }
+}
+
+#[must_use]
+pub struct Request {
+    coordinator: Coordinator,
+    resources: Resources,
+    prepared: Option<Watch>,
+    _keys: Rc<HashSet<Key>>,
+}
+
+impl Request {
+    /// Only discovery can be repeated. Return the guard before any partial write.
+    pub async fn resolve<S: Store>(self, store: &S) -> Result<Guard, S::Error> {
+        let prepared = self.prepared.as_ref();
+        let mut remaining = RETRIES;
+        loop {
+            let discovery = self.coordinator.watch();
+            let resources = match discover(store, &self.resources).await {
+                Ok(r) => r,
+                Err(e) if remaining > 0 && store.changed(&e) => {
+                    remaining -= 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let mut watches = vec![&discovery];
+            watches.extend(prepared);
+            if let Some(guard) = self.coordinator.acquire(&resources, &watches).await {
+                return Ok(guard);
+            }
+            if remaining == 0 || prepared.is_some_and(|w| !w.current(&resources)) {
+                return Err(store.stale());
+            }
+            remaining -= 1;
+        }
+    }
+}
+
+#[allow(async_fn_in_trait)]
+pub trait Store {
+    type Error;
+    async fn owner(&self, path: &str) -> Result<Option<String>, Self::Error>;
+    async fn path(&self, entry: &str) -> Result<Option<String>, Self::Error>;
+    fn stale(&self) -> Self::Error;
+    fn changed(&self, error: &Self::Error) -> bool;
+}
+
+async fn discover<S: Store>(store: &S, requested: &Resources) -> Result<Resources, S::Error> {
+    let mut entries = requested.entries.clone();
+    let mut paths = requested.paths.clone();
+    let mut seen = HashSet::new();
+    for path in &requested.paths {
+        if !path.is_empty()
+            && seen.insert(path)
+            && let Some(id) = store.owner(path).await?
+        {
+            entries.push(id);
+        }
+    }
+    let mut seen = HashSet::new();
+    for id in &entries {
+        if !id.is_empty()
+            && seen.insert(id)
+            && let Some(path) = store.path(id).await?
+        {
+            paths.push(path);
+        }
+    }
+    Ok(Resources { entries, paths })
+}
+
+const RETRIES: usize = 2;
+
+pub async fn retry<T, E>(
+    mut work: impl AsyncFnMut() -> Result<T, E>,
+    changed: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    let mut remaining = RETRIES;
+    loop {
+        match work().await {
+            Err(e) if remaining > 0 && changed(&e) => remaining -= 1,
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

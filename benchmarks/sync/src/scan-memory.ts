@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SyncContentRuntime } from "@synch/sync-runtime/core";
+import { SyncContentRuntime } from "@synch/sync-runtime/content";
 
 // Run one size per process so allocations from an earlier scan cannot affect the baseline.
 const size = Number(process.argv[2]);

@@ -1,0 +1,119 @@
+use super::{EventFile, Io};
+use crate::rules::path as valid_path;
+use crate::scheduler::Run;
+use js_sys::{Error, Function, Promise};
+use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
+use sync_runtime::local::events::{Change, Outcome};
+use sync_runtime::operations::events::{EventHost, QueuedEvent, submit};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::future_to_promise;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(method, catch, js_name=openEvent)]
+    fn open_event(this: &crate::platform::Vault, file: JsValue) -> Result<EventFile, JsValue>;
+
+    pub type Event;
+    #[wasm_bindgen(method, getter)]
+    fn operation(this: &Event) -> String;
+    #[wasm_bindgen(method, getter, js_name=path)]
+    fn event_path(this: &Event) -> js_sys::JsString;
+    #[wasm_bindgen(method, getter, js_name=oldPath)]
+    fn old_path(this: &Event) -> js_sys::JsString;
+    #[wasm_bindgen(method, getter, js_name=fromIncluded)]
+    fn from_included(this: &Event) -> bool;
+    #[wasm_bindgen(method, getter)]
+    fn file(this: &Event) -> JsValue;
+    #[wasm_bindgen(method, catch)]
+    async fn inspect(this: &Event) -> Result<JsValue, JsValue>;
+
+}
+
+struct Incoming {
+    event: Event,
+    current: Option<Function>,
+}
+
+impl Source for Incoming {
+    type Error = JsValue;
+    type File = JsValue;
+
+    fn kind(&self) -> Result<Kind, JsValue> {
+        Ok(match self.event.operation().as_str() {
+            "create" => Kind::Create,
+            "modify" => Kind::Modify,
+            "delete" => Kind::Delete,
+            "rename" => Kind::Rename,
+            "watch" => Kind::Watch,
+            _ => return Err(Error::new("Invalid local change event").into()),
+        })
+    }
+    fn current(&self) -> Result<bool, JsValue> {
+        match &self.current {
+            Some(check) => Ok(check.call0(&JsValue::UNDEFINED)?.is_truthy()),
+            None => Ok(true),
+        }
+    }
+    fn path(&self) -> Result<String, JsValue> {
+        valid_path(&self.event.event_path())
+    }
+    fn file(&self) -> JsValue {
+        self.event.file()
+    }
+    fn rename(&self) -> Result<Rename<JsValue>, JsValue> {
+        let file = self.event.file();
+        Ok(Rename {
+            old_path: valid_path(&self.event.old_path())?,
+            from_included: self.event.from_included(),
+            file: file.is_object().then_some(file),
+        })
+    }
+    async fn inspect(&self) -> Result<Inspection<JsValue>, JsValue> {
+        let file = self.event.inspect().await?;
+        Ok(if file.is_null() {
+            Inspection::Ignore
+        } else if file.as_string().as_deref() == Some("missing") {
+            Inspection::Missing
+        } else {
+            Inspection::File(file)
+        })
+    }
+}
+
+impl EventHost for Run {
+    type File = JsValue;
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        file: Option<JsValue>,
+        check: &dyn Fn() -> Result<(), JsValue>,
+    ) -> Result<Outcome, JsValue> {
+        self.engine
+            .observe(path, change, check, |store| {
+                let source = &self.vault;
+                Ok((
+                    self.io.owners(&store),
+                    Io::new(source.clone().into(), store.into(), &self.live.budget)
+                        .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
+                    source.check_hidden(),
+                ))
+            })
+            .await
+    }
+    fn record(&self, event: &QueuedEvent<'_>) -> Result<(), JsValue> {
+        self.app.record(event)
+    }
+    fn notify(&self) -> Result<(), JsValue> {
+        self.notify_local()
+    }
+}
+
+impl Run {
+    pub(crate) fn handle_local_change(self, event: Event, current: Option<Function>) -> Promise {
+        match submit(self, Incoming { event, current }) {
+            Ok(work) => future_to_promise(async move { work.await.map(JsValue::from) }),
+            Err(error) => Promise::reject(&error),
+        }
+    }
+}

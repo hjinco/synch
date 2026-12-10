@@ -42,9 +42,25 @@ drafts are welcome when sharing an approach or getting early feedback.
 
 Thanks for helping make Synch better.
 
+## Build the sync runtime
+
+Install rustup. The repository pins Rust and the Wasm target in
+`rust-toolchain.toml`. From the workspace root, run:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+pnpm install --frozen-lockfile
+pnpm build:wasm
+```
+
+The CLI and plugin build and dev commands regenerate Wasm automatically.
+Before running tests, type checks or benchmarks directly, run `pnpm build:wasm`
+after cloning, switching revisions or changing Rust. Restart a running dev
+server after Rust changes. API-only development does not require Rust.
+
 ## Prepare the Obsidian release source
 
-Use Node 24, the pnpm version in `package.json`, Git and tar.
+Install the Rust tools above. Use Node 24, the pnpm version in `package.json`, Git and tar.
 Run these commands from the monorepo root after committing the changes you
 want to review. Both commands read the source at `HEAD`. Local edits, ignored
 files and the plugin's local `.env` stay out of the export.
@@ -71,7 +87,7 @@ used for that release. The export records this value and the source commit in
 
 ### Build an exported copy
 
-From the exported root, run the following commands.
+Install rustup and wasm-bindgen-cli as described above. From the exported root, run the following commands.
 
 ```sh
 pnpm install --frozen-lockfile

@@ -1,0 +1,340 @@
+use super::*;
+use futures_util::FutureExt;
+use std::{cell::Cell, pin::pin, rc::Weak};
+
+#[derive(Default)]
+struct Trace {
+    events: RefCell<Vec<&'static str>>,
+    immediate: Cell<bool>,
+    expire_on_arm: Cell<bool>,
+    fail_cancel: Cell<bool>,
+}
+impl Trace {
+    fn record(&self, event: &'static str) {
+        self.events.borrow_mut().push(event);
+    }
+}
+
+struct Socket {
+    channel: Weak<Channel<Socket>>,
+    trace: Rc<Trace>,
+}
+
+fn setup() -> (Rc<Channel<Socket>>, Rc<Trace>) {
+    let trace = Rc::new(Trace::default());
+    let channel = Rc::new_cyclic(|weak| {
+        Channel::new(
+            Socket {
+                channel: weak.clone(),
+                trace: trace.clone(),
+            },
+            (),
+        )
+    });
+    (channel, trace)
+}
+
+impl Host for Socket {
+    type Error = String;
+    type Errors = ();
+    type Body = Value;
+    type Cancel = Rc<Trace>;
+
+    fn connection(_: &(), message: &str) -> String {
+        message.into()
+    }
+    fn fault(_: &(), fault: Fault) -> String {
+        format!("{fault:?}")
+    }
+    fn start(&self) -> Result<(), String> {
+        self.trace.record("start");
+        Ok(())
+    }
+    fn detach(&self) {
+        self.trace.record("detach");
+    }
+    fn disconnect(&self) {
+        self.trace.record("disconnect");
+    }
+    fn deadline(&self, ticket: &Ticket, _: bool) -> Result<Option<Rc<Trace>>, String> {
+        self.trace.record("arm");
+        if self.trace.expire_on_arm.get() {
+            self.channel
+                .upgrade()
+                .unwrap()
+                .timeout(&ticket.id, ticket.serial)?;
+        }
+        Ok(Some(self.trace.clone()))
+    }
+    fn cancel(trace: Rc<Trace>) -> Result<(), String> {
+        trace.record("cancel");
+        if trace.fail_cancel.take() {
+            return Err("cancel failed".into());
+        }
+        Ok(())
+    }
+    fn send(&self, request: Request, id: &str, _: &Value) -> Result<(), String> {
+        self.trace.record("send");
+        if self.trace.immediate.get() {
+            let frames = super::super::tests::frames();
+            let body = &frames["helloAck"];
+            self.channel.upgrade().unwrap().receive(
+                request.contract().expect,
+                Some(id),
+                body,
+                || body.clone(),
+            )?;
+        }
+        Ok(())
+    }
+    fn output(_: Request, body: &Value) -> Result<Value, String> {
+        Ok(body.clone())
+    }
+    fn subscribe(&self, _: &Value) -> Result<(), String> {
+        unreachable!()
+    }
+    fn notify(&self, event: Notification) -> Result<(), String> {
+        assert!(matches!(event, Notification::Policy(..)));
+        self.trace.record("policy");
+        Ok(())
+    }
+    fn error(&self, _: &String) -> Result<(), String> {
+        self.trace.record("error");
+        Ok(())
+    }
+    fn closed(&self, _: u16, _: &str, _: Option<&String>) -> Result<(), String> {
+        self.trace.record("closed");
+        Ok(())
+    }
+}
+
+#[test]
+fn synchronous_hello_sets_session_state_before_start() {
+    let (channel, trace) = setup();
+    trace.immediate.set(true);
+    assert_eq!(
+        channel.open(async { Ok(None) }, Value::Null).now_or_never(),
+        Some(Ok(()))
+    );
+    assert_eq!(channel.cursor(), 6);
+    assert_eq!(channel.storage().storage_used_bytes, 24_300_000);
+    assert_eq!(*trace.events.borrow(), ["arm", "send", "cancel", "start"]);
+}
+
+#[test]
+fn close_settles_every_request_even_when_one_timer_fails() {
+    let (channel, trace) = setup();
+    let mut a = pin!(channel.request(Request::States, Value::Null));
+    let mut b = pin!(channel.request(Request::States, Value::Null));
+    assert!(a.as_mut().now_or_never().is_none());
+    assert!(b.as_mut().now_or_never().is_none());
+    trace.fail_cancel.set(true);
+    assert_eq!(channel.close(), Err("cancel failed".into()));
+    channel.close().unwrap();
+    assert_eq!(a.now_or_never(), Some(Err(channel.closed_error())));
+    assert_eq!(b.now_or_never(), Some(Err(channel.closed_error())));
+    assert_eq!(
+        *trace.events.borrow(),
+        [
+            "arm",
+            "send",
+            "arm",
+            "send",
+            "detach",
+            "cancel",
+            "cancel",
+            "disconnect"
+        ]
+    );
+}
+
+#[test]
+fn synchronous_timeout_cancels_late_timer_without_sending() {
+    let (channel, trace) = setup();
+    trace.expire_on_arm.set(true);
+    assert_eq!(
+        channel.request(Request::States, Value::Null).now_or_never(),
+        Some(Err("sync websocket request timed out".into()))
+    );
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "detach", "closed", "disconnect", "cancel"]
+    );
+}
+
+#[test]
+fn only_current_heartbeat_timeout_reports_and_disconnects() {
+    let (channel, trace) = setup();
+    channel.heartbeat(&Value::Null).unwrap();
+    channel.heartbeat(&Value::Null).unwrap();
+    channel
+        .receive(
+            "heartbeat_ack",
+            Some("heartbeat"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    channel.heartbeat(&Value::Null).unwrap();
+    channel.timeout("heartbeat", 1).unwrap();
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "arm", "send"]
+    );
+    trace.events.borrow_mut().clear();
+    channel.timeout("heartbeat", 2).unwrap();
+    channel.timeout("heartbeat", 2).unwrap();
+    assert_eq!(
+        *trace.events.borrow(),
+        ["detach", "cancel", "error", "closed", "disconnect"]
+    );
+}
+
+#[test]
+fn missing_hello_policy_disconnects_before_starting_heartbeat() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let mut ack = super::super::tests::frames()["helloAck"].take();
+    ack.as_object_mut().unwrap().remove("policy");
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    assert!(
+        opening
+            .now_or_never()
+            .unwrap()
+            .unwrap_err()
+            .contains("policy")
+    );
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "detach", "disconnect"]
+    );
+}
+
+#[test]
+fn mismatched_heartbeat_rejects_pending_requests_and_cancels_both_deadlines() {
+    let (channel, trace) = setup();
+    let mut pending = pin!(channel.request(Request::States, Value::Null));
+    assert!(pending.as_mut().now_or_never().is_none());
+    channel.heartbeat(&Value::Null).unwrap();
+    trace.events.borrow_mut().clear();
+    channel
+        .receive(
+            "entry_states_listed",
+            Some("heartbeat"),
+            &Value::Null,
+            || unreachable!(),
+        )
+        .unwrap();
+    assert!(pending.now_or_never().unwrap().is_err());
+    channel.close().unwrap();
+    assert_eq!(
+        *trace.events.borrow(),
+        [
+            "cancel",
+            "detach",
+            "cancel",
+            "error",
+            "closed",
+            "disconnect"
+        ]
+    );
+}
+
+#[test]
+fn disconnect_after_hello_before_open_resumes_never_starts_heartbeat() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let ack = super::super::tests::frames()["helloAck"].take();
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    channel.disconnected(1000, "").unwrap();
+    assert!(opening.now_or_never().unwrap().is_err());
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "detach", "closed"]
+    );
+}
+
+#[test]
+fn repair_closes_reject_open_and_pending_requests_with_the_same_fault() {
+    let reason = "sync paused for vault repair";
+    let fault = Socket::fault(
+        &(),
+        Fault::Server {
+            code: "sync_paused".into(),
+            message: crate::realtime::REPAIR_MESSAGE.into(),
+        },
+    );
+    for code in [1013, 4403] {
+        let (channel, trace) = setup();
+        let opening = channel.open(async { Ok(Some((code, reason.into()))) }, Value::Null);
+        assert_eq!(opening.now_or_never(), Some(Err(fault.clone())));
+        assert_eq!(*trace.events.borrow(), ["detach", "disconnect"]);
+
+        let (channel, trace) = setup();
+        trace.immediate.set(true);
+        assert_eq!(
+            channel.open(async { Ok(None) }, Value::Null).now_or_never(),
+            Some(Ok(()))
+        );
+        trace.immediate.set(false);
+        let mut pending = pin!(channel.request(Request::States, Value::Null));
+        assert!(pending.as_mut().now_or_never().is_none());
+        trace.events.borrow_mut().clear();
+        channel.disconnected(code, reason).unwrap();
+        assert_eq!(pending.now_or_never(), Some(Err(fault.clone())));
+        assert_eq!(
+            *trace.events.borrow(),
+            ["detach", "cancel", "error", "closed"]
+        );
+    }
+}
+
+#[test]
+fn policy_received_before_open_resumes_survives_session_start() {
+    let (channel, trace) = setup();
+    let mut opening = pin!(channel.open(async { Ok(None) }, Value::Null));
+    assert!(opening.as_mut().now_or_never().is_none());
+    let ack = super::super::tests::frames()["helloAck"].take();
+    channel
+        .receive("hello_ack", ack["requestId"].as_str(), &ack, || ack.clone())
+        .unwrap();
+    let update = serde_json::json!({
+        "policy": {"storageLimitBytes":60,"maxFileSizeBytes":20},
+        "storageStatus":{"storageUsedBytes":10,"storageLimitBytes":50}
+    });
+    channel
+        .receive("policy_updated", None, &update, || update.clone())
+        .unwrap();
+    assert_eq!(opening.now_or_never(), Some(Ok(())));
+    assert_eq!(channel.storage().storage_used_bytes, 10);
+    assert_eq!(channel.storage().storage_limit_bytes, 60);
+    assert_eq!(
+        *trace.events.borrow(),
+        ["arm", "send", "cancel", "policy", "start"]
+    );
+}
+
+#[test]
+fn request_timeout_rejects_all_waiters_and_ignores_late_deadlines() {
+    let (channel, trace) = setup();
+    let mut a = pin!(channel.request(Request::States, Value::Null));
+    let mut b = pin!(channel.request(Request::States, Value::Null));
+    assert!(a.as_mut().now_or_never().is_none());
+    assert!(b.as_mut().now_or_never().is_none());
+    trace.events.borrow_mut().clear();
+    channel.timeout("sync-request-1", 1).unwrap();
+    channel.timeout("sync-request-2", 2).unwrap();
+    for result in [a.now_or_never(), b.now_or_never()] {
+        assert_eq!(result, Some(Err("sync websocket request timed out".into())));
+    }
+    assert_eq!(
+        *trace.events.borrow(),
+        ["detach", "cancel", "cancel", "closed", "disconnect"]
+    );
+}

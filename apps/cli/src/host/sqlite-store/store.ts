@@ -3,48 +3,23 @@ import path from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 import {
-  type BlobRecord,
-  type EntryRecord,
-  matchesEntrySnapshot,
-  clearPendingMutation,
-  copyRemoteToBase,
-  createEmptyEntryRecord,
-  isPresent,
-  normalizeEntryRecord,
-  normalizePendingMutation,
-  toEntryRecord,
-  sortEntryRows,
+  EntryStore,
   toBlobRecord,
   toCachedBlobRow,
-  toCombinedEntryRow,
-  toDirtyEntryRecord,
-  toEntryStateRow,
-  toLocalEntryRow,
-  toPendingMutationRow,
-  toRemoteEntryRow,
-} from "@synch/sync-runtime/store/entry-record";
-
-import type {
-  PushEntryWrite,
-  CachedSyncBlobRow,
-  LocalSyncEntryRow,
-  MarkEntryDirtyOptions,
-  PendingMutationBlockedReason,
-  PendingMutationRow,
-  RemoteSyncEntryRow,
-  SyncConnection,
-  SyncEntryRow,
-  SyncEntryStateRow,
-  SyncProgressCounts,
-  SyncReconcileEntryState,
-  SyncReconcileEntryUpdate,
-  SyncStore,
-  JournalBlob,
-  PullWriteIntent,
-  TextMergeJournal,
+  type BlobRecord,
+  type CachedSyncBlobRow,
+  type EntryLookup,
+  type EntryReads,
+  type EntryRecord,
+  type JournalBlob,
+  type PullWriteIntent,
+  type SyncConnection,
+  type SyncProgressCounts,
+  type SyncStore,
+  type TextMergeJournal,
 } from "@synch/sync-runtime/store";
-import { SQLITE_STORE_SCHEMA } from "./schema";
 
+import { SQLITE_STORE_SCHEMA } from "./schema";
 
 const ENTRY_COLUMNS = [
   "entry_id",
@@ -95,14 +70,16 @@ const PUT_ENTRY_SQL = `INSERT INTO entries (${ENTRY_COLUMNS.join(", ")}) VALUES 
     .map((column) => `${column} = excluded.${column}`)
     .join(", ")}`;
 
-export class SqliteSyncStore implements SyncStore {
+export class SqliteSyncStore extends EntryStore implements SyncStore {
   private readonly statements = new Map<string, StatementSync>();
   private transactionDepth = 0;
 
   private constructor(
     private readonly db: DatabaseSync,
     private readonly localVaultId: string,
-  ) {}
+  ) {
+    super();
+  }
 
   static open(dbPath: string): SqliteSyncStore {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -172,152 +149,6 @@ export class SqliteSyncStore implements SyncStore {
     ).run(remoteVaultId, connection.lastPulledCursor);
   }
 
-  async ensureEntry(entryId: string): Promise<void> {
-    this.putEntry(this.getOrCreateEntryRecord(entryId));
-  }
-
-  async getRemoteStateById(entryId: string): Promise<RemoteSyncEntryRow | null> {
-    const row = this.getEntryRecord(entryId);
-    return row?.remoteKnown ? toRemoteEntryRow(row) : null;
-  }
-
-  async getRemoteStateByPath(path: string): Promise<RemoteSyncEntryRow | null> {
-    const row = this.getEntryRecordByColumn("remote_path_key", path);
-    return row?.remoteKnown ? toRemoteEntryRow(row) : null;
-  }
-
-  async listRemoteStates(): Promise<RemoteSyncEntryRow[]> {
-    return sortEntryRows(
-      this.listEntryRecords()
-        .filter((row) => row.remoteKnown)
-        .map(toRemoteEntryRow),
-    );
-  }
-
-  async applyRemoteState(entry: RemoteSyncEntryRow): Promise<void> {
-    const existing = this.getOrCreateEntryRecord(entry.entryId);
-    const updated: EntryRecord = {
-      ...existing,
-      remoteKnown: true,
-      remotePath: entry.path,
-      remoteRevision: entry.revision,
-      remoteBlobId: entry.blobId,
-      remoteHash: entry.hash,
-      remoteDeleted: entry.deleted,
-      remoteUpdatedAt: entry.updatedAt,
-    };
-
-    if (!existing.dirty) {
-      copyRemoteToBase(updated);
-    }
-
-    this.putEntry(updated);
-  }
-
-  async clearRemoteState(entryId: string): Promise<void> {
-    const existing = this.getEntryRecord(entryId);
-    if (!existing) {
-      return;
-    }
-
-    const updated: EntryRecord = {
-      ...existing,
-      remoteKnown: false,
-      remotePath: null,
-      remoteRevision: 0,
-      remoteBlobId: null,
-      remoteHash: null,
-      remoteDeleted: true,
-      remoteUpdatedAt: 0,
-    };
-    if (!updated.localKnown && !updated.dirty) {
-      this.deleteEntryRecord(entryId);
-      return;
-    }
-
-    this.putEntry(updated);
-  }
-
-  async getLocalStateById(entryId: string): Promise<LocalSyncEntryRow | null> {
-    const row = this.getEntryRecord(entryId);
-    return row?.localKnown ? toLocalEntryRow(row) : null;
-  }
-
-  async getLocalStateByPath(path: string): Promise<LocalSyncEntryRow | null> {
-    const row = this.getEntryRecordByColumn("local_path_key", path);
-    return row?.localKnown ? toLocalEntryRow(row) : null;
-  }
-
-  async listLocalStates(): Promise<LocalSyncEntryRow[]> {
-    return sortEntryRows(
-      this.listEntryRecords()
-        .filter((row) => row.localKnown)
-        .map(toLocalEntryRow),
-    );
-  }
-
-  async applyLocalState(entry: LocalSyncEntryRow): Promise<void> {
-    const existing = this.getOrCreateEntryRecord(entry.entryId);
-    this.putEntry({
-      ...existing,
-      localKnown: true,
-      localPath: entry.path,
-      localBlobId: entry.blobId,
-      localHash: entry.hash,
-      localDeleted: entry.deleted,
-      localUpdatedAt: entry.updatedAt,
-      localMtime: entry.localMtime,
-      localSize: entry.localSize,
-    });
-  }
-
-  async clearLocalState(entryId: string): Promise<void> {
-    const existing = this.getEntryRecord(entryId);
-    if (!existing) {
-      return;
-    }
-
-    const updated: EntryRecord = {
-      ...existing,
-      localKnown: false,
-      localPath: null,
-      localBlobId: null,
-      localHash: null,
-      localDeleted: true,
-      localUpdatedAt: 0,
-      localMtime: null,
-      localSize: null,
-    };
-    if (!updated.remoteKnown && !updated.dirty) {
-      this.deleteEntryRecord(entryId);
-      return;
-    }
-
-    this.putEntry(updated);
-  }
-
-  async getEntryById(entryId: string): Promise<SyncEntryRow | null> {
-    const row = this.getEntryRecord(entryId);
-    return row ? toCombinedEntryRow(row) : null;
-  }
-
-  async getEntryByPath(path: string): Promise<SyncEntryRow | null> {
-    return this.getEntryRowByPath(path);
-  }
-
-  async getEntryStateById(entryId: string): Promise<SyncEntryStateRow | null> {
-    const row = this.getEntryRecord(entryId);
-    return row ? toEntryStateRow(row) : null;
-  }
-
-  async listEntries(): Promise<SyncEntryRow[]> {
-    return sortEntryRows(
-      this.listEntryRecords()
-        .map(toCombinedEntryRow)
-        .filter((entry): entry is SyncEntryRow => !!entry),
-    );
-  }
-
   async countSyncProgress(): Promise<SyncProgressCounts> {
     const row = this.prepare(
       `SELECT
@@ -348,40 +179,6 @@ export class SqliteSyncStore implements SyncStore {
     };
   }
 
-  async getOrCreateEntryId(path: string): Promise<string> {
-    return this.getEntryRowByPath(path)?.entryId ?? crypto.randomUUID();
-  }
-
-  async upsertEntry(entry: SyncEntryRow, localPath = entry.path): Promise<void> {
-    this.putEntry({
-      ...createEmptyEntryRecord(entry.entryId),
-      remoteKnown: true,
-      remotePath: entry.path,
-      remoteRevision: entry.revision,
-      remoteBlobId: entry.blobId,
-      remoteHash: entry.hash,
-      remoteDeleted: entry.deleted,
-      remoteUpdatedAt: entry.updatedAt,
-      basePath: entry.path,
-      baseRevision: entry.revision,
-      baseBlobId: entry.blobId,
-      baseHash: entry.hash,
-      baseDeleted: entry.deleted,
-      localKnown: true,
-      localPath,
-      localBlobId: entry.blobId,
-      localHash: entry.hash,
-      localDeleted: entry.deleted,
-      localUpdatedAt: entry.updatedAt,
-      localMtime: entry.localMtime,
-      localSize: entry.localSize,
-    });
-  }
-
-  async deleteEntry(entryId: string): Promise<void> {
-    this.deleteEntryRecord(entryId);
-  }
-
   async getCursor(): Promise<number> {
     return this.readMetadata().lastPulledCursor;
   }
@@ -397,157 +194,6 @@ export class SqliteSyncStore implements SyncStore {
     ).run(cursor);
   }
 
-  async markEntryDirty(
-    mutation: PendingMutationRow,
-    options: MarkEntryDirtyOptions = {},
-  ): Promise<void> {
-    const normalized = normalizePendingMutation(mutation);
-    this.inTransaction(() => {
-      if (options.requireBaseBlob) {
-        this.assertRequiredBaseBlob(normalized);
-      }
-      const entry = this.getOrCreateEntryRecord(normalized.entryId);
-      this.putEntry(toDirtyEntryRecord(entry, normalized));
-    });
-  }
-
-  async replaceDirtyEntry(
-    mutation: PendingMutationRow,
-    options: MarkEntryDirtyOptions = {},
-  ): Promise<void> {
-    await this.markEntryDirty(mutation, options);
-  }
-
-  async getDirtyEntryMutation(entryId: string): Promise<PendingMutationRow | null> {
-    const row = this.getEntryRecord(entryId);
-    return row ? toPendingMutationRow(row) : null;
-  }
-
-  async listDirtyEntries(limit?: number, excludedEntryIds?: ReadonlySet<string>): Promise<PendingMutationRow[]> {
-    const excluded = [...(excludedEntryIds ?? [])];
-    const sql = `SELECT * FROM entries
-       WHERE pending_status = 'pending'${excluded.length ? ` AND entry_id NOT IN (${excluded.map(() => "?").join(",")})` : ""}
-       ORDER BY pending_created_at ASC, entry_id ASC${limit === undefined ? "" : " LIMIT ?"}`;
-    const parameters = limit === undefined ? excluded : [...excluded, limit];
-    const rows = this.prepare(sql).all(...parameters) as unknown as SqlEntryRow[];
-    return rows
-      .map((row) => toPendingMutationRow(fromSqlRow(row)))
-      .filter(isPresent);
-  }
-
-  async updateDirtyEntry(mutation: PendingMutationRow): Promise<void> {
-    await this.markEntryDirty(mutation);
-  }
-
-  async listBlockedDirtyEntriesByReason(
-    reason: PendingMutationBlockedReason,
-  ): Promise<PendingMutationRow[]> {
-    const rows = this.prepare(
-      "SELECT * FROM entries WHERE pending_status = 'blocked' AND pending_blocked_reason = ?",
-    ).all(reason) as unknown as SqlEntryRow[];
-    return rows
-      .map((row) => toPendingMutationRow(fromSqlRow(row)))
-      .filter(isPresent);
-  }
-
-  async unblockDirtyEntriesByReason(
-    reason: PendingMutationBlockedReason,
-  ): Promise<void> {
-    const rows = this.prepare(
-      "SELECT * FROM entries WHERE pending_status = 'blocked' AND pending_blocked_reason = ?",
-    ).all(reason) as unknown as SqlEntryRow[];
-    this.inTransaction(() => {
-      for (const row of rows) {
-        this.putEntry({
-          ...fromSqlRow(row),
-          pendingStatus: "pending",
-          pendingBlockedReason: null,
-          pendingBlockedEncryptedSizeBytes: null,
-          pendingBlockedMaxFileSizeBytes: null,
-        });
-      }
-    });
-  }
-
-  async clearDirtyEntryByMutationId(mutationId: string): Promise<void> {
-    const row = this.prepare(
-      "SELECT * FROM entries WHERE pending_mutation_id = ?",
-    ).get(mutationId) as SqlEntryRow | undefined;
-    if (!row) {
-      return;
-    }
-
-    this.putEntry(clearPendingMutation(fromSqlRow(row)));
-  }
-
-  async markEntryClean(entryId: string): Promise<void> {
-    const entry = this.getEntryRecord(entryId);
-    if (!entry) {
-      return;
-    }
-
-    this.putEntry(clearPendingMutation(entry));
-  }
-
-  async listReconcileEntryStates(): Promise<SyncReconcileEntryState[]> {
-    return this.listEntryRecords().map((row) => ({
-      entryId: row.entryId,
-      remote: row.remoteKnown ? toRemoteEntryRow(row) : null,
-      local: row.localKnown ? toLocalEntryRow(row) : null,
-      dirty: toPendingMutationRow(row),
-    }));
-  }
-
-  async applyReconcileEntryUpdates(
-    updates: SyncReconcileEntryUpdate[],
-  ): Promise<void> {
-    if (updates.length === 0) {
-      return;
-    }
-
-    this.inTransaction(() => {
-      for (const update of updates) {
-        if (update.deleteEntry) {
-          this.deleteEntryRecord(update.entryId);
-          continue;
-        }
-
-        let row =
-          this.getEntryRecord(update.entryId) ??
-          createEmptyEntryRecord(update.entryId);
-        if (update.dirty !== undefined) {
-          if (update.dirty === null) {
-            row = clearPendingMutation(row);
-          } else {
-            const mutation = normalizePendingMutation(update.dirty);
-            if (update.requireBaseBlob) {
-              this.assertRequiredBaseBlob(mutation);
-            }
-            row = toDirtyEntryRecord(row, mutation);
-          }
-        } else if (update.clearDirty) {
-          row = clearPendingMutation(row);
-        }
-
-        if (update.local) {
-          row = {
-            ...row,
-            localKnown: true,
-            localPath: update.local.path,
-            localBlobId: update.local.blobId,
-            localHash: update.local.hash,
-            localDeleted: update.local.deleted,
-            localUpdatedAt: update.local.updatedAt,
-            localMtime: update.local.localMtime,
-            localSize: update.local.localSize,
-          };
-        }
-
-        this.putEntry(row);
-      }
-    });
-  }
-
   async getBlob(blobId: string): Promise<CachedSyncBlobRow | null> {
     const record = this.getBlobRecord(blobId);
     return record ? toCachedBlobRow(record) : null;
@@ -555,27 +201,6 @@ export class SqliteSyncStore implements SyncStore {
 
   async putBlob(blob: CachedSyncBlobRow): Promise<void> {
     this.putBlobRecord(toBlobRecord(blob));
-  }
-
-  async readPushEntries(ids: string[]) {
-    return ids.map(id => {
-      const row = this.getEntryRecord(id);
-      return row ? toEntryStateRow(row) : null;
-    });
-  }
-
-  async commitPushEntries(writes: readonly PushEntryWrite[]): Promise<boolean> {
-    return this.inTransaction(() => {
-      for (const { expected, next } of writes) {
-        const row = this.getEntryRecord(next.entryId);
-        if (!matchesEntrySnapshot(row ? toEntryStateRow(row) : null, expected)) return false;
-      }
-      for (const { next, blob } of writes) {
-        this.putEntry(toEntryRecord(next));
-        if (blob) this.putBlobRecord(toBlobRecord(blob));
-      }
-      return true;
-    });
   }
 
   async close(): Promise<void> {
@@ -594,51 +219,8 @@ export class SqliteSyncStore implements SyncStore {
     };
   }
 
-  private getEntryRowByPath(path: string): SyncEntryRow | null {
-    const local = this.getEntryRecordByColumn("local_path_key", path);
-    if (local?.localKnown) {
-      return toCombinedEntryRow(local);
-    }
-
-    const remote = this.getEntryRecordByColumn("remote_path_key", path);
-    if (!remote?.remoteKnown) {
-      return null;
-    }
-
-    if (remote.localKnown && remote.localPath !== path) {
-      return null;
-    }
-    return toCombinedEntryRow(remote);
-  }
-
-  private getOrCreateEntryRecord(entryId: string): EntryRecord {
-    return this.getEntryRecord(entryId) ?? createEmptyEntryRecord(entryId);
-  }
-
-  private getEntryRecord(entryId: string): EntryRecord | null {
-    const row = this.prepare("SELECT * FROM entries WHERE entry_id = ?").get(
-      entryId,
-    ) as SqlEntryRow | undefined;
-    return row ? fromSqlRow(row) : null;
-  }
-
-  private getEntryRecordByColumn(
-    column: "remote_path_key" | "local_path_key",
-    value: string,
-  ): EntryRecord | null {
-    const row = this.prepare(`SELECT * FROM entries WHERE ${column} = ?`).get(
-      value,
-    ) as SqlEntryRow | undefined;
-    return row ? fromSqlRow(row) : null;
-  }
-
-  private listEntryRecords(): EntryRecord[] {
-    const rows = this.prepare("SELECT * FROM entries").all() as unknown as SqlEntryRow[];
-    return rows.map(fromSqlRow);
-  }
-
   private putEntry(entry: EntryRecord): void {
-    this.prepare(PUT_ENTRY_SQL).run(...toSqlValues(normalizeEntryRecord(entry)));
+    this.prepare(PUT_ENTRY_SQL).run(...toSqlValues(entry));
   }
 
   private deleteEntryRecord(entryId: string): void {
@@ -685,19 +267,6 @@ export class SqliteSyncStore implements SyncStore {
     );
   }
 
-  private assertRequiredBaseBlob(mutation: Required<PendingMutationRow>): void {
-    if (!mutation.baseBlobId || !mutation.baseHash) {
-      return;
-    }
-
-    const blob = this.getBlobRecord(mutation.baseBlobId);
-    if (!blob || blob.hash !== mutation.baseHash) {
-      throw new Error(
-        `Dirty entry ${mutation.entryId} requires cached base blob ${mutation.baseBlobId}.`,
-      );
-    }
-  }
-
   private inTransaction<T>(work: () => T): T {
     if (this.transactionDepth > 0) {
       return work();
@@ -725,6 +294,45 @@ export class SqliteSyncStore implements SyncStore {
     }
 
     return statement;
+  }
+
+  async readEntries(lookups: EntryLookup[]): Promise<EntryRecord[][]> {
+    return lookups.map((lookup) => this.lookup(lookup));
+  }
+
+  async transactEntries(reads: EntryReads, decide: Parameters<SyncStore["transactEntries"]>[1]): Promise<boolean> {
+    return this.inTransaction(() => {
+      const hash = this.prepare("SELECT hash FROM blobs WHERE blob_id = ?");
+      const writes = decide(
+        reads.entries.map((lookup) => this.lookup(lookup)),
+        reads.blobs.map((id) => (hash.get(id) as { hash: string | null } | undefined)?.hash ?? null),
+      );
+      if (!writes) return false;
+      for (const id of writes.remove) this.deleteEntryRecord(id);
+      for (const row of writes.put) this.putEntry(row);
+      for (const blob of writes.blobs) this.putBlobRecord(blob);
+      return true;
+    });
+  }
+
+  private lookup(lookup: EntryLookup): EntryRecord[] {
+    const rows = (sql: string, ...values: Array<string | number>) =>
+      (this.prepare(sql).all(...values) as unknown as SqlEntryRow[]).map(fromSqlRow);
+    if (lookup === "all") return rows("SELECT * FROM entries");
+    if ("id" in lookup) return rows("SELECT * FROM entries WHERE entry_id = ?", lookup.id);
+    if ("localPath" in lookup) return rows("SELECT * FROM entries WHERE local_path_key = ?", lookup.localPath);
+    if ("remotePath" in lookup) return rows("SELECT * FROM entries WHERE remote_path_key = ?", lookup.remotePath);
+    if ("mutationId" in lookup) {
+      return rows("SELECT * FROM entries WHERE pending_mutation_id = ? LIMIT 1", lookup.mutationId);
+    }
+    if ("blocked" in lookup) {
+      return rows("SELECT * FROM entries WHERE pending_status = 'blocked' AND pending_blocked_reason = ?", lookup.blocked);
+    }
+    const { limit, exclude } = lookup.pending;
+    const sql = `SELECT * FROM entries
+       WHERE pending_status = 'pending'${exclude.length ? ` AND entry_id NOT IN (${exclude.map(() => "?").join(",")})` : ""}
+       ORDER BY pending_created_at ASC, entry_id ASC${limit === null ? "" : " LIMIT ?"}`;
+    return rows(sql, ...exclude, ...(limit === null ? [] : [limit]));
   }
 }
 

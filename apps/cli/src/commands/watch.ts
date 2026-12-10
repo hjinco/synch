@@ -19,44 +19,12 @@ export async function runWatch(ctx: CliAppContext): Promise<number> {
     }
   };
 
-  let reconcilePromise: Promise<void> | null = null;
-  let reconcileRequested = false;
-  let stopping = false;
-  ctx.onReconcileRequested = () => {
-    if (stopping) {
-      return;
-    }
-    reconcileRequested = true;
-    if (reconcilePromise) {
-      return;
-    }
-    reconcilePromise = Promise.resolve().then(async () => {
-      try {
-        while (reconcileRequested && !stopping) {
-          reconcileRequested = false;
-          try {
-            await ctx.runtime.reconcileOnce();
-            // Removing a symlink can make remote-only files eligible again without
-            // queuing any local mutation. Wake the pull loop for those paths too.
-            if (!stopping) ctx.runtime.notifyLocalChange();
-          } catch (error) {
-            ctx.logger.error(`reconcile failed: ${describeError(error)}`);
-          }
-        }
-      } finally {
-        reconcilePromise = null;
-      }
-    });
-  };
+  ctx.onReconcileRequested = () => { void ctx.runtime.requestReconcile(); };
 
   const watchEnd = waitForWatchEnd(ctx);
   try {
     ctx.logger.log(`Watching ${ctx.vaultPath}`);
-    ctx.runtime.registerVaultEvents();
-    await ctx.runtime.reconcileOnce();
-    await ctx.runtime.waitForLocalMutationWork();
-    await ctx.runtime.startAutoSync();
-    await ctx.runtime.syncNow();
+    await ctx.runtime.startWatching();
     if (!watchEnd.isSettled()) {
       watchEnd.listenForShutdownSignals();
       ctx.logger.log("Watching for changes. Press Ctrl+C to stop.");
@@ -68,14 +36,12 @@ export async function runWatch(ctx: CliAppContext): Promise<number> {
     }
     return reportTerminalStop(ctx, result.reason);
   } finally {
-    stopping = true;
     ctx.onReconcileRequested = null;
     ctx.onSyncStatusChange = null;
     watchEnd.dispose();
     ctx.onSyncTerminalStop = null;
     ctx.changeSource.stop();
-    ctx.runtime.stopAutoSync();
-    await reconcilePromise;
+    await ctx.runtime.stopWatching();
   }
 }
 

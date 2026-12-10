@@ -10,6 +10,7 @@ import {
 } from "../test-stubs/obsidian";
 import { t } from "../i18n";
 
+import * as syncAdapter from "../adapters/sync-runtime";
 import { SyncController } from "./sync-controller";
 import { SYNCH_SETTINGS_KEY } from "../settings/schema";
 import {
@@ -44,13 +45,11 @@ describe("SynchPluginController sync enabled setting", () => {
 
   it("silently persists automatic sync off after a server pause and preserves the vault key", async () => {
     const plugin = await createConnectedPlugin({ syncEnabled: true });
+    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
     const controller = await startPluginController(plugin);
     const keyBefore = await readStoredRemoteVaultKeySecret(plugin);
     const noticesBefore = getNotices().length;
-    const runtime = (controller as unknown as {
-      syncController: { syncRuntime: { deps: { onSyncError(error: Error, phase: string): void } } };
-    }).syncController.syncRuntime;
-    runtime.deps.onSyncError(new ApiRequestError(503, "sync_paused", "paused"), "auto_sync");
+    create.mock.calls[0]![0].onSyncError(new ApiRequestError(503, "sync_paused", "paused"), "auto_sync");
     await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
     expect(controller.isSyncEnabled()).toBe(false);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(keyBefore);
@@ -209,18 +208,9 @@ describe("SynchPluginController sync enabled setting", () => {
     });
     const stopAutoSyncAndMarkPaused = vi.spyOn(controllerPrototype, "stopAutoSyncAndMarkPaused");
     const refreshUi = vi.fn();
+    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
     const controller = await startPluginController(plugin, { refreshUi });
-
-    const { syncRuntime } = (controller as unknown as {
-      syncController: {
-        syncRuntime: {
-          deps: {
-            onStorageQuotaExceeded: () => Promise<void>;
-          };
-        };
-      };
-    }).syncController;
-    await syncRuntime.deps.onStorageQuotaExceeded();
+    await create.mock.calls[0]![0].onStorageQuotaExceeded!();
 
     expect(stopAutoSyncAndMarkPaused).toHaveBeenCalledTimes(1);
     expect(refreshUi).toHaveBeenCalled();
@@ -238,24 +228,15 @@ describe("SynchPluginController sync enabled setting", () => {
     const plugin = createPluginWithSettings({
       syncEnabled: true,
     });
+    const create = vi.spyOn(syncAdapter, "createObsidianSyncRuntime");
     const controller = await startPluginController(plugin);
-
-    const syncController = (controller as unknown as {
-      syncController: {
-        syncRuntime: {
-          deps: {
-            onStorageQuotaExceeded: () => Promise<void>;
-          };
-        };
-        setSyncStatus: (status: "up_to_date") => void;
-      };
-    }).syncController;
-    await syncController.syncRuntime.deps.onStorageQuotaExceeded();
+    const callbacks = create.mock.calls[0]![0];
+    await callbacks.onStorageQuotaExceeded!();
 
     expect(plugin.savedData?.storageIssue).toBeUndefined();
     expect(controller.getStorageDisplayState()).toBe("needs_more_storage");
 
-    syncController.setSyncStatus("up_to_date");
+    callbacks.setSyncStatus("up_to_date");
 
     expect(controller.getStorageDisplayState()).toBe("normal");
   });

@@ -1,0 +1,894 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+};
+
+use crate::test_support::TestCrypto;
+use futures_util::FutureExt;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::{
+    coordinator::{self, Coordinator},
+    store::{Plan, Tables, fixture::Memory},
+};
+
+#[derive(Debug, PartialEq)]
+enum Error {
+    Stale,
+    Changed(Vec<String>),
+    Invalid(String),
+    Crypto(String),
+    Store(String),
+}
+
+type Journal = (Intent, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// An in-memory vault, journal table and entry store that logs each side effect.
+struct Fake {
+    cipher: crypto::Cipher<TestCrypto<Error>>,
+    tables: Memory,
+    files: RefCell<BTreeMap<String, Vec<u8>>>,
+    journals: RefCell<BTreeMap<String, Journal>>,
+    cached: RefCell<BTreeMap<String, Vec<u8>>>,
+    fail_replace: Cell<bool>,
+    reject_reservation: bool,
+    fail_remote: Cell<bool>,
+    fail_cleanup: Cell<bool>,
+    journal_saved: crate::test_support::Gate,
+    journal_reads: Cell<usize>,
+    log: RefCell<Vec<String>>,
+    ids: Cell<u32>,
+    /// Bytes the next write leaves behind before failing.
+    torn: RefCell<Option<Vec<u8>>>,
+    competing_create: RefCell<Option<Result<Vec<u8>, Error>>>,
+}
+
+impl Fake {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self {
+            cipher: crypto::Cipher::new(
+                TestCrypto(|e| Error::Crypto(e.to_string())),
+                Zeroizing::new(vec![7; 32]),
+            ),
+            tables: Memory::default(),
+            files: RefCell::new(
+                files
+                    .iter()
+                    .map(|(path, body)| (path.to_string(), body.as_bytes().to_vec()))
+                    .collect(),
+            ),
+            journals: RefCell::default(),
+            cached: RefCell::default(),
+            fail_replace: Cell::default(),
+            reject_reservation: false,
+            fail_remote: Cell::default(),
+            fail_cleanup: Cell::default(),
+            journal_saved: Default::default(),
+            journal_reads: Cell::default(),
+            log: RefCell::default(),
+            ids: Cell::new(0),
+            torn: RefCell::default(),
+            competing_create: RefCell::default(),
+        }
+    }
+
+    fn write_bytes(&self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+        let mut files = self.files.borrow_mut();
+        if let Some(torn) = self.torn.borrow_mut().take() {
+            files.insert(path.into(), torn);
+            return Err(Error::Invalid("interrupted write".into()));
+        }
+        files.insert(path.into(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        let files = self.files.borrow();
+        files
+            .get(path)
+            .map(|bytes| String::from_utf8(bytes.clone()).unwrap())
+    }
+
+    fn record(&self, event: impl Into<String>) {
+        self.log.borrow_mut().push(event.into());
+    }
+
+    fn logged(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+
+    fn missing(path: &str) -> Error {
+        Error::Invalid(format!("missing {path}"))
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn run<F: std::future::Future>(future: F) -> F::Output {
+    future
+        .now_or_never()
+        .expect("the fake host completes synchronously")
+}
+
+impl sync_platform::Content for Fake {
+    type Error = Error;
+    type Bytes = Vec<u8>;
+    type Reservation = ();
+    type Transfer = ();
+    type Reader = ();
+    async fn open_reader(&self) -> Result<Option<()>, Error> {
+        Ok(Some(()))
+    }
+    async fn hash_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+    ) -> std::result::Result<String, Self::Error> {
+        unreachable!()
+    }
+    fn retain(&self, _: &(), bytes: f64) -> Result<(), Error> {
+        if self.reject_reservation {
+            return Err(Error::Invalid(format!("reservation denied: {bytes}")));
+        }
+        Ok(())
+    }
+    fn release(&self, _: &()) {}
+    async fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let files = self.files.borrow();
+        files.get(path).cloned().ok_or_else(|| Self::missing(path))
+    }
+    async fn hash(&self, bytes: Vec<u8>) -> Result<(String, Vec<u8>), Error> {
+        Ok((sha256(&bytes), bytes))
+    }
+    async fn begin(&self, _: &(), _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn end(&self, _: &(), _: &str, _: bool) -> std::result::Result<(), Self::Error> {
+        Ok(())
+    }
+}
+impl sync_platform::VaultContent for Fake {
+    async fn exists(&self, path: &str) -> Result<bool, Error> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+    async fn size(&self, path: &str) -> Result<f64, Error> {
+        let files = self.files.borrow();
+        let bytes = files.get(path).ok_or_else(|| Self::missing(path))?;
+        Ok(bytes.len() as f64)
+    }
+    fn comparable(&self, _: &Vec<u8>, path: &str) -> Result<bool, Error> {
+        Ok(path.ends_with(".md"))
+    }
+}
+impl WriteGuard<Error> for Fake {
+    fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
+        &|_| Ok(())
+    }
+    fn invalid(message: &str) -> Error {
+        Error::Invalid(message.into())
+    }
+}
+
+impl EntryWrites<Error> for Fake {
+    async fn run(&self, op: Op) -> Result<(), Error> {
+        if matches!(op, Op::ApplyRemote(_)) && self.fail_remote.replace(false) {
+            return Err(Error::Store("interrupted commit".into()));
+        }
+        let plan = Plan::new(op);
+        self.record(format!("store {}", plan.reads().op));
+        self.tables.transact(plan).await.map_err(Error::Store)?;
+        Ok(())
+    }
+}
+
+impl JournalIo<Error, Vec<u8>> for Fake {
+    async fn journal_ids(&self) -> Result<Vec<String>, Error> {
+        Ok(self.journals.borrow().keys().cloned().collect())
+    }
+    async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
+        self.journal_reads.set(self.journal_reads.get() + 1);
+        let journals = self.journals.borrow();
+        Ok(journals
+            .get(id)
+            .cloned()
+            .map(|(intent, source, target)| Stored {
+                intent,
+                source,
+                target,
+            }))
+    }
+    async fn put_journal(&self, journal: &Stored<Vec<u8>>) -> Result<(), Error> {
+        let id = journal.intent.entry_id().to_owned();
+        self.record(format!("journal {id}"));
+        let stored = (
+            journal.intent.clone(),
+            journal.source.clone(),
+            journal.target.clone(),
+        );
+        self.journals.borrow_mut().insert(id, stored);
+        self.journal_saved.wait().await;
+        Ok(())
+    }
+    async fn remove_journal(&self, id: &str) -> Result<(), Error> {
+        if self.fail_cleanup.replace(false) {
+            return Err(Error::Store("cleanup interrupted".into()));
+        }
+        self.record(format!("forget {id}"));
+        self.journals.borrow_mut().remove(id);
+        Ok(())
+    }
+}
+
+impl FileIo for Fake {
+    fn changed(&self, paths: Vec<String>) -> Error {
+        Error::Changed(paths)
+    }
+    fn is_changed(&self, error: &Error) -> bool {
+        matches!(error, Error::Changed(_))
+    }
+    fn local_time(&self, _: f64) -> Result<LocalTime, Error> {
+        Ok(LocalTime {
+            year: 2026,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        })
+    }
+
+    async fn kind(&self, path: &str) -> Result<Option<PathKind>, Error> {
+        Ok(self
+            .files
+            .borrow()
+            .contains_key(path)
+            .then_some(PathKind::File))
+    }
+    async fn folder(&self, path: &str) -> Result<bool, Error> {
+        Ok(path.is_empty())
+    }
+    async fn write_if_absent(
+        &self,
+        path: &str,
+        bytes: &Vec<u8>,
+        operation: &str,
+    ) -> Result<bool, Error> {
+        self.record(format!("create {path} as {operation}"));
+        let mut files = self.files.borrow_mut();
+        if files.contains_key(path) {
+            return Ok(false);
+        }
+        if let Some(saved) = self.competing_create.borrow_mut().take() {
+            files.insert(path.into(), saved?);
+            return Ok(false);
+        }
+        drop(files);
+        self.write_bytes(path, bytes)?;
+        Ok(true)
+    }
+    fn creates_atomically(&self) -> bool {
+        true
+    }
+    async fn replace_if_unchanged(
+        &self,
+        path: &str,
+        expected: &Vec<u8>,
+        bytes: &Vec<u8>,
+    ) -> Result<bool, Error> {
+        self.record(format!("replace {path}"));
+        if self.fail_replace.replace(false) {
+            return Err(Error::Invalid("interrupted write".into()));
+        }
+        if self.files.borrow().get(path) != Some(expected) {
+            return Ok(false);
+        }
+        self.write_bytes(path, bytes)?;
+        Ok(true)
+    }
+    async fn write(&self, path: &str, bytes: &Vec<u8>) -> Result<(), Error> {
+        self.record(format!("write {path}"));
+        self.write_bytes(path, bytes)
+    }
+    async fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
+        self.record(format!("rename {from} {to}"));
+        let mut files = self.files.borrow_mut();
+        let bytes = files.remove(from).ok_or_else(|| Self::missing(from))?;
+        files.insert(to.into(), bytes);
+        Ok(())
+    }
+    async fn discard_staged(&self, operation: &str) -> Result<(), Error> {
+        self.record(format!("discard {operation}"));
+        Ok(())
+    }
+    async fn restore_files(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn conflict(&self, event: &Conflict<'_>) -> Result<(), Error> {
+        self.record(format!("conflict {}", event.conflict_path));
+        Ok(())
+    }
+    fn uuid(&self) -> Result<String, Error> {
+        self.ids.set(self.ids.get() + 1);
+        Ok(format!("id-{}", self.ids.get()))
+    }
+    fn now(&self) -> f64 {
+        1_000.0
+    }
+}
+
+impl BlobIo for Fake {
+    type Crypto = TestCrypto<Error>;
+
+    fn cipher(&self) -> &crypto::Cipher<TestCrypto<Error>> {
+        &self.cipher
+    }
+    async fn seal_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+        _: &str,
+    ) -> Result<(String, Vec<u8>), Error> {
+        unreachable!()
+    }
+    async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
+        Ok(self
+            .cached
+            .borrow()
+            .get(id)
+            .cloned()
+            .map(|bytes| (None, bytes)))
+    }
+    async fn cache(&self, blob_id: &str, _: &str, bytes: &Vec<u8>, _: &str) -> Result<(), Error> {
+        self.cached
+            .borrow_mut()
+            .insert(blob_id.into(), bytes.clone());
+        self.record(format!("cache {blob_id}"));
+        Ok(())
+    }
+}
+
+impl Host for Fake {
+    async fn reserve_exclusive(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn excluded(&self, _: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error> {
+        crate::store::query(&self.tables, query)
+            .await
+            .map_err(Error::Store)
+    }
+
+    fn queued(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+const BASE: &str = "Title\n\noriginal line\n";
+const REMOTE: &str = "Remote title\n\noriginal line\n";
+
+fn download_plan() -> Value {
+    json!({
+        "finalPath": "note.md",
+        "hash": sha256(REMOTE.as_bytes()),
+        "state": {"entryId": "note", "blobId": "remote", "revision": 3, "updatedAt": 5},
+        "existing": {},
+    })
+}
+
+/// Journals and installs the remote text over `note.md`.
+fn install_remote(host: &Fake) -> Result<(), Error> {
+    install_at(host, "note.md", true)
+}
+
+fn install_at(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
+    run(install_async(host, path, replace))
+}
+
+async fn install_async(host: &Fake, path: &str, replace: bool) -> Result<(), Error> {
+    let mut plan = download_plan();
+    plan["finalPath"] = json!(path);
+    let bytes = REMOTE.as_bytes().to_vec();
+    let ciphertext = host.cipher.encrypt_blob(&bytes, "remote").await.unwrap();
+    let expected = sha256(BASE.as_bytes());
+    install_download(
+        host,
+        Download {
+            plan: &plan,
+            bytes: &bytes,
+            transfer: &(),
+            ciphertext: Some(&ciphertext),
+        },
+        InstallPlan {
+            expected: replace.then_some(expected.as_str()),
+            pending: None,
+            text: path.ends_with(".md"),
+            merge_source: None,
+            local_path: None,
+        },
+        &(),
+    )
+    .await
+}
+
+#[test]
+fn an_edit_during_journal_persistence_cancels_the_unwritten_download() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    host.journal_saved.close();
+    let mut installing = std::pin::pin!(install_async(&host, "note.md", true));
+    assert!(installing.as_mut().now_or_never().is_none());
+    assert!(host.journals.borrow().contains_key("note"));
+    host.write_bytes("note.md", b"independent edit").unwrap();
+    host.journal_saved.open();
+    assert_eq!(run(installing), Err(Error::Changed(vec!["note.md".into()])));
+    assert_eq!(host.text("note.md").as_deref(), Some("independent edit"));
+    assert!(host.journals.borrow().is_empty());
+}
+
+#[test]
+fn replay_of_a_torn_first_download_preserves_the_prefix_and_is_idempotent() {
+    let host = Fake::new(&[]);
+    let prefix = REMOTE.as_bytes()[..7].to_vec();
+    *host.torn.borrow_mut() = Some(prefix.clone());
+    assert_eq!(
+        install_at(&host, "note.md", false),
+        Err(Error::Invalid("interrupted write".into()))
+    );
+    let journals = Journals::new(host);
+    let state = Coordinator::default();
+    let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals)).unwrap();
+    assert!(recover());
+    let host = &journals.host;
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    assert_eq!(
+        host.files.borrow()["note.sync-conflict-20260102-030405.md"],
+        prefix
+    );
+    assert!(host.journals.borrow().is_empty());
+    let row: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(row["remote"]["revision"], 3);
+    assert_eq!(row["remote"]["hash"], sha256(REMOTE.as_bytes()));
+    assert!(row["dirty"].is_null());
+    let log = host.logged();
+    assert!(recover());
+    let replayed: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(replayed, row);
+    assert_eq!(host.logged(), log);
+}
+
+#[test]
+fn install_journals_the_replaced_file_before_writing() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    install_remote(&host).unwrap();
+
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    assert_eq!(host.logged(), ["journal note", "replace note.md"]);
+    let (intent, source, _) = host.journals.borrow()["note"].clone();
+    let Intent::Download(intent) = intent else {
+        panic!("expected a download journal");
+    };
+    let blob = intent.source.expect("the replaced file is kept");
+    assert_eq!(blob.hash, sha256(BASE.as_bytes()));
+    let kept = run(host.cipher.decrypt_blob(&source.unwrap(), &blob.blob_id)).unwrap();
+    assert_eq!(kept, BASE.as_bytes());
+}
+
+#[test]
+fn install_refuses_a_file_changed_since_planning() {
+    let edited = "Title\n\nedited after planning\n";
+    let host = Fake::new(&[("note.md", edited)]);
+
+    let error = install_remote(&host).unwrap_err();
+
+    assert_eq!(error, Error::Changed(vec!["note.md".into()]));
+    assert_eq!(host.text("note.md").as_deref(), Some(edited));
+    assert_eq!(host.logged(), Vec::<String>::new());
+}
+
+#[test]
+fn recovery_copies_keep_one_staged_write_identity_across_attempts() {
+    let host = Fake::new(&[]);
+    let files = Files {
+        host: &host,
+        reservation: (),
+    };
+    let bytes = b"partial".to_vec();
+    let operation = |hash: &str| {
+        let copy = run(files.copy("note", "note.md", 1_000.0, (hash, &bytes))).unwrap();
+        copy.operation
+    };
+
+    assert_eq!(operation("h1"), operation("h1"));
+    assert_ne!(operation("h1"), operation("h2"));
+    let copy = run(files.copy("note", "note.md", 1_000.0, ("h1", &bytes))).unwrap();
+    assert!(run(copy.save()).unwrap());
+    let saved = "note.sync-conflict-20260102-030405.md";
+    assert_eq!(
+        host.logged(),
+        [
+            format!("create {saved} as {}", copy.operation),
+            format!("conflict {saved}"),
+        ]
+    );
+}
+
+fn merge_intent() -> MergeIntent {
+    serde_json::from_value(json!({
+        "entryId": "note",
+        "path": "note.md",
+        "sourceHash": "local-hash",
+        "sourceMutationId": "local-edit",
+        "remoteUpdatedAt": 5,
+        "staged": {"sourceBlobId": "source", "sourceCiphertext": "", "mergedCiphertext": ""},
+        "mutation": {
+            "entryId": "note", "mutationId": "merge", "baseRevision": 3, "baseBlobId": "remote",
+            "baseHash": "remote-hash", "blobId": "merged", "hash": "merged-hash",
+            "createdAt": 9, "encryptedMetadata": "sealed",
+        },
+    }))
+    .unwrap()
+}
+
+#[test]
+fn conditional_merge_removes_only_a_known_unwritten_intent() {
+    let host = Fake::new(&[("note.md", "local")]);
+    let intent = merge_intent();
+    let merged = b"merged".to_vec();
+    let replace = |source: &[u8]| {
+        run(replace_text(
+            &host,
+            "note.md",
+            &source.to_vec(),
+            &merged,
+            &(),
+            Some(&intent),
+        ))
+    };
+
+    assert_eq!(
+        replace(b"stale"),
+        Err(Error::Changed(vec!["note.md".into()]))
+    );
+    assert!(host.journals.borrow().is_empty());
+    assert_eq!(host.files.borrow()["note.md"], b"local");
+
+    host.torn.replace(Some(b"mer".to_vec()));
+    assert_eq!(
+        replace(b"local"),
+        Err(Error::Invalid("interrupted write".into()))
+    );
+    let installed = || match &host.journals.borrow()["note"].0 {
+        Intent::Merge(intent) => intent.installed,
+        _ => panic!("expected merge journal"),
+    };
+    assert_eq!(installed(), None);
+    assert_eq!(host.files.borrow()["note.md"], b"mer");
+
+    replace(b"mer").unwrap();
+    assert_eq!(installed(), Some(true));
+    assert_eq!(host.files.borrow()["note.md"], merged);
+}
+
+#[test]
+fn a_merge_is_marked_installed_before_its_upload_is_committed() {
+    let mut host = Fake::new(&[]);
+    host.tables
+        .blobs
+        .get_mut()
+        .insert("remote".into(), Some("remote-hash".into()));
+    let io = Replaying::Merge(MergeReplay::new(&host, (), merge_intent(), None));
+
+    run(io.mark_installed()).unwrap();
+    run(MergeIo::commit_merge(&io)).unwrap();
+
+    assert_eq!(
+        host.logged(),
+        [
+            "journal note",
+            "store applyRemote",
+            "store markDirty",
+            "store applyLocal"
+        ]
+    );
+    let (intent, _, _) = host.journals.borrow()["note"].clone();
+    let Intent::Merge(intent) = intent else {
+        panic!("expected a merge journal");
+    };
+    assert_eq!(intent.installed, Some(true));
+    assert!(
+        intent.staged.is_some(),
+        "the staged merge stays recoverable"
+    );
+    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(state["remote"]["revision"], 3);
+    assert_eq!(state["dirty"]["mutationId"], "merge");
+    assert_eq!(state["dirty"]["baseRevision"], 3);
+    assert_eq!(state["local"]["hash"], "merged-hash");
+}
+
+/// No other entry owns the journal's paths.
+struct NoOwners;
+
+impl coordinator::Store for NoOwners {
+    type Error = Error;
+    async fn owner(&self, _: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    async fn path(&self, _: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    fn stale(&self) -> Error {
+        Error::Stale
+    }
+    fn changed(&self, error: &Error) -> bool {
+        matches!(error, Error::Stale)
+    }
+}
+
+/// Installs the remote text until the write tears after its first `torn` bytes.
+fn tear_download(host: &Fake, torn: usize) -> Vec<u8> {
+    let torn = REMOTE.as_bytes()[..torn].to_vec();
+    *host.torn.borrow_mut() = Some(torn.clone());
+    let interrupted = install_remote(host);
+    assert_eq!(interrupted, Err(Error::Invalid("interrupted write".into())));
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    torn
+}
+
+#[test]
+fn recovery_discards_a_journal_removed_while_waiting_for_the_path() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+    let journals = Journals::new(host);
+    let host = &journals.host;
+    let state = Coordinator::default();
+    let writer = run(state
+        .request(
+            coordinator::Resources {
+                entries: vec![],
+                paths: vec!["note.md".into()],
+            },
+            None,
+        )
+        .resolve(&NoOwners))
+    .unwrap();
+    let io = &journals;
+    let reads = host.journal_reads.get();
+    let mut recovery = std::pin::pin!(crate::recovery::recover(&state, &NoOwners, &io));
+    assert!(recovery.as_mut().now_or_never().is_none());
+    assert_eq!(host.journal_reads.get(), reads + 1);
+    run(host.remove_journal("note")).unwrap();
+    drop(writer);
+    assert!(run(recovery).unwrap());
+    assert_eq!(host.journal_reads.get(), reads + 2);
+    assert_eq!(host.files.borrow()["note.md"], torn);
+    assert_eq!(host.files.borrow().len(), 1);
+}
+
+#[test]
+fn corrupted_target_keeps_the_partial_file_and_journal() {
+    for (path, message) in [
+        ("note.md", "Cannot recover download: content hash mismatch."),
+        (
+            "picture.bin",
+            "Interrupted write has an invalid content hash.",
+        ),
+    ] {
+        let host = Fake::new(&[]);
+        let torn = REMOTE.as_bytes()[..7].to_vec();
+        *host.torn.borrow_mut() = Some(torn.clone());
+        assert_eq!(
+            install_at(&host, path, false),
+            Err(Error::Invalid("interrupted write".into()))
+        );
+        {
+            let mut entries = host.journals.borrow_mut();
+            let (intent, _, target) = entries.get_mut("note").unwrap();
+            let Intent::Download(intent) = intent else {
+                panic!("expected download")
+            };
+            // Text downloads can reference the cached blob instead of embedding it.
+            if path.ends_with(".md") {
+                host.cached
+                    .borrow_mut()
+                    .insert(intent.target.blob_id.clone(), target.take().unwrap());
+            }
+            intent.target.hash = sha256(b"different");
+        }
+        let before = host.logged();
+        let journals = Journals::new(host);
+        let result = run(crate::recovery::recover(
+            &Coordinator::default(),
+            &NoOwners,
+            &&journals,
+        ));
+        assert_eq!(result, Err(Error::Invalid(message.into())));
+        assert_eq!(journals.host.files.borrow().len(), 1);
+        assert_eq!(journals.host.files.borrow()[path], torn);
+        assert!(journals.host.journals.borrow().contains_key("note"));
+        assert_eq!(journals.host.logged(), before);
+    }
+}
+
+#[test]
+fn binary_replay_survives_another_interruption_or_an_independent_save() {
+    let path = "picture.bin";
+    for saved in [None, Some(vec![0, 255, 1])] {
+        let host = Fake::new(&[(path, BASE)]);
+        *host.torn.borrow_mut() = Some(REMOTE.as_bytes()[..7].to_vec());
+        assert_eq!(
+            install_at(&host, path, true),
+            Err(Error::Invalid("interrupted write".into()))
+        );
+        *host.competing_create.borrow_mut() = Some(
+            saved
+                .clone()
+                .ok_or_else(|| Error::Invalid("lost power".into())),
+        );
+        let journals = Journals::new(host);
+        let state = Coordinator::default();
+        let recover = || run(crate::recovery::recover(&state, &NoOwners, &&journals));
+        assert!(recover().is_err());
+        assert!(journals.host.journals.borrow().contains_key("note"));
+        recover().unwrap();
+        assert_eq!(
+            journals.host.files.borrow()[path],
+            saved.as_deref().unwrap_or(REMOTE.as_bytes())
+        );
+        assert!(journals.host.journals.borrow().is_empty());
+    }
+}
+
+#[test]
+fn recovery_finishes_a_torn_download_from_its_journal() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    let torn = tear_download(&host, 7);
+
+    let journals = Journals::new(host);
+    let done = run(crate::recovery::recover(
+        &Coordinator::default(),
+        &NoOwners,
+        &&journals,
+    ))
+    .unwrap();
+
+    let host = &journals.host;
+    assert!(done);
+    assert_eq!(host.text("note.md").as_deref(), Some(REMOTE));
+    // Even a matching prefix can be an independent edit, so it is kept.
+    let copy = "note.sync-conflict-20260102-030405.md";
+    assert_eq!(host.files.borrow()[copy], torn);
+    let replay: Vec<String> = host.logged().into_iter().skip(2).collect();
+    assert_eq!(replay.len(), 6);
+    assert!(replay[0].starts_with(&format!("create {copy} as ")));
+    assert_eq!(
+        replay[1..],
+        [
+            format!("conflict {copy}"),
+            "replace note.md".into(),
+            "store upsert".into(),
+            "discard id-2".into(),
+            "forget note".into(),
+        ]
+    );
+    assert!(host.journals.borrow().is_empty());
+    let state: Value = run(host.query(Query::State("note".into()))).unwrap();
+    assert_eq!(state["remote"]["revision"], 3);
+    assert_eq!(state["local"]["path"], "note.md");
+    assert!(state["dirty"].is_null());
+}
+
+#[test]
+fn recovery_keeps_an_edit_saved_over_a_torn_download() {
+    let host = Fake::new(&[("note.md", BASE)]);
+    tear_download(&host, 7);
+    let edit = "independent edit\n";
+    host.files
+        .borrow_mut()
+        .insert("note.md".into(), edit.as_bytes().to_vec());
+    host.log.borrow_mut().clear();
+
+    let journals = Journals::new(host);
+    assert!(
+        run(crate::recovery::recover(
+            &Coordinator::default(),
+            &NoOwners,
+            &&journals
+        ))
+        .unwrap()
+    );
+
+    let host = &journals.host;
+    assert_eq!(host.text("note.md").as_deref(), Some(edit));
+    assert_eq!(host.files.borrow().len(), 1, "no recovery copy");
+    assert!(host.journals.borrow().is_empty());
+    assert!(
+        !host
+            .logged()
+            .iter()
+            .any(|event| event.starts_with("replace"))
+    );
+}
+
+mod interrupted_merge;
+
+#[test]
+fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
+    let mut host = Fake::new(&[]);
+    let chunk = crate::memory::FILE_CHUNK_BYTES as usize;
+    let size = chunk + 1;
+    host.files
+        .borrow_mut()
+        .insert("large.bin".into(), vec![0; size]);
+    host.reject_reservation = true;
+    let files = Files {
+        host: &host,
+        reservation: (),
+    };
+    let denied = |bytes| Error::Invalid(format!("reservation denied: {bytes}"));
+    assert_eq!(run(files.read_hash("large.bin")), Err(denied(chunk)));
+    assert_eq!(
+        run(capture_source(
+            &files,
+            &Value::Null,
+            "large.bin",
+            Some("expected"),
+            false
+        ))
+        .err(),
+        Some(denied(2 * size))
+    );
+}
+
+#[test]
+fn merge_commit_rechecks_the_attachment_between_store_writes() {
+    struct Store<'a> {
+        check: crate::coordinator::Check<'a, Error>,
+        writes: &'a Cell<usize>,
+    }
+    impl WriteGuard<Error> for Store<'_> {
+        fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
+            self.check
+        }
+        fn invalid(message: &str) -> Error {
+            Error::Invalid(message.into())
+        }
+    }
+    impl EntryWrites<Error> for Store<'_> {
+        async fn run(&self, op: Op) -> Result<(), Error> {
+            assert!(matches!(op, Op::ApplyRemote(_)));
+            self.writes.set(self.writes.get() + 1);
+            Ok(())
+        }
+    }
+    let writes = Cell::new(0);
+    let store = Store {
+        writes: &writes,
+        check: &|_| {
+            if writes.get() == 0 {
+                Ok(())
+            } else {
+                Err(Error::Stale)
+            }
+        },
+    };
+    assert_eq!(
+        run(commit_merge(&store, &merge_intent())),
+        Err(Error::Stale)
+    );
+    assert_eq!(writes.get(), 1);
+}

@@ -1,81 +1,74 @@
-use sync_runtime::{
-    pull_run::{self, PageAction},
-    push_run,
+//! Browser clock, task scheduling and JavaScript exception identity.
+use crate::{
+    platform::{Transfer, get},
+    push::PushHost,
 };
+use js_sys::Error;
+use sync_runtime::transfer::{self, UploadFailure};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
-pub struct PullRun(pull_run::PullRun);
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance)]
+    fn now() -> f64;
+    #[wasm_bindgen(method, js_name = isUploadError)]
+    fn is_upload_error(this: &PushHost, error: &JsValue) -> bool;
+}
 
-#[wasm_bindgen]
-impl PullRun {
-    #[wasm_bindgen(constructor)]
-    pub fn new(cursor: u64, window_size: usize, recovering: bool) -> Self {
-        Self(pull_run::PullRun::new(cursor, window_size, recovering))
-    }
+fn status(error: &JsValue) -> Option<u16> {
+    let value = get(error, "status").ok()?.as_f64()?;
+    let code = value as u16;
+    (f64::from(code) == value).then_some(code)
+}
 
-    pub fn receive(&mut self, keys: Vec<String>) -> Vec<u32> {
-        self.0.receive(keys)
-    }
-
-    pub fn page(&mut self, target: u64, more: bool, buffered: usize) -> Result<String, JsError> {
-        Ok(
-            match self.0.page(target, more, buffered).map_err(JsError::new)? {
-                PageAction::Buffer => "buffer",
-                PageAction::Apply => "apply",
-                PageAction::IncludeDeferred => "include-deferred",
-                PageAction::Finish => "finish",
-            }
-            .into(),
-        )
-    }
-
-    pub fn applied(&mut self, input: &str) -> Result<Option<u64>, JsError> {
-        self.0
-            .applied(serde_json::from_str(input)?)
-            .map_err(JsError::new)
-    }
-
-    #[wasm_bindgen(js_name = needsFinalCursor)]
-    pub fn needs_final_cursor(&self) -> bool {
-        self.0.needs_final_cursor()
-    }
-
-    pub fn finish(&self, durable: Option<u64>) -> Result<String, JsError> {
-        Ok(serde_json::to_string(
-            &self.0.finish(durable).map_err(JsError::new)?,
-        )?)
+impl PushHost {
+    pub(crate) fn upload_failure(&self, error: JsValue) -> UploadFailure<JsValue> {
+        if self.is_upload_error(&error)
+            && let Some(status) = status(&error)
+        {
+            let code = get(&error, "code")
+                .ok()
+                .and_then(|value| value.as_string())
+                .unwrap_or_default();
+            return UploadFailure::Rejected {
+                error,
+                status,
+                code,
+            };
+        }
+        UploadFailure::Host(error)
     }
 }
 
-#[wasm_bindgen]
-pub struct PushRun(push_run::PushRun);
+#[derive(Clone)]
+pub(crate) struct Browser;
+pub(crate) type BlobTransfers = transfer::Driver<Browser>;
 
-#[wasm_bindgen]
-impl PushRun {
-    #[wasm_bindgen(constructor)]
-    pub fn new(cursor: u64) -> Self {
-        Self(push_run::PushRun::new(cursor))
+impl transfer::Host for Browser {
+    type Error = JsValue;
+    type Log = Transfer;
+    fn now(&self) -> f64 {
+        now()
     }
-
-    pub fn prepared(&mut self, batch: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(
-            &self.0.prepared(serde_json::from_str(batch)?),
-        )?)
+    fn spawn(&self, task: impl Future<Output = ()> + 'static) {
+        wasm_bindgen_futures::spawn_local(task);
     }
-
-    pub fn accepted(&mut self, batch: &str) -> Result<(), JsError> {
-        self.0.accepted(serde_json::from_str(batch)?);
-        Ok(())
+    fn closed(&self) -> JsValue {
+        Error::new("Transfer scheduler is closed.").into()
     }
-
-    pub fn rejected(&mut self, result: &str) -> Result<String, JsError> {
-        Ok(serde_json::to_string(
-            &self.0.rejected(serde_json::from_str(result)?),
-        )?)
+    fn congested(&self, error: &JsValue) -> bool {
+        // A rejected request may carry any JS value, including throwing getters.
+        let field = |key| get(error, key).ok().and_then(|value| value.as_string());
+        transfer::congested(
+            status(error),
+            field("name").as_deref(),
+            field("code").as_deref(),
+        )
     }
-
-    pub fn finish(&self) -> Result<String, JsError> {
-        Ok(serde_json::to_string(&self.0.finish())?)
+    async fn begin(log: &Transfer, stage: &str) -> Result<(), JsValue> {
+        log.begin(stage).await
+    }
+    fn end(log: &Transfer, stage: &str, success: bool) -> Result<(), JsValue> {
+        log.end(stage, success)
     }
 }

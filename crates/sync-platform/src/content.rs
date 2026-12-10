@@ -1,0 +1,67 @@
+//! File bytes, reservations and transfer callbacks supplied by each platform.
+use crate::Bytes;
+
+#[allow(async_fn_in_trait)]
+pub trait Content {
+    type Error;
+    type Bytes: Bytes + Clone;
+    type Reservation: Clone;
+    type Transfer: Clone;
+    type Reader;
+    /// Return a streaming handle when the host supports one.
+    async fn open_reader(&self) -> Result<Option<Self::Reader>, Self::Error>;
+    async fn hash_stream(
+        &self,
+        reader: &Self::Reader,
+        path: &str,
+        size: f64,
+    ) -> Result<String, Self::Error>;
+    /// Charges more bytes to a reservation without waiting.
+    fn retain(&self, reservation: &Self::Reservation, bytes: f64) -> Result<(), Self::Error>;
+    fn release(&self, reservation: &Self::Reservation);
+    async fn read(&self, path: &str) -> Result<Self::Bytes, Self::Error>;
+    /// A worker may take the buffer. Use the returned one afterwards.
+    async fn hash(&self, bytes: Self::Bytes) -> Result<(String, Self::Bytes), Self::Error>;
+    async fn begin(&self, transfer: &Self::Transfer, stage: &str) -> Result<(), Self::Error>;
+    fn end(&self, transfer: &Self::Transfer, stage: &str, ok: bool) -> Result<(), Self::Error>;
+
+    /// Always close the stage. A diagnostic failure must preserve the original
+    /// operation error so callers can still recognize retries and conflicts.
+    fn finish_stage<T>(
+        &self,
+        transfer: &Self::Transfer,
+        stage: &str,
+        result: Result<T, Self::Error>,
+        success: impl FnOnce(&T) -> bool,
+    ) -> Result<T, Self::Error> {
+        let recorded = self.end(transfer, stage, result.as_ref().is_ok_and(success));
+        let value = result?;
+        recorded?;
+        Ok(value)
+    }
+}
+
+#[allow(async_fn_in_trait)]
+pub trait VaultContent: Content {
+    async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
+    async fn size(&self, path: &str) -> Result<f64, Self::Error>;
+    /// Charge local bytes and merge working space before reading. A file can
+    /// grow between the stat and the read, so charge the difference as well.
+    async fn read_for_merge(
+        &self,
+        path: &str,
+        size: f64,
+        reservation: &Self::Reservation,
+    ) -> Result<Self::Bytes, Self::Error> {
+        self.retain(reservation, size * 8.0)?;
+        let bytes = self.read(path).await?;
+        let extra = bytes.len() as f64 - size;
+        if extra > 0.0 {
+            self.retain(reservation, extra * 8.0)?;
+        }
+        Ok(bytes)
+    }
+
+    /// Whether the host can compare `text` before replacing the file.
+    fn comparable(&self, text: &Self::Bytes, path: &str) -> Result<bool, Self::Error>;
+}

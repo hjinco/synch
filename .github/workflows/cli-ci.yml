@@ -4,8 +4,15 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "scripts/check-sync-bundle.mjs"
       - "apps/cli/**"
       - "packages/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/build-sync-wasm.mjs"
+      - ".github/actions/setup-sync-wasm/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -15,8 +22,15 @@ on:
     branches:
       - main
     paths:
+      - "scripts/check-sync-bundle.mjs"
       - "apps/cli/**"
       - "packages/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/build-sync-wasm.mjs"
+      - ".github/actions/setup-sync-wasm/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -33,7 +47,7 @@ concurrency:
 jobs:
   cli:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -44,7 +58,10 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-sync-wasm
+      - run: node scripts/build-sync-wasm.mjs
       - run: pnpm -C apps/cli typecheck
       # The hosted runner is unprivileged so chmod permission regressions run.
       - run: pnpm -C apps/cli test --run
       - run: pnpm -C apps/cli build
+      - run: node scripts/check-sync-bundle.mjs apps/cli/dist/synch.js
