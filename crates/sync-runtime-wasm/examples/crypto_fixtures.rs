@@ -3,7 +3,7 @@
 mod crypto_host;
 use crypto_host::{CryptoHost, JsBytes, error, object};
 use js_sys::{Error, Uint8Array};
-use sync_runtime::{Operation, crypto::Cipher, mutation::Context, pull::Metadata};
+use sync_runtime::{Operation, crypto::Cipher, mutation::Context, mutation::Metadata};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = encryptedBlobSize)]

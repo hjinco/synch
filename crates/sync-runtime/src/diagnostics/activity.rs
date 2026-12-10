@@ -1,6 +1,6 @@
 //! Only the first active remote operation publishes progress. Local work
 //! postpones the whole-vault baseline until all operations have finished.
-use crate::{SyncRuntime, pull::Progress, scheduler::connection::Socket, store};
+use crate::{Progress, SyncRuntime, scheduler::connection::Socket, store};
 use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::BTreeMap;

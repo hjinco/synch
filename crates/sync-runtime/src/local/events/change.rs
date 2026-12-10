@@ -1,5 +1,6 @@
 use super::*;
 use crate::coordinator::{Coordinator, Resources, Store, retry};
+use serde::Deserialize;
 use serde::Serialize;
 
 #[derive(Deserialize)]

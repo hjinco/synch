@@ -365,7 +365,7 @@ impl Commit for Vault<'_> {
         assert_eq!(*self.persisted.borrow(), [0]);
         Err("unavailable".into())
     }
-    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), String> {
+    async fn progress(&self, snapshot: crate::Progress) -> Result<(), String> {
         self.reports.borrow_mut().push((
             snapshot.total_known,
             snapshot.completed_entries,

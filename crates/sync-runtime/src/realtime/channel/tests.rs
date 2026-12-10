@@ -267,7 +267,7 @@ fn repair_closes_reject_open_and_pending_requests_with_the_same_fault() {
         &(),
         Fault::Server {
             code: "sync_paused".into(),
-            message: crate::scheduler::errors::REPAIR_MESSAGE.into(),
+            message: crate::realtime::REPAIR_MESSAGE.into(),
         },
     );
     for code in [1013, 4403] {

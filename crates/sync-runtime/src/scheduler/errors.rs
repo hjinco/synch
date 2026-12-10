@@ -2,8 +2,7 @@
 //! whether to stop, report or ignore a failure.
 use serde::Deserialize;
 
-pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
-
+use crate::realtime::REPAIR_MESSAGE;
 pub fn server_pause(code: Option<&str>, api_message: Option<&str>) -> bool {
     code == Some("sync_paused")
         || (code == Some("forbidden") && api_message == Some(REPAIR_MESSAGE))

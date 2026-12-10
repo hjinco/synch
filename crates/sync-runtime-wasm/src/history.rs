@@ -36,7 +36,7 @@ impl Run {
         Io {
             host: self.vault.clone().into(),
             run: self.clone(),
-            history: History::new(&self.engine.core, Session::invalid),
+            history: History::new(self.engine.core.scheduler.watch_store(), Session::invalid),
             cipher: Default::default(),
         }
     }

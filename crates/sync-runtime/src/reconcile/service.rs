@@ -6,7 +6,6 @@ use crate::{
         events::{Events, reconcile_op},
     },
     mutation::{self, Edit, Row, Update, Writer},
-    operations::{FileHost, FileOperation},
     store::{Op, Query},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -69,18 +68,6 @@ pub trait ScanRules<E> {
     fn device(&self, path: &str) -> Result<bool, E>;
     async fn excluded_alias(&self, path: &str) -> Result<Exclusion, E>;
 }
-impl<H: FileHost> ScanRules<H::Error> for FileOperation<H> {
-    fn included(&self, path: &str) -> Result<bool, H::Error> {
-        Ok(self.select(path, false)?.included)
-    }
-    fn device(&self, path: &str) -> Result<bool, H::Error> {
-        self.device(path)
-    }
-    async fn excluded_alias(&self, path: &str) -> Result<Exclusion, H::Error> {
-        self.alias(path).await
-    }
-}
-
 #[allow(async_fn_in_trait)]
 pub trait Scan {
     type Error;

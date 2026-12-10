@@ -101,7 +101,7 @@ fn inactive_config_folders_follow_the_hidden_folder_allowlist() {
 
 #[test]
 fn unknown_conflict_settings_preserve_a_copy() {
-    use crate::conflict::Policy;
+    use crate::conflict::{Policy, conflict_policy};
     assert!(matches!(
         conflict_policy("prefer-remote"),
         Policy::PreferRemote

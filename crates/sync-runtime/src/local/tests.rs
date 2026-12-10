@@ -3,8 +3,8 @@ use crate::{
     Operation,
     crypto::Cipher,
     local_fixture::{EmptyOwners, Result},
+    mutation::Metadata,
     mutation::{Context, Pending, Writer},
-    pull::Metadata,
     store::{
         self, Op, Query,
         fixture::{Memory, apply, ask},

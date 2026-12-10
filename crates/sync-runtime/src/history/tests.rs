@@ -5,7 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 fn scope() -> History<String> {
-    History::new(&Default::default(), |s| s.into())
+    History::new(crate::scheduler::Scheduler::default().watch_store(), |s| {
+        s.into()
+    })
 }
 fn entry(id: &str) -> Entry {
     Entry {
@@ -516,7 +518,7 @@ fn purge_checks_the_reply_in_the_history_session() {
 #[test]
 fn replacement_between_pages_stops_before_the_next_request_or_restore() {
     let ops = crate::operations::Operations::default();
-    let history_scope = History::new(&ops, Host::invalid);
+    let history_scope = History::new(ops.scheduler.watch_store(), Host::invalid);
     let host = Host::default();
     host.pages
         .borrow_mut()
@@ -528,7 +530,7 @@ fn replacement_between_pages_stops_before_the_next_request_or_restore() {
     host.reply.open();
     assert_eq!(
         work.now_or_never().unwrap().err().as_deref(),
-        Some(crate::operations::SESSION_STORE_CHANGED)
+        Some(crate::scheduler::SESSION_STORE_CHANGED)
     );
     assert_eq!(host.cursors.borrow().len(), 1);
     assert_eq!(host.submissions.get(), 0);
@@ -540,7 +542,7 @@ fn late_ambiguous_replies_never_start_recovery_and_transport_errors_keep_priorit
     for isolated in [false, true] {
         for rejected in [false, true] {
             let ops = crate::operations::Operations::default();
-            let history = History::new(&ops, Host::invalid);
+            let history = History::new(ops.scheduler.watch_store(), Host::invalid);
             let host = Host::default();
             host.isolated.set(isolated);
             host.reject.set(rejected);
@@ -557,7 +559,7 @@ fn late_ambiguous_replies_never_start_recovery_and_transport_errors_keep_priorit
             let expected = if rejected {
                 "transport failed"
             } else {
-                crate::operations::SESSION_STORE_CHANGED
+                crate::scheduler::SESSION_STORE_CHANGED
             };
             assert_eq!(work.now_or_never().unwrap().unwrap_err(), expected);
             assert_eq!(
@@ -575,7 +577,7 @@ fn late_ambiguous_replies_never_start_recovery_and_transport_errors_keep_priorit
 #[test]
 fn stale_trash_actions_do_not_open_a_session() {
     let ops = crate::operations::Operations::default();
-    let stale = History::new(&ops, Host::invalid);
+    let stale = History::new(ops.scheduler.watch_store(), Host::invalid);
     let sessions = TestSessions::default();
     ops.change_store();
     let purge = stale
@@ -584,7 +586,7 @@ fn stale_trash_actions_do_not_open_a_session() {
         .unwrap();
     assert_eq!(
         purge.err().as_deref(),
-        Some(crate::operations::SESSION_STORE_CHANGED)
+        Some(crate::scheduler::SESSION_STORE_CHANGED)
     );
     let listing = stale
         .list_deleted(&Host::default(), &sessions, None, 1)
@@ -592,7 +594,7 @@ fn stale_trash_actions_do_not_open_a_session() {
         .unwrap();
     assert_eq!(
         listing.err().as_deref(),
-        Some(crate::operations::SESSION_STORE_CHANGED)
+        Some(crate::scheduler::SESSION_STORE_CHANGED)
     );
     assert_eq!(sessions.opened.get(), 0);
 }
@@ -603,7 +605,7 @@ fn disposal_during_entry_lookup_rejects_history_before_opening_a_session() {
     let (device, _) = crate::test_support::sync::pair();
     let sessions = &device;
     let ops = sessions.operations();
-    let history = History::new(ops, Host::invalid);
+    let history = History::new(ops.scheduler.watch_store(), Host::invalid);
     let local = Host::default();
     local.lookup.close();
     let mut lookup = Box::pin(history.list_versions(&local, &sessions, "a".into(), None, 1));

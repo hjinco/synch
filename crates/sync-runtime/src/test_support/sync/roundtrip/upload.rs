@@ -270,7 +270,7 @@ impl<'a> adapter::Host for Session<'a> {
         }
         Ok(replies)
     }
-    async fn progress(&self, _: crate::pull::Progress) -> Result<()> {
+    async fn progress(&self, _: crate::Progress) -> Result<()> {
         Ok(())
     }
 }

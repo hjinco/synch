@@ -27,6 +27,13 @@ pub mod transport;
 pub mod vault;
 
 pub use text_merge::merge_text3;
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub total_known: bool,
+    pub completed_entries: usize,
+    pub total_entries: usize,
+}
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]

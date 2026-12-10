@@ -351,7 +351,7 @@ impl Preparation for Io {
         self.session.host.stale()
     }
     fn policy(&self) -> Result<sync_runtime::conflict::Policy, JsValue> {
-        Ok(sync_runtime::rules::conflict_policy(
+        Ok(sync_runtime::conflict::conflict_policy(
             self.session.host.policy()?.as_deref().unwrap_or_default(),
         ))
     }

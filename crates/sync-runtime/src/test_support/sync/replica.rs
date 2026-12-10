@@ -131,7 +131,7 @@ impl Replica<Rc<Vault>> for Session {
                 ..options()
             },
             &|_| {
-                watch.check(|| crate::operations::SESSION_STORE_CHANGED.to_string())?;
+                watch.check(|| crate::scheduler::SESSION_STORE_CHANGED.to_string())?;
                 if self.engine.core.version() != version {
                     return Err("rules changed".into());
                 }

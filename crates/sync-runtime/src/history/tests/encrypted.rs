@@ -65,7 +65,7 @@ fn sealed(vault: &Vault, id: &str) -> Version {
 fn sealed_with_hash(vault: &Vault, id: &str, hash: &str) -> Version {
     let mut v = version();
     v.encrypted_metadata = run(vault.encrypt_metadata(
-        &crate::pull::Metadata {
+        &crate::mutation::Metadata {
             path: "기록/note.md".into(),
             hash: Some(hash.into()),
         },
@@ -316,7 +316,7 @@ fn missing_content_and_rejected_restores_never_trigger_a_pull() {
 #[test]
 fn reattachment_during_an_encrypted_download_discards_the_preview() {
     let ops = crate::operations::Operations::default();
-    let history = History::new(&ops, Host::invalid);
+    let history = History::new(ops.scheduler.watch_store(), Host::invalid);
     let local = Host::default();
     let io = PreviewVault {
         vault: vault(),
@@ -331,9 +331,9 @@ fn reattachment_during_an_encrypted_download_discards_the_preview() {
     io.download_gate.open();
     assert_eq!(
         run(preview).err().as_deref(),
-        Some(crate::operations::SESSION_STORE_CHANGED)
+        Some(crate::scheduler::SESSION_STORE_CHANGED)
     );
-    let fresh = History::new(&ops, Host::invalid);
+    let fresh = History::new(ops.scheduler.watch_store(), Host::invalid);
     let result = run(fresh.preview_version(&local, &io, "a".into(), io.version())).unwrap();
     assert!(matches!(result.content,Content::Text(body) if body=="private content"));
 }

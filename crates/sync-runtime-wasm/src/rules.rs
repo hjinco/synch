@@ -177,7 +177,7 @@ pub fn original(path: &JsString) -> Result<JsValue, JsValue> {
 )]
 pub fn conflict_policy(#[wasm_bindgen(unchecked_param_type = "unknown")] value: JsValue) -> String {
     use sync_runtime::conflict::Policy;
-    match core::conflict_policy(&value.as_string().unwrap_or_default()) {
+    match sync_runtime::conflict::conflict_policy(&value.as_string().unwrap_or_default()) {
         Policy::PreferRemote => "prefer-remote",
         Policy::ConflictCopy => "conflict-copy",
     }

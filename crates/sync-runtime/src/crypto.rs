@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sync_platform::{AES_GCM_NONCE_BYTES as NONCE_BYTES, AES_GCM_TAG_BYTES, Bytes, Crypto};
 
-use crate::{Operation, mutation::Context, pull::Metadata};
+use crate::{Operation, mutation::Context, mutation::Metadata};
 
 /// One cipher per operation, including retries. A failed key lookup does not
 /// initialize the slot. Cloning a handle keeps in-flight work alive.

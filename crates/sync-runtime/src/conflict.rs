@@ -1,4 +1,11 @@
 use crate::{Operation, rules};
+pub fn conflict_policy(value: &str) -> Policy {
+    match value {
+        "prefer-remote" => Policy::PreferRemote,
+        _ => Policy::ConflictCopy,
+    }
+}
+
 use serde::{Deserialize, Serialize};
 
 pub enum Policy {

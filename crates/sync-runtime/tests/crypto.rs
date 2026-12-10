@@ -19,7 +19,7 @@ use sync_runtime::{
     Operation,
     crypto::{Cipher, Error},
     mutation::Context,
-    pull::Metadata,
+    mutation::Metadata,
 };
 use zeroize::Zeroizing;
 

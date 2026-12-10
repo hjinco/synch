@@ -179,3 +179,15 @@ impl<H: FileHost> FileOperation<H> {
         Ok((vault, cursor))
     }
 }
+
+impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
+    fn included(&self, path: &str) -> Result<bool, H::Error> {
+        Ok(self.select(path, false)?.included)
+    }
+    fn device(&self, path: &str) -> Result<bool, H::Error> {
+        self.device(path)
+    }
+    async fn excluded_alias(&self, path: &str) -> Result<Exclusion, H::Error> {
+        self.alias(path).await
+    }
+}

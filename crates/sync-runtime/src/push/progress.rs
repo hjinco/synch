@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::HashSet};
 
-use crate::pull::Progress as Snapshot;
+use crate::Progress as Snapshot;
 
 #[derive(Default)]
 pub struct Progress {

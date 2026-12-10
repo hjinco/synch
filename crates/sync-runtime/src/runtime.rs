@@ -354,7 +354,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 let socket = self.links.shared_socket(scheduler, host).await?;
                 store
                     .during(
-                        || H::invalid(crate::operations::SESSION_STORE_CHANGED),
+                        || H::invalid(crate::scheduler::SESSION_STORE_CHANGED),
                         async || work(socket).await,
                     )
                     .await

@@ -1,3 +1,5 @@
+pub const REPAIR_MESSAGE: &str = "vault sync is temporarily paused for repair";
+
 pub mod channel;
 mod protocol;
 pub use protocol::*;

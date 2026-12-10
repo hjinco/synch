@@ -13,8 +13,8 @@ use sync_runtime::{
         events::{self, Events, Observer},
         read::{self, EventRead},
     },
+    mutation::Metadata,
     mutation::*,
-    pull::Metadata,
     reconcile::{FileSource, Listed, Scan, ScanRules},
     store::{Op, Query},
 };

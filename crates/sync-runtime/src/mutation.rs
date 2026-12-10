@@ -1,4 +1,11 @@
 use crate::Operation;
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct Stat {
+    pub mtime: f64,
+    pub size: f64,
+}
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize, Debug)]
@@ -128,7 +135,7 @@ pub enum Edit<'a> {
         local_path: &'a str,
         hash: &'a str,
         previous: Option<&'a Row>,
-        stat: Option<crate::local::Stat>,
+        stat: Option<Stat>,
     },
 }
 

@@ -177,7 +177,7 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
             .upload_log()
             .event(file.op(), file.path(), FileSyncCompleted { revision })
     }
-    async fn progress(&self, snapshot: sync_runtime::pull::Progress) -> Result<(), JsValue> {
+    async fn progress(&self, snapshot: sync_runtime::Progress) -> Result<(), JsValue> {
         self.runtime
             .engine
             .report_progress(&self.runtime.app, self.activity, snapshot)

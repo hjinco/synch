@@ -121,13 +121,5 @@ impl PathRules {
     }
 }
 
-pub fn conflict_policy(value: &str) -> crate::conflict::Policy {
-    use crate::conflict::Policy;
-    match value {
-        "prefer-remote" => Policy::PreferRemote,
-        _ => Policy::ConflictCopy,
-    }
-}
-
 #[cfg(test)]
 mod tests;

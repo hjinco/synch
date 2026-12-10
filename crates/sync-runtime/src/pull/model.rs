@@ -179,13 +179,7 @@ pub struct Locks {
     pub dirty_entry_ids: Vec<String>,
     pub paths: Vec<String>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub total_known: bool,
-    pub completed_entries: usize,
-    pub total_entries: usize,
-}
+pub use crate::Progress;
 #[derive(Clone, Copy)]
 pub struct Options {
     pub read_only: bool,

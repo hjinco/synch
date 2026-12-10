@@ -1,16 +1,10 @@
 pub mod events;
 pub mod read;
+pub use crate::mutation::Stat;
 use crate::{
     mutation::{self, Row},
     rules,
 };
-use serde::Deserialize;
-
-#[derive(Deserialize, Clone, Copy, Debug)]
-pub struct Stat {
-    pub mtime: f64,
-    pub size: f64,
-}
 
 impl Row {
     fn matches_stat(&self, stat: Stat) -> bool {

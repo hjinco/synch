@@ -9,7 +9,7 @@ use js_sys::Uint8Array;
 use sync_runtime::{
     crypto::{self, Cipher},
     mutation::Context,
-    pull::Metadata,
+    mutation::Metadata,
     push::ports::{MetadataContext, MetadataReader},
 };
 use wasm_bindgen::prelude::*;

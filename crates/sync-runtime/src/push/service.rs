@@ -99,7 +99,7 @@ pub trait Commit: Upload {
         error: &ServerRejection,
         action: Action,
     ) -> Result<bool, Self::Error>;
-    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
+    async fn progress(&self, snapshot: crate::Progress) -> Result<(), Self::Error>;
 }
 
 #[allow(async_fn_in_trait)]

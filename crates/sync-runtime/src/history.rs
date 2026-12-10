@@ -63,18 +63,15 @@ pub struct Page {
 /// Capture once, before queuing local work. Reattaching the same store also
 /// invalidates a request. A failed host call keeps its original error.
 pub struct History<E> {
-    store: crate::operations::StoreWatch,
+    store: crate::scheduler::StoreWatch,
     invalid: fn(&str) -> E,
 }
 impl<E> History<E> {
-    pub fn new(ops: &crate::operations::Operations, invalid: fn(&str) -> E) -> Self {
-        Self {
-            store: ops.scheduler.watch_store(),
-            invalid,
-        }
+    pub fn new(store: crate::scheduler::StoreWatch, invalid: fn(&str) -> E) -> Self {
+        Self { store, invalid }
     }
     fn changed(&self) -> E {
-        (self.invalid)(crate::operations::SESSION_STORE_CHANGED)
+        (self.invalid)(crate::scheduler::SESSION_STORE_CHANGED)
     }
     fn check(&self) -> Result<(), E> {
         self.store.check(|| self.changed())

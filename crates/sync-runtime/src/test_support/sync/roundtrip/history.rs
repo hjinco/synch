@@ -180,7 +180,7 @@ const NOTE: &str = "기록/note.md";
 const OLD: &str = "first line\n원본\n";
 
 fn history(device: &Device) -> h::History<String> {
-    h::History::new(&device.engine.core, |s| s.into())
+    h::History::new(device.engine.core.scheduler.watch_store(), |s| s.into())
 }
 async fn listed(device: &Device) -> Value {
     let page = history(device)

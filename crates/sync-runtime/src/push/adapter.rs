@@ -91,7 +91,7 @@ pub trait Host: Sized {
     fn encode(&self, rows: Vec<Value>) -> Result<Self::Payload, Self::Error>;
     async fn send(&self, payload: Self::Payload) -> Result<Vec<commit::Reply>, Self::Error>;
 
-    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
+    async fn progress(&self, snapshot: crate::Progress) -> Result<(), Self::Error>;
 }
 pub struct File<U: payload::Host> {
     /// The stored mutation. The commit payload copies its exact values.
@@ -453,7 +453,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
     ) -> Result<bool, H::Error> {
         self.workspace().repair(file.input()?, error, action).await
     }
-    async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), H::Error> {
+    async fn progress(&self, snapshot: crate::Progress) -> Result<(), H::Error> {
         self.policy.check_store("push")?;
         self.host.progress(snapshot).await
     }
