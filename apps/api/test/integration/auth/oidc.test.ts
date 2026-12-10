@@ -106,19 +106,18 @@ describe("auth OIDC integration", () => {
 		expect(await session.json()).toBeNull();
 	});
 
-	it("rejects an id_token with a mismatched nonce", async () => {
+	it.each(["nonce", "issuer"])("rejects an id_token with a mismatched %s", async (claim) => {
 		const idp = await setUpFakeIdp();
 		const testEnv = oidcTestEnv(idp);
 
 		const authorize = await startOidcSignIn(testEnv);
 		idp.tokenHandler = async () => ({
 			status: 200,
-			// Nonce binding is on by default whenever discovery yields a JWKS
-			// (requiresIdTokenNonce) and is verified as an exact match, so a
-			// value that does not echo the authorize request's nonce must fail.
-			body: idp.tokenResponse(
-				await idp.signIdToken({ nonce: "not-the-authorize-nonce", sub: uniqueId("oidc-sub") }),
-			),
+			body: idp.tokenResponse(await idp.signIdToken({
+				nonce: claim === "nonce" ? "wrong-nonce" : authorize.url.searchParams.get("nonce") ?? "",
+				iss: claim === "issuer" ? "https://other.idp.test" : idp.issuer,
+				sub: uniqueId("oidc-sub"),
+			})),
 		});
 
 		const callback = await completeOidcCallback(testEnv, authorize);

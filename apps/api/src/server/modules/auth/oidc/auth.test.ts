@@ -143,3 +143,14 @@ it("resolves only the authenticated user's OIDC accounts, including bearer sessi
 	expect(response.status).toBe(503);
 	expect(fetchMock).toHaveBeenCalledTimes(1);
 });
+
+it("blocks OIDC until the provider key migration commits and retries on the next request", async () => {
+	await client.execute("DROP INDEX account_providerId_accountId_uidx");
+	const { idp, request } = await fixture();
+	const fetchMock = vi.fn(async () => Response.json(idp.discoveryDocument()));
+	vi.stubGlobal("fetch", fetchMock);
+	expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(503);
+	expect(fetchMock).not.toHaveBeenCalled();
+	await client.execute("CREATE UNIQUE INDEX account_providerId_accountId_uidx ON account(provider_id, account_id)");
+	expect((await request("sign-in/social", { provider: "oidc" })).status).toBe(200);
+});

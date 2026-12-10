@@ -11,10 +11,9 @@ AUTH_ALLOWED_EMAILS=developer@example.com
 # OIDC_CLIENT_ID=
 # OIDC_CLIENT_SECRET=
 
-# Optional: OIDC_PROVIDER_NAME (default "Single sign-on"), OIDC_SCOPES (default openid,profile,email), OIDC_ACCOUNT_ISSUER
+# Optional: OIDC_PROVIDER_NAME (default "Single sign-on"), OIDC_SCOPES (default openid,profile,email)
 # OIDC_PROVIDER_NAME=
 # OIDC_SCOPES=openid,profile,email
-# OIDC_ACCOUNT_ISSUER=
 
 # enabled (default) or disabled. disabled makes AUTH_ALLOWED_EMAILS optional (no other gate needed); otherwise it's still required.
 # AUTH_EMAIL_PASSWORD=disabled

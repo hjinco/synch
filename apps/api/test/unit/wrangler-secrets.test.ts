@@ -45,7 +45,7 @@ describe("wrangler.jsonc secrets.required", () => {
 		};
 		const bindings = packageJson.cloudflare?.bindings ?? {};
 
-		for (const variable of [...oidcVariables, "OIDC_PROVIDER_NAME", "OIDC_SCOPES", "OIDC_ACCOUNT_ISSUER", "AUTH_EMAIL_PASSWORD"]) {
+		for (const variable of [...oidcVariables, "OIDC_PROVIDER_NAME", "OIDC_SCOPES", "AUTH_EMAIL_PASSWORD"]) {
 			expect(bindings, `cloudflare.bindings is missing "${variable}"`).toHaveProperty(variable);
 		}
 	});

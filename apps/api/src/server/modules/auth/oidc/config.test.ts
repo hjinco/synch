@@ -20,7 +20,6 @@ describe("OIDC provider config parsing", () => {
 			discoveryUrl: "https://idp.example.com/oidc",
 			clientId: "test-client-id",
 			clientSecret: "test-client-secret",
-			accountIssuer: undefined,
 			scopes: ["openid", "profile", "email"],
 		});
 	});
@@ -97,11 +96,5 @@ describe("OIDC provider config parsing", () => {
 				discoveryUrl: "not-a-url",
 			}),
 		).toThrow();
-	});
-
-	it("leaves the account namespace to the discovered issuer by default", () => {
-		const result = parseOidcProviderConfig(fullInput);
-
-		expect(result?.accountIssuer).toBeUndefined();
 	});
 });

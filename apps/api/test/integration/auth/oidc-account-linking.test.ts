@@ -42,16 +42,17 @@ describe("OIDC account linking", () => {
 			throw new Error("pre-registered user row was not created");
 		}
 
+		const sub = uniqueId("oidc-sub");
 		const authorize = await startOidcSignIn(testEnv);
 		signIdTokenForCallback(idp, authorize, {
-			sub: uniqueId("oidc-sub"),
+			sub,
 			email,
 			emailVerified: true,
 		});
 		const callback = await completeOidcCallback(testEnv, authorize);
 		expect(callback.status).toBe(302);
 
-		const linkedAccounts = await findOidcAccountRows(idp.issuer);
+		const linkedAccounts = await findOidcAccountRowsBySubject(idp.issuer, sub);
 		expect(linkedAccounts).toHaveLength(1);
 		expect(linkedAccounts[0]?.userId).toBe(preRegisteredUser.id);
 
@@ -87,26 +88,26 @@ describe("OIDC account linking", () => {
 		expect(users[0]).not.toBe(users[1]);
 	});
 
-	it("links a full-issuer identity to its existing origin-scoped account by verified email", async () => {
+	it("recognizes a migrated account by issuer and subject even when the email changes", async () => {
 		const idp = await setUpFakeIdp(`https://${uniqueId("migration")}.idp.test/tenant`);
-		const email = `${uniqueId("migration-user")}@example.com`;
 		const sub = uniqueId("migration-sub");
-		const testEnv = oidcTestEnv(idp);
-		const previousEnv = { ...testEnv, OIDC_ACCOUNT_ISSUER: new URL(idp.issuer).origin };
-		const previous = await startOidcSignIn(previousEnv);
-		signIdTokenForCallback(idp, previous, { sub, email });
-		await completeOidcCallback(previousEnv, previous);
-		const [before] = await findUserRowsByEmail(email);
-		expect(before).toBeDefined();
+		const userId = uniqueId("existing-user");
+		const db = createDb(env.DB);
+		await db.insert(schema.user).values({
+			id: userId, name: "Existing user", email: `${userId}@example.com`, emailVerified: true,
+		});
+		await env.DB.prepare(
+			"INSERT INTO account (id, provider_id, account_id, user_id, updated_at) VALUES (?, 'oidc', json_array(?, ?), ?, ?)",
+		).bind(uniqueId("account"), idp.issuer, sub, userId, Date.now()).run();
 
+		const testEnv = oidcTestEnv(idp);
 		const authorize = await startOidcSignIn(testEnv);
-		signIdTokenForCallback(idp, authorize, { sub, email });
+		signIdTokenForCallback(idp, authorize, { sub, email: `${uniqueId("changed")}@example.com` });
 		const callback = await completeOidcCallback(testEnv, authorize);
-		const session = await requestWithEnv("/v1/auth/get-session", testEnv, { headers: { cookie: setCookieHeader(callback) } });
-		expect(await session.json()).toMatchObject({ user: { id: before!.id, email } });
-		const accounts = await findOidcAccountRowsBySubject(idp.issuer, sub);
-		expect(accounts).toHaveLength(1);
-		expect(accounts[0]?.userId).toBe(before!.id);
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
+			headers: { cookie: setCookieHeader(callback) },
+		});
+		expect(await session.json()).toMatchObject({ user: { id: userId } });
 	});
 
 	it("promotes the local row to emailVerified: true after the first successful link", async () => {
@@ -226,16 +227,6 @@ async function findUserRowsByEmail(
 	return await db.select().from(schema.user).where(eq(schema.user.email, email));
 }
 
-async function findOidcAccountRows(
-	issuer: string,
-): Promise<(typeof schema.account.$inferSelect)[]> {
-	const db = createDb(env.DB);
-	return await db
-		.select()
-		.from(schema.account)
-		.where(and(eq(schema.account.issuer, issuer), eq(schema.account.providerId, "oidc")));
-}
-
 async function findOidcAccountRowsBySubject(
 	issuer: string,
 	sub: string,
@@ -244,5 +235,5 @@ async function findOidcAccountRowsBySubject(
 	return await db
 		.select()
 		.from(schema.account)
-		.where(and(eq(schema.account.issuer, issuer), eq(schema.account.accountId, sub)));
+		.where(and(eq(schema.account.providerId, "oidc"), eq(schema.account.accountId, JSON.stringify([issuer, sub]))));
 }

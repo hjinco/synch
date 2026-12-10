@@ -28,7 +28,7 @@ export function createAuthFeature(
 	// remains usable even when the IdP accepts a connection but never responds.
 	const auth = createBetterAuth(db, { ...config, oidc: undefined, plugins });
 	const oidcAuth = config.oidc
-		? createOidcAuth(() => createBetterAuth(db, { ...config, plugins }), config.oidc)
+		? createOidcAuth(db, () => createBetterAuth(db, { ...config, plugins }), config.oidc)
 		: undefined;
 
 	return {

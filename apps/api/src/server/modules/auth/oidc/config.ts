@@ -9,7 +9,6 @@ export type OidcProviderConfig = {
 	discoveryUrl: string;
 	clientId: string;
 	clientSecret: string;
-	accountIssuer?: string;
 	scopes: string[];
 };
 
@@ -19,7 +18,6 @@ export type OidcEnvInput = {
 	clientSecret?: string;
 	displayName?: string;
 	scopes?: string;
-	accountIssuer?: string;
 };
 
 export class MissingOidcVariablesError extends Error {
@@ -68,10 +66,6 @@ export function parseOidcProviderConfig(
 
 	new URL(discoveryUrl);
 
-	// Let Better Auth use the verified discovery issuer, including its tenant
-	// path. An explicit override is only for intentional namespace migrations.
-	const accountIssuer = presentValue(input.accountIssuer);
-
 	const scopes = presentValue(input.scopes)
 		?.split(",")
 		.map((scope) => scope.trim()) ?? [...DEFAULT_SCOPES];
@@ -82,7 +76,6 @@ export function parseOidcProviderConfig(
 		discoveryUrl,
 		clientId,
 		clientSecret,
-		accountIssuer,
 		scopes,
 	};
 }

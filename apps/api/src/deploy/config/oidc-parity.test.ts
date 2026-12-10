@@ -29,7 +29,6 @@ const oidcAndAuthVariables = {
 	OIDC_CLIENT_SECRET: "test-client-secret",
 	OIDC_PROVIDER_NAME: "Acme SSO",
 	OIDC_SCOPES: "openid,profile",
-	OIDC_ACCOUNT_ISSUER: "https://issuer.example.com",
 	AUTH_EMAIL_PASSWORD: "disabled",
 } as const;
 

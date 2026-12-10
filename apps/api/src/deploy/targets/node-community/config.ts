@@ -44,7 +44,6 @@ const baseNodeEnvSchema = z.object({
 	OIDC_CLIENT_SECRET: optionalNonBlankString,
 	OIDC_PROVIDER_NAME: optionalNonBlankString,
 	OIDC_SCOPES: optionalNonBlankString,
-	OIDC_ACCOUNT_ISSUER: optionalNonBlankString,
 });
 
 // The allowlist is the only gate on password sign-up and cannot prove

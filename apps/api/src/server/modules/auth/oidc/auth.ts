@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+import type { AppDb } from "../../../db/client";
 import type { BetterAuth } from "../better-auth";
 import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./diagnostics";
 import type { OidcProviderConfig } from "./config";
@@ -22,6 +24,7 @@ type Attempt = {
  * Workers create this accessor per request, without sharing request-bound I/O.
  */
 export function createOidcAuth(
+	db: AppDb,
 	build: () => BetterAuth,
 	oidc: OidcProviderConfig,
 ) {
@@ -44,19 +47,21 @@ export function createOidcAuth(
 			retryAt: 0,
 		};
 		let timer: ReturnType<typeof setTimeout>;
-		const ready = auth.$context.then(
-			() => {
-				attempt.settled = true;
-				attempt.ready = true;
-				return auth;
-			},
-			() => {
-				attempt.settled = true;
-				attempt.retryAt = Date.now() + OIDC_RETRY_COOLDOWN_MS;
-				diagnose("initialization-failed");
-				return null;
-			},
-		);
+		function unavailable() {
+			attempt.settled = true;
+			attempt.retryAt = Date.now() + OIDC_RETRY_COOLDOWN_MS;
+			diagnose("initialization-failed");
+			return null;
+		}
+		const ready = auth.$context.then((context) => {
+			// Discovery can fail while Better Auth still initializes the other providers.
+			if (!context.socialProviders.some((provider) => provider.id === oidc.providerId)) {
+				return unavailable();
+			}
+			attempt.settled = true;
+			attempt.ready = true;
+			return auth;
+		}, unavailable);
 		const deadline = new Promise<null>((resolve) => {
 			timer = setTimeout(() => {
 				diagnose("initialization-timeout");
@@ -69,6 +74,13 @@ export function createOidcAuth(
 
 	return {
 		async get(): Promise<BetterAuth | null> {
+			if (!current) {
+				// Community Workers deploy before D1 migrates. Never look up a new
+				// encoded key against legacy raw subjects, even if migration fails.
+				const migrated = await db.all(sql`SELECT 1 FROM sqlite_master
+					WHERE type = 'index' AND name = 'account_providerId_accountId_uidx'`);
+				if (!migrated.length) return null;
+			}
 			if (!current || (current.settled && !current.ready && Date.now() >= current.retryAt)) {
 				current = start();
 			}

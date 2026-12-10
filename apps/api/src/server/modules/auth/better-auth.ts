@@ -14,6 +14,7 @@ import { eq } from "drizzle-orm";
 import type { AppDb } from "../../db/client";
 import * as schema from "../../db/d1";
 import { readDefaultOrganizationIdForUser } from "../../db/default-organization";
+import { oidcAccountId } from "./oidc/account-id";
 import { recordOidcDiagnostic, shouldEmitOidcDiagnostic } from "./oidc/diagnostics";
 import {
 	signInError,
@@ -190,7 +191,7 @@ export function createBetterAuth(db: AppDb, config: BetterAuthConfig) {
 						scopes: config.oidc.scopes,
 						pkce: true,
 						requireIdTokenVerification: true,
-						accountIssuer: config.oidc.accountIssuer,
+						accountSubject: ({ tokens }) => oidcAccountId(tokens.idToken),
 					}],
 				})]
 				: []),

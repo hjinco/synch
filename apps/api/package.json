@@ -19,7 +19,7 @@
 		"dev": "pnpm run dev:cloudflare:managed",
 		"deploy:cloudflare:community": "wrangler deploy --env \"\" && pnpm run db:migrate:cloudflare:community",
 		"upgrade:cloudflare:community": "pnpm run deploy:cloudflare:community",
-		"deploy:cloudflare:managed": "wrangler deploy --env managed && pnpm run db:migrate:cloudflare:managed",
+		"deploy:cloudflare:managed": "pnpm run db:migrate:cloudflare:managed && wrangler deploy --env managed",
 		"deploy": "pnpm run deploy:cloudflare:community",
 		"test:integration:cloudflare": "vitest run --config ./vitest.config.mts",
 		"test:integration:cloudflare:watch": "vitest --config ./vitest.config.mts",
@@ -63,9 +63,6 @@
 			},
 			"OIDC_SCOPES": {
 				"description": "Optional. Comma-separated OAuth scopes to request from your OIDC provider, for example `openid,profile,email`. Defaults to `openid,profile,email` when unset."
-			},
-			"OIDC_ACCOUNT_ISSUER": {
-				"description": "Optional. Overrides the issuer identity used to scope linked OIDC accounts. Defaults to the full discovered issuer, including any tenant path. Set only for an intentional account namespace migration."
 			},
 			"AUTH_EMAIL_PASSWORD": {
 				"description": "Optional. Accepts `enabled` (default) or `disabled`. Set to `disabled` to turn off email/password sign-in and require OIDC for all sign-ins."
@@ -112,14 +109,14 @@
 		"wrangler": "^4.172.1"
 	},
 	"dependencies": {
-		"@better-auth/drizzle-adapter": "1.7.1",
+		"@better-auth/drizzle-adapter": "1.7.30",
 		"@hono/node-server": "^2.0.12",
 		"@hono/zod-validator": "^0.7.6",
 		"@libsql/client": "^0.15.15",
 		"@polar-sh/better-auth": "^2.0.0",
 		"@polar-sh/sdk": "^1.0.0",
 		"aws4fetch": "^1.0.20",
-		"better-auth": "1.7.1",
+		"better-auth": "1.7.30",
 		"better-sqlite3": "^12.4.1",
 		"drizzle-orm": "^0.45.2",
 		"hono": "^4.12.14",

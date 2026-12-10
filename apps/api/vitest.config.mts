@@ -35,6 +35,9 @@ export default defineConfig({
 		}),
 	],
 	test: {
+		// With Vitest 5.1.2, Cloudflare pool workers intermittently exit before
+		// reporting results when the filesystem module cache is enabled.
+		fsModuleCache: false,
 		include: ["test/**/*.test.ts"],
 		// self-host and unit tests need real Node capabilities (native
 		// better-sqlite3/ws bindings, raw net sockets, child processes) and run
