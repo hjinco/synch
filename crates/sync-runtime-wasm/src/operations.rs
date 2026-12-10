@@ -6,7 +6,7 @@ use js_sys::{JsString, Promise};
 pub(crate) use scan::Scan;
 use std::{cell::RefCell, rc::Rc};
 use sync_runtime::operations::{LocalHost, ScanResult};
-use sync_runtime::{coordinator::Coordinator, operations, operations::Runtime};
+use sync_runtime::{operations, operations::Runtime};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -124,12 +124,6 @@ impl SyncRuntime {
 }
 
 impl Run {
-    pub fn state(&self) -> Result<Coordinator, JsValue> {
-        self.engine
-            .coordinator()
-            .ok_or_else(|| js_sys::Error::new("Sync store is not initialized.").into())
-    }
-
     // Keep the scan state machine out of every enclosing Wasm session future.
     pub fn reconcile(self) -> Result<ScanTask, JsValue> {
         Ok(Box::pin(self.queue_scan()?))
@@ -180,17 +174,18 @@ impl Runtime for Run {
         self.clone().reconcile()?.await.map(drop)
     }
     async fn recover(&self) -> Result<(), JsValue> {
-        let Some(store) = self.engine.store() else {
-            return Ok(());
-        };
-        let operation = crate::rules::Policy::new(self, store.deferred_files().is_some());
-        self.replay_writes(
-            &operation,
-            self.vault.clone().into(),
-            &store,
-            &self.state()?,
-        )
-        .await
+        self.engine
+            .recover_attached(self, async |store, state, policy| {
+                self.live
+                    .replay_writes(
+                        &policy,
+                        crate::recovery::RecoveryHost::from(self.vault.clone()),
+                        store,
+                        state,
+                    )
+                    .await
+            })
+            .await
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize, JsValue> {
         self.clone()

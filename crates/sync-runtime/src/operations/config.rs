@@ -77,10 +77,11 @@ fn allowed(rules: &PathRules, path: &str) -> bool {
     portable(path) && rules.vault_config_rules.includes(path, &rules.config_dir)
 }
 
-pub async fn apply<V: Vault>(
+pub(crate) async fn apply<V: Vault>(
     state: &Coordinator,
     vault: &V,
     canceled: Option<Vec<String>>,
+    check: impl Fn() -> Result<(), Error<V>>,
 ) -> Result<usize, Error<V>> {
     let rules = vault.rules()?;
     if !rules.vault_config_rules.enabled {
@@ -106,7 +107,7 @@ pub async fn apply<V: Vault>(
         let writing = Cell::new(false);
         applied += usize::from(
             coordinator::retry(
-                async || restore(state, vault, &id, automatic, &writing).await,
+                async || restore(state, vault, &id, automatic, &writing, &check).await,
                 |e| !writing.get() && vault.owners().changed(e),
             )
             .await?,
@@ -121,6 +122,7 @@ async fn restore<V: Vault>(
     id: &str,
     automatic: bool,
     writing: &Cell<bool>,
+    check: &impl Fn() -> Result<(), Error<V>>,
 ) -> Result<bool, Error<V>> {
     let watch = state.watch();
     let Some(mut remote) = vault
@@ -161,6 +163,7 @@ async fn restore<V: Vault>(
         let Some(blob) = remote.blob_id.as_deref().filter(|id| !id.is_empty()) else {
             return Ok(false);
         };
+        check()?;
         Some((blob, vault.download(&remote, blob).await?))
     };
     let _guard = watch
@@ -178,7 +181,9 @@ async fn restore<V: Vault>(
     writing.set(true);
     // Keep suppression through the commit, which takes ownership of the remote row.
     let held_path = path.to_owned();
+    check()?;
     let _events = vault.event_gate()?.hold([held_path.as_str()]);
+    check()?;
     let blob = match content {
         None => {
             vault.remove(path).await?;

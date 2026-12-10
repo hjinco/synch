@@ -44,8 +44,12 @@ pub trait SessionHost<S: Socket>:
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
-    fn attachment(&self) -> Result<(T, Coordinator), S::Error> {
-        self.store.borrow().clone().ok_or_else(T::missing)
+    pub(super) fn attached(&self) -> Option<(T, Coordinator)> {
+        self.store.borrow().clone()
+    }
+
+    pub(super) fn attachment(&self) -> Result<(T, Coordinator), S::Error> {
+        self.attached().ok_or_else(T::missing)
     }
 
     /// A detach and reattach of the same object also invalidates an outstanding read.
@@ -123,7 +127,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             .await
     }
 
-    pub async fn pull<
+    pub(crate) async fn pull<
         R: FileHost<Error = S::Error>,
         I: Workspace<Error = S::Error>,
         B: std::borrow::Borrow<I>,
@@ -225,7 +229,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         self.store.borrow().as_ref().map(|(store, _)| store.clone())
     }
 
-    pub fn coordinator(&self) -> Option<Coordinator> {
+    pub(crate) fn coordinator(&self) -> Option<Coordinator> {
         self.store.borrow().as_ref().map(|(_, state)| state.clone())
     }
 

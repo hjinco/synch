@@ -26,7 +26,14 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
     apply(&store, json!({"markDirty":{"mutation":path}})).unwrap();
 
     let changes = Changes::default();
-    block_on(unblock(&state, &EmptyOwners, &store, 100, &changes)).unwrap();
+    block_on(unblock::<_, _, String>(
+        &state,
+        &EmptyOwners,
+        &store,
+        100,
+        &changes,
+    ))
+    .unwrap();
     assert!(changes.changed());
     let row = ask(&store, json!({"dirty":"equal"}));
     assert_eq!(row["mutationId"], "m-equal");
@@ -48,10 +55,24 @@ fn changed_limits_release_only_eligible_mutations_and_preserve_identity() {
         Some(101)
     );
     let changes = Changes::default();
-    block_on(unblock(&state, &EmptyOwners, &store, 0, &changes)).unwrap();
+    block_on(unblock::<_, _, String>(
+        &state,
+        &EmptyOwners,
+        &store,
+        0,
+        &changes,
+    ))
+    .unwrap();
     assert!(changes.changed());
     let changes = Changes::default();
-    block_on(unblock(&state, &EmptyOwners, &store, 0, &changes)).unwrap();
+    block_on(unblock::<_, _, String>(
+        &state,
+        &EmptyOwners,
+        &store,
+        0,
+        &changes,
+    ))
+    .unwrap();
     assert!(!changes.changed());
     assert_eq!(
         store.get("path").unwrap().pending_status,
@@ -83,7 +104,13 @@ fn rechecks_the_current_mutation_after_waiting_for_the_entry_lock() {
         )
         .unwrap();
         let changes = Changes::default();
-        let mut work = pin!(unblock(&state, &EmptyOwners, &store, 100, &changes));
+        let mut work = pin!(unblock::<_, _, String>(
+            &state,
+            &EmptyOwners,
+            &store,
+            100,
+            &changes
+        ));
         assert!(work.as_mut().now_or_never().is_none());
         row[field] = value.clone();
         apply(&store, json!({"markDirty":{"mutation":row}})).unwrap();
@@ -152,7 +179,13 @@ fn a_later_store_failure_preserves_the_release_and_its_notification() {
     )
     .unwrap();
     let changes = Changes::default();
-    let mut work = pin!(unblock(&state, &EmptyOwners, &store, 20, &changes));
+    let mut work = pin!(unblock::<_, _, String>(
+        &state,
+        &EmptyOwners,
+        &store,
+        20,
+        &changes
+    ));
     assert!(work.as_mut().now_or_never().is_none());
     assert!(changes.changed());
     store.offline.set(true);

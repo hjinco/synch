@@ -1,4 +1,3 @@
-use sync_runtime::application::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
 use crate::{local::decode, operations::SyncRuntime};
@@ -195,19 +194,8 @@ impl connection::Host for Run {
         changes: &sync_runtime::push::blocked::Changes,
     ) -> Result<(), JsValue> {
         self.engine
-            .activity(&self.app, ActivityKind::Local, async |_| {
-                let store = self.store()?;
-                let state = self.state()?;
-                let owners = self.io.owners(&store);
-                sync_runtime::push::blocked::unblock(
-                    &state,
-                    &owners,
-                    store.unchecked_ref::<crate::store::Tables>(),
-                    socket.file_limit(),
-                    changes,
-                )
-                .await
-                .map_err(|error| error.0)
+            .unblock(&self.app, changes, |store| {
+                (self.io.owners(store), socket.file_limit())
             })
             .await
     }

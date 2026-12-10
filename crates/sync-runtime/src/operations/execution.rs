@@ -163,12 +163,6 @@ impl<H: FileHost> FileOperation<H> {
         Ok(self.excluded(path).await?.excluded() || !self.select(path, false)?.accept_remote)
     }
 
-    pub fn check_store(&self, operation: &str) -> Result<(), H::Error> {
-        self.host
-            .operations()
-            .check_store(&self.host, self.version.epoch, operation)
-    }
-
     pub fn check(&self, operation: &str) -> Result<(), H::Error> {
         self.version.check_host(&self.host, operation)
     }
@@ -234,7 +228,9 @@ impl<H: FileHost> crate::push::adapter::Policy<H::Error> for FileOperation<H> {
             .should_yield_push(generation)
     }
     fn check_attachment(&self) -> Result<(), H::Error> {
-        self.check_store("push")
+        self.host
+            .operations()
+            .check_store(&self.host, self.version.epoch, "push")
     }
     fn admit_upload(&self, path: &str) -> Result<(), H::Error> {
         self.upload(path)

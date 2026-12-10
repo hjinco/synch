@@ -278,25 +278,18 @@ impl Host for JsRecovery<'_> {
     }
 }
 
-impl crate::scheduler::Run {
-    pub(crate) async fn replay_writes(
-        &self,
-        operation: &crate::rules::Policy,
-        host: RecoveryHost,
-        store: &Store,
-        state: &sync_runtime::coordinator::Coordinator,
-    ) -> Result<(), JsValue> {
-        use sync_runtime::recovery::{host::Journals, recover};
-        let store = store.clone();
-        let state = state.clone();
-        self.live
-            .replay(operation, async move |policy| {
-                let owners = policy.host.io.owners(&store);
-                // Replay runs independently of its caller. Borrow the operation held by this task.
-                let check = |phase: &str| policy.check(phase);
-                let journals = Journals::new(JsRecovery::new(host, store, &policy, &check)?);
-                recover(&state, &owners, &&journals).await
-            })
-            .await
+impl sync_runtime::application::JournalSource<Store, crate::scheduler::Run> for RecoveryHost {
+    type Owners = crate::coordinator::Owners;
+    type Journal<'a> = JsRecovery<'a>;
+    fn owners(host: &crate::scheduler::Run, store: &Store) -> Self::Owners {
+        host.io.owners(store)
+    }
+    fn open<'a>(
+        self,
+        store: Store,
+        policy: &'a crate::rules::Policy,
+        check: sync_runtime::pull::Check<'a, JsValue>,
+    ) -> Result<JsRecovery<'a>, JsValue> {
+        JsRecovery::new(self, store, policy, check)
     }
 }

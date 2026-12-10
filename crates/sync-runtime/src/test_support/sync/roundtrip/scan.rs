@@ -29,7 +29,7 @@ impl Runtime for &Device {
             .await
     }
     async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
-        operations::config::apply(&self.engine.coordinator().unwrap(), *self, ids).await
+        operations::config::apply(&self.engine.coordinator().unwrap(), *self, ids, || Ok(())).await
     }
 }
 impl<'a> operations::FileHost for &'a Device {

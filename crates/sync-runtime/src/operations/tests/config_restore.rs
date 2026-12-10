@@ -175,9 +175,14 @@ impl Vault {
         }]})).unwrap();
     }
     fn apply(&self, automatic: bool) -> Result<usize> {
-        config::apply(&self.state, self, automatic.then(|| vec!["a".into()]))
-            .now_or_never()
-            .unwrap()
+        config::apply(
+            &self.state,
+            self,
+            automatic.then(|| vec!["a".into()]),
+            || Ok(()),
+        )
+        .now_or_never()
+        .unwrap()
     }
 }
 
@@ -238,6 +243,25 @@ fn a_file_created_during_restore_keeps_its_entry_and_merge_base() {
     assert_eq!(v.files.borrow()[PATH], "concurrent");
     assert!(v.cached.borrow().is_empty());
     assert_eq!(v.writes.get(), 0);
+}
+
+#[test]
+fn a_store_change_during_download_prevents_config_writes() {
+    let v = Vault::setup(false);
+    let result = config::apply(&v.state, &v, None, || {
+        if v.downloads.get() == 0 {
+            Ok(())
+        } else {
+            Err("store changed")
+        }
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(result, Err("store changed"));
+    assert_eq!(v.downloads.get(), 1);
+    assert!(v.files.borrow().is_empty());
+    assert_eq!(v.writes.get(), 0);
+    assert!(!v.gate.contains(PATH));
 }
 
 #[test]

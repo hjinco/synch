@@ -148,7 +148,13 @@ impl PullPlatform for Session {
         files
             .policy
             .host
-            .replay_writes(&files.policy, self.host.clone().into(), &files.store, state)
+            .live
+            .replay_writes(
+                &files.policy,
+                crate::recovery::RecoveryHost::from(self.host.clone()),
+                files.store.clone(),
+                state.clone(),
+            )
             .await
     }
     fn local_events(

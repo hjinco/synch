@@ -173,17 +173,20 @@ impl Changes {
 
 /// A policy update can wait behind a local edit. Recheck the mutation under
 /// the same entry lock used by push before making it eligible for upload.
-pub async fn unblock<S: Tables, O: coordinator::Store>(
+pub async fn unblock<S: Tables, O: coordinator::Store, E>(
     state: &Coordinator,
     owners: &O,
     store: &S,
     limit: u64,
     changes: &Changes,
-) -> Result<(), S::Error>
+) -> Result<(), E>
 where
-    S::Error: From<O::Error>,
+    S::Error: Into<E>,
+    O::Error: Into<E>,
 {
-    let rows: Vec<Candidate> = store::query(store, Query::Blocked(FILE_TOO_LARGE.into())).await?;
+    let rows: Vec<Candidate> = store::query(store, Query::Blocked(FILE_TOO_LARGE.into()))
+        .await
+        .map_err(Into::into)?;
 
     for expected in rows {
         if !fits(limit, expected.blocked_encrypted_size_bytes) {
@@ -199,9 +202,12 @@ where
                 None,
             )
             .resolve(owners)
-            .await?;
+            .await
+            .map_err(Into::into)?;
         let Some(mut current) =
-            store::query::<_, Option<Mutation>>(store, Query::Dirty(id.clone())).await?
+            store::query::<_, Option<Mutation>>(store, Query::Dirty(id.clone()))
+                .await
+                .map_err(Into::into)?
         else {
             continue;
         };
@@ -225,7 +231,8 @@ where
                 require_base_blob: false,
             },
         )
-        .await?;
+        .await
+        .map_err(Into::into)?;
         changes.record();
     }
     Ok(())

@@ -3,7 +3,7 @@ use crate::rules::path as valid_path;
 use crate::scheduler::Run;
 use js_sys::{Error, Function, Promise};
 use sync_runtime::local::events::dispatch::{Inspection, Kind, Rename, Source};
-use sync_runtime::local::events::{self, Change, Outcome};
+use sync_runtime::local::events::{Change, Outcome};
 use sync_runtime::operations::events::{EventHost, QueuedEvent, submit};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -89,23 +89,17 @@ impl EventHost for Run {
         file: Option<JsValue>,
         check: &dyn Fn() -> Result<(), JsValue>,
     ) -> Result<Outcome, JsValue> {
-        let state = self.state()?;
-        let store = self.store()?;
-        let source = &self.vault;
-        events::observe(
-            state,
-            self.io.owners(&store),
-            Io::new(source.clone().into(), store.into(), &self.live.budget)
-                .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
-            path,
-            change,
-            events::Observation {
-                local_only: source.check_hidden(),
-                gate: self.engine.event_gate(),
-                check,
-            },
-        )
-        .await
+        self.engine
+            .observe(path, change, check, |store| {
+                let source = &self.vault;
+                Ok((
+                    self.io.owners(&store),
+                    Io::new(source.clone().into(), store.into(), &self.live.budget)
+                        .with_source(source.open_event(file.unwrap_or(JsValue::NULL))?),
+                    source.check_hidden(),
+                ))
+            })
+            .await
     }
     fn record(&self, event: &QueuedEvent<'_>) -> Result<(), JsValue> {
         self.app.record(event)

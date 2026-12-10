@@ -4,7 +4,7 @@ use std::rc::Rc;
 use sync_runtime::vault;
 use sync_runtime::{
     blob::Verified,
-    operations::config::{self, Vault},
+    operations::config::Vault,
     rules::PathRules,
     store::{EntryRow, Query},
 };
@@ -24,7 +24,7 @@ extern "C" {
 
 struct Adapter {
     runtime: crate::scheduler::Run,
-    policy: crate::rules::Policy,
+
     store: crate::operations::Store,
     authorization: std::cell::OnceCell<js_sys::Promise>,
     cipher: crate::crypto::OperationCipher,
@@ -52,7 +52,7 @@ impl Vault for Adapter {
             "Remote vault config {}@{} hash does not match metadata.",
             row.entry_id, row.revision
         );
-        self.policy.check_store("local work")?;
+
         let cipher = self.cipher.get(|| crate::crypto::open_cipher(&self.io))?;
         let js = crate::blob::BlobFetch::from(self.io.clone());
         let authorization = match self.authorization.get() {
@@ -71,19 +71,15 @@ impl Vault for Adapter {
         sync_runtime::blob::download(&fetch, blob, row.hash.as_deref(), &mismatch, true).await
     }
     fn event_gate(&self) -> Result<&sync_runtime::local::events::EventGate, JsValue> {
-        self.policy.check_store("local work")?;
         Ok(self.runtime.engine.event_gate())
     }
     async fn remove(&self, path: &str) -> Result<(), JsValue> {
-        self.policy.check_store("local work")?;
         vault::remove(&self.io.writer(), path).await.map(drop)
     }
     async fn create(&self, path: &str, bytes: &JsBytes) -> Result<bool, JsValue> {
-        self.policy.check_store("local work")?;
         vault::create(&self.io.writer(), path, bytes, &self.io.uuid()?).await
     }
     async fn write(&self, path: &str, bytes: &JsBytes) -> Result<(), JsValue> {
-        self.policy.check_store("local work")?;
         vault::write(&self.io.writer(), path, bytes).await
     }
     type Tables = crate::store::Tables;
@@ -103,15 +99,15 @@ pub(crate) async fn restore(
     io: Io,
     ids: Option<Vec<String>>,
 ) -> Result<usize, JsValue> {
-    let store = runtime.store()?;
-    let adapter = Adapter {
-        policy: crate::rules::Policy::new(runtime, false),
-        runtime: runtime.clone(),
-        owners: runtime.io.owners(&store),
-        store,
-        io,
-        cipher: Default::default(),
-        authorization: Default::default(),
-    };
-    config::apply(&runtime.state()?, &adapter, ids).await
+    runtime
+        .engine
+        .restore_config(runtime, ids, |store| Adapter {
+            runtime: runtime.clone(),
+            owners: runtime.io.owners(&store),
+            store,
+            io,
+            cipher: Default::default(),
+            authorization: Default::default(),
+        })
+        .await
 }
