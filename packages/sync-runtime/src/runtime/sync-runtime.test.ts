@@ -10,13 +10,11 @@ import { useTestTimers } from "../test-support/clock/timers";
 import { createTestSyncStore } from "../test-support/memory/in-memory-sync-store";
 import { InMemoryVaultAdapter } from "../test-support/memory/in-memory-vault-adapter";
 import { it } from "../test-support/memory/store-test";
-import { failEntryOp } from "../test-support/memory/entry-ops";
 import { createToken, queueMutation, syncedEntry } from "../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../content/content";
 import { SyncContentRuntime } from "../content/content-runtime";
 import { encryptSyncBlob } from "../test-support/crypto";
 import {
-  arrangePendingUpsertWithCachedBase,
   encryptRemoteMetadata,
   encryptTestBlob,
   hashText,
@@ -26,9 +24,8 @@ import {
 } from "../test-support/scenarios/pull";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
-import { SyncRuntime } from "../bindings.js";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
-import { applyRemoteState, getLocalStateById, getLocalStateByPath } from "../test-support/entries";
+import { applyRemoteState, getLocalStateByPath } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
   it("reads the config handle once when both listings contain the same path", async ({ store }) => {
@@ -666,72 +663,6 @@ describe("SyncRuntime", () => {
     expect(syncRuntime.shouldSyncPath("Public/note.md")).toBe(true);
   });
 
-  it("flushes a local change only after in-flight mutation work finishes", async () => {
-    const firstRead = createDeferred<Uint8Array>();
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("note.md", "seed");
-    vault.readBytes = async () => await firstRead.promise;
-    const store = createTestSyncStore();
-    const { syncRuntime, changeSource } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    syncRuntime.registerVaultEvents();
-    const context = changeSource.requireContext();
-    expect(syncRuntime).toBeInstanceOf(SyncRuntime);
-    try {
-      const edit = context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
-      const finished = vi.fn();
-      const wait = syncRuntime.flushDebouncedPushAndWaitForInFlight().then(finished);
-      await nextTask();
-      expect(syncRuntime.hasInFlightSyncWork()).toBe(true);
-      expect(finished).not.toHaveBeenCalled();
-
-      firstRead.resolve(encodeUtf8("seed"));
-      await wait;
-      expect(await edit).toBe("queued");
-      expect(await syncRuntime.hasPendingMutations()).toBe(true);
-      expect(syncRuntime.hasInFlightSyncWork()).toBe(false);
-    } finally {
-      firstRead.resolve(encodeUtf8("seed"));
-      await syncRuntime.dispose();
-      await store.close();
-    }
-  });
-
-  it("serializes change source recording behind an active reconcile", async ({ store }) => {
-    const firstRead = createDeferred<Uint8Array>();
-    let readCalls = 0;
-    const vault = new InMemoryVaultAdapter();
-    vault.seedText("note.md", "seed");
-    vault.readBytes = async () => {
-      readCalls += 1;
-      if (readCalls === 1) {
-        return await firstRead.promise;
-      }
-
-      return encodeUtf8("new");
-    };
-    const { syncRuntime, changeSource } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    syncRuntime.registerVaultEvents();
-    const context = changeSource.requireContext();
-
-    const reconcilePromise = syncRuntime.reconcileOnce();
-    await nextTask();
-    void context.handleLocalChange({ operation: "modify", path: "note.md", file: { readBytes: () => vault.readBytes("note.md") } });
-    await nextTask();
-
-    expect(readCalls).toBe(1);
-
-    firstRead.resolve(encodeUtf8("old"));
-    await reconcilePromise;
-    await vi.waitFor(async () => {
-      expect(readCalls).toBe(2);
-      const pending = await store.listDirtyEntries();
-      expect(pending).toHaveLength(1);
-      expect(pending[0]?.hash).toBe(await hashBytes(encodeUtf8("new")));
-    });
-  });
-
   it("releases a failed scan and retries recovery before the next queued scan", async ({ store }) => {
     const order: string[] = [];
     const recoverInterruptedWrites = vi.fn(async () => { order.push("recovered"); })
@@ -758,78 +689,6 @@ describe("SyncRuntime", () => {
     await syncRuntime.reconcileOnce();
     expect(recoverInterruptedWrites).toHaveBeenCalledTimes(3);
   });
-
-  it.each(["rename first", "recovery first"])(
-    "keeps the note's identity when a rename follows an interrupted merge (%s)",
-    async (order) => {
-      const vault = new InMemoryVaultAdapter();
-      const store = createTestSyncStore();
-      const errors: unknown[] = [];
-      const first = createTestRuntime(vault, { onSyncError: error => { errors.push(error); } }).syncRuntime;
-      const { syncRuntime, changeSource } = createTestRuntime(vault);
-      const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
-      const download = vi.spyOn(SyncBlobClient.prototype, "downloadBlob");
-      const entryId = "note";
-      const path = "original.md";
-      const base = "Title\n\nParagraph\n";
-      const local = "Title\n\nLocal edit\n";
-      const remote = "New title\n\nParagraph\n";
-      const merged = "New title\n\nLocal edit\n";
-      const baseBytes = encodeUtf8(base);
-      try {
-        await arrangePendingUpsertWithCachedBase(store, {
-          entryId, path, baseRevision: 1, baseBlobId: "base", baseHash: await hashBytes(baseBytes),
-          baseBytes, localBlobId: "local", localHash: await hashText(local), createdAt: 1,
-        });
-        vault.seedText(path, local);
-        open.mockResolvedValue(await remotePage(1, [{ entryId, revision: 2, blobId: "remote", path, text: remote }]));
-        download.mockResolvedValue(await encryptTestBlob("remote", encodeUtf8(remote)));
-        failEntryOp(store, "markDirty", new Error("DB write interrupted"));
-        first.setStore(store);
-        await first.startAutoSync();
-        expect(await first.syncNow()).toBe(false);
-        expect(errors).toEqual([expect.objectContaining({ message: "DB write interrupted" })]);
-        await first.dispose();
-        expect(await store.textMerges.listEntryIds()).toEqual([entryId]);
-        expect(await vault.readText(path)).toBe(merged);
-        await vault.rename(path, "renamed.md");
-
-        syncRuntime.setStore(store);
-        syncRuntime.registerVaultEvents();
-        const events = changeSource.requireContext();
-        if (order === "recovery first") {
-          // An unrelated watcher event runs journal recovery before the rename arrives.
-          await events.handleLocalChange({ operation: "delete", path: "untracked.md" });
-          expect(await store.textMerges.listEntryIds()).toEqual([]);
-        }
-        const written: string[] = [];
-        const transact = store.transactEntries.bind(store);
-        vi.spyOn(store, "transactEntries").mockImplementation((reads, decide) =>
-          transact(reads, (entries, hashes) => {
-            const writes = decide(entries, hashes);
-            writes?.put.forEach((record) => { if (record.pendingOp) written.push(record.pendingOp); });
-            return writes;
-          }));
-        await events.handleLocalChange({
-          operation: "rename", oldPath: path, path: "renamed.md", fromIncluded: true,
-          file: { readBytes: () => vault.readBytes("renamed.md") },
-        });
-        expect(written).toContain("upsert");
-        expect(written).not.toContain("delete");
-        expect(await store.listDirtyEntries()).toEqual([
-          expect.objectContaining({ entryId, op: "upsert", baseRevision: 2, hash: await hashText(merged) }),
-        ]);
-        expect(await syncRuntime.getEntryIdForPath("renamed.md")).toBe(entryId);
-        expect(await store.textMerges.listEntryIds()).toEqual([]);
-      } finally {
-        await first.dispose();
-        await syncRuntime.dispose();
-        open.mockRestore();
-        download.mockRestore();
-        await store.close();
-      }
-    },
-  );
 
   it("rereads JS config rules after download and commits the entry and ciphertext together", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();

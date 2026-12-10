@@ -26,7 +26,9 @@ of file operations.
 Detaching and reattaching the same store changes its generation. Rust checks
 the generation during preparation, before sending mutations and before
 applying downloaded files. It also checks the store generation when opening
-a connection or admitting a queued history request.
+a connection and before and after history requests. A late restore reply
+cannot trigger a pull in the replacement vault. The server may already have
+applied the restore in the original vault.
 
 Rust applies the same live file and folder rules during scans, uploads,
 downloads and recovery. When two spellings could name the same folder,
@@ -51,7 +53,9 @@ Merge preparation, installation and replay use the same Rust journal type.
 
 Rust manages cancellation separately for auto sync, history and pull-only
 sessions. Stopping all sessions cancels queued history requests. Disposal
-also cancels pull-only work. The Wasm adapter passes an AbortSignal to the
+also closes transfer admission and cancels pull-only work. Rust waits for
+active transfers and queued operations before releasing the host. The
+Wasm adapter passes an AbortSignal to the
 WebSocket client so it can interrupt a pending handshake.
 
 The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
@@ -145,6 +149,8 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Interrupted merges, competing conflict copies, partial UTF-8 writes and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
+| Queued history, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
+| File events during scans and flushes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |
 | Presence, storage subscriptions and policy notifications | [Connection tests](../../crates/sync-runtime/src/scheduler/connection/tests.rs) |
 | Reused paths, excluded folder aliases and deferred deletions | [Stored path spellings](../../crates/sync-runtime/src/test_support/sync/roundtrip/aliases.rs) |

@@ -23,16 +23,20 @@ impl Device {
     }
 }
 impl SessionHost<Socket> for Device {
-    fn invalid(message: &'static str) -> String {
-        message.into()
+    fn cancel_history(&self) {
+        self.live.lifetimes.cancel_history();
     }
-    fn cancel_history(&self) {}
-    fn cancel_replica(&self) {}
+    fn cancel_replica(&self) {
+        self.live.lifetimes.cancel_replica();
+    }
 }
 impl Host for Device {
     type Error = String;
     type Socket = Socket;
     type Credentials = ();
+    fn invalid(message: &'static str) -> String {
+        message.into()
+    }
     async fn credentials(&self) -> Result<()> {
         Ok(())
     }
@@ -49,7 +53,9 @@ impl Host for Device {
         self.live.last_socket.replace(Some(socket.clone()));
         Ok(socket)
     }
-    fn abort(&self) {}
+    fn abort(&self) {
+        self.live.lifetimes.cancel_auto();
+    }
     fn mismatch(&self, _: &str) -> String {
         "history".into()
     }
@@ -97,11 +103,13 @@ impl Host for Device {
         Ok(count > 0)
     }
     async fn newly_included(&self) -> Result<bool> {
-        if self.engine.core.pending_config(&self)? {
-            return Ok(true);
-        }
-        self.refresh_selection(&self.vault);
-        has_newly_included_files(self.vault.as_ref()).await
+        self.engine
+            .core
+            .newly_included(&self, async || {
+                self.refresh_selection(&self.vault);
+                has_newly_included_files(self.vault.as_ref()).await
+            })
+            .await
     }
     fn scheduled(&self) -> Result<()> {
         self.engine.core.scheduled(self)

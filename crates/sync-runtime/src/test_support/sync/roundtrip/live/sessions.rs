@@ -202,7 +202,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             b.edit(PATH, "body").await;
             b.push().await.unwrap();
             let socket = replica::Server::at_cursor(1);
-            let session = || replica::Session::new(&a.engine, &socket);
+            let session = || a.replica_session(&socket);
             a.download().close();
             if fail {
                 a.disk().fail_write.set(Some(PATH));

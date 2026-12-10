@@ -1,53 +1,7 @@
 use super::*;
-use futures_util::{FutureExt, future::LocalBoxFuture};
-use std::{cell::Cell, collections::VecDeque};
-
-#[derive(Clone, Default)]
-struct Runtime(Rc<RefCell<VecDeque<LocalBoxFuture<'static, ()>>>>);
-
-impl Runtime {
-    fn tick(&self) {
-        let task = self.0.borrow_mut().pop_front().expect("scheduled task");
-        task.now_or_never()
-            .expect("fixture tasks complete in one turn");
-    }
-    fn drain(&self) {
-        while !self.0.borrow().is_empty() {
-            self.tick();
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct Log {
-    ends: Rc<RefCell<Vec<bool>>>,
-    fail_begin: bool,
-    fail_end: bool,
-}
-
-impl Host for Runtime {
-    type Error = &'static str;
-    type Log = Log;
-    fn now(&self) -> f64 {
-        0.
-    }
-    fn spawn(&self, task: impl Future<Output = ()> + 'static) {
-        self.0.borrow_mut().push_back(task.boxed_local());
-    }
-    fn closed() -> Self::Error {
-        "closed"
-    }
-    fn congested(_: &Self::Error) -> bool {
-        false
-    }
-    async fn begin(log: &Log, _: &str) -> Result<(), Self::Error> {
-        if log.fail_begin { Err("begin") } else { Ok(()) }
-    }
-    fn end(log: &Log, _: &str, success: bool) -> Result<(), Self::Error> {
-        log.ends.borrow_mut().push(success);
-        if log.fail_end { Err("end") } else { Ok(()) }
-    }
-}
+use crate::test_support::transfers::{Log, Runtime};
+use futures_util::FutureExt;
+use std::cell::Cell;
 
 #[test]
 fn completion_can_close_admission_before_release_and_all_closers_join_both_lanes() {

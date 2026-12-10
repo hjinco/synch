@@ -25,13 +25,53 @@ pub struct Operations {
     session_tasks: queue::SerialQueue,
     pub uploads: Uploads,
     selection: Rc<pull::SelectionCache<(u64, u32)>>,
-    store_epoch: Cell<u64>,
+    store_epoch: Rc<Cell<u64>>,
     version: Cell<u32>,
     scanned: Cell<u32>,
     candidates: RefCell<Rc<config::Candidates>>,
 }
 
+pub const SESSION_STORE_CHANGED: &str = "Sync store changed during session.";
+
+/// Queued socket and replica work can outlive the call that reserved it.
+/// Retain only the generation counter, never the old store or the runtime.
+#[derive(Clone)]
+pub struct StoreWatch {
+    current: Rc<Cell<u64>>,
+    started: u64,
+}
+
+impl StoreWatch {
+    /// Never publish a successful result to a replacement store. Preserve
+    /// transport failures, including the original JavaScript exception.
+    pub async fn during<T, E>(
+        &self,
+        changed: impl Fn() -> E,
+        work: impl AsyncFnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.check(&changed)?;
+        let value = work().await?;
+        self.check(changed)?;
+        Ok(value)
+    }
+
+    pub fn check<E>(&self, changed: impl FnOnce() -> E) -> Result<(), E> {
+        if self.current.get() == self.started {
+            Ok(())
+        } else {
+            Err(changed())
+        }
+    }
+}
+
 impl Operations {
+    pub fn watch_store(&self) -> StoreWatch {
+        StoreWatch {
+            current: self.store_epoch.clone(),
+            started: self.store_epoch(),
+        }
+    }
+
     pub fn store_epoch(&self) -> u64 {
         self.store_epoch.get()
     }
@@ -57,7 +97,20 @@ impl Operations {
         self.scanned.set(version);
     }
 
-    pub fn pending_config<R: Runtime>(&self, host: &R) -> Result<bool, R::Error> {
+    /// A reconnect at the current cursor can still have work from a local
+    /// rule change. Check the in-memory restore list before reading markers.
+    pub async fn newly_included<R: Runtime>(
+        &self,
+        host: &R,
+        deferred: impl AsyncFnOnce() -> Result<bool, R::Error>,
+    ) -> Result<bool, R::Error> {
+        if self.pending_config(host)? {
+            return Ok(true);
+        }
+        deferred().await
+    }
+
+    pub(crate) fn pending_config<R: Runtime>(&self, host: &R) -> Result<bool, R::Error> {
         let candidates = self.candidates.borrow().clone();
         Ok(!candidates.is_empty() && candidates.pending(&host.current_rules()?.rules))
     }

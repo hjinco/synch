@@ -13,7 +13,7 @@ const REMOTE: &str = "Remote title\n\noriginal line\n";
 const MERGED: &str = "Remote title\n\nlocal line\n";
 
 fn check_merge(run: impl AsyncFnOnce(&Device)) {
-    async {
+    crate::test_support::run_ready(async {
         let (a, b) = pair();
         a.edit(NOTE, BASE).await;
         a.push().await.unwrap();
@@ -37,9 +37,7 @@ fn check_merge(run: impl AsyncFnOnce(&Device)) {
         assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
         a.pull(Scheduled).await.unwrap();
         assert_eq!(a.disk().text(NOTE).as_deref(), Some(MERGED));
-    }
-    .now_or_never()
-    .expect("sync stalled")
+    })
 }
 
 #[test]
@@ -103,13 +101,16 @@ fn watcher_edit_after_merge_journal_save() {
         let mut pull = Box::pin(b.pull(Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
         b.disk().put(NOTE, LOCAL);
-        let mut watcher = Box::pin(b.notify(NOTE, Change::Modify));
-        let pending = watcher.as_mut().now_or_never().is_none();
+        // Watcher recovery and the pull share path locks. Poll both jobs
+        // before releasing the journal write, then let each wake the other.
+        let mut jobs = Box::pin(futures_util::future::join(
+            pull,
+            b.notify(NOTE, Change::Modify),
+        ));
+        assert!(jobs.as_mut().now_or_never().is_none());
         saved.open();
-        pull.await.unwrap();
-        if pending {
-            watcher.await;
-        }
+        let (result, ()) = jobs.await;
+        result.unwrap();
     })
 }
 

@@ -1,5 +1,6 @@
 mod crypto;
 pub(crate) mod sync;
+pub(crate) mod transfers;
 pub(crate) mod writer;
 pub(crate) use crypto::TestCrypto;
 
@@ -62,5 +63,33 @@ pub(crate) fn rules(enabled: bool) -> PathRules {
             community_plugin_files: false,
             community_plugin_data: false,
         },
+    }
+}
+
+/// Drive cooperating in-memory tasks until completion. No external executor
+/// can wake them once a poll returns without scheduling another turn.
+pub(crate) fn run_ready<T>(work: impl Future<Output = T>) -> T {
+    use std::{
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Wake},
+    };
+    struct Ready(AtomicBool);
+    impl Wake for Ready {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed)
+        }
+    }
+    let ready = Arc::new(Ready(AtomicBool::new(false)));
+    let waker = Waker::from(ready.clone());
+    let mut work = pin!(work);
+    loop {
+        if let Poll::Ready(value) = work.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return value;
+        }
+        assert!(ready.0.swap(false, Ordering::Relaxed), "no runnable tasks");
     }
 }

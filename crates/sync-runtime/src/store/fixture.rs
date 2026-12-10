@@ -15,6 +15,7 @@ use super::*;
 pub(crate) struct Memory {
     /// Simulate loss of the store between writes, including any attempted rollback.
     pub(crate) offline: std::cell::Cell<bool>,
+    pub(crate) pending_writes: RefCell<Option<Vec<crate::Operation>>>,
     pub(super) entries: RefCell<BTreeMap<String, Record>>,
     /// Cached blob hashes that operations requiring a base blob check.
     pub(crate) blobs: RefCell<BTreeMap<String, Option<String>>>,
@@ -101,6 +102,9 @@ impl Memory {
         };
         for id in &writes.remove {
             entries.remove(id);
+        }
+        if let Some(trace) = self.pending_writes.borrow_mut().as_mut() {
+            trace.extend(writes.put.iter().filter_map(|row| row.pending_op));
         }
         for row in writes.put {
             for (key, other) in &entries {

@@ -4,7 +4,7 @@ use crate::{
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Timer,
-        connection::{Connections, Host, Isolated, Socket, isolated},
+        connection::{Connections, Host, Isolated, Socket, check_session, isolated},
         lifecycle::ReadOnly,
     },
 };
@@ -32,7 +32,6 @@ pub trait Replica<T>: Isolated {
 pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error, Session = S>
 {
-    fn invalid(message: &'static str) -> S::Error;
     fn cancel_history(&self);
     fn cancel_replica(&self);
 }
@@ -178,9 +177,10 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         let busy = self.links.connecting() || self.core.sockets.busy() || self.core.sync_busy();
         let lease = ReadOnly::reserve(self.core.schedule.clone(), busy).map_err(I::invalid)?;
         let attachment = self.store.borrow().clone();
+        let watch = self.core.watch_store();
         Ok(self.core.drains.submit(move || async move {
             lease.check_open().map_err(I::invalid)?;
-            io.check_store()?;
+            check_session::<I>(&watch)?;
             let (store, coordinator) =
                 attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
             if crate::store::has_local_changes(I::tables(&store))
@@ -190,14 +190,14 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 return Err(I::invalid(PENDING_CHANGES));
             }
             lease.check_open().map_err(I::invalid)?;
-            isolated(&io, true, async |socket| {
+            isolated(&io, &watch, true, async |socket| {
                 io.with_workspace(store, socket, async |workspace, mut options| {
-                    io.check_store()?;
+                    check_session::<I>(&watch)?;
                     options.read_only = true;
                     PullService::new(coordinator, workspace, options)
                         .pull_once()
                         .await?;
-                    io.check_store()
+                    check_session::<I>(&watch)
                 })
                 .await
             })
@@ -263,16 +263,28 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         Ok(true)
     }
 
-    pub fn shutdown<H: SessionHost<S>, R: AsyncFnOnce() -> Result<(), S::Error>>(
+    pub fn shutdown<
+        H: SessionHost<S>,
+        D: crate::transfer::Host,
+        R: AsyncFnOnce() -> Result<(), S::Error>,
+    >(
         self: Rc<Self>,
         host: H,
+        transfers: crate::transfer::Driver<D>,
         release: R,
-    ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, R> {
+    ) -> impl Future<Output = Result<(), S::Error>> + use<S, T, H, D, R> {
         let runtime = self.clone();
         self.core.shutdown(
             move || {
+                // Admission is closed before any rejection or socket callback
+                // can reenter. Cancel sockets immediately, even with active I/O.
+                let drained = transfers.close();
                 host.cancel_replica();
-                std::future::ready(runtime.stop(&host, true))
+                let stopped = runtime.stop(&host, true);
+                async move {
+                    drained.await;
+                    stopped
+                }
             },
             release,
         )

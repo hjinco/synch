@@ -5,8 +5,9 @@ pub use listener::{Listener, ListenerHost};
 mod isolated;
 mod subscriptions;
 use super::{Event, errors, lifecycle};
-use crate::operations::{Operations, queue::SerialQueue};
-pub use isolated::{Events, Isolated, IsolatedSessions, isolated};
+use crate::operations::{Operations, StoreWatch, queue::SerialQueue};
+pub use isolated::{Events, Isolated, IsolatedSessions};
+pub(crate) use isolated::{check_session, isolated};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -36,6 +37,7 @@ pub trait Host: errors::FailureHost<Self::Error> {
     type Error: Clone;
     type Socket: Socket<Error = Self::Error>;
     type Credentials;
+    fn invalid(message: &'static str) -> Self::Error;
     async fn credentials(&self) -> Result<Self::Credentials, Self::Error>;
     async fn cursor(&self, auth: &Self::Credentials) -> Result<u64, Self::Error>;
     async fn open(&self, auth: Self::Credentials, cursor: u64)
@@ -165,15 +167,23 @@ impl<S: Socket> Connections<S> {
             if !current() {
                 return Ok(());
             }
+            let store = ops.watch_store();
+            let check = || store.check(connection_changed::<H>);
             let auth = io.credentials().await?;
             if !current() {
                 return Ok(());
             }
+            check()?;
             let cursor = io.cursor(&auth).await?;
             if !current() {
                 return Ok(());
             }
+            check()?;
             let socket = io.open(auth, cursor).await?;
+            if let Err(error) = check() {
+                socket.close()?;
+                return Err(error);
+            }
             if !current() {
                 return socket.close();
             }
@@ -182,6 +192,7 @@ impl<S: Socket> Connections<S> {
                 links: self,
                 io,
                 socket,
+                store,
                 epoch,
             };
             lifecycle::initialize(
@@ -291,6 +302,7 @@ impl<S: Socket> Connections<S> {
             links: self,
             io,
             socket,
+            store: ops.watch_store(),
             epoch: self.epoch.get(),
         };
         match lifecycle::policy(&ops.schedule, run, &session).await {
@@ -317,7 +329,12 @@ impl<S: Socket> Drop for ClearAttempt<'_, S> {
     }
 }
 
+fn connection_changed<H: Host>() -> H::Error {
+    H::invalid("Sync store changed during connection.")
+}
+
 struct Attached<'a, H: Host> {
+    store: StoreWatch,
     links: &'a Connections<H::Socket>,
     io: &'a H,
     socket: H::Socket,
@@ -333,19 +350,30 @@ impl<H: Host> lifecycle::Session for Attached<'_, H> {
     }
     fn subscribe(&self) -> Result<(), H::Error> {
         self.io.cancel_retry();
-        self.links.restore(self.io, &self.socket)
+        self.links.restore(self.io, &self.socket)?;
+        self.store.check(connection_changed::<H>)
     }
     async fn unblock(&self) -> Result<bool, H::Error> {
-        self.io.unblock(&self.socket).await
+        self.store
+            .during(connection_changed::<H>, async || {
+                self.io.unblock(&self.socket).await
+            })
+            .await
     }
     async fn newly_included(&self) -> Result<bool, H::Error> {
-        self.io.newly_included().await
+        self.store
+            .during(connection_changed::<H>, async || {
+                self.io.newly_included().await
+            })
+            .await
     }
     fn scheduled(&self) -> Result<(), H::Error> {
-        self.io.scheduled()
+        self.io.scheduled()?;
+        self.store.check(connection_changed::<H>)
     }
     fn live(&self) -> Result<(), H::Error> {
-        self.io.state("live")
+        self.io.state("live")?;
+        self.store.check(connection_changed::<H>)
     }
     fn ready(&self) -> Result<(), H::Error> {
         self.io.ready()

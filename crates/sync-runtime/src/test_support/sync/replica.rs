@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     Replica, SyncRuntime,
     crypto::Cipher,
-    scheduler::connection::{Events, Isolated, IsolatedSessions, Socket},
+    scheduler::connection::{Abort, Events, Isolated, IsolatedSessions, Lifetime, Socket},
     store::fixture::apply,
 };
 use std::rc::Rc;
@@ -15,10 +15,10 @@ type Engine = SyncRuntime<Rc<Server>, Rc<Vault>>;
 #[derive(Default)]
 pub(crate) struct Server {
     cursor: Cell<u64>,
-    opened: RefCell<Vec<u64>>,
+    pub(super) opened: RefCell<Vec<u64>>,
     pub(super) closed: Cell<usize>,
-    sessions: IsolatedSessions<Rc<Server>>,
-    authorizing: Gate,
+    pub(super) authorizing: Gate,
+    pub(super) opening: Gate,
 }
 
 impl Server {
@@ -54,17 +54,31 @@ impl Socket for Rc<Server> {
     }
 }
 
+// Native tests let pending host calls finish even after cancellation. This
+// exercises the runtime checks independently of browser AbortSignal support.
+#[derive(Default)]
+pub(super) struct NoAbort;
+impl Abort for NoAbort {
+    type Signal = ();
+    fn signal(&self) {}
+    fn abort(&self) {}
+}
+
 pub(super) struct Session {
+    lifetime: Rc<Lifetime<Rc<Server>, NoAbort>>,
     engine: Rc<Engine>,
-    epoch: u64,
     server: Rc<Server>,
 }
 
 impl Session {
-    pub(super) fn new(engine: &Rc<Engine>, server: &Rc<Server>) -> Self {
+    pub(super) fn new(
+        engine: &Rc<Engine>,
+        server: &Rc<Server>,
+        lifetime: Rc<Lifetime<Rc<Server>, NoAbort>>,
+    ) -> Self {
         Self {
+            lifetime,
             engine: engine.clone(),
-            epoch: engine.core.store_epoch(),
             server: server.clone(),
         }
     }
@@ -74,14 +88,7 @@ impl Isolated for Session {
     type Token = ();
     type Socket = Rc<Server>;
     fn sessions(&self) -> &IsolatedSessions<Self::Socket> {
-        &self.server.sessions
-    }
-    fn check_store(&self) -> Result<()> {
-        if self.engine.core.store_epoch() == self.epoch {
-            Ok(())
-        } else {
-            Err("store changed".into())
-        }
+        self.lifetime.sessions()
     }
     fn invalid(message: &'static str) -> String {
         message.into()
@@ -98,6 +105,7 @@ impl Isolated for Session {
     }
     async fn open(&self, _: (), cursor: u64, _: Rc<Events<Self::Socket>>) -> Result<Self::Socket> {
         self.server.opened.borrow_mut().push(cursor);
+        self.server.opening.wait().await;
         Ok(self.server.clone())
     }
 }
@@ -145,7 +153,7 @@ impl Device {
     }
     fn pull(&self) -> Result<impl Future<Output = Result<()>> + use<>> {
         self.engine
-            .pull_only(Session::new(&self.engine, &self.server))
+            .pull_only(Session::new(&self.engine, &self.server, Rc::default()))
     }
     fn run(&self) -> Result<()> {
         self.pull()?
@@ -367,7 +375,10 @@ fn reattaching_the_same_store_during_authorization_invalidates_the_session() {
     let store = d.engine.detach_store().unwrap();
     d.engine.set_store(store, Default::default());
     d.server.authorizing.open();
-    assert_eq!(work.now_or_never(), Some(Err("store changed".into())));
+    assert_eq!(
+        work.now_or_never(),
+        Some(Err("Sync store changed during session.".into()))
+    );
     assert!(d.server.opened.borrow().is_empty());
     d.run().unwrap();
 }

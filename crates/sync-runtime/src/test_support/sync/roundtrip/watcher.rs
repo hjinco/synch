@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     local::{
         Paths,
-        events::{self, Change, Events, Observer},
+        events::{self, Change, Events, Observer, dispatch},
     },
     mutation::{self, Writer},
 };
@@ -64,6 +64,9 @@ impl Observer for Watch<'_> {
 }
 impl Device {
     pub(crate) async fn notify(&self, path: &str, change: Change) {
+        self.queue_event(path, change).await.unwrap();
+    }
+    async fn observe_change(&self, path: &str, change: Change) -> Result<events::Outcome> {
         let disk = self.disk();
         events::observe(
             self.engine.coordinator().unwrap(),
@@ -75,7 +78,70 @@ impl Device {
             &disk.gate,
         )
         .await
-        .unwrap();
+    }
+    pub(super) fn queue_event(
+        &self,
+        path: &str,
+        change: Change,
+    ) -> impl Future<Output = Result<&'static str>> {
+        dispatch::submit(self, Incoming(path.into(), change)).unwrap()
+    }
+}
+
+struct Incoming(String, Change);
+impl dispatch::Source for Incoming {
+    type Error = String;
+    type File = ();
+    fn kind(&self) -> Result<dispatch::Kind> {
+        use dispatch::Kind;
+        Ok(match self.1 {
+            Change::Create => Kind::Create,
+            Change::Modify => Kind::Modify,
+            Change::Delete => Kind::Delete,
+            Change::Rename { .. } => Kind::Rename,
+        })
+    }
+    fn current(&self) -> Result<bool> {
+        Ok(true)
+    }
+    fn path(&self) -> Result<String> {
+        Ok(self.0.clone())
+    }
+    fn file(&self) {}
+    fn rename(&self) -> Result<dispatch::Rename<()>> {
+        let Change::Rename {
+            old_path,
+            from_included,
+            has_file,
+        } = &self.1
+        else {
+            unreachable!()
+        };
+        Ok(dispatch::Rename {
+            old_path: old_path.clone(),
+            from_included: *from_included,
+            file: has_file.then_some(()),
+        })
+    }
+    async fn inspect(&self) -> Result<dispatch::Inspection<()>> {
+        unreachable!("typed file events need no inspection")
+    }
+}
+impl dispatch::EventHost for &Device {
+    type File = ();
+    async fn observe(
+        &self,
+        path: String,
+        change: Change,
+        _: Option<()>,
+    ) -> Result<events::Outcome> {
+        self.observe_change(&path, change).await
+    }
+    fn record(&self, _: &dispatch::QueuedEvent<'_>) -> Result<()> {
+        Ok(())
+    }
+    fn notify(&self) -> Result<()> {
+        self.engine.core.notify_local(*self)
     }
 }
 
@@ -90,7 +156,8 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
         b.disk().writer.files.borrow_mut().remove("note.md");
         b.disk().put("renamed.md", "base");
         b.disk().event_commit.close();
-        let mut rename = Box::pin(b.notify(
+        // Bypass the serial event queue to test the coordinator's path locks directly.
+        let mut rename = Box::pin(b.observe_change(
             "renamed.md",
             Change::Rename {
                 old_path: "note.md".into(),
@@ -100,11 +167,11 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
         ));
         assert!(rename.as_mut().now_or_never().is_none());
         b.disk().writer.files.borrow_mut().remove("renamed.md");
-        let mut delete = Box::pin(b.notify("renamed.md", Change::Delete));
+        let mut delete = Box::pin(b.observe_change("renamed.md", Change::Delete));
         assert!(delete.as_mut().now_or_never().is_none());
         b.disk().event_commit.open();
-        rename.await;
-        delete.await;
+        rename.await.unwrap();
+        delete.await.unwrap();
         let state = b.disk().state(&id);
         assert_eq!(state["local"]["deleted"], true);
         assert!(state["local"]["path"].is_null());
@@ -116,4 +183,65 @@ fn delete_waits_for_rename_to_assign_the_destination_owner() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn flush_waits_for_the_watcher_transaction() {
+    async {
+        let (a, _) = pair();
+        a.disk().put("note.md", "new");
+        a.disk().event_commit.close();
+        let mut edit = Box::pin(a.queue_event("note.md", Change::Create));
+        assert!(edit.as_mut().now_or_never().is_none());
+        assert!(a.engine.core.local.busy());
+        let mut flush = Box::pin(a.engine.core.flush_and_wait(&a));
+        assert!(flush.as_mut().now_or_never().is_none());
+        a.disk().event_commit.open();
+        assert_eq!(edit.await.unwrap(), "queued");
+        flush.await.unwrap();
+        assert!(!a.engine.core.local.busy());
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn watcher_reads_after_scan_and_discards_work_on_reattachment() {
+    use operations::LocalHost;
+    for reattach in [false, true] {
+        async {
+            let (a, b) = pair();
+            a.disk().put("note.md", "old");
+            a.disk().scan_read.close();
+            let mut scan = Box::pin((&a).queue_scan().unwrap());
+            assert!(scan.as_mut().now_or_never().is_none());
+            a.touch();
+            a.disk().put("note.md", "new");
+            let mut edit = Box::pin(a.queue_event("note.md", Change::Modify));
+            assert!(edit.as_mut().now_or_never().is_none());
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            if reattach {
+                let store = a.engine.detach_store().unwrap();
+                a.engine.set_store(store, Default::default());
+            }
+            a.disk().scan_read.open();
+            if reattach {
+                assert!(scan.await.is_err());
+                assert!(edit.await.unwrap_err().contains("store changed"));
+                assert!(a.vault.mutations().await.unwrap().is_empty());
+                (&a).queue_scan().unwrap().await.unwrap();
+            } else {
+                scan.await.unwrap();
+                assert_eq!(edit.await.unwrap(), "queued");
+            }
+            let id = a.entry_id("note.md").await;
+            assert_eq!(a.disk().state(&id)["dirty"]["hash"], disk::hash(b"new"));
+            assert_eq!(a.push().await.unwrap().mutations_pushed, 1);
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("note.md").as_deref(), Some("new"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
 }

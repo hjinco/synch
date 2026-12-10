@@ -88,9 +88,6 @@ impl Run {
 }
 
 impl sync_runtime::SessionHost<Socket> for Run {
-    fn invalid(message: &'static str) -> JsValue {
-        js_sys::Error::new(message).into()
-    }
     fn cancel_history(&self) {
         self.connections.cancel_history();
     }

@@ -1,4 +1,5 @@
 use super::{Connections, Host, MISMATCH, Operations, Socket};
+use crate::operations::StoreWatch;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -53,7 +54,6 @@ pub trait Isolated {
     type Socket: Socket<Error = Self::Error>;
     type Token;
     fn sessions(&self) -> &IsolatedSessions<Self::Socket>;
-    fn check_store(&self) -> Result<(), Self::Error>;
     fn invalid(message: &'static str) -> Self::Error;
     fn mismatch(&self, message: &str) -> Self::Error;
     async fn cursor(&self) -> Result<u64, Self::Error>;
@@ -73,8 +73,13 @@ impl<S: Socket> Drop for Lease<S> {
     }
 }
 
-pub async fn isolated<I: Isolated, T>(
+pub(crate) fn check_session<I: Isolated>(store: &StoreWatch) -> Result<(), I::Error> {
+    store.check(|| I::invalid(crate::operations::SESSION_STORE_CHANGED))
+}
+
+pub(crate) async fn isolated<I: Isolated, T>(
     io: &I,
+    store: &StoreWatch,
     replica: bool,
     work: impl AsyncFnOnce(I::Socket) -> Result<T, I::Error>,
 ) -> Result<T, I::Error> {
@@ -86,7 +91,7 @@ pub async fn isolated<I: Isolated, T>(
         if io.sessions().active.borrow().is_none() {
             return Err(I::invalid("Sync session was stopped."));
         }
-        io.check_store()?;
+        check_session::<I>(store)?;
         events.failure.borrow().clone().map_or(Ok(()), Err)
     };
     check()?;
@@ -103,6 +108,7 @@ pub async fn isolated<I: Isolated, T>(
         if cursor > socket.cursor()? {
             return Err(io.mismatch(if replica { REPLICA_MISMATCH } else { MISMATCH }));
         }
+        check()?;
         let value = work(socket).await?;
         check()?;
         Ok(value)
@@ -126,11 +132,12 @@ impl<S: Socket> Connections<S> {
         H: Host<Socket = S, Error = S::Error>,
         I: Isolated<Socket = S, Error = S::Error>,
     {
+        let store = ops.watch_store();
         let shared = ops.schedule.borrow().shared_session().map_err(I::invalid)?;
         if !shared && let Some(isolated_io) = history {
             return ops
                 .sockets
-                .submit(move || async move { isolated(&isolated_io, false, work).await })
+                .submit(move || async move { isolated(&isolated_io, &store, false, work).await })
                 .await;
         }
         ops.schedule.borrow_mut().start().map_err(I::invalid)?;
@@ -140,8 +147,13 @@ impl<S: Socket> Connections<S> {
             .session()
             .filter(|_| ops.schedule.borrow().is_current(run))
             .ok_or_else(|| I::invalid("Sync realtime session is not connected."))?;
-        if let Some(history) = history {
-            history.check_store()?;
+        if history.is_some() {
+            return store
+                .during(
+                    || I::invalid(crate::operations::SESSION_STORE_CHANGED),
+                    async || work(socket).await,
+                )
+                .await;
         }
         work(socket).await
     }

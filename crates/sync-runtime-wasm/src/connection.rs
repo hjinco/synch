@@ -138,30 +138,28 @@ pub(crate) struct Credentials {
     token: JsValue,
     signal: Signal,
     connection_epoch: u64,
-    epoch: u64,
 }
 
 impl connection::Host for Run {
     type Error = JsValue;
     type Socket = Socket;
     type Credentials = Credentials;
+    fn invalid(message: &'static str) -> JsValue {
+        js_sys::Error::new(message).into()
+    }
     async fn credentials(&self) -> Result<Credentials, JsValue> {
         Ok(Credentials {
             store: self.store()?,
-            epoch: self.engine.core.store_epoch(),
             signal: self.connections.signal(),
             connection_epoch: self.engine.links.epoch(),
             token: self.app.token().await?,
         })
     }
     async fn cursor(&self, auth: &Credentials) -> Result<u64, JsValue> {
-        self.check_store_for(auth.epoch, "connection")?;
         auth.store.cursor().await
     }
     async fn open(&self, auth: Credentials, cursor: u64) -> Result<Socket, JsValue> {
-        self.check_store_for(auth.epoch, "connection")?;
-        let socket = self
-            .io
+        self.io
             .open(
                 auth.token.clone(),
                 cursor as f64,
@@ -172,12 +170,7 @@ impl connection::Host for Run {
                     vault: js_sys::Reflect::get(&auth.token, &"vaultId".into())?,
                 },
             )
-            .await?;
-        if let Err(error) = self.check_store_for(auth.epoch, "connection") {
-            socket.close()?;
-            return Err(error);
-        }
-        Ok(socket)
+            .await
     }
     fn abort(&self) {
         self.connections.cancel_auto()
@@ -240,19 +233,21 @@ impl connection::Host for Run {
         .await
     }
     async fn newly_included(&self) -> Result<bool, JsValue> {
-        if self.engine.core.pending_config(self)? {
-            return Ok(true);
-        }
-        let Some(store) = self.engine.store() else {
-            return Ok(false);
-        };
-        let policy = crate::rules::Policy::new(self, store.deferred_files().is_some());
-        sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
-            policy,
-            store,
-            (),
-        ))
-        .await
+        self.engine
+            .core
+            .newly_included(self, async || {
+                let Some(store) = self.engine.store() else {
+                    return Ok(false);
+                };
+                let policy = crate::rules::Policy::new(self, store.deferred_files().is_some());
+                sync_runtime::pull::has_newly_included_files(&crate::pull::Selection::new(
+                    policy,
+                    store,
+                    (),
+                ))
+                .await
+            })
+            .await
     }
     fn scheduled(&self) -> Result<(), JsValue> {
         self.engine.core.scheduled(self)

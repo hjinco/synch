@@ -1,5 +1,6 @@
 //! Run a connected sync batch with real encrypted pushes, pulls and targeted recovery.
 //! Tests fire scheduler timers explicitly so retries never depend on wall time.
+mod admission;
 mod connection;
 mod sessions;
 use super::*;
@@ -14,6 +15,7 @@ const COMMIT_FAILED: &str = "commit failed";
 
 #[derive(Default)]
 pub(super) struct Network {
+    lifetimes: scheduler::connection::Lifetimes<Rc<replica::Server>, replica::NoAbort>,
     pub(super) limit: Cell<Option<u64>>,
     fail_upload: Cell<Option<&'static str>>,
     fail_commit: Cell<bool>,
@@ -60,6 +62,14 @@ impl Network {
 }
 
 impl Device {
+    pub(super) fn history_session(&self, socket: &Rc<replica::Server>) -> replica::Session {
+        replica::Session::new(&self.engine, socket, self.live.lifetimes.history())
+    }
+
+    fn replica_session(&self, socket: &Rc<replica::Server>) -> replica::Session {
+        replica::Session::new(&self.engine, socket, self.live.lifetimes.replica())
+    }
+
     async fn retry_after(&self, delay_ms: f64) {
         assert_eq!(self.live.retry.take(), Some(delay_ms));
         self.engine.core.retry_due(self).await.unwrap();

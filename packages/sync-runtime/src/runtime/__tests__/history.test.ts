@@ -304,6 +304,41 @@ describe("Version history", () => {
     expect(listEntryVersions).toHaveBeenNthCalledWith(2, expect.objectContaining({ before: cursor }));
   });
 
+  it("never pulls the replacement store after a late restore acknowledgement", async ({ store }) => {
+    await store.upsertEntry(activeEntry);
+    const session = testSession({
+      async restoreEntryVersion() {
+        service.detachStore();
+        service.setStore(store);
+        return {
+          entryId: "entry-active", restoredFromVersionId: "version-old",
+          restoredFromRevision: 2, revision: 4, cursor: 4,
+        };
+      },
+    });
+    const service = createService(store, { session });
+    await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
+      .rejects.toThrow("Sync store changed during session.");
+    expect(session.listEntryStates).not.toHaveBeenCalled();
+  });
+
+  it("discards a verified preview if the store changes during download", async ({ store }) => {
+    await store.upsertEntry(activeEntry);
+    const blobs = await encryptedBlobs({ "blob-old": "old body" });
+    const service = createService(store, {
+      blobClient: {
+        async downloadBlob(...args) {
+          const bytes = await blobs.downloadBlob(...args);
+          service.detachStore();
+          service.setStore(store);
+          return bytes;
+        },
+      },
+    });
+    await expect(service.previewEntryVersionForPath("Folder/active.md", await createEntryVersion()))
+      .rejects.toThrow("Sync store changed during session.");
+  });
+
   it("passes a listed version back through Wasm to the restore session", async ({ store }) => {
     await store.upsertEntry(activeEntry);
     const restoreEntryVersion = vi.fn(async () => ({
@@ -370,33 +405,6 @@ describe("History sessions", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("does not start a restore after disposal during its required scan", async ({ store }) => {
-    const vault = new InMemoryVaultAdapter();
-    const listing = createDeferred();
-    const release = createDeferred();
-    vi.spyOn(vault, "listFiles").mockImplementationOnce(async () => {
-      listing.resolve();
-      await release.promise;
-      return [];
-    });
-    const { syncRuntime } = createTestRuntime(vault);
-    syncRuntime.setStore(store);
-    syncRuntime.invalidateDeviceFileRules();
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession");
-    try {
-      const restore = expect(syncRuntime.restoreDeletedEntries([])).rejects.toThrow("disposed");
-      await listing.promise;
-      const shutdown = syncRuntime.dispose();
-      release.resolve();
-      await Promise.all([restore, shutdown]);
-      expect(open).not.toHaveBeenCalled();
-    } finally {
-      release.resolve();
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
   it("closes a history socket that arrives after cancellation exactly once", async ({ store }) => {
     const { runtime, sessions, opening, read, list } = setup(store);
     const finish = createDeferred();
@@ -408,70 +416,6 @@ describe("History sessions", () => {
     await expect(request).rejects.toThrow("Sync session was stopped.");
     expect(read).not.toHaveBeenCalled();
     expect(sessions[0].close).toHaveBeenCalledOnce();
-  });
-
-  it("closes a paused history query without starting sync", async ({ store }) => {
-    const { runtime, sessions, list } = setup(store);
-    await list();
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    runtime.notifyLocalChange();
-    expect(await runtime.syncNow()).toBe(false);
-    expect(sessions).toHaveLength(1);
-  });
-
-  it("finishes queued history reads before starting sync even if the first fails", async ({ store }) => {
-    const { runtime, sessions, read, list } = setup(store);
-    const release = createDeferred();
-    read.mockImplementationOnce(async () => {
-      await release.promise;
-      throw new Error("history read failed");
-    });
-    const first = expect(list()).rejects.toThrow("history read failed");
-    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-    const second = list();
-    const starting = runtime.startAutoSync();
-    const active = list();
-    expect(sessions).toHaveLength(1);
-    release.resolve();
-    await Promise.all([first, second, starting, active]);
-    expect(read.mock.calls.map(([socket]) => socket)).toEqual(sessions);
-    expect(sessions).toHaveLength(3);
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    expect(sessions[1].close).toHaveBeenCalledOnce();
-    expect(sessions[2].close).not.toHaveBeenCalled();
-  });
-
-  it("waits for a stopped auto-sync handshake before opening paused history", async ({ store }) => {
-    const { runtime, sessions, opening, read, list } = setup(store);
-    const release = createDeferred();
-    opening.mockImplementationOnce(() => release.promise);
-    const starting = runtime.startAutoSync();
-    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
-    runtime.stopAutoSync("auto-sync");
-    read.mockImplementationOnce(async () => { expect(sessions[0].close).toHaveBeenCalledOnce(); });
-    const history = list();
-    expect(opening).toHaveBeenCalledOnce();
-    release.resolve();
-    await Promise.all([starting, history]);
-    expect(opening).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects queued history from the previous store attachment and accepts fresh requests", async ({ store }) => {
-    const { runtime, sessions, opening, read, list } = setup(store);
-    const release = createDeferred();
-    opening.mockImplementationOnce(() => release.promise);
-    const first = list();
-    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
-    const queued = list();
-    const stale = [first, queued].map(request => expect(request).rejects.toThrow("Sync store changed"));
-    runtime.detachStore();
-    runtime.setStore(store);
-    const fresh = list();
-    release.resolve();
-    await Promise.all([...stale, fresh]);
-    expect(sessions).toHaveLength(2);
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    expect(read).toHaveBeenCalledExactlyOnceWith(sessions[1]);
   });
 
   it("cancels queued history before admitting a new connection", async ({ store }) => {

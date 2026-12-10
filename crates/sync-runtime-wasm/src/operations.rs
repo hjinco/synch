@@ -155,11 +155,7 @@ impl SyncRuntime {
 
 impl Run {
     pub(crate) fn check_store(&self, epoch: u64) -> Result<(), JsValue> {
-        self.check_store_for(epoch, "local work")
-    }
-
-    pub(crate) fn check_store_for(&self, epoch: u64, operation: &str) -> Result<(), JsValue> {
-        self.engine.core.check_store(self, epoch, operation)
+        self.engine.core.check_store(self, epoch, "local work")
     }
 
     pub fn state(&self) -> Result<Coordinator, JsValue> {

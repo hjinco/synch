@@ -72,12 +72,11 @@ impl SyncRuntime {
         let promise = Promise::new(&mut |done, _| resolve = Some(done));
         self.disposal.replace(Some(promise.clone()));
         let io = run.io.clone();
-        // Stop admission now, then join admitted requests before releasing host resources.
-        let drained = run.transfers.close();
-        let work = self.engine.clone().shutdown(run, async move || {
-            drained.await;
-            io.release().await
-        });
+        let transfers = run.transfers.clone();
+        let work = self
+            .engine
+            .clone()
+            .shutdown(run, transfers, async move || io.release().await);
         // Host callbacks can reference the JS wrapper. Break that cycle after
         // all queued work has drained, including when resource release fails.
         let session = self.session.clone();

@@ -44,7 +44,12 @@ impl<'a> h::Sessions for &'a Device {
         &self,
         work: impl AsyncFnOnce(Self::Session) -> Result<T>,
     ) -> Result<T> {
-        work(*self).await
+        let socket = replica::Server::at_cursor(self.remote.cursor.get());
+        self.engine
+            .with_session(*self, Some(self.history_session(&socket)), async |_| {
+                Box::pin(work(*self)).await
+            })
+            .await
     }
 }
 
@@ -128,7 +133,7 @@ impl h::Restore for &Device {
         ))
     }
     async fn pull(&self) -> Result<()> {
-        Device::pull(self, PullMode::History).await
+        Box::pin(Device::pull(self, PullMode::History)).await
     }
     fn sync_active(&self) -> bool {
         false

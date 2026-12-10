@@ -17,6 +17,7 @@ struct Device {
     watch_on_storage: RefCell<Option<Vec<String>>>,
     storage_attached: RefCell<Vec<bool>>,
     token_gate: Gate,
+    cursor_gate: Gate,
     open_gate: Gate,
     init_gate: Gate,
     unblocked: Cell<bool>,
@@ -131,12 +132,16 @@ impl Host for Rc<Device> {
     type Error = &'static str;
     type Socket = Self;
     type Credentials = ();
+    fn invalid(message: &'static str) -> Self::Error {
+        message
+    }
     async fn credentials(&self) -> Result {
         self.record("token");
         self.token_gate.wait().await;
         Ok(())
     }
     async fn cursor(&self, _: &()) -> Result<u64> {
+        self.cursor_gate.wait().await;
         Ok(0)
     }
     async fn open(&self, _: (), _: u64) -> Result<Self> {
@@ -206,9 +211,6 @@ impl Isolated for Rc<Device> {
     type Token = ();
     fn sessions(&self) -> &IsolatedSessions<Self> {
         &self.sessions
-    }
-    fn check_store(&self) -> Result {
-        Ok(())
     }
     fn invalid(message: &'static str) -> Self::Error {
         message
@@ -335,7 +337,8 @@ fn clear_is_deduplicated_only_after_success_and_until_publication_or_availabilit
 fn isolated_abort_closes_a_late_socket_without_running_work() {
     let io = Rc::new(Device::default());
     io.open_gate.close();
-    let mut work = Box::pin(isolated(&io, false, async |_| -> Result {
+    let store = io.ops.watch_store();
+    let mut work = Box::pin(isolated(&io, &store, false, async |_| -> Result {
         panic!("canceled work ran")
     }));
     assert!(work.as_mut().now_or_never().is_none());
@@ -348,14 +351,17 @@ fn isolated_abort_closes_a_late_socket_without_running_work() {
 #[test]
 fn cancellation_closes_once_and_rejects_queued_work_before_authentication() {
     let io = Rc::new(Device::default());
-    let mut work = Box::pin(isolated(&io, false, async |_| pending::<Result>().await));
+    let store = io.ops.watch_store();
+    let mut work = Box::pin(isolated(&io, &store, false, async |_| {
+        pending::<Result>().await
+    }));
     assert!(work.as_mut().now_or_never().is_none());
     io.sessions.cancel();
     assert_eq!(io.take(), ["token", "open", "close"]);
     io.sessions.cancel();
     drop(work);
     assert_eq!(
-        isolated(&io, false, async |_| Ok(())).now_or_never(),
+        isolated(&io, &store, false, async |_| Ok(())).now_or_never(),
         Some(Err("Sync session was stopped."))
     );
     assert!(io.take().is_empty());
@@ -364,7 +370,10 @@ fn cancellation_closes_once_and_rejects_queued_work_before_authentication() {
 #[test]
 fn dropping_isolated_work_closes_exactly_once() {
     let io = Rc::new(Device::default());
-    let mut work = Box::pin(isolated(&io, false, async |_| pending::<Result>().await));
+    let store = io.ops.watch_store();
+    let mut work = Box::pin(isolated(&io, &store, false, async |_| {
+        pending::<Result>().await
+    }));
     assert!(work.as_mut().now_or_never().is_none());
     drop(work);
     assert_eq!(io.take(), ["token", "open", "close"]);
@@ -373,7 +382,7 @@ fn dropping_isolated_work_closes_exactly_once() {
 #[test]
 fn isolated_preserves_first_error_even_if_work_succeeds() {
     let io = Rc::new(Device::default());
-    let result = isolated(&io, false, async |_| {
+    let result = isolated(&io, &io.ops.watch_store(), false, async |_| {
         let events = io.events.borrow();
         let events = events.as_ref().unwrap();
         events.fail("first");
@@ -815,4 +824,40 @@ fn a_closed_socket_during_watch_restores_the_subscription_without_reporting_an_e
         ["connecting", "token", "open", "watch ", "live", "ready"]
     );
     io.links.stop(&io).unwrap();
+}
+
+#[test]
+fn store_change_during_each_handshake_stage_discards_the_attempt_and_allows_retry() {
+    for stage in ["token", "cursor", "open", "initialize"] {
+        let (ops, links, io) = setup();
+        let gate = match stage {
+            "token" => &io.token_gate,
+            "cursor" => &io.cursor_gate,
+            "open" => &io.open_gate,
+            _ => &io.init_gate,
+        };
+        gate.close();
+        let mut opening = Box::pin(links.ensure(&ops, &io));
+        assert!(opening.as_mut().now_or_never().is_none());
+        ops.change_store();
+        gate.open();
+        opening.now_or_never().unwrap().unwrap();
+        let events = io.take();
+        assert!(
+            events
+                .iter()
+                .any(|e| e == "Sync store changed during connection."),
+            "{stage}: {events:?}"
+        );
+        assert!(!events.iter().any(|e| e == "live" || e == "ready"));
+        let opened = usize::from(matches!(stage, "open" | "initialize"));
+        assert_eq!(events.iter().filter(|e| *e == "open").count(), opened);
+        assert_eq!(events.iter().filter(|e| *e == "close").count(), opened);
+        assert!(links.session().is_none());
+        assert!(io.retry.get().is_some());
+        links.resume(&ops, &io).now_or_never().unwrap().unwrap();
+        assert!(links.session().is_some());
+        assert!(io.take().iter().any(|e| e == "ready"));
+        links.stop(&io).unwrap();
+    }
 }

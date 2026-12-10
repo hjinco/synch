@@ -8,7 +8,7 @@ use crate::{
 };
 use js_sys::{Error, JsString, Promise, Reflect, Uint8Array};
 use serde::Deserialize;
-use sync_runtime::operations::LocalHost;
+use sync_runtime::operations::{LocalHost, StoreWatch};
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{history::*, mutation::Context, operations::PullMode};
 use wasm_bindgen::prelude::*;
@@ -27,7 +27,8 @@ extern "C" {
 
 pub(crate) struct Io {
     host: Host,
-    transfers: crate::transfer::BlobTransfers,
+    run: Run,
+    store_watch: StoreWatch,
     cipher: crate::crypto::OperationCipher,
 }
 
@@ -35,7 +36,8 @@ impl Run {
     pub(crate) fn history(&self) -> Io {
         Io {
             host: self.vault.clone().into(),
-            transfers: self.transfers.clone(),
+            run: self.clone(),
+            store_watch: self.engine.core.watch_store(),
             cipher: Default::default(),
         }
     }
@@ -56,9 +58,9 @@ impl Io {
     pub(crate) fn cipher(&self) -> Result<SyncCipher, JsValue> {
         self.cipher.get(|| crate::crypto::open_cipher(&self.host))
     }
-    fn store(&self, run: &Run) -> Result<store::Store, JsValue> {
+    fn store(&self) -> Result<store::Store, JsValue> {
         Ok(store::Store {
-            tables: run.store()?.into(),
+            tables: self.run.store()?.into(),
             cipher: self.cipher()?,
         })
     }
@@ -105,9 +107,22 @@ mod store {
 pub(crate) struct Session {
     run: Run,
     socket: Socket,
+    store_watch: StoreWatch,
 }
 
-impl Sessions for Run {
+fn changed() -> JsValue {
+    Error::new(sync_runtime::operations::SESSION_STORE_CHANGED).into()
+}
+
+impl Session {
+    async fn request(&self, kind: SocketRequest, payload: JsValue) -> Result<JsValue, JsValue> {
+        self.store_watch
+            .during(changed, async || self.socket.request(kind, payload).await)
+            .await
+    }
+}
+
+impl Sessions for Io {
     type Error = JsValue;
     type Session = Session;
 
@@ -115,14 +130,17 @@ impl Sessions for Run {
         &self,
         work: impl AsyncFnOnce(Session) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        self.session(true, async |socket| {
-            work(Session {
-                run: self.clone(),
-                socket,
+        self.store_watch.check(changed)?;
+        self.run
+            .session(true, async |socket| {
+                work(Session {
+                    run: self.run.clone(),
+                    store_watch: self.store_watch.clone(),
+                    socket,
+                })
+                .await
             })
             .await
-        })
-        .await
     }
 }
 
@@ -137,8 +155,7 @@ impl Versions for Session {
     async fn list(&self, id: &str, before: Option<&Cursor>, limit: u32) -> Result<Page, JsValue> {
         let request = serde_json::json!({"entryId": id, "before": before, "limit": limit});
         decode(
-            self.socket
-                .request(SocketRequest::Versions, encode(&request)?)
+            self.request(SocketRequest::Versions, encode(&request)?)
                 .await?,
         )
     }
@@ -154,7 +171,6 @@ impl Restore for Session {
     // failures still propagate without resubmitting or requesting a pull.
     async fn one(&self, payload: &Payload) -> Result<Option<Confirmation>, JsValue> {
         let reply = self
-            .socket
             .request(SocketRequest::Restore, encode(payload)?)
             .await?;
         Ok(decode(reply).ok())
@@ -162,7 +178,6 @@ impl Restore for Session {
 
     async fn batch(&self, payloads: Vec<&Payload>) -> Result<Option<Vec<Reply>>, JsValue> {
         let reply = self
-            .socket
             .request(SocketRequest::RestoreMany, encode(&payloads)?)
             .await?;
         Ok(decode::<Batch<Reply>>(reply)
@@ -171,6 +186,7 @@ impl Restore for Session {
     }
 
     async fn pull(&self) -> Result<(), JsValue> {
+        self.store_watch.check(changed)?;
         self.run.pull_session(&self.socket, PullMode::History).await
     }
 
@@ -179,7 +195,9 @@ impl Restore for Session {
     }
 
     fn schedule_pull(&self) {
-        drop(self.run.request_pull());
+        if self.store_watch.check(changed).is_ok() {
+            drop(self.run.request_pull());
+        }
     }
 
     fn message(error: JsValue) -> String {
@@ -208,15 +226,13 @@ impl Trash for Session {
     ) -> Result<DeletedPage<Deleted>, JsValue> {
         let request = serde_json::json!({"before": before, "limit": limit});
         decode(
-            self.socket
-                .request(SocketRequest::Deleted, encode(&request)?)
+            self.request(SocketRequest::Deleted, encode(&request)?)
                 .await?,
         )
     }
 
     async fn purge(&self, entries: &[Entry]) -> Result<Option<Vec<PurgeReply>>, JsValue> {
         let reply = self
-            .socket
             .request(SocketRequest::Purge, encode(&entries)?)
             .await?;
         Ok(decode::<Batch<PurgeReply>>(reply)
@@ -230,9 +246,10 @@ impl PreviewHost for Io {
     type Text = JsValue;
 
     fn fetch(&self) -> Result<Self::Fetch, JsValue> {
+        self.store_watch.check(changed)?;
         let js = crate::blob::BlobFetch::from(self.host.clone());
         Ok(crate::blob::JsFetch {
-            transfers: self.transfers.clone(),
+            transfers: self.run.transfers.clone(),
             cipher: self.cipher()?,
             authorization: js.authorize("download")?,
             js,
@@ -282,16 +299,14 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.history();
             let path = valid(&path)?;
-            encode(
-                &list_versions(
-                    &io.store(&run)?,
-                    &run,
-                    path,
-                    decode(before)?,
-                    decode(limit)?,
-                )
-                .await?,
-            )
+            io.store_watch
+                .during(changed, async || {
+                    encode(
+                        &list_versions(&io.store()?, &io, path, decode(before)?, decode(limit)?)
+                            .await?,
+                    )
+                })
+                .await
         })
     }
 
@@ -305,7 +320,11 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        render(preview_version(&io.store(&run)?, &io, path, decode(version)?).await?)
+        io.store_watch
+            .during(changed, async || {
+                render(preview_version(&io.store()?, &io, path, decode(version)?).await?)
+            })
+            .await
     }
 
     #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
@@ -313,7 +332,11 @@ impl SyncRuntime {
         self.session_promise(async move |run| {
             let io = run.history();
             let fallback = valid(&fallback)?;
-            render(preview_deleted(&run, &io, &id, fallback).await?)
+            io.store_watch
+                .during(changed, async || {
+                    render(preview_deleted(&io, &io, &id, fallback).await?)
+                })
+                .await
         })
     }
 
@@ -328,7 +351,11 @@ impl SyncRuntime {
     ) -> Promise {
         self.session_promise(async move |run| {
             let io = run.history();
-            encode(&list_deleted(&io, &run, decode(before)?, decode(limit)?).await?)
+            io.store_watch
+                .during(changed, async || {
+                    encode(&list_deleted(&io, &io, decode(before)?, decode(limit)?).await?)
+                })
+                .await
         })
     }
 
@@ -342,8 +369,8 @@ impl SyncRuntime {
         let path = valid(&path)?;
         let run = self.run()?;
         let io = run.history();
-        run.history_mutation(async move |run| {
-            restore_version(&io.store(run)?, run, &path, decode(version)?).await
+        run.history_mutation(async move |_| {
+            restore_version(&io.store()?, &io, &path, decode(version)?).await
         })
         .await
     }
@@ -356,8 +383,8 @@ impl SyncRuntime {
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
         let io = run.history();
-        run.history_mutation(async move |run| {
-            encode(&restore_entries(&io.store(run)?, run, decode(entries)?).await?)
+        run.history_mutation(async move |_| {
+            encode(&restore_entries(&io.store()?, &io, decode(entries)?).await?)
         })
         .await
     }
@@ -370,6 +397,8 @@ impl SyncRuntime {
         )]
         entries: JsValue,
     ) -> Promise {
-        self.session_promise(async move |run| encode(&purge_entries(&run, decode(entries)?).await?))
+        self.session_promise(async move |run| {
+            encode(&purge_entries(&run.history(), decode(entries)?).await?)
+        })
     }
 }

@@ -31,7 +31,6 @@ type Lifetime = connection::Lifetime<Socket, AbortController>;
 
 struct Session {
     run: Run,
-    epoch: u64,
     lifetime: Rc<Lifetime>,
 }
 
@@ -39,7 +38,6 @@ impl Session {
     fn new(run: &Run, lifetime: Rc<Lifetime>) -> Self {
         Self {
             run: run.clone(),
-            epoch: run.engine.core.store_epoch(),
             lifetime,
         }
     }
@@ -51,9 +49,6 @@ impl Isolated for Session {
     type Token = JsValue;
     fn sessions(&self) -> &IsolatedSessions<Socket> {
         self.lifetime.sessions()
-    }
-    fn check_store(&self) -> Result<(), JsValue> {
-        self.run.check_store_for(self.epoch, "session")
     }
     fn invalid(message: &'static str) -> JsValue {
         Error::new(message).into()
@@ -98,7 +93,6 @@ impl Replica<Store> for Session {
     ) -> Result<(), JsValue> {
         self.run
             .activity(Kind::Pull, async |activity| {
-                self.check_store()?;
                 let (io, options) = self.run.open_pull(store, &socket, activity);
                 work(&io, options).await
             })

@@ -645,3 +645,57 @@ fn replay_keeps_a_competing_copy_and_changed_source_after_reconcile_fails() {
     .now_or_never()
     .unwrap()
 }
+
+#[test]
+fn rename_preserves_identity_on_either_side_of_merge_recovery() {
+    use crate::local::events::Change;
+    for recover_first in [false, true] {
+        async {
+            let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
+            b.disk().fail_rebase.set(true);
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "rebase failed"
+            );
+            assert_eq!(b.disk().text(NOTE).as_deref(), Some(MERGED));
+            assert_eq!(b.disk().journals.borrow().len(), 1);
+            b.restart();
+            b.disk().writer.files.borrow_mut().remove(NOTE);
+            b.disk().put("renamed.md", MERGED);
+            if recover_first {
+                b.queue_event("untracked.md", Change::Delete).await.unwrap();
+                assert!(b.disk().journals.borrow().is_empty());
+            }
+            b.disk().tables.pending_writes.replace(Some(Vec::new()));
+            assert_eq!(
+                b.queue_event(
+                    "renamed.md",
+                    Change::Rename {
+                        old_path: NOTE.into(),
+                        from_included: true,
+                        has_file: true
+                    }
+                )
+                .await
+                .unwrap(),
+                "queued"
+            );
+            let writes = b.disk().tables.pending_writes.take().unwrap();
+            assert!(!writes.is_empty());
+            assert!(writes.iter().all(|op| *op == crate::Operation::Upsert));
+            assert!(b.disk().journals.borrow().is_empty());
+            assert_eq!(b.entry_id("renamed.md").await, id);
+            assert_eq!(b.vault.mutations().await.unwrap().len(), 1);
+            let dirty = &b.disk().state(&id)["dirty"];
+            assert_eq!(dirty["baseRevision"], 2);
+            assert_eq!(dirty["hash"], disk::hash(MERGED.as_bytes()));
+            b.push().await.unwrap();
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert!(a.disk().text(NOTE).is_none());
+            assert_eq!(a.entry_id("renamed.md").await, id);
+            assert_eq!(a.disk().text("renamed.md").as_deref(), Some(MERGED));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
