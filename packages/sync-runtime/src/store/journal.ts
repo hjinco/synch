@@ -6,8 +6,9 @@ function binary(value: string | Uint8Array | undefined): Uint8Array | undefined 
   return typeof value === "string" ? decodeBase64(value) : value;
 }
 
-function bare({ ciphertext: _, ...blob }: JournalBlob): JournalBlob {
-  return blob;
+function bare(blob: JournalBlob): JournalBlob {
+  const { ciphertext: _ciphertext, ...metadata } = blob;
+  return metadata;
 }
 
 /** A journal without its download ciphertext, which stays binary. */

@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "options": { "typeAware": true },
+  "ignorePatterns": [
+    "apps/api/scripts/update-jsonc-parser.mjs",
+    "apps/api/web/vendor/vault-crypto.js",
+    "apps/api/web/src/routeTree.gen.ts"
+  ],
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": { "typescript/unbound-method": "off" }
+    }
+  ]
+}

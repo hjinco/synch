@@ -1,3 +1,4 @@
+import { requestUrl } from "./fetch-test-helpers";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +28,7 @@ describe.each([{ provider: "google", name: "Google" }, { provider: "github", nam
   it.each(["signin", "signup"] as const)("starts the provider from %s without email fields and recovers after failure", async (mode) => {
     history.replaceState(null, "", `/${mode}?return_to=${encodeURIComponent("/device?user_code=ABCD&return_uri=obsidian%3A%2F%2Fsynch-device-login")}`);
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      if (String(input).endsWith("get-session")) return json(null);
+      if (requestUrl(input).endsWith("get-session")) return json(null);
       return json({ message: "Failed" }, 503);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -68,7 +69,7 @@ it("offers both configured providers and blocks duplicate submissions while sign
   expect((github as HTMLButtonElement).disabled).toBe(true);
   expect((google as HTMLButtonElement).disabled).toBe(true);
   await userEvent.click(google);
-  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("sign-in/social"))).toHaveLength(1);
+  expect(fetchMock.mock.calls.filter(([url]) => requestUrl(url).endsWith("sign-in/social"))).toHaveLength(1);
   await act(async () => finish(Response.json({}, { status: 503 })));
   expect((github as HTMLButtonElement).disabled).toBe(false);
   expect((google as HTMLButtonElement).disabled).toBe(false);
@@ -113,7 +114,7 @@ describe("last used login method", () => {
   it("keeps the previous method when a different provider fails", async () => {
     document.cookie = "better-auth.last_used_login_method=google; Path=/";
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
-      if (String(input).endsWith("get-session")) return json(null);
+      if (requestUrl(input).endsWith("get-session")) return json(null);
       return json({}, 503);
     }));
     render(<AuthPage providers={bothProviders} mode="signin" t={await translator("signin", "en")} locale="en" />);
@@ -136,7 +137,7 @@ describe("OIDC sign-in", () => {
   it.each(["signin", "signup"] as const)("starts the configured provider from %s through social sign-in", async (mode) => {
     history.replaceState(null, "", `/${mode}?return_to=${encodeURIComponent("/device?user_code=ABCD")}`);
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      if (String(input).endsWith("get-session")) return json(null);
+      if (requestUrl(input).endsWith("get-session")) return json(null);
       return json({ message: "Failed" }, 503);
     });
     vi.stubGlobal("fetch", fetchMock);

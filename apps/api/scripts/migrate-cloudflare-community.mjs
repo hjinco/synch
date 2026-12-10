@@ -29,7 +29,7 @@ function runWrangler(args, options = {}) {
 }
 
 function parseJsonOutput(output) {
-	const start = output.search(/[\[{]/);
+	const start = output.search(/[[{]/);
 	if (start === -1) {
 		throw new Error("Wrangler did not return JSON output.");
 	}

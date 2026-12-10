@@ -49,7 +49,7 @@ describe("SynchPluginController sync enabled setting", () => {
     const controller = await startPluginController(plugin);
     const keyBefore = await readStoredRemoteVaultKeySecret(plugin);
     const noticesBefore = getNotices().length;
-    create.mock.calls[0]![0].onSyncError(new ApiRequestError(503, "sync_paused", "paused"), "auto_sync");
+    await create.mock.calls[0]![0].onSyncError(new ApiRequestError(503, "sync_paused", "paused"), "auto_sync");
     await vi.waitFor(() => expect(plugin.savedData?.[SYNCH_SETTINGS_KEY]).toMatchObject({ syncEnabled: false }));
     expect(controller.isSyncEnabled()).toBe(false);
     expect(await readStoredRemoteVaultKeySecret(plugin)).toEqual(keyBefore);

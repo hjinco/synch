@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { uniqueId } from "../../helpers/api";
@@ -17,7 +17,7 @@ import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
 
 describe("auth OIDC integration", () => {
-	let recordSpy: ReturnType<typeof vi.spyOn> | undefined;
+	let recordSpy: MockInstance<typeof oidcDiagnostics.recordOidcDiagnostic> | undefined;
 
 	beforeEach(() => {
 		oidcDiagnostics.resetOidcDiagnosticsStateForTests();

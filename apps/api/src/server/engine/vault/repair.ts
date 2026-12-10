@@ -23,7 +23,7 @@ export type SyncRepairResult = {
 
 type Dependencies = {
 	unitOfWork: CoordinatorUnitOfWork<"blobs" | "blobReferences" | "state">;
-	deleteObject(vaultId: string, blobId: string): Promise<void>;
+	deleteObject: (vaultId: string, blobId: string) => Promise<void>;
 	gc: Pick<BlobGc, "readNextGcAt" | "scheduleNow">;
 };
 

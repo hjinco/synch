@@ -163,7 +163,7 @@ describe("coordinator unit of work", () => {
 		expect(() =>
 			unitOfWork.run(() => {
 				unitOfWork.stores.state.adjustStorageUsedBytes(10);
-				// Exercise untyped callers without scheduling an async continuation.
+				// oxlint-disable-next-line unicorn/no-thenable -- Exercise thenable detection without scheduling work.
 				return { then() {} } as unknown as void;
 			}),
 		).toThrow(TypeError);

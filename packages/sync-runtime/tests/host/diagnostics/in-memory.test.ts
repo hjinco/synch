@@ -157,13 +157,13 @@ describe("InMemorySyncDiagnostics", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
-  it("clears recorded diagnostics and notifies subscribers", () => {
+  it("clears recorded diagnostics and notifies subscribers", async () => {
     const diagnostics = createDiagnostics();
     const listener = vi.fn();
     diagnostics.subscribe(listener);
 
     diagnostics.record({ type: "sync_started", source: "manual" });
-    diagnostics.clear();
+    await diagnostics.clear();
 
     expect(diagnostics.getSnapshot()).toEqual({
       count: 0,
@@ -171,7 +171,7 @@ describe("InMemorySyncDiagnostics", () => {
     });
     expect(listener).toHaveBeenCalledTimes(2);
 
-    diagnostics.clear();
+    await diagnostics.clear();
     expect(listener).toHaveBeenCalledTimes(2);
   });
 

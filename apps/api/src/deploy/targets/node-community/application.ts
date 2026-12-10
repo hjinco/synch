@@ -129,7 +129,7 @@ export async function createNodeRuntime(config: NodeRuntimeConfig) {
 		dispose: () => {
 			clearInterval(sharingRefreshTimer);
 			coordinatorNamespace.closeAll();
-			void client.close();
+			client.close();
 		},
 	};
 }

@@ -38,15 +38,14 @@ describe.each(["google", "github"] as const)("Cloudflare %s credentials", (provi
 });
 
 it("enables Google and GitHub together without publishing their credentials", async () => {
-  const response = await requestWithEnv("/signin", {
+  const testEnv = {
     ...env,
-    target: "community",
+    target: "community" as const,
     AUTH_ALLOWED_EMAILS: "owner@example.com",
-    ...{
-      GOOGLE_CLIENT_ID: "google-client", GOOGLE_CLIENT_SECRET: "google-secret",
-      GITHUB_CLIENT_ID: "github-client", GITHUB_CLIENT_SECRET: "github-secret",
-    },
-  });
+    GOOGLE_CLIENT_ID: "google-client", GOOGLE_CLIENT_SECRET: "google-secret",
+    GITHUB_CLIENT_ID: "github-client", GITHUB_CLIENT_SECRET: "github-secret",
+  };
+  const response = await requestWithEnv("/signin", testEnv);
   const html = await response.text();
   expect(html).toContain(">Continue with Google<");
   expect(html).toContain(">Continue with GitHub<");

@@ -42,6 +42,20 @@ drafts are welcome when sharing an approach or getting early feedback.
 
 Thanks for helping make Synch better.
 
+## Lint
+
+On a fresh checkout, run `pnpm build:wasm` and `pnpm -C apps/api cf-typegen`
+to generate the types used by the linter. Then run `pnpm lint` for type-aware
+Oxlint checks across the workspace.
+Warnings and errors both fail the command. Generated bundles and the generated
+route tree are excluded. Test assertions often inspect mock methods without
+calling them, so test files skip the unbound method rule.
+
+Run `pnpm lint:obsidian` to apply the full recommended preset from
+`eslint-plugin-obsidianmd` to the plugin and its shared runtime. Run
+`pnpm lint:all` for both checks. CI runs Oxlint on every pull request
+and ESLint on changes that affect the plugin.
+
 ## Build the sync runtime
 
 Install rustup. The repository pins Rust and the Wasm target in

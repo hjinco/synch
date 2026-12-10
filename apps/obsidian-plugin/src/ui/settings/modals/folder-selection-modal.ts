@@ -96,7 +96,7 @@ class FolderSelectionModal extends Modal {
     if (value) {
       this.selectedFolders.add(folder);
       const prefix = `${folder}/`;
-      for (const candidate of [...this.selectedFolders]) {
+      for (const candidate of this.selectedFolders) {
         if (candidate !== folder && candidate.startsWith(prefix)) {
           this.selectedFolders.delete(candidate);
         }

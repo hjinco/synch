@@ -102,22 +102,19 @@ function createVault(initial: FakeFile[]) {
 
 function createPlugin(vault: ReturnType<typeof createVault>) {
   const base = createTestPlugin();
-  return {
-    ...base,
-    app: {
-      ...base.app,
-      vault: Object.assign(vault, { configDir: ".obsidian" }),
-      // Resolution deletes through FileManager so the user's trash preference
-      // is honoured; the fake records the call instead of deleting directly.
-      fileManager: {
-        trashFile: async (target: { path: string }) => {
-          vault.files.delete(target.path);
-          vault.trashed.push(target.path);
-        },
+  Object.assign(base.app, {
+    vault: Object.assign(vault, { configDir: ".obsidian" }),
+    // Resolution deletes through FileManager so the user's trash preference
+    // is honoured; the fake records the call instead of deleting directly.
+    fileManager: {
+      trashFile: async (target: { path: string }) => {
+        vault.files.delete(target.path);
+        vault.trashed.push(target.path);
       },
-      workspace: { getLeavesOfType: () => [] },
     },
-  } as unknown as Plugin;
+    workspace: { getLeavesOfType: () => [] },
+  });
+  return base;
 }
 
 function vaultFile(path: string, content: FakeFile["content"], mtime: number, size = content.length): FakeFile {

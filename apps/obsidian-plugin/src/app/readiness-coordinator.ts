@@ -91,7 +91,7 @@ export class SynchReadinessCoordinator {
       this.deps.sessionStore.setStoredRemoteVaultId(null);
       await this.changeStore(() => this.deps.syncController.resetLocalSyncState());
     } catch (error) {
-      void this.deps.syncController.recordSyncError(error, "local_state_reset");
+      this.deps.syncController.recordSyncError(error, "local_state_reset");
       this.deps.notifyError(error, "error.localSyncStateReset");
       this.deps.syncController.stopAutoSyncAndMarkNotReady();
     }

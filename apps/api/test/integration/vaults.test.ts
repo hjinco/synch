@@ -49,7 +49,7 @@ describe("vault integration", () => {
 		const other = await signUpAndCreateVault();
 		const list = async (organizationId: string) => {
 			const query = new URLSearchParams({ organizationId, includeDeleting: "true" });
-			const result = await jsonRequest<{ vaults: { id: string }[] }>(`/v1/vaults?${query}`, {
+			const result = await jsonRequest<{ vaults: { id: string }[] }>(`/v1/vaults?${query.toString()}`, {
 				headers: { cookie: first.sessionCookie },
 			});
 			expect(result.response.status).toBe(200);

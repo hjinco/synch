@@ -17,6 +17,7 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
+      - ".oxlintrc.json"
       - "eslint.config.mjs"
       - "manifest.json"
       - "versions.json"
@@ -47,6 +48,7 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
+      - ".oxlintrc.json"
       - "eslint.config.mjs"
       - "manifest.json"
       - "versions.json"
@@ -84,7 +86,7 @@ jobs:
           package-dir: apps/obsidian-plugin
           full-run-paths: >-
             crates Cargo.toml Cargo.lock rust-toolchain.toml scripts/build-sync-wasm.mjs .github/actions/setup-sync-wasm
-            eslint.config.mjs manifest.json versions.json scripts/obsidian-release scripts/check-sync-bundle.mjs
+            .oxlintrc.json eslint.config.mjs manifest.json versions.json scripts/obsidian-release scripts/check-sync-bundle.mjs
             .github/scripts/*obsidian-release* .github/workflows/release-obsidian-plugin.yml
             .github/workflows/obsidian-plugin-ci.yml .github/actions/detect-affected/action.yml
             README.md CONTRIBUTING.md LICENSE docs/i18n .github/assets
@@ -103,7 +105,7 @@ jobs:
       - run: node scripts/build-sync-wasm.mjs
         if: steps.affected.outputs.affected == 'true'
 
-      - run: pnpm -C apps/obsidian-plugin lint
+      - run: pnpm lint:obsidian
         if: steps.affected.outputs.affected == 'true'
 
       - name: Typecheck affected packages
@@ -140,7 +142,7 @@ jobs:
           # Compare committed trees, including both sides of renames.
           changes=$(git diff --name-only --no-renames "$BASE" HEAD -- \
             package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
-            manifest.json versions.json scripts/obsidian-release \
+            .oxlintrc.json eslint.config.mjs manifest.json versions.json scripts/obsidian-release \
             '.github/scripts/*obsidian-release*' \
             .github/workflows/{obsidian-plugin-ci,release-obsidian-plugin}.yml \
             .github/actions/detect-affected/action.yml \

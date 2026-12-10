@@ -253,7 +253,8 @@ function nextMessage(ws: WebSocket, matching?: (msg: Record<string, unknown>) =>
 	return new Promise((resolve, reject) => {
 		const timeout = setTimeout(() => reject(new Error("timed out waiting for message")), 5000);
 		const onMessage = (data: WebSocket.RawData) => {
-			const parsed = JSON.parse(data.toString("utf8")) as Record<string, unknown>;
+			const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(new Uint8Array(data));
+			const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
 			if (matching && !matching(parsed)) {
 				return;
 			}

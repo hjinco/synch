@@ -130,6 +130,7 @@ function exportWorkspace(original, source) {
     "pnpm-workspace.yaml",
     "pnpm-lock.yaml",
     "tsconfig.base.json",
+    ".oxlintrc.json",
     "eslint.config.mjs",
     "manifest.json",
     "versions.json",
@@ -154,7 +155,8 @@ function exportWorkspace(original, source) {
   workspace.scripts = {
     build: "node scripts/obsidian-release/build.mjs",
     "build:wasm": workspace.scripts["build:wasm"],
-    lint: "pnpm -C apps/obsidian-plugin lint",
+    lint: `${workspace.scripts.lint} && pnpm lint:obsidian`,
+    "lint:obsidian": workspace.scripts["lint:obsidian"],
     test: "pnpm -r --if-present run test --run",
     typecheck: "pnpm -r --if-present run typecheck",
   };

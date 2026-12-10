@@ -80,22 +80,23 @@ async function completeOAuth(
     aud: "client", iss: "https://accounts.google.com", exp: Math.floor(Date.now() / 1000) + 3600,
   })}.test-signature`;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/token") || String(input).endsWith("/access_token")) {
-      expect(new URLSearchParams(String(init?.body)).get("redirect_uri"))
+    const url = input instanceof Request ? input.url : input.toString();
+    if (url.endsWith("/token") || url.endsWith("/access_token")) {
+      expect(new URLSearchParams(await new Response(init?.body).text()).get("redirect_uri"))
         .toBe(`${baseURL}/v1/auth/callback/${provider}`);
     }
     if (provider === "github") {
-      switch (String(input)) {
+      switch (url) {
         case "https://github.com/login/oauth/access_token":
           return Response.json({ access_token: "test-access-token", token_type: "Bearer", scope: "read:user,user:email" });
         case "https://api.github.com/user":
           return Response.json({ id: 123, login: "owner", name: "GitHub User", email: null });
         case "https://api.github.com/user/emails":
           return Response.json([{ email, primary: true, verified: emailVerified }]);
-        default: throw new Error(`Unexpected provider request: ${input}`);
+        default: throw new Error(`Unexpected provider request: ${url}`);
       }
     }
-    expect(String(input)).toBe("https://oauth2.googleapis.com/token");
+    expect(url).toBe("https://oauth2.googleapis.com/token");
     return Response.json({ access_token: "test-access-token", token_type: "Bearer", expires_in: 3600, id_token: token });
   });
   vi.stubGlobal("fetch", fetchMock);

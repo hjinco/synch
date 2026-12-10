@@ -7,7 +7,7 @@ type Dependencies = {
 	state: Pick<CoordinatorStateStore, "readVaultId" | "readVaultLimits" | "applyVaultPolicy">;
 	healthStore: Pick<HealthStateStore, "readStorageStatus">;
 	sockets: Pick<VaultConnections, "broadcastPolicyUpdated">;
-	scheduleSummaryFlush(): Promise<void>;
+	scheduleSummaryFlush: () => Promise<void>;
 };
 
 export function createLimitControls({ state, healthStore, sockets, scheduleSummaryFlush }: Dependencies) {

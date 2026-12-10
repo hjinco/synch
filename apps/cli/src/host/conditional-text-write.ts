@@ -106,12 +106,13 @@ export class ConditionalTextWriter {
       if (installed) await fs.unlink(staged);
       return installed;
     } finally {
+      let cleaned = false;
       try {
         if (claimed) await this.releaseSource(operation, createdAt, relativePath, expectedHash, installed);
         await this.removeOperation(operation);
-      } catch (error) {
-        this.interrupted.add(operation);
-        throw error;
+        cleaned = true;
+      } finally {
+        if (!cleaned) this.interrupted.add(operation);
       }
     }
   }

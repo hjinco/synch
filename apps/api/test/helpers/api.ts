@@ -61,7 +61,7 @@ export async function initializeCoordinatorState(
 const TEST_ORIGIN = process.env.BETTER_AUTH_URL;
 export const apiRequest = createApiRequest(TEST_ORIGIN, (request) => workerExports.default.fetch(request));
 const client = createTestApiClient(apiRequest);
-export const { issueSyncToken } = client;
+export const issueSyncToken = client.issueSyncToken.bind(client);
 
 export async function jsonRequest<T = unknown>(
 	path: string,

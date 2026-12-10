@@ -8,7 +8,7 @@ export function testSession(overrides: Partial<SyncRealtimeSession> = {}): SyncR
     throw new Error("unexpected realtime request");
   };
   return {
-    transport: scriptedTransport,
+    transport() { return scriptedTransport(this); },
     serverCursor: 0,
     storageUsedBytes: 0,
     storageLimitBytes: 100_000_000,
@@ -54,8 +54,7 @@ function payload<T extends Frame>({ type: _type, requestId: _id, ...input }: T) 
 
 // Script the peer at the frame boundary. The scheduler uses the same Rust
 // session, request IDs, reply routing and cancellation as a real connection.
-function scriptedTransport(this: SyncRealtimeSession): SocketIO {
-  const peer = this;
+function scriptedTransport(peer: SyncRealtimeSession): SocketIO {
   const noop = () => {};
   let rejection: unknown;
   let session: SocketListeners;
@@ -142,7 +141,7 @@ export function scriptedEvents() {
   return {
     callbacks,
     bind(io: SocketIO): SocketIO {
-      const server = io.errors.server;
+      const server = io.errors.server.bind(io.errors);
       io.errors.server = (code, message) => code === "test_error" ? failure : server(code, message);
       return {
         ...io,

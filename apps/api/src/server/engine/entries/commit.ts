@@ -9,10 +9,10 @@ type CommitOptions = { forcedHistoryBefore?: "before_restore" | null };
 
 type Dependencies = {
 	unitOfWork: CoordinatorUnitOfWork<"entries" | "versions" | "blobs" | "blobReferences" | "state">;
-	blobExists(vaultId: string, blobId: string): Promise<boolean>;
+	blobExists: (vaultId: string, blobId: string) => Promise<boolean>;
 	blobGracePeriodMs: number;
-	scheduleGc(): Promise<number | null>;
-	scheduleSummaryFlush(): Promise<void>;
+	scheduleGc: () => Promise<number | null>;
+	scheduleSummaryFlush: () => Promise<void>;
 };
 
 export type Commit = ReturnType<typeof createCommit>;

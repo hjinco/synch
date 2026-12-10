@@ -138,7 +138,7 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 
 	async function drainPendingTasks(): Promise<void> {
 		while (pendingTasks.size > 0) {
-			await Promise.allSettled([...pendingTasks]);
+			await Promise.allSettled(pendingTasks);
 		}
 	}
 

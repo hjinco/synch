@@ -31,13 +31,18 @@ export function createTransport(hooks: TransportHooks = {}, timeoutMs = 120_000)
   };
   return {
     httpClient,
-    createWebSocket(url: string, protocols: string[]): globalThis.WebSocket {
+    createWebSocket(this: void, url: string, protocols: string[]): globalThis.WebSocket {
       const socket = new WebSocket(url, protocols);
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
-      socket.on("message", bytes => hooks.received?.(bytes.toString()));
+      socket.on("message", bytes => {
+        if (!hooks.received) return;
+        const data = Array.isArray(bytes) ? Buffer.concat(bytes) : bytes;
+        hooks.received(new TextDecoder().decode(data));
+      });
       const send = socket.send.bind(socket);
       socket.send = (data, ...args: unknown[]) => {
+        // oxlint-disable-next-line typescript/no-base-to-string -- Hooks observe the text representation. Forward the original payload unchanged.
         const text = String(data);
         hooks.sent?.(text);
         const pending = hooks.beforeSend?.(text);

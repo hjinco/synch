@@ -43,11 +43,11 @@ export function createConnections(deps: Dependencies) {
 		assertSessionAccess: sessions.assertSessionAccess.bind(sessions),
 		opened: sessions.completeSocketOpen.bind(sessions),
 		hello,
-		async detach(session: SocketSession) {
+		async detach(this: void, session: SocketSession) {
 			deps.connections.deleteLocalVaultConnection(session.userId, session.localVaultId);
 			await deps.healthService.scheduleSummaryFlush();
 		},
-		async closed() {
+		async closed(this: void) {
 			if (!deps.lifecycle.isPurged()) await deps.healthService.scheduleSummaryFlush();
 		},
 	};

@@ -45,7 +45,8 @@ function deferInitialization(source, name) {
     const indent = entry.startsWith("export") ? "    " : "        ";
     return header + "\n" + indent + "ensureInitialized();";
   });
-  assert.deepEqual(guarded.sort(), expected.filter(entry => entry !== "export function initSync").sort(),
+  const byName = (a, b) => a.localeCompare(b);
+  assert.deepEqual(guarded.sort(byName), expected.filter(entry => entry !== "export function initSync").sort(byName),
     "Unexpected wasm-bindgen entry points. Check lazy initialization.");
   return code + `
 function ensureInitialized() {

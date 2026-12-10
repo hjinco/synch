@@ -38,7 +38,7 @@ it("localizes the first response and honors the explicit language", async () => 
 it("keeps a device link on the browser origin when the public auth URL differs", async () => {
 	const device = new URL("/device?user_code=ABCD1234", process.env.BETTER_AUTH_URL);
 	const query = new URLSearchParams({ lang: "en", return_to: device.href });
-	const response = await requestWithEnv(`/signin?${query}`, {
+	const response = await requestWithEnv(`/signin?${query.toString()}`, {
 		...env,
 		BETTER_AUTH_URL: "https://canonical.example",
 	});

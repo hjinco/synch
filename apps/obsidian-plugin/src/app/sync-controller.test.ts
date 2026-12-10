@@ -16,7 +16,6 @@ import { ObsidianSyncVaultAdapter } from "../adapters/vault-adapter";
 import { ObsidianVaultConfigSource } from "../adapters/vault-config-source";
 
 import { createTestPlugin } from "../test-support/test-plugin";
-import { t } from "../i18n";
 import { seedStartupNote } from "./__tests__/startup-note";
 import { SyncController } from "./sync-controller";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";

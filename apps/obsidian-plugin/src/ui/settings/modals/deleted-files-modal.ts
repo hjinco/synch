@@ -81,7 +81,7 @@ export class DeletedFilesModal extends Modal {
         before === null ? page.files : [...this.deletedFiles, ...page.files];
       this.hasMore = page.hasMore;
       this.nextBefore = page.nextBefore;
-      for (const entryId of [...this.selectedEntryIds]) {
+      for (const entryId of this.selectedEntryIds) {
         if (!this.deletedFiles.some((file) => file.entryId === entryId)) {
           this.selectedEntryIds.delete(entryId);
         }

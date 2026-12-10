@@ -1,3 +1,4 @@
+import { jsonBody, requestUrl } from "./fetch-test-helpers";
 import {
   act,
   fireEvent,
@@ -77,9 +78,9 @@ describe("authentication", () => {
       "/signin?return_to=%2Fdevice%3Fuser_code%3DABCD&lang=ko",
     );
     fetchMock.mockImplementation(async (input) =>
-      String(input).includes("get-session")
+      requestUrl(input).includes("get-session")
         ? json(null)
-        : String(input).includes("sign-in/email")
+        : requestUrl(input).includes("sign-in/email")
           ? json(
               { code: "EMAIL_NOT_VERIFIED", message: "Email not verified" },
               403,
@@ -94,9 +95,9 @@ describe("authentication", () => {
     await user.click(screen.getByRole("button", { name: "Sign In" }));
     await screen.findByText("Email verification required");
     const auth = fetchMock.mock.calls.find(([url]) =>
-      String(url).includes("sign-in/email"),
+      requestUrl(url).includes("sign-in/email"),
     )!;
-    expect(JSON.parse(String(auth[1]?.body))).toMatchObject({
+    expect(jsonBody(auth[1]?.body)).toMatchObject({
       callbackURL: "http://localhost:3000/device?user_code=ABCD&lang=ko",
     });
     expect((screen.getByLabelText("Email") as HTMLInputElement).disabled).toBe(
@@ -145,9 +146,9 @@ describe("device approval", () => {
       "/device?user_code=abcd-efgh&return_uri=obsidian%3A%2F%2Fsynch-device-login",
     );
     fetchMock.mockImplementation(async (input) =>
-      String(input).includes("get-session")
+      requestUrl(input).includes("get-session")
         ? json(session)
-        : String(input).includes("?")
+        : requestUrl(input).includes("?")
           ? json({ status: "pending" })
           : json({ ok: true }),
     );
@@ -236,7 +237,7 @@ describe("vault safety", () => {
       cryptoMock.createPasswordWrappedRemoteVaultKey,
     ).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+    expect(jsonBody(fetchMock.mock.calls[0][1]?.body)).toEqual({
       name: "Vault",
       organizationId: "org-1",
       initialWrapper: { kind: "password", envelope },
@@ -307,7 +308,7 @@ describe("vault safety", () => {
     const other = { ...organization, id: "org-2", name: "Second organization", role: "admin" };
     const member = { ...organization, id: "org-3", role: "member" };
     fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
+      const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
       if (url === "/v1/organizations")
         return json({ organizations: [organization, other, member] });
@@ -348,7 +349,7 @@ describe("vault safety", () => {
     await userEvent.click(screen.getByRole("menuitemradio", { name: other.name }));
     const actions = await screen.findByLabelText("Actions for Other organization");
     expect(screen.queryByText("Visible")).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/vaults?organizationId=org-2&"))).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults?organizationId=org-2&"))).toBe(true);
     await userEvent.click(actions);
     await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     await screen.findByRole("dialog");
@@ -373,7 +374,7 @@ describe("vault safety", () => {
     await waitFor(() => {
       const creation = fetchMock.mock.calls.find(([url, init]) => url === "/v1/vaults" && init?.method === "POST");
       expect(creation).toBeTruthy();
-      expect(JSON.parse(String(creation![1]?.body)).organizationId).toBe("org-2");
+      expect(jsonBody(creation![1]?.body).organizationId).toBe("org-2");
     });
     await screen.findByRole("dialog", { name: "Connect “New team vault” in Obsidian" });
     expect(screen.getByText(/select “New team vault”/)).toBeTruthy();
@@ -383,7 +384,7 @@ describe("vault safety", () => {
 describe("organization management", () => {
   it("preserves role controls and exposes generated invitation links", async () => {
     fetchMock.mockImplementation(async (input, init) => {
-      const url = String(input);
+      const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
       if (url === "/v1/organizations")
         return json({ organizations: [organization] });
@@ -435,7 +436,7 @@ describe("organization management", () => {
     const call = fetchMock.mock.calls.find(
       ([, init]) => init?.method === "POST",
     )!;
-    expect(JSON.parse(String(call[1]?.body))).toEqual({
+    expect(jsonBody(call[1]?.body)).toEqual({
       email: "invited@example.com",
       role: "member",
     });
@@ -445,7 +446,7 @@ describe("organization management", () => {
   it("accepts invitations and points to the accepted organization", async () => {
     history.replaceState(null, "", "/invitations?invitationId=invite-1");
     fetchMock.mockImplementation(async (input, init) =>
-      String(input).includes("get-session")
+      requestUrl(input).includes("get-session")
         ? json(session)
         : init?.method === "POST"
           ? json({ organizationId: "org-1" })
@@ -481,7 +482,7 @@ describe("organization management", () => {
       .spyOn(navigation, "signIn")
       .mockImplementation(() => {});
     fetchMock.mockImplementation(async (input, init) =>
-      String(input).includes("get-session")
+      requestUrl(input).includes("get-session")
         ? json(session)
         : init?.method === "POST"
           ? json({ ok: true })
@@ -509,7 +510,7 @@ describe("management loading feedback", () => {
     const retry = deferredResponse();
     let failed = false;
     fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
+      const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
       if (url === "/v1/organizations") {
         if (!failed) {
@@ -538,8 +539,8 @@ describe("management loading feedback", () => {
     let saves = 0;
     let reads = 0;
     fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).includes("get-session")) return json(session);
-      if (String(input) !== detailPath) return json({ organizations: [organization] });
+      if (requestUrl(input).includes("get-session")) return json(session);
+      if (requestUrl(input) !== detailPath) return json({ organizations: [organization] });
       if (init?.method === "PATCH") {
         saves++;
         return pending === "save" ? delayed.promise : json({});
@@ -586,8 +587,8 @@ describe("management loading feedback", () => {
     });
     let saveSignal: AbortSignal | null | undefined;
     fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).includes("get-session")) return json(session);
-      if (String(input) === "/v1/organizations") return json({ organizations: [organization] });
+      if (requestUrl(input).includes("get-session")) return json(session);
+      if (requestUrl(input) === "/v1/organizations") return json({ organizations: [organization] });
       if (init?.method === "PATCH") {
         saveSignal = init.signal;
         return save.promise;
@@ -616,7 +617,7 @@ describe("management loading feedback", () => {
     const switching = deferredResponse();
     const other = { ...organization, id: "org-2", name: "Other workspace" };
     fetchMock.mockImplementation(async (input) => {
-      const url = String(input);
+      const url = requestUrl(input);
       if (url.includes("get-session")) return json(session);
       if (url === "/v1/organizations") return json({ organizations: [organization, other] });
       if (url.endsWith("org-2")) return switching.promise;
@@ -641,8 +642,8 @@ describe("management loading feedback", () => {
   it("marks only the submitted action busy and preserves failed invitation input", async () => {
     const invitation = deferredResponse();
     fetchMock.mockImplementation(async (input, init) => {
-      if (String(input).includes("get-session")) return json(session);
-      if (String(input) === "/v1/organizations") return json({ organizations: [organization] });
+      if (requestUrl(input).includes("get-session")) return json(session);
+      if (requestUrl(input) === "/v1/organizations") return json({ organizations: [organization] });
       if (init?.method === "POST") return invitation.promise;
       return json(organization);
     });
@@ -667,7 +668,7 @@ describe("management loading feedback", () => {
 it("retries only the read after an invitation succeeds but refreshing fails", async () => {
   let detailRequests = 0;
   fetchMock.mockImplementation(async (input, init) => {
-    const url = String(input);
+    const url = requestUrl(input);
     if (url.includes("get-session")) return json(session);
     if (url === "/v1/organizations") return json({ organizations: [organization] });
     if (init?.method === "POST") return json({ url: "http://localhost:3000/invitations?invitationId=created", emailSent: false });
@@ -693,26 +694,26 @@ it.each([
   [null, "No organizations to manage"],
   ["org-1", "You can’t manage this organization"],
 ] as const)("shows member guidance without management access at %s", async (organizationId, heading) => {
-  fetchMock.mockImplementation(async input => String(input).includes("get-session")
+  fetchMock.mockImplementation(async input => requestUrl(input).includes("get-session")
     ? json(session)
     : json({ organizations: [{ ...organization, role: "member" }] }));
   render(<VaultsPage organizationId={organizationId} openOrganization={vi.fn()} t={await translator("vaults", "en")} locale="en" />);
   await screen.findByRole("heading", { name: heading });
   expect(screen.queryByText("How to start syncing")).toBeNull();
   expect(screen.queryByRole("button", { name: "Create vault" })).toBeNull();
-  expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/vaults"))).toBe(false);
+  expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
 });
 
 it("keeps an inaccessible vault URL until the user chooses an available organization", async () => {
   const open = vi.fn();
-  fetchMock.mockImplementation(async (input) => String(input).includes("get-session")
+  fetchMock.mockImplementation(async (input) => requestUrl(input).includes("get-session")
     ? json(session)
     : json({ organizations: [organization] }));
   localStorage.setItem("synch.organization.user-1", organization.id);
   render(<VaultsPage organizationId="removed" openOrganization={open} t={await translator("vaults", "en")} locale="en" />);
   await screen.findByRole("heading", { name: "You can’t manage this organization" });
   expect(open).not.toHaveBeenCalled();
-  expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/vaults"))).toBe(false);
+  expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
   expect(screen.queryByRole("button", { name: "Create vault" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Owner" }));
   await userEvent.click(await screen.findByRole("menuitemradio", { name: organization.name }));
@@ -722,7 +723,7 @@ it("keeps an inaccessible vault URL until the user chooses an available organiza
 it("guides first-time users into Obsidian and refreshes the list on return", async () => {
   let pluginCreatedVault = false;
   fetchMock.mockImplementation(async (input) => {
-    const url = String(input);
+    const url = requestUrl(input);
     if (url.includes("get-session")) return json(session);
     if (url === "/v1/organizations") return json({ organizations: [organization] });
     if (url.startsWith("/v1/organizations/")) return json(organization);
@@ -751,11 +752,11 @@ it.each([
   history.replaceState(null, "", `/vaults${query}`);
   if (remembered) localStorage.setItem("synch.organization.user-1", remembered);
   const open = vi.fn();
-  fetchMock.mockImplementation(async (input) => String(input).includes("get-session")
+  fetchMock.mockImplementation(async (input) => requestUrl(input).includes("get-session")
     ? json(session)
     : json({ organizations: [organization, { ...organization, id: "org-2" }] }));
   const t = await translator("vaults", "en");
   render(<VaultsPage organizationId={null} openOrganization={open} t={t} locale="en" />);
   await waitFor(() => expect(open).toHaveBeenCalledWith(expected, true));
-  expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/v1/vaults"))).toBe(false);
+  expect(fetchMock.mock.calls.some(([url]) => requestUrl(url).startsWith("/v1/vaults"))).toBe(false);
 });

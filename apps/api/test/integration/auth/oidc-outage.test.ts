@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { installFailingFetch } from "./fake-idp-fetch";
@@ -48,7 +48,7 @@ async function flushMicrotasksAndTimers(): Promise<void> {
 }
 
 describe("OIDC init diagnostics during an IdP outage", () => {
-	let recordSpy: ReturnType<typeof vi.spyOn> | undefined;
+	let recordSpy: MockInstance<typeof oidcDiagnostics.recordOidcDiagnostic> | undefined;
 	let rejections: PromiseRejectionEvent[];
 	let onUnhandledRejection: (event: PromiseRejectionEvent) => void;
 

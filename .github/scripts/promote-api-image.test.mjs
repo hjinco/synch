@@ -53,30 +53,30 @@ function attempt(revision, inspection, promotionStatus = 0) {
 	};
 }
 
-test("API fix publishes even after docs-only main commit, copying the exact index by digest", () => {
+void test("API fix publishes even after docs-only main commit, copying the exact index by digest", () => {
 	assert.equal(git("rev-parse", "HEAD"), docsOnly);
 	const result = attempt(apiFix, manifest(previous));
 	assert.equal(result.execute(), "promoted");
 	assert.deepEqual(result.creates, [["buildx", "imagetools", "create", "--tag", `${image}:latest`, `${image}@${digest}`]]);
 });
 
-test("older CI finishing late preserves a newer published API revision", () => {
+void test("older CI finishing late preserves a newer published API revision", () => {
 	const result = attempt(apiFix, manifest(newerApi));
 	assert.equal(result.execute(), "kept-newer");
 	assert.deepEqual(result.creates, []);
 });
 
-test("same-commit rebuild can promote its new digest", () => {
+void test("same-commit rebuild can promote its new digest", () => {
 	assert.equal(attempt(apiFix, manifest(apiFix)).execute(), "promoted");
 });
 
-test("first publication accepts an explicitly missing latest manifest", () => {
+void test("first publication accepts an explicitly missing latest manifest", () => {
 	for (const stderr of [`ERROR: ${image}:latest: not found`, "manifest unknown: manifest unknown"]) {
 		assert.equal(attempt(apiFix, { status: 1, stderr }).execute(), "promoted");
 	}
 });
 
-test("registry authentication and network failures do not overwrite latest", () => {
+void test("registry authentication and network failures do not overwrite latest", () => {
 	for (const stderr of ["401 Unauthorized", "403 Forbidden", "TLS handshake timeout", "500 Internal Server Error"]) {
 		const result = attempt(apiFix, { status: 1, stderr });
 		assert.throws(result.execute, /Cannot inspect latest/);
@@ -84,7 +84,7 @@ test("registry authentication and network failures do not overwrite latest", () 
 	}
 });
 
-test("missing or invalid published metadata fails closed", () => {
+void test("missing or invalid published metadata fails closed", () => {
 	for (const revision of [undefined, "main", "--help"]) {
 		const result = attempt(apiFix, manifest(revision));
 		assert.throws(result.execute, /no valid revision/);
@@ -92,7 +92,7 @@ test("missing or invalid published metadata fails closed", () => {
 	}
 });
 
-test("divergent or unknown published history cannot be silently replaced", () => {
+void test("divergent or unknown published history cannot be silently replaced", () => {
 	for (const revision of [divergent, "f".repeat(40)]) {
 		const result = attempt(apiFix, manifest(revision));
 		assert.throws(result.execute, /diverged|git failed/);
@@ -100,6 +100,6 @@ test("divergent or unknown published history cannot be silently replaced", () =>
 	}
 });
 
-test("failed latest write fails the publication job", () => {
+void test("failed latest write fails the publication job", () => {
 	assert.throws(attempt(apiFix, manifest(previous), 1).execute, /registry write failed/);
 });

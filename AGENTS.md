@@ -28,6 +28,9 @@ Use `pnpm`. Do not use `npm` or `yarn`.
 From the repository root:
 
 ```sh
+pnpm lint
+pnpm lint:obsidian
+pnpm lint:all
 pnpm typecheck
 
 pnpm -C apps/api test:unit
@@ -37,7 +40,6 @@ pnpm -C apps/api typecheck
 
 pnpm -C apps/obsidian-plugin test --run
 pnpm -C apps/obsidian-plugin typecheck
-pnpm -C apps/obsidian-plugin lint
 pnpm -C apps/obsidian-plugin build
 
 pnpm -C packages/sync-client test --run

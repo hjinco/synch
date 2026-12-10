@@ -144,7 +144,7 @@ export function createCoordinatorApi({
 						: { message: result.message };
 				throw new SyncCoordinatorApplicationError(result.code, details);
 			}
-			const { status, ...restored } = result;
+			const { status: _status, ...restored } = result;
 			return {
 				message: { type: "entry_version_restored", requestId: input.requestId, ...restored },
 				broadcastCursor,

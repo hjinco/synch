@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "packageManager": "pnpm@10.33.0",
   "scripts": {
+    "lint": "oxlint --deny-warnings",
+    "lint:obsidian": "pnpm -C apps/obsidian-plugin lint",
+    "lint:all": "pnpm lint && pnpm lint:obsidian",
     "dev:api": "pnpm --filter @synch/api dev",
     "dev:plugin": "pnpm --filter @synch/obsidian-plugin dev",
     "dev": "pnpm -r --parallel --filter @synch/api --filter @synch/obsidian-plugin run dev",
@@ -24,6 +27,8 @@
   },
   "devDependencies": {
     "@typescript/native-preview": "^7.0.0-dev.20260423.1",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "typescript": "^5.9.3"
   }
 }
