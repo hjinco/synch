@@ -170,23 +170,71 @@ impl sync_platform::VaultContent for Fake {
         Ok(path.ends_with(".md"))
     }
 }
-impl Host for Fake {
-    fn write_check(&self) -> crate::coordinator::Check<'_, Self::Error> {
+impl WriteGuard<Error> for Fake {
+    fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
         &|_| Ok(())
     }
-    type Crypto = TestCrypto<Error>;
-
     fn invalid(message: &str) -> Error {
         Error::Invalid(message.into())
     }
+}
+
+impl EntryWrites<Error> for Fake {
+    async fn run(&self, op: Op) -> Result<(), Error> {
+        if matches!(op, Op::ApplyRemote(_)) && self.fail_remote.replace(false) {
+            return Err(Error::Store("interrupted commit".into()));
+        }
+        let plan = Plan::new(op);
+        self.record(format!("store {}", plan.reads().op));
+        self.tables.transact(plan).await.map_err(Error::Store)?;
+        Ok(())
+    }
+}
+
+impl JournalIo<Error, Vec<u8>> for Fake {
+    async fn journal_ids(&self) -> Result<Vec<String>, Error> {
+        Ok(self.journals.borrow().keys().cloned().collect())
+    }
+    async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
+        self.journal_reads.set(self.journal_reads.get() + 1);
+        let journals = self.journals.borrow();
+        Ok(journals
+            .get(id)
+            .cloned()
+            .map(|(intent, source, target)| Stored {
+                intent,
+                source,
+                target,
+            }))
+    }
+    async fn put_journal(&self, journal: &Stored<Vec<u8>>) -> Result<(), Error> {
+        let id = journal.intent.entry_id().to_owned();
+        self.record(format!("journal {id}"));
+        let stored = (
+            journal.intent.clone(),
+            journal.source.clone(),
+            journal.target.clone(),
+        );
+        self.journals.borrow_mut().insert(id, stored);
+        self.journal_saved.wait().await;
+        Ok(())
+    }
+    async fn remove_journal(&self, id: &str) -> Result<(), Error> {
+        if self.fail_cleanup.replace(false) {
+            return Err(Error::Store("cleanup interrupted".into()));
+        }
+        self.record(format!("forget {id}"));
+        self.journals.borrow_mut().remove(id);
+        Ok(())
+    }
+}
+
+impl FileIo for Fake {
     fn changed(&self, paths: Vec<String>) -> Error {
         Error::Changed(paths)
     }
     fn is_changed(&self, error: &Error) -> bool {
         matches!(error, Error::Changed(_))
-    }
-    fn cipher(&self) -> &crypto::Cipher<TestCrypto<Error>> {
-        &self.cipher
     }
     fn local_time(&self, _: f64) -> Result<LocalTime, Error> {
         Ok(LocalTime {
@@ -199,10 +247,6 @@ impl Host for Fake {
         })
     }
 
-    async fn reserve_exclusive(&self) -> Result<(), Error> {
-        Ok(())
-    }
-
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, Error> {
         Ok(self
             .files
@@ -212,15 +256,6 @@ impl Host for Fake {
     }
     async fn folder(&self, path: &str) -> Result<bool, Error> {
         Ok(path.is_empty())
-    }
-    async fn seal_stream(
-        &self,
-        _: &(),
-        _: &str,
-        _: f64,
-        _: &str,
-    ) -> Result<(String, Vec<u8>), Error> {
-        unreachable!()
     }
     async fn write_if_absent(
         &self,
@@ -278,44 +313,33 @@ impl Host for Fake {
     async fn restore_files(&self) -> Result<(), Error> {
         Ok(())
     }
-    async fn excluded(&self, _: &str) -> Result<bool, Error> {
-        Ok(false)
+    fn conflict(&self, event: &Conflict<'_>) -> Result<(), Error> {
+        self.record(format!("conflict {}", event.conflict_path));
+        Ok(())
     }
+    fn uuid(&self) -> Result<String, Error> {
+        self.ids.set(self.ids.get() + 1);
+        Ok(format!("id-{}", self.ids.get()))
+    }
+    fn now(&self) -> f64 {
+        1_000.0
+    }
+}
 
-    async fn journal_ids(&self) -> Result<Vec<String>, Error> {
-        Ok(self.journals.borrow().keys().cloned().collect())
+impl BlobIo for Fake {
+    type Crypto = TestCrypto<Error>;
+
+    fn cipher(&self) -> &crypto::Cipher<TestCrypto<Error>> {
+        &self.cipher
     }
-    async fn journal(&self, id: &str) -> Result<Option<Stored<Vec<u8>>>, Error> {
-        self.journal_reads.set(self.journal_reads.get() + 1);
-        let journals = self.journals.borrow();
-        Ok(journals
-            .get(id)
-            .cloned()
-            .map(|(intent, source, target)| Stored {
-                intent,
-                source,
-                target,
-            }))
-    }
-    async fn put_journal(&self, journal: &Stored<Vec<u8>>) -> Result<(), Error> {
-        let id = journal.intent.entry_id().to_owned();
-        self.record(format!("journal {id}"));
-        let stored = (
-            journal.intent.clone(),
-            journal.source.clone(),
-            journal.target.clone(),
-        );
-        self.journals.borrow_mut().insert(id, stored);
-        self.journal_saved.wait().await;
-        Ok(())
-    }
-    async fn remove_journal(&self, id: &str) -> Result<(), Error> {
-        if self.fail_cleanup.replace(false) {
-            return Err(Error::Store("cleanup interrupted".into()));
-        }
-        self.record(format!("forget {id}"));
-        self.journals.borrow_mut().remove(id);
-        Ok(())
+    async fn seal_stream(
+        &self,
+        _: &(),
+        _: &str,
+        _: f64,
+        _: &str,
+    ) -> Result<(String, Vec<u8>), Error> {
+        unreachable!()
     }
     async fn cached(&self, id: &str) -> Result<Option<(Option<String>, Vec<u8>)>, Error> {
         Ok(self
@@ -332,34 +356,25 @@ impl Host for Fake {
         self.record(format!("cache {blob_id}"));
         Ok(())
     }
-    async fn run(&self, op: Op) -> Result<(), Error> {
-        if matches!(op, Op::ApplyRemote(_)) && self.fail_remote.replace(false) {
-            return Err(Error::Store("interrupted commit".into()));
-        }
-        let plan = Plan::new(op);
-        self.record(format!("store {}", plan.reads().op));
-        self.tables.transact(plan).await.map_err(Error::Store)?;
+}
+
+impl Host for Fake {
+    async fn reserve_exclusive(&self) -> Result<(), Error> {
         Ok(())
     }
+
+    async fn excluded(&self, _: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Error> {
         crate::store::query(&self.tables, query)
             .await
             .map_err(Error::Store)
     }
 
-    fn conflict(&self, event: &Conflict<'_>) -> Result<(), Error> {
-        self.record(format!("conflict {}", event.conflict_path));
-        Ok(())
-    }
     fn queued(&self) -> Result<(), Error> {
         Ok(())
-    }
-    fn uuid(&self) -> Result<String, Error> {
-        self.ids.set(self.ids.get() + 1);
-        Ok(format!("id-{}", self.ids.get()))
-    }
-    fn now(&self) -> f64 {
-        1_000.0
     }
 }
 
@@ -837,4 +852,43 @@ fn streamed_hash_and_capture_charge_the_existing_reservation_before_reading() {
         .err(),
         Some(denied(2 * size))
     );
+}
+
+#[test]
+fn merge_commit_rechecks_the_attachment_between_store_writes() {
+    struct Store<'a> {
+        check: crate::coordinator::Check<'a, Error>,
+        writes: &'a Cell<usize>,
+    }
+    impl WriteGuard<Error> for Store<'_> {
+        fn write_check(&self) -> crate::coordinator::Check<'_, Error> {
+            self.check
+        }
+        fn invalid(message: &str) -> Error {
+            Error::Invalid(message.into())
+        }
+    }
+    impl EntryWrites<Error> for Store<'_> {
+        async fn run(&self, op: Op) -> Result<(), Error> {
+            assert!(matches!(op, Op::ApplyRemote(_)));
+            self.writes.set(self.writes.get() + 1);
+            Ok(())
+        }
+    }
+    let writes = Cell::new(0);
+    let store = Store {
+        writes: &writes,
+        check: &|_| {
+            if writes.get() == 0 {
+                Ok(())
+            } else {
+                Err(Error::Stale)
+            }
+        },
+    };
+    assert_eq!(
+        run(commit_merge(&store, &merge_intent())),
+        Err(Error::Stale)
+    );
+    assert_eq!(writes.get(), 1);
 }

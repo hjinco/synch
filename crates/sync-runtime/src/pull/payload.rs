@@ -116,7 +116,9 @@ impl<H: Host> Payload<H> {
         text: bool,
     ) -> Result<(), H::Error>
     where
-        R: recovery::Host<
+        R: recovery::FileIo
+            + recovery::JournalIo<H::Error, H::Bytes>
+            + recovery::BlobIo<
                 Error = H::Error,
                 Bytes = H::Bytes,
                 Transfer = H::Transfer,
@@ -153,7 +155,8 @@ impl<H: Host> Payload<H> {
 impl<H: Host> Loaded<H> {
     pub async fn replace<R>(&self, host: &R, local: bool) -> Result<(), H::Error>
     where
-        R: recovery::Host<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
+        R: recovery::JournalIo<H::Error, H::Bytes>
+            + recovery::FileIo<Error = H::Error, Bytes = H::Bytes, Transfer = H::Transfer>,
     {
         let merge = self.merge.borrow().clone();
         let (source, bytes, intent) = match (merge.as_deref(), local) {
@@ -182,7 +185,7 @@ impl<H: Host> Loaded<H> {
         recovery::preserve_merge(host, reservation, intent, bytes.clone()).await
     }
 
-    pub async fn commit_merge<R: recovery::Host<Error = H::Error>>(
+    pub async fn commit_merge<R: recovery::EntryWrites<H::Error>>(
         &self,
         host: &R,
     ) -> Result<(), H::Error> {

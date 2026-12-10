@@ -9,7 +9,9 @@ use sync_runtime::{
     crypto::Cipher,
     recovery::{
         PathKind,
-        host::{Conflict, Host, Intent, Stored},
+        host::{
+            BlobIo, Conflict, EntryWrites, FileIo, Host, Intent, JournalIo, Stored, WriteGuard,
+        },
     },
     rules::LocalTime,
     store::{Op, Query},
@@ -107,45 +109,72 @@ impl<'a> JsRecovery<'a> {
     }
 }
 
-impl Host for JsRecovery<'_> {
+impl WriteGuard<JsValue> for JsRecovery<'_> {
     fn write_check(&self) -> sync_runtime::pull::Check<'_, JsValue> {
         self.context.check
     }
 
-    type Crypto = crypto::CryptoHost;
-
     fn invalid(message: &str) -> JsValue {
         Error::new(message).into()
     }
+}
+
+impl EntryWrites<JsValue> for JsRecovery<'_> {
+    async fn run(&self, op: Op) -> Result<(), JsValue> {
+        self.context.tables.run(op).await.map(drop)
+    }
+}
+
+impl JournalIo<JsValue, JsBytes> for JsRecovery<'_> {
+    async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
+        decode(self.context.tables.journals()?.ids().await?)
+    }
+    async fn journal(&self, id: &str) -> Result<Option<Stored<JsBytes>>, JsValue> {
+        let stored = self.context.tables.journals()?.get(id).await?;
+        if stored.is_null() || stored.is_undefined() {
+            return Ok(None);
+        }
+        let stored = self.js.split_journal(stored)?;
+        let intent: Intent = decode(get(&stored, "intent")?)?;
+        Ok(Some(Stored {
+            intent,
+            source: optional(get(&stored, "source")?)?,
+            target: optional(get(&stored, "target")?)?,
+        }))
+    }
+    async fn put_journal(&self, journal: &Stored<JsBytes>) -> Result<(), JsValue> {
+        // Only mutate the freshly encoded metadata. Ciphertext stays in JS buffers.
+        let intent = encode(&journal.intent)?;
+        for (field, bytes) in [("source", &journal.source), ("target", &journal.target)] {
+            if let Some(bytes) = bytes {
+                let blob = get(&intent, field)?;
+                if !js_sys::Reflect::set(&blob, &"ciphertext".into(), &bytes.0)? {
+                    return Err(Error::new("Cannot attach journal ciphertext").into());
+                }
+            }
+        }
+        self.context.tables.journals()?.put(intent).await
+    }
+    async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
+        self.context.tables.remove_journal(id).await
+    }
+}
+
+impl FileIo for JsRecovery<'_> {
     fn changed(&self, paths: Vec<String>) -> JsValue {
         self.js.changed(paths)
     }
     fn is_changed(&self, error: &JsValue) -> bool {
         self.js.is_changed(error)
     }
-    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
-        self.cipher.inner()
-    }
     fn local_time(&self, timestamp: f64) -> Result<LocalTime, JsValue> {
         crate::rules::local_time(timestamp)
-    }
-    async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
-        self.context.policy.host.budget.exclusive().await
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, JsValue> {
         decode(wait(self.js.kind(path)).await?)
     }
     async fn folder(&self, path: &str) -> Result<bool, JsValue> {
         Ok(wait(self.js.folder(path)).await?.is_truthy())
-    }
-    async fn seal_stream(
-        &self,
-        reader: &JsValue,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, JsBytes), JsValue> {
-        self.cipher.seal_file(reader, path, size, blob_id).await
     }
     async fn write_if_absent(
         &self,
@@ -190,41 +219,31 @@ impl Host for JsRecovery<'_> {
     async fn restore_files(&self) -> Result<(), JsValue> {
         wait(self.js.restore_files()).await.map(drop)
     }
-    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
-        Ok(self.context.policy.excludes_recovery(path).await?
-            || Primitives::hidden(self.js.as_ref(), path).await?)
+    fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
+        self.js.conflict(encode(event)?)
     }
-    async fn journal_ids(&self) -> Result<Vec<String>, JsValue> {
-        decode(self.context.tables.journals()?.ids().await?)
+    fn uuid(&self) -> Result<String, JsValue> {
+        Primitives::uuid(self.js.as_ref())
     }
-    async fn journal(&self, id: &str) -> Result<Option<Stored<JsBytes>>, JsValue> {
-        let stored = self.context.tables.journals()?.get(id).await?;
-        if stored.is_null() || stored.is_undefined() {
-            return Ok(None);
-        }
-        let stored = self.js.split_journal(stored)?;
-        let intent: Intent = decode(get(&stored, "intent")?)?;
-        Ok(Some(Stored {
-            intent,
-            source: optional(get(&stored, "source")?)?,
-            target: optional(get(&stored, "target")?)?,
-        }))
+    fn now(&self) -> f64 {
+        Primitives::now(self.js.as_ref())
     }
-    async fn put_journal(&self, journal: &Stored<JsBytes>) -> Result<(), JsValue> {
-        // Only mutate the freshly encoded metadata. Ciphertext stays in JS buffers.
-        let intent = encode(&journal.intent)?;
-        for (field, bytes) in [("source", &journal.source), ("target", &journal.target)] {
-            if let Some(bytes) = bytes {
-                let blob = get(&intent, field)?;
-                if !js_sys::Reflect::set(&blob, &"ciphertext".into(), &bytes.0)? {
-                    return Err(Error::new("Cannot attach journal ciphertext").into());
-                }
-            }
-        }
-        self.context.tables.journals()?.put(intent).await
+}
+
+impl BlobIo for JsRecovery<'_> {
+    type Crypto = crypto::CryptoHost;
+
+    fn cipher(&self) -> &Cipher<crypto::CryptoHost> {
+        self.cipher.inner()
     }
-    async fn remove_journal(&self, id: &str) -> Result<(), JsValue> {
-        self.context.tables.remove_journal(id).await
+    async fn seal_stream(
+        &self,
+        reader: &JsValue,
+        path: &str,
+        size: f64,
+        blob_id: &str,
+    ) -> Result<(String, JsBytes), JsValue> {
+        self.cipher.seal_file(reader, path, size, blob_id).await
     }
     async fn cached(&self, blob_id: &str) -> Result<Option<(Option<String>, JsBytes)>, JsValue> {
         self.context.tables.cached_blob(blob_id).await
@@ -241,23 +260,21 @@ impl Host for JsRecovery<'_> {
             .cache_blob(blob_id, hash, entry_id, bytes, self.now())
             .await
     }
-    async fn run(&self, op: Op) -> Result<(), JsValue> {
-        self.context.tables.run(op).await.map(drop)
+}
+
+impl Host for JsRecovery<'_> {
+    async fn reserve_exclusive(&self) -> Result<Self::Reservation, JsValue> {
+        self.context.policy.host.budget.exclusive().await
+    }
+    async fn excluded(&self, path: &str) -> Result<bool, JsValue> {
+        Ok(self.context.policy.excludes_recovery(path).await?
+            || Primitives::hidden(self.js.as_ref(), path).await?)
     }
     async fn query<T: DeserializeOwned>(&self, query: Query) -> Result<T, JsValue> {
         self.context.tables.query(query).await
     }
-    fn conflict(&self, event: &Conflict<'_>) -> Result<(), JsValue> {
-        self.js.conflict(encode(event)?)
-    }
     fn queued(&self) -> Result<(), JsValue> {
         self.context.policy.host.notify_local()
-    }
-    fn uuid(&self) -> Result<String, JsValue> {
-        Primitives::uuid(self.js.as_ref())
-    }
-    fn now(&self) -> f64 {
-        Primitives::now(self.js.as_ref())
     }
 }
 

@@ -21,84 +21,8 @@ use crate::{
     store::{EntryRow, Mutation, Op, Query, Reconcile, RemoteRow},
 };
 
-/// Host primitives for journals, vault writes and the entry store.
-#[allow(async_fn_in_trait)]
-pub trait Host: sync_platform::VaultContent {
-    type Crypto: Crypto<Error = Self::Error, Bytes = Self::Bytes>;
-
-    /// Revalidate the attachment and rules immediately before each mutation.
-    /// A failed replay leaves the journal available to the next attachment.
-    fn write_check(&self) -> crate::coordinator::Check<'_, Self::Error>;
-    fn for_write(&self) -> Result<&Self, Self::Error> {
-        self.write_check()("recovery")?;
-        Ok(self)
-    }
-    fn invalid(message: &str) -> Self::Error;
-    /// The files at `paths` changed while recovery read or wrote them.
-    fn changed(&self, paths: Vec<String>) -> Self::Error;
-    fn is_changed(&self, error: &Self::Error) -> bool;
-    fn cipher(&self) -> &crypto::Cipher<Self::Crypto>;
-    fn local_time(&self, timestamp: f64) -> Result<LocalTime, Self::Error>;
-
-    async fn reserve_exclusive(&self) -> Result<Self::Reservation, Self::Error>;
-
-    /// `None` when nothing exists at `path`. Hosts without folders report files.
-    async fn kind(&self, path: &str) -> Result<Option<PathKind>, Self::Error>;
-    /// Hosts that cannot tell folders from files report `true`.
-    async fn folder(&self, path: &str) -> Result<bool, Self::Error>;
-    async fn seal_stream(
-        &self,
-        reader: &Self::Reader,
-        path: &str,
-        size: f64,
-        blob_id: &str,
-    ) -> Result<(String, Self::Bytes), Self::Error>;
-
-    /// Creates `path` only if nothing exists there, staged under `operation`.
-    async fn write_if_absent(
-        &self,
-        path: &str,
-        bytes: &Self::Bytes,
-        operation: &str,
-    ) -> Result<bool, Self::Error>;
-    /// Whether `write_if_absent` is atomic.
-    fn creates_atomically(&self) -> bool;
-    async fn replace_if_unchanged(
-        &self,
-        path: &str,
-        expected: &Self::Bytes,
-        bytes: &Self::Bytes,
-    ) -> Result<bool, Self::Error>;
-    async fn write(&self, path: &str, bytes: &Self::Bytes) -> Result<(), Self::Error>;
-    async fn rename(&self, from: &str, to: &str) -> Result<(), Self::Error>;
-    async fn discard_staged(&self, operation: &str) -> Result<(), Self::Error>;
-    async fn restore_files(&self) -> Result<(), Self::Error>;
-    /// Selection, remote path rules and host exclusions.
-    async fn excluded(&self, path: &str) -> Result<bool, Self::Error>;
-
-    async fn journal_ids(&self) -> Result<Vec<String>, Self::Error>;
-    async fn journal(&self, id: &str) -> Result<Option<Stored<Self::Bytes>>, Self::Error>;
-    async fn put_journal(&self, journal: &Stored<Self::Bytes>) -> Result<(), Self::Error>;
-    async fn remove_journal(&self, id: &str) -> Result<(), Self::Error>;
-    async fn cached(
-        &self,
-        blob_id: &str,
-    ) -> Result<Option<(Option<String>, Self::Bytes)>, Self::Error>;
-    async fn cache(
-        &self,
-        blob_id: &str,
-        hash: &str,
-        bytes: &Self::Bytes,
-        entry_id: &str,
-    ) -> Result<(), Self::Error>;
-    async fn run(&self, op: Op) -> Result<(), Self::Error>;
-    async fn query<T: serde::de::DeserializeOwned>(&self, query: Query) -> Result<T, Self::Error>;
-
-    fn conflict(&self, event: &Conflict<'_>) -> Result<(), Self::Error>;
-    fn queued(&self) -> Result<(), Self::Error>;
-    fn uuid(&self) -> Result<String, Self::Error>;
-    fn now(&self) -> f64;
-}
+mod ports;
+pub use ports::*;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,7 +162,7 @@ impl MergeIntent {
     }
 }
 
-fn cipher_error<H: Host>(error: crypto::Error<H::Error>) -> H::Error {
+fn cipher_error<H: BlobIo>(error: crypto::Error<H::Error>) -> H::Error {
     match error {
         crypto::Error::Host(error) => error,
         crypto::Error::Format(message) => H::invalid(&message),
@@ -281,12 +205,12 @@ fn number(value: f64) -> String {
 }
 
 /// File access shared by installs and replays.
-pub struct Files<'a, H: Host> {
+pub struct Files<'a, H: sync_platform::Content> {
     pub host: &'a H,
     pub reservation: H::Reservation,
 }
 
-impl<H: Host> Files<'_, H> {
+impl<H: FileIo> Files<'_, H> {
     async fn read_existing<T>(
         &self,
         path: &str,
@@ -321,7 +245,8 @@ impl<H: Host> Files<'_, H> {
         })
         .await
     }
-
+}
+impl<H: BlobIo> Files<'_, H> {
     async fn verified(
         &self,
         ciphertext: &H::Bytes,
@@ -370,7 +295,8 @@ impl<H: Host> Files<'_, H> {
         self.read_staged(&H::Bytes::from_vec(bytes), blob_id, hash)
             .await
     }
-
+}
+impl<H: FileIo> Files<'_, H> {
     /// A recovery copy of `bytes` beside `path`. Retries stage the same write.
     async fn copy(
         &self,
@@ -405,7 +331,7 @@ impl<H: Host> Files<'_, H> {
     }
 }
 
-struct Copy<'a, H: Host> {
+struct Copy<'a, H: FileIo> {
     files: Files<'a, H>,
     entry_id: String,
     path: String,
@@ -415,7 +341,7 @@ struct Copy<'a, H: Host> {
     operation: String,
 }
 
-impl<H: Host> CopyIo for Copy<'_, H> {
+impl<H: FileIo> CopyIo for Copy<'_, H> {
     type Error = H::Error;
     async fn kind(&self, path: &str) -> Result<Option<PathKind>, H::Error> {
         self.files.host.kind(path).await
@@ -451,18 +377,18 @@ impl<H: Host> CopyIo for Copy<'_, H> {
     }
 }
 
-impl<H: Host> Copy<'_, H> {
+impl<H: FileIo> Copy<'_, H> {
     async fn save(&self) -> Result<bool, H::Error> {
         let at = self.files.host.local_time(self.timestamp)?;
         save_copy(self, &self.path, at, &self.hash).await
     }
 }
 
-async fn save_merge<H: Host>(
-    host: &H,
+async fn save_merge<E, B>(
+    host: &impl JournalIo<E, B>,
     intent: &MergeIntent,
     installed: bool,
-) -> Result<(), H::Error> {
+) -> Result<(), E> {
     let mut intent = intent.clone();
     intent.installed = installed.then_some(true);
     host.for_write()?
@@ -476,7 +402,7 @@ async fn save_merge<H: Host>(
 
 /// A rejected write may have changed the file. Only cancel the journal when
 /// storage confirms that the comparison failed before it wrote anything.
-pub async fn replace_text<H: Host>(
+pub async fn replace_text<H: FileIo + JournalIo<H::Error, H::Bytes>>(
     host: &H,
     path: &str,
     source: &H::Bytes,
@@ -525,7 +451,7 @@ pub async fn preserve_merge<H: Host>(
 }
 
 /// Records a merge as installed locally and rebased for upload.
-pub async fn commit_merge<H: Host>(host: &H, intent: &MergeIntent) -> Result<(), H::Error> {
+pub async fn commit_merge<E>(host: &impl EntryWrites<E>, intent: &MergeIntent) -> Result<(), E> {
     let m = &intent.mutation;
     host.for_write()?
         .run(Op::ApplyRemote(remote(&intent.base())))
@@ -585,7 +511,7 @@ pub struct InstallPlan<'a, B> {
     pub local_path: Option<&'a str>,
 }
 
-struct Target<'a, H: Host> {
+struct Target<'a, H: FileIo + JournalIo<H::Error, H::Bytes>> {
     host: &'a H,
     files: Files<'a, H>,
     path: &'a str,
@@ -595,7 +521,7 @@ struct Target<'a, H: Host> {
     entry_id: &'a str,
 }
 
-impl<H: Host> Destination for Target<'_, H> {
+impl<H: FileIo + JournalIo<H::Error, H::Bytes>> Destination for Target<'_, H> {
     type Error = H::Error;
     async fn replace(&self) -> Result<bool, H::Error> {
         let compare = self
@@ -628,7 +554,7 @@ impl<H: Host> Destination for Target<'_, H> {
     }
 }
 
-fn can_replace_text<H: Host>(
+fn can_replace_text<H: sync_platform::VaultContent>(
     host: &H,
     path: &str,
     source: &H::Bytes,
@@ -639,7 +565,7 @@ fn can_replace_text<H: Host>(
 
 /// Journals a pulled file, then writes it. A crash at any point leaves a
 /// journal that recovery can finish or undo.
-pub async fn install_download<H: Host>(
+pub async fn install_download<H: FileIo + JournalIo<H::Error, H::Bytes> + BlobIo>(
     host: &H,
     write: Download<'_, H::Bytes, H::Transfer>,
     plan: InstallPlan<'_, H::Bytes>,
@@ -722,7 +648,7 @@ pub async fn install_download<H: Host>(
 }
 
 /// Only a conditional text replacement keeps the original plaintext alive.
-async fn capture_source<H: Host>(
+async fn capture_source<H: FileIo + BlobIo>(
     files: &Files<'_, H>,
     plan: &Value,
     path: &str,
