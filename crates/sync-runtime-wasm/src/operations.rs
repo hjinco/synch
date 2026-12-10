@@ -1,4 +1,4 @@
-use sync_runtime::diagnostics::activity::Kind as ActivityKind;
+use sync_runtime::application::activity::Kind as ActivityKind;
 mod scan;
 use crate::rules::path as valid;
 use crate::{connection::Io, local::encode, scheduler::Run};

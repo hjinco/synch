@@ -1,7 +1,7 @@
 # Native CLI adapter design
 
 The CLI still runs through Wasm. A native CLI can use
-[`SyncRuntime<S, T>`](../crates/sync-runtime/src/runtime.rs) directly.
+[`SyncRuntime<S, T>`](../crates/sync-runtime/src/application/runtime.rs) directly.
 Keep command parsing, account selection, prompts and exit codes in the CLI.
 Put reusable OS adapters alongside [NativeCrypto](../crates/sync-native/src/crypto.rs).
 The Obsidian plugin continues to use the JS host.

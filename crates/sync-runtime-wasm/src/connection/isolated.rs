@@ -5,7 +5,7 @@ use std::rc::Rc;
 use sync_runtime::realtime::Request as SocketRequest;
 use sync_runtime::{
     Replica,
-    diagnostics::activity::Kind,
+    application::activity::Kind,
     pull::Options,
     scheduler::connection::{self, Events, Isolated, IsolatedSessions},
 };

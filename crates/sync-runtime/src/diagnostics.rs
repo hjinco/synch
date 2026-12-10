@@ -1,7 +1,6 @@
 //! Diagnostic records: what each sync event and error shows, how error
 //! messages are redacted, and the text a user can share.
 
-pub mod activity;
 pub mod files;
 use serde_json::Value;
 

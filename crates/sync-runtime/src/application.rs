@@ -1,8 +1,9 @@
 //! Application operations shared by native and Wasm hosts.
-use crate::{
-    SessionHost, SessionStore, SyncRuntime, operations::ScanResult, scheduler::connection::Socket,
-};
+use crate::{SessionStore, operations::ScanResult, scheduler::connection::Socket};
 use std::cell::Cell;
+pub mod activity;
+mod runtime;
+pub use runtime::{Replica, SessionHost, SyncRuntime};
 mod lifecycle;
 mod periodic;
 mod requests;

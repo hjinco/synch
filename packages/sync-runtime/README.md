@@ -161,7 +161,7 @@ active transfers and queued operations before releasing the host. The
 Wasm adapter passes an AbortSignal to the
 WebSocket client so it can interrupt a pending handshake.
 
-The [Rust runtime](../../crates/sync-runtime/src/runtime.rs) owns the session,
+The [Rust runtime](../../crates/sync-runtime/src/application/runtime.rs) owns the session,
 queues and attached store. It schedules work, resolves conflicts, recovers
 interrupted writes and decides when to advance the
 [sync cursor](../../docs/sync-cursor-checkpointing.md).
@@ -201,7 +201,7 @@ Rust reads and writes recovery journals through the attached store. The
 [reader](src/store/journal.ts) separates binary ciphertext from metadata
 and decodes older Base64 records before Rust inspects the intent.
 
-The [Rust runtime](../../crates/sync-runtime/src/diagnostics/activity.rs) reports
+The [Rust runtime](../../crates/sync-runtime/src/application/activity.rs) reports
 the first active push or pull. When it finishes, the next transfer takes over
 with its latest counts. Once local and remote work finish, Rust requests vault
 counts. Switching stores retires outstanding reports and count requests, even

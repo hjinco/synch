@@ -16,6 +16,7 @@ serde_json = "1"
 sync-platform = { path = "../sync-platform" }
 
 [dev-dependencies]
+syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 sha2 = "0.10"
 sync-native = { path = "../sync-native" }

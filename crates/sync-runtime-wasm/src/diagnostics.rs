@@ -3,6 +3,7 @@
 
 pub(crate) mod files;
 use js_sys::{Array, Error, Object, Reflect};
+use sync_runtime::application::activity;
 use sync_runtime::diagnostics::{self, Detail, ErrorParts, Level, Record};
 use wasm_bindgen::{JsCast, prelude::*};
 
@@ -113,7 +114,7 @@ pub fn format_text(
 
 #[wasm_bindgen(js_name = syncPercent)]
 pub fn sync_percent(completed: f64, total: f64, known: bool) -> Option<f64> {
-    diagnostics::activity::percent(completed, total, known)
+    activity::percent(completed, total, known)
 }
 
 #[wasm_bindgen]
@@ -124,7 +125,7 @@ extern "C" {
     fn publish_progress(this: &crate::app::App, progress: &JsValue) -> Result<(), JsValue>;
 }
 
-impl diagnostics::activity::Host<crate::operations::Store> for crate::app::App {
+impl activity::Host<crate::operations::Store> for crate::app::App {
     type Error = JsValue;
 
     async fn counts(
@@ -134,7 +135,7 @@ impl diagnostics::activity::Host<crate::operations::Store> for crate::app::App {
         crate::local::decode(store.counts().await?)
     }
 
-    fn publish(&self, snapshot: diagnostics::activity::Snapshot) -> Result<(), JsValue> {
+    fn publish(&self, snapshot: activity::Snapshot) -> Result<(), JsValue> {
         self.publish_progress(&crate::local::encode(&snapshot)?)
     }
 }

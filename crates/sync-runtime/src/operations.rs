@@ -188,7 +188,7 @@ impl Operations {
 
     pub(crate) async fn pull<
         R: FileHost,
-        T: crate::SessionStore<Error = R::Error>,
+        T: crate::store::SessionStore<Error = R::Error>,
         I: pull::Workspace<Error = R::Error>,
         B: std::borrow::Borrow<I>,
     >(

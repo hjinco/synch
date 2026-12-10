@@ -16,6 +16,18 @@ pub use record::{Mutation, Progress, Record, Status, count};
 pub mod connection;
 pub use rows::{BaseRow, EntryRow, PendingRow, ReconcileState, RemoteRow, StateRow};
 
+/// Capture the store and its coordinator together before any host call can
+/// replace the attachment. The operation epoch guards subsequent awaits.
+#[allow(async_fn_in_trait)]
+pub trait SessionStore: Clone {
+    type Error;
+    fn missing() -> Self::Error;
+    fn changed() -> Self::Error;
+    fn tables(&self) -> &impl Tables<Error: Into<Self::Error>>;
+    fn deferred(&self) -> bool;
+    async fn cursor(&self) -> Result<u64, Self::Error>;
+}
+
 /// Ciphertext kept as the merge base for an accepted remote revision.
 pub struct RemoteBlob<B> {
     pub blob_id: String,

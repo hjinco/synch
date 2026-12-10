@@ -1,4 +1,5 @@
 use crate::{
+    SessionStore,
     coordinator::Coordinator,
     operations::{FileHost, FileOperation, FileSelection, Operations, PullMode},
     pull::{Options, PullService, Workspace},
@@ -40,18 +41,6 @@ pub trait SessionHost<S: Socket>:
 {
     type Abort: Abort;
     fn lifetimes(&self) -> &Lifetimes<S, Self::Abort>;
-}
-
-/// Capture the store and its coordinator together before any host call can
-/// replace the attachment. The operation epoch guards subsequent awaits.
-#[allow(async_fn_in_trait)]
-pub trait SessionStore: Clone {
-    type Error;
-    fn missing() -> Self::Error;
-    fn changed() -> Self::Error;
-    fn tables(&self) -> &impl crate::store::Tables<Error: Into<Self::Error>>;
-    fn deferred(&self) -> bool;
-    async fn cursor(&self) -> Result<u64, Self::Error>;
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
@@ -185,11 +174,11 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 /// One session owns its queues and socket across starts, stops and store changes.
 /// The host owns the store handle and may close it after shutdown has drained.
 pub struct SyncRuntime<S: Socket, T> {
-    pub(crate) session: crate::application::Session<S::Error>,
+    pub(crate) session: super::Session<S::Error>,
     pub core: Operations,
     uploads: crate::push::uploads::Uploads,
     pub links: Connections<S>,
-    pub(crate) activities: RefCell<crate::diagnostics::activity::Activities>,
+    pub(crate) activities: RefCell<super::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,
     store: RefCell<Option<(T, Coordinator)>>,
 }
@@ -425,7 +414,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         )
     }
 
-    pub async fn tick<H: crate::application::ApplicationHost<S>>(
+    pub async fn tick<H: super::ApplicationHost<S>>(
         &self,
         host: &H,
         tick: Tick,

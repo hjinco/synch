@@ -1,4 +1,4 @@
-use sync_runtime::diagnostics::activity::Kind as ActivityKind;
+use sync_runtime::application::activity::Kind as ActivityKind;
 mod isolated;
 use crate::scheduler::Run;
 use crate::{local::decode, operations::SyncRuntime};

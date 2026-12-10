@@ -4,7 +4,7 @@ use crate::{
 };
 use js_sys::Promise;
 use std::rc::Rc;
-use sync_runtime::diagnostics::activity::Kind as ActivityKind;
+use sync_runtime::application::activity::Kind as ActivityKind;
 use sync_runtime::operations::Runtime as _;
 use sync_runtime::{
     operations,

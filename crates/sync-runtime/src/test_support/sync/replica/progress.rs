@@ -1,5 +1,5 @@
 use super::*;
-use crate::diagnostics::activity::{Host, Kind, Snapshot};
+use crate::application::activity::{Host, Kind, Snapshot};
 
 #[derive(Default)]
 struct Reports {
