@@ -123,6 +123,14 @@ impl Drop for Active<'_> {
 }
 
 impl<S: Socket, T: Clone> SyncRuntime<S, T> {
+    pub async fn refresh_device_state(
+        &self,
+        host: &impl Host<T, Error = S::Error>,
+    ) -> Result<(), S::Error> {
+        self.core.invalidate();
+        self.refresh_progress(host).await
+    }
+
     pub async fn refresh_progress(
         &self,
         host: &impl Host<T, Error = S::Error>,

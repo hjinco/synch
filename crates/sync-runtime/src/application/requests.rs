@@ -12,31 +12,34 @@ pub(super) struct Job<E> {
     start: Cell<bool>,
     force: Cell<bool>,
     done: SerialQueue,
-    error: RefCell<Option<E>>,
+    result: RefCell<Option<Result<(), E>>>,
+    invalid: fn(&'static str) -> E,
 }
 impl<E: Clone> Job<E> {
-    pub(super) fn new(epoch: u64) -> Rc<Self> {
+    pub(super) fn new<H: crate::scheduler::connection::Host<Error = E>>(
+        epoch: u64,
+        _: &H,
+    ) -> Rc<Self> {
         Rc::new(Self {
             epoch,
             start: Cell::new(false),
             force: Cell::new(false),
             done: Default::default(),
-            error: Default::default(),
+            result: Default::default(),
+            invalid: H::invalid,
         })
     }
     pub(super) async fn join(&self) -> Result<(), E> {
         self.done.reserve().wait().await;
-        match self.error.borrow().clone() {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.result
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Err((self.invalid)("Sync request was cancelled.")))
     }
     pub(super) async fn run(&self, work: impl Future<Output = Result<(), E>>) -> Result<(), E> {
         let _owner = self.done.reserve();
         let result = work.await;
-        if let Err(e) = &result {
-            self.error.replace(Some(e.clone()));
-        }
+        self.result.replace(Some(result.clone()));
         result
     }
 }
@@ -73,6 +76,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     pub async fn start_watching(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         let _task = self.core.session_task();
         let epoch = self.session.epoch.get();
+        h.register_events()?;
+        if !self.session.current(epoch) {
+            return Ok(());
+        }
         let scan = self.scan_cycle(h, Source::Startup).await?;
         if self.transfer_cycle(h, epoch, &scan, true, true).await? {
             h.report(Event::SyncCompleted {
@@ -86,43 +93,33 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         if let Some(job) = state.rescan.get() {
             return job.join().await;
         }
-        let job = Job::new(state.epoch.get());
+        let job = Job::new(state.epoch.get(), h);
         state.rescan.set(&job);
         let ticket = state.rescans.reserve();
         job.run(async {
             h.yield_turn().await;
-            ticket
-                .run(
-                    false,
-                    async || Ok(()),
-                    async || {
-                        state.rescan.remove(&job);
-                        if !state.current(job.epoch) {
-                            return Ok(());
-                        }
-                        let result = h.scan_files_for_sync().await;
-                        if !state.current(job.epoch) {
-                            return Ok(());
-                        }
-                        // A removed symlink may expose remote files without a local mutation.
-                        let result = result.and_then(|_| self.core.notify_local(h));
-                        if let Err(e) = result {
-                            h.failure(e, "reconcile").await?;
-                        }
-                        Ok(())
-                    },
-                )
-                .await
+            ticket.enter().await;
+            state.rescan.remove(&job);
+            if !state.current(job.epoch) {
+                return Ok(());
+            }
+            let result = h.scan_files_for_sync().await;
+            if !state.current(job.epoch) {
+                return Ok(());
+            }
+            // A removed symlink may expose remote files without a local mutation.
+            let result = result.and_then(|_| self.core.notify_local(h));
+            if let Err(e) = result {
+                h.failure(e, "reconcile").await?;
+            }
+            Ok(())
         })
         .await
     }
-    pub async fn wait_rescans(&self) {
+    pub(crate) async fn wait_rescans(&self) {
         self.session.rescans.reserve().wait().await
     }
-    pub fn forget_scans(&self) {
-        self.session.forget_scans();
-    }
-    pub async fn realtime(
+    pub(crate) async fn realtime(
         &self,
         h: &impl ApplicationHost<S>,
         startup: bool,
@@ -142,7 +139,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             job.force.set(job.force.get() || force);
             return job.join().await;
         }
-        let job = Job::new(state.epoch.get());
+        let job = Job::new(state.epoch.get(), h);
         job.start.set(startup);
         job.force.set(force);
         state.queued.set(&job);
@@ -202,7 +199,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         })
         .await
     }
-    pub fn clear_subscriptions(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
+    pub(super) fn clear_subscriptions(&self, h: &impl ApplicationHost<S>) -> Result<(), S::Error> {
         self.links.change(h, Change::Storage(false))?;
         self.links.change(h, Change::Watching(false))?;
         h.clear_storage()

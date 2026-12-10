@@ -3,19 +3,22 @@ use crate::scheduler::{Timer, connection::Change};
 use requests::Job;
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
-    pub fn periodic_busy(&self) -> bool {
+    pub fn pending_periodic_change(&self, h: &impl ApplicationHost<S>) -> bool {
+        h.interval_ms() > 0. && !self.periodic_busy()
+    }
+    pub(super) fn periodic_busy(&self) -> bool {
         self.session.periodic.get().is_some()
     }
-    pub async fn wait_periodic(&self) -> Result<(), S::Error> {
+    pub(super) async fn wait_periodic(&self) -> Result<(), S::Error> {
         if let Some(job) = self.session.periodic.get() {
             job.join().await?;
         }
         Ok(())
     }
-    pub fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
+    pub(super) fn schedule_periodic(&self, h: &impl ApplicationHost<S>) {
         let delay = h.interval_ms();
         if self.session.enabled.get()
-            && !self.session.rules.pending.get()
+            && !self.core.schedule.borrow().rules_pending
             && delay > 0.
             && !h.armed(Timer::Periodic)
         {
@@ -114,37 +117,37 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
             }
         }
         h.timer(Timer::Periodic, None);
-        let job = Job::new(epoch);
+        let job = Job::new(epoch, h);
         state.periodic.set(&job);
-        let result = job
-            .run(async {
-                let result = async {
-                    self.scan_cycle(h, Source::Periodic).await?;
-                    if state.current(epoch)
-                        && h.can_sync()
-                        && self.core.sync_now(h).await?
-                        && state.current(epoch)
-                    {
-                        h.report(Event::SyncCompleted {
-                            source: Source::Periodic,
-                        })?;
-                    }
-                    Ok(())
-                }
-                .await;
-                if let Err(e) = result
+        let _finish = OnDrop(|| {
+            state.periodic.remove(&job);
+            if state.current(epoch) {
+                self.schedule_periodic(h);
+            }
+        });
+        job.run(async {
+            let result = async {
+                self.scan_cycle(h, Source::Periodic).await?;
+                if state.current(epoch)
+                    && h.can_sync()
+                    && self.core.sync_now(h).await?
                     && state.current(epoch)
-                    && state.enabled.get()
                 {
-                    h.failure(e, "auto_sync").await?;
+                    h.report(Event::SyncCompleted {
+                        source: Source::Periodic,
+                    })?;
                 }
                 Ok(())
-            })
+            }
             .await;
-        state.periodic.remove(&job);
-        if state.current(epoch) {
-            self.schedule_periodic(h);
-        }
-        result
+            if let Err(e) = result
+                && state.current(epoch)
+                && state.enabled.get()
+            {
+                h.failure(e, "auto_sync").await?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

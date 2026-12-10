@@ -19,6 +19,10 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(typescript_type = "import('../types').SyncStopScope")]
     pub type StopScope;
+    #[wasm_bindgen(method,js_name=intervalMs)]
+    fn interval_ms(this: &Io) -> f64;
+    #[wasm_bindgen(method)]
+    fn defer(this: &Io) -> bool;
     #[wasm_bindgen(method)]
     fn timer(this: &Io, repeat: bool, delay: f64, fire: JsValue) -> js_sys::Function;
     #[wasm_bindgen(method, getter)]
@@ -115,10 +119,17 @@ impl Control for Run {
         (self.io.retry_base(), self.io.retry_max())
     }
     fn local_queued(&self) -> Result<(), JsValue> {
-        self.app.signal(self.app.local_queued())
+        self.app.signal(self.app.local_queued())?;
+        if self.engine.pending_periodic_change(self) {
+            self.app.signal(self.app.pending_change())?;
+        }
+        Ok(())
+    }
+    fn interval_ms(&self) -> f64 {
+        self.io.interval_ms()
     }
     fn defer(&self) -> bool {
-        self.app.defer() || self.engine.defer_transfers(self)
+        self.io.defer()
     }
     fn scheduled(&self, deferred: bool) -> Result<(), JsValue> {
         self.publish(Notice::WorkScheduled {
@@ -259,11 +270,6 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=hasInFlightSyncWork)]
     pub fn sync_busy(&self) -> bool {
         self.run().is_ok_and(|r| self.engine.has_in_flight_sync(&r))
-    }
-    #[wasm_bindgen(js_name=refreshHiddenFolderReconcileTimer)]
-    pub fn refresh_polling(&self) -> Result<(), JsValue> {
-        self.engine.core.refresh_polling(&self.run()?);
-        Ok(())
     }
     #[wasm_bindgen(js_name=startAutoSync, unchecked_return_type="Promise<boolean>")]
     pub fn start(&self) -> Promise {

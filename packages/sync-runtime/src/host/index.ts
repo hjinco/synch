@@ -10,6 +10,9 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   staleLocal: typeof localStateErrors.staleLocal;
   isStaleLocal: typeof localStateErrors.isStaleLocal;
   app: SyncEngineDeps;
+  intervalMs(): number;
+  canSync(): boolean;
+  defer(): boolean;
   vault: VaultPlatform;
   resolvePath?: (path: string) => Promise<string>;
   rules(): string;
@@ -42,6 +45,9 @@ export function createRuntimeHost(
   const vault = vaultPlatform(deps, content);
   return {
     app: deps,
+    intervalMs: () => deps.getSyncIntervalMs?.() ?? 0,
+    canSync: () => deps.canSync?.() ?? deps.hasActiveRemoteVaultSession(),
+    defer: () => deps.shouldDeferSyncWork?.() ?? false,
     ...localStateErrors,
     ...socketIO(deps, client),
     vault,

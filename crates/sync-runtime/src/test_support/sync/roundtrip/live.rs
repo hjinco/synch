@@ -39,6 +39,7 @@ pub(super) struct Network {
     interval: Cell<f64>,
     polling: Cell<bool>,
     scanning: Gate,
+    fail_scan: Cell<bool>,
     errors: RefCell<Vec<String>>,
 }
 
@@ -156,6 +157,9 @@ impl Clock for Device {
 }
 impl scheduler::Control for Device {
     type Error = String;
+    fn interval_ms(&self) -> f64 {
+        self.live.interval.get()
+    }
     fn defer(&self) -> bool {
         self.live.deferred.get()
     }

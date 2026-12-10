@@ -6,13 +6,14 @@ import { createRuntimeHost } from "./host/index";
 
 // Keep wasm-bindgen memory management out of the operations used by SyncRuntime.
 export type SyncEngine = Pick<WasmRuntime,
-  | "activate" | "syncFiles" | "periodicBusy" | "stopSession" | "disposeSession" | "drain" | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
+  | "startScheduledSync" | "resumeScheduledSync" | "syncFiles" | "stopSession" | "disposeSession" | "drain"
+  | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
   | "syncOnce" | "setStore" | "hasStore" | "detachStore" | "closeStore" | "dispose"
   | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
   | "startAutoSync" | "stopAutoSync" | "resumeAutoSyncConnection" | "syncNow" | "pullOnlyOnce"
-  | "notifyLocalChange" | "waitForLocalMutationWork" | "waitForSyncWork" | "flushDebouncedPushAndWaitForInFlight"
-  | "hasInFlightSyncWork" | "hasPendingMutations" | "refreshSyncProgress" | "listBlockedSyncFiles"
-  | "reconcileOnce" | "hasPolledReconcileSources" | "refreshHiddenFolderReconcileTimer"
+  | "notifyLocalChange" | "waitForSyncWork" | "flushDebouncedPushAndWaitForInFlight"
+  | "hasInFlightSyncWork" | "hasPendingMutations" | "refreshDeviceState" | "listBlockedSyncFiles"
+  | "reconcileOnce"
   | "invalidateDeviceFileRules" | "shouldSyncPath" | "reapplyAllowedRemoteVaultConfig"
   | "getEntryIdForPath" | "getPathForEntryId" | "listEntryVersionsForPath" | "listDeletedEntries"
   | "previewEntryVersionForPath" | "restoreEntryVersionForPath" | "previewDeletedEntry"

@@ -49,7 +49,10 @@ export interface SyncEngineDeps extends SyncAccess {
   getSyncFileRules: () => SyncFileRules;
   getVaultConfigSyncRules: () => VaultConfigSyncRules;
   diagnostics: SyncDiagnostics;
-  shouldDeferSyncWork: () => boolean;
+  getSyncIntervalMs?: () => number;
+  canSync?: () => boolean;
+  onPendingChange?: () => void;
+  shouldDeferSyncWork?: () => boolean;
   hasActiveRemoteVaultSession: () => boolean;
   onSyncError: (error: unknown, phase: SyncFailurePhase) => void | Promise<void>;
   onSyncTerminalStop?: (reason: SyncTerminalStopReason) => void;

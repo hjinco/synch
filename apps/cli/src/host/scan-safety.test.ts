@@ -1,5 +1,5 @@
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { testScan } from "@synch/sync-runtime/testing/integration";
+import { SyncRealtimeClient, testScan } from "@synch/sync-runtime/testing/integration";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -12,7 +12,7 @@ import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { NodeVaultConfigSource } from "./vault-config-source";
-import { listReconcileEntryStates, WasmRuntime } from "@synch/sync-runtime/testing";
+import { listReconcileEntryStates } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
@@ -79,9 +79,7 @@ async function seedSynced(filePath: string) {
 function command() {
   // Keep the real scan/reconcile and command ordering; fail if networking starts
   // after a failed scan. main.ts turns a rejected runSync into exit code 1.
-  const engine = WasmRuntime.prototype;
-  const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-  const syncNow = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
+  const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockRejectedValue(new Error("Unexpected connection"));
   const log = vi.fn();
   const ctx = new CliAppContext({
     vaultPath: vault,
@@ -101,7 +99,7 @@ function command() {
     ctx.runtime.detachStore();
     await ctx.close();
   });
-  return { run, startAutoSync, syncNow, log };
+  return { run, open, log };
 }
 
 const paths = ["restricted/important.md", ".obsidian/app.json"];
@@ -123,8 +121,7 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(
   try {
     await expect(fsPromises.readdir(folder)).rejects.toMatchObject({ code: "EACCES" });
     await expect(sync.run()).rejects.toMatchObject({ code: "EACCES" });
-    expect(sync.startAutoSync).not.toHaveBeenCalled();
-    expect(sync.syncNow).not.toHaveBeenCalled();
+    expect(sync.open).not.toHaveBeenCalled();
     expect(sync.log).not.toHaveBeenCalledWith(expect.stringContaining("Sync complete"));
     expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
@@ -172,8 +169,7 @@ it.each(paths.flatMap((filePath) => ["readdir", "stat"].map((operation) => ({ fi
     }
     const sync = command();
     await expect(sync.run()).rejects.toBe(error);
-    expect(sync.startAutoSync).not.toHaveBeenCalled();
-    expect(sync.syncNow).not.toHaveBeenCalled();
+    expect(sync.open).not.toHaveBeenCalled();
     expect(await listReconcileEntryStates(store)).toEqual(before);
     expect(await store.listDirtyEntries()).toEqual([]);
   },

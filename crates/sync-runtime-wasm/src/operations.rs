@@ -104,21 +104,6 @@ impl SyncRuntime {
         self.engine.core.invalidate()
     }
 
-    #[wasm_bindgen(js_name=waitForLocalMutationWork, unchecked_return_type = "Promise<void>")]
-    pub fn wait(&self) -> Promise {
-        let Some(wait) = self.engine.core.local_barrier() else {
-            return Promise::resolve(&JsValue::UNDEFINED);
-        };
-        future_to_promise(async move {
-            wait.await;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
-
-    #[wasm_bindgen(js_name=hasPolledReconcileSources)]
-    pub fn needs_polling(&self) -> Result<bool, JsValue> {
-        Ok(self.current_rules()?.rules.needs_polling())
-    }
     #[wasm_bindgen(js_name=shouldSyncPath)]
     pub fn includes(&self, path: &JsString) -> Result<bool, JsValue> {
         Ok(self

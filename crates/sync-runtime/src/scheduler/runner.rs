@@ -1,4 +1,4 @@
-use super::{Clock, Runtime, Timer, Work, drain, lifecycle};
+use super::{Clock, Runtime, Schedule, Timer, Work, drain, lifecycle};
 use crate::operations::Operations;
 
 #[allow(async_fn_in_trait)]
@@ -13,7 +13,12 @@ pub trait Control: Clock {
     fn local_queued(&self) -> Result<(), Self::Error> {
         Ok(())
     }
-    fn defer(&self) -> bool;
+    fn interval_ms(&self) -> f64 {
+        0.
+    }
+    fn defer(&self) -> bool {
+        false
+    }
     fn scheduled(&self, deferred: bool) -> Result<(), Self::Error>;
     fn idle(&self) -> Result<(), Self::Error>;
     fn polling(&self) -> bool;
@@ -68,7 +73,7 @@ impl Operations {
         if !current() {
             return Ok(());
         }
-        let deferred = io.defer();
+        let deferred = Schedule::deferred(&self.schedule, io);
         if !current() {
             return Ok(());
         }
@@ -101,7 +106,7 @@ impl Operations {
         self.run_sync(io, false).await
     }
     pub fn scheduled<I: Control>(&self, io: &I) -> Result<(), I::Error> {
-        io.scheduled(io.defer())
+        io.scheduled(Schedule::deferred(&self.schedule, io))
     }
     pub async fn connected<I: Runtime>(&self, io: &I) -> Result<(), I::Error> {
         if self.pending_work() {
@@ -152,7 +157,8 @@ impl Operations {
             .submit(|| async {
                 if !self.current(run)
                     || !self.pending_work()
-                    || (!force && (io.armed(Timer::SyncRetry) || io.defer()))
+                    || (!force
+                        && (io.armed(Timer::SyncRetry) || Schedule::deferred(&self.schedule, io)))
                 {
                     return Ok(());
                 }
@@ -162,8 +168,10 @@ impl Operations {
                         return Ok(());
                     }
                     let retry = io.armed(Timer::SyncRetry);
-                    let blocked =
-                        io.armed(Timer::Reconnect) || (!retry && self.pending_work() && io.defer());
+                    let blocked = io.armed(Timer::Reconnect)
+                        || (!retry
+                            && self.pending_work()
+                            && Schedule::deferred(&self.schedule, io));
                     let debounce = io.armed(Timer::Push);
                     let next = self
                         .schedule

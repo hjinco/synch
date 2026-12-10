@@ -30,14 +30,11 @@ impl SyncRuntime {
     }
 }
 
-#[wasm_bindgen]
-impl SyncRuntime {
-    #[wasm_bindgen(js_name=registerVaultEvents)]
-    pub fn register_events(&self) -> Result<(), JsValue> {
-        self.assert_open()?;
+impl crate::scheduler::Run {
+    pub(crate) fn register_vault_events(&self) -> Result<(), JsValue> {
+        check_open(&self.engine.core)?;
         // Watchers may outlive disposal. Never retain the host through its own callbacks.
-        let run = self.run()?;
-        let session = run.session.clone();
+        let session = self.session.clone();
         let change =
             Closure::<dyn Fn(Event, Option<Function>) -> Promise>::new(move |event, current| {
                 let Some(run) = session.upgrade().and_then(|s| s.borrow().clone()) else {
@@ -51,13 +48,21 @@ impl SyncRuntime {
                 .upgrade()
                 .is_some_and(|e| !e.core.schedule.borrow().disposed())
         });
-        run.io
+        self.io
             .register_events(change.into_js_value(), open.into_js_value())
     }
+}
 
-    #[wasm_bindgen(js_name=refreshSyncProgress)]
-    pub async fn refresh_progress(&self) -> Result<(), JsValue> {
-        self.engine.refresh_progress(&self.run()?.app).await
+#[wasm_bindgen]
+impl SyncRuntime {
+    #[wasm_bindgen(js_name=registerVaultEvents)]
+    pub fn register_events(&self) -> Result<(), JsValue> {
+        self.run()?.register_vault_events()
+    }
+
+    #[wasm_bindgen(js_name=refreshDeviceState)]
+    pub async fn refresh_device_state(&self) -> Result<(), JsValue> {
+        self.engine.refresh_device_state(&self.run()?.app).await
     }
 
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]

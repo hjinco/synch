@@ -30,6 +30,11 @@ export interface ScanResult {
   filesQueuedForUpsert: number;
   filesQueuedForDelete: number;
 }
+export interface SyncResult {
+  scan: ScanResult;
+  complete: boolean;
+}
+
 export interface ScanDeps extends SyncContentRuntimeDeps {
   hashConcurrency?: number;
   scanner: SyncVaultScanner;

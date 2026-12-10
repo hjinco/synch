@@ -4,7 +4,7 @@ import type { SyncRuntime } from "@synch/sync-runtime";
 import type { SyncEngine } from "@synch/sync-runtime/testing";
 
 it("keeps individual scan and transfer steps internal to the engine", () => {
-  type Internal = "reconcileOnce" | "hasPendingMutations" | "waitForLocalMutationWork" | "notifyLocalChange";
+  type Internal = "reconcileOnce" | "hasPendingMutations" | "waitForSyncWork" | "notifyLocalChange";
   expectTypeOf<Extract<keyof SyncRuntime, Internal>>().toEqualTypeOf<never>();
 });
 

@@ -1,14 +1,10 @@
 import { createSyncEngine, type SyncEngine } from "./engine";
 import type { SyncEngineDeps } from "./host/platform";
-import type { ReconcileOnceResult } from "./host/local";
+import type { ReconcileOnceResult, SyncResult } from "./host/local";
 import type { SyncStopScope } from "./types";
 import type { SyncStore } from "./store";
 
-export type SyncRuntimeDeps = Omit<SyncEngineDeps, "shouldDeferSyncWork" | "onLocalChangeQueued"> & {
-  getSyncIntervalMs?: () => number;
-  canSync?: () => boolean;
-  onPendingChange?: () => void;
-};
+export type SyncRuntimeDeps = Omit<SyncEngineDeps, "shouldDeferSyncWork" | "onLocalChangeQueued">;
 
 export type SyncPresence = Pick<SyncEngine,
   "setPresenceWatchEntryIds" | "setPresenceWatching" | "updatePresence" | "clearPresence"
@@ -18,48 +14,21 @@ export type SyncHistory = Pick<SyncEngine,
   "listDeletedEntries" | "restoreDeletedEntries" | "purgeDeletedEntries" | "previewDeletedEntry"
 >;
 
-export interface SyncResult {
-  scan: ReconcileOnceResult;
-  complete: boolean;
-}
-
 export class SyncRuntime {
   private readonly engine: SyncEngine;
-  constructor(private readonly deps: SyncRuntimeDeps) {
-    this.engine = createSyncEngine({
-      ...deps,
-      shouldDeferSyncWork: () => false,
-      onLocalChangeQueued: () => {
-        if (this.intervalMs > 0 && !this.engine.periodicBusy()) deps.onPendingChange?.();
-      },
-    });
-  }
 
-  private get intervalMs(): number {
-    return this.deps.getSyncIntervalMs?.() ?? 0;
+  constructor(deps: SyncRuntimeDeps) {
+    this.engine = createSyncEngine(deps);
   }
 
   get presence(): SyncPresence { return this.engine; }
   get history(): SyncHistory { return this.engine; }
 
   hasStore() { return this.engine.hasStore(); }
-  setStore(store: SyncStore) {
-    this.engine.setStore(store);
-  }
-
-  detachStore() {
-    return this.engine.detachStore();
-  }
-
-  closeStore() {
-    return this.engine.closeStore();
-  }
-
-  async refreshDeviceState() {
-    this.engine.invalidateDeviceFileRules();
-    await this.engine.refreshSyncProgress();
-  }
-
+  setStore(store: SyncStore) { this.engine.setStore(store); }
+  detachStore() { return this.engine.detachStore(); }
+  closeStore() { return this.engine.closeStore(); }
+  refreshDeviceState() { return this.engine.refreshDeviceState(); }
   readLocalVaultId() { return this.engine.readLocalVaultId(); }
   detachLocalVaultFromServer() { return this.engine.detachLocalVaultFromServer(); }
   registerVaultEvents() { this.engine.registerVaultEvents(); }
@@ -83,14 +52,11 @@ export class SyncRuntime {
   }
 
   startWatching() { return this.engine.startWatching(); }
-
   stopWatching() { return this.engine.stopWatching(); }
-
   requestReconcile() { return this.engine.requestReconcile(); }
 
-  startAutoSync() { return this.engine.activate(false); }
-  resumeAutoSync() { return this.engine.activate(true); }
-
+  startAutoSync() { return this.engine.startScheduledSync(); }
+  resumeAutoSync() { return this.engine.resumeScheduledSync(); }
   syncNow() { return this.engine.syncFiles(); }
 
   updateDeviceFileRules(save: (changed: () => void) => Promise<boolean>) {

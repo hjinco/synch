@@ -2,12 +2,13 @@ use super::*;
 use crate::application::{ApplicationHost, Event};
 
 impl ApplicationHost<Rc<replica::Server>> for Device {
+    fn register_events(&self) -> Result<()> {
+        self.live.events.borrow_mut().push("watch".into());
+        Ok(())
+    }
     async fn failure(&self, error: String, _: &'static str) -> Result<()> {
         self.live.errors.borrow_mut().push(error);
         Ok(())
-    }
-    fn interval_ms(&self) -> f64 {
-        self.live.interval.get()
     }
     fn can_sync(&self) -> bool {
         self.engine.store().is_some()
@@ -15,6 +16,9 @@ impl ApplicationHost<Rc<replica::Server>> for Device {
     async fn scan_files_for_sync(&self) -> Result<operations::ScanResult> {
         self.live.events.borrow_mut().push("scan".into());
         self.live.scanning.wait().await;
+        if self.live.fail_scan.take() {
+            return Err("scan failed".into());
+        }
         operations::LocalHost::queue_scan(self)?.await
     }
     fn report(&self, event: Event<'_>) -> Result<()> {
@@ -109,6 +113,25 @@ fn manual_requests_share_a_scan_unless_the_host_polls_files() {
 }
 
 #[test]
+fn watching_registers_before_listing_and_pulls_even_on_a_clean_device() {
+    async {
+        let (a, b) = pair();
+        b.edit(PATH, "remote").await;
+        b.engine.sync_once(&b, |_| Ok(())).await.unwrap();
+        a.engine.start_watching(&a).await.unwrap();
+        assert_eq!(
+            &a.live.events.borrow()[..3],
+            ["watch", "sync_started", "scan"]
+        );
+        assert_eq!(a.disk().text(PATH).as_deref(), Some("remote"));
+        a.engine.stop_watching(&a).await.unwrap();
+        assert!(a.engine.links.session().is_none());
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
 fn watcher_merges_followups_and_stop_discards_the_queue() {
     for stop in [false, true] {
         async {
@@ -135,6 +158,26 @@ fn watcher_merges_followups_and_stop_discards_the_queue() {
         .now_or_never()
         .unwrap()
     }
+}
+
+#[test]
+fn watcher_retries_queued_changes_after_a_failed_scan() {
+    async {
+        let (a, _) = pair();
+        a.live.fail_scan.set(true);
+        a.live.scanning.close();
+        let mut first = Box::pin(a.engine.request_reconcile(&a));
+        assert!(first.as_mut().now_or_never().is_none());
+        let mut next = Box::pin(a.engine.request_reconcile(&a));
+        assert!(next.as_mut().now_or_never().is_none());
+        a.live.scanning.open();
+        first.await.unwrap();
+        next.await.unwrap();
+        assert_eq!(scans(&a), 2);
+        assert_eq!(*a.live.errors.borrow(), ["scan failed"]);
+    }
+    .now_or_never()
+    .unwrap()
 }
 
 #[test]
@@ -232,7 +275,7 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
             Ok(true)
         }));
         assert!(first.as_mut().now_or_never().is_none());
-        assert!(a.engine.defer_transfers(&a));
+        assert!(scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
         let mut second = Box::pin(a.engine.update_device_file_rules(&a, async {
             a.engine.rules_changed(&a);
             Ok(true)
@@ -247,7 +290,7 @@ fn later_saves_coalesce_and_manual_sync_waits_for_the_final_selection() {
         second.await.unwrap();
         noop.await.unwrap();
         assert_eq!(scans(&a), 1);
-        assert!(!a.engine.defer_transfers(&a));
+        assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
         manual.await.unwrap();
         assert_eq!(scans(&a), 2);
     }
@@ -267,7 +310,7 @@ fn disabled_or_failed_rule_save_releases_deferral_without_transfer() {
                 })
                 .await
                 .unwrap();
-            assert!(!a.engine.defer_transfers(&a));
+            assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
             assert_eq!(scans(&a), 0);
         }
         assert_eq!(*a.live.errors.borrow(), ["save failed"]);
@@ -304,6 +347,47 @@ fn disposal_waits_for_writes_and_releases_resources_even_if_close_fails() {
         drop(write);
         assert_eq!(disposal.await.unwrap_err(), "close failed");
         assert_eq!(*calls.borrow(), ["close", "release"]);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn cancelled_periodic_work_rejects_joiners_and_restores_the_timer() {
+    async {
+        let (a, _) = pair();
+        a.live.interval.set(500.);
+        a.live.scanning.close();
+        let mut owner = Box::pin(a.engine.sync_now(&a));
+        assert!(owner.as_mut().now_or_never().is_none());
+        let mut joined = Box::pin(a.engine.sync_now(&a));
+        assert!(joined.as_mut().now_or_never().is_none());
+        drop(owner);
+        assert_eq!(joined.await.unwrap_err(), "Sync request was cancelled.");
+        assert!(a.armed(Timer::Periodic));
+        a.live.scanning.open();
+        a.engine
+            .tick(&a, a.timers().tick(Timer::Periodic))
+            .await
+            .unwrap();
+        assert_eq!(scans(&a), 2);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn dropping_a_rule_save_does_not_leave_realtime_transfers_deferred() {
+    async {
+        let (a, _) = pair();
+        let mut save = Box::pin(a.engine.update_device_file_rules(&a, async {
+            a.engine.rules_changed(&a);
+            std::future::pending().await
+        }));
+        assert!(save.as_mut().now_or_never().is_none());
+        assert!(scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
+        drop(save);
+        assert!(!scheduler::Schedule::deferred(&a.engine.core.schedule, &a));
     }
     .now_or_never()
     .unwrap()

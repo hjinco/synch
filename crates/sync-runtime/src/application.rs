@@ -10,6 +10,15 @@ mod rules;
 use crate::operations::queue::SerialQueue;
 use requests::Slot;
 
+// Native executors can drop a suspended future. Restore timer and queue state
+// on cancellation as well as on normal completion.
+struct OnDrop<F: Fn()>(F);
+impl<F: Fn()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
 pub(crate) struct Session<E> {
     periodic: Slot<E>,
     enabled: Cell<bool>,
@@ -73,13 +82,15 @@ pub enum Event<'a> {
 
 #[allow(async_fn_in_trait)]
 pub trait ApplicationHost<S: Socket>: SessionHost<S> {
+    /// Let requests from the same event turn join before listing files.
     async fn yield_turn(&self) {}
+    fn register_events(&self) -> Result<(), S::Error>;
     async fn failure(&self, error: S::Error, phase: &'static str) -> Result<(), S::Error>;
     fn clear_storage(&self) -> Result<(), S::Error> {
         Ok(())
     }
-    fn interval_ms(&self) -> f64 {
-        0.
+    fn syncing(&self) -> Result<(), S::Error> {
+        Ok(())
     }
     fn can_sync(&self) -> bool;
     async fn scan_files_for_sync(&self) -> Result<ScanResult, S::Error>;
@@ -99,6 +110,9 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         source: Source,
     ) -> Result<ScanResult, S::Error> {
         host.report(Event::SyncStarted { source })?;
+        if !matches!(source, Source::Startup) {
+            host.syncing()?;
+        }
         let scan = host.scan_files_for_sync().await?;
         host.report(Event::SyncReconciled {
             source,
@@ -132,7 +146,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
         .await;
         if self.session.current(epoch) {
-            self.stop(host, true)?;
+            self.stop_auto_sync(host, true)?;
         }
         result
     }

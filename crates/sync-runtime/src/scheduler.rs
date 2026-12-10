@@ -124,9 +124,15 @@ pub struct Schedule {
     sync_retry: Backoff,
     reconnect: Backoff,
     polling: bool,
+    pub(crate) rules_pending: bool,
 }
 
 impl Schedule {
+    pub(crate) fn deferred(schedule: &std::cell::RefCell<Self>, io: &impl Control) -> bool {
+        let pending = schedule.borrow().rules_pending;
+        pending || io.interval_ms() > 0. || io.defer()
+    }
+
     pub fn active(&self) -> bool {
         !matches!(
             self.connection,

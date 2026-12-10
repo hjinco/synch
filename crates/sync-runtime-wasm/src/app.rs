@@ -10,8 +10,8 @@ extern "C" {
     #[derive(Clone)]
     #[wasm_bindgen(typescript_type = "import('../host/platform').SyncEngineDeps")]
     pub type App;
-    #[wasm_bindgen(method, js_name=shouldDeferSyncWork)]
-    pub(crate) fn defer(this: &App) -> bool;
+    #[wasm_bindgen(method, getter, js_name=onPendingChange)]
+    pub(crate) fn pending_change(this: &App) -> Option<Function>;
     #[wasm_bindgen(method, js_name=hasActiveRemoteVaultSession)]
     pub(crate) fn active_vault(this: &App) -> bool;
     #[wasm_bindgen(method, catch, js_name=setSyncStatus)]

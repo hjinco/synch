@@ -59,7 +59,7 @@ impl SerialQueue {
 }
 
 impl Ticket {
-    async fn enter(&self) {
+    pub(crate) async fn enter(&self) {
         poll_fn(|cx| {
             if Rc::ptr_eq(&self.queue.borrow()[0], &self.slot) {
                 Poll::Ready(())

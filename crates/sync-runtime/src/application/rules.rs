@@ -7,19 +7,14 @@ pub(super) struct RuleUpdates {
     pub(super) updates: SerialQueue,
     latest: Cell<u64>,
     revision: Cell<u64>,
-    pub(super) pending: Cell<bool>,
 }
 
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
-    pub fn defer_transfers(&self, h: &impl ApplicationHost<S>) -> bool {
-        self.session.rules.pending.get() || h.interval_ms() > 0.
-    }
-
     /// Call synchronously when the saved selection becomes visible to readers.
     pub fn rules_changed(&self, h: &impl ApplicationHost<S>) {
         let rules = &self.session.rules;
         rules.revision.set(rules.revision.get().wrapping_add(1));
-        rules.pending.set(true);
+        self.core.schedule.borrow_mut().rules_pending = true;
         h.timer(Timer::Periodic, None);
         self.session.forget_scans();
         self.core.invalidate();
@@ -38,65 +33,56 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let id = rules.latest.get().wrapping_add(1);
         rules.latest.set(id);
         let update = rules.updates.reserve();
+        let _finish = OnDrop(|| {
+            if rules.latest.get() == id {
+                self.core.schedule.borrow_mut().rules_pending = false;
+                self.schedule_periodic(h);
+            }
+        });
         let saved = rules
             .saves
             .submit(|| async {
                 h.yield_turn().await;
                 let before = rules.revision.get();
                 if !save.await? && before != rules.revision.get() {
-                    rules.pending.set(false);
+                    self.core.schedule.borrow_mut().rules_pending = false;
                 }
                 Ok(())
             })
             .await;
-        update
-            .run(
-                false,
-                async || Ok(()),
-                async || {
-                    let current = || state.current(epoch) && rules.latest.get() == id;
-                    let result = async {
-                        saved?;
-                        if !current()
-                            || !rules.pending.get()
-                            || !h.can_sync()
-                            || self.store().is_none()
-                        {
-                            return Ok(());
-                        }
-                        let revision = rules.revision.get();
-                        self.wait_periodic().await?;
-                        if !current() {
-                            return Ok(());
-                        }
-                        self.core.flush_and_wait(h).await?;
-                        if !current() {
-                            return Ok(());
-                        }
-                        self.scan_cycle(h, Source::LocalChange).await?;
-                        if !state.current(epoch)
-                            || rules.revision.get() != revision
-                            || !h.can_sync()
-                        {
-                            return Ok(());
-                        }
-                        self.core.refresh_polling(h);
-                        rules.pending.set(false);
-                        self.sync_selection(h, epoch).await
-                    }
-                    .await;
-                    let reported = match result {
-                        Err(e) if current() => h.failure(e, "file_rule_update").await,
-                        _ => Ok(()),
-                    };
-                    if rules.latest.get() == id {
-                        rules.pending.set(false);
-                        self.schedule_periodic(h);
-                    }
-                    reported
-                },
-            )
-            .await
+        update.enter().await;
+        let current = || state.current(epoch) && rules.latest.get() == id;
+        let result = async {
+            saved?;
+            if !current()
+                || !self.core.schedule.borrow().rules_pending
+                || !h.can_sync()
+                || self.store().is_none()
+            {
+                return Ok(());
+            }
+            let revision = rules.revision.get();
+            self.wait_periodic().await?;
+            if !current() {
+                return Ok(());
+            }
+            self.core.flush_and_wait(h).await?;
+            if !current() {
+                return Ok(());
+            }
+            self.scan_cycle(h, Source::LocalChange).await?;
+            if !state.current(epoch) || rules.revision.get() != revision || !h.can_sync() {
+                return Ok(());
+            }
+            self.core.refresh_polling(h);
+            self.core.schedule.borrow_mut().rules_pending = false;
+            self.sync_selection(h, epoch).await
+        }
+        .await;
+        match result {
+            Err(e) if current() => h.failure(e, "file_rule_update").await,
+            _ => Ok(()),
+        }
     }
 
     async fn sync_selection(
@@ -128,6 +114,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         }
         let current = || self.session.current(epoch) && h.can_sync();
         let result = async {
+            h.syncing()?;
             self.core.refresh_polling(h);
             self.core.reapply(h, retry).await?;
             if !current() {

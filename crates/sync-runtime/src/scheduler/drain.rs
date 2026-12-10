@@ -165,7 +165,7 @@ pub fn drain<D: Runtime>(
         if io.armed(Timer::SyncRetry) || (disconnected && io.armed(Timer::Reconnect)) {
             return Ok(());
         }
-        let deferred = io.defer();
+        let deferred = Schedule::deferred(&schedule, io);
         if !current() {
             return Ok(());
         }

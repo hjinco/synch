@@ -1,6 +1,6 @@
 export type { SyncAccess, AuthorizedRequests, SyncRequest, SyncTokenResponse } from "@synch/sync-transport/access";
 export type { NativeFileAccess } from "./content/native-files";
-export type { ReconcileOnceResult } from "./host/local";
+export type { ReconcileOnceResult, SyncResult } from "./host/local";
 export type {
   ChangedFile,
   LocalChangeEvent,
@@ -10,7 +10,7 @@ export type {
   SyncTerminalStopReason,
   SyncVaultConfigSource,
 } from "./host/platform";
-export { SyncRuntime, type SyncRuntimeDeps, type SyncHistory, type SyncPresence, type SyncResult } from "./runtime";
+export { SyncRuntime, type SyncRuntimeDeps, type SyncHistory, type SyncPresence } from "./runtime";
 export type { SyncBlockedSyncFile } from "./store/records";
 export * from "./diagnostics/user-visible-status";
 export type {
