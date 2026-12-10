@@ -118,18 +118,6 @@ impl SyncRuntime {
         let scan = self.assert_open().and_then(|_| self.run()?.reconcile());
         future_to_promise(async move { encode(&scan?.await?) })
     }
-
-    #[wasm_bindgen(js_name=reapplyAllowedRemoteVaultConfig)]
-    pub async fn reapply(&self) -> Result<usize, JsValue> {
-        self.assert_open()?;
-        self.engine
-            .core
-            .reapply(&self.run()?, || {
-                drop(self.run()?.request_pull());
-                Ok(())
-            })
-            .await
-    }
 }
 
 impl SyncRuntime {

@@ -181,7 +181,7 @@ describe("SyncRuntime", () => {
         return createToken();
       });
       syncRuntime.notifyLocalChange();
-      await syncRuntime.flushDebouncedPushAndWaitForInFlight();
+      await syncRuntime.drain();
       expect(onSyncError).toHaveBeenCalledExactlyOnceWith(
         new Error("Sync store changed during push."), "auto_sync",
       );

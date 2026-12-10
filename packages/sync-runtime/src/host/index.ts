@@ -20,11 +20,6 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
   changed(): Error;
   registerVaultEvents(handleLocalChange: SyncChangeSourceContext["handleLocalChange"], isOpen: () => boolean): void;
   release(): Promise<void>;
-  debounce?: number;
-  retryBase?: number;
-  retryMax?: number;
-  base?: number;
-  max?: number;
 }
 
 export function createRuntimeHost(

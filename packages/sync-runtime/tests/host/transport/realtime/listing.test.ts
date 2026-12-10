@@ -57,7 +57,7 @@ it("pulls a delta page over the live socket", async ({ store }) => {
   await runtime.startAutoSync();
   const socket = sockets[0]!;
   socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
-  const pull = runtime.flushDebouncedPushAndWaitForInFlight();
+  const pull = runtime.drain();
   await expect.poll(() => socket.sent.length).toBe(2);
   const request = socket.sentMessageAt(1);
   expect(request).toMatchObject({ type: "list_entry_states", sinceCursor: 0 });
@@ -78,7 +78,7 @@ it("rejects an overflowing blob size before advancing the cursor", async ({ stor
   await runtime.startAutoSync();
   const socket = sockets[0]!;
   socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
-  const pull = runtime.flushDebouncedPushAndWaitForInFlight();
+  const pull = runtime.drain();
   await waitForSentMessage(socket, 1);
   const { requestId } = socket.sentMessageAt(1);
   // JSON.stringify would replace Infinity with null.

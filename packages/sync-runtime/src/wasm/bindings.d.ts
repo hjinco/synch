@@ -19,7 +19,6 @@ export class SyncRuntime {
     disposeSession(drain: boolean): Promise<void>;
     dispose(): Promise<void>;
     drain(): Promise<void>;
-    flushDebouncedPushAndWaitForInFlight(): Promise<void>;
     getEntryIdForPath(path: string): Promise<string | null>;
     getPathForEntryId(id: string): Promise<string | null>;
     hasInFlightSyncWork(): boolean;
@@ -36,7 +35,6 @@ export class SyncRuntime {
     pullOnlyOnce(): Promise<void>;
     purgeDeletedEntries(entries: import('../types').PurgeDeletedEntryPayload[]): Promise<import('../types').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
-    reapplyAllowedRemoteVaultConfig(): Promise<number>;
     reconcileAfterFileRuleChange(): Promise<void>;
     reconcileOnce(): Promise<import('../host/local').ScanResult>;
     refreshDeviceState(): Promise<void>;
@@ -44,7 +42,6 @@ export class SyncRuntime {
     requestReconcile(): Promise<void>;
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
     restoreEntryVersionForPath(path: string, version: import('../types').EntryVersion): Promise<void>;
-    resumeAutoSyncConnection(): Promise<void>;
     resumeScheduledSync(): Promise<void>;
     setPresenceWatchEntryIds(ids: string[]): void;
     setPresenceWatching(enabled: boolean): void;
@@ -199,7 +196,6 @@ export interface InitOutput {
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposeSession: (a: number, b: number) => [number, number, number];
     readonly syncruntime_drain: (a: number) => unknown;
-    readonly syncruntime_flushDebouncedPushAndWaitForInFlight: (a: number) => unknown;
     readonly syncruntime_getEntryIdForPath: (a: number, b: unknown) => unknown;
     readonly syncruntime_getPathForEntryId: (a: number, b: number, c: number) => unknown;
     readonly syncruntime_hasInFlightSyncWork: (a: number) => number;
@@ -216,7 +212,6 @@ export interface InitOutput {
     readonly syncruntime_pullOnlyOnce: (a: number) => unknown;
     readonly syncruntime_purgeDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
-    readonly syncruntime_reapplyAllowedRemoteVaultConfig: (a: number) => unknown;
     readonly syncruntime_reconcileAfterFileRuleChange: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
     readonly syncruntime_refreshDeviceState: (a: number) => unknown;
@@ -224,7 +219,6 @@ export interface InitOutput {
     readonly syncruntime_requestReconcile: (a: number) => unknown;
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
     readonly syncruntime_restoreEntryVersionForPath: (a: number, b: unknown, c: unknown) => unknown;
-    readonly syncruntime_resumeAutoSyncConnection: (a: number) => unknown;
     readonly syncruntime_resumeScheduledSync: (a: number) => unknown;
     readonly syncruntime_setPresenceWatchEntryIds: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setPresenceWatching: (a: number, b: number) => [number, number];

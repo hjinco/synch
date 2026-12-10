@@ -18,8 +18,6 @@ export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
   getApiBaseUrl?: SyncEngineDeps["getApiBaseUrl"];
   getSyncToken?: SyncEngineDeps["getSyncToken"];
   realtimeClient: { openSession(url: string, token: ReturnType<typeof createToken>, cursor: number, callbacks: SyncRealtimeCallbacks): Promise<SyncRealtimeSession> };
-  pushDebounceMs?: number;
-  reconnectDelayMs?: number;
   onConnectionStateChange?: (state: "connecting" | "live" | "reconnecting") => void;
   onStorageStatusChange?: SyncEngineDeps["setStorageStatus"];
   onSyncDeferred?: () => void;
@@ -47,8 +45,6 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
   let cursor = 0;
   const runtime = testSessionRuntime({
     ...pipeline,
-    base: deps.reconnectDelayMs,
-    debounce: deps.pushDebounceMs,
   }, platform, {
     async openSession(url, token, cursor) {
       const events = scriptedEvents();
@@ -67,7 +63,7 @@ export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {
 
 export async function pushNow(runtime: SyncRuntime) {
   runtime.notifyLocalChange();
-  await runtime.flushDebouncedPushAndWaitForInFlight();
+  await runtime.drain();
 }
 
 export type LoopOptions = Partial<LoopHooks> & {

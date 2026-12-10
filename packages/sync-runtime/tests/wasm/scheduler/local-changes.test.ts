@@ -23,13 +23,13 @@ describe("SyncRuntime in-flight drain", () => {
   it("cancels the JS debounce timer when flushing a pending push", async ({ sync }) => {
     useTestTimers();
 
-    const autoLoop = sync.create({ pushDebounceMs: 1_000 });
+    const autoLoop = sync.create();
 
     await autoLoop.startAutoSync();
     const timers = vi.getTimerCount();
     autoLoop.notifyLocalChange();
     expect(vi.getTimerCount()).toBe(timers + 1);
-    await autoLoop.flushDebouncedPushAndWaitForInFlight();
+    await autoLoop.drain();
     expect(vi.getTimerCount()).toBe(timers);
     expect(autoLoop.hasInFlightSyncWork()).toBe(false);
   });

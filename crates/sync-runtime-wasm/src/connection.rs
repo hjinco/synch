@@ -42,10 +42,6 @@ extern "C" {
     fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = errorFacts)]
     fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method, getter)]
-    fn base(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method, getter)]
-    fn max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     pub(crate) fn storage(this: &Io, socket: &JsValue) -> Result<(), JsValue>;
 }
@@ -184,9 +180,6 @@ impl connection::Host for Run {
             sync_runtime::scheduler::status::Notice::ConnectionStateChanged { state: name },
         )
     }
-    fn reconnect_delays(&self) -> (Option<f64>, Option<f64>) {
-        (self.io.base(), self.io.max())
-    }
     fn storage(&self, socket: Option<&Socket>) -> Result<(), JsValue> {
         self.io.storage(
             &socket
@@ -266,16 +259,6 @@ pub(crate) fn start(work: impl Future<Output = Result<JsValue, JsValue>> + 'stat
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(js_name=resumeAutoSyncConnection,unchecked_return_type="Promise<void>")]
-    pub fn resume_connection(&self) -> Promise {
-        if self.disposed() {
-            return Promise::resolve(&JsValue::UNDEFINED);
-        }
-        self.session_promise(async move |run| {
-            run.engine.resume(&run).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
     #[wasm_bindgen(js_name=setStorageStatusWatching)]
     pub fn watch_storage(&self, enabled: bool) -> Result<(), JsValue> {
         self.engine

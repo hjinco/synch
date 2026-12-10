@@ -20,7 +20,7 @@ describe("SyncRuntime lifecycle", () => {
     });
     const syncing = autoLoop.syncNow();
     await entered.promise;
-    const waits = [autoLoop.flushDebouncedPushAndWaitForInFlight(), autoLoop.flushDebouncedPushAndWaitForInFlight()];
+    const waits = [autoLoop.drain(), autoLoop.drain()];
     try {
       expect(autoLoop.dispose()).toBe(closing);
       await new Promise<void>(resolve => setTimeout(resolve, 0));

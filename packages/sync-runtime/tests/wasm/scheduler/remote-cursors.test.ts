@@ -31,13 +31,12 @@ describe("SyncRuntime remote cursors", () => {
     const onTerminalStop = vi.fn();
     const autoLoop = sync.create({
       realtimeClient: { openSession },
-      reconnectDelayMs: 100,
       onError,
       onTerminalStop,
     });
 
     await autoLoop.startAutoSync();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.runOnlyPendingTimersAsync();
 
     expect(openSession).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);

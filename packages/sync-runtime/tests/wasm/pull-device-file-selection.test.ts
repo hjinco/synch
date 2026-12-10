@@ -107,7 +107,7 @@ describe("device file selection", () => {
     try {
       await loop.startAutoSync();
       loop.advanceCursor();
-      await loop.flushDebouncedPushAndWaitForInFlight();
+      await loop.drain();
       expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during pull."));
       expect(vault.text("note.md")).toBeNull();
       expect(await store.getCursor()).toBe(0);
@@ -168,13 +168,13 @@ describe("device file selection", () => {
     try {
       await loop.startAutoSync();
       loop.advanceCursor();
-      await loop.flushDebouncedPushAndWaitForInFlight();
+      await loop.drain();
       expect(onRetryScheduled).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
       expect(vault.text("paper.pdf")).toBeNull();
       expect(await store.getCursor()).toBe(0);
       await vi.advanceTimersToNextTimerAsync();
-      await loop.flushDebouncedPushAndWaitForInFlight();
+      await loop.drain();
       expect(download).toHaveBeenCalledTimes(1);
       expect(await store.deferredFiles.get("x")).toMatchObject({ revision: 1 });
       expect(await store.getCursor()).toBe(1);

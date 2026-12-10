@@ -21,7 +21,7 @@ describe("Push stale revisions", () => {
     try {
       await runtime.startAutoSync();
       runtime.notifyLocalChange();
-      const push = runtime.flushDebouncedPushAndWaitForInFlight();
+      const push = runtime.drain();
       const socket = sockets[0]!;
       await expect.poll(() => socket.sent.length).toBe(2);
       await replyToRequest(socket, {

@@ -8,7 +8,7 @@ import { DeviceNetwork } from "./network";
 
 export type DeviceRuntime = Pick<SyncEngine,
   | "setStore" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
-  | "flushDebouncedPushAndWaitForInFlight" | "stopAutoSync" | "syncNow" | "dispose"
+  | "drain" | "stopAutoSync" | "syncNow" | "dispose"
   | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
 >;
 export type RuntimeFactory = (deps: SyncEngineDeps) => DeviceRuntime;
@@ -61,12 +61,12 @@ export class Device {
   }
   async connect() { await this.runtime.startAutoSync(); }
   async disconnect() {
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.drain();
     this.runtime.stopAutoSync();
   }
   async sync() {
     await this.runtime.syncNow();
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
+    await this.runtime.drain();
     if (this.errors.length) throw new AggregateError(this.errors, `${this.name}: sync failed`);
   }
   async write(path: string, content: string | Uint8Array) {

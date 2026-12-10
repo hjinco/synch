@@ -26,6 +26,11 @@ function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => 
 
 const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
 
+// Older comparison checkouts expose only the transfer-level drain.
+function drain(runtime: SyncRuntime | { flushDebouncedPushAndWaitForInFlight(): Promise<void> }) {
+  return "drain" in runtime ? runtime.drain() : runtime.flushDebouncedPushAndWaitForInFlight();
+}
+
 export class Device {
   readonly store = createTestSyncStore();
   readonly vault: FilesystemVault;
@@ -149,7 +154,7 @@ export class Device {
     this.deferred = false;
     try {
       if (!(await this.runtime.syncNow())) throw new Error("syncNow did not complete successfully");
-      await this.runtime.flushDebouncedPushAndWaitForInFlight();
+      await drain(this.runtime);
       if (this.errors.length) throw new Error(this.errors.join("; "));
       if (this.runtime.hasInFlightSyncWork() || await this.runtime.hasPendingMutations()) throw new Error("Sync did not drain");
       if (await this.store.getCursor() !== this.cursor) throw new Error("Cursor did not converge");

@@ -25,12 +25,6 @@ extern "C" {
     fn defer(this: &Io) -> bool;
     #[wasm_bindgen(method)]
     fn timer(this: &Io, repeat: bool, delay: f64, fire: JsValue) -> js_sys::Function;
-    #[wasm_bindgen(method, getter)]
-    fn debounce(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method,getter,js_name=retryBase)]
-    fn retry_base(this: &Io) -> Option<f64>;
-    #[wasm_bindgen(method,getter,js_name=retryMax)]
-    fn retry_max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
 }
@@ -112,12 +106,6 @@ impl Clock for Run {
 }
 impl Control for Run {
     type Error = JsValue;
-    fn debounce(&self) -> Option<f64> {
-        self.io.debounce()
-    }
-    fn delays(&self) -> (Option<f64>, Option<f64>) {
-        (self.io.retry_base(), self.io.retry_max())
-    }
     fn local_queued(&self) -> Result<(), JsValue> {
         self.app.signal(self.app.local_queued())?;
         if self.engine.pending_periodic_change(self) {
@@ -299,16 +287,6 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=flushDebouncedPushAndWaitForInFlight, unchecked_return_type="Promise<void>")]
-    pub fn flush_and_wait(&self) -> Promise {
-        if self.session.borrow().is_none() {
-            return Promise::resolve(&JsValue::UNDEFINED);
-        }
-        self.session_promise(async |run| {
-            run.engine.core.flush_and_wait(&run).await?;
-            Ok(JsValue::UNDEFINED)
-        })
-    }
     #[wasm_bindgen(js_name=syncNow,unchecked_return_type="Promise<boolean>")]
     pub fn sync_now(&self) -> Promise {
         self.session_promise(async |run| Ok(run.engine.core.sync_now(&run).await?.into()))

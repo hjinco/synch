@@ -15,7 +15,6 @@ describe("SyncRuntime retry flow", () => {
     const onError = vi.fn();
 
     const autoLoop = sync.create({
-      reconnectDelayMs: 1_000,
       onError,
       onConnectionStateChange(state) {
         states.push(state);
@@ -29,11 +28,9 @@ describe("SyncRuntime retry flow", () => {
     sync.callbacks[0]?.onClose({ code: 1006, reason: "connection closed" });
     expect(onError).not.toHaveBeenCalled();
     expect(states).toContain("reconnecting");
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersToNextTimerAsync();
 
-    await vi.advanceTimersByTimeAsync(999);
-    expect(sync.callbacks).toHaveLength(1);
-
-    await vi.advanceTimersByTimeAsync(1);
     expect(sync.callbacks).toHaveLength(2);
     expect(states[states.length - 1]).toBe("live");
   });
@@ -42,12 +39,12 @@ describe("SyncRuntime retry flow", () => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
-    const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
+    const autoLoop = sync.create({ onRemoteVaultUnavailable });
 
     await autoLoop.startAutoSync();
 
     sync.callbacks[0]?.onClose({ code: 4403, reason: "vault deleted" });
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.runOnlyPendingTimersAsync();
 
     expect(sync.callbacks).toHaveLength(1);
     expect(onRemoteVaultUnavailable).toHaveBeenCalledTimes(1);
@@ -61,7 +58,7 @@ describe("SyncRuntime retry flow", () => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
-    const autoLoop = sync.create({ reconnectDelayMs: 1_000, onRemoteVaultUnavailable });
+    const autoLoop = sync.create({ onRemoteVaultUnavailable });
 
     await autoLoop.startAutoSync();
 
@@ -69,7 +66,7 @@ describe("SyncRuntime retry flow", () => {
       code: 0,
       reason: "connection replaced by a newer sync session for this local vault",
     });
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.runOnlyPendingTimersAsync();
 
     expect(sync.callbacks).toHaveLength(2);
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
