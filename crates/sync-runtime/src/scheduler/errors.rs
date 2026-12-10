@@ -9,7 +9,7 @@ pub fn server_pause(code: Option<&str>, api_message: Option<&str>) -> bool {
         || (code == Some("forbidden") && api_message == Some(REPAIR_MESSAGE))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorFacts {
     pub code: Option<String>,
@@ -18,10 +18,11 @@ pub struct ErrorFacts {
     pub unavailable: bool,
     pub connection: bool,
     pub rules: bool,
+    pub dependencies: Option<Vec<String>>,
 }
 
 impl ErrorFacts {
-    pub fn classify(&self) -> Option<Kind> {
+    pub fn classify(self) -> Option<Kind> {
         let code = self.code.as_deref();
         if self.realtime && code == Some("cursor_ahead_of_server") {
             Some(Kind::History)
@@ -34,12 +35,12 @@ impl ErrorFacts {
         } else if self.rules {
             Some(Kind::Rules)
         } else {
-            None
+            self.dependencies.map(Kind::Dependencies)
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// This device's sync history is ahead of the server.
     History,
@@ -51,6 +52,8 @@ pub enum Kind {
     Connection,
     /// Device file rules changed during sync. A later run picks them up.
     Rules,
+    /// Local path owners that must publish their edits before recovery can proceed.
+    Dependencies(Vec<String>),
 }
 
 /// Why sync stopped for good.
@@ -78,12 +81,12 @@ impl Stop {
 }
 
 /// The terminal stop an error causes, if any.
-pub fn terminal(kind: Option<Kind>) -> Option<Stop> {
+pub fn terminal(kind: Option<&Kind>) -> Option<Stop> {
     match kind? {
         Kind::History => Some(Stop::HistoryMismatch),
         Kind::Unavailable => Some(Stop::Unavailable),
         Kind::Paused => Some(Stop::Paused),
-        Kind::Connection | Kind::Rules => None,
+        Kind::Connection | Kind::Rules | Kind::Dependencies(_) => None,
     }
 }
 
@@ -105,12 +108,25 @@ pub fn report(kind: Option<Kind>) -> Response {
     }
 }
 
-/// An error that ended a sync run.
-pub fn report_sync(kind: Option<Kind>) -> Response {
-    match kind {
-        Some(Kind::Rules) => Response::Ignore,
-        kind => report(kind),
+/// Decide once, before changing the queue or notifying a possibly reentrant host.
+pub(super) enum SyncFailure {
+    Stop(Stop),
+    Retry {
+        priority: Option<Vec<String>>,
+        surface: bool,
+    },
+}
+
+pub(super) fn sync_failure(kind: Option<Kind>) -> SyncFailure {
+    if let Some(stop) = terminal(kind.as_ref()) {
+        return SyncFailure::Stop(stop);
     }
+    let surface = !matches!(kind, Some(Kind::Connection | Kind::Rules));
+    let priority = match kind {
+        Some(Kind::Dependencies(ids)) => Some(ids),
+        _ => None,
+    };
+    SyncFailure::Retry { priority, surface }
 }
 
 /// An error the realtime session raised. A history mismatch surfaces through
@@ -172,18 +188,53 @@ mod tests {
             code: Some("cursor_ahead_of_server".into()),
             ..Default::default()
         };
-        assert_eq!(facts.classify(), None);
+        assert_eq!(facts.clone().classify(), None);
         facts.realtime = true;
-        assert_eq!(facts.classify(), Some(Kind::History));
+        assert_eq!(facts.clone().classify(), Some(Kind::History));
         facts.code = Some("forbidden".into());
-        assert_eq!(facts.classify(), None);
+        assert_eq!(facts.clone().classify(), None);
         facts.api_message = Some(REPAIR_MESSAGE.into());
-        assert_eq!(facts.classify(), Some(Kind::Paused));
+        assert_eq!(facts.clone().classify(), Some(Kind::Paused));
         facts.api_message = None;
         facts.code = Some("sync_paused".into());
-        assert_eq!(facts.classify(), Some(Kind::Paused));
+        assert_eq!(facts.clone().classify(), Some(Kind::Paused));
         facts.unavailable = true;
-        assert_eq!(facts.classify(), Some(Kind::Unavailable));
+        assert_eq!(facts.clone().classify(), Some(Kind::Unavailable));
+    }
+
+    #[test]
+    fn dependency_ids_only_prioritize_retriable_sync_work() {
+        let mut facts = ErrorFacts {
+            dependencies: Some(vec!["owner".into(), "next".into()]),
+            ..Default::default()
+        };
+        let SyncFailure::Retry { priority, surface } = sync_failure(facts.clone().classify())
+        else {
+            panic!("expected retry")
+        };
+        assert!(surface);
+        assert_eq!(priority.unwrap(), ["owner", "next"]);
+        facts.code = Some("sync_paused".into());
+        assert!(matches!(
+            sync_failure(facts.classify()),
+            SyncFailure::Stop(Stop::Paused)
+        ));
+        for kind in [Kind::Connection, Kind::Rules] {
+            assert!(matches!(
+                sync_failure(Some(kind)),
+                SyncFailure::Retry {
+                    priority: None,
+                    surface: false
+                }
+            ));
+        }
+        assert!(matches!(
+            sync_failure(None),
+            SyncFailure::Retry {
+                priority: None,
+                surface: true
+            }
+        ));
     }
 
     const ALL: [Option<Kind>; 6] = [
@@ -197,7 +248,7 @@ mod tests {
 
     #[test]
     fn only_history_access_and_pause_errors_stop_sync() {
-        let stops: Vec<_> = ALL.into_iter().map(terminal).collect();
+        let stops: Vec<_> = ALL.iter().map(|kind| terminal(kind.as_ref())).collect();
         assert_eq!(
             stops,
             [
@@ -230,17 +281,6 @@ mod tests {
                 Stop(super::Stop::Paused),
                 Ignore,
                 Surface
-            ]
-        );
-        assert_eq!(
-            responses(report_sync),
-            [
-                Surface,
-                Surface,
-                Surface,
-                Stop(super::Stop::Paused),
-                Ignore,
-                Ignore
             ]
         );
         assert_eq!(

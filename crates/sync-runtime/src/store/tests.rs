@@ -219,7 +219,7 @@ fn commits_push_writes_only_when_every_snapshot_is_unchanged() {
     let current = ask(&store, json!({"state": "a"}));
     let plan = Plan::new(serde_json::from_value(commit(&current)).unwrap());
     let writes = plan
-        .decide(vec![vec![store.get("a").unwrap()]], vec![])
+        .decide(vec![vec![store.get("a").unwrap()], vec![]], vec![])
         .unwrap()
         .unwrap();
     assert_eq!(writes.blobs, [0]);
@@ -362,4 +362,40 @@ fn rejects_rows_that_do_not_match_the_reads() {
     assert!(plan.decide(vec![], vec![]).is_err());
     let query: Query = serde_json::from_value(json!("remotes")).unwrap();
     assert!(query.answer(vec![]).is_err());
+}
+
+#[test]
+fn unchanged_remote_paths_need_no_owner_lookup_but_restores_do() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "note.md", 1)})).unwrap();
+    let mut expected = ask(&store, json!({"state": "a"}));
+    let mut next = expected.clone();
+    next["remote"] = remote("a", "note.md", 2);
+    let reads = |expected: &Value| {
+        let op = json!({"commitPush": [{"expected": expected, "next": next, "blob": false}]});
+        Plan::new(serde_json::from_value(op).unwrap())
+            .reads()
+            .entries
+    };
+    assert_eq!(reads(&expected), [Lookup::Id("a".into())]);
+    expected["remote"]["deleted"] = json!(true);
+    assert_eq!(
+        reads(&expected),
+        [Lookup::Id("a".into()), Lookup::RemotePath("note.md".into())]
+    );
+}
+
+#[test]
+fn acknowledgement_cannot_evict_an_unrelated_live_path_owner() {
+    let store = Memory::default();
+    apply(&store, json!({"applyRemote": remote("a", "note.md", 1)})).unwrap();
+    apply(&store, json!({"applyLocal": local("a", "note.md")})).unwrap();
+    apply(&store, json!({"markDirty": {"mutation": mutation("a")}})).unwrap();
+    apply(&store, json!({"applyLocal": local("b", "other.md")})).unwrap();
+    let before = ask(&store, json!({"states":["a","b"]}));
+    let mut next = before[1].clone();
+    next["remote"] = remote("b", "note.md", 1);
+    let op = json!({"commitPush":[{"expected":before[1],"next":next,"blob":false}]});
+    assert!(apply(&store, op).unwrap_err().contains("ConstraintError"));
+    assert_eq!(ask(&store, json!({"states":["a","b"]})), before);
 }

@@ -122,7 +122,6 @@ async fn batches<D: Driver>(
 }
 
 pub trait Runtime: Driver {
-    fn priority(&self, error: &Self::Error) -> Result<Option<Vec<String>>, Self::Error>;
     fn retry(&self, retry: Retry) -> Result<(), Self::Error>;
 }
 
@@ -148,15 +147,15 @@ pub fn drain<D: Runtime>(
                 if !current() {
                     return Ok(());
                 }
-                if let Some(stop) = errors::terminal(kind) {
-                    return errors::stop_for(io, &error, stop);
+                match errors::sync_failure(kind) {
+                    errors::SyncFailure::Stop(stop) => return errors::stop_for(io, &error, stop),
+                    errors::SyncFailure::Retry { priority, surface } => {
+                        schedule.borrow_mut().requeue(priority);
+                        if surface {
+                            io.surface(&error)?;
+                        }
+                    }
                 }
-                let priority = io.priority(&error)?;
-                if !current() {
-                    return Ok(());
-                }
-                schedule.borrow_mut().requeue(priority);
-                errors::respond(io, &error, errors::report_sync(kind))?;
                 false
             }
         };

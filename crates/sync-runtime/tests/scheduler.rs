@@ -230,8 +230,8 @@ mod driver {
         }
     }
     impl FailureHost<&'static str> for Host {
-        fn classify(&self, _: &&'static str) -> Result<Option<Kind>> {
-            Ok(None)
+        fn classify(&self, error: &&'static str) -> Result<Option<Kind>> {
+            Ok((*error == "dependency").then(|| Kind::Dependencies(vec!["owner".into()])))
         }
         fn stop_active(&self) -> Result<bool> {
             self.ops.stop_sync(self);
@@ -324,9 +324,6 @@ mod driver {
         }
     }
     impl Runtime for Host {
-        fn priority(&self, error: &&'static str) -> Result<Option<Vec<String>>> {
-            Ok((*error == "dependency").then(|| vec!["owner".into()]))
-        }
         fn retry(&self, retry: Retry) -> Result<()> {
             self.retries
                 .borrow_mut()

@@ -647,3 +647,59 @@ fn older_targeted_snapshot_stops_the_session_without_losing_the_rejected_edit() 
         assert_eq!(b.disk().text(PATH).as_deref(), Some("local"));
     });
 }
+
+#[test]
+fn stale_delete_waits_for_the_new_path_owner_to_publish() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        let path = ".obsidian/app.json";
+        let previous = ".obsidian/snippets/owner.css";
+        for device in [&a, &b] {
+            device.select(selection::DeviceRules::WithConfig);
+        }
+        a.publish(path, "base").await;
+        a.publish(previous, "owner").await;
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let old = b.entry_id(path).await;
+        let owner = b.entry_id(previous).await;
+        b.remove(path).await;
+        a.publish(path, "remote").await;
+        // The ordinary pull is caught up but the delete still has an older base.
+        b.vault.cursor.set(a.cursor());
+        b.start_connected().await.unwrap();
+        b.vault.targeted.close();
+        let mut push = Box::pin(b.engine.core.push_due(&b));
+        assert!(push.as_mut().now_or_never().is_none());
+        b.disk().writer.files.borrow_mut().remove(previous);
+        b.disk().put(path, "owner");
+        b.notify(
+            path,
+            crate::local::events::Change::Rename {
+                old_path: previous.into(),
+                from_included: true,
+                has_file: true,
+            },
+        )
+        .await;
+        assert_eq!(b.entry_id(path).await, owner);
+        let deletion = b.disk().state(&old)["dirty"].clone();
+        let renamed = b.disk().state(&owner)["dirty"].clone();
+        b.vault.targeted.open();
+        push.await.unwrap();
+        assert_eq!(
+            b.live.errors.take(),
+            [b.vault.waiting(std::slice::from_ref(&owner))]
+        );
+        assert_eq!(b.disk().state(&old)["dirty"], deletion);
+        assert_eq!(b.disk().state(&owner)["dirty"], renamed);
+        b.retry_after(1000.).await;
+        assert!(b.vault.mutations().await.unwrap().is_empty());
+        assert_eq!(b.disk().text(path).as_deref(), Some("owner"));
+        assert_eq!(b.entry_id(path).await, owner);
+        assert_eq!(b.disk().state(&owner)["remote"]["revision"], 2);
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.entry_id(path).await, owner);
+        assert_eq!(a.disk().text(path).as_deref(), Some("owner"));
+        assert!(a.disk().text(previous).is_none());
+    });
+}

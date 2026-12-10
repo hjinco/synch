@@ -1,6 +1,5 @@
 use crate::{
     connection::{Io, Socket, start},
-    local::decode,
     operations::{Engine, SyncRuntime},
 };
 use js_sys::Promise;
@@ -30,8 +29,6 @@ extern "C" {
     fn retry_max(this: &Io) -> Option<f64>;
     #[wasm_bindgen(method)]
     fn stale(this: &Io) -> JsValue;
-    #[wasm_bindgen(method, catch)]
-    fn priority(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
 }
 
 #[derive(Clone)]
@@ -231,9 +228,6 @@ impl Driver for Run {
     }
 }
 impl scheduler::Runtime for Run {
-    fn priority(&self, error: &JsValue) -> Result<Option<Vec<String>>, JsValue> {
-        decode(self.io.priority(error)?)
-    }
     fn retry(&self, retry: scheduler::Retry) -> Result<(), JsValue> {
         self.publish(Notice::RetryScheduled(retry))
     }

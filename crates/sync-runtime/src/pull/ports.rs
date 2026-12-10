@@ -42,29 +42,31 @@ pub trait Listing: Store {
     fn managed(&self, path: &str) -> Result<bool, Self::Error>;
     async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
 }
+/// A stale plan needs a fresh snapshot. A file race also needs the observed
+/// paths recorded as local edits after the application releases its locks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalFailure {
+    Other,
+    Stale,
+    FilesChanged,
+}
+
 pub trait Workspace: Listing {
     async fn pending_metadata(&self, pending: &Pending) -> Result<Metadata, Self::Error>;
     async fn exists(&self, path: &str) -> Result<bool, Self::Error>;
     /// The host's local time, for naming conflict copies.
     fn local_time(&self) -> Result<crate::rules::LocalTime, Self::Error>;
-    async fn record_changed(
-        &self,
-        state: &Coordinator,
-        slot: usize,
-        error: &Self::Error,
-    ) -> Result<(), Self::Error>;
-    fn retry(&self, error: &Self::Error) -> bool;
+    fn local_failure(&self, error: &Self::Error) -> LocalFailure;
+    fn changed_paths(&self, error: &Self::Error) -> Result<Vec<String>, Self::Error>;
     fn stale(&self) -> Self::Error;
     async fn estimate(&self, sizes: &[u64], paths: &[String]) -> Result<f64, Self::Error>;
     async fn reserve(&self, slot: usize, bytes: f64) -> Result<(), Self::Error>;
     fn release(&self, slot: usize);
     async fn hash(&self, slot: usize, path: &str) -> Result<Option<String>, Self::Error>;
-    async fn record(
+    fn local_events(
         &self,
-        state: &Coordinator,
-        slot: usize,
-        paths: &[String],
-    ) -> Result<(), Self::Error>;
+    ) -> Result<impl crate::local::events::Events<Error = Self::Error>, Self::Error>;
+    fn local_queued(&self) -> Result<(), Self::Error>;
     async fn content(&self, slot: usize, request: &Download<'_>) -> Result<(), Self::Error>;
     async fn merge(
         &self,
@@ -75,7 +77,6 @@ pub trait Workspace: Listing {
     ) -> Result<Option<Merge>, Self::Error>;
     fn policy(&self) -> Result<String, Self::Error>;
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
-    fn files_changed(&self, error: &Self::Error) -> bool;
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
     async fn apply(
         &self,

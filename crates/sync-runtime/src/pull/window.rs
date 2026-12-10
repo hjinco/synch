@@ -14,7 +14,7 @@ impl<I: Workspace> coordinator::Store for Owners<'_, I> {
         self.0.stale()
     }
     fn changed(&self, error: &Self::Error) -> bool {
-        self.0.retry(error)
+        self.0.local_failure(error) != LocalFailure::Other
     }
 }
 use super::{selection::Selection, service::Work, *};
@@ -40,6 +40,25 @@ struct Ready<'a, I: Workspace> {
 }
 
 impl<I: Workspace> PullService<'_, I> {
+    // Hash only after observe_pull acquires the path lock. A notification
+    // can enqueue another edit, so release the lock before calling the host.
+    pub(super) async fn record_edits(&self, slot: usize, paths: &[String]) -> Result<(), I::Error> {
+        for path in paths {
+            let queued = crate::local::events::observe_pull(
+                self.coordinator.clone(),
+                Owners(self.io),
+                self.io.local_events()?,
+                path.clone(),
+                self.io.hash(slot, path),
+            )
+            .await?;
+            if queued {
+                self.io.local_queued()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn window(
         &self,
         selection: &mut Selection,
@@ -80,7 +99,9 @@ impl<I: Workspace> PullService<'_, I> {
                         deferred = rest;
                         break;
                     }
-                    Err(e) if attempt < 2 && io.retry(&e) => continue,
+                    Err(e) if attempt < 2 && io.local_failure(&e) != LocalFailure::Other => {
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 }
             }
@@ -129,7 +150,7 @@ impl<I: Workspace> PullService<'_, I> {
             Ok(a) => a,
             Err(e) => {
                 // A local edit invalidates preparation and triggers replanning.
-                if !io.files_changed(&e) {
+                if io.local_failure(&e) != LocalFailure::FilesChanged {
                     for file in &files {
                         io.failed(file, "prepare_failed")?;
                     }
@@ -229,10 +250,11 @@ impl<I: Workspace> PullService<'_, I> {
                 let result = self.io.apply(slot, application).await;
                 // Recording a concurrent local edit takes the same path lock.
                 drop(guard);
-                if let Err(error) = &result {
-                    self.io
-                        .record_changed(&self.coordinator, slot, error)
-                        .await?;
+                if let Err(error) = &result
+                    && self.io.local_failure(error) == LocalFailure::FilesChanged
+                {
+                    let paths = self.io.changed_paths(error)?;
+                    self.record_edits(slot, &paths).await?;
                 }
                 result
             });

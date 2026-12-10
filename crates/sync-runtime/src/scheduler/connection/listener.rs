@@ -69,7 +69,7 @@ impl<H: ListenerHost> Listener<H> {
             if self.active().is_none() {
                 return Ok(());
             }
-            if let Some(stop) = errors::terminal(kind) {
+            if let Some(stop) = errors::terminal(kind.as_ref()) {
                 return errors::stop_for(run, error, stop);
             }
         }

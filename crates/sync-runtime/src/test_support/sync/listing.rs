@@ -589,7 +589,8 @@ fn pending_owner_is_requeued_before_any_writes() {
     ]);
     v.disk.seed("owner", "a.md", 1, None);
     v.disk.edit("owner", "a.md", "local", 1);
-    assert_eq!(v.recover_ids(&["a"]).unwrap_err(), "owner");
+    let error = v.recover_ids(&["a"]).unwrap_err();
+    assert_eq!(error, v.waiting(&["owner".into()]));
     assert!(v.applied.borrow().is_empty());
     assert!(v.downloads.borrow().is_empty());
 }

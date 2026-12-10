@@ -82,6 +82,29 @@ export function testSyncStore(open: () => SyncStore | Promise<SyncStore>) {
       expect(await store.getDirtyEntryMutation(file.entryId)).toBeNull();
     });
 
+    it("transfers a remote path atomically without losing the former owner's pending move", async () => {
+      const store = await open();
+      await applyRemoteState(store, remote);
+      await applyLocalState(store, { ...local, path: "moved.md" });
+      await queueMutation(store, { ...file, path: "moved.md", mutationId: "move", baseRevision: 1 });
+      const former = await getEntryStateById(store, file.entryId);
+      const replacement = { ...local, entryId: "replacement" };
+      await applyLocalState(store, replacement);
+      const [expected] = await readPushEntries(store, [replacement.entryId]);
+      if (!expected) throw new Error("Expected replacement");
+      const nextRemote = { ...remote, entryId: replacement.entryId };
+      const next = { ...expected, remote: nextRemote, base: nextRemote };
+      const before = await store.countSyncProgress();
+      expect(await commitPushEntries(store, [{ expected: null, next, blob: null }])).toBe(false);
+      expect(await getRemoteStateByPath(store, file.path)).toEqual(remote);
+      expect(await store.countSyncProgress()).toEqual(before);
+      expect(await commitPushEntries(store, [{ expected, next, blob: null }])).toBe(true);
+      expect(await getRemoteStateByPath(store, file.path)).toEqual(nextRemote);
+      expect(await getEntryStateById(store, file.entryId)).toEqual({
+        ...former, remote: { ...remote, path: null },
+      });
+    });
+
     it("rejects the entire batch if a local edit changes after the snapshot", async () => {
       const store = await open();
       await applyLocalState(store, local);

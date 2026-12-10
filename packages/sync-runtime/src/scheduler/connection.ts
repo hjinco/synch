@@ -33,6 +33,7 @@ export function socketIO(
         unavailable: isRemoteVaultUnavailableError(error),
         connection: error instanceof SyncRealtimeConnectionError,
         rules: error instanceof DeviceFileRulesChangedError,
+        dependencies: error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
       };
     },
     storage: (status: SyncStorageStatus | null) => deps.setStorageStatus(status),
@@ -48,6 +49,5 @@ export function socketIO(
     },
     stale: () => new SyncRealtimeError("stale_revision",
       "Sync could not reconcile an outdated file revision. Local changes are preserved; retrying with backoff."),
-    priority: (error: unknown) => error instanceof RecoveryPendingDependenciesError ? error.entryIds : undefined,
   };
 }

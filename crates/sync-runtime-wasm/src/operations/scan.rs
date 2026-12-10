@@ -17,8 +17,6 @@ extern "C" {
     fn workers(this: &Scan) -> Option<f64>;
     #[wasm_bindgen(method, catch)]
     async fn list(this: &Scan) -> Result<crate::local::Listing, JsValue>;
-    #[wasm_bindgen(method, js_name=retry)]
-    fn stale(this: &Scan, error: &JsValue) -> bool;
     #[wasm_bindgen(method, catch)]
     pub(super) fn deleted(this: &Scan, paths: Vec<String>) -> Result<(), JsValue>;
 }
@@ -58,7 +56,7 @@ impl Scan {
                         policy: policy.clone(),
                     }))
                 },
-                |error| self.stale(error),
+                |error| runtime.io.is_stale_local(error),
             )
             .await
     }

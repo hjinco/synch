@@ -137,7 +137,9 @@ impl FailureHost<String> for Device {
             "history" | "behind" => Ok(Some(Kind::History)),
             "closed" => Ok(Some(Kind::Connection)),
             "paused" => Ok(Some(Kind::Paused)),
-            _ => Err(error.clone()),
+            _ => serde_json::from_str::<Waiting>(error)
+                .map(|waiting| Some(Kind::Dependencies(waiting.dependencies)))
+                .map_err(|_| error.clone()),
         }
     }
     fn stop_active(&self) -> Result<bool> {
@@ -195,9 +197,6 @@ impl scheduler::Driver for Device {
     }
 }
 impl scheduler::Runtime for Device {
-    fn priority(&self, _: &String) -> Result<Option<Vec<String>>> {
-        Ok(None)
-    }
     fn retry(&self, retry: scheduler::Retry) -> Result<()> {
         assert_eq!(self.timers().delay(Timer::SyncRetry), Some(retry.delay_ms));
         Ok(())

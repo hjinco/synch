@@ -167,9 +167,6 @@ impl Driver for Host {
     }
 }
 impl Runtime for Host {
-    fn priority(&self, _: &&'static str) -> Result<Option<Vec<String>>> {
-        Ok(None)
-    }
     fn retry(&self, retry: Retry) -> Result {
         self.retries
             .borrow_mut()

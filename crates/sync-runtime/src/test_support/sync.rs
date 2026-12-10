@@ -34,11 +34,18 @@ const TEST_TIME: crate::rules::LocalTime = crate::rules::LocalTime {
 
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Waiting {
+    dependencies: Vec<String>,
+}
+
 #[derive(Default)]
 struct Vault {
+    queued_edits: Cell<usize>,
     remote: Option<std::rc::Rc<roundtrip::Remote>>,
     pages: RefCell<VecDeque<Result<Page>>>,
     requests: RefCell<Vec<Value>>,
+    targeted: Gate,
     cursor: Cell<u64>,
     checkpoints: RefCell<Vec<u64>>,
     progress: RefCell<Vec<(bool, usize, usize)>>,
@@ -291,6 +298,9 @@ impl Listing for Vault {
     }
     async fn list(&self, r: &Request) -> Result<Page> {
         self.requests.borrow_mut().push(json!(r));
+        if r.entry_ids.is_some() {
+            self.targeted.wait().await;
+        }
         if let Some(remote) = &self.remote {
             return Ok(remote.list(r));
         }
@@ -343,7 +353,12 @@ impl Listing for Vault {
         "behind".into()
     }
     fn waiting(&self, ids: &[String]) -> String {
-        ids.join(",")
+        // The in-memory host uses String errors. Preserve the exact dependency
+        // list, including IDs that contain commas, for the scheduler.
+        serde_json::to_string(&Waiting {
+            dependencies: ids.to_vec(),
+        })
+        .unwrap()
     }
     fn check(&self) -> Result<()> {
         Ok(())
@@ -404,17 +419,17 @@ impl Workspace for Vault {
     fn local_time(&self) -> Result<crate::rules::LocalTime> {
         Ok(TEST_TIME)
     }
-    async fn record_changed(
-        &self,
-        state: &crate::coordinator::Coordinator,
-        slot: usize,
-        _: &String,
-    ) -> Result<()> {
-        let paths = self.disk.changed_paths.take();
-        self.record(state, slot, &paths).await
+    fn local_failure(&self, error: &String) -> LocalFailure {
+        if error != "stale" {
+            LocalFailure::Other
+        } else if self.disk.changed_paths.borrow().is_empty() {
+            LocalFailure::Stale
+        } else {
+            LocalFailure::FilesChanged
+        }
     }
-    fn retry(&self, e: &String) -> bool {
-        e == "stale"
+    fn changed_paths(&self, _: &String) -> Result<Vec<String>> {
+        Ok(self.disk.changed_paths.take())
     }
     fn stale(&self) -> String {
         "stale".into()
@@ -443,22 +458,11 @@ impl Workspace for Vault {
     async fn hash(&self, _: usize, path: &str) -> Result<Option<String>> {
         self.disk.hash(path).await
     }
-    async fn record(
-        &self,
-        state: &crate::coordinator::Coordinator,
-        slot: usize,
-        paths: &[String],
-    ) -> Result<()> {
-        for path in paths {
-            crate::local::events::observe_pull(
-                state.clone(),
-                Owners(self),
-                &self.disk,
-                path.clone(),
-                self.hash(slot, path),
-            )
-            .await?;
-        }
+    fn local_events(&self) -> Result<impl crate::local::events::Events<Error = String>> {
+        Ok(&self.disk)
+    }
+    fn local_queued(&self) -> Result<()> {
+        self.queued_edits.set(self.queued_edits.get() + 1);
         Ok(())
     }
     async fn content(&self, slot: usize, r: &Download<'_>) -> Result<()> {
@@ -518,9 +522,6 @@ impl Workspace for Vault {
     async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
         self.disk.copy(from, to);
         Ok(())
-    }
-    fn files_changed(&self, error: &String) -> bool {
-        error == "stale" && !self.disk.changed_paths.borrow().is_empty()
     }
     fn failed(&self, _: &FileEvent, _: &str) -> Result<()> {
         Ok(())

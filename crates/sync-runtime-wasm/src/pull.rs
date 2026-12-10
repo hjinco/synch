@@ -8,7 +8,6 @@ use std::cell::OnceCell;
 use crate::connection::Socket;
 use js_sys::{Error, JSON};
 use serde::{Serialize, de::DeserializeOwned};
-use sync_runtime::coordinator::Coordinator;
 use sync_runtime::pull::*;
 use sync_runtime::store::Query;
 use wasm_bindgen::prelude::*;
@@ -69,8 +68,6 @@ extern "C" {
     fn rollback(this: &Host, event: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name=changedPaths)]
     fn changed_paths(this: &Host, error: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(method)]
-    fn retry(this: &Host, error: &JsValue) -> bool;
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -358,46 +355,30 @@ impl Workspace for Io {
     ) -> Result<Option<Merge>, JsValue> {
         self.payloads()?.merge(slot, id, pending, base).await
     }
-    async fn record(
+    fn local_events(
         &self,
-        state: &Coordinator,
-        slot: usize,
-        paths: &[String],
-    ) -> Result<(), JsValue> {
-        for path in paths {
-            let owners = self.policy.host.io.owners(&self.store);
-            let io = crate::local::Io::with_cipher(
-                self.session.host.clone().into(),
-                self.store.clone().into(),
-                self.cipher()?,
-                &self.policy.host.budget,
-            );
-            let hash = self.payloads()?.hash(slot, path);
-            if sync_runtime::local::events::observe_pull(
-                state.clone(),
-                owners,
-                io,
-                path.clone(),
-                hash,
-            )
-            .await?
-            {
-                self.policy.host.notify_local()?;
-            }
+    ) -> Result<impl sync_runtime::local::events::Events<Error = JsValue>, JsValue> {
+        Ok(crate::local::Io::with_cipher(
+            self.session.host.clone().into(),
+            self.store.clone().into(),
+            self.cipher()?,
+            &self.policy.host.budget,
+        ))
+    }
+    fn local_queued(&self) -> Result<(), JsValue> {
+        self.policy.host.notify_local()
+    }
+    fn local_failure(&self, error: &JsValue) -> LocalFailure {
+        if crate::recovery::RecoveryHost::is_changed(self.session.host.as_ref(), error) {
+            LocalFailure::FilesChanged
+        } else if self.policy.host.io.is_stale_local(error) {
+            LocalFailure::Stale
+        } else {
+            LocalFailure::Other
         }
-        Ok(())
     }
-    async fn record_changed(
-        &self,
-        state: &Coordinator,
-        slot: usize,
-        error: &JsValue,
-    ) -> Result<(), JsValue> {
-        let paths: Vec<String> = decode(self.session.host.changed_paths(error)?)?;
-        self.record(state, slot, &paths).await
-    }
-    fn retry(&self, error: &JsValue) -> bool {
-        self.session.host.retry(error)
+    fn changed_paths(&self, error: &JsValue) -> Result<Vec<String>, JsValue> {
+        decode(self.session.host.changed_paths(error)?)
     }
     fn stale(&self) -> JsValue {
         self.session.host.stale()
@@ -409,9 +390,6 @@ impl Workspace for Io {
     }
     fn policy(&self) -> Result<String, JsValue> {
         self.session.host.policy()
-    }
-    fn files_changed(&self, error: &JsValue) -> bool {
-        crate::recovery::RecoveryHost::is_changed(self.session.host.as_ref(), error)
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
         crate::platform::Primitives::download_log(self.session.host.as_ref()).event(

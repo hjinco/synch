@@ -56,6 +56,20 @@ pub struct PushWrite {
     pub blob: bool,
 }
 
+impl PushWrite {
+    // The expected snapshot is checked inside the transaction. An unchanged
+    // live path already belongs to this entry and needs no additional lookup.
+    fn claimed_path(&self) -> Option<&str> {
+        let remote = self.next.remote.as_ref()?;
+        let path = remote
+            .path
+            .as_deref()
+            .filter(|p| !remote.deleted && !p.is_empty())?;
+        let previous = &self.expected["remote"];
+        (previous["deleted"] != false || previous["path"] != path).then_some(path)
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Deferred {
@@ -160,6 +174,33 @@ impl Draft {
         });
     }
 
+    // A rename or restore can be acknowledged before the former owner's
+    // pending move or delete. Release only its remote index claim. Its base,
+    // revision and queued mutation are still needed for targeted recovery.
+    fn release_displaced_paths(&mut self, writes: &[PushWrite]) {
+        for (id, previous) in &self.before {
+            let Some(record) = previous else { continue };
+            let Some(path) = record.remote_path_key.as_deref() else {
+                continue;
+            };
+            if !record.dirty
+                || !record.local_known
+                || record.local_path_key.as_deref() == Some(path)
+            {
+                continue;
+            }
+            // A batch can swap paths. Never replace an accepted row with its old snapshot.
+            if writes.iter().any(|w| w.next.entry_id == *id)
+                || !writes.iter().any(|w| w.claimed_path() == Some(path))
+            {
+                continue;
+            }
+            let mut displaced = record.clone();
+            displaced.remote_path = None;
+            self.after.insert(id.clone(), Some(displaced.normalized()));
+        }
+    }
+
     /// Releases each unique path a write claims from an earlier owner first.
     fn finish(self, blobs: Vec<usize>) -> Writes {
         let Self {
@@ -237,7 +278,14 @@ impl Plan {
         let id = |id: &str| Lookup::Id(id.to_owned());
         match &self.0 {
             Op::Reconcile(updates) => updates.iter().for_each(|u| entry(id(&u.entry_id))),
-            Op::CommitPush(writes) => writes.iter().for_each(|w| entry(id(&w.next.entry_id))),
+            Op::CommitPush(writes) => {
+                for write in writes {
+                    entry(id(&write.next.entry_id));
+                    if let Some(path) = write.claimed_path() {
+                        entry(Lookup::RemotePath(path.to_owned()));
+                    }
+                }
+            }
             Op::Defer(files) => files.iter().for_each(|f| entry(id(&f.entry_id))),
             Op::Ensure(entry_id)
             | Op::ClearRemote(entry_id)
@@ -367,6 +415,7 @@ impl Plan {
                         blobs.push(index);
                     }
                 }
+                draft.release_displaced_paths(writes);
             }
             Op::Ensure(id) => {
                 if draft.get(id).is_none() {

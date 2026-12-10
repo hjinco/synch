@@ -32,7 +32,7 @@ extern "C" {
     #[wasm_bindgen(method, js_name=staleLocal)]
     fn stale_local(this: &Host) -> JsValue;
     #[wasm_bindgen(method, js_name=isStaleLocal)]
-    fn is_stale_local(this: &Host, error: &JsValue) -> bool;
+    pub(crate) fn is_stale_local(this: &Host, error: &JsValue) -> bool;
 }
 
 pub(crate) struct Owners {

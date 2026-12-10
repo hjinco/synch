@@ -216,7 +216,7 @@ impl<S: Socket> Connections<S> {
             if !ops.schedule.borrow().is_current(run) {
                 return Ok(());
             }
-            if let Some(stop) = errors::terminal(kind) {
+            if let Some(stop) = errors::terminal(kind.as_ref()) {
                 return errors::stop_for(io, &error, stop);
             }
             errors::respond(io, &error, errors::report(kind))?;

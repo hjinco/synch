@@ -667,6 +667,7 @@ fn continuous_edits_exhaust_replanning_without_checkpointing_or_losing_the_last_
     assert!(v.checkpoints.borrow().is_empty());
     assert_eq!(v.disk.writer.files.borrow().len(), 1);
     assert_eq!(v.disk.text(SHARED).as_deref(), Some("three"));
+    assert_eq!(v.queued_edits.get(), 3);
     let row = v.disk.state("a");
     assert_eq!(row["remote"]["revision"], 2);
     assert_eq!(row["dirty"]["hash"], disk::hash(b"three"));
