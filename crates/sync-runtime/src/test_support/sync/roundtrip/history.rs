@@ -45,10 +45,7 @@ impl<'a> h::Sessions for &'a Device {
         work: impl AsyncFnOnce(Self::Session) -> Result<T>,
     ) -> Result<T> {
         let socket = replica::Server::at_cursor(self.remote.cursor.get());
-        self.engine
-            .with_session(*self, Some(self.history_session(&socket)), async |_| {
-                Box::pin(work(*self)).await
-            })
+        self.with_history(&socket, async |_| Box::pin(work(*self)).await)
             .await
     }
 }

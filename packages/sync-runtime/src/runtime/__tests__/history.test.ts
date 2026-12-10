@@ -373,27 +373,6 @@ describe("Version history", () => {
 });
 
 describe("History sessions", () => {
-  function setup(store: SyncStore) {
-    const sessions: SyncRealtimeSession[] = [];
-    const opening = vi.fn(async () => {});
-    const read = vi.fn(async (_session: SyncRealtimeSession) => {});
-    const runtime = createService(store, {
-      async open() {
-        await opening();
-        const session = testSession({
-          close: vi.fn(),
-          async listDeletedEntries() {
-            await read(session);
-            return { entries: [], hasMore: false, nextBefore: null };
-          },
-        });
-        sessions.push(session);
-        return session;
-      },
-    });
-    return { runtime, sessions, opening, read, list: () => runtime.listDeletedEntries(null, 25) };
-  }
-
   it("rejects restores after disposal before scanning or opening a session", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const list = vi.spyOn(vault, "listFiles");
@@ -405,39 +384,26 @@ describe("History sessions", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("closes a history socket that arrives after cancellation exactly once", async ({ store }) => {
-    const { runtime, sessions, opening, read, list } = setup(store);
-    const finish = createDeferred();
-    opening.mockImplementationOnce(() => finish.promise);
-    const request = list();
-    await vi.waitFor(() => expect(opening).toHaveBeenCalledOnce());
-    runtime.stopAutoSync();
-    finish.resolve();
-    await expect(request).rejects.toThrow("Sync session was stopped.");
-    expect(read).not.toHaveBeenCalled();
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-  });
-
-  it("cancels queued history before admitting a new connection", async ({ store }) => {
-    const { runtime, sessions, read, list } = setup(store);
+  it("rejects a pending history promise when stop closes the transport", async ({ store }) => {
+    const started = createDeferred();
     const release = createDeferred();
-    read.mockImplementationOnce(() => release.promise);
-    const first = list();
-    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-    const queued = list();
-    const canceled = [
-      expect(first).rejects.toThrow("websocket closed"),
-      expect(queued).rejects.toThrow("Sync session was stopped."),
-    ];
+    const close = vi.fn();
+    const session = testSession({
+      close,
+      async listDeletedEntries() {
+        started.resolve();
+        await release.promise;
+        return { entries: [], hasMore: false, nextBefore: null };
+      },
+    });
+    const runtime = createService(store, { session });
+    const rejected = expect(runtime.listDeletedEntries(null, 25)).rejects.toThrow("websocket closed");
+    await started.promise;
     runtime.stopAutoSync();
-    expect(sessions[0].close).toHaveBeenCalledOnce();
-    const next = list();
+    expect(close).toHaveBeenCalledOnce();
     release.resolve();
-    await Promise.all([...canceled, next]);
-    expect(sessions).toHaveLength(2);
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(read).toHaveBeenLastCalledWith(sessions[1]);
-    expect(sessions[0].close).toHaveBeenCalledOnce();
+    await rejected;
+    expect(close).toHaveBeenCalledOnce();
   });
 });
 

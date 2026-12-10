@@ -4,7 +4,10 @@ use crate::{
     pull::{Options, PullService, Workspace},
     scheduler::{
         self, Tick, Timer,
-        connection::{Connections, Host, Isolated, Socket, check_session, isolated},
+        connection::{
+            Abort, Connections, Host, Isolated, Lifetime, Lifetimes, Socket, check_session,
+            isolated,
+        },
         lifecycle::ReadOnly,
     },
 };
@@ -32,8 +35,8 @@ pub trait Replica<T>: Isolated {
 pub trait SessionHost<S: Socket>:
     Host<Socket = S, Error = S::Error> + scheduler::Runtime<Error = S::Error, Session = S>
 {
-    fn cancel_history(&self);
-    fn cancel_replica(&self);
+    type Abort: Abort;
+    fn lifetimes(&self) -> &Lifetimes<S, Self::Abort>;
 }
 
 /// Capture the store and its coordinator together before any host call can
@@ -236,21 +239,61 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             .await
     }
 
-    pub async fn with_session<I: Isolated<Socket = S, Error = S::Error>, TOut>(
+    /// A paused read keeps its place and cancellation lifetime even if auto
+    /// sync starts before it reaches the front of the socket queue.
+    pub async fn with_history<H: SessionHost<S>, I: Isolated<Socket = S, Error = S::Error>, O>(
         &self,
-        host: &impl SessionHost<S>,
-        history: Option<I>,
-        work: impl AsyncFnOnce(S) -> Result<TOut, S::Error>,
-    ) -> Result<TOut, S::Error> {
+        host: &H,
+        open: impl FnOnce(Rc<Lifetime<S, H::Abort>>) -> I,
+        work: impl AsyncFnOnce(S) -> Result<O, S::Error>,
+    ) -> Result<O, S::Error> {
         self.core
-            .track_session(self.links.with_session(&self.core, host, history, work))
+            .track_session(async {
+                let store = self.core.watch_store();
+                let shared = self
+                    .core
+                    .schedule
+                    .borrow()
+                    .shared_session()
+                    .map_err(H::invalid)?;
+                if !shared {
+                    let io = open(host.lifetimes().history());
+                    return self
+                        .core
+                        .sockets
+                        .submit(move || async move { isolated(&io, &store, false, work).await })
+                        .await;
+                }
+                let socket = self.links.shared_socket(&self.core, host).await?;
+                store
+                    .during(
+                        || H::invalid(crate::operations::SESSION_STORE_CHANGED),
+                        async || work(socket).await,
+                    )
+                    .await
+            })
+            .await
+    }
+
+    /// Detach needs the live connection even when sync was paused. Cancel
+    /// isolated history first so its socket can yield the device queue.
+    pub async fn detach_remote<H: SessionHost<S>>(
+        &self,
+        host: &H,
+        send: impl AsyncFnOnce(S) -> Result<(), S::Error>,
+    ) -> Result<(), S::Error> {
+        self.core
+            .track_session(async {
+                host.lifetimes().cancel_history();
+                send(self.links.shared_socket(&self.core, host).await?).await
+            })
             .await
     }
 
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
         self.core.stop_sync(host);
         if all {
-            host.cancel_history();
+            host.lifetimes().cancel_history();
         }
         self.links.stop(host)
     }
@@ -279,7 +322,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
                 // Admission is closed before any rejection or socket callback
                 // can reenter. Cancel sockets immediately, even with active I/O.
                 let drained = transfers.close();
-                host.cancel_replica();
+                host.lifetimes().cancel_replica();
                 let stopped = runtime.stop(&host, true);
                 async move {
                     drained.await;

@@ -164,7 +164,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Paged download recovery, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs, partial batch acceptance and edits during retries | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
-| Queued history, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
+| Queued history, remote detach, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
 | File events during scans and flushes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |
 | Connection setup, reconnects, polling and in-flight uploads | [Scheduler sessions](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/sessions.rs) |

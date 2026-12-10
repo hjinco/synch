@@ -101,6 +101,19 @@ impl<S: Socket> Connections<S> {
         self.epoch.get() == epoch && ops.schedule.borrow().is_current(run)
     }
 
+    pub(crate) async fn shared_socket<H: Host<Socket = S, Error = S::Error>>(
+        &self,
+        ops: &Operations,
+        io: &H,
+    ) -> Result<S, S::Error> {
+        ops.schedule.borrow_mut().start().map_err(H::invalid)?;
+        let run = ops.schedule.borrow().status().generation;
+        self.ensure(ops, io).await?;
+        self.session()
+            .filter(|_| ops.schedule.borrow().is_current(run))
+            .ok_or_else(|| H::invalid("Sync realtime session is not connected."))
+    }
+
     pub async fn ensure<H: Host<Socket = S, Error = S::Error>>(
         &self,
         ops: &Operations,

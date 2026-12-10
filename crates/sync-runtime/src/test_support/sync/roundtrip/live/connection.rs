@@ -26,11 +26,9 @@ impl Device {
     }
 }
 impl SessionHost<Socket> for Device {
-    fn cancel_history(&self) {
-        self.live.lifetimes.cancel_history();
-    }
-    fn cancel_replica(&self) {
-        self.live.lifetimes.cancel_replica();
+    type Abort = replica::NoAbort;
+    fn lifetimes(&self) -> &scheduler::connection::Lifetimes<Socket, Self::Abort> {
+        &self.live.lifetimes
     }
 }
 impl Host for Device {

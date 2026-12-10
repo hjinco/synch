@@ -50,8 +50,18 @@ impl Network {
 }
 
 impl Device {
-    pub(super) fn history_session(&self, socket: &Rc<replica::Server>) -> replica::Session {
-        replica::Session::new(&self.engine, socket, self.live.lifetimes.history())
+    pub(super) async fn with_history<O>(
+        &self,
+        socket: &Rc<replica::Server>,
+        work: impl AsyncFnOnce(Rc<replica::Server>) -> Result<O>,
+    ) -> Result<O> {
+        self.engine
+            .with_history(
+                self,
+                |lifetime| replica::Session::new(&self.engine, socket, lifetime),
+                work,
+            )
+            .await
     }
 
     fn replica_session(&self, socket: &Rc<replica::Server>) -> replica::Session {

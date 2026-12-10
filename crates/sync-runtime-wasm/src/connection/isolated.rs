@@ -121,13 +121,13 @@ impl SyncRuntime {
     }
 }
 impl Run {
-    pub(crate) async fn session<T>(
+    pub(crate) async fn with_history<T>(
         &self,
-        history: bool,
         work: impl AsyncFnOnce(Socket) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
-        let history = history.then(|| Session::new(self, self.connections.history()));
-        self.engine.with_session(self, history, work).await
+        self.engine
+            .with_history(self, |lifetime| Session::new(self, lifetime), work)
+            .await
     }
 }
 
@@ -136,14 +136,14 @@ impl SyncRuntime {
     #[wasm_bindgen(js_name=detachLocalVaultFromServer,unchecked_return_type="Promise<void>")]
     pub fn detach_local_vault(&self) -> Promise {
         self.session_promise(async |run| {
-            sync_runtime::SessionHost::cancel_history(&run);
-            run.session(false, async |socket| {
-                socket
-                    .request(SocketRequest::Detach, JsValue::UNDEFINED)
-                    .await
-                    .map(drop)
-            })
-            .await?;
+            run.engine
+                .detach_remote(&run, async |socket| {
+                    socket
+                        .request(SocketRequest::Detach, JsValue::UNDEFINED)
+                        .await
+                        .map(drop)
+                })
+                .await?;
             Ok(JsValue::UNDEFINED)
         })
     }

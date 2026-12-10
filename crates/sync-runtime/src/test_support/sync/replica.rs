@@ -57,7 +57,7 @@ impl Socket for Rc<Server> {
 // Native tests let pending host calls finish even after cancellation. This
 // exercises the runtime checks independently of browser AbortSignal support.
 #[derive(Default)]
-pub(super) struct NoAbort;
+pub(crate) struct NoAbort;
 impl Abort for NoAbort {
     type Signal = ();
     fn signal(&self) {}

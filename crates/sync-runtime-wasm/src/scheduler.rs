@@ -74,11 +74,9 @@ impl Run {
 }
 
 impl sync_runtime::SessionHost<Socket> for Run {
-    fn cancel_history(&self) {
-        self.connections.cancel_history();
-    }
-    fn cancel_replica(&self) {
-        self.connections.cancel_replica();
+    type Abort = crate::connection::AbortController;
+    fn lifetimes(&self) -> &crate::connection::Lifetimes {
+        &self.connections
     }
 }
 

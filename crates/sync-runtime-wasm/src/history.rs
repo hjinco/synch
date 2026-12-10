@@ -132,7 +132,7 @@ impl Sessions for Io {
     ) -> Result<T, JsValue> {
         self.store_watch.check(changed)?;
         self.run
-            .session(true, async |socket| {
+            .with_history(async |socket| {
                 work(Session {
                     run: self.run.clone(),
                     store_watch: self.store_watch.clone(),

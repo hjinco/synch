@@ -213,7 +213,7 @@ fn pull_only_excludes_auto_and_shared_sessions_until_success_or_failure() {
             assert!(a.engine.start(&a).await.unwrap_err().contains("pull-only"));
             let shared = a
                 .engine
-                .with_session(&a, None::<replica::Session>, async |_| Ok(()))
+                .detach_remote(&a, async |_| panic!("detach during pull-only"))
                 .await;
             assert!(shared.unwrap_err().contains("pull-only"));
             assert!(a.engine.pull_only(session()).is_err());

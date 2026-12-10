@@ -15,24 +15,16 @@ fn paused_reads_keep_their_order_across_failure_and_auto_start() {
         let second = replica::Server::at_cursor(0);
         let gate = Gate::default();
         gate.close();
-        let mut read = Box::pin(a.engine.with_session(
-            &a,
-            Some(a.history_session(&first)),
-            async |_| {
-                gate.wait().await;
-                Err::<(), _>("read failed".into())
-            },
-        ));
+        let mut read = Box::pin(a.with_history(&first, async |_| {
+            gate.wait().await;
+            Err::<(), _>("read failed".into())
+        }));
         assert!(read.as_mut().now_or_never().is_none());
-        let mut queued = Box::pin(a.engine.with_session(
-            &a,
-            Some(a.history_session(&second)),
-            async |socket| {
-                assert_eq!(first.closed.get(), 1);
-                assert!(Rc::ptr_eq(&socket, &second));
-                Ok(())
-            },
-        ));
+        let mut queued = Box::pin(a.with_history(&second, async |socket| {
+            assert_eq!(first.closed.get(), 1);
+            assert!(Rc::ptr_eq(&socket, &second));
+            Ok(())
+        }));
         assert!(queued.as_mut().now_or_never().is_none());
         let mut start = Box::pin(a.engine.start(&a));
         assert!(start.as_mut().now_or_never().is_none());
@@ -44,13 +36,12 @@ fn paused_reads_keep_their_order_across_failure_and_auto_start() {
         assert_eq!(second.closed.get(), 1);
         start.await.unwrap();
         let live = a.engine.links.session().unwrap();
-        a.engine
-            .with_session(&a, Some(a.history_session(&second)), async |socket| {
-                assert!(Rc::ptr_eq(&socket, &live));
-                Ok(())
-            })
-            .await
-            .unwrap();
+        a.with_history(&second, async |socket| {
+            assert!(Rc::ptr_eq(&socket, &live));
+            Ok(())
+        })
+        .await
+        .unwrap();
         assert_eq!(second.opened.borrow().len(), 1);
         assert_eq!(live.closed.get(), 0);
         a.engine.stop(&a, true).unwrap();
@@ -70,20 +61,14 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
             let fresh = replica::Server::at_cursor(0);
             let gate = Gate::default();
             gate.close();
-            let mut read = Box::pin(a.engine.with_session(
-                &a,
-                Some(a.history_session(&active)),
-                async |_| {
-                    gate.wait().await;
-                    Ok(())
-                },
-            ));
+            let mut read = Box::pin(a.with_history(&active, async |_| {
+                gate.wait().await;
+                Ok(())
+            }));
             assert!(read.as_mut().now_or_never().is_none());
-            let mut queued = Box::pin(a.engine.with_session(
-                &a,
-                Some(a.history_session(&waiting)),
-                async |_| -> Result<()> { panic!("stale work ran") },
-            ));
+            let mut queued = Box::pin(a.with_history(&waiting, async |_| -> Result<()> {
+                panic!("stale work ran")
+            }));
             assert!(queued.as_mut().now_or_never().is_none());
             let expected = if cancel {
                 a.engine.stop(&a, true).unwrap();
@@ -93,11 +78,7 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
                 reattach(&a);
                 "Sync store changed during session."
             };
-            let mut next = Box::pin(a.engine.with_session(
-                &a,
-                Some(a.history_session(&fresh)),
-                async |_| Ok(()),
-            ));
+            let mut next = Box::pin(a.with_history(&fresh, async |_| Ok(())));
             assert!(next.as_mut().now_or_never().is_none());
             gate.open();
             assert_eq!(read.await.unwrap_err(), expected);
@@ -114,38 +95,6 @@ fn cancellation_and_reattachment_reject_old_reads_but_admit_new_ones() {
 }
 
 #[test]
-fn history_rejects_a_replaced_store_during_authorization_or_open() {
-    for opening in [false, true] {
-        async {
-            let (a, _) = pair();
-            let socket = replica::Server::at_cursor(0);
-            let gate = if opening {
-                &socket.opening
-            } else {
-                &socket.authorizing
-            };
-            gate.close();
-            let mut read = Box::pin(a.engine.with_session(
-                &a,
-                Some(a.history_session(&socket)),
-                async |_| -> Result<()> { panic!("stale socket used") },
-            ));
-            assert!(read.as_mut().now_or_never().is_none());
-            reattach(&a);
-            gate.open();
-            assert_eq!(
-                read.await.unwrap_err(),
-                "Sync store changed during session."
-            );
-            assert_eq!(socket.opened.borrow().len(), usize::from(opening));
-            assert_eq!(socket.closed.get(), usize::from(opening));
-        }
-        .now_or_never()
-        .unwrap()
-    }
-}
-
-#[test]
 fn shared_history_discards_a_late_result_without_closing_the_live_socket() {
     async {
         let (a, _) = pair();
@@ -153,14 +102,10 @@ fn shared_history_discards_a_late_result_without_closing_the_live_socket() {
         let socket = a.engine.links.session().unwrap();
         let gate = Gate::default();
         gate.close();
-        let mut read = Box::pin(a.engine.with_session(
-            &a,
-            Some(a.history_session(&socket)),
-            async |_| {
-                gate.wait().await;
-                Ok("old history")
-            },
-        ));
+        let mut read = Box::pin(a.with_history(&socket, async |_| {
+            gate.wait().await;
+            Ok("old history")
+        }));
         assert!(read.as_mut().now_or_never().is_none());
         reattach(&a);
         gate.open();
@@ -186,14 +131,10 @@ fn a_stopped_handshake_closes_before_paused_history_opens() {
         let old = a.engine.links.session().unwrap();
         a.engine.stop(&a, false).unwrap();
         let socket = replica::Server::at_cursor(0);
-        let mut read = Box::pin(a.engine.with_session(
-            &a,
-            Some(a.history_session(&socket)),
-            async |_| {
-                assert_eq!(old.closed.get(), 1);
-                Ok(())
-            },
-        ));
+        let mut read = Box::pin(a.with_history(&socket, async |_| {
+            assert_eq!(old.closed.get(), 1);
+            Ok(())
+        }));
         assert!(read.as_mut().now_or_never().is_none());
         assert!(socket.opened.borrow().is_empty());
         a.live.initializing.open();
@@ -312,4 +253,131 @@ fn disposal_during_required_scan_prevents_restore() {
     }
     .now_or_never()
     .unwrap()
+}
+
+#[test]
+fn detach_cancels_active_and_queued_history_before_opening_the_live_socket() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        let active = replica::Server::at_cursor(0);
+        let waiting = replica::Server::at_cursor(0);
+        let gate = Gate::default();
+        gate.close();
+        let mut read = Box::pin(a.with_history(&active, async |_| {
+            gate.wait().await;
+            Ok(())
+        }));
+        assert!(read.as_mut().now_or_never().is_none());
+        let mut queued = Box::pin(a.with_history(&waiting, async |_| -> Result<()> {
+            panic!("cancelled history reached the transport")
+        }));
+        assert!(queued.as_mut().now_or_never().is_none());
+        let sent = Cell::new(0);
+        let mut detach = Box::pin(a.engine.detach_remote(&a, async |socket| {
+            assert!(Rc::ptr_eq(&socket, &a.engine.links.session().unwrap()));
+            sent.set(sent.get() + 1);
+            Ok(())
+        }));
+        assert!(detach.as_mut().now_or_never().is_none());
+        assert_eq!(active.closed.get(), 1);
+        assert_eq!(a.live.opens.get(), 0);
+        gate.open();
+        assert_eq!(read.await.unwrap_err(), "Sync session was stopped.");
+        assert_eq!(queued.await.unwrap_err(), "Sync session was stopped.");
+        assert!(waiting.opened.borrow().is_empty());
+        detach.await.unwrap();
+        assert_eq!(sent.get(), 1);
+        assert_eq!(a.live.opens.get(), 1);
+        a.engine.stop(&a, false).unwrap();
+        // History submitted after cancellation belongs to a fresh lifetime.
+        a.with_history(&waiting, async |_| Ok(())).await.unwrap();
+        assert_eq!(waiting.closed.get(), 1);
+    });
+}
+
+#[test]
+fn failed_detach_uses_the_live_socket_once_and_leaves_history_available() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.start_connected().await.unwrap();
+        let live = a.engine.links.session().unwrap();
+        let sent = Cell::new(0);
+        let result = a
+            .engine
+            .detach_remote(&a, async |socket| {
+                assert!(Rc::ptr_eq(&socket, &live));
+                sent.set(sent.get() + 1);
+                Err("reply lost".into())
+            })
+            .await;
+        assert_eq!(result.unwrap_err(), "reply lost");
+        assert_eq!(sent.get(), 1);
+        a.engine
+            .with_history::<_, replica::Session, _>(
+                &a,
+                |_| panic!("live history opened an isolated session"),
+                async |socket| {
+                    assert!(Rc::ptr_eq(&socket, &live));
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(a.live.opens.get(), 1);
+        assert_eq!(live.closed.get(), 0);
+    });
+}
+
+#[test]
+fn stop_during_detach_handshake_never_sends_on_the_retired_socket() {
+    crate::test_support::run_ready(async {
+        let (a, _) = pair();
+        a.live.initializing.close();
+        let mut detach = Box::pin(
+            a.engine
+                .detach_remote(&a, async |_| panic!("sent after stop")),
+        );
+        assert!(detach.as_mut().now_or_never().is_none());
+        let socket = a.engine.links.session().unwrap();
+        a.engine.stop(&a, true).unwrap();
+        a.live.initializing.open();
+        assert_eq!(
+            detach.await.unwrap_err(),
+            "Sync realtime session is not connected."
+        );
+        assert_eq!(socket.closed.get(), 1);
+    });
+}
+
+#[test]
+fn stop_or_store_replacement_during_history_handshake_closes_any_late_socket_once() {
+    for stop in [false, true] {
+        for opening in [false, true] {
+            crate::test_support::run_ready(async {
+                let (a, _) = pair();
+                let socket = replica::Server::at_cursor(0);
+                let gate = if opening {
+                    &socket.opening
+                } else {
+                    &socket.authorizing
+                };
+                gate.close();
+                let mut read = Box::pin(a.with_history(&socket, async |_| -> Result<()> {
+                    panic!("cancelled history used a socket")
+                }));
+                assert!(read.as_mut().now_or_never().is_none());
+                let expected = if stop {
+                    a.engine.stop(&a, true).unwrap();
+                    "Sync session was stopped."
+                } else {
+                    reattach(&a);
+                    "Sync store changed during session."
+                };
+                gate.open();
+                assert_eq!(read.await.unwrap_err(), expected);
+                assert_eq!(socket.opened.borrow().len(), usize::from(opening));
+                assert_eq!(socket.closed.get(), usize::from(opening));
+            });
+        }
+    }
 }

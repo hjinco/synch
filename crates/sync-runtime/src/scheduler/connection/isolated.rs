@@ -1,4 +1,4 @@
-use super::{Connections, Host, MISMATCH, Operations, Socket};
+use super::{MISMATCH, Socket};
 use crate::operations::StoreWatch;
 use std::{
     cell::RefCell,
@@ -116,45 +116,4 @@ pub(crate) async fn isolated<I: Isolated, T>(
     .await;
     events.close()?;
     result
-}
-
-impl<S: Socket> Connections<S> {
-    /// A history request made while stopped retains its place even if auto
-    /// sync starts before the request reaches the front of the socket queue.
-    pub async fn with_session<H, I, T>(
-        &self,
-        ops: &Operations,
-        io: &H,
-        history: Option<I>,
-        work: impl AsyncFnOnce(S) -> Result<T, S::Error>,
-    ) -> Result<T, S::Error>
-    where
-        H: Host<Socket = S, Error = S::Error>,
-        I: Isolated<Socket = S, Error = S::Error>,
-    {
-        let store = ops.watch_store();
-        let shared = ops.schedule.borrow().shared_session().map_err(I::invalid)?;
-        if !shared && let Some(isolated_io) = history {
-            return ops
-                .sockets
-                .submit(move || async move { isolated(&isolated_io, &store, false, work).await })
-                .await;
-        }
-        ops.schedule.borrow_mut().start().map_err(I::invalid)?;
-        let run = ops.schedule.borrow().status().generation;
-        self.ensure(ops, io).await?;
-        let socket = self
-            .session()
-            .filter(|_| ops.schedule.borrow().is_current(run))
-            .ok_or_else(|| I::invalid("Sync realtime session is not connected."))?;
-        if history.is_some() {
-            return store
-                .during(
-                    || I::invalid(crate::operations::SESSION_STORE_CHANGED),
-                    async || work(socket).await,
-                )
-                .await;
-        }
-        work(socket).await
-    }
 }
