@@ -117,7 +117,18 @@ pub struct Sizes {
     pub plaintext_bytes: f64,
 }
 
-pub struct Workspace<'a, S, O, V, W> {
+/// Recheck the operation after waiting for locks or host I/O, before a new write.
+pub trait Guard<E> {
+    fn check_push(&self) -> Result<(), E>;
+}
+impl<H: crate::operations::FileHost> Guard<H::Error> for crate::operations::FileOperation<H> {
+    fn check_push(&self) -> Result<(), H::Error> {
+        self.check("push")
+    }
+}
+
+pub struct Workspace<'a, S: Storage, O, V, W> {
+    pub guard: &'a dyn Guard<S::Error>,
     pub writer: &'a W,
     pub state: &'a Coordinator,
     pub owners: &'a O,
@@ -186,6 +197,7 @@ impl<
                 std::iter::once(path.as_str()).chain(remote.as_deref().filter(|p| *p != path))
             {
                 if !candidate.is_empty() && self.files.hidden(candidate).await? {
+                    self.guard.check_push()?;
                     self.store.clear_dirty(&request.mutation_id).await?;
                     self.store.clear_local(id).await?;
                     return Ok(Open::Deferred);
@@ -218,6 +230,7 @@ impl<
             .resolve(self.owners)
             .await?;
         if let Some(row) = self.store.current(request).await? {
+            self.guard.check_push()?;
             self.store
                 .status(
                     row,
@@ -324,6 +337,7 @@ impl<
                 blocked_max_file_size_bytes: self.limit,
             });
         }
+        self.guard.check_push()?;
         self.store.apply(update.into()).await?;
         Ok(if blocked {
             Staged::Blocked
@@ -469,6 +483,7 @@ impl<
             if let Some(row) = &mut local {
                 row.blob_id = Some(blob_id.clone());
             }
+            self.guard.check_push()?;
             self.store
                 .replace(
                     id,
@@ -486,6 +501,7 @@ impl<
         if current.is_none() {
             return Err(self.files.rejected(error));
         }
+        self.guard.check_push()?;
         let copy = if matches!(action, Action::Copy) {
             Some(self.files.copy(path).await?)
         } else {

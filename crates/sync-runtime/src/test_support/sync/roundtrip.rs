@@ -247,13 +247,12 @@ impl Device {
                 None,
                 || Ok(()),
                 async || Ok(VAULT_ID.into()),
-                |_, state, policy, vault| {
+                |_, state, _, vault| {
                     Ok(upload::Session {
                         device: self,
                         live,
                         writer: self.disk(),
                         state,
-                        policy,
                         vault,
                     })
                 },

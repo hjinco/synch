@@ -257,3 +257,63 @@ fn replacing_the_store_before_a_batch_finishes_suppresses_the_old_notification()
         assert_eq!(a.live.notices.get(), 0);
     });
 }
+
+#[test]
+fn reattachment_discards_late_acknowledgements_and_retries_the_same_mutation() {
+    for during_snapshot in [false, true] {
+        crate::test_support::run_ready(async {
+            let (a, b) = pair();
+            a.edit("note.md", "sent").await;
+            let id = a.entry_id("note.md").await;
+            let before = a.disk().state(&id);
+            let gate = if during_snapshot {
+                &a.disk().acceptance_read
+            } else {
+                a.commit_reply()
+            };
+            gate.close();
+            let mut push = Box::pin(a.push());
+            assert!(push.as_mut().now_or_never().is_none());
+            assert_eq!(a.remote.cursor.get(), 1);
+            let store = a.engine.detach_store().unwrap();
+            a.engine.set_store(store, Default::default());
+            gate.open();
+            assert_eq!(push.await.err().as_deref(), Some("store changed"));
+            assert_eq!(a.disk().state(&id), before);
+            assert!(a.completed_uploads.borrow().is_empty());
+            assert_eq!(a.cursor(), 0);
+            a.push().await.unwrap();
+            assert_eq!(a.remote.cursor.get(), 1);
+            assert_eq!(a.remote.receipts.borrow().len(), 1);
+            assert_eq!(a.cursor(), 1);
+            assert!(a.disk().state(&id)["dirty"].is_null());
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("note.md").as_deref(), Some("sent"));
+        });
+    }
+}
+
+#[test]
+fn changed_rules_preserve_the_server_ack_and_rebase_a_newer_edit_before_retry() {
+    crate::test_support::run_ready(async {
+        let (a, b) = pair();
+        a.edit("note.md", "sent").await;
+        let id = a.entry_id("note.md").await;
+        a.commit_reply().close();
+        let mut push = Box::pin(a.push());
+        assert!(push.as_mut().now_or_never().is_none());
+        a.edit("note.md", "newer").await;
+        a.engine.core.invalidate();
+        a.commit_reply().open();
+        assert_eq!(push.await.err().as_deref(), Some("rules changed"));
+        let state = a.disk().state(&id);
+        assert_eq!(state["remote"]["revision"], 1);
+        assert_eq!(state["dirty"]["baseRevision"], 1);
+        assert_eq!(a.cursor(), 0);
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.remote.cursor.get(), 2);
+        assert_eq!(b.disk().text("note.md").as_deref(), Some("newer"));
+        assert!(a.copies().is_empty());
+    });
+}

@@ -81,11 +81,13 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     type Owners = crate::coordinator::Owners;
     type Files = Vault;
     type Writer = local::Io;
-    fn workspace(
-        &self,
-    ) -> Workspace<'_, crate::store::Tables, crate::coordinator::Owners, Vault, crate::local::Io>
+    fn workspace<'a>(
+        &'a self,
+        guard: &'a dyn Guard<JsValue>,
+    ) -> Workspace<'a, crate::store::Tables, crate::coordinator::Owners, Vault, crate::local::Io>
     {
         Workspace {
+            guard,
             writer: &self.writer,
             state: &self.state,
             owners: &self.owners,
@@ -97,9 +99,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
 
     fn uploads(&self) -> &JsUploads {
         &self.uploads
-    }
-    fn tracking(&self) -> &sync_runtime::push::uploads::Uploads {
-        &self.runtime.engine.core.uploads
     }
     fn vault(&self) -> &str {
         &self.uploads.context.vault
@@ -138,9 +137,6 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
             .borrow()
             .should_yield_push(self.generation)
     }
-    fn memory_waiting(&self) -> bool {
-        self.uploads.context.cache.budget().pending() != 0
-    }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, JsValue> {
         let found: Vec<Option<Value>> = self.store.lookup_markers(ids).await?;
         Ok(found.into_iter().map(|marker| marker.is_some()).collect())
@@ -160,22 +156,14 @@ impl sync_runtime::push::adapter::Host for Adapter<'_> {
     fn stalled(&self) -> JsValue {
         self.io().stalled()
     }
-    fn check_upload(&self, path: &str) -> Result<(), JsValue> {
-        self.uploads.context.policy.upload(path)
+    type Payload = JsValue;
+    fn encode(&self, rows: Vec<Value>) -> Result<JsValue, JsValue> {
+        encode(&rows)
     }
-    async fn send(
-        &self,
-        payload: Vec<Value>,
-        dispatch: Dispatch,
-    ) -> Result<Vec<commit::Reply>, JsValue> {
-        let payload = encode(&payload)?;
-        self.uploads.context.policy.check("push")?;
-        let reply = dispatch
-            .send(&self.owners, async || {
-                self.socket
-                    .request(SocketRequest::CommitMany, payload)
-                    .await
-            })
+    async fn send(&self, payload: JsValue) -> Result<Vec<commit::Reply>, JsValue> {
+        let reply = self
+            .socket
+            .request(SocketRequest::CommitMany, payload)
             .await?;
         decode(&crate::platform::get(&reply, "results")?)
     }

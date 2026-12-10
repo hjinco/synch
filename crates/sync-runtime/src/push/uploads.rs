@@ -20,13 +20,27 @@ impl Uploads {
         self.0.borrow_mut().remove(&(vault.into(), blob.into()));
     }
 
-    pub async fn stage<T: Transfer>(
+    #[cfg(test)]
+    pub(crate) async fn stage<T: Transfer>(
         &self,
         transfer: &T,
         vault: &str,
         blob: &str,
         reuse_base: bool,
         retain: bool,
+    ) -> Result<UploadResult, T::Error> {
+        self.stage_checked(transfer, vault, blob, reuse_base, retain, || Ok(()))
+            .await
+    }
+
+    pub(super) async fn stage_checked<T: Transfer>(
+        &self,
+        transfer: &T,
+        vault: &str,
+        blob: &str,
+        reuse_base: bool,
+        retain: bool,
+        admit: impl FnOnce() -> Result<(), T::Error>,
     ) -> Result<UploadResult, T::Error> {
         let key = (vault.to_owned(), blob.to_owned());
         let uploaded = || reuse_base || self.0.borrow().contains(&key);
@@ -37,6 +51,8 @@ impl Uploads {
             other => return Ok(other),
         }
         if !uploaded() {
+            // Verification may have waited for file I/O under older rules.
+            admit()?;
             match transfer.upload().await? {
                 UploadResult::Ready => {
                     self.0.borrow_mut().insert(key);

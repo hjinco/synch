@@ -134,6 +134,7 @@ fn batch(
 }
 
 pub(super) struct BatchStore<'a, S: Backend> {
+    pub check_store: &'a dyn Fn() -> Result<(), S::Error>,
     pub tables: &'a S,
     pub blobs: crate::store::RemoteBlobs<S::Bytes>,
 }
@@ -152,6 +153,7 @@ impl<S: Backend> AcceptanceStore for BatchStore<'_, S> {
             self.blobs.get(i).is_some_and(Option::is_some)
         })
         .map_err(S::invalid)?;
+        (self.check_store)()?;
         self.tables
             .commit_remote(Op::CommitPush(batch), self.blobs.clone())
             .await

@@ -100,11 +100,10 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let (vault, cursor) = policy
             .prepare_push(authorize, async || store.cursor().await)
             .await?;
-        let io = open(store, state, policy, vault)?;
+        let io = open(store, state, policy.clone(), vault)?;
         self.core.check_store(host, epoch, "push")?;
         let service = crate::push::service::PushService::new(cursor, priority, workers);
-        crate::push::adapter::drain(io, service, || self.core.check_store(host, epoch, "push"))
-            .await
+        crate::push::adapter::drain(io, service, policy).await
     }
 }
 

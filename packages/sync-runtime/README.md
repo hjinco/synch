@@ -125,6 +125,13 @@ refreshes the file listing while keeping the same cipher. Pull writes and
 disk checks share the prepared downloads in Rust.
 Both platforms use the same encrypted wire format and local recovery rules.
 
+Rust checks file selection after reading an upload and again before sending
+the commit. A reply belongs to the store attachment that sent it. Rust checks
+that attachment when the reply arrives and before each local transaction
+attempt. Reattaching even the same store leaves the mutation pending for retry.
+If only the rules changed, Rust records revisions the server already accepted
+and rebases newer edits before stopping the old push.
+
 Push acknowledgements and configuration restores use the same Rust transaction
 interface. The store selects which encrypted blobs to save alongside the entry
 changes. Wasm passes only those buffers to the transaction callback.

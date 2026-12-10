@@ -34,6 +34,7 @@ struct Vault {
     hidden: Option<String>,
     writes: RefCell<Vec<Value>>,
     fail_copy: bool,
+    invalidated: bool,
     on_lookup: Option<fn(&Vault, &str) -> Result<()>>,
     excluded_path: Cell<Option<&'static str>>,
 }
@@ -47,6 +48,7 @@ impl Vault {
     }
     fn work(&self, limit: u64) -> Workspace<'_, Self, Self, Self, Self> {
         Workspace {
+            guard: self,
             writer: self,
             state: &self.state,
             owners: self,
@@ -57,6 +59,15 @@ impl Vault {
     }
     fn assert_locked(&self) {
         assert!(!self.state.watch().current(&resources("a", None)));
+    }
+}
+impl Guard<&'static str> for Vault {
+    fn check_push(&self) -> Result<()> {
+        if self.invalidated {
+            Err("changed")
+        } else {
+            Ok(())
+        }
     }
 }
 impl Logged for Vault {
@@ -441,6 +452,27 @@ fn replacement_authenticates_new_ids_and_does_not_retarget_a_newer_local_blob() 
             if same { json!("id-2") } else { Value::Null }
         );
     }
+}
+
+#[test]
+fn invalidated_work_cannot_block_replace_or_discard_an_edit() {
+    let v = Vault {
+        invalidated: true,
+        ..Vault::pending()
+    };
+    let file = input(Operation::Upsert);
+    assert_eq!(
+        run(v.work(0).block(&file.request, Some(42))),
+        Err("changed")
+    );
+    for action in [Action::Replace, Action::Copy] {
+        assert_eq!(
+            run(v.work(0).repair(&file, &ServerRejection::default(), action)),
+            Err("changed")
+        );
+    }
+    assert!(v.writes.borrow().is_empty());
+    assert!(v.log.calls.borrow().is_empty());
 }
 
 #[test]

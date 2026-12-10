@@ -59,6 +59,7 @@ pub(crate) struct Disk {
     pub fail_reconcile: Cell<bool>,
     pub scan_read: Gate,
     pub event_commit: Gate,
+    pub acceptance_read: Gate,
     pub writes: RefCell<Vec<(String, Vec<u8>)>>,
     pub removals: RefCell<Vec<String>>,
     pub writer: crate::test_support::writer::MemoryWriter,

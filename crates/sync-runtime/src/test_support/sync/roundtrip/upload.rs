@@ -6,13 +6,12 @@ pub(super) struct Session<'a> {
     pub writer: &'a Disk,
     pub state: coordinator::Coordinator,
     pub vault: String,
-    pub policy: operations::FileOperation<&'a Device>,
 }
-impl<'a> sync_platform::Content for &'a Device {
+impl sync_platform::Content for &Device {
     type Error = String;
     type Bytes = Vec<u8>;
     type Reservation = encrypted::Reservation;
-    type Transfer = operations::FileOperation<&'a Device>;
+    type Transfer = ();
     type Reader = ();
     async fn open_reader(&self) -> std::result::Result<Option<()>, Self::Error> {
         Ok(None)
@@ -57,14 +56,7 @@ impl Host for &Device {
         unreachable!()
     }
     fn observe(&self, _: &Self::Transfer, _: f64) {}
-    async fn upload(
-        &self,
-        id: &str,
-        path: &str,
-        b: &Vec<u8>,
-        policy: &Self::Transfer,
-    ) -> Result<Uploaded> {
-        policy.upload(path)?;
+    async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &Self::Transfer) -> Result<Uploaded> {
         self.remote.uploads.set(self.remote.uploads.get() + 1);
         self.remote.upload_gate.wait().await;
         self.live.upload()?;
@@ -80,6 +72,9 @@ impl push::storage::Backend for Disk {
         m.into()
     }
     async fn query<T: serde::de::DeserializeOwned>(&self, q: Query) -> Result<T> {
+        if matches!(q, Query::States(_)) {
+            self.acceptance_read.wait().await;
+        }
         store::query(self.tables(), q).await
     }
     async fn run(&self, op: Op) -> Result<bool> {
@@ -164,8 +159,12 @@ impl<'a> adapter::Host for Session<'a> {
     type Owners = Disk;
     type Files = Disk;
     type Writer = &'a Disk;
-    fn workspace(&self) -> workspace::Workspace<'_, Disk, Disk, Disk, Self::Writer> {
+    fn workspace<'b>(
+        &'b self,
+        guard: &'b dyn workspace::Guard<String>,
+    ) -> workspace::Workspace<'b, Disk, Disk, Disk, Self::Writer> {
         workspace::Workspace {
+            guard,
             writer: &self.writer,
             state: &self.state,
             owners: self.writer,
@@ -176,9 +175,6 @@ impl<'a> adapter::Host for Session<'a> {
     }
     fn uploads(&self) -> &&'a Device {
         &self.device
-    }
-    fn tracking(&self) -> &push::uploads::Uploads {
-        &self.device.engine.core.uploads
     }
     fn vault(&self) -> &str {
         &self.vault
@@ -199,8 +195,8 @@ impl<'a> adapter::Host for Session<'a> {
             Ok(None)
         }
     }
-    fn transfer(&self, _: &str, _: Option<f64>) -> Result<operations::FileOperation<&'a Device>> {
-        Ok(self.policy.clone())
+    fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
+        Ok(())
     }
     fn started(&self, _: &File<'a>) -> Result<()> {
         Ok(())
@@ -229,9 +225,6 @@ impl<'a> adapter::Host for Session<'a> {
                     .should_yield_push(*run)
             })
     }
-    fn memory_waiting(&self) -> bool {
-        self.device.disk().budget().pending() != 0
-    }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>> {
         Ok(self
             .device
@@ -254,41 +247,33 @@ impl<'a> adapter::Host for Session<'a> {
     fn stalled(&self) -> String {
         "stalled".into()
     }
-    fn check_upload(&self, p: &str) -> Result<()> {
-        self.policy.upload(p)
+    type Payload = Vec<Value>;
+    fn encode(&self, rows: Vec<Value>) -> Result<Vec<Value>> {
+        Ok(rows)
     }
-    async fn send(
-        &self,
-        rows: Vec<Value>,
-        dispatch: workspace::Dispatch,
-    ) -> Result<Vec<push::commit::Reply>> {
-        self.policy.check("push")?;
-        dispatch
-            .send(self.writer, async || {
-                if self
-                    .live
-                    .as_ref()
-                    .is_some_and(|(_, socket)| socket.closed.get() != 0)
-                {
-                    return Err("closed".into());
-                }
-                self.device.live.commit()?;
-                let remote = &self.device.remote;
-                remote.last_batch_size.set(rows.len());
-                let mut replies: Vec<_> = rows
-                    .into_iter()
-                    .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
-                    .collect();
-                if remote.reverse_replies.get() {
-                    replies.reverse();
-                }
-                remote.reply.wait().await;
-                if self.device.live.lose_reply.replace(false) {
-                    return Err(live::REPLY_LOST.into());
-                }
-                Ok(replies)
-            })
-            .await
+    async fn send(&self, rows: Vec<Value>) -> Result<Vec<push::commit::Reply>> {
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|(_, socket)| socket.closed.get() != 0)
+        {
+            return Err("closed".into());
+        }
+        self.device.live.commit()?;
+        let remote = &self.device.remote;
+        remote.last_batch_size.set(rows.len());
+        let mut replies: Vec<_> = rows
+            .into_iter()
+            .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
+            .collect();
+        if remote.reverse_replies.get() {
+            replies.reverse();
+        }
+        remote.reply.wait().await;
+        if self.device.live.lose_reply.replace(false) {
+            return Err(live::REPLY_LOST.into());
+        }
+        Ok(replies)
     }
     async fn progress(&self, _: crate::pull::Progress) -> Result<()> {
         Ok(())

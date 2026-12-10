@@ -16,6 +16,12 @@ pub struct ByteBudget<B, E> {
     invalid: fn(&str) -> E,
 }
 
+impl<B: Bytes + Clone, E> ByteBudget<B, E> {
+    pub fn pending(&self) -> usize {
+        self.inner.borrow().pending()
+    }
+}
+
 impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
     pub fn new(limit: Option<f64>, invalid: fn(&str) -> E) -> Result<Self, E> {
         let limit = limit.unwrap_or_else(|| super::budget(None, false));
@@ -40,10 +46,6 @@ impl<B: Bytes + Clone, E: Clone> ByteBudget<B, E> {
         if self.closed.set(reason).is_ok() {
             Budget::cancel_pending(&self.inner);
         }
-    }
-
-    pub fn pending(&self) -> usize {
-        self.inner.borrow().pending()
     }
 
     pub fn request(

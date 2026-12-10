@@ -8,10 +8,14 @@ use super::{
     prepare,
     service::*,
     storage::{Backend, BatchStore},
-    uploads::Uploads,
     workspace::*,
 };
-use crate::{local::Stat, mutation::Writer, store::Query};
+use crate::{
+    local::Stat,
+    mutation::Writer,
+    operations::{FileHost, FileOperation},
+    store::Query,
+};
 use serde_json::Value;
 use std::{
     cell::{OnceCell, RefCell},
@@ -19,24 +23,37 @@ use std::{
 };
 use sync_platform::Content as _;
 
-struct Drain<H> {
+struct Drain<H, R> {
+    policy: FileOperation<R>,
     host: H,
     changes: super::blocked::Changes,
 }
-pub(crate) async fn drain<H: Host>(
+impl<H: Host, R: FileHost<Error = H::Error>> Drain<H, R> {
+    fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer> {
+        self.host.workspace(&self.policy)
+    }
+}
+pub(crate) async fn drain<H: Host, R: FileHost<Error = H::Error>>(
     host: H,
     service: PushService,
-    check_store: impl FnOnce() -> Result<(), H::Error>,
+    policy: FileOperation<R>,
 ) -> Result<PushResult, H::Error> {
+    policy.check("push")?;
     let io = Drain {
+        policy,
         host,
         changes: Default::default(),
     };
     let result = service.push_pending(&io).await;
-    io.changes.finish(result, || {
-        check_store()?;
-        io.host.notify_blocked()
-    })
+    io.changes
+        .finish(result, || {
+            io.policy.check_store("push")?;
+            io.host.notify_blocked()
+        })
+        .and_then(|result| {
+            io.policy.check("push")?;
+            Ok(result)
+        })
 }
 type Item<H> = Rc<File<<H as Host>::Uploads>>;
 type Transfer<H> = <<H as Host>::Uploads as sync_platform::Content>::Transfer;
@@ -45,14 +62,17 @@ type Transfer<H> = <<H as Host>::Uploads as sync_platform::Content>::Transfer;
 #[allow(async_fn_in_trait)]
 pub trait Host: Sized {
     type Error;
+    type Payload;
     type Uploads: payload::Host<Error = Self::Error> + Clone;
     type Store: Backend<Error = Self::Error, Bytes = <Self::Uploads as sync_platform::Content>::Bytes>;
     type Owners: crate::coordinator::Store<Error = Self::Error>;
     type Files: Files<Error = Self::Error>;
     type Writer: Writer<Error = Self::Error>;
-    fn workspace(&self) -> Workspace<'_, Self::Store, Self::Owners, Self::Files, Self::Writer>;
+    fn workspace<'a>(
+        &'a self,
+        guard: &'a dyn Guard<Self::Error>,
+    ) -> Workspace<'a, Self::Store, Self::Owners, Self::Files, Self::Writer>;
     fn uploads(&self) -> &Self::Uploads;
-    fn tracking(&self) -> &Uploads;
     fn vault(&self) -> &str;
     fn check_hidden(&self) -> bool;
     async fn stat(&self, path: &str) -> Result<Option<Stat>, Self::Error>;
@@ -63,18 +83,13 @@ pub trait Host: Sized {
     fn completed(&self, file: &File<Self::Uploads>, revision: u64) -> Result<(), Self::Error>;
     fn notify_blocked(&self) -> Result<(), Self::Error>;
     fn interrupted(&self) -> bool;
-    fn memory_waiting(&self) -> bool;
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, Self::Error>;
     fn delay(&self, ms: u32) -> futures_util::future::LocalBoxFuture<'_, ()>;
     async fn reconcile(&self) -> Result<(), Self::Error>;
     async fn checkpoint(&self, cursor: u64) -> Result<(), Self::Error>;
     fn stalled(&self) -> Self::Error;
-    fn check_upload(&self, path: &str) -> Result<(), Self::Error>;
-    async fn send(
-        &self,
-        payload: Vec<Value>,
-        dispatch: Dispatch,
-    ) -> Result<Vec<commit::Reply>, Self::Error>;
+    fn encode(&self, rows: Vec<Value>) -> Result<Self::Payload, Self::Error>;
+    async fn send(&self, payload: Self::Payload) -> Result<Vec<commit::Reply>, Self::Error>;
 
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), Self::Error>;
 }
@@ -143,7 +158,7 @@ impl<U: payload::Host> File<U> {
     }
 }
 
-impl<H: Host> Upload for Drain<H> {
+impl<H: Host, R: FileHost<Error = H::Error>> Upload for Drain<H, R> {
     type File = Item<H>;
     type Error = H::Error;
     fn invalid(message: &str) -> H::Error {
@@ -175,8 +190,7 @@ impl<H: Host> Upload for Drain<H> {
     }
     async fn open(&self, file: &Item<H>) -> Result<Open, H::Error> {
         self.host.started(file)?;
-        self.host
-            .workspace()
+        self.workspace()
             .open(file.input()?, self.host.check_hidden())
             .await
     }
@@ -189,7 +203,6 @@ impl<H: Host> Upload for Drain<H> {
             None => match self.host.file_size(path).await? {
                 Some(size) => Some(size),
                 None => self
-                    .host
                     .workspace()
                     .store
                     .entry(input.entry_id())
@@ -202,11 +215,10 @@ impl<H: Host> Upload for Drain<H> {
             return Ok(None);
         };
         let stored = payload::sizes(stat.size).stored_bytes;
-        self.host.workspace().oversized(input, stat, stored).await
+        self.workspace().oversized(input, stat, stored).await
     }
     async fn block(&self, file: &Item<H>, bytes: Option<u64>) -> Result<(), H::Error> {
         if self
-            .host
             .workspace()
             .block(file.input()?.request(), bytes)
             .await?
@@ -229,17 +241,20 @@ impl<H: Host> Upload for Drain<H> {
             hash,
             metadata: &metadata,
             plaintext_bytes,
-            limit: self.host.workspace().limit,
+            limit: self.workspace().limit,
         };
         let upload =
             Rc::new(Content::reserve(self.host.uploads().clone(), request, transfer).await?);
         *file.upload.borrow_mut() = Some(upload.clone());
-        let staged =
-            self.host
-                .tracking()
-                .stage(upload.as_ref(), self.host.vault(), blob, reuse, retain);
+        let staged = self.policy.host.operations().uploads.stage_checked(
+            upload.as_ref(),
+            self.host.vault(),
+            blob,
+            reuse,
+            retain,
+            || self.policy.upload(input.path()),
+        );
         let outcome = self
-            .host
             .workspace()
             .stage(input, staged, || self.release(file))
             .await?;
@@ -258,19 +273,19 @@ impl<H: Host> Upload for Drain<H> {
     }
 }
 
-impl<H: Host> QueueIo for Drain<H> {
+impl<H: Host, R: FileHost<Error = H::Error>> QueueIo for Drain<H, R> {
     fn interrupted(&self) -> Result<bool, H::Error> {
+        self.policy.check("push")?;
         Ok(self.host.interrupted())
     }
     fn memory_waiting(&self) -> Result<bool, H::Error> {
-        Ok(self.host.memory_waiting())
+        Ok(self.host.uploads().retry_cache().budget().pending() != 0)
     }
     async fn markers(&self, ids: &[String]) -> Result<Vec<bool>, H::Error> {
         self.host.markers(ids).await
     }
     async fn pending(&self, id: &str) -> Result<Option<(Candidate, Item<H>)>, H::Error> {
         let row: Option<Value> = self
-            .host
             .workspace()
             .store
             .query(Query::Dirty(id.into()))
@@ -284,7 +299,6 @@ impl<H: Host> QueueIo for Drain<H> {
     ) -> Result<Vec<(Candidate, Item<H>)>, H::Error> {
         let limit = Some(u32::try_from(limit).unwrap_or(u32::MAX));
         let rows: Vec<Value> = self
-            .host
             .workspace()
             .store
             .query(Query::Pending {
@@ -298,11 +312,11 @@ impl<H: Host> QueueIo for Drain<H> {
         self.host.delay(ms)
     }
     async fn reconcile(&self) -> Result<(), H::Error> {
+        self.policy.check("push")?;
         self.host.reconcile().await
     }
     async fn still_pending(&self, file: &Item<H>) -> Result<bool, H::Error> {
         Ok(self
-            .host
             .workspace()
             .store
             .current(file.input()?.request())
@@ -310,6 +324,7 @@ impl<H: Host> QueueIo for Drain<H> {
             .is_some())
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), H::Error> {
+        self.policy.check("push")?;
         self.host.checkpoint(cursor).await
     }
     fn stalled(&self) -> H::Error {
@@ -317,7 +332,7 @@ impl<H: Host> QueueIo for Drain<H> {
     }
 }
 
-impl<H: Host> Commit for Drain<H> {
+impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
     type Verification = Dispatch;
     async fn verify(
         &self,
@@ -337,7 +352,7 @@ impl<H: Host> Commit for Drain<H> {
             .iter()
             .map(|f| f.input())
             .collect::<Result<Vec<_>, _>>()?;
-        self.host.workspace().verify(&inputs).await
+        self.workspace().verify(&inputs).await
     }
     async fn send(
         &self,
@@ -345,14 +360,30 @@ impl<H: Host> Commit for Drain<H> {
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, H::Error> {
         for file in files {
-            self.host.check_upload(file.input()?.path())?;
+            self.policy.upload(file.input()?.path())?;
         }
-        self.host
-            .send(files.iter().map(|f| f.payload()).collect(), dispatch)
-            .await
+        let payload = self
+            .host
+            .encode(files.iter().map(|f| f.payload()).collect())?;
+        // Encoding can call back into the host. Validate both the operation and
+        // the watched paths immediately before handing the request to transport.
+        self.policy.check("push")?;
+        let replies = dispatch
+            .send(self.workspace().owners, async || {
+                self.host.send(payload).await
+            })
+            .await?;
+        // A rule change cannot undo a server commit. Record accepted revisions
+        // on the original attachment, but never use a reply after reattachment.
+        self.policy.check_store("push")?;
+        Ok(replies)
     }
     fn forget(&self, id: &str) -> Result<(), H::Error> {
-        self.host.tracking().forget(self.host.vault(), id);
+        self.policy
+            .host
+            .operations()
+            .uploads
+            .forget(self.host.vault(), id);
         self.host.uploads().retry_cache().forget(id);
         Ok(())
     }
@@ -365,10 +396,11 @@ impl<H: Host> Commit for Drain<H> {
         Ok(())
     }
     fn completed(&self, file: &Item<H>, revision: u64) -> Result<(), H::Error> {
+        self.policy.check_store("push")?;
         self.host.completed(file, revision)
     }
     async fn persist(&self, accepted: &[(Item<H>, u64)]) -> Result<(), H::Error> {
-        let workspace = self.host.workspace();
+        let workspace = self.workspace();
         let mut rows = Vec::with_capacity(accepted.len());
         let mut blobs = Vec::with_capacity(accepted.len());
         for (file, revision) in accepted {
@@ -393,6 +425,7 @@ impl<H: Host> Commit for Drain<H> {
             );
         }
         let store = BatchStore {
+            check_store: &|| self.policy.check_store("push"),
             tables: workspace.store,
             blobs: blobs.into(),
         };
@@ -418,12 +451,10 @@ impl<H: Host> Commit for Drain<H> {
         error: &commit::ServerRejection,
         action: commit::Action,
     ) -> Result<bool, H::Error> {
-        self.host
-            .workspace()
-            .repair(file.input()?, error, action)
-            .await
+        self.workspace().repair(file.input()?, error, action).await
     }
     async fn progress(&self, snapshot: crate::pull::Progress) -> Result<(), H::Error> {
+        self.policy.check_store("push")?;
         self.host.progress(snapshot).await
     }
 }

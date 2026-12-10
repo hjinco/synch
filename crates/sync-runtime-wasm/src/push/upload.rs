@@ -64,7 +64,6 @@ impl Host for JsUploads {
         bytes: &JsBytes,
         transfer: &Transfer,
     ) -> Result<Uploaded, JsValue> {
-        self.context.policy.upload(path)?;
         let policy = self.context.policy.clone();
         let transfers = policy.host.transfers.clone();
         let js = self.js.clone();

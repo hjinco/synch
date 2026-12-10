@@ -6,7 +6,34 @@ import { createRecorder } from "./event-helpers";
 import { webCryptoHost } from "../../crypto/web-crypto";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { syncOnce } from "./sync-session";
-import { createPushSession } from "./helpers";
+import { createPushService, createPushSession, readFiles } from "./helpers";
+import { pushNow } from "../../test-support/scheduler";
+
+it("ignores a commit reply when JS reattaches the same store during the request", async ({ store }) => {
+  const bytes = new TextEncoder().encode("body");
+  await queueNewFile(store, "note", bytes);
+  const pending = await store.getDirtyEntryMutation("entry-note");
+  const service = createPushService(store, {
+    fileReader: readFiles({ "Folder/note.md": bytes }),
+    blobClient: { async uploadBlob() {} },
+  });
+  const onError = vi.fn();
+  const session = createPushSession(async ({ entryId }) => {
+    loop.detachStore();
+    loop.setStore(store);
+    return { entryId, revision: 1, cursor: 1 };
+  });
+  const loop = service.openLoop(session, { onError });
+  try {
+    await loop.startAutoSync();
+    await pushNow(loop);
+    expect(onError.mock.calls[0]?.[0]).toEqual(new Error("Sync store changed during push."));
+    expect(await store.getDirtyEntryMutation("entry-note")).toEqual(pending);
+    expect(await store.getCursor()).toBe(0);
+  } finally {
+    await loop.dispose();
+  }
+});
 
 it("passes the cached bytes to the transaction without serializing the file", async ({ store }) => {
   const bytes = new TextEncoder().encode("body");

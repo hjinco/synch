@@ -284,14 +284,19 @@ fn rename_replacing_a_deferred_owner_preserves_both_pending_edits() {
 }
 
 #[test]
-fn reattachment_or_rule_invalidation_during_upload_prevents_commit() {
-    for reattach in [false, true] {
+fn reattachment_or_rule_invalidation_during_read_or_upload_prevents_commit() {
+    for (reattach, reading) in [(false, false), (true, false), (false, true), (true, true)] {
         async {
             let (a, _) = pair();
             a.edit(PATH, "local").await;
             let id = a.entry_id(PATH).await;
             let pending = a.disk().state(&id)["dirty"].clone();
-            a.remote.upload_gate.close();
+            let gate = if reading {
+                &a.reading
+            } else {
+                &a.remote.upload_gate
+            };
+            gate.close();
             let mut push = Box::pin(a.push());
             assert!(push.as_mut().now_or_never().is_none());
             let expected = if reattach {
@@ -302,8 +307,9 @@ fn reattachment_or_rule_invalidation_during_upload_prevents_commit() {
                 a.select(DeviceRules::WithoutPdf);
                 "rules changed"
             };
-            a.remote.upload_gate.open();
+            gate.open();
             assert_eq!(push.await.err().as_deref(), Some(expected));
+            assert_eq!(a.remote.uploads.get(), usize::from(!reading));
             assert_eq!(a.remote.cursor.get(), 0);
             assert_eq!(a.cursor(), 0);
             assert_eq!(a.disk().state(&id)["dirty"], pending);
