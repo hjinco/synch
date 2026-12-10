@@ -50,8 +50,6 @@ export const account = sqliteTable(
   "account",
   {
     id: text("id").primaryKey(),
-    // Keep this column and the 0009 trigger until all managed workers use provider IDs.
-    issuer: text("issuer").notNull().default("local:credential"),
     accountId: text("account_id").notNull(),
     providerId: text("provider_id").notNull(),
     userId: text("user_id")
@@ -77,7 +75,6 @@ export const account = sqliteTable(
   },
   (table) => [
     index("account_userId_idx").on(table.userId),
-    index("account_issuer_accountId_idx").on(table.issuer, table.accountId),
     uniqueIndex("account_providerId_accountId_uidx").on(
       table.providerId,
       table.accountId,

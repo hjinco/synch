@@ -71,6 +71,13 @@
       "when": 1796903379510,
       "tag": "0009_provider_account_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796905082152,
+      "tag": "0010_remove_legacy_account_issuer",
+      "breakpoints": true
     }
   ]
 }

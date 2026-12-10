@@ -4,6 +4,8 @@ import { SignJWT } from "jose";
 import { expect, it, onTestFinished } from "vitest";
 
 import { accountMigrations } from "../../../../../test/helpers/account-db";
+import { createLibsqlDb } from "../../../../deploy/runtimes/node/app-db";
+import { createBetterAuth } from "../better-auth";
 import { oidcAccountId } from "./account-id";
 
 async function legacyAccounts() {
@@ -18,7 +20,12 @@ async function legacyAccounts() {
 			args: [user + provider, user, provider, issuer, subject],
 		});
 	}
-	return { client, add, upgrade: () => client.migrate(migrations[9]!.sql) };
+	return {
+		client,
+		add,
+		upgrade: () => client.migrate(migrations[9]!.sql),
+		removeLegacyIssuer: () => client.migrate(migrations[10]!.sql),
+	};
 }
 
 it("migrates OIDC keys exactly as sign-in encodes them and preserves native provider IDs", async () => {
@@ -68,4 +75,47 @@ it("keeps new managed accounts discoverable by the previous Worker during rollou
 		["local:credential", "a", "a"],
 	]);
 	await expect(add("b", "google", "https://accounts.google.com", "42")).rejects.toThrow(/unique/i);
+});
+
+it("serves the same accounts before and after removing the legacy issuer in 0010", async () => {
+	const { client, add, upgrade, removeLegacyIssuer } = await legacyAccounts();
+	const issuer = "https://idp.test/team";
+	await add("a", "oidc", issuer, "42");
+	await add("a", "google", "https://accounts.google.com", "42");
+	await upgrade();
+
+	// The new Worker starts on 0009 and can create accounts before D1 migrates.
+	const auth = createBetterAuth(createLibsqlDb(client), {
+		baseURL: "http://localhost:8787",
+		trustedOrigins: [],
+		emailVerification: "disabled",
+		devMode: false,
+		secret: "a-long-test-secret-with-at-least-32-characters",
+		allowedEmails: "owner@example.org",
+	});
+	const { internalAdapter } = await auth.$context;
+	const credentials = { email: "owner@example.org", password: "migration-test-password" };
+	const { user } = await auth.api.signUpEmail({ body: { ...credentials, name: "Owner" } });
+	await internalAdapter.createAccount({ providerId: "github", accountId: "42", userId: "b" });
+
+	async function checkOwners() {
+		for (const [providerId, accountId, userId] of [
+			["google", "42", "a"],
+			["github", "42", "b"],
+			["oidc", JSON.stringify([issuer, "42"]), "a"],
+		] as const) {
+			expect(await internalAdapter.findAccountByKey({ providerId, accountId })).toMatchObject({ userId });
+		}
+		expect((await auth.api.signInEmail({ body: credentials })).user.id).toBe(user.id);
+	}
+
+	await checkOwners();
+	await removeLegacyIssuer();
+	await checkOwners();
+	const columns = await client.execute("PRAGMA table_info(account)");
+	expect(columns.rows.map((row) => row.name)).not.toContain("issuer");
+	expect((await client.execute(`SELECT name FROM sqlite_master
+		WHERE name IN ('account_legacy_social_issuer','account_issuer_accountId_idx')`)).rows).toEqual([]);
+	await expect(client.execute(`INSERT INTO account(id,user_id,provider_id,account_id,updated_at)
+		VALUES ('duplicate','b','google','42',1)`)).rejects.toThrow(/unique/i);
 });

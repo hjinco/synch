@@ -2,6 +2,11 @@ name: Deploy API
 
 on:
   workflow_dispatch:
+    inputs:
+      defer_migrations:
+        description: Deploy the Worker only. Run again with this unchecked to apply D1 migrations after verification.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,7 +74,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy API
-        run: pnpm -C apps/api deploy:cloudflare:managed
+        run: pnpm -C apps/api ${{ inputs.defer_migrations && 'deploy:worker:managed' || 'deploy:cloudflare:managed' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
