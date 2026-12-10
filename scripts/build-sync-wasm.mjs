@@ -42,7 +42,13 @@ function deferInitialization(source, name) {
   return code + `
 function ensureInitialized() {
     if (wasm !== undefined) return;
-    initSync({ module: Uint8Array.from(atob(wasmBase64), char => char.charCodeAt(0)) });
+    // Uint8Array.from on a string can allocate a large temporary array in V8.
+    const binary = atob(wasmBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    initSync({ module: bytes });
 }
 `;
 }
