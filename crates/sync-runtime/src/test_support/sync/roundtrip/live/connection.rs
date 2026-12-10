@@ -97,7 +97,11 @@ impl Host for Device {
         Ok(count > 0)
     }
     async fn newly_included(&self) -> Result<bool> {
-        Ok(false)
+        if self.engine.core.pending_config(&self)? {
+            return Ok(true);
+        }
+        self.refresh_selection(&self.vault);
+        has_newly_included_files(self.vault.as_ref()).await
     }
     fn scheduled(&self) -> Result<()> {
         self.engine.core.scheduled(self)

@@ -21,10 +21,12 @@ impl Runtime for &Device {
         operations::LocalHost::queue_scan(*self)?.await.map(drop)
     }
     async fn recover(&self) -> Result<()> {
-        Ok(())
+        self.vault
+            .recover(&self.engine.coordinator().unwrap())
+            .await
     }
-    async fn restore(&self, _: Option<Vec<String>>) -> Result<usize> {
-        unreachable!()
+    async fn restore(&self, ids: Option<Vec<String>>) -> Result<usize> {
+        operations::config::apply(&self.engine.coordinator().unwrap(), *self, ids).await
     }
 }
 impl<'a> operations::FileHost for &'a Device {
@@ -58,16 +60,18 @@ impl reconcile::Scan for &Disk {
         offset: usize,
         count: usize,
     ) -> Result<Vec<reconcile::Listed>> {
-        if source == reconcile::FileSource::Config {
-            return Ok(vec![]);
-        }
+        let rules = self.identity.as_ref().unwrap().rules.borrow();
         let mut paths: Vec<_> = self
             .writer
             .files
             .borrow()
             .keys()
             .filter(|p| !self.spellings.unlisted.borrow().contains(*p))
-            .filter(|p| self.selection(p, false).unwrap().included)
+            .filter(|p| {
+                let selection = rules.rules.select(p, false);
+                selection.included
+                    && selection.managed_config == (source == reconcile::FileSource::Config)
+            })
             .cloned()
             .collect();
         paths.sort();

@@ -1,5 +1,6 @@
 //! Two independent vaults share only the server's encrypted protocol state.
 pub(super) mod aliases;
+mod config;
 mod drain;
 mod live;
 mod merge;
@@ -139,7 +140,7 @@ impl Device {
         vault.disk.schedule = Some(engine.core.schedule.clone());
         vault.disk.identity = Some(Identity {
             modified: Cell::new(123),
-            rules: RefCell::new(selection::DeviceRules::All.build()),
+            rules: RefCell::new(selection::DeviceRules::RegularFiles.build()),
             name,
             cipher: cipher(),
         });
@@ -220,12 +221,15 @@ impl Device {
             .await
             .map(|r| r.result)
     }
+    fn refresh_selection(&self, store: &Vault) {
+        store.selection.replace(Some(
+            operations::FileOperation::new(&self, true).selection(),
+        ));
+    }
     pub(crate) async fn pull(&self, mode: PullMode) -> Result<()> {
         self.engine
             .pull::<_, Vault, _>(&self, mode, |store| {
-                store.selection.replace(Some(
-                    operations::FileOperation::new(&self, true).selection(),
-                ));
+                self.refresh_selection(&store);
                 (
                     store,
                     Options {

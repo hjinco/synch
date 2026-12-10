@@ -143,7 +143,7 @@ fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_ne
             assert_eq!(b.disk().text(NOTE).as_deref(), Some("original"));
             assert_eq!(b.vault.markers.borrow()[0].revision, 2);
             if change_rules {
-                b.select(DeviceRules::All)
+                b.select(DeviceRules::RegularFiles)
             } else {
                 b.disk().spellings.alias.take();
             }
@@ -309,7 +309,7 @@ fn a_rule_change_while_resolving_the_folder_uses_the_latest_selection() {
         paths.resolving.close();
         let mut pull = Box::pin(b.pull(PullMode::Scheduled));
         assert!(pull.as_mut().now_or_never().is_none());
-        b.replace_rules(DeviceRules::All);
+        b.replace_rules(DeviceRules::RegularFiles);
         paths.resolving.open();
         pull.await.unwrap();
         assert_eq!(b.disk().text(NOTE).as_deref(), Some("included"));

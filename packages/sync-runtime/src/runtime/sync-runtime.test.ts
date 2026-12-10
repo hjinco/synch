@@ -28,7 +28,7 @@ import { SyncRealtimeClient } from "../remote/realtime/client";
 import { MockWebSocket, waitForSentMessage } from "../remote/realtime/__tests__/helpers";
 import { SyncRuntime } from "../bindings.js";
 import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
-import { applyRemoteState, getLocalStateById, getLocalStateByPath, getRemoteStateById } from "../test-support/entries";
+import { applyRemoteState, getLocalStateById, getLocalStateByPath } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
   it("reads the config handle once when both listings contain the same path", async ({ store }) => {
@@ -831,94 +831,43 @@ describe("SyncRuntime", () => {
     },
   );
 
-  it("reapplies previously skipped remote vault config before reconcile queues local writes", async ({
-    store,
-  }) => {
-    const vault = new InMemoryVaultAdapter();
-    const remoteBytes = encodeUtf8('{"theme":"remote"}');
-    const remoteHash = await hashBytes(remoteBytes);
-    const encryptedBytes = await encryptSyncBlob(TEST_VAULT_KEY, remoteBytes, { blobId: "blob-config" });
-    vault.seedText(`${CONFIG_DIR}/app.json`, '{"theme":"local"}');
-    await applyRemoteState(store, {
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      revision: 1,
-      blobId: "blob-config",
-      hash: remoteHash,
-      deleted: false,
-      updatedAt: 10,
-    });
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true }),
-      shouldDeferSyncWork: () => false,
-    });
-    setHttpHandler(async () => ({ status: 200, arrayBuffer: encryptedBytes.slice().buffer }));
-    syncRuntime.setStore(store);
-
-    const transact = store.transactEntries.bind(store);
-    const commit = vi.spyOn(store, "transactEntries").mockImplementationOnce((reads, decide) =>
-      transact(reads, (entries, hashes) => {
-        const writes = decide(entries, hashes);
-        expect(writes?.put).toEqual([expect.objectContaining({ entryId: "entry-config" })]);
-        expect(writes?.blobs).toEqual([expect.objectContaining({
-          blobId: "blob-config", hash: remoteHash, encryptedBytes, role: "remote", refEntryId: "entry-config",
-        })]);
-        return writes;
-      }));
-    await expect(syncRuntime.reapplyAllowedRemoteVaultConfig()).resolves.toBe(1);
-    expect(commit).toHaveBeenCalledTimes(1);
-    await syncRuntime.reconcileOnce();
-
-    await expect(vault.readBytes(`${CONFIG_DIR}/app.json`)).resolves.toEqual(remoteBytes);
-    await expect(store.listDirtyEntries()).resolves.toEqual([]);
-    await expect(store.getEntryById("entry-config")).resolves.toMatchObject({
-      entryId: "entry-config",
-      path: `${CONFIG_DIR}/app.json`,
-      revision: 1,
-      blobId: "blob-config",
-      hash: remoteHash,
-      deleted: false,
-    });
-  });
-
-  it.for(["missing", "recreated"])("re-enables sync for a %s setting after canceling its deletion", async (state, { store }) => {
+  it("rereads JS config rules after download and commits the entry and ciphertext together", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;
+    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
     const bytes = encodeUtf8('{"theme":"remote"}');
     const blobId = "blob-config";
-    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
-    await store.upsertEntry(syncedEntry({
-      entryId: "entry-config", path, revision: 1, blobId, hash: await hashBytes(bytes),
-    }));
-    let enabled = true;
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, {
-      getVaultConfigSyncRules: () => ({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled }),
-    });
-    const recreated = encodeUtf8('{"theme":"local"}');
-    setHttpHandler(async () => {
-      if (state === "recreated") vault.seedFile(path, recreated);
-      return { status: 200, arrayBuffer: encrypted.slice().buffer };
-    });
+    const entryId = "entry-config";
+    const hash = await hashBytes(bytes);
+    const encryptedBytes = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
+    await applyRemoteState(store, { entryId, path, revision: 1, blobId, hash, deleted: false, updatedAt: 10 });
+    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
     syncRuntime.setStore(store);
+    let downloads = 0;
+    setHttpHandler(async () => {
+      if (++downloads === 1) rules.mainSettings = false;
+      return { status: 200, arrayBuffer: encryptedBytes.slice().buffer };
+    });
     try {
-      expect((await syncRuntime.reconcileOnce()).filesQueuedForDelete).toBe(1);
-      enabled = false;
-      await syncRuntime.reconcileOnce();
-      expect(await store.listDirtyEntries()).toEqual([]);
-      enabled = true;
-      const applied = await syncRuntime.reapplyAllowedRemoteVaultConfig();
-      await syncRuntime.reconcileOnce();
-      if (state === "recreated") {
-        expect(applied).toBe(0);
-        expect(await vault.readBytes(path)).toEqual(recreated);
-        expect(await store.listDirtyEntries()).toMatchObject([{
-          entryId: "entry-config", op: "upsert", baseRevision: 1, hash: await hashBytes(recreated),
-        }]);
-      } else {
-        expect(applied).toBe(1);
-        expect(await vault.readBytes(path)).toEqual(bytes);
-        expect(await store.listDirtyEntries()).toEqual([]);
-      }
+      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(0);
+      expect(await vault.exists(path)).toBe(false);
+      expect(await store.getBlob(blobId)).toBeNull();
+
+      rules.mainSettings = true;
+      const transact = store.transactEntries.bind(store);
+      const commit = vi.spyOn(store, "transactEntries").mockImplementationOnce((reads, decide) =>
+        transact(reads, (entries, hashes) => {
+          const writes = decide(entries, hashes);
+          expect(writes?.put).toEqual([expect.objectContaining({ entryId })]);
+          expect(writes?.blobs).toEqual([expect.objectContaining({
+            blobId, hash, encryptedBytes, role: "remote", refEntryId: entryId,
+          })]);
+          return writes;
+        }));
+      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(await vault.readBytes(path)).toEqual(bytes);
+      expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(encryptedBytes);
     } finally {
       await syncRuntime.dispose();
     }
@@ -946,37 +895,7 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it("stops a setting deletion disabled during the final storage check", async ({ store }) => {
-    const path = `${CONFIG_DIR}/app.json`;
-    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
-    const lookupFile = vi.fn(async () => null);
-    const vault = Object.assign(new InMemoryVaultAdapter(), { lookupFile });
-    const { syncRuntime } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
-    await store.upsertEntry(syncedEntry({ entryId: "config", path, revision: 1, blobId: "base", hash: "original" }));
-    const session = singlePageSession(0, []);
-    const commit = vi.spyOn(session, "commitMutations");
-    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(session);
-    syncRuntime.setStore(store);
-    try {
-      expect((await syncRuntime.reconcileOnce()).filesQueuedForDelete).toBe(1);
-      lookupFile.mockImplementationOnce(async () => {
-        rules.mainSettings = false;
-        return null;
-      });
-      await syncRuntime.startAutoSync();
-      await syncRuntime.syncNow();
-      expect(rules.mainSettings).toBe(false);
-      expect(commit).not.toHaveBeenCalled();
-      await syncRuntime.reconcileOnce();
-      expect(await store.listDirtyEntries()).toEqual([]);
-      expect(await getRemoteStateById(store, "config")).toMatchObject({ revision: 1, deleted: false });
-    } finally {
-      open.mockRestore();
-      await syncRuntime.dispose();
-    }
-  });
-
-  it.for(["restart", "connected"])("retries a canceled setting with no new remote changes (%s)", async (mode, { store }) => {
+  it.for(["restart", "connected"])("runs the Wasm restore retry through the JS session without a new server revision (%s)", async (mode, { store }) => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;
     const bytes = encodeUtf8('{"theme":"remote"}');
@@ -1018,36 +937,6 @@ describe("SyncRuntime", () => {
     } finally {
       open.mockRestore();
       await context.syncRuntime.dispose();
-    }
-  });
-
-  it("rechecks live config rules before installing verified bytes or caching a merge base", async ({ store }) => {
-    const path = `${CONFIG_DIR}/app.json`;
-    const vault = new InMemoryVaultAdapter();
-    const rules = { ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true };
-    const bytes = encodeUtf8('{"theme":"remote"}');
-    const blobId = "config-rules-change";
-    const encrypted = await encryptSyncBlob(TEST_VAULT_KEY, bytes, { blobId });
-    await applyRemoteState(store, {
-      entryId: "config", path, revision: 1, blobId, hash: await hashBytes(bytes), deleted: false, updatedAt: 10,
-    });
-    const { syncRuntime, setHttpHandler } = createTestRuntime(vault, { getVaultConfigSyncRules: () => rules });
-    syncRuntime.setStore(store);
-    let downloads = 0;
-    setHttpHandler(async () => {
-      if (++downloads === 1) rules.mainSettings = false;
-      return { status: 200, arrayBuffer: encrypted.slice().buffer };
-    });
-    try {
-      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(0);
-      expect(await vault.exists(path)).toBe(false);
-      expect(await store.getBlob(blobId)).toBeNull();
-      rules.mainSettings = true;
-      expect(await syncRuntime.reapplyAllowedRemoteVaultConfig()).toBe(1);
-      expect(await vault.readBytes(path)).toEqual(bytes);
-      expect((await store.getBlob(blobId))?.encryptedBytes).toEqual(encrypted);
-    } finally {
-      await syncRuntime.dispose();
     }
   });
 });

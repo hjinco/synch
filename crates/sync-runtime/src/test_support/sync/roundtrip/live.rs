@@ -65,11 +65,15 @@ impl Device {
         self.engine.core.retry_due(self).await.unwrap();
     }
 
+    pub(super) async fn start_connected(&self) -> Result<()> {
+        self.engine.start(self).await?;
+        self.finish_connection().await
+    }
+
     pub(crate) async fn sync(&self) -> Result<()> {
         let ops = &self.engine.core;
         if !ops.schedule.borrow().active() {
-            self.engine.start(self).await?;
-            self.finish_connection().await?;
+            self.start_connected().await?;
         }
         if !ops.sync_now(self).await? {
             return Err("sync did not drain".into());

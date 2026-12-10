@@ -1,14 +1,20 @@
 use super::*;
 
 pub(super) enum DeviceRules {
-    All,
+    RegularFiles,
+    WithConfig,
+    WithoutMainSettings,
     WithoutPdf,
     WithoutFolder(&'static str),
 }
 
 impl DeviceRules {
     pub(super) fn build(self) -> Rc<operations::FileSelection> {
-        let mut rules = crate::test_support::rules(false);
+        let mut rules = crate::test_support::rules(matches!(
+            self,
+            Self::WithConfig | Self::WithoutMainSettings
+        ));
+        rules.vault_config_rules.main_settings = !matches!(self, Self::WithoutMainSettings);
         rules.file_rules.include_other_files = true;
         rules.file_rules.include_pdf = !matches!(self, Self::WithoutPdf);
         if let Self::WithoutFolder(folder) = self {
@@ -92,7 +98,7 @@ fn excluded_remote_changes_preserve_local_edits_until_inclusion() {
             assert!(b.vault.mutations().await.unwrap().is_empty());
             assert_eq!(b.disk().text(PDF).as_deref(), Some("local edit"));
             assert_eq!(b.vault.downloads.borrow().len(), 1);
-            b.select(DeviceRules::All);
+            b.select(DeviceRules::RegularFiles);
             (&b).scan().await.unwrap();
             assert_eq!(b.disk().state(&id)["dirty"]["baseRevision"], 1);
             b.pull(PullMode::Scheduled).await.unwrap();
@@ -129,7 +135,7 @@ fn excluded_pending_edits_and_deletes_are_rediscovered_on_inclusion() {
             assert_eq!(a.remote.uploads.get(), 1);
             assert_eq!(a.remote.cursor.get(), 1);
             assert!(b.vault.mutations().await.unwrap().is_empty());
-            b.select(DeviceRules::All);
+            b.select(DeviceRules::RegularFiles);
             (&b).scan().await.unwrap();
             let row = b.disk().state(&id);
             assert_eq!(row["dirty"]["op"], op);
@@ -156,8 +162,9 @@ fn first_inclusion_preserves_a_local_namesake_and_invalidates_the_marker_scan() 
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.vault.scans.get(), scans);
         b.disk().put(PDF, "my file");
-        b.select(DeviceRules::All);
-        b.pull(PullMode::Scheduled).await.unwrap();
+        b.select(DeviceRules::RegularFiles);
+        // Connection setup must notice the newly included file even at the latest cursor.
+        b.start_connected().await.unwrap();
         assert!(b.vault.scans.get() > scans);
         assert!(b.vault.markers.borrow().is_empty());
         assert_eq!(b.disk().text(PDF).as_deref(), Some("remote"));
@@ -241,7 +248,7 @@ fn including_the_archived_owner_keeps_its_replacement_and_any_local_edit() {
                 owner
             );
             assert_eq!(b.disk().text("a.md").as_deref(), Some("replacement"));
-            b.select(DeviceRules::All);
+            b.select(DeviceRules::RegularFiles);
             b.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(b.disk().text(ARCHIVE).as_deref(), Some("archived"));
             assert_eq!(b.disk().text("a.md").as_deref(), Some("replacement"));
