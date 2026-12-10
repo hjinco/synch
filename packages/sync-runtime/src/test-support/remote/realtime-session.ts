@@ -1,6 +1,6 @@
 import type { SocketListeners, SocketIO } from "../../remote/realtime/socket";
 import type { SyncRealtimeCallbacks } from "./session-contracts";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../remote/realtime/contracts";
 import type { SyncRealtimeSession } from "./session-contracts";
 
 export function testSession(overrides: Partial<SyncRealtimeSession> = {}): SyncRealtimeSession {

@@ -130,7 +130,7 @@ const clientGraph = packageGraph(client);
 const transportImports = ["@synch/sync-transport/access", "@synch/sync-transport/http", "@synch/sync-transport/platform"];
 const decisions = new Set([
   "bindings.js",
-  "entries.ts", "rules.ts",
+  "store/entries.ts", "rules.ts",
   ...Array.from(runtimeGraph.keys()).filter(path => path.startsWith("rules/")),
 ]);
 
@@ -205,7 +205,7 @@ it("keeps scheduler state and execution inside the scheduler", () => {
   for (const [path, deps] of runtimeGraph) {
     if (path.startsWith("scheduler/")) continue;
     expect(deps.filter(dep => dep.name.startsWith("scheduler/") &&
-      !["scheduler/connection.ts", "scheduler/contracts.ts"].includes(dep.name)), path).toEqual([]);
+      dep.name !== "scheduler/contracts.ts"), path).toEqual([]);
   }
 });
 

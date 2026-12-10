@@ -1,4 +1,4 @@
-import type { SocketClose } from "../../realtime-contracts";
+import type { SocketClose } from "./contracts";
 
 export interface SyncSocketEvents {
   open: unknown;

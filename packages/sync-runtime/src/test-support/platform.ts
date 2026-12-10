@@ -1,10 +1,10 @@
-import { vaultPlatform, type VaultPlatform } from "../host/vault";
+import type { VaultPlatform } from "../host/vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
-import { localStateErrors } from "../errors";
+import { createRuntimeHost } from "../runtime/host";
 import type { SyncStore } from "../store/ports";
 import { runtimeBudget } from "../content/content-runtime";
 import { SyncRuntime } from "../bindings.js";
-import { socketIO } from "../scheduler/connection";
+import type { SessionClient } from "../host/connection";
 import { createSyncAccess } from "@synch/sync-transport/access";
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "../rules/policy";
@@ -12,7 +12,6 @@ import { InMemorySyncDiagnostics } from "../diagnostics/in-memory";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
 import type { SyncChangeSourceContext, SyncRuntimeDeps } from "../host/platform";
-import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 
 export const CONFIG_DIR = ".obsidian";
 
@@ -92,31 +91,27 @@ type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncRuntimeDeps, "con
 export function testSessionRuntime(
   { contentRuntime, vault, ...io }: TestHost = {},
   app = testPlatform(),
-  client: Parameters<typeof socketIO>[1] = { openSession: unexpected },
+  client: SessionClient = { openSession: unexpected },
 ): SyncRuntime {
-  const socket = socketIO(app, client);
   const content = contentRuntime ?? app.contentRuntime ?? createTestContentRuntime();
-  const platform = vaultPlatform(app, content);
+  const host = createRuntimeHost(app, content, client, async () => {});
   const blobs = vault?.blobs;
-  const runtime: SyncRuntime = new SyncRuntime({
-    app,
-    ...localStateErrors,
-    ...socket,
-    rules: io.rules ?? testSelection().rules,
+  return new SyncRuntime({
+    ...host,
+    // Tests opt into path lookup and watcher callbacks explicitly.
+    resolvePath: undefined,
+    rules: testSelection().rules,
     scanning() {},
     vault: {
-      ...platform, ...vault,
+      ...host.vault, ...vault,
       blobs: blobs ? {
         uploadBlob: (...args) => blobs.uploadBlob ? blobs.uploadBlob(...args) : unexpected(),
         downloadBlob: (...args) => blobs.downloadBlob ? blobs.downloadBlob(...args) : unexpected(),
-      } : platform.blobs,
+      } : host.vault.blobs,
     },
-    changed: () => new DeviceFileRulesChangedError(),
     registerVaultEvents() {},
-    async release() {},
     ...io,
   }, content[runtimeBudget]);
-  return runtime;
 }
 
 export function testEventRuntime(host: TestHost) {

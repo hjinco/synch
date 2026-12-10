@@ -1,3 +1,4 @@
+import type { ConflictNotice, PullRollbackEvent } from "./events";
 import type { SyncConflictPolicy, SyncFileRules, VaultConfigSyncRules } from "../rules/types";
 import type { RemoteVaultUnavailableError, SyncAccess } from "@synch/sync-transport/access";
 import type { SyncContentRuntime, SyncContentRuntimeOptions } from "../content/content-runtime";
@@ -5,7 +6,7 @@ import type { SyncDiagnostics, SyncFailurePhase } from "../diagnostics/types";
 import type { UserVisibleSyncProgress, UserVisibleSyncState } from "../diagnostics/user-visible-status";
 import type { WebSocketFactory } from "../remote/realtime/protocol";
 import type { OfflineDetector } from "@synch/sync-transport/http";
-import type { PresenceUpdatedPush, SyncStorageStatus } from "../realtime-contracts";
+import type { PresenceUpdatedPush, SyncStorageStatus } from "../remote/realtime/contracts";
 import type { SyncVaultAdapter, SyncVaultFile } from "../vault/ports";
 import type { LocalChangeEvent, LocalChangeResult } from "./local";
 
@@ -64,18 +65,8 @@ export interface SyncRuntimeDeps extends SyncAccess {
     error: RemoteVaultUnavailableError,
   ) => void | Promise<void>;
   isOffline?: OfflineDetector;
-  notifySyncConflict: (event: {
-    op: "upsert" | "delete";
-    reason?: "local_pending_mutation" | "remote_path_collision";
-    originalPath: string;
-    conflictPath: string | null;
-  }) => void;
-  notifyRollbackDetected: (event: {
-    entryId: string;
-    path: string | null;
-    localRevision: number;
-    remoteRevision: number;
-  }) => void;
+  notifySyncConflict: (event: ConflictNotice) => void;
+  notifyRollbackDetected: (event: PullRollbackEvent) => void;
   setSyncProgress: (progress: UserVisibleSyncProgress | null) => void;
   onReconcileStatusChange?: (reconciling: boolean) => void;
   onBlockedSyncFilesChange?: () => void;

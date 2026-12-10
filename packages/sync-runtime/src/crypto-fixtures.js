@@ -29,7 +29,7 @@ export class SyncCipher {
      * @param {number} revision_number
      * @param {string} op
      * @param {string | null} [blob_id]
-     * @returns {import('./entries').SyncedEntryMetadata}
+     * @returns {import('./store/entries').SyncedEntryMetadata}
      */
     decryptMetadata(envelope, entry_id, revision_number, op, blob_id) {
         const val5 = +revision_number;

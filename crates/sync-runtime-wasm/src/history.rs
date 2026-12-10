@@ -209,12 +209,12 @@ fn render(preview: Rendered<crate::crypto::JsBytes, JsValue>) -> Result<JsValue,
 
 #[wasm_bindgen]
 impl SyncRuntime {
-    #[wasm_bindgen(js_name=listEntryVersionsForPath,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionsPage | null>")]
+    #[wasm_bindgen(js_name=listEntryVersionsForPath,unchecked_return_type="Promise<import('./runtime/history').SyncEntryVersionsPage | null>")]
     pub fn list_versions_for_path(
         &self,
         path: JsString,
         #[wasm_bindgen(
-            unchecked_param_type = "import('./history-contracts').EntryVersionPageCursor | null"
+            unchecked_param_type = "import('./runtime/history').EntryVersionPageCursor | null"
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
@@ -230,11 +230,11 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=previewEntryVersionForPath,unchecked_return_type="import('./history-contracts').SyncEntryVersionPreview")]
+    #[wasm_bindgen(js_name=previewEntryVersionForPath,unchecked_return_type="import('./runtime/history').SyncEntryVersionPreview")]
     pub async fn preview_version(
         &self,
         path: JsString,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').EntryVersion")]
+        #[wasm_bindgen(unchecked_param_type = "import('./runtime/history').EntryVersion")]
         version: JsValue,
     ) -> Result<JsValue, JsValue> {
         let path = valid(&path)?;
@@ -247,7 +247,7 @@ impl SyncRuntime {
         )
     }
 
-    #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./history-contracts').SyncEntryVersionPreview>")]
+    #[wasm_bindgen(js_name=previewDeletedEntry,unchecked_return_type="Promise<import('./runtime/history').SyncEntryVersionPreview>")]
     pub fn preview_deleted(&self, id: String, fallback: JsString) -> Promise {
         self.session_promise(async move |run| {
             let io = run.history();
@@ -256,11 +256,11 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=listDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPage>")]
+    #[wasm_bindgen(js_name=listDeletedEntries,unchecked_return_type="Promise<import('./runtime/history').SyncDeletedEntriesPage>")]
     pub fn list_deleted(
         &self,
         #[wasm_bindgen(
-            unchecked_param_type = "import('./history-contracts').DeletedEntryPageCursor | null"
+            unchecked_param_type = "import('./runtime/history').DeletedEntryPageCursor | null"
         )]
         before: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] limit: JsValue,
@@ -279,7 +279,7 @@ impl SyncRuntime {
     pub async fn restore_version_for_path(
         &self,
         path: JsString,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').EntryVersion")]
+        #[wasm_bindgen(unchecked_param_type = "import('./runtime/history').EntryVersion")]
         version: JsValue,
     ) -> Result<(), JsValue> {
         let path = valid(&path)?;
@@ -290,10 +290,10 @@ impl SyncRuntime {
             .await
     }
 
-    #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('./history-contracts').SyncDeletedEntriesRestoreResult")]
+    #[wasm_bindgen(js_name=restoreDeletedEntries,unchecked_return_type="import('./runtime/history').SyncDeletedEntriesRestoreResult")]
     pub async fn restore_deleted_entries(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "import('./history-contracts').RestorableEntry[]")]
+        #[wasm_bindgen(unchecked_param_type = "import('./runtime/history').RestorableEntry[]")]
         entries: JsValue,
     ) -> Result<JsValue, JsValue> {
         let run = self.run()?;
@@ -305,11 +305,11 @@ impl SyncRuntime {
         )
     }
 
-    #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>")]
+    #[wasm_bindgen(js_name=purgeDeletedEntries,unchecked_return_type="Promise<import('./runtime/history').SyncDeletedEntriesPurgeResult>")]
     pub fn purge_deleted_entries(
         &self,
         #[wasm_bindgen(
-            unchecked_param_type = "import('./history-contracts').PurgeDeletedEntryPayload[]"
+            unchecked_param_type = "import('./runtime/history').PurgeDeletedEntryPayload[]"
         )]
         entries: JsValue,
     ) -> Promise {

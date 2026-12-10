@@ -1,4 +1,4 @@
-import type { LocalEntry, MutationOp, RemoteEntry } from "../entries";
+import type { LocalEntry, MutationOp, RemoteEntry } from "./entries";
 
 /** A remote revision omitted by this device's file selection. Keep it separate
  * from the last applied revision used as the base for local edits. */

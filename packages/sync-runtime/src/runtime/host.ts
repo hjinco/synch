@@ -3,7 +3,7 @@ import { localStateErrors } from "../errors";
 import { runtimeBudget, SyncContentRuntime } from "../content/content-runtime";
 import { SyncRealtimeClient } from "../remote/realtime/client";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { socketIO } from "../scheduler/connection";
+import { socketIO, type SessionClient } from "../host/connection";
 import { SyncRuntime as WasmRuntime } from "../bindings.js";
 import type { SyncChangeSourceContext, SyncRuntimeDeps } from "../host/platform";
 
@@ -44,24 +44,36 @@ export type SyncRuntime = Pick<WasmRuntime,
 >;
 
 export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
-  const rules = () => JSON.stringify({
-    fileRules: deps.getSyncFileRules(),
-    vaultConfigRules: deps.getVaultConfigSyncRules(),
-    configDir: deps.getConfigDir(),
-  });
   const ownsContent = !deps.contentRuntime;
   const content = deps.contentRuntime ?? new SyncContentRuntime({ maxBytesInFlight: deps.maxBytesInFlight, nativeFiles: deps.nativeFiles });
-  const { vaultAdapter } = deps;
-  const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
-  const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
-    (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
-  const vault = vaultPlatform(deps, content);
   const client = new SyncRealtimeClient({
     create: (url, protocols) => deps.createWebSocket
       ? deps.createWebSocket(url, protocols)
       : new WebSocket(url, protocols),
   });
-  const io: RuntimeHost = {
+  const host = createRuntimeHost(deps, content, client, async () => {
+    if (ownsContent) await content.dispose();
+  });
+  return new WasmRuntime(host, content[runtimeBudget]);
+}
+
+export function createRuntimeHost(
+  deps: SyncRuntimeDeps,
+  content: SyncContentRuntime,
+  client: SessionClient,
+  release: RuntimeHost["release"],
+): RuntimeHost {
+  const rules = () => JSON.stringify({
+    fileRules: deps.getSyncFileRules(),
+    vaultConfigRules: deps.getVaultConfigSyncRules(),
+    configDir: deps.getConfigDir(),
+  });
+  const { vaultAdapter } = deps;
+  const lookupFile = vaultAdapter.lookupFile?.bind(vaultAdapter);
+  const resolvePath = vaultAdapter.resolvePath?.bind(vaultAdapter) ??
+    (lookupFile && (async (path: string) => (await lookupFile(path))?.path ?? path));
+  const vault = vaultPlatform(deps, content);
+  return {
     app: deps,
     ...localStateErrors,
     ...socketIO(deps, client),
@@ -82,9 +94,6 @@ export function createSyncRuntime(deps: SyncRuntimeDeps): SyncRuntime {
         },
       });
     },
-    async release() {
-      if (ownsContent) await content.dispose();
-    },
+    release,
   };
-  return new WasmRuntime(io, content[runtimeBudget]);
 }

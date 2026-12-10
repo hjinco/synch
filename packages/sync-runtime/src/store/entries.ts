@@ -5,11 +5,6 @@ export interface SyncedEntryMetadata {
 
 export type MutationOp = "upsert" | "delete";
 
-export interface LocalFileStat {
-  mtime: number;
-  size: number;
-}
-
 interface Entry {
   entryId: string;
   path: string | null;

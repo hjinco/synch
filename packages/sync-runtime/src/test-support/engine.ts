@@ -12,7 +12,7 @@ export const SyncRealtimeClient: {
     openSession(...args: Parameters<Client["openSession"]>): Promise<SocketSource | SyncRealtimeSession>;
   };
 } = Client;
-export type { RemoteEntryState } from "../pull-contracts";
+export type { RemoteEntryState } from "./remote/pull";
 export { pushWithConcurrentEdit } from "./fixtures/acceptance";
 export { createAutoLoop, createRealtimeClient, pushNow } from "./scheduler";
 export { testScan, testPull } from "./operations";

@@ -2,7 +2,7 @@ import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { ConflictFileWriter } from "../conflict/conflict-file";
 import type { SyncContentRuntimeDeps } from "../content/content-runtime";
 import type { SyncDiagnosticEvent, SyncDiagnostics } from "../diagnostics/types";
-import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
+import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "../host/events";
 import type { SyncBlobClient } from "../remote/transfer/blob-client";
 import type { SyncConflictPolicy } from "../rules/types";
 import type { SyncVaultAccess, SyncVaultFile } from "../vault/ports";
@@ -54,7 +54,7 @@ export interface PushDeps extends Dependencies {
   blobClient: Pick<SyncBlobClient, "uploadBlob">;
   fileReader: Parameters<typeof fileReads>[0];
   conflictFileWriter?: ConflictFileWriter;
-  onConflict?: (event: { entryId: string; op: "upsert" | "delete"; originalPath: string; conflictPath: string | null }) => void;
+  onConflict?: (event: PushConflictEvent) => void;
   lookupFile?: (path: string) => Promise<SyncVaultFile | null>;
 }
 

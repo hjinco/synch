@@ -1,4 +1,4 @@
-import { EntryStore } from "../../persistence/entry-store";
+import { EntryStore } from "../../store/entry-store";
 import type { EntryRecord } from "../../store/entry-record";
 import type {
   CachedSyncBlobRow,

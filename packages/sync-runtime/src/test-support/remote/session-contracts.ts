@@ -1,17 +1,15 @@
 import type { SocketSource } from "../../remote/realtime/client";
 import type {
   RestoreEntryVersionPayload,
-  PurgeDeletedEntryPayload,
-  EntryVersionPageCursor,
-  DeletedEntryPageCursor,
   EntryVersionsResponse,
   DeletedEntriesResponse,
   EntryVersionRestoredResponse,
   EntryVersionsRestoredResponse,
   DeletedEntriesPurgedResponse,
-} from "../../history-contracts";
-import type { ListEntryStatesRequest, ListEntryStatesResponse } from "../../pull-contracts";
-import type { PresenceSelection, PresenceUpdatedPush, SocketClose, SyncPolicy, SyncStorageStatus } from "../../realtime-contracts";
+} from "./history";
+import type { DeletedEntryPageCursor, EntryVersionPageCursor, PurgeDeletedEntryPayload } from "../../runtime/history";
+import type { ListEntryStatesRequest, ListEntryStatesResponse } from "./pull";
+import type { PresenceSelection, PresenceUpdatedPush, SocketClose, SyncPolicy, SyncStorageStatus } from "../../remote/realtime/contracts";
 
 export interface CommitMutationPayload {
   mutationId: string;

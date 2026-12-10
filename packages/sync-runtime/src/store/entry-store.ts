@@ -1,4 +1,4 @@
-import type { EntryRecord } from "../store/entry-record";
+import type { EntryRecord } from "./entry-record";
 import type {
   EntryLookup,
   EntryOp,
@@ -6,7 +6,7 @@ import type {
   EntryReads,
   EntryWrites,
   SyncEntryTables,
-} from "../store/ports";
+} from "./ports";
 import type {
   CachedSyncBlobRow,
   DeferredSyncFile,
@@ -14,7 +14,7 @@ import type {
   PendingMutationRow,
   SyncEntryRow,
   SyncProgressCounts,
-} from "../store/records";
+} from "./records";
 import { queryEntries, runEntryOp } from "../bindings.js";
 
 /**

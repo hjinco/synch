@@ -4,7 +4,7 @@ import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtu
 import { decryptSyncBlob } from "../../test-support/crypto";
 import { queueMutation } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { SyncRealtimeError } from "../../realtime-contracts";
+import { SyncRealtimeError } from "../../remote/realtime/contracts";
 import type { SyncStore } from "../../store/ports";
 import { createPushService, createPushSession, pushAcrossReconnects, readFiles, TEST_VAULT_KEY } from "./helpers";
 

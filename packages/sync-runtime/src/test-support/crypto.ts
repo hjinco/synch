@@ -1,4 +1,4 @@
-import type { SyncedEntryMetadata } from "../entries";
+import type { SyncedEntryMetadata } from "../store/entries";
 import type { NativeFileAccess } from "../content/native-files";
 import { SyncCipher } from "../crypto-fixtures.js";
 import { webCryptoHost } from "../crypto/web-crypto";

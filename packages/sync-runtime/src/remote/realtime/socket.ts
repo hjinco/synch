@@ -1,6 +1,6 @@
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../realtime-contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "./contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./protocol";
 
 export interface SocketErrors {

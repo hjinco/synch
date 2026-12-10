@@ -1,7 +1,7 @@
 import { hashBytes } from "../../content/content";
 import { testSession } from "./realtime-session";
-import type { SyncMetadataCryptoContext } from "../../test-support/crypto";
-import type { ListEntryStatesResponse } from "../../pull-contracts";
+import type { SyncMetadataCryptoContext } from "../crypto";
+import type { ListEntryStatesResponse } from "./pull";
 import type { SyncRealtimeSession } from "./session-contracts";
 import { encryptTestMetadata } from "../fixtures/sync";
 import { hashText, encryptedBlobs } from "./blob-client";

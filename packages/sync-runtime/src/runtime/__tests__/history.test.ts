@@ -5,7 +5,7 @@ import { testSession } from "../../test-support/remote/realtime-session";
 import { it } from "../../test-support/memory/store-test";
 import { encryptTestMetadata, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { hashBytes } from "../../content/content";
-import type { EntryVersion } from "../../history-contracts";
+import type { EntryVersion } from "../history";
 import { SyncRealtimeClient } from "../../remote/realtime/client";
 import { SyncBlobClient } from "../../remote/transfer/blob-client";
 import type { SyncRealtimeSession } from "../../test-support/remote/session-contracts";

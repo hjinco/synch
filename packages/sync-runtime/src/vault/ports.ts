@@ -1,4 +1,4 @@
-import type { LocalFileStat } from "../entries";
+import type { LocalFileStat } from "./stat";
 
 export interface SyncVaultWriter {
   exists(path: string): Promise<boolean>;

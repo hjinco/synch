@@ -1,7 +1,7 @@
 import type { SyncRealtimeCallbacks } from "../../test-support/remote/session-contracts";
 import { useTestTimers } from "../../test-support/clock/timers";
 import { describe, expect, vi } from "vitest";
-import { SyncRealtimeError } from "../../realtime-contracts";
+import { SyncRealtimeError } from "../../remote/realtime/contracts";
 import { createRealtimeClient, createToken, it } from "./helpers";
 
 describe("SyncRuntime remote cursors", () => {

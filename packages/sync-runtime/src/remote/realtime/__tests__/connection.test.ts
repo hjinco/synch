@@ -3,7 +3,7 @@ import frames from "../../../../fixtures/realtime.json";
 import { createTestSyncStore } from "../../../test-support/memory/in-memory-sync-store";
 import { testPlatform } from "../../../test-support/platform";
 import { createSyncRuntime } from "../../../runtime/host";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../realtime-contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError } from "../contracts";
 import {
   MockWebSocket,
   openRealtimeSession,

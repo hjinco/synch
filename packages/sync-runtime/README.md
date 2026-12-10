@@ -6,6 +6,28 @@ The Obsidian plugin and the TypeScript CLI each pass one
 returns the generated instance typed with the application operations in `SyncRuntime`. The host keeps the original
 application callbacks.
 
+## TypeScript layout
+
+The [package exports](package.json) define the public entry points. Start in
+[the runtime factory](src/runtime/host.ts) to trace how an app reaches Wasm.
+
+| Directory | Responsibility |
+| --- | --- |
+| [runtime](src/runtime) | Assemble the host, manage content ownership and expose application operations and history results. |
+| [host](src/host) | Adapt app callbacks, file events, timers and connections for Rust. |
+| [remote](src/remote) | Open sockets, transfer encrypted blobs and describe realtime messages. |
+| [store](src/store) | Define persisted records, entry transactions and recovery journals. |
+| [vault](src/vault) | Define the filesystem operations each app supplies. |
+| [content](src/content) and [crypto](src/crypto) | Read and hash files, manage memory budgets and provide cryptography. |
+| [test-support](src/test-support) | Build test hosts and simulate peers. Keep test-only wire formats in [remote fixtures](src/test-support/remote). |
+
+Wasm declarations reference internal TypeScript paths. When moving those types,
+update the annotations in [sync-runtime-wasm](../../crates/sync-runtime-wasm)
+and run `pnpm build:wasm`. Run `pnpm -C packages/sync-testkit test` to check
+module boundaries and import cycles.
+
+## Runtime lifecycle
+
 [VaultPlatform](src/host/vault.ts) supplies file access, blob transfers,
 journal storage and notifications once per runtime. The [Wasm adapter](../../crates/sync-runtime-wasm/src/platform.rs)
 uses typed views of that same object to assemble scans, uploads, downloads,

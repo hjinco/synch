@@ -1,6 +1,6 @@
 import { hashBytes } from "../../content/content";
-import type { SyncMetadataCryptoContext } from "../../test-support/crypto";
-import { decryptSyncMetadata, encryptSyncMetadata } from "../../test-support/crypto";
+import type { SyncMetadataCryptoContext } from "../crypto";
+import { decryptSyncMetadata, encryptSyncMetadata } from "../crypto";
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import type { SyncStore } from "../../store/ports";
 import type { MarkEntryDirtyOptions, PendingMutationRow, SyncEntryRow } from "../../store/records";

@@ -1,9 +1,9 @@
-import type { SyncRuntimeDeps } from "../host/platform";
+import type { SyncRuntimeDeps } from "./platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { serverErrorFields } from "../remote/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../realtime-contracts";
+import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../remote/realtime/contracts";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncRealtimeClient } from "../remote/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
@@ -12,11 +12,11 @@ function mismatch(message: string) {
   return new SyncRealtimeError("cursor_ahead_of_server", message);
 }
 
-type Client = Pick<SyncRealtimeClient, "openSession">;
+export type SessionClient = Pick<SyncRealtimeClient, "openSession">;
 
 export function socketIO(
   deps: SyncRuntimeDeps,
-  client: Client,
+  client: SessionClient,
 ) {
   return {
     async open(token: SyncTokenResponse, cursor: number) {

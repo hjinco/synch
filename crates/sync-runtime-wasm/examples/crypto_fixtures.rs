@@ -61,7 +61,7 @@ impl SyncCipher {
 
     #[wasm_bindgen(
         js_name = decryptMetadata,
-        unchecked_return_type = "import('./entries').SyncedEntryMetadata"
+        unchecked_return_type = "import('./store/entries').SyncedEntryMetadata"
     )]
     pub async fn decrypt_metadata(
         &self,

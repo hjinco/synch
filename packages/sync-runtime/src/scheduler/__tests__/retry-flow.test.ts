@@ -7,7 +7,7 @@ import { SyncBlobDownloadError, SyncBlobUploadError } from "../../remote/transfe
 import {
   SyncRealtimeConnectionError,
   SyncRealtimeError,
-} from "../../realtime-contracts";
+} from "../../remote/realtime/contracts";
 import { createAutoLoop, createRealtimeClient, it } from "./helpers";
 import { markEntryDirty } from "../../test-support/entries";
 

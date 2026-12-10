@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { it } from "../../../test-support/memory/store-test";
-import { SyncRealtimeError } from "../../../realtime-contracts";
+import { SyncRealtimeError } from "../contracts";
 import { wireRuntime } from "./helpers";
 
 it.for([true, false])("routes a purge reply to its caller (accepted=%s)", async (accepted, { store }) => {

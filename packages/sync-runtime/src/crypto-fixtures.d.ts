@@ -4,7 +4,7 @@ export class SyncCipher {
     free(): void;
     [Symbol.dispose](): void;
     decryptBlob(envelope: Uint8Array, blob_id: string): Promise<Uint8Array>;
-    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('./entries').SyncedEntryMetadata>;
+    decryptMetadata(envelope: string, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<import('./store/entries').SyncedEntryMetadata>;
     encryptBlob(plaintext: Uint8Array, blob_id: string): Promise<Uint8Array>;
     encryptFile(reader: import('./content/native-files').NativeFileAccess, path: string, size: number, blob_id: string): Promise<{ hash: string; encryptedBytes: Uint8Array }>;
     encryptMetadata(path: string, hash: string | null | undefined, entry_id: string, revision_number: number, op: string, blob_id?: string | null): Promise<string>;

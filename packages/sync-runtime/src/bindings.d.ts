@@ -26,22 +26,22 @@ export class SyncRuntime {
     hasStore(): boolean;
     invalidateDeviceFileRules(): void;
     listBlockedSyncFiles(): Promise<import('./store/records').SyncBlockedSyncFile[]>;
-    listDeletedEntries(before: import('./history-contracts').DeletedEntryPageCursor | null, limit: number): Promise<import('./history-contracts').SyncDeletedEntriesPage>;
-    listEntryVersionsForPath(path: string, before: import('./history-contracts').EntryVersionPageCursor | null, limit: number): Promise<import('./history-contracts').SyncEntryVersionsPage | null>;
+    listDeletedEntries(before: import('./runtime/history').DeletedEntryPageCursor | null, limit: number): Promise<import('./runtime/history').SyncDeletedEntriesPage>;
+    listEntryVersionsForPath(path: string, before: import('./runtime/history').EntryVersionPageCursor | null, limit: number): Promise<import('./runtime/history').SyncEntryVersionsPage | null>;
     constructor(io: import('./runtime/host').RuntimeHost, shared: SharedBudget);
     notifyLocalChange(): void;
-    previewDeletedEntry(id: string, fallback: string): Promise<import('./history-contracts').SyncEntryVersionPreview>;
-    previewEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<import('./history-contracts').SyncEntryVersionPreview>;
+    previewDeletedEntry(id: string, fallback: string): Promise<import('./runtime/history').SyncEntryVersionPreview>;
+    previewEntryVersionForPath(path: string, version: import('./runtime/history').EntryVersion): Promise<import('./runtime/history').SyncEntryVersionPreview>;
     pullOnlyOnce(): Promise<void>;
-    purgeDeletedEntries(entries: import('./history-contracts').PurgeDeletedEntryPayload[]): Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>;
+    purgeDeletedEntries(entries: import('./runtime/history').PurgeDeletedEntryPayload[]): Promise<import('./runtime/history').SyncDeletedEntriesPurgeResult>;
     readLocalVaultId(): Promise<string>;
     reapplyAllowedRemoteVaultConfig(): Promise<number>;
     reconcileOnce(): Promise<import('./host/local').ScanResult>;
     refreshHiddenFolderReconcileTimer(): void;
     refreshSyncProgress(): Promise<void>;
     registerVaultEvents(): void;
-    restoreDeletedEntries(entries: import('./history-contracts').RestorableEntry[]): Promise<import('./history-contracts').SyncDeletedEntriesRestoreResult>;
-    restoreEntryVersionForPath(path: string, version: import('./history-contracts').EntryVersion): Promise<void>;
+    restoreDeletedEntries(entries: import('./runtime/history').RestorableEntry[]): Promise<import('./runtime/history').SyncDeletedEntriesRestoreResult>;
+    restoreEntryVersionForPath(path: string, version: import('./runtime/history').EntryVersion): Promise<void>;
     resumeAutoSyncConnection(): Promise<void>;
     setPresenceWatchEntryIds(ids: string[]): void;
     setPresenceWatching(enabled: boolean): void;
@@ -51,7 +51,7 @@ export class SyncRuntime {
     startAutoSync(): Promise<boolean>;
     stopAutoSync(scope?: import('./scheduler/contracts').SyncStopScope | null): void;
     syncNow(): Promise<boolean>;
-    updatePresence(id: string, selection: import('./realtime-contracts').PresenceSelection): void;
+    updatePresence(id: string, selection: import('./remote/realtime/contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitForSyncWork(): Promise<void>;
 }

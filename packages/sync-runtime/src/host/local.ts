@@ -1,7 +1,7 @@
 import type { LocalReader, SyncContentRuntimeDeps } from "../content/content-runtime";
 import { readNativeFile } from "../content/native-files";
 import type { SyncDiagnostics } from "../diagnostics/types";
-import type { LocalFileStat } from "../entries";
+import type { LocalFileStat } from "../vault/stat";
 import { wasmPath } from "../rules/wasm-path";
 import type { SyncVaultFile, SyncVaultScanner } from "../vault/ports";
 import { pathAccess } from "./files";

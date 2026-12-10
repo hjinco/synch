@@ -1,17 +1,15 @@
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncContentRuntime } from "../content/content-runtime";
 import { webCryptoHost } from "../crypto/web-crypto";
-import type { PullConflictEvent, PullRollbackEvent } from "../pull-contracts";
+import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "./events";
 import type { SyncDiagnosticEvent } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
-import { SyncRealtimeError } from "../realtime-contracts";
+import { SyncRealtimeError } from "../remote/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../remote/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
 import { openEvent, listing, type ChangedFile } from "./local";
 import type { SyncRuntimeDeps } from "./platform";
-
-type ConflictEvent = PullConflictEvent | Omit<PullConflictEvent, "reason">;
 
 class PushNoProgressError extends Error {
   constructor() {
@@ -53,7 +51,7 @@ export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContent
         return null;
       }
     },
-    conflict: (event: ConflictEvent) => deps.notifySyncConflict(event),
+    conflict: (event: PushConflictEvent | PullConflictEvent) => deps.notifySyncConflict(event),
     rollback: (event: PullRollbackEvent) => deps.notifyRollbackDetected(event),
     policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
     stale: localStateErrors.staleLocal,

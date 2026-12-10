@@ -163,9 +163,9 @@ export class SyncRuntime {
         return ret;
     }
     /**
-     * @param {import('./history-contracts').DeletedEntryPageCursor | null} before
+     * @param {import('./runtime/history').DeletedEntryPageCursor | null} before
      * @param {number} limit
-     * @returns {Promise<import('./history-contracts').SyncDeletedEntriesPage>}
+     * @returns {Promise<import('./runtime/history').SyncDeletedEntriesPage>}
      */
     listDeletedEntries(before, limit) {
         const ret = wasm.syncruntime_listDeletedEntries(this.__wbg_ptr, before, limit);
@@ -173,9 +173,9 @@ export class SyncRuntime {
     }
     /**
      * @param {string} path
-     * @param {import('./history-contracts').EntryVersionPageCursor | null} before
+     * @param {import('./runtime/history').EntryVersionPageCursor | null} before
      * @param {number} limit
-     * @returns {Promise<import('./history-contracts').SyncEntryVersionsPage | null>}
+     * @returns {Promise<import('./runtime/history').SyncEntryVersionsPage | null>}
      */
     listEntryVersionsForPath(path, before, limit) {
         const ret = wasm.syncruntime_listEntryVersionsForPath(this.__wbg_ptr, path, before, limit);
@@ -205,7 +205,7 @@ export class SyncRuntime {
     /**
      * @param {string} id
      * @param {string} fallback
-     * @returns {Promise<import('./history-contracts').SyncEntryVersionPreview>}
+     * @returns {Promise<import('./runtime/history').SyncEntryVersionPreview>}
      */
     previewDeletedEntry(id, fallback) {
         const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -215,8 +215,8 @@ export class SyncRuntime {
     }
     /**
      * @param {string} path
-     * @param {import('./history-contracts').EntryVersion} version
-     * @returns {import('./history-contracts').SyncEntryVersionPreview}
+     * @param {import('./runtime/history').EntryVersion} version
+     * @returns {import('./runtime/history').SyncEntryVersionPreview}
      */
     previewEntryVersionForPath(path, version) {
         const ret = wasm.syncruntime_previewEntryVersionForPath(this.__wbg_ptr, path, version);
@@ -230,8 +230,8 @@ export class SyncRuntime {
         return ret;
     }
     /**
-     * @param {import('./history-contracts').PurgeDeletedEntryPayload[]} entries
-     * @returns {Promise<import('./history-contracts').SyncDeletedEntriesPurgeResult>}
+     * @param {import('./runtime/history').PurgeDeletedEntryPayload[]} entries
+     * @returns {Promise<import('./runtime/history').SyncDeletedEntriesPurgeResult>}
      */
     purgeDeletedEntries(entries) {
         const ret = wasm.syncruntime_purgeDeletedEntries(this.__wbg_ptr, entries);
@@ -278,8 +278,8 @@ export class SyncRuntime {
         }
     }
     /**
-     * @param {import('./history-contracts').RestorableEntry[]} entries
-     * @returns {import('./history-contracts').SyncDeletedEntriesRestoreResult}
+     * @param {import('./runtime/history').RestorableEntry[]} entries
+     * @returns {import('./runtime/history').SyncDeletedEntriesRestoreResult}
      */
     restoreDeletedEntries(entries) {
         const ret = wasm.syncruntime_restoreDeletedEntries(this.__wbg_ptr, entries);
@@ -287,7 +287,7 @@ export class SyncRuntime {
     }
     /**
      * @param {string} path
-     * @param {import('./history-contracts').EntryVersion} version
+     * @param {import('./runtime/history').EntryVersion} version
      * @returns {Promise<void>}
      */
     restoreEntryVersionForPath(path, version) {
@@ -375,7 +375,7 @@ export class SyncRuntime {
     }
     /**
      * @param {string} id
-     * @param {import('./realtime-contracts').PresenceSelection} selection
+     * @param {import('./remote/realtime/contracts').PresenceSelection} selection
      */
     updatePresence(id, selection) {
         const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);

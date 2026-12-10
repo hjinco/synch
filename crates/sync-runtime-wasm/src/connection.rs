@@ -295,7 +295,7 @@ impl SyncRuntime {
     pub fn publish_presence(
         &self,
         id: String,
-        #[wasm_bindgen(unchecked_param_type = "import('./realtime-contracts').PresenceSelection")]
+        #[wasm_bindgen(unchecked_param_type = "import('./remote/realtime/contracts').PresenceSelection")]
         selection: JsValue,
     ) -> Result<(), JsValue> {
         self.engine
