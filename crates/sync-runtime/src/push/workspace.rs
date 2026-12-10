@@ -96,8 +96,8 @@ pub trait Files {
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;
     async fn same(&self, a: &str, b: &str) -> Result<bool, Self::Error>;
     async fn lookup(&self, path: &str) -> Result<Option<String>, Self::Error>;
-    fn alias_fold(&self) -> Option<fn(&str) -> String> {
-        None
+    fn supports_aliases(&self) -> bool {
+        false
     }
     async fn copy(&self, path: &str) -> Result<String, Self::Error>;
     fn conflict(
@@ -339,9 +339,9 @@ impl<
         if let Some(owner) = self.store.local_at(path).await? {
             return Ok(Some(owner));
         }
-        let Some(fold) = self.files.alias_fold() else {
+        if !self.files.supports_aliases() {
             return Ok(None);
-        };
+        }
         let index = if let Some(index) = aliases {
             index
         } else {
@@ -354,13 +354,13 @@ impl<
                 .filter(|row| !row.deleted)
                 .filter_map(|row| row.path)
             {
-                index.insert(fold(&path), path);
+                index.insert(path);
             }
             aliases.insert(index)
         };
         // Cache spellings only. Ownership may change during filesystem checks.
         match index
-            .find(&fold(path), async |candidate| {
+            .find(path, async |candidate| {
                 self.files.same(path, candidate).await
             })
             .await?

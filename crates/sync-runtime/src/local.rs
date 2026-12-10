@@ -93,16 +93,17 @@ pub(crate) async fn spelling<P: Paths>(
 pub(crate) struct Spellings(std::collections::HashMap<String, Vec<String>>);
 
 impl Spellings {
-    pub fn insert(&mut self, key: String, path: String) {
+    pub fn insert(&mut self, path: String) {
+        let key = crate::rules::path_alias_key(&path);
         self.0.entry(key).or_default().push(path);
     }
 
     pub async fn find<E>(
         &self,
-        key: &str,
+        name: &str,
         same: impl AsyncFn(&str) -> Result<bool, E>,
     ) -> Result<Option<&str>, E> {
-        if let Some(paths) = self.0.get(key) {
+        if let Some(paths) = self.0.get(&crate::rules::path_alias_key(name)) {
             for path in paths {
                 if same(path).await? {
                     return Ok(Some(path));

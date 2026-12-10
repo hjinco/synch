@@ -11,6 +11,7 @@ import {
   normalizeVaultPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
+  vaultPathAliasKey,
 } from "../rules";
 import { testSessionRuntime } from "../test-support/platform";
 
@@ -98,4 +99,11 @@ it("rejects unpaired UTF-16 surrogates before Wasm can alias another vault path"
   );
   const runtime = testSessionRuntime();
   expect(() => runtime.shouldSyncPath("\uD800.md")).toThrow("Invalid Unicode in vault path");
+});
+
+it("matches the JS alias key for composed, decomposed and context-sensitive names", () => {
+  for (const path of [" Notes/A.MD ", "한글/Cafe\u0301.md", "İ/ΟΣ/ΟΣΑ", "J\u030c", "😀/Straße"]) {
+    expect(vaultPathAliasKey(path)).toBe(path.normalize("NFC").toLowerCase());
+  }
+  expect(() => vaultPathAliasKey("notes/\uD800")).toThrow("Invalid Unicode in vault path");
 });

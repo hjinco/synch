@@ -25,8 +25,8 @@ export interface InitOutput {
     readonly synccipher_encryptFile: (a: number, b: unknown, c: number, d: number, e: number, f: number, g: number) => unknown;
     readonly synccipher_encryptMetadata: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => unknown;
     readonly synccipher_new: (a: unknown, b: unknown) => number;
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined___js_sys_a5884a5034ac84d7___Function_fn_wasm_bindgen_20a81811e322bba6___JsValue_____wasm_bindgen_20a81811e322bba6___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
-    readonly wasm_bindgen_20a81811e322bba6___convert__closures_____invoke___wasm_bindgen_20a81811e322bba6___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_20a81811e322bba6___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
+    readonly wasm_bindgen_c296416fff31b6e8___convert__closures_____invoke___js_sys_bc3ad5255e4a16cf___Function_fn_wasm_bindgen_c296416fff31b6e8___JsValue_____wasm_bindgen_c296416fff31b6e8___sys__Undefined___js_sys_bc3ad5255e4a16cf___Function_fn_wasm_bindgen_c296416fff31b6e8___JsValue_____wasm_bindgen_c296416fff31b6e8___sys__Undefined_______true_: (a: number, b: number, c: unknown, d: unknown) => void;
+    readonly wasm_bindgen_c296416fff31b6e8___convert__closures_____invoke___wasm_bindgen_c296416fff31b6e8___JsValue__core_d941ad8722425d2e___result__Result_____wasm_bindgen_c296416fff31b6e8___JsError___true_: (a: number, b: number, c: unknown) => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

@@ -36,8 +36,8 @@ impl Files for Vault {
     async fn lookup(&self, path: &str) -> Result<Option<String>, JsValue> {
         decode(&self.io.present(path).await?)
     }
-    fn alias_fold(&self) -> Option<fn(&str) -> String> {
-        self.io.aliases().then_some(crate::rules::fold)
+    fn supports_aliases(&self) -> bool {
+        self.io.aliases()
     }
     async fn copy(&self, path: &str) -> Result<String, JsValue> {
         let at = crate::rules::local_time(self.io.now())?;

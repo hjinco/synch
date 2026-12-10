@@ -1,4 +1,4 @@
-import { type SyncFileRules, isForbiddenVaultPath } from "@synch/sync-runtime/rules";
+import { type SyncFileRules, isForbiddenVaultPath, vaultPathAliasKey } from "@synch/sync-runtime/rules";
 import type { Plugin, TAbstractFile, TFile } from "obsidian";
 
 import { toArrayBuffer } from "@synch/vault-crypto";
@@ -102,8 +102,8 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
       }
       const listed = await adapter.list(parent);
       const siblings = index === parts.length - 1 ? [...listed.files, ...listed.folders] : listed.folders;
-      const key = requested.normalize("NFC").toLowerCase();
-      const matches = siblings.filter(candidate => candidate.normalize("NFC").toLowerCase() === key);
+      const key = vaultPathAliasKey(requested);
+      const matches = siblings.filter(candidate => vaultPathAliasKey(candidate) === key);
       if (matches.length !== 1) throw new Error(`Cannot resolve vault file spelling: ${path}`);
       parent = matches[0];
     }
@@ -130,7 +130,7 @@ export class ObsidianSyncVaultAdapter implements SyncVaultAdapter {
 
   async areSameFilePaths(first: string, second: string): Promise<boolean> {
     if (first === second) return true;
-    if (first.normalize("NFC").toLowerCase() !== second.normalize("NFC").toLowerCase()) return false;
+    if (vaultPathAliasKey(first) !== vaultPathAliasKey(second)) return false;
     const adapter = this.plugin.app.vault.adapter;
     if (!await adapter.exists(first) || !await adapter.exists(second)) return false;
     const left = first.split("/");

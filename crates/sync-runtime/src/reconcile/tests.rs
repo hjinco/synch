@@ -75,9 +75,6 @@ impl Scan for Vault {
     fn device(&self, p: &str) -> Result<bool> {
         Ok(self.excluded.contains(p))
     }
-    fn fold(&self, p: &str) -> Result<String> {
-        Ok(p.to_lowercase())
-    }
     async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>> {
         Ok(Some(if self.excluded_aliases.contains(path) {
             Exclusion::Storage(true)

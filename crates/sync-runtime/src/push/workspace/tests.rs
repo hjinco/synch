@@ -158,8 +158,8 @@ impl Files for Vault {
         }
         Ok(self.owner.as_ref().map(|_| path.into()))
     }
-    fn alias_fold(&self) -> Option<fn(&str) -> String> {
-        Some(str::to_lowercase)
+    fn supports_aliases(&self) -> bool {
+        true
     }
     async fn copy(&self, _: &str) -> Result<String> {
         self.assert_locked();

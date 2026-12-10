@@ -70,7 +70,6 @@ pub trait Scan: Paths {
     async fn entries(&self) -> Result<Vec<Entry>, Self::Error>;
     fn included(&self, path: &str) -> Result<bool, Self::Error>;
     fn device(&self, path: &str) -> Result<bool, Self::Error>;
-    fn fold(&self, path: &str) -> Result<String, Self::Error>;
     /// None asks the scan to check the spelling from lookup instead.
     async fn excluded_alias(&self, path: &str) -> Result<Option<Exclusion>, Self::Error>;
     async fn hidden(&self, path: &str) -> Result<bool, Self::Error>;

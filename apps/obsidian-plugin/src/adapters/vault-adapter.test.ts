@@ -37,6 +37,18 @@ describe("ObsidianSyncVaultAdapter", () => {
     expect(await file?.readBytes()).toEqual(new TextEncoder().encode("photo"));
   });
 
+  it("resolves Unicode aliases and refuses ambiguous sibling spellings", async () => {
+    const { plugin, adapter } = createAdapter();
+    const storage = plugin.app.vault.adapter;
+    const requested = "cafe\u0301";
+    vi.spyOn(storage, "exists").mockImplementation(async (_path, sensitive) => !sensitive);
+    const list = vi.spyOn(storage, "list").mockResolvedValue({ folders: ["Café"], files: [] });
+    expect(await adapter.resolvePath(requested)).toBe("Café");
+
+    list.mockResolvedValue({ folders: ["Café", "CAFÉ"], files: [] });
+    await expect(adapter.resolvePath(requested)).rejects.toThrow("Cannot resolve vault file spelling");
+  });
+
   it("resolves existing folders before a download creates a new path", async () => {
     const { plugin, adapter } = createAdapter();
     await adapter.mkdir("Private");

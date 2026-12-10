@@ -230,9 +230,6 @@ impl Scan for Scanner {
     fn device(&self, path: &str) -> Result<bool, JsValue> {
         self.source.policy.device(path)
     }
-    fn fold(&self, path: &str) -> Result<String, JsValue> {
-        Ok(crate::rules::fold(path))
-    }
 }
 
 #[wasm_bindgen]

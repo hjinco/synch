@@ -1,13 +1,11 @@
 //! The vault index can retain a spelling that differs from the directory on disk.
 //! A folded match is only a candidate. The host confirms identity separately.
 use super::*;
-use crate::{local::events::Change, rules::Exclusion};
+use crate::{
+    local::events::Change,
+    rules::{Exclusion, path_alias_key},
+};
 use selection::DeviceRules;
-
-// Unicode normalization is exercised through the JavaScript host.
-pub(super) fn fold(path: &str) -> String {
-    path.to_lowercase()
-}
 
 #[derive(Default)]
 pub(crate) struct Spellings {
@@ -18,7 +16,7 @@ pub(crate) struct Spellings {
 }
 impl Spellings {
     fn map(&self, indexed: &str, stored: &str) {
-        assert_eq!(fold(indexed), fold(stored));
+        assert_eq!(path_alias_key(indexed), path_alias_key(stored));
         self.alias.replace(Some((indexed.into(), stored.into())));
     }
 
@@ -63,7 +61,6 @@ impl Disk {
         operations::FileSelection::resolve_alias(
             path,
             || Ok(identity.rules.borrow().clone()),
-            fold,
             async || self.spellings.resolve(path).await,
         )
         .await
@@ -77,7 +74,7 @@ fn scan_and_delayed_watcher_use_the_stored_folder_spelling() {
     for excluded in [false, true] {
         async {
             let (a, _) = pair();
-            a.select(DeviceRules::WithoutArchive);
+            a.select(DeviceRules::WithoutFolder("Archive"));
             if excluded {
                 a.disk().spellings.map("archive", "Archive");
             }
@@ -111,7 +108,7 @@ fn missing_children_of_an_excluded_alias_are_protected_in_both_directions() {
         let id = b.entry_id(NOTE).await;
         b.disk().writer.files.borrow_mut().remove(NOTE);
         b.disk().spellings.map("archive", "Archive");
-        b.select(DeviceRules::WithoutArchive);
+        b.select(DeviceRules::WithoutFolder("Archive"));
         (&b).scan().await.unwrap();
         assert!(b.vault.mutations().await.unwrap().is_empty());
         a.publish("archive/new/photo.md", "new").await;
@@ -137,7 +134,7 @@ fn an_excluded_remote_delete_replays_after_rule_or_directory_change_without_a_ne
             b.pull(PullMode::Scheduled).await.unwrap();
             let id = b.entry_id(NOTE).await;
             b.disk().spellings.map("archive", "Archive");
-            b.select(DeviceRules::WithoutArchive);
+            b.select(DeviceRules::WithoutFolder("Archive"));
             (&b).scan().await.unwrap();
             a.remove(NOTE).await;
             a.push().await.unwrap();
@@ -170,7 +167,7 @@ fn resolving_an_excluded_folder_during_delete_defers_only_that_entry() {
         a.publish("other.md", "public").await;
         b.pull(PullMode::Scheduled).await.unwrap();
         let id = a.entry_id(NOTE).await;
-        a.select(DeviceRules::WithoutArchive);
+        a.select(DeviceRules::WithoutFolder("Archive"));
         a.disk().writer.files.borrow_mut().clear();
         (&a).scan().await.unwrap();
         assert_eq!(a.vault.mutations().await.unwrap().len(), 2);
@@ -198,7 +195,7 @@ fn resolving_an_excluded_folder_during_delete_defers_only_that_entry() {
 fn a_folder_excluded_during_upload_keeps_the_edit_pending_without_committing() {
     async {
         let (a, _) = pair();
-        a.select(DeviceRules::WithoutArchive);
+        a.select(DeviceRules::WithoutFolder("Archive"));
         a.edit(NOTE, "private").await;
         let id = a.entry_id(NOTE).await;
         let pending = a.disk().state(&id)["dirty"].clone();
@@ -247,6 +244,11 @@ fn a_restored_unlisted_file_is_requeued_while_the_other_delete_commits() {
 
 #[test]
 fn a_reused_delete_path_requires_confirmed_identity_even_when_spellings_fold_together() {
+    check_reused_path("note.md", "Note.md");
+    check_reused_path("cafe\u{301}.md", "Café.md");
+}
+
+fn check_reused_path(original: &str, alternate: &str) {
     enum Owner {
         Exact,
         Alias,
@@ -254,16 +256,16 @@ fn a_reused_delete_path_requires_confirmed_identity_even_when_spellings_fold_tog
     }
     for owner in [Owner::Exact, Owner::Alias, Owner::Distinct] {
         let other = if matches!(owner, Owner::Exact) {
-            "note.md"
+            original
         } else {
-            "Note.md"
+            alternate
         };
         let distinct = matches!(owner, Owner::Distinct);
         async {
             let (a, _) = pair();
-            a.publish("note.md", "old").await;
-            let id = a.entry_id("note.md").await;
-            a.remove("note.md").await;
+            a.publish(original, "old").await;
+            let id = a.entry_id(original).await;
+            a.remove(original).await;
             a.disk().put(other, "replacement");
             let row = crate::mutation::Row {
                 entry_id: "other".into(),
@@ -276,10 +278,10 @@ fn a_reused_delete_path_requires_confirmed_identity_even_when_spellings_fold_tog
                 .await
                 .unwrap();
             if matches!(owner, Owner::Alias) {
-                a.disk().spellings.map("note.md", other);
+                a.disk().spellings.map(original, other);
             }
             if distinct {
-                a.disk().put("note.md", "restored");
+                a.disk().put(original, "restored");
             }
             a.sync().await.unwrap();
             assert_eq!(a.entry_id(other).await, "other");
@@ -301,7 +303,7 @@ fn a_rule_change_while_resolving_the_folder_uses_the_latest_selection() {
     async {
         let (a, b) = pair();
         a.publish(NOTE, "included").await;
-        b.select(DeviceRules::WithoutArchive);
+        b.select(DeviceRules::WithoutFolder("Archive"));
         let paths = &b.disk().spellings;
         paths.map("archive", "Archive");
         paths.resolving.close();
@@ -312,6 +314,30 @@ fn a_rule_change_while_resolving_the_folder_uses_the_latest_selection() {
         pull.await.unwrap();
         assert_eq!(b.disk().text(NOTE).as_deref(), Some("included"));
         assert!(b.vault.markers.borrow().is_empty());
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn a_decomposed_folder_is_excluded_only_when_storage_confirms_the_alias() {
+    const FOLDER: &str = "cafe\u{301}";
+    const PATH: &str = "cafe\u{301}/note.md";
+    async {
+        let (a, b) = pair();
+        a.publish(PATH, "remote").await;
+        b.select(DeviceRules::WithoutFolder("Café"));
+        b.disk().spellings.map(FOLDER, "Café");
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.vault.downloads.borrow().is_empty());
+        assert_eq!(b.vault.markers.borrow()[0].revision, 1);
+
+        // A distinct directory with the same key is eligible under its original name.
+        b.disk().spellings.alias.take();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.vault.markers.borrow().is_empty());
+        assert_eq!(b.disk().text(PATH).as_deref(), Some("remote"));
+        assert_eq!(b.disk().text("Café/note.md"), None);
     }
     .now_or_never()
     .unwrap()

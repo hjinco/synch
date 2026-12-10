@@ -32,9 +32,6 @@ impl<'a> operations::FileHost for &'a Device {
     fn operations(&self) -> &operations::Operations {
         &self.engine.core
     }
-    fn fold(path: &str) -> String {
-        aliases::fold(path)
-    }
     fn resolver(&self) -> Option<Self::Resolver> {
         Some(&self.disk().spellings)
     }
@@ -94,9 +91,6 @@ impl reconcile::Scan for &Disk {
     }
     fn device(&self, path: &str) -> Result<bool> {
         Ok(self.selection(path, false).unwrap().excluded_by_device)
-    }
-    fn fold(&self, p: &str) -> Result<String> {
-        Ok(aliases::fold(p))
     }
     async fn excluded_alias(&self, path: &str) -> Result<Option<crate::rules::Exclusion>> {
         self.alias(path).await.map(Some)

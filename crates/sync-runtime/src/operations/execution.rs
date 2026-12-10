@@ -110,7 +110,6 @@ impl<C, P: Clone + 'static> SessionResources<C, P> {
 pub trait FileHost: Runtime + Clone {
     type Resolver;
     fn operations(&self) -> &Operations;
-    fn fold(path: &str) -> String;
     fn resolver(&self) -> Option<Self::Resolver>;
     async fn resolve(resolver: Self::Resolver, path: &str) -> Result<String, Self::Error>;
 }
@@ -164,7 +163,6 @@ impl<H: FileHost> FileOperation<H> {
         super::FileSelection::resolve_alias(
             name,
             || self.host.current_rules(),
-            H::fold,
             async || H::resolve(resolve, name).await,
         )
         .await

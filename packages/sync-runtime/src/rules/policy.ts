@@ -14,6 +14,7 @@ export {
   isReservedSyncPath,
   shouldSyncPath,
   shouldSyncVaultConfigPath,
+  vaultPathAliasKey,
 } from "../bindings.js";
 
 export function isNeverSyncReservedPath(path: string): boolean {

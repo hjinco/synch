@@ -24,6 +24,21 @@ impl Exclusion {
     }
 }
 
+/// Candidate key for storage aliases. Keep the original spelling for I/O and
+/// confirm identity with the filesystem before treating two paths as one.
+/// Match NFC followed by locale-independent lowercase, including final sigma.
+pub fn path_alias_key(path: &str) -> String {
+    use icu_casemap::CaseMapper;
+    use icu_normalizer::ComposingNormalizer;
+    if path.is_ascii() {
+        return path.to_ascii_lowercase();
+    }
+    let normalized = ComposingNormalizer::new_nfc().normalize(path);
+    CaseMapper::new()
+        .lowercase_to_string(&normalized, &icu_locale_core::langid!("und"))
+        .into_owned()
+}
+
 pub fn normalize(path: &str) -> &str {
     crate::trim_js(path).trim_matches('/')
 }

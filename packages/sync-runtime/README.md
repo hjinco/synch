@@ -34,6 +34,14 @@ the host resolves the path on disk. Rust checks the current rules again
 after that lookup. Before each HTTP attempt, including retries, the host
 calls back into Rust to verify the store and rule generation.
 
+Rust uses Unicode 16 NFC followed by locale-independent lowercase to find
+possible aliases. Scans, pending deletes, excluded folders and the Obsidian
+adapter use the same key. Keep the original spelling for storage and confirm
+identity through the host. A matching key alone cannot authorize a rename.
+After updating Unicode data, rebuild Wasm and run
+`node scripts/check-path-alias-keys.mjs` from the repository root with a
+Unicode 16 Node build to compare against the previous JavaScript behavior.
+
 [Session resources](../../crates/sync-runtime/src/operations/execution.rs)
 share the upload retry cache, progress and journal replay across operations.
 Scheduled pulls and recovery of individual entries use the same admission

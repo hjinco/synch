@@ -3,7 +3,7 @@ use super::*;
 pub(super) enum DeviceRules {
     All,
     WithoutPdf,
-    WithoutArchive,
+    WithoutFolder(&'static str),
 }
 
 impl DeviceRules {
@@ -11,8 +11,8 @@ impl DeviceRules {
         let mut rules = crate::test_support::rules(false);
         rules.file_rules.include_other_files = true;
         rules.file_rules.include_pdf = !matches!(self, Self::WithoutPdf);
-        if matches!(self, Self::WithoutArchive) {
-            rules.file_rules.excluded_folders.push("Archive".into());
+        if let Self::WithoutFolder(folder) = self {
+            rules.file_rules.excluded_folders.push(folder.into());
         }
         Rc::new(operations::FileSelection::new(rules))
     }
@@ -170,7 +170,7 @@ fn first_inclusion_preserves_a_local_namesake_and_invalidates_the_marker_scan() 
 
 async fn archived() -> (Device, Device, String) {
     let (a, b) = pair();
-    b.select(DeviceRules::WithoutArchive);
+    b.select(DeviceRules::WithoutFolder("Archive"));
     a.publish("a.md", "base").await;
     b.pull(PullMode::Scheduled).await.unwrap();
     let id = b.vault.owner("a.md").await.unwrap().unwrap().entry_id;

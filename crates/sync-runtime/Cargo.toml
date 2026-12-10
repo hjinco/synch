@@ -7,6 +7,10 @@ publish = false
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# Keep NFC and lowercase on Unicode 16, matching the existing Node 24 path keys.
+icu_casemap = "~2.0.0"
+icu_locale_core = { version = "2", default-features = false }
+icu_normalizer = { version = "~2.0.0", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sync-platform = { path = "../sync-platform" }

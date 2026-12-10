@@ -146,8 +146,8 @@ impl workspace::Files for Disk {
     async fn same(&self, a: &str, b: &str) -> Result<bool> {
         Ok(self.spellings.same(a, b))
     }
-    fn alias_fold(&self) -> Option<fn(&str) -> String> {
-        Some(aliases::fold)
+    fn supports_aliases(&self) -> bool {
+        true
     }
     async fn lookup(&self, p: &str) -> Result<Option<String>> {
         self.spellings.lookup.wait().await;

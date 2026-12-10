@@ -102,15 +102,13 @@ impl<S: Scan> Lookup<'_, S> {
         } else {
             let mut map = Spellings::default();
             for f in self.files.order.iter().flatten() {
-                map.insert(self.io.fold(&f.path)?, f.path.clone());
+                map.insert(f.path.clone());
             }
             self.aliases.insert(map)
         };
         let io = self.io;
         Ok(index
-            .find(&io.fold(path)?, async |candidate| {
-                io.same(path, candidate).await
-            })
+            .find(path, async |candidate| io.same(path, candidate).await)
             .await?
             .map(str::to_owned))
     }

@@ -31,3 +31,21 @@ fn rules() -> PathRules {
         },
     }
 }
+
+#[test]
+fn alias_keys_preserve_path_structure_and_use_nfc_before_lowercasing() {
+    assert_eq!(path_alias_key(" /NOTES//A.MD/ "), " /notes//a.md/ ");
+    assert_eq!(path_alias_key("한글/Cafe\u{301}.MD"), "한글/café.md");
+    assert_eq!(path_alias_key("İ/ΟΣ/ΟΣΑ"), "i\u{307}/ος/οσα");
+    // Lowercasing J + caron produces a sequence that would compose on a second NFC pass.
+    assert_eq!(path_alias_key("J\u{30c}"), "j\u{30c}");
+    assert_ne!(path_alias_key("Straße"), path_alias_key("STRASSE"));
+    assert_ne!(path_alias_key("Ａ"), path_alias_key("A"));
+}
+
+#[test]
+fn alias_keys_keep_unicode_16_casing_across_toolchain_updates() {
+    // Unicode 17 added a lowercase mapping and changed the context for final sigma.
+    assert_eq!(path_alias_key("\u{a7ce}"), "\u{a7ce}");
+    assert_eq!(path_alias_key("AΣʕA"), "aσʕa");
+}

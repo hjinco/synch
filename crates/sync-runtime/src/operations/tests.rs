@@ -63,9 +63,6 @@ impl FileHost for Rc<Host> {
     fn operations(&self) -> &Operations {
         &self.ops
     }
-    fn fold(path: &str) -> String {
-        path.to_lowercase()
-    }
     fn resolver(&self) -> Option<()> {
         None
     }
@@ -255,20 +252,13 @@ fn queue_preserves_submission_order_and_recovers_after_rename_even_after_a_faile
 }
 
 #[test]
-fn alias_checks_use_host_folding_and_uploads_respect_managed_settings() {
+fn alias_checks_use_shared_keys_and_uploads_respect_managed_settings() {
     let mut policy = rules(false);
     policy.file_rules.excluded_folders.push("Private".into());
     let selection = FileSelection::new(policy);
-    let fold = str::to_lowercase;
-    assert_eq!(
-        selection.alias_exclusion("Private/note.md", fold),
-        Some(true)
-    );
-    assert_eq!(selection.alias_exclusion("private/note.md", fold), None);
-    assert_eq!(
-        selection.alias_exclusion("privately/note.md", fold),
-        Some(false)
-    );
+    assert_eq!(selection.alias_exclusion("Private/note.md"), Some(true));
+    assert_eq!(selection.alias_exclusion("private/note.md"), None);
+    assert_eq!(selection.alias_exclusion("privately/note.md"), Some(false));
     assert!(selection.excludes_upload(PATH, false));
     assert!(!selection.excludes_upload("Private/note.md", false));
     assert!(selection.excludes_upload("Private/note.md", true));

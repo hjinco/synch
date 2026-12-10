@@ -14,19 +14,11 @@ extern "C" {
     fn resolver(this: &crate::connection::Io) -> Option<js_sys::Function>;
 }
 
-pub(crate) fn fold(path: &str) -> String {
-    JsString::from(path).normalize("NFC").to_lower_case().into()
-}
-
 impl FileHost for Run {
     type Resolver = js_sys::Function;
 
     fn operations(&self) -> &Operations {
         &self.engine.core
-    }
-
-    fn fold(path: &str) -> String {
-        fold(path)
     }
 
     fn resolver(&self) -> Option<Self::Resolver> {
@@ -88,6 +80,11 @@ pub fn reserved(path: &JsString, dir: Option<JsString>) -> Result<bool, JsValue>
 #[wasm_bindgen(js_name = isForbiddenVaultPath)]
 pub fn forbidden(path: &JsString, dir: &JsString) -> Result<bool, JsValue> {
     Ok(core::forbidden(&self::path(path)?, &self::path(dir)?))
+}
+
+#[wasm_bindgen(js_name = vaultPathAliasKey)]
+pub fn alias_key(path: &JsString) -> Result<String, JsValue> {
+    Ok(core::path_alias_key(&self::path(path)?))
 }
 
 #[wasm_bindgen(js_name = normalizeVaultPath)]

@@ -4,6 +4,7 @@
 
 ## Changed
 
+- Synch now uses the same Unicode rules on every device when checking whether two file or folder names refer to the same path.
 - When you close the plugin, Synch cancels queued file transfers immediately and waits for transfers already in progress.
 - Synch rejects paths with malformed Unicode so they cannot be mistaken for a different file.
 - You can now connect a personal vault that already contains files without an extra confirmation.
