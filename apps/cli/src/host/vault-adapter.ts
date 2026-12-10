@@ -4,7 +4,7 @@ import {
   normalizeVaultPath,
   pathHasHiddenSegment,
   shouldSyncPath,
-  isNeverSyncReservedPath,
+  isReservedSyncPath,
   isForbiddenVaultPath,
 } from "@synch/sync-runtime/rules";
 import { randomBytes } from "node:crypto";
@@ -228,7 +228,7 @@ export class NodeSyncVaultAdapter implements SyncVaultAdapter {
   }
 
   private shouldScanFolder(relativePath: string): boolean {
-    if (isNeverSyncReservedPath(relativePath)) {
+    if (isReservedSyncPath(relativePath)) {
       return false;
     }
 

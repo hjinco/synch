@@ -1,11 +1,12 @@
 import type {
   CachedSyncBlobRow,
   PendingMutationBlockedReason,
+  PendingMutationRow,
   SyncBlobRole,
 } from "./records";
 
-export type PendingMutationStatus = "pending" | "blocked";
-export type PendingMutationOp = "upsert" | "delete";
+export type PendingMutationStatus = NonNullable<PendingMutationRow["status"]>;
+export type PendingMutationOp = PendingMutationRow["op"];
 
 /**
  * Denormalized per-entry persistence record stored by the sync store

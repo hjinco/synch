@@ -248,3 +248,22 @@ fn policy_updates_replace_both_limits_and_govern_subsequent_usage_reports() {
         }))
     );
 }
+
+#[test]
+fn handshake_uses_the_shared_server_protocol() {
+    use crate::transport::{SOCKET, socket_url};
+    let f = frames();
+    assert_eq!(
+        socket_url(
+            f["apiBaseUrl"].as_str().unwrap(),
+            f["vaultId"].as_str().unwrap()
+        )
+        .unwrap(),
+        f["url"]
+    );
+    assert_eq!(SOCKET.protocol, f["protocols"][0]);
+    assert_eq!(
+        format!("{}{}", SOCKET.auth_prefix, f["token"].as_str().unwrap()),
+        f["protocols"][1]
+    );
+}

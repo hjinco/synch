@@ -1,21 +1,14 @@
 import type { SyncTokenResponse } from "@synch/sync-transport/access";
 import { socketTransport, type SocketIO } from "./socket";
 import type { SyncRealtimeClientOptions, WebSocketFactory } from "./protocol";
-import { toWebSocketUrl } from "./url";
-import {
-  SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX,
-  SYNC_WEBSOCKET_PROTOCOL,
-} from "./socket-protocol";
-
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
-const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
+import { socketDefaults, socketUrl } from "../../wasm/bindings.js";
 
 export interface SocketSource {
   transport(): SocketIO;
 }
 
 export class SyncRealtimeClient {
+  private readonly defaults = socketDefaults();
   private readonly options: SyncRealtimeClientOptions;
 
   constructor(
@@ -23,9 +16,9 @@ export class SyncRealtimeClient {
     options: Partial<SyncRealtimeClientOptions> = {},
   ) {
     this.options = {
-      requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
-      heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS,
+      requestTimeoutMs: options.requestTimeoutMs ?? this.defaults.requestTimeoutMs,
+      heartbeatIntervalMs: options.heartbeatIntervalMs ?? this.defaults.heartbeatIntervalMs,
+      heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? this.defaults.heartbeatTimeoutMs,
     };
   }
 
@@ -37,8 +30,8 @@ export class SyncRealtimeClient {
   ): Promise<SocketSource> {
     return {
       transport: () => socketTransport(() => this.webSocketFactory.create(
-        toWebSocketUrl(apiBaseUrl, token.vaultId),
-        [SYNC_WEBSOCKET_PROTOCOL, `${SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX}${token.token}`],
+        socketUrl(apiBaseUrl, token.vaultId),
+        [this.defaults.protocol, `${this.defaults.authPrefix}${token.token}`],
       ), token.vaultId, this.options),
     };
   }

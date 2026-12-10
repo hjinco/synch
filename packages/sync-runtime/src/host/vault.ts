@@ -4,7 +4,7 @@ import { webCryptoHost } from "../crypto/web-crypto";
 import type { PushConflictEvent, PullConflictEvent, PullRollbackEvent } from "./events";
 import type { SyncDiagnosticEvent } from "../diagnostics/types";
 import { LocalFilesChangedError, PullLocalSnapshotChangedError, RecoveryPendingDependenciesError, localStateErrors } from "../errors";
-import { SyncRealtimeError } from "../transport/realtime/contracts";
+import { rejection } from "../transport/realtime/contracts";
 import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-client";
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
@@ -53,15 +53,14 @@ export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContent
     },
     conflict: (event: PushConflictEvent | PullConflictEvent) => deps.notifySyncConflict(event),
     rollback: (event: PullRollbackEvent) => deps.notifyRollbackDetected(event),
-    policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
+    policy: () => deps.getConflictPolicy?.(),
     stale: localStateErrors.staleLocal,
     changed: (paths: string[]) => new LocalFilesChangedError(paths),
     isChanged: (error: unknown) => error instanceof LocalFilesChangedError,
     changedPaths: (error: LocalFilesChangedError) => error.paths,
     snapshotChanged: (path: string) => new PullLocalSnapshotChangedError(path),
-    behind: () => new SyncRealtimeError("cursor_ahead_of_server", "Recovery snapshot is behind this device's sync history."),
     waiting: (ids: string[]) => new RecoveryPendingDependenciesError(ids),
-    rejection: (code: string, message: string) => new SyncRealtimeError(code, message),
+    rejection,
     stalled: () => new PushNoProgressError(),
     timer(ms: number) {
       let cancel!: () => void;

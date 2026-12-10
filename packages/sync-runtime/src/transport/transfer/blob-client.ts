@@ -1,10 +1,8 @@
 import type { AuthorizedRequests } from "@synch/sync-transport/access";
-import { extractErrorMessage, type HttpResponseLike } from "@synch/sync-transport/http";
+import type { HttpResponseLike } from "@synch/sync-transport/http";
 import { toArrayBuffer } from "@synch/vault-crypto";
-
-function blobPath(vaultId: string, blobId: string): string {
-  return `/v1/vaults/${encodeURIComponent(vaultId)}/blobs/${encodeURIComponent(blobId)}`;
-}
+import type { SyncDiagnosticFileDirection } from "../../diagnostics/types";
+import { blobError, blobPath } from "../../wasm/bindings.js";
 
 function successful(status: number) {
   return Number.isInteger(status) && status >= 200 && status < 300;
@@ -34,9 +32,15 @@ export class SyncBlobClient {
   }
 }
 
-function transferError(direction: "upload" | "download", { status, json }: HttpResponseLike) {
-  const code = extractErrorCode(json);
-  const message = extractErrorMessage(json) || `blob ${direction} failed with status ${status}`;
+function transferError(direction: SyncDiagnosticFileDirection, { status, json }: HttpResponseLike) {
+  const fields = json && typeof json === "object" ? json : null;
+  const error = fields && "error" in fields ? fields.error : undefined;
+  const detail = fields && "message" in fields ? fields.message : undefined;
+  const { code, message } = blobError(
+    direction, String(status),
+    typeof error === "string" ? error : undefined,
+    typeof detail === "string" ? detail : undefined,
+  );
   return direction === "upload"
     ? new SyncBlobUploadError(status, code, message)
     : new SyncBlobDownloadError(status, message, code);
@@ -51,15 +55,6 @@ export class SyncBlobUploadError extends Error {
     super(message);
     this.name = "SyncBlobUploadError";
   }
-}
-
-function extractErrorCode(value: unknown): string {
-  if (!value || typeof value !== "object") {
-    return "";
-  }
-
-  const record = value as Record<string, unknown>;
-  return typeof record.error === "string" ? record.error.trim() : "";
 }
 
 export class SyncBlobDownloadError extends Error {

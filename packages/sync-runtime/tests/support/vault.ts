@@ -98,7 +98,7 @@ export function downloadFixture(deps: PullDeps) {
       deps.onConflict?.(event);
     },
     rollback: event => deps.onRollbackDetected?.(event),
-    policy: () => deps.getConflictPolicy?.() ?? "conflict-copy",
+    policy: () => deps.getConflictPolicy?.(),
     now: () => (deps.now ?? Date.now)(),
     concurrency: deps.prepareConcurrency,
     windowSize: deps.applyWindowSize,

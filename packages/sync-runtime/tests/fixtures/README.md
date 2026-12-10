@@ -32,6 +32,12 @@ with a UTF-8 password and a Base64 salt. Compare the 32-byte result with
 `keyBase64`. The small memory cost keeps this test fast. Production settings
 live in [kdf.ts](../../../vault-crypto/src/kdf.ts).
 
+## Stored entries
+
+[entry-record.json](entry-record.json) is shared by the Rust serialization test
+and the TypeScript binding test. The remote path has an index key. The absent
+local path has no key. Rust preserves the unknown legacy field on round trips.
+
 ## Realtime sessions
 
 [realtime.json](realtime.json) records a handshake and a commit with an

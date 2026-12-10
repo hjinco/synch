@@ -54,7 +54,7 @@ impl Isolated for Session {
         Error::new(message).into()
     }
     fn mismatch(&self, message: &str) -> JsValue {
-        self.run.io.mismatch(message)
+        connection::Host::mismatch(&self.run, message)
     }
     async fn token(&self) -> Result<JsValue, JsValue> {
         self.run.app.token().await

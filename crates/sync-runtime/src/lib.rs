@@ -22,6 +22,7 @@ pub mod scheduler;
 pub mod store;
 mod text_merge;
 pub mod transfer;
+pub mod transport;
 pub mod vault;
 
 pub use text_merge::merge_text3;

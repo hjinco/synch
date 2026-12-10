@@ -86,10 +86,7 @@ impl<H: Host> Driver<H> {
         log: H::Log,
         work: impl Future<Output = Result<Outcome<T, H::Error>, H::Error>>,
     ) -> Result<T, H::Error> {
-        let stage = match direction {
-            Direction::Upload => "upload",
-            Direction::Download => "download",
-        };
+        let stage = direction.as_str();
         let result = match H::begin(&log, stage).await {
             Err(error) => Err(error),
             Ok(()) => {

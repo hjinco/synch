@@ -8,6 +8,15 @@ pub enum Direction {
     Download,
 }
 
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Download => "download",
+        }
+    }
+}
+
 struct Lane<J> {
     policy: Admission,
     waiting: VecDeque<J>,

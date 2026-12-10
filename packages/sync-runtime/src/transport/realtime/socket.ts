@@ -1,6 +1,6 @@
 import { remoteVaultUnavailableFromWebSocketClose } from "@synch/sync-transport/access";
 import { hostTimers } from "@synch/sync-transport/platform";
-import { SyncRealtimeConnectionError, SyncRealtimeError } from "./contracts";
+import { rejection, SyncRealtimeConnectionError } from "./contracts";
 import type { SyncRealtimeClientOptions, SyncSocket, SyncSocketEvents } from "./protocol";
 
 export interface SocketErrors {
@@ -29,8 +29,7 @@ export interface SocketIO {
 
 const errors = {
   connection: (message: string) => new SyncRealtimeConnectionError(message),
-  server: (code: string, message: string) =>
-    new SyncRealtimeError(code, message),
+  server: rejection,
 };
 
 export function socketTransport(create: () => SyncSocket, vaultId: string, options: SyncRealtimeClientOptions): SocketIO {

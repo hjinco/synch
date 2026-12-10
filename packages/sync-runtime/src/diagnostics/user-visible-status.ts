@@ -1,3 +1,4 @@
+import type { SyncProgressCounts } from "../store/records";
 import { syncPercent } from "../wasm/bindings.js";
 import type { SyncOperationProgress } from "./types";
 export type UserVisibleSyncState =
@@ -10,11 +11,6 @@ export type UserVisibleSyncState =
   | "reconnecting"
   | "up_to_date"
   | "attention_needed";
-
-interface SyncProgressCounts {
-  completedEntries: number;
-  totalEntries: number;
-}
 
 /** Whole-vault status, independent of any active sync operation. */
 export interface VaultSyncProgress extends SyncProgressCounts {

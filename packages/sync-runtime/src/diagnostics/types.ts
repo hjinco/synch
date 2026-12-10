@@ -1,3 +1,5 @@
+import type { SyncProgressCounts } from "../store/records";
+
 export type SyncDiagnosticSource =
   | "startup"
   | "manual"
@@ -147,9 +149,7 @@ export interface SyncDiagnosticRecord {
 }
 
 /** Work discovered and completed during a single push or pull invocation. */
-export interface SyncOperationProgress {
+export interface SyncOperationProgress extends SyncProgressCounts {
   direction: "push" | "pull";
   totalKnown: boolean;
-  completedEntries: number;
-  totalEntries: number;
 }

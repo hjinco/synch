@@ -61,7 +61,7 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name=windowSize)]
     fn window(this: &Host) -> Option<f64>;
     #[wasm_bindgen(method)]
-    fn behind(this: &Host) -> JsValue;
+    fn rejection(this: &Host, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method)]
     fn waiting(this: &Host, ids: Vec<String>) -> JsValue;
     #[wasm_bindgen(method, catch)]
@@ -71,7 +71,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn stale(this: &Host) -> JsValue;
     #[wasm_bindgen(method, catch)]
-    fn policy(this: &Host) -> Result<String, JsValue>;
+    fn policy(this: &Host) -> Result<Option<String>, JsValue>;
 
 }
 
@@ -256,7 +256,10 @@ impl Listing for Io {
             .await
     }
     fn behind(&self) -> JsValue {
-        self.session.host.behind()
+        self.session.host.rejection(
+            sync_runtime::realtime::CURSOR_AHEAD,
+            "Recovery snapshot is behind this device's sync history.",
+        )
     }
     fn waiting(&self, ids: &[String]) -> JsValue {
         self.session.host.waiting(ids.to_vec())
@@ -367,8 +370,10 @@ impl Workspace for Io {
             content.release(slot);
         }
     }
-    fn policy(&self) -> Result<String, JsValue> {
-        self.session.host.policy()
+    fn policy(&self) -> Result<sync_runtime::conflict::Policy, JsValue> {
+        Ok(sync_runtime::rules::conflict_policy(
+            self.session.host.policy()?.as_deref().unwrap_or_default(),
+        ))
     }
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), JsValue> {
         crate::platform::Primitives::download_log(self.session.host.as_ref()).event(

@@ -484,14 +484,14 @@ impl Workspace for Vault {
             None => Ok(None),
         }
     }
-    fn policy(&self) -> Result<String> {
+    fn policy(&self) -> Result<crate::conflict::Policy> {
+        use crate::conflict::Policy;
         self.policy_reads.set(self.policy_reads.get() + 1);
         Ok(if self.prefer_remote.get() {
-            "prefer-remote"
+            Policy::PreferRemote
         } else {
-            "conflict-copy"
-        }
-        .into())
+            Policy::ConflictCopy
+        })
     }
     async fn copy(&self, _: usize, from: &str, to: &str) -> Result<()> {
         self.disk.copy(from, to);

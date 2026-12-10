@@ -3,19 +3,10 @@ use serde_json::{Value, json};
 
 #[test]
 fn records_keep_the_stored_layout_and_unknown_fields() {
-    let stored = json!({
-        "entryId": "a", "remoteKnown": true, "remotePath": "a.md", "remoteRevision": 3,
-        "remoteBlobId": "b", "remoteHash": "h", "remoteDeleted": false, "remoteUpdatedAt": 1.25,
-        "basePath": "a.md", "baseRevision": 3, "baseBlobId": "b", "baseHash": "h", "baseDeleted": false,
-        "localKnown": false, "localPath": null, "localBlobId": null, "localHash": null,
-        "localDeleted": true, "localUpdatedAt": 0, "localMtime": null, "localSize": null,
-        "dirty": false, "pendingMutationId": null, "pendingOp": null, "pendingStatus": null,
-        "pendingBlockedReason": null, "pendingBlockedEncryptedSizeBytes": null,
-        "pendingBlockedMaxFileSizeBytes": null, "pendingBaseRevision": null, "pendingBaseBlobId": null,
-        "pendingBaseHash": null, "pendingBlobId": null, "pendingHash": null,
-        "pendingEncryptedMetadata": null, "pendingCreatedAt": null, "remotePathKey": "a.md",
-        "legacy": [1]
-    });
+    let stored: Value = serde_json::from_str(include_str!(
+        "../../../../packages/sync-runtime/tests/fixtures/entry-record.json"
+    ))
+    .unwrap();
     let record: Record = serde_json::from_value(stored.clone()).unwrap();
     assert_eq!(record.extra["legacy"], json!([1]));
     let mut written = serde_json::to_value(&record).unwrap();

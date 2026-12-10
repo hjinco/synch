@@ -64,6 +64,10 @@ export function assertWritableVaultPath(writer: Pick<import('../host/vault-ports
  */
 export function availableConflictCopyPath(path: string, timestamp: number, taken: (path: string) => Promise<boolean> | boolean, reserved: Set<string> | undefined): Promise<string>;
 
+export function blobError(direction: import('../diagnostics/types').SyncDiagnosticFileDirection, status: string, error?: string | null, message?: string | null): { code: string, message: string };
+
+export function blobPath(vault: string, blob: string): string;
+
 export function connectVault(store: import('../store/ports').SyncConnectionStore, remote: string): Promise<string>;
 
 export function countEntryProgress(rows: import('../store/entry-record').EntryRecord[]): import('../store/records').SyncProgressCounts;
@@ -120,6 +124,10 @@ export function shouldSyncPath(path: string, rules: import('../rules/types').Syn
 
 export function shouldSyncVaultConfigPath(path: string, rules: import('../rules/types').VaultConfigSyncRules, dir: string): boolean;
 
+export function socketDefaults(): import('../transport/realtime/protocol').SyncRealtimeClientOptions & { protocol: string, authPrefix: string };
+
+export function socketUrl(base: string, vault: string): string;
+
 export function syncPercent(completed: number, total: number, known: boolean): number | undefined;
 
 export function vaultPathAliasKey(path: string): string;
@@ -138,6 +146,8 @@ export interface InitOutput {
     readonly __wbg_syncruntime_free: (a: number, b: number) => void;
     readonly assertWritableVaultPath: (a: unknown, b: unknown) => [number, number];
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
+    readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
     readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
@@ -170,6 +180,8 @@ export interface InitOutput {
     readonly sharedbudget_reason: (a: number) => unknown;
     readonly shouldSyncPath: (a: unknown, b: unknown, c: number) => [number, number, number];
     readonly shouldSyncVaultConfigPath: (a: unknown, b: unknown, c: unknown) => [number, number, number];
+    readonly socketDefaults: () => [number, number, number];
+    readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;

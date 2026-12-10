@@ -4,7 +4,6 @@ import {
   DEFAULT_VAULT_CONFIG_SYNC_RULES,
   getConflictOriginalPath,
   isReservedSyncPath,
-  isNeverSyncReservedPath,
   normalizeSyncConflictPolicy,
   normalizeSyncFileRules,
   normalizeVaultConfigSyncRules,
@@ -82,7 +81,7 @@ it("reads updated device rules from the host on the same runtime", async () => {
 
 it("forwards the optional config directory to Wasm", () => {
   expect(isReservedSyncPath(".custom/app.json", ".custom")).toBe(true);
-  expect(isNeverSyncReservedPath(".custom/app.json")).toBe(false);
+  expect(isReservedSyncPath(".custom/app.json")).toBe(false);
   expect(() => isReservedSyncPath("note.md", "\uD800")).toThrow("Invalid Unicode in vault path");
 });
 

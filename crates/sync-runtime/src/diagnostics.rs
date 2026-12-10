@@ -68,7 +68,7 @@ const SAFE_CODES: &[&str] = &[
     "blob_not_found",
     "blob_not_staged",
     "conflict",
-    "cursor_ahead_of_server",
+    crate::realtime::CURSOR_AHEAD,
     "duplicate_mutation_id",
     "forbidden",
     "invalid_cursor_range",

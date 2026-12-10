@@ -110,7 +110,7 @@ pub trait Workspace: Listing {
         pending: &Pending,
         base: &Base,
     ) -> Result<Option<Merge>, Self::Error>;
-    fn policy(&self) -> Result<String, Self::Error>;
+    fn policy(&self) -> Result<crate::conflict::Policy, Self::Error>;
     async fn copy(&self, slot: usize, path: &str, destination: &str) -> Result<(), Self::Error>;
     fn failed(&self, file: &FileEvent, reason: &str) -> Result<(), Self::Error>;
     async fn apply(

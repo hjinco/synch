@@ -16,14 +16,7 @@ export interface SyncEntryRow extends RemoteSyncEntryRow {
   localSize: number | null;
 }
 
-export interface BaseSyncEntryRow {
-  entryId: string;
-  path: string | null;
-  revision: number;
-  blobId: string | null;
-  hash: string | null;
-  deleted: boolean;
-}
+export type BaseSyncEntryRow = Omit<RemoteSyncEntryRow, "updatedAt">;
 
 export interface SyncEntryStateRow {
   entryId: string;

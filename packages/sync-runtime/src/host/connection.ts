@@ -3,14 +3,10 @@ import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose
 import { RecoveryPendingDependenciesError } from "../errors";
 import { serverErrorFields } from "../transport/sync-pause";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
-import { SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../transport/realtime/contracts";
+import { rejection, SyncRealtimeConnectionError, SyncRealtimeError, type SyncStorageStatus } from "../transport/realtime/contracts";
 import { hostTimers } from "@synch/sync-transport/platform";
 import type { SyncRealtimeClient } from "../transport/realtime/client";
 import { isOffline } from "@synch/sync-transport/http";
-
-function mismatch(message: string) {
-  return new SyncRealtimeError("cursor_ahead_of_server", message);
-}
 
 export type SessionClient = Pick<SyncRealtimeClient, "openSession">;
 
@@ -25,7 +21,7 @@ export function socketIO(
     },
     unavailableClose: (code: number, reason: string, vault: string) =>
       remoteVaultUnavailableFromWebSocketClose({ code, reason }, vault),
-    mismatch,
+    rejection,
     errorFacts(error: unknown) {
       return {
         ...serverErrorFields(error),

@@ -11,7 +11,7 @@ application callbacks.
 The [factory](src/runtime.ts) owns the lifetime of the content runtime it creates.
 The [host adapter](src/host/index.ts) supplies JavaScript callbacks to Wasm.
 The [Rust engine](../../crates/sync-runtime) owns scheduling, recovery and sync decisions.
-Native clients can use that crate directly.
+The [native CLI design](../../docs/native-sync-cli.md) maps its ports to OS adapters.
 
 Import the [public entry points](package.json) from applications.
 
@@ -25,6 +25,8 @@ Import the [public entry points](package.json) from applications.
 | `/diagnostics` | Collect and format sync diagnostics. |
 
 The [transport adapters](src/transport) connect sockets and transfer encrypted blobs.
+[Rust](../../crates/sync-runtime/src/transport.rs) defines request paths, socket defaults
+and blob error messages. The host attaches credentials locally.
 The [crypto host](src/crypto) supplies Web Crypto operations. The generated runtime lives in [src/wasm](src/wasm) and the test cipher in
 [tests/wasm](tests/wasm). Their declarations reference internal TypeScript paths.
 When moving those types, update the annotations in

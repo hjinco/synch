@@ -39,7 +39,7 @@ extern "C" {
     fn signal(this: &AbortController) -> Signal;
     pub type Signal;
     #[wasm_bindgen(method)]
-    fn mismatch(this: &Io, message: &str) -> JsValue;
+    fn rejection(this: &Io, code: &str, message: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = errorFacts)]
     fn error_facts(this: &Io, error: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, getter)]
@@ -176,7 +176,8 @@ impl connection::Host for Run {
         self.connections.cancel_auto()
     }
     fn mismatch(&self, message: &str) -> JsValue {
-        self.io.mismatch(message)
+        self.io
+            .rejection(sync_runtime::realtime::CURSOR_AHEAD, message)
     }
     fn state(&self, name: &str) -> Result<(), JsValue> {
         self.publish(

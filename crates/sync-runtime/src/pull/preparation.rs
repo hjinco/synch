@@ -156,16 +156,14 @@ impl<I: Workspace> PullService<'_, I> {
         path: String,
     ) -> Result<(Conflict, String), I::Error> {
         let io = self.io;
-        let conflict_path = if crate::rules::conflict_policy(&io.policy()?)
-            .preserve_copy(m.op == Operation::Upsert)
-            && io.exists(&path).await?
-        {
-            let dest = self.conflict_path(&path, false).await?;
-            io.copy(slot, &path, &dest).await?;
-            Some(dest)
-        } else {
-            None
-        };
+        let conflict_path =
+            if io.policy()?.preserve_copy(m.op == Operation::Upsert) && io.exists(&path).await? {
+                let dest = self.conflict_path(&path, false).await?;
+                io.copy(slot, &path, &dest).await?;
+                Some(dest)
+            } else {
+                None
+            };
         Ok((
             Conflict {
                 entry_id: m.entry_id.clone(),

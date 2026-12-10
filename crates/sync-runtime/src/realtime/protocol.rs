@@ -1,6 +1,8 @@
 use super::Fault;
 use serde_json::Value;
 
+pub const CURSOR_AHEAD: &str = "cursor_ahead_of_server";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Hello,

@@ -24,7 +24,7 @@ pub struct ErrorFacts {
 impl ErrorFacts {
     pub fn classify(self) -> Option<Kind> {
         let code = self.code.as_deref();
-        if self.realtime && code == Some("cursor_ahead_of_server") {
+        if self.realtime && code == Some(crate::realtime::CURSOR_AHEAD) {
             Some(Kind::History)
         } else if self.unavailable {
             Some(Kind::Unavailable)

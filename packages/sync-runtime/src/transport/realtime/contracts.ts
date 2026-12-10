@@ -31,6 +31,10 @@ export interface SyncPolicy {
   maxFileSizeBytes: number;
 }
 
+export function rejection(code: string, message: string) {
+  return new SyncRealtimeError(code, message);
+}
+
 export class SyncRealtimeError extends Error {
   constructor(
     readonly code: string,
