@@ -1,6 +1,6 @@
 use sync_runtime::{
     coordinator::{Coordinator, Store},
-    store::{EntryRow, Query},
+    store,
 };
 use wasm_bindgen::prelude::*;
 
@@ -52,13 +52,11 @@ impl Host {
 impl Store for Owners {
     type Error = JsValue;
     async fn owner(&self, path: &str) -> Result<Option<String>, JsValue> {
-        let entry: Option<EntryRow> = self.tables.query(Query::EntryAt(path.into())).await?;
-        Ok(entry.map(|entry| entry.entry_id))
+        Ok(store::entry_id_for_path(&self.tables, path.into()).await?)
     }
     async fn path(&self, id: &str) -> Result<Option<String>, JsValue> {
-        let entry: Option<EntryRow> = self.tables.query(Query::Entry(id.into())).await?;
-        Ok(entry
-            .and_then(|entry| entry.path)
+        Ok(store::path_for_entry(&self.tables, id.into())
+            .await?
             .filter(|path| !path.is_empty()))
     }
     fn stale(&self) -> JsValue {

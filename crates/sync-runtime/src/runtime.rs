@@ -21,7 +21,6 @@ const PENDING_CHANGES: &str = "Pull-only sync requires a read-only replica with 
 #[allow(async_fn_in_trait)]
 pub trait Replica<T>: Isolated {
     type Workspace: Workspace<Error = Self::Error>;
-    fn tables(store: &T) -> &impl crate::store::Tables<Error: Into<Self::Error>>;
 
     /// Keep platform resources and progress reporting alive until the pull finishes.
     async fn with_workspace(
@@ -49,6 +48,8 @@ pub trait SessionHost<S: Socket>:
 pub trait SessionStore: Clone {
     type Error;
     fn missing() -> Self::Error;
+    fn changed() -> Self::Error;
+    fn tables(&self) -> &impl crate::store::Tables<Error: Into<Self::Error>>;
     fn deferred(&self) -> bool;
     async fn cursor(&self) -> Result<u64, Self::Error>;
 }
@@ -56,6 +57,51 @@ pub trait SessionStore: Clone {
 impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
     fn attachment(&self) -> Result<(T, Coordinator), S::Error> {
         self.store.borrow().clone().ok_or_else(T::missing)
+    }
+
+    /// A detach and reattach of the same object also invalidates an outstanding read.
+    pub async fn read_attached<V>(
+        &self,
+        read: impl AsyncFnOnce(T) -> Result<V, S::Error>,
+    ) -> Result<Option<V>, S::Error> {
+        let Some(store) = self.store() else {
+            return Ok(None);
+        };
+        self.core
+            .watch_store()
+            .during(T::changed, async || read(store).await)
+            .await
+            .map(Some)
+    }
+
+    pub async fn entry_id_for_path(&self, path: String) -> Result<Option<String>, S::Error> {
+        self.read_attached(async move |store| {
+            crate::store::entry_id_for_path(store.tables(), path)
+                .await
+                .map_err(Into::into)
+        })
+        .await
+        .map(Option::flatten)
+    }
+
+    pub async fn path_for_entry(&self, id: String) -> Result<Option<String>, S::Error> {
+        self.read_attached(async move |store| {
+            crate::store::path_for_entry(store.tables(), id)
+                .await
+                .map_err(Into::into)
+        })
+        .await
+        .map(Option::flatten)
+    }
+
+    pub async fn has_pending_mutations(&self) -> Result<bool, S::Error> {
+        self.read_attached(async |store| {
+            crate::store::has_pending(store.tables())
+                .await
+                .map_err(Into::into)
+        })
+        .await
+        .map(Option::unwrap_or_default)
     }
 
     /// Bind the store before reading host options. A stale path snapshot can
@@ -206,7 +252,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         io: I,
     ) -> Result<impl Future<Output = Result<(), S::Error>> + use<S, T, I>, S::Error>
     where
-        T: Clone,
+        T: SessionStore<Error = S::Error>,
     {
         let busy = self.links.connecting() || self.core.sockets.busy() || self.core.sync_busy();
         let lease = ReadOnly::reserve(self.core.schedule.clone(), busy).map_err(I::invalid)?;
@@ -217,7 +263,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
             check_session::<I>(&watch)?;
             let (store, coordinator) =
                 attachment.ok_or_else(|| I::invalid("Sync store is not initialized."))?;
-            if crate::store::has_local_changes(I::tables(&store))
+            if crate::store::has_local_changes(store.tables())
                 .await
                 .map_err(Into::into)?
             {

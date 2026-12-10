@@ -107,6 +107,9 @@ handles duplicate uploads, quota failures, retries and transfer diagnostics.
 
 Rust also owns entry queries and write plans. The host reads its indexes and
 calls the Rust write decision synchronously inside the database transaction.
+The runtime checks that the same store stayed attached while reading a vault
+ID, entry ID, path or pending status. Detaching and reconnecting the same store
+invalidates outstanding reads. A failed host read keeps its original error.
 Obsidian can recount progress from records without opening another transaction.
 Rust reads and writes recovery journals through the attached store. The
 [reader](src/store/journal.ts) separates binary ciphertext from metadata
@@ -140,8 +143,9 @@ If only the rules changed, Rust records revisions the server already accepted
 and rebases newer edits before stopping the old push.
 
 Push acknowledgements and configuration restores use the same Rust transaction
-interface. The store selects which encrypted blobs to save alongside the entry
-changes. Wasm passes only those buffers to the transaction callback.
+interface. Rust resolves the selected encrypted blobs in input order before
+the host applies any writes. A missing selected blob aborts the batch. Skipped
+slots can be empty. Wasm passes the selected buffers directly to the callback.
 
 Each Rust runtime keeps its upload retry cache across reconnects and releases
 it on disposal, even when several runtimes share a content runtime. Cached

@@ -134,6 +134,12 @@ impl Remote {
 
 impl crate::SessionStore for Rc<Vault> {
     type Error = String;
+    fn changed() -> String {
+        crate::operations::SESSION_STORE_CHANGED.into()
+    }
+    fn tables(&self) -> &impl crate::store::Tables<Error: Into<String>> {
+        self.disk.tables()
+    }
     fn missing() -> String {
         "missing store".into()
     }

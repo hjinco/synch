@@ -28,6 +28,49 @@ import { CONFIG_DIR, createTestRuntime } from "./__tests__/runtime-helpers";
 import { applyRemoteState, getLocalStateByPath } from "../test-support/entries";
 
 describe("SyncRuntime", () => {
+  it("discards late store reads across reattachment and preserves host errors", async ({ store }) => {
+    const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
+    const reattach = () => {
+      syncRuntime.detachStore();
+      syncRuntime.setStore(store);
+    };
+    try {
+      expect(await syncRuntime.getEntryIdForPath("\ud800")).toBeNull();
+      expect(await syncRuntime.getPathForEntryId("a")).toBeNull();
+      expect(await syncRuntime.hasPendingMutations()).toBe(false);
+      await expect(syncRuntime.readLocalVaultId()).rejects.toThrow("Local sync store is not initialized");
+      syncRuntime.setStore(store);
+      const read = store.readEntries.bind(store);
+      const reads = vi.spyOn(store, "readEntries");
+      for (const lookup of [
+        () => syncRuntime.getEntryIdForPath("a.md"),
+        () => syncRuntime.getPathForEntryId("a"),
+        () => syncRuntime.hasPendingMutations(),
+      ]) {
+        reads.mockImplementationOnce(async (lookups) => {
+          const rows = await read(lookups);
+          reattach();
+          return rows;
+        });
+        await expect(lookup()).rejects.toThrow("Sync store changed during session");
+      }
+      vi.spyOn(store, "readSyncConnection").mockImplementationOnce(async () => {
+        reattach();
+        return null;
+      });
+      await expect(syncRuntime.readLocalVaultId()).rejects.toThrow("Sync store changed during session");
+      const failure = new Error("read failed");
+      reads.mockImplementationOnce(async () => {
+        reattach();
+        throw failure;
+      });
+      await expect(syncRuntime.hasPendingMutations()).rejects.toBe(failure);
+      expect(await syncRuntime.hasPendingMutations()).toBe(false);
+    } finally {
+      await syncRuntime.dispose();
+    }
+  });
+
   it("reads the config handle once when both listings contain the same path", async ({ store }) => {
     const vault = new InMemoryVaultAdapter();
     const path = `${CONFIG_DIR}/app.json`;

@@ -28,6 +28,16 @@ pub struct RemoteBlob<B> {
 /// Shared across transaction retries and the host's deferred decision callback.
 pub type RemoteBlobs<B> = std::rc::Rc<[Option<RemoteBlob<B>>]>;
 
+pub fn remote_blob<B>(
+    blobs: &[Option<RemoteBlob<B>>],
+    index: usize,
+) -> Result<&RemoteBlob<B>, Invalid> {
+    blobs
+        .get(index)
+        .and_then(Option::as_ref)
+        .ok_or_else(|| Invalid("Missing transaction blob".into()))
+}
+
 /// Commit entries and their selected ciphertext in one transaction.
 /// Blob indices in the plan refer to the original positions, including empty slots.
 #[allow(async_fn_in_trait)]
@@ -83,6 +93,17 @@ pub struct Writes {
     pub progress: Progress,
 }
 
+impl Writes {
+    /// Resolve every selected slot before applying any changes. Slots refer to
+    /// the original input, which can contain gaps and rejected revisions.
+    pub fn resolve_blobs<C, E, B>(&self, resolve: impl FnMut(usize) -> Result<B, E>) -> Result<C, E>
+    where
+        C: FromIterator<B>,
+    {
+        self.blobs.iter().copied().map(resolve).collect()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Invalid(pub String);
 
@@ -101,22 +122,56 @@ pub async fn run<S: Tables>(store: &S, op: Op) -> Result<bool, S::Error> {
     store.transact(Plan::new(op)).await
 }
 
+pub async fn entry_id_for_path<S: Tables>(
+    store: &S,
+    path: String,
+) -> Result<Option<String>, S::Error> {
+    let rows = read_checked(store, &query::entry_lookups(&path)).await?;
+    Ok(query::entry_at(&path, &mut rows.into_iter()).map(|r| r.entry_id))
+}
+
+pub async fn path_for_entry<S: Tables>(store: &S, id: String) -> Result<Option<String>, S::Error> {
+    let rows = read_checked(store, &[Lookup::Id(id)]).await?;
+    Ok(rows
+        .into_iter()
+        .flatten()
+        .next()
+        .and_then(|r| r.entry()?.path))
+}
+
+fn first_pending() -> Lookup {
+    Lookup::Pending {
+        limit: Some(1),
+        exclude: vec![],
+    }
+}
+
+pub async fn has_pending<S: Tables>(store: &S) -> Result<bool, S::Error> {
+    let rows = read_checked(store, &[first_pending()]).await?;
+    Ok(rows[0].iter().any(|row| row.pending().is_some()))
+}
+
 /// Check all mutation queues in one host read before opening a read-only replica.
 /// Only existence matters. Avoid serializing pending metadata into query results.
 pub(crate) async fn has_local_changes<S: Tables>(store: &S) -> Result<bool, S::Error> {
     let lookups = [
-        Lookup::Pending {
-            limit: Some(1),
-            exclude: vec![],
-        },
+        first_pending(),
         Lookup::Blocked("file_too_large".into()),
         Lookup::Blocked("incompatible_path".into()),
     ];
-    let rows = store.read(&lookups).await?;
+    let rows = read_checked(store, &lookups).await?;
+    Ok(rows.iter().any(|matches| !matches.is_empty()))
+}
+
+async fn read_checked<S: Tables>(
+    store: &S,
+    lookups: &[Lookup],
+) -> Result<Vec<Vec<Record>>, S::Error> {
+    let rows = store.read(lookups).await?;
     if rows.len() != lookups.len() {
         return Err(Invalid("Store returned the wrong number of rows.".into()).into());
     }
-    Ok(rows.iter().any(|matches| !matches.is_empty()))
+    Ok(rows)
 }
 
 /// Answers `query` as its row type.

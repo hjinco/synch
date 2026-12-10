@@ -438,12 +438,12 @@ impl store::RemoteWrites for Disk {
         op: store::Op,
         blobs: store::RemoteBlobs<Vec<u8>>,
     ) -> Result<bool> {
-        self.tables.transact_with(store::Plan::new(op), |indices| {
-            for &i in indices {
-                let base = blobs[i].as_ref().unwrap();
-                self.host(())
-                    .cache_blob(&base.blob_id, &base.hash, &base.bytes);
-            }
-        })
+        self.tables
+            .transact_remote(store::Plan::new(op), &blobs, |selected| {
+                for base in selected {
+                    self.host(())
+                        .cache_blob(&base.blob_id, &base.hash, &base.bytes);
+                }
+            })
     }
 }

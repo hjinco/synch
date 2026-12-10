@@ -123,10 +123,7 @@ impl Tables {
                 else {
                     return Ok(JsValue::NULL);
                 };
-                let selected = Array::new();
-                for index in &writes.blobs {
-                    selected.push(&record(*index)?);
-                }
+                let selected: Array = writes.resolve_blobs(&record)?;
                 let value = encode(&writes)?;
                 js_sys::Reflect::set(&value, &"blobs".into(), &selected)?;
                 Ok(value)
@@ -252,55 +249,42 @@ use crate::operations::SyncRuntime;
 impl SyncRuntime {
     #[wasm_bindgen(js_name=readLocalVaultId)]
     pub async fn read_local_vault_id(&self) -> Result<String, JsValue> {
-        let store = self
-            .store()
-            .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized."))?;
-        let connection = connection::Store::read(store.unchecked_ref::<ConnectionStore>()).await?;
-        Ok(connection.map(|c| c.local_vault_id).unwrap_or_default())
+        self.engine
+            .read_attached(async |store| {
+                let connection =
+                    connection::Store::read(store.unchecked_ref::<ConnectionStore>()).await?;
+                Ok(connection.map(|c| c.local_vault_id).unwrap_or_default())
+            })
+            .await?
+            .ok_or_else(|| js_sys::Error::new("Local sync store is not initialized.").into())
     }
 
     #[wasm_bindgen(js_name=getEntryIdForPath, unchecked_return_type="string | null")]
     pub async fn entry_id_for_path(&self, path: &js_sys::JsString) -> Result<JsValue, JsValue> {
-        let Some(store) = self.store() else {
+        if self.store().is_none() {
             return Ok(JsValue::NULL);
-        };
-        let entry: Option<store::EntryRow> = store
-            .unchecked_ref::<Tables>()
-            .query(Query::EntryAt(crate::rules::path(path)?))
-            .await?;
-        Ok(entry
-            .map(|e| JsValue::from(e.entry_id))
+        }
+        Ok(self
+            .engine
+            .entry_id_for_path(crate::rules::path(path)?)
+            .await?
+            .map(JsValue::from)
             .unwrap_or(JsValue::NULL))
     }
 
     #[wasm_bindgen(js_name=getPathForEntryId, unchecked_return_type="string | null")]
     pub async fn path_for_entry(&self, id: String) -> Result<JsValue, JsValue> {
-        let Some(store) = self.store() else {
-            return Ok(JsValue::NULL);
-        };
-        let entry: Option<store::EntryRow> = store
-            .unchecked_ref::<Tables>()
-            .query(Query::Entry(id))
-            .await?;
-        Ok(entry
-            .and_then(|e| e.path)
+        Ok(self
+            .engine
+            .path_for_entry(id)
+            .await?
             .map(JsValue::from)
             .unwrap_or(JsValue::NULL))
     }
 
     #[wasm_bindgen(js_name=hasPendingMutations)]
     pub async fn pending(&self) -> Result<bool, JsValue> {
-        let Some(store) = self.store() else {
-            return Ok(false);
-        };
-        let rows: Vec<serde::de::IgnoredAny> = store
-            .unchecked_ref::<Tables>()
-            .query(Query::Pending {
-                limit: Some(1),
-                exclude: vec![],
-            })
-            .await?;
-        Ok(!rows.is_empty())
+        self.engine.has_pending_mutations().await
     }
 }
 
@@ -388,10 +372,7 @@ impl store::RemoteWrites for Tables {
         // Rust already owns the encrypted bytes. Only expose rows selected
         // by the transaction, without copying their Uint8Arrays.
         self.transact_with(Plan::new(op), move |index| {
-            let b = blobs
-                .get(index)
-                .and_then(Option::as_ref)
-                .ok_or_else(|| js_sys::Error::new("Missing transaction blob"))?;
+            let b = store::remote_blob(&blobs, index).map_err(invalid)?;
             crate::blob::remote_blob(&b.blob_id, &b.hash, &b.entry_id, &b.bytes, b.cached_at)
         })
         .await

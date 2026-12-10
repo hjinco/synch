@@ -112,9 +112,6 @@ impl Isolated for Session {
 
 impl Replica<Rc<Vault>> for Session {
     type Workspace = Vault;
-    fn tables(store: &Rc<Vault>) -> &impl store::Tables<Error: Into<String>> {
-        store.disk.tables()
-    }
     async fn with_workspace(
         &self,
         vault: Rc<Vault>,

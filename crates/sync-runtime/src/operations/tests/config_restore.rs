@@ -132,10 +132,8 @@ impl store::RemoteWrites for Vault {
             return Ok(false);
         }
         self.tables
-            .transact_with(store::Plan::new(op), |indices| {
-                for &index in indices {
-                    assert_eq!(index, 0);
-                    let blob = blobs[index].as_ref().unwrap();
+            .transact_remote(store::Plan::new(op), &blobs, |selected| {
+                for blob in selected {
                     assert_eq!(blob.cached_at, 123.);
                     assert_eq!(
                         (&*blob.blob_id, &*blob.hash, &*blob.entry_id),

@@ -84,21 +84,10 @@ impl push::storage::Backend for Disk {
 impl coordinator::Store for Disk {
     type Error = String;
     async fn owner(&self, p: &str) -> Result<Option<String>> {
-        Ok(
-            store::query::<_, Option<crate::mutation::Row>>(
-                self.tables(),
-                Query::EntryAt(p.into()),
-            )
-            .await?
-            .map(|r| r.entry_id),
-        )
+        store::entry_id_for_path(self.tables(), p.into()).await
     }
     async fn path(&self, id: &str) -> Result<Option<String>> {
-        Ok(
-            store::query::<_, Option<crate::mutation::Row>>(self.tables(), Query::Entry(id.into()))
-                .await?
-                .and_then(|r| r.path),
-        )
+        store::path_for_entry(self.tables(), id.into()).await
     }
     fn stale(&self) -> String {
         "stale".into()

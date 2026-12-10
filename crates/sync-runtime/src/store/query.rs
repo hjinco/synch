@@ -46,10 +46,7 @@ impl Query {
             Self::States(ids) => ids.iter().map(id).collect(),
             Self::RemoteAt(path) => vec![Lookup::RemotePath(path.clone())],
             Self::LocalAt(path) => vec![Lookup::LocalPath(path.clone())],
-            Self::EntryAt(path) => vec![
-                Lookup::LocalPath(path.clone()),
-                Lookup::RemotePath(path.clone()),
-            ],
+            Self::EntryAt(path) => entry_lookups(path),
             Self::Pending { limit, exclude } => vec![Lookup::Pending {
                 limit: *limit,
                 exclude: exclude.clone(),
@@ -77,22 +74,7 @@ impl Query {
             Self::Entry(_) => json(one(&mut rows).and_then(|r| r.entry())),
             Self::State(_) => json(one(&mut rows).map(|r| r.state())),
             Self::Dirty(_) => json(one(&mut rows).and_then(|r| r.pending())),
-            Self::EntryAt(path) => {
-                let local = one(&mut rows);
-                let remote = one(&mut rows);
-                let entry = match (local, remote) {
-                    (Some(local), _) if local.local_known => local.entry(),
-                    (_, Some(remote))
-                        if remote.remote_known
-                            && (!remote.local_known
-                                || remote.local_path.as_ref() == Some(path)) =>
-                    {
-                        remote.entry()
-                    }
-                    _ => None,
-                };
-                json(entry)
-            }
+            Self::EntryAt(path) => json(entry_at(path, &mut rows)),
             Self::States(_) => json(
                 rows.map(|found| found.into_iter().next().map(|r| r.state()))
                     .collect::<Vec<_>>(),
@@ -126,6 +108,31 @@ impl Query {
             ),
             Self::Progress => json(count(&all(rows))),
         })
+    }
+}
+
+pub(super) fn entry_lookups(path: &str) -> Vec<Lookup> {
+    vec![
+        Lookup::LocalPath(path.into()),
+        Lookup::RemotePath(path.into()),
+    ]
+}
+
+pub(super) fn entry_at(
+    path: &str,
+    rows: &mut impl Iterator<Item = Vec<Record>>,
+) -> Option<super::EntryRow> {
+    let local = one(rows);
+    let remote = one(rows);
+    match (local, remote) {
+        (Some(local), _) if local.local_known => local.entry(),
+        (_, Some(remote))
+            if remote.remote_known
+                && (!remote.local_known || remote.local_path.as_deref() == Some(path)) =>
+        {
+            remote.entry()
+        }
+        _ => None,
     }
 }
 

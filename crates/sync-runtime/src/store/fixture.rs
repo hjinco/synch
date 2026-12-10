@@ -73,18 +73,19 @@ impl Tables for Memory {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, String> {
-        if self.offline.get() {
-            return Err("store offline".into());
-        }
-        self.transact_with(plan, |_| {})
+        self.transact_remote::<()>(plan, &[], |_| {})
     }
 }
 impl Memory {
-    pub(crate) fn transact_with(
+    pub(crate) fn transact_remote<'a, B>(
         &self,
         plan: Plan,
-        cache: impl FnOnce(&[usize]),
+        blobs: &'a [Option<RemoteBlob<B>>],
+        cache: impl FnOnce(Vec<&'a RemoteBlob<B>>),
     ) -> Result<bool, String> {
+        if self.offline.get() {
+            return Err("store offline".into());
+        }
         let reads = plan.reads();
         let mut entries = self.entries.borrow().clone();
         let rows = reads
@@ -92,14 +93,15 @@ impl Memory {
             .iter()
             .map(|lookup| Self::find(&entries, lookup))
             .collect();
-        let blobs = reads
+        let hashes = reads
             .blobs
             .iter()
             .map(|id| self.blobs.borrow().get(id).cloned().flatten())
             .collect();
-        let Some(writes) = plan.decide(rows, blobs)? else {
+        let Some(writes) = plan.decide(rows, hashes)? else {
             return Ok(false);
         };
+        let selected = writes.resolve_blobs(|i| remote_blob(blobs, i))?;
         for id in &writes.remove {
             entries.remove(id);
         }
@@ -120,7 +122,7 @@ impl Memory {
             }
             entries.insert(row.entry_id.clone(), row);
         }
-        cache(&writes.blobs);
+        cache(selected);
         *self.entries.borrow_mut() = entries;
         self.progress.borrow_mut().add(writes.progress);
         Ok(true)

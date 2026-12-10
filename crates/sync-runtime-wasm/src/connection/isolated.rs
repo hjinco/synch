@@ -81,9 +81,6 @@ impl Isolated for Session {
 }
 
 impl Replica<Store> for Session {
-    fn tables(store: &Store) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
-        store.unchecked_ref::<crate::store::Tables>()
-    }
     type Workspace = crate::pull::Io;
     async fn with_workspace(
         &self,

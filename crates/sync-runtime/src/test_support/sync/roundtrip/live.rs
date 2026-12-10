@@ -303,7 +303,20 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         let (a, b) = pair();
         a.sync().await.unwrap();
         a.edit(PATH, "retry me").await;
-        let id = a.vault.owner(PATH).await.unwrap().unwrap().entry_id;
+        let id = a
+            .engine
+            .entry_id_for_path(PATH.into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.engine
+                .path_for_entry(id.clone())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(PATH)
+        );
         let mutation = a.disk().state(&id)["dirty"]["mutationId"].clone();
         a.remote
             .expected_bases
@@ -319,7 +332,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
                 .contains_key(mutation.as_str().unwrap())
         );
         assert_eq!(a.vault.cursor.get(), 0);
-        assert!(store::has_local_changes(a.disk().tables()).await.unwrap());
+        assert!(a.engine.has_pending_mutations().await.unwrap());
         assert_eq!(a.disk().state(&id)["dirty"]["mutationId"], mutation);
         a.retry_after(1000.).await;
         assert!(!a.armed(Timer::SyncRetry));
@@ -328,7 +341,7 @@ fn lost_commit_reply_retries_the_same_mutation_without_uploading_again() {
         assert_eq!(a.remote.uploads.get(), 1);
         assert_eq!(a.remote.cursor.get(), 1);
         assert_eq!(a.vault.cursor.get(), 1);
-        assert!(!store::has_local_changes(a.disk().tables()).await.unwrap());
+        assert!(!a.engine.has_pending_mutations().await.unwrap());
         b.pull(PullMode::Scheduled).await.unwrap();
         assert_eq!(b.disk().text(PATH).as_deref(), Some("retry me"));
     }

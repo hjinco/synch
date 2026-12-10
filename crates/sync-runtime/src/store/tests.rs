@@ -89,6 +89,8 @@ fn blocked_mutations_default_their_reason_and_unblock_by_reason() {
         Some("file_too_large")
     );
     assert_eq!(row.pending_blocked_encrypted_size_bytes, Some(9));
+    assert!(!block_on(has_pending(&store)).unwrap());
+    assert!(block_on(has_local_changes(&store)).unwrap());
     let listed = ask(&store, json!({"blocked": "file_too_large"}));
     assert_eq!(listed[0]["status"], "blocked");
     assert_eq!(listed[0]["blockedMaxFileSizeBytes"], Value::Null);
@@ -98,6 +100,7 @@ fn blocked_mutations_default_their_reason_and_unblock_by_reason() {
         Some(Status::Blocked)
     );
     apply(&store, json!({"unblock": "file_too_large"})).unwrap();
+    assert!(block_on(has_pending(&store)).unwrap());
     let pending = ask(&store, json!({"dirty": "a"}));
     assert!(pending.get("status").is_none() && pending.get("blockedReason").is_none());
 }
@@ -223,7 +226,13 @@ fn commits_push_writes_only_when_every_snapshot_is_unchanged() {
         .unwrap()
         .unwrap();
     assert_eq!(writes.blobs, [0]);
-    assert!(apply(&store, commit(&current)).unwrap());
+    assert_eq!(
+        apply(&store, commit(&current)).unwrap_err(),
+        "Missing transaction blob"
+    );
+    let mut without_blob = commit(&current);
+    without_blob["commitPush"][0]["blob"] = json!(false);
+    assert!(apply(&store, without_blob).unwrap());
     assert_eq!(store.get("a").unwrap().remote_revision, 1);
 }
 
@@ -281,6 +290,22 @@ fn entry_lookup_by_path_prefers_the_local_file() {
     assert_eq!(ask(&store, json!({"entryAt": "a.md"}))["entryId"], "a");
     // A local rename displaces the remote path.
     apply(&store, json!({"applyLocal": local("a", "moved.md")})).unwrap();
+    assert_eq!(
+        block_on(entry_id_for_path(&store, "a.md".into())).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on(entry_id_for_path(&store, "moved.md".into()))
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        block_on(path_for_entry(&store, "a".into()))
+            .unwrap()
+            .as_deref(),
+        Some("moved.md")
+    );
     assert_eq!(ask(&store, json!({"entryAt": "a.md"})), Value::Null);
     assert_eq!(
         ask(&store, json!({"entryAt": "moved.md"}))["path"],
@@ -398,4 +423,53 @@ fn acknowledgement_cannot_evict_an_unrelated_live_path_owner() {
     let op = json!({"commitPush":[{"expected":before[1],"next":next,"blob":false}]});
     assert!(apply(&store, op).unwrap_err().contains("ConstraintError"));
     assert_eq!(ask(&store, json!({"states":["a","b"]})), before);
+}
+
+#[test]
+fn resolves_sparse_blobs_before_publishing_any_part_of_a_batch() {
+    let store = Memory::default();
+    let mut batch = vec![];
+    for id in ["a", "b", "c"] {
+        let path = format!("{id}.md");
+        apply(&store, json!({"applyLocal":local(id,&path)})).unwrap();
+        let expected = ask(&store, json!({"state":id}));
+        let mut next = expected.clone();
+        next["remote"] = remote(id, &path, 1);
+        batch.push(json!({"expected":expected,"next":next,"blob":id!="b"}));
+    }
+    let plan = || Plan::new(serde_json::from_value(json!({"commitPush":batch})).unwrap());
+    let blob = |id: &str| {
+        Some(RemoteBlob {
+            entry_id: id.into(),
+            blob_id: "rb".into(),
+            hash: "rh".into(),
+            bytes: vec![1],
+            cached_at: 0.,
+        })
+    };
+    let blobs = [blob("a"), None, blob("c")];
+    let before = store.entries.borrow().clone();
+    let progress = *store.progress.borrow();
+    assert_eq!(
+        store
+            .transact_remote(plan(), &blobs[..2], |_| panic!("partial cache write"))
+            .unwrap_err(),
+        "Missing transaction blob"
+    );
+    assert_eq!(*store.entries.borrow(), before);
+    assert_eq!(*store.progress.borrow(), progress);
+    assert!(
+        store
+            .transact_remote(plan(), &blobs, |selected| {
+                assert_eq!(selected.len(), 2);
+                assert!(std::ptr::eq(selected[0], blobs[0].as_ref().unwrap()));
+                assert!(std::ptr::eq(selected[1], blobs[2].as_ref().unwrap()));
+            })
+            .unwrap()
+    );
+    assert!(
+        !store
+            .transact_remote::<()>(plan(), &[], |_| panic!("stale batch"))
+            .unwrap()
+    );
 }

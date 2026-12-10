@@ -242,6 +242,12 @@ impl SyncRuntime {
 
 impl sync_runtime::SessionStore for Store {
     type Error = JsValue;
+    fn changed() -> JsValue {
+        js_sys::Error::new(sync_runtime::operations::SESSION_STORE_CHANGED).into()
+    }
+    fn tables(&self) -> &impl sync_runtime::store::Tables<Error: Into<JsValue>> {
+        self.unchecked_ref::<crate::store::Tables>()
+    }
     fn missing() -> JsValue {
         js_sys::Error::new("Sync store is not initialized.").into()
     }
