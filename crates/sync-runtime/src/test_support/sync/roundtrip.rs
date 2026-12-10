@@ -1,4 +1,5 @@
 //! Two independent vaults share only the server's encrypted protocol state.
+mod drain;
 mod live;
 mod merge;
 mod replication;
@@ -36,6 +37,9 @@ pub(super) struct Remote {
     expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
     cursor: Cell<u64>,
     reply: Gate,
+    last_batch_size: Cell<usize>,
+    upload_gate: Gate,
+    reverse_replies: Cell<bool>,
     uploads: Cell<usize>,
     missing_blob: Cell<Option<&'static str>>,
 }
@@ -119,6 +123,8 @@ impl crate::SessionStore for Rc<Vault> {
 pub(crate) struct Device {
     live: live::Network,
     interrupted: Cell<bool>,
+    upload_reads: Cell<usize>,
+    size_only: Cell<bool>,
     engine: Rc<SyncRuntime<Rc<replica::Server>, Rc<Vault>>>,
     vault: Rc<Vault>,
     remote: Rc<Remote>,
@@ -147,6 +153,8 @@ impl Device {
         Self {
             live: live::Network::default(),
             interrupted: Cell::new(false),
+            upload_reads: Cell::default(),
+            size_only: Cell::default(),
             engine,
             vault,
             remote: remote.clone(),

@@ -1,9 +1,9 @@
 import { SyncBlobUploadError } from "../../remote/transfer/blob-client";
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { queueMutation, syncedEntry } from "../../test-support/fixtures/sync";
+import { queueMutation, queueNewFile, syncedEntry } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import { decryptSyncBlob, decryptSyncMetadata } from "../../test-support/crypto";
+import { decryptSyncBlob, decryptSyncMetadata, encryptedSyncBlobSize } from "../../test-support/crypto";
 import { InMemorySyncDiagnostics } from "../../diagnostics/in-memory";
 import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
 import {
@@ -15,6 +15,43 @@ import {
 } from "./helpers";
 
 describe("Push drain: basic queue", () => {
+  it("records a blocked file when the host returns HTTP 413 without a code", async ({ store }) => {
+    const bytes = encodeUtf8("server rejected body");
+    await queueNewFile(store, "upload", bytes);
+    const session = createPushSession(async () => { throw new Error("Unexpected commit"); });
+    session.maxFileSizeBytes = 0;
+    const uploadBlob = vi.fn(async () => { throw new SyncBlobUploadError(413, "", "payload too large"); });
+    const onBlockedSyncFilesChange = vi.fn();
+    await createPushService(store, {
+      fileReader: readFiles({ "Folder/upload.md": bytes }), blobClient: { uploadBlob }, onBlockedSyncFilesChange,
+    }).pushNow(session);
+    expect(uploadBlob).toHaveBeenCalledOnce();
+    expect(onBlockedSyncFilesChange).toHaveBeenCalledOnce();
+    expect(await store.listDirtyEntries()).toEqual([]);
+    expect(await store.getDirtyEntryMutation("entry-upload")).toMatchObject({
+      status: "blocked", blockedReason: "file_too_large",
+      blockedEncryptedSizeBytes: encryptedSyncBlobSize(bytes.length), blockedMaxFileSizeBytes: null,
+    });
+  });
+
+  it("reports failed verification and the successful retry in JS diagnostics", async ({ store }) => {
+    await queueNewFile(store, "note", encodeUtf8("stale body"));
+    const diagnostics = new InMemorySyncDiagnostics("test");
+    const service = createPushService(store, {
+      diagnostics,
+      fileReader: readFiles({ "Folder/note.md": encodeUtf8("current body") }),
+      blobClient: { async uploadBlob() {} },
+    });
+    await service.pushNow(createPushSession(async mutation => ({
+      cursor: 1, entryId: mutation.entryId, revision: 1,
+    })));
+    const verification = diagnostics.getSnapshot().text.split("\n")
+      .filter(line => line.includes('stage="verify"'));
+    expect(verification.map(line => line.match(/status="(\w+)"/)?.[1])).toEqual([
+      "started", "failed", "started", "completed",
+    ]);
+  });
+
   it("starts every commit log before returning the first recording error", async ({ store }) => {
     const files: Record<string, Uint8Array> = {};
     for (const id of ["a", "b"]) {

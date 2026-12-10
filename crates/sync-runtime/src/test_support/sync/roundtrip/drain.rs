@@ -1,0 +1,213 @@
+use super::*;
+use crate::local::events::Change;
+
+#[test]
+fn reordered_batch_replies_preserve_a_new_edit_and_reuse_the_renamed_blob() {
+    async {
+        let (a, b) = pair();
+        a.edit("edit.md", "base").await;
+        a.edit("rename.md", "original").await;
+        a.push().await.unwrap();
+        let edit = a.entry_id("edit.md").await;
+        let rename = a.entry_id("rename.md").await;
+        a.edit("edit.md", "sent").await;
+        a.edit("rename.md", "moved body").await;
+        a.remote.reverse_replies.set(true);
+        a.commit_reply().close();
+        let mut push = Box::pin(a.push());
+        assert!(push.as_mut().now_or_never().is_none());
+        assert_eq!(a.remote.last_batch_size.get(), 2);
+        let first = a.remote.entries.borrow().clone();
+        // Deliver watcher events while both acknowledgements are still in flight.
+        a.touch();
+        a.disk().put("edit.md", "newer");
+        a.notify("edit.md", Change::Modify).await;
+        a.disk().writer.files.borrow_mut().remove("rename.md");
+        a.disk().put("moved.md", "moved body");
+        a.notify(
+            "moved.md",
+            Change::Rename {
+                old_path: "rename.md".into(),
+                from_included: true,
+                has_file: true,
+            },
+        )
+        .await;
+        a.commit_reply().open();
+        push.await.unwrap();
+        assert_eq!(a.remote.uploads.get(), 5);
+        assert_eq!(a.cursor(), 6);
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        assert!(a.disk().push_copies.borrow().is_empty());
+        for (id, path, body, reused) in [
+            (&edit, "edit.md", "newer", false),
+            (&rename, "moved.md", "moved body", true),
+        ] {
+            let state = a.disk().state(id);
+            assert_eq!(first[id].revision, 2);
+            assert_eq!(state["remote"]["revision"], 3);
+            assert_eq!(
+                state["remote"]["blobId"] == json!(first[id].blob_id),
+                reused
+            );
+            for side in ["local", "remote"] {
+                assert_eq!(state[side]["path"], path);
+                assert_eq!(state[side]["hash"], disk::hash(body.as_bytes()));
+            }
+        }
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("edit.md").as_deref(), Some("newer"));
+        assert_eq!(b.disk().text("moved.md").as_deref(), Some("moved body"));
+        assert_eq!(b.disk().text("rename.md"), None);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn unobserved_edit_replaces_the_stale_mutation_in_the_same_drain() {
+    async {
+        let (a, b) = pair();
+        a.edit("note.md", "stale body").await;
+        let id = a.entry_id("note.md").await;
+        let old = &a.disk().state(&id)["dirty"];
+        a.disk().put("note.md", "current body");
+        a.push().await.unwrap();
+        assert_eq!(a.cursor(), 1);
+        assert_eq!(a.remote.uploads.get(), 1);
+        assert!(
+            !a.remote
+                .receipts
+                .borrow()
+                .contains_key(old["mutationId"].as_str().unwrap())
+        );
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        let state = a.disk().state(&id);
+        assert_ne!(state["remote"]["blobId"], old["blobId"]);
+        assert_eq!(state["local"]["hash"], disk::hash(b"current body"));
+        assert_eq!(state["local"]["localSize"].as_f64(), Some(12.));
+        assert!(state["local"]["localMtime"].is_null());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("note.md").as_deref(), Some("current body"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn matching_stat_blocks_before_read_and_the_exact_encrypted_limit_allows_retry() {
+    async {
+        let (a, b) = pair();
+        a.edit("note.md", "payload").await;
+        let id = a.entry_id("note.md").await;
+        let original = a.disk().state(&id)["dirty"]["mutationId"].clone();
+        let size = crate::crypto::encrypted_blob_size(7) as u64;
+        a.live.limit.set(Some(size - 1));
+        a.push().await.unwrap();
+        let blocked = &a.disk().state(&id)["dirty"];
+        assert_eq!(blocked["mutationId"], original);
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["blockedReason"], "file_too_large");
+        assert_eq!(blocked["blockedEncryptedSizeBytes"], size);
+        assert_eq!(blocked["blockedMaxFileSizeBytes"], size - 1);
+        assert_eq!(a.upload_reads.get(), 0);
+        a.live.limit.set(Some(size));
+        a.sync().await.unwrap();
+        assert_eq!(a.upload_reads.get(), 1);
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("note.md").as_deref(), Some("payload"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn same_size_edits_refresh_blocked_metadata_without_a_matching_stat() {
+    for size_only in [false, true] {
+        async {
+            let (a, b) = pair();
+            a.edit("note.md", "old").await;
+            let id = a.entry_id("note.md").await;
+            a.disk().put("note.md", "new");
+            a.touch();
+            a.size_only.set(size_only);
+            a.live.limit.set(Some(3));
+            a.push().await.unwrap();
+            let state = a.disk().state(&id);
+            assert_eq!(state["dirty"]["blockedReason"], "file_too_large");
+            assert_eq!(state["dirty"]["hash"], disk::hash(b"new"));
+            let pending = a.vault.dirty(&id).await.unwrap().unwrap();
+            let metadata = a.vault.pending_metadata(&pending).await.unwrap();
+            assert_eq!(metadata.path, "note.md");
+            assert_eq!(metadata.hash, Some(disk::hash(b"new")));
+            assert_eq!(state["local"]["hash"], disk::hash(b"new"));
+            assert_eq!(state["local"]["localSize"].as_f64(), Some(3.));
+            assert!(state["local"]["localMtime"].is_null());
+            assert_eq!(a.upload_reads.get(), 1);
+            assert_eq!(a.remote.uploads.get(), 0);
+            a.live.limit.set(None);
+            a.sync().await.unwrap();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("note.md").as_deref(), Some("new"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn incompatible_paths_are_blocked_before_reading() {
+    async {
+        let (a, _) = pair();
+        a.edit("Notes/a:b.md", "body").await;
+        let id = a.entry_id("Notes/a:b.md").await;
+        assert_eq!(a.vault.mutations().await.unwrap().len(), 1);
+        a.push().await.unwrap();
+        assert_eq!(
+            a.disk().state(&id)["dirty"]["blockedReason"],
+            "incompatible_path"
+        );
+        assert_eq!(a.upload_reads.get(), 0);
+        assert_eq!(a.remote.cursor.get(), 0);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn interrupt_finishes_started_uploads_and_restart_drains_only_the_remainder() {
+    async {
+        let (mut a, b) = pair();
+        const COUNT: usize = 32;
+        for i in 0..COUNT {
+            a.disk().put(&format!("{i}.md"), &i.to_string());
+        }
+        (&a).scan().await.unwrap();
+        a.remote.upload_gate.close();
+        let started = {
+            let mut push = Box::pin(a.push());
+            assert!(push.as_mut().now_or_never().is_none());
+            let started = a.remote.uploads.get();
+            assert!((1..COUNT).contains(&started));
+            a.interrupted.set(true);
+            a.remote.upload_gate.open();
+            assert_eq!(push.await.unwrap().mutations_pushed, started);
+            started
+        };
+        assert_eq!(a.cursor(), started as u64);
+        assert_eq!(a.vault.mutations().await.unwrap().len(), COUNT - started);
+        a.interrupted.set(false);
+        a.restart();
+        a.push().await.unwrap();
+        assert_eq!(a.remote.uploads.get(), COUNT);
+        assert_eq!(a.cursor(), COUNT as u64);
+        assert!(a.vault.mutations().await.unwrap().is_empty());
+        b.pull(PullMode::Scheduled).await.unwrap();
+        for i in 0..COUNT {
+            assert_eq!(b.disk().text(&format!("{i}.md")), Some(i.to_string()));
+        }
+    }
+    .now_or_never()
+    .unwrap()
+}

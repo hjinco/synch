@@ -24,6 +24,7 @@ impl sync_platform::Content for &Device {
     }
     fn release(&self, _: &()) {}
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
+        self.upload_reads.set(self.upload_reads.get() + 1);
         Ok(self.disk().writer.files.borrow()[p].clone())
     }
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
@@ -53,6 +54,7 @@ impl Host for &Device {
     fn observe(&self, _: &(), _: f64) {}
     async fn upload(&self, id: &str, _: &str, b: &Vec<u8>, _: &()) -> Result<Uploaded> {
         self.remote.uploads.set(self.remote.uploads.get() + 1);
+        self.remote.upload_gate.wait().await;
         self.live.upload()?;
         self.remote.blobs.borrow_mut().insert(id.into(), b.clone());
         Ok(Uploaded::Ready)
@@ -185,10 +187,17 @@ impl<'a> adapter::Host for Session<'a> {
         false
     }
     async fn stat(&self, p: &str) -> Result<Option<Stat>> {
-        Ok(self.writer.stat_for(p))
+        Ok(self
+            .writer
+            .stat_for(p)
+            .filter(|_| !self.device.size_only.get()))
     }
-    async fn file_size(&self, _: &str) -> Result<Option<f64>> {
-        Ok(None)
+    async fn file_size(&self, p: &str) -> Result<Option<f64>> {
+        if self.device.size_only.get() {
+            Ok(self.writer.stat_for(p).map(|s| s.size))
+        } else {
+            Ok(None)
+        }
     }
     fn transfer(&self, _: &str, _: Option<f64>) -> Result<()> {
         Ok(())
@@ -243,10 +252,14 @@ impl<'a> adapter::Host for Session<'a> {
             .send(self.writer, async || {
                 self.device.live.commit()?;
                 let remote = &self.device.remote;
-                let replies = rows
+                remote.last_batch_size.set(rows.len());
+                let mut replies: Vec<_> = rows
                     .into_iter()
                     .map(|r| serde_json::from_value(remote.commit(r)).unwrap())
                     .collect();
+                if remote.reverse_replies.get() {
+                    replies.reverse();
+                }
                 remote.reply.wait().await;
                 if self.device.live.lose_reply.replace(false) {
                     return Err(live::REPLY_LOST.into());

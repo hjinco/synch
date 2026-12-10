@@ -131,8 +131,6 @@ export function pushAcrossReconnects(service: ReturnType<typeof testPush>, sessi
 
 export { createToken, TEST_VAULT_KEY };
 
-export { putTestBaseBlob } from "../../test-support/fixtures/sync";
-
 export function readFiles(files: Record<string, Uint8Array>) {
   return {
     async readBytes(path: string) {
