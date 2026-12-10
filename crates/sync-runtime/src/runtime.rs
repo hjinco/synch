@@ -178,7 +178,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
         let io = open(store, state, policy.clone(), vault)?;
         self.core.check_store(host, epoch, "push")?;
         let service = crate::push::service::PushService::new(cursor, priority, workers);
-        crate::push::adapter::drain(io, service, policy).await
+        crate::push::adapter::drain(io, service, policy, &self.uploads).await
     }
 }
 
@@ -187,6 +187,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: crate::application::Session<S::Error>,
     pub core: Operations,
+    uploads: crate::push::uploads::Uploads,
     pub links: Connections<S>,
     pub(crate) activities: RefCell<crate::diagnostics::activity::Activities>,
     rules: RefCell<Option<(String, Rc<FileSelection>)>>,
@@ -198,6 +199,7 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
         Self {
             session: Default::default(),
             core: Operations::default(),
+            uploads: Default::default(),
             links: Connections::default(),
             activities: RefCell::default(),
             rules: RefCell::default(),

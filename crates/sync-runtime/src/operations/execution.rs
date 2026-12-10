@@ -191,3 +191,18 @@ impl<H: FileHost> crate::reconcile::ScanRules<H::Error> for FileOperation<H> {
         self.alias(path).await
     }
 }
+
+impl<H: FileHost> crate::push::workspace::Guard<H::Error> for FileOperation<H> {
+    fn check_push(&self) -> Result<(), H::Error> {
+        self.check("push")
+    }
+}
+
+impl<H: FileHost> crate::push::adapter::Policy<H::Error> for FileOperation<H> {
+    fn check_attachment(&self) -> Result<(), H::Error> {
+        self.check_store("push")
+    }
+    fn admit_upload(&self, path: &str) -> Result<(), H::Error> {
+        self.upload(path)
+    }
+}

@@ -7,7 +7,7 @@ mod selection;
 pub use execution::{FileHost, FileOperation, SessionResources};
 pub use selection::FileSelection;
 
-use crate::{coordinator::Coordinator, pull, push::uploads::Uploads, reconcile, rules::PathRules};
+use crate::{coordinator::Coordinator, pull, reconcile, rules::PathRules};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -17,7 +17,7 @@ use std::{
 pub struct Operations {
     pub scheduler: crate::scheduler::Scheduler,
     pub event_gate: crate::local::events::EventGate,
-    pub uploads: Uploads,
+
     selection: Rc<pull::SelectionCache<(u64, u32)>>,
     version: Cell<u32>,
     scanned: Cell<u32>,

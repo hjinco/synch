@@ -121,12 +121,6 @@ pub struct Sizes {
 pub trait Guard<E> {
     fn check_push(&self) -> Result<(), E>;
 }
-impl<H: crate::operations::FileHost> Guard<H::Error> for crate::operations::FileOperation<H> {
-    fn check_push(&self) -> Result<(), H::Error> {
-        self.check("push")
-    }
-}
-
 pub struct Workspace<'a, S: Storage, O, V, W> {
     pub guard: &'a dyn Guard<S::Error>,
     pub writer: &'a W,

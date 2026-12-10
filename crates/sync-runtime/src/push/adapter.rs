@@ -10,12 +10,7 @@ use super::{
     storage::{Backend, BatchStore},
     workspace::*,
 };
-use crate::{
-    local::Stat,
-    mutation::Writer,
-    operations::{FileHost, FileOperation},
-    store::Query,
-};
+use crate::{local::Stat, mutation::Writer, store::Query};
 use serde_json::Value;
 use std::{
     cell::{OnceCell, RefCell},
@@ -23,23 +18,33 @@ use std::{
 };
 use sync_platform::Content as _;
 
-struct Drain<H, R> {
-    policy: FileOperation<R>,
+/// Before sending, validate both the attachment and live selection. After
+/// a server commit, persist the reply even if the selection has changed.
+pub(crate) trait Policy<E>: Guard<E> {
+    fn check_attachment(&self) -> Result<(), E>;
+    fn admit_upload(&self, path: &str) -> Result<(), E>;
+}
+
+struct Drain<'a, H, R> {
+    policy: R,
+    uploads: &'a super::uploads::Uploads,
     host: H,
     changes: super::blocked::Changes,
 }
-impl<H: Host, R: FileHost<Error = H::Error>> Drain<H, R> {
+impl<H: Host, R: Policy<H::Error>> Drain<'_, H, R> {
     fn workspace(&self) -> Workspace<'_, H::Store, H::Owners, H::Files, H::Writer> {
         self.host.workspace(&self.policy)
     }
 }
-pub(crate) async fn drain<H: Host, R: FileHost<Error = H::Error>>(
+pub(crate) async fn drain<H: Host, R: Policy<H::Error>>(
     host: H,
     service: PushService,
-    policy: FileOperation<R>,
+    policy: R,
+    uploads: &super::uploads::Uploads,
 ) -> Result<PushResult, H::Error> {
-    policy.check("push")?;
+    policy.check_push()?;
     let io = Drain {
+        uploads,
         policy,
         host,
         changes: Default::default(),
@@ -47,11 +52,11 @@ pub(crate) async fn drain<H: Host, R: FileHost<Error = H::Error>>(
     let result = service.push_pending(&io).await;
     io.changes
         .finish(result, || {
-            io.policy.check_store("push")?;
+            io.policy.check_attachment()?;
             io.host.notify_blocked()
         })
         .and_then(|result| {
-            io.policy.check("push")?;
+            io.policy.check_push()?;
             Ok(result)
         })
 }
@@ -158,7 +163,7 @@ impl<U: payload::Host> File<U> {
     }
 }
 
-impl<H: Host, R: FileHost<Error = H::Error>> Upload for Drain<H, R> {
+impl<H: Host, R: Policy<H::Error>> Upload for Drain<'_, H, R> {
     type File = Item<H>;
     type Error = H::Error;
     fn invalid(message: &str) -> H::Error {
@@ -246,13 +251,13 @@ impl<H: Host, R: FileHost<Error = H::Error>> Upload for Drain<H, R> {
         let upload =
             Rc::new(Content::reserve(self.host.uploads().clone(), request, transfer).await?);
         *file.upload.borrow_mut() = Some(upload.clone());
-        let staged = self.policy.host.operations().uploads.stage_checked(
+        let staged = self.uploads.stage_checked(
             upload.as_ref(),
             self.host.vault(),
             blob,
             reuse,
             retain,
-            || self.policy.upload(input.path()),
+            || self.policy.admit_upload(input.path()),
         );
         let outcome = self
             .workspace()
@@ -273,9 +278,9 @@ impl<H: Host, R: FileHost<Error = H::Error>> Upload for Drain<H, R> {
     }
 }
 
-impl<H: Host, R: FileHost<Error = H::Error>> QueueIo for Drain<H, R> {
+impl<H: Host, R: Policy<H::Error>> QueueIo for Drain<'_, H, R> {
     fn interrupted(&self) -> Result<bool, H::Error> {
-        self.policy.check("push")?;
+        self.policy.check_push()?;
         Ok(self.host.interrupted())
     }
     fn memory_waiting(&self) -> Result<bool, H::Error> {
@@ -312,7 +317,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> QueueIo for Drain<H, R> {
         self.host.delay(ms)
     }
     async fn reconcile(&self) -> Result<(), H::Error> {
-        self.policy.check("push")?;
+        self.policy.check_push()?;
         self.host.reconcile().await
     }
     async fn still_pending(&self, file: &Item<H>) -> Result<bool, H::Error> {
@@ -324,7 +329,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> QueueIo for Drain<H, R> {
             .is_some())
     }
     async fn checkpoint(&self, cursor: u64) -> Result<(), H::Error> {
-        self.policy.check("push")?;
+        self.policy.check_push()?;
         self.host.checkpoint(cursor).await
     }
     fn stalled(&self) -> H::Error {
@@ -332,7 +337,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> QueueIo for Drain<H, R> {
     }
 }
 
-impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
+impl<H: Host, R: Policy<H::Error>> Commit for Drain<'_, H, R> {
     type Verification = Dispatch;
     async fn verify(
         &self,
@@ -360,14 +365,14 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
         dispatch: Dispatch,
     ) -> Result<Vec<commit::Reply>, H::Error> {
         for file in files {
-            self.policy.upload(file.input()?.path())?;
+            self.policy.admit_upload(file.input()?.path())?;
         }
         let payload = self
             .host
             .encode(files.iter().map(|f| f.payload()).collect())?;
         // Encoding can call back into the host. Validate both the operation and
         // the watched paths immediately before handing the request to transport.
-        self.policy.check("push")?;
+        self.policy.check_push()?;
         let replies = dispatch
             .send(self.workspace().owners, async || {
                 self.host.send(payload).await
@@ -375,15 +380,11 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
             .await?;
         // A rule change cannot undo a server commit. Record accepted revisions
         // on the original attachment, but never use a reply after reattachment.
-        self.policy.check_store("push")?;
+        self.policy.check_attachment()?;
         Ok(replies)
     }
     fn forget(&self, id: &str) -> Result<(), H::Error> {
-        self.policy
-            .host
-            .operations()
-            .uploads
-            .forget(self.host.vault(), id);
+        self.uploads.forget(self.host.vault(), id);
         self.host.uploads().retry_cache().forget(id);
         Ok(())
     }
@@ -396,7 +397,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
         Ok(())
     }
     fn completed(&self, file: &Item<H>, revision: u64) -> Result<(), H::Error> {
-        self.policy.check_store("push")?;
+        self.policy.check_attachment()?;
         self.host.completed(file, revision)
     }
     async fn persist(&self, accepted: &[(Item<H>, u64)]) -> Result<(), H::Error> {
@@ -425,7 +426,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
             );
         }
         let store = BatchStore {
-            check_store: &|| self.policy.check_store("push"),
+            check_store: &|| self.policy.check_attachment(),
             tables: workspace.store,
             blobs: blobs.into(),
         };
@@ -454,7 +455,7 @@ impl<H: Host, R: FileHost<Error = H::Error>> Commit for Drain<H, R> {
         self.workspace().repair(file.input()?, error, action).await
     }
     async fn progress(&self, snapshot: crate::Progress) -> Result<(), H::Error> {
-        self.policy.check_store("push")?;
+        self.policy.check_attachment()?;
         self.host.progress(snapshot).await
     }
 }
