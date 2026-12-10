@@ -1,205 +1,5 @@
-//! Two independent vaults share only the server's encrypted protocol state.
-mod live;
-mod merge;
-mod scan;
-mod selection;
-mod upload;
 use super::*;
-use crate::{
-    SyncRuntime, coordinator,
-    crypto::Cipher,
-    local::Stat,
-    operations::{self, PullMode, Runtime},
-    push::{self, adapter, workspace},
-    reconcile,
-    store::Op,
-    test_support::TestCrypto,
-};
-use std::rc::Rc;
-use zeroize::Zeroizing;
 
-pub(super) struct Identity {
-    modified: Cell<u32>,
-    rules: RefCell<Rc<operations::FileSelection>>,
-    pub name: &'static str,
-    pub cipher: Cipher<TestCrypto>,
-}
-#[derive(Default)]
-pub(super) struct Remote {
-    blobs: Rc<RefCell<HashMap<String, Vec<u8>>>>,
-    entries: RefCell<HashMap<String, State>>,
-    receipts: RefCell<HashMap<String, (Value, Value)>>,
-    // Check each attempted base, including rejected requests and duplicate sends.
-    expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
-    cursor: Cell<u64>,
-    reply: Gate,
-    uploads: Cell<usize>,
-}
-impl Remote {
-    pub fn list(&self, r: &Request) -> Page {
-        let mut entries: Vec<_> = self
-            .entries
-            .borrow()
-            .values()
-            .filter(|s| {
-                s.updated_seq > r.since_cursor
-                    && r.entry_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.contains(&s.entry_id))
-            })
-            .cloned()
-            .collect();
-        entries.sort_by_key(|s| s.updated_seq);
-        assert!(entries.len() <= r.limit);
-        page(self.cursor.get(), false, entries)
-    }
-    fn commit(&self, row: Value) -> Value {
-        let id = row["entryId"].as_str().unwrap();
-        let mutation = row["mutationId"].as_str().unwrap();
-        let received = row["baseRevision"].as_u64().unwrap();
-        if let Some(expected) = self.expected_bases.borrow_mut().get_mut(id) {
-            assert_eq!(
-                expected.pop_front(),
-                Some(received),
-                "unexpected commit for {id}"
-            );
-        }
-        if let Some((original, reply)) = self.receipts.borrow().get(mutation) {
-            assert_eq!(original, &row);
-            return reply.clone();
-        }
-        let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
-        if expected != received {
-            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
-        }
-        let cursor = self.cursor.get() + 1;
-        let revision = expected + 1;
-        let blob = row["blobId"].as_str();
-        self.entries.borrow_mut().insert(
-            id.into(),
-            State {
-                entry_id: id.into(),
-                revision,
-                updated_seq: cursor,
-                updated_at: cursor as f64,
-                deleted: row["op"] == "delete",
-                blob_id: blob.map(str::to_owned),
-                blob_size: blob.map(|b| self.blobs.borrow()[b].len() as f64),
-                encrypted_metadata: row["encryptedMetadata"].as_str().unwrap().into(),
-            },
-        );
-        self.cursor.set(cursor);
-        let reply = json!({"entryId":id,"mutationId":mutation,"status":"accepted","revision":revision,"cursor":cursor});
-        self.receipts
-            .borrow_mut()
-            .insert(mutation.into(), (row, reply.clone()));
-        reply
-    }
-}
-
-impl crate::SessionStore for Rc<Vault> {
-    type Error = String;
-    fn missing() -> String {
-        "missing store".into()
-    }
-    fn deferred(&self) -> bool {
-        true
-    }
-    async fn cursor(&self) -> Result<u64> {
-        self.as_ref().cursor().await
-    }
-}
-struct Device {
-    live: live::Network,
-    interrupted: Cell<bool>,
-    engine: SyncRuntime<Rc<replica::Server>, Rc<Vault>>,
-    vault: Rc<Vault>,
-    remote: Rc<Remote>,
-}
-impl Device {
-    fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
-        let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
-        let engine = SyncRuntime::default();
-        let mut vault = Vault::live(vec![], &[]);
-        vault.disk.schedule = Some(engine.core.schedule.clone());
-        vault.disk.identity = Some(Identity {
-            modified: Cell::new(123),
-            rules: RefCell::new(selection::DeviceRules::All.build()),
-            name,
-            cipher: cipher(),
-        });
-        vault.remote = Some(remote.clone());
-        vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
-            encrypted::Downloads {
-                cipher: cipher(),
-                blobs: remote.blobs.clone(),
-            },
-        )));
-        let vault = Rc::new(vault);
-        engine.set_store(vault.clone(), Default::default());
-        Self {
-            live: live::Network::default(),
-            interrupted: Cell::new(false),
-            engine,
-            vault,
-            remote: remote.clone(),
-        }
-    }
-    fn disk(&self) -> &Disk {
-        &self.vault.disk
-    }
-    async fn edit(&self, path: &str, body: &str) {
-        let modified = &self.disk().identity.as_ref().unwrap().modified;
-        modified.set(modified.get() + 1);
-        self.disk().put(path, body);
-        self.scan().await.unwrap()
-    }
-    async fn push(&self) -> Result<push::service::PushResult> {
-        self.push_priority(vec![]).await
-    }
-    async fn push_priority(&self, priority: Vec<String>) -> Result<push::service::PushResult> {
-        self.engine
-            .push(
-                &self,
-                priority,
-                None,
-                || Ok(()),
-                async || Ok("vault".into()),
-                |_, state, policy, vault| {
-                    Ok(upload::Session {
-                        device: self,
-                        writer: self.disk(),
-                        state,
-                        policy,
-                        vault,
-                    })
-                },
-            )
-            .await
-            .map(|r| r.result)
-    }
-    async fn pull(&self, mode: PullMode) -> Result<()> {
-        self.engine
-            .pull::<_, Vault, _>(&self, mode, |store| {
-                store.selection.replace(Some(
-                    operations::FileOperation::new(&self, true).selection(),
-                ));
-                (
-                    store,
-                    Options {
-                        atomic_writes: false,
-                        ..options()
-                    },
-                )
-            })
-            .await
-    }
-}
-const PATH: &str = "private-note.bin";
-fn pair() -> (Device, Device) {
-    let remote = Rc::new(Remote::default());
-    (Device::new("a", &remote), Device::new("b", &remote))
-}
 #[test]
 fn encrypted_push_reaches_an_independent_vault_and_checkpoints_once() {
     async {
@@ -361,7 +161,7 @@ fn identical_unpushed_text_adopts_remote_identity_and_caches_an_encrypted_base()
         assert_eq!(b.vault.cursor.get(), 1);
         assert!(b.vault.downloads.borrow().is_empty());
         assert!(b.disk().conflicts.borrow().is_empty());
-        assert_eq!(b.disk().files.borrow().len(), 1);
+        assert_eq!(b.disk().writer.files.borrow().len(), 1);
         assert_eq!(b.disk().text(path).as_deref(), Some(body));
         assert!(b.disk().state(&draft).is_null());
         assert!(b.vault.mutations().await.unwrap().is_empty());
@@ -422,7 +222,7 @@ fn same_path_keeps_both_remote_files_even_after_an_interrupted_write() {
             c.pull(PullMode::Scheduled).await.unwrap();
             assert_eq!(c.vault.cursor.get(), 2);
             assert!(c.disk().journals.borrow().is_empty());
-            assert_eq!(c.disk().files.borrow().len(), 2);
+            assert_eq!(c.disk().writer.files.borrow().len(), 2);
             assert_eq!(c.disk().text(path).as_deref(), Some("first"));
             assert_eq!(c.disk().text(copy).as_deref(), Some("second"));
             assert_eq!(
@@ -485,12 +285,4 @@ fn replay_preserves_an_edit_made_after_an_interrupted_download() {
     }
     .now_or_never()
     .unwrap()
-}
-
-impl Disk {
-    pub(super) fn selection(&self, path: &str, deleted: bool) -> Option<crate::rules::Selection> {
-        self.identity
-            .as_ref()
-            .map(|i| i.rules.borrow().rules.select(path, deleted))
-    }
 }

@@ -1,0 +1,99 @@
+use super::*;
+
+#[test]
+fn renamed_note_reuses_its_committed_blob_until_the_server_rejects_it() {
+    for missing in [None, Some("blob_not_found"), Some("blob_not_staged")] {
+        async {
+            let (mut a, b) = pair();
+            a.edit("note.md", "body").await;
+            a.push().await.unwrap();
+            let id = a.entry_id("note.md").await;
+            let original = a.disk().state(&id)["remote"]["blobId"].clone();
+            a.rename("note.md", "moved.md").await;
+            // Reopen the same store with empty session caches.
+            a.restart();
+            a.remote.missing_blob.set(missing);
+            a.push().await.unwrap();
+            let state = a.disk().state(&id);
+            assert_eq!(state["remote"]["revision"], 2);
+            assert_eq!(state["remote"]["blobId"] == original, missing.is_none());
+            assert_eq!(state["local"]["blobId"], state["remote"]["blobId"]);
+            assert_eq!(a.remote.uploads.get(), 1 + usize::from(missing.is_some()));
+            let blob = state["remote"]["blobId"].as_str().unwrap();
+            assert_eq!(a.disk().cached.borrow()[blob].0, disk::hash(b"body"));
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text("moved.md").as_deref(), Some("body"));
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn missing_blob_reply_does_not_replace_an_edit_made_in_flight() {
+    async {
+        let (a, b) = pair();
+        a.edit("note.md", "body").await;
+        a.push().await.unwrap();
+        let id = a.entry_id("note.md").await;
+        a.rename("note.md", "moved.md").await;
+        a.remote.missing_blob.set(Some("blob_not_found"));
+        a.commit_reply().close();
+        let mut push = Box::pin(a.push());
+        assert!(push.as_mut().now_or_never().is_none());
+        a.edit("moved.md", "newer").await;
+        let edited = a.disk().state(&id)["dirty"]["blobId"].clone();
+        a.commit_reply().open();
+        push.await.unwrap();
+        assert_eq!(a.remote.uploads.get(), 2);
+        assert_eq!(a.disk().state(&id)["remote"]["blobId"], edited);
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(b.disk().text("moved.md").as_deref(), Some("newer"));
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn server_behind_preserves_the_edit_without_rewinding_the_cursor() {
+    for race in [false, true] {
+        async {
+            let (a, _) = pair();
+            a.edit("note.md", "base").await;
+            a.push().await.unwrap();
+            let id = a.entry_id("note.md").await;
+            a.edit("note.md", "local body").await;
+            a.vault.cursor.set(17);
+            a.remote.entries.borrow_mut().remove(&id);
+            a.remote
+                .expected_bases
+                .borrow_mut()
+                .insert(id.clone(), [1].into());
+            let first = "note.sync-conflict-20260102-030405.md";
+            let next = "note.sync-conflict-20260102-030405-2.md";
+            let last = "note.sync-conflict-20260102-030405-3.md";
+            if race {
+                a.disk().put(first, "taken");
+                a.disk().writer.conditional.set(true);
+                a.disk().writer.race.set(true);
+            }
+            a.push().await.unwrap();
+            if race {
+                assert_eq!(a.disk().text(first).as_deref(), Some("taken"));
+                assert_eq!(a.disk().text(next).as_deref(), Some("editor"));
+            }
+            let copy = if race { last } else { first };
+            assert_eq!(a.disk().text(copy).as_deref(), Some("local body"));
+            assert_eq!(
+                *a.disk().push_copies.borrow(),
+                [(id.clone(), Some(copy.into()))]
+            );
+            assert_eq!(a.cursor(), 17);
+            assert_eq!(a.disk().state(&id)["remote"]["revision"], 1);
+            assert!(a.vault.mutations().await.unwrap().is_empty());
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}

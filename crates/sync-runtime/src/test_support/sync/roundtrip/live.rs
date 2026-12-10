@@ -42,7 +42,7 @@ impl Device {
         self.engine.core.retry_due(self).await.unwrap();
     }
 
-    pub(super) async fn sync(&self) -> Result<()> {
+    pub(crate) async fn sync(&self) -> Result<()> {
         let ops = &self.engine.core;
         {
             let mut schedule = ops.schedule.borrow_mut();

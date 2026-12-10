@@ -5,7 +5,7 @@ use crate::store::fixture::{Memory, apply, ask};
 use sha2::{Digest, Sha256};
 use std::rc::{Rc, Weak};
 
-pub(super) fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -37,17 +37,24 @@ impl Prepared {
     }
 }
 #[derive(Default)]
-pub(super) struct Disk {
+pub(crate) struct Disk {
     pub tables: Rc<Memory>,
-    pub identity: Option<roundtrip::Identity>,
+    pub(super) identity: Option<roundtrip::Identity>,
     pub schedule: Option<Rc<RefCell<crate::scheduler::Schedule>>>,
     pub next: Rc<Cell<usize>>,
+    pub interrupt_commit: Cell<bool>,
     pub fail_rebase: Cell<bool>,
+    pub journal_saved: Gate,
+    pub scan_read: Gate,
+    pub event_commit: Gate,
+    pub writes: RefCell<Vec<(String, Vec<u8>)>>,
+    pub writer: crate::test_support::writer::MemoryWriter,
+    pub push_copies: RefCell<Vec<(String, Option<String>)>>,
+    pub competing_copy: RefCell<Option<Vec<u8>>>,
     pub save_on_start: RefCell<Option<String>>,
     pub truncate_write: Cell<Option<usize>>,
     pub changed_paths: RefCell<Vec<String>>,
     pub hidden: HashSet<String>,
-    pub files: Files,
     pub blobs: HashMap<String, Vec<u8>>,
     pub cached: Cache,
     pub journals: RefCell<std::collections::BTreeMap<String, host::Stored<Vec<u8>>>>,
@@ -80,12 +87,14 @@ impl Disk {
         .unwrap();
     }
     pub fn put(&self, path: &str, body: &str) {
-        self.files
+        self.writer
+            .files
             .borrow_mut()
             .insert(path.into(), body.as_bytes().to_vec());
     }
     pub fn text(&self, path: &str) -> Option<String> {
-        self.files
+        self.writer
+            .files
             .borrow()
             .get(path)
             .map(|b| String::from_utf8(b.clone()).unwrap())
@@ -120,7 +129,7 @@ impl Disk {
             Prepared::Plain(r.final_path.into(), bytes),
         );
     }
-    pub fn encrypted(&self, id: &str, blob: &Rc<Loaded>) {
+    pub(super) fn encrypted(&self, id: &str, blob: &Rc<Loaded>) {
         self.prepared
             .borrow_mut()
             .insert(id.into(), Prepared::Encrypted(Rc::downgrade(blob)));
@@ -131,18 +140,22 @@ impl Disk {
     pub fn copy(&self, from: &str, to: &str) {
         self.copies
             .borrow_mut()
-            .insert(to.into(), self.files.borrow()[from].clone());
+            .insert(to.into(), self.writer.files.borrow()[from].clone());
     }
     pub(super) fn write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         if let Some(len) = self.truncate_write.take() {
-            self.files.borrow_mut().insert(path, bytes[..len].to_vec());
+            self.writer
+                .files
+                .borrow_mut()
+                .insert(path, bytes[..len].to_vec());
             return Err("interrupted write".into());
         }
         if self.fail_write.get() == Some(path.as_str()) {
             self.fail_write.set(None);
             return Err("write failed".into());
         }
-        self.files.borrow_mut().insert(path, bytes);
+        self.writes.borrow_mut().push((path.clone(), bytes.clone()));
+        self.writer.files.borrow_mut().insert(path, bytes);
         Ok(())
     }
 }
@@ -157,14 +170,14 @@ impl Apply for Disk {
         Ok(self.hidden.contains(path))
     }
     async fn hash(&self, path: &str) -> Result<Option<String>> {
-        Ok(self.files.borrow().get(path).map(|b| hash(b)))
+        Ok(self.writer.files.borrow().get(path).map(|b| hash(b)))
     }
     async fn remove(&self, path: &str) -> Result<bool> {
-        Ok(self.files.borrow_mut().remove(path).is_some())
+        Ok(self.writer.files.borrow_mut().remove(path).is_some())
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
         assert!(self.gate.contains(from) && self.gate.contains(to));
-        let mut files = self.files.borrow_mut();
+        let mut files = self.writer.files.borrow_mut();
         assert!(!files.contains_key(to), "would overwrite {to}");
         let body = files.remove(from).expect("move source");
         files.insert(to.into(), body);
@@ -218,7 +231,10 @@ impl Apply for Disk {
         // Local conflict copies must reach the watcher so they can be uploaded.
         assert!(!self.gate.contains(path));
         let bytes = self.copies.borrow_mut().remove(path).unwrap();
-        if self.files.borrow().contains_key(path) {
+        if let Some(other) = self.competing_copy.take() {
+            self.write(path.into(), other)?;
+        }
+        if self.writer.files.borrow().contains_key(path) {
             return Ok(false);
         }
         self.write(path.into(), bytes)?;
@@ -349,14 +365,5 @@ impl crate::local::events::Events for &Disk {
     }
     async fn commit(&self, op: store::Op) -> Result<()> {
         store::run(self.tables(), op).await.map(drop)
-    }
-}
-impl crate::local::events::Observer for &Disk {
-    type FileRead = ();
-    async fn reserve(&self) -> Result<()> {
-        unreachable!("pull already reserved the file")
-    }
-    async fn read_file(&self, _: &()) -> Result<crate::local::events::Content> {
-        unreachable!("pull supplies the hash")
     }
 }

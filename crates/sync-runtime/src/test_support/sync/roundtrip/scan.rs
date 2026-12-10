@@ -55,7 +55,7 @@ impl operations::FileHost for &Device {
 }
 impl Disk {
     pub(super) fn stat_for(&self, path: &str) -> Option<Stat> {
-        self.files.borrow().get(path).map(|b| Stat {
+        self.writer.files.borrow().get(path).map(|b| Stat {
             mtime: self.identity.as_ref().unwrap().modified.get().into(),
             size: b.len() as f64,
         })
@@ -75,6 +75,7 @@ impl reconcile::Scan for &Disk {
             return Ok(vec![]);
         }
         let mut paths: Vec<_> = self
+            .writer
             .files
             .borrow()
             .keys()
@@ -122,7 +123,9 @@ impl reconcile::Scan for &Disk {
     type Budget = ();
     fn budget(&self) {}
     async fn hash(&self, _: &(), file: &reconcile::Listed) -> Result<String> {
-        Ok(disk::hash(&self.files.borrow()[&file.path]))
+        let hash = disk::hash(&self.writer.files.borrow()[&file.path]);
+        self.scan_read.wait().await;
+        Ok(hash)
     }
     type Batch = Vec<store::Reconcile>;
     fn prepare(&self, updates: &[crate::mutation::Update]) -> Result<Self::Batch> {

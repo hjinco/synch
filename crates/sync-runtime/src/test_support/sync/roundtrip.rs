@@ -1,0 +1,240 @@
+//! Two independent vaults share only the server's encrypted protocol state.
+mod live;
+mod merge;
+mod replication;
+mod retry;
+mod scan;
+mod selection;
+mod upload;
+mod watcher;
+use super::*;
+use crate::{
+    SyncRuntime, coordinator,
+    crypto::Cipher,
+    local::Stat,
+    operations::{self, PullMode, Runtime},
+    push::{self, adapter, workspace},
+    reconcile,
+    store::Op,
+    test_support::TestCrypto,
+};
+use std::rc::Rc;
+use zeroize::Zeroizing;
+
+pub(super) struct Identity {
+    modified: Cell<u32>,
+    rules: RefCell<Rc<operations::FileSelection>>,
+    pub name: &'static str,
+    pub cipher: Cipher<TestCrypto>,
+}
+#[derive(Default)]
+pub(super) struct Remote {
+    blobs: Rc<RefCell<HashMap<String, Vec<u8>>>>,
+    entries: RefCell<HashMap<String, State>>,
+    receipts: RefCell<HashMap<String, (Value, Value)>>,
+    // Check each attempted base, including rejected requests and duplicate sends.
+    expected_bases: RefCell<HashMap<String, VecDeque<u64>>>,
+    cursor: Cell<u64>,
+    reply: Gate,
+    uploads: Cell<usize>,
+    missing_blob: Cell<Option<&'static str>>,
+}
+impl Remote {
+    pub fn list(&self, r: &Request) -> Page {
+        let mut entries: Vec<_> = self
+            .entries
+            .borrow()
+            .values()
+            .filter(|s| {
+                s.updated_seq > r.since_cursor
+                    && r.entry_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&s.entry_id))
+            })
+            .cloned()
+            .collect();
+        entries.sort_by_key(|s| s.updated_seq);
+        assert!(entries.len() <= r.limit);
+        page(self.cursor.get(), false, entries)
+    }
+    fn commit(&self, row: Value) -> Value {
+        let id = row["entryId"].as_str().unwrap();
+        let mutation = row["mutationId"].as_str().unwrap();
+        let received = row["baseRevision"].as_u64().unwrap();
+        if let Some(expected) = self.expected_bases.borrow_mut().get_mut(id) {
+            assert_eq!(
+                expected.pop_front(),
+                Some(received),
+                "unexpected commit for {id}"
+            );
+        }
+        if let Some((original, reply)) = self.receipts.borrow().get(mutation) {
+            assert_eq!(original, &row);
+            return reply.clone();
+        }
+        let expected = self.entries.borrow().get(id).map_or(0, |s| s.revision);
+        if expected != received {
+            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":"stale_revision","expectedBaseRevision":expected,"receivedBaseRevision":received});
+        }
+        if let Some(code) = self.missing_blob.take() {
+            return json!({"entryId":id,"mutationId":mutation,"status":"rejected","code":code});
+        }
+        let cursor = self.cursor.get() + 1;
+        let revision = expected + 1;
+        let blob = row["blobId"].as_str();
+        self.entries.borrow_mut().insert(
+            id.into(),
+            State {
+                entry_id: id.into(),
+                revision,
+                updated_seq: cursor,
+                updated_at: cursor as f64,
+                deleted: row["op"] == "delete",
+                blob_id: blob.map(str::to_owned),
+                blob_size: blob.map(|b| self.blobs.borrow()[b].len() as f64),
+                encrypted_metadata: row["encryptedMetadata"].as_str().unwrap().into(),
+            },
+        );
+        self.cursor.set(cursor);
+        let reply = json!({"entryId":id,"mutationId":mutation,"status":"accepted","revision":revision,"cursor":cursor});
+        self.receipts
+            .borrow_mut()
+            .insert(mutation.into(), (row, reply.clone()));
+        reply
+    }
+}
+
+impl crate::SessionStore for Rc<Vault> {
+    type Error = String;
+    fn missing() -> String {
+        "missing store".into()
+    }
+    fn deferred(&self) -> bool {
+        true
+    }
+    async fn cursor(&self) -> Result<u64> {
+        self.as_ref().cursor().await
+    }
+}
+pub(crate) struct Device {
+    live: live::Network,
+    interrupted: Cell<bool>,
+    engine: SyncRuntime<Rc<replica::Server>, Rc<Vault>>,
+    vault: Rc<Vault>,
+    remote: Rc<Remote>,
+}
+impl Device {
+    fn new(name: &'static str, remote: &Rc<Remote>) -> Self {
+        let cipher = || Cipher::new(TestCrypto::default(), Zeroizing::new(vec![7; 32]));
+        let engine = SyncRuntime::default();
+        let mut vault = Vault::live(vec![], &[]);
+        vault.disk.schedule = Some(engine.core.schedule.clone());
+        vault.disk.identity = Some(Identity {
+            modified: Cell::new(123),
+            rules: RefCell::new(selection::DeviceRules::All.build()),
+            name,
+            cipher: cipher(),
+        });
+        vault.remote = Some(remote.clone());
+        vault.encrypted = Some(payload::Payloads::new(vault.disk.host(
+            encrypted::Downloads {
+                cipher: cipher(),
+                blobs: remote.blobs.clone(),
+            },
+        )));
+        let vault = Rc::new(vault);
+        engine.set_store(vault.clone(), Default::default());
+        Self {
+            live: live::Network::default(),
+            interrupted: Cell::new(false),
+            engine,
+            vault,
+            remote: remote.clone(),
+        }
+    }
+    pub(crate) fn disk(&self) -> &Disk {
+        &self.vault.disk
+    }
+    pub(crate) async fn entry_id(&self, path: &str) -> String {
+        self.vault.owner(path).await.unwrap().unwrap().entry_id
+    }
+    pub(crate) fn restart(&mut self) {
+        self.engine = SyncRuntime::default();
+        Rc::get_mut(&mut self.vault)
+            .expect("no active operations")
+            .disk
+            .schedule = Some(self.engine.core.schedule.clone());
+        self.engine
+            .set_store(self.vault.clone(), Default::default());
+    }
+    pub(crate) fn touch(&self) {
+        let time = &self.disk().identity.as_ref().unwrap().modified;
+        time.set(time.get() + 1);
+    }
+    pub(crate) fn commit_reply(&self) -> &Gate {
+        &self.remote.reply
+    }
+    pub(crate) fn download(&self) -> &Gate {
+        &self.vault.download
+    }
+    pub(crate) fn cursor(&self) -> u64 {
+        self.vault.cursor.get()
+    }
+    pub(crate) async fn edit(&self, path: &str, body: &str) {
+        self.touch();
+        self.disk().put(path, body);
+        self.scan().await.unwrap()
+    }
+    pub(crate) async fn push(&self) -> Result<push::service::PushResult> {
+        self.push_priority(vec![]).await
+    }
+    async fn push_priority(&self, priority: Vec<String>) -> Result<push::service::PushResult> {
+        self.engine
+            .push(
+                &self,
+                priority,
+                None,
+                || Ok(()),
+                async || Ok("vault".into()),
+                |_, state, policy, vault| {
+                    Ok(upload::Session {
+                        device: self,
+                        writer: self.disk(),
+                        state,
+                        policy,
+                        vault,
+                    })
+                },
+            )
+            .await
+            .map(|r| r.result)
+    }
+    pub(crate) async fn pull(&self, mode: PullMode) -> Result<()> {
+        self.engine
+            .pull::<_, Vault, _>(&self, mode, |store| {
+                store.selection.replace(Some(
+                    operations::FileOperation::new(&self, true).selection(),
+                ));
+                (
+                    store,
+                    Options {
+                        atomic_writes: false,
+                        ..options()
+                    },
+                )
+            })
+            .await
+    }
+}
+const PATH: &str = "private-note.bin";
+pub(crate) fn pair() -> (Device, Device) {
+    let remote = Rc::new(Remote::default());
+    (Device::new("a", &remote), Device::new("b", &remote))
+}
+impl Disk {
+    pub(super) fn selection(&self, path: &str, deleted: bool) -> Option<crate::rules::Selection> {
+        self.identity
+            .as_ref()
+            .map(|i| i.rules.borrow().rules.select(path, deleted))
+    }
+}

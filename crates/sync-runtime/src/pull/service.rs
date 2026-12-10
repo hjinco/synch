@@ -264,6 +264,3 @@ impl<I: Workspace> PullService<'_, I> {
         Ok(summary)
     }
 }
-
-#[cfg(test)]
-mod tests;

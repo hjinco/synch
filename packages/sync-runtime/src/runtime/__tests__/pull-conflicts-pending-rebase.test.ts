@@ -55,32 +55,6 @@ it.for([undefined, "prefer-remote"] as const)(
   },
 );
 
-it("preserves a file created after planning a conflict copy", async ({ store }) => {
-  const path = "image.png";
-  const local = Uint8Array.of(1);
-  const remote = Uint8Array.of(2);
-  const other = Uint8Array.of(3);
-  const vault = createVaultAdapter({ [path]: local });
-  const attempts: string[] = [];
-  Object.assign(vault, {
-    async writeBytesIfAbsent(name: string, bytes: Uint8Array) {
-      attempts.push(name);
-      await vault.writeBinary(name, attempts.length === 1 ? other : bytes);
-      return attempts.length !== 1;
-    },
-  });
-  await seedPendingEdit(store, Uint8Array.of(0), await hashBytes(local), { entryId: "file", path });
-  const { errors, conflict } = await syncPage(store, vault, 3, [
-    { entryId: "file", path, revision: 3, blobId: "remote", hash: await hashBytes(remote) },
-  ], { binary: { remote } });
-  expect(errors).toEqual([]);
-  expect(attempts).toHaveLength(2);
-  expect(vault.bytes(attempts[0]!)).toEqual(other);
-  expect(vault.bytes(attempts[1]!)).toEqual(local);
-  expect(vault.bytes(path)).toEqual(remote);
-  expect(conflict).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ conflictPath: attempts[1] }));
-});
-
 it("falls back on dense edits without retaining large line buffers in Wasm", async ({ store }) => {
   const { initSync, wasmBase64 } = await import("../../bindings.js");
   const { memory } = initSync({ module: Uint8Array.from(atob(wasmBase64), (c) => c.charCodeAt(0)) });

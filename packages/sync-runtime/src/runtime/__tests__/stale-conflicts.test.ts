@@ -1,9 +1,7 @@
 import { describe, expect, vi } from "vitest";
 import { it } from "../../test-support/memory/store-test";
-import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
 import { queueMutation, syncedEntry, testFile } from "../../test-support/fixtures/sync";
 import { encodeUtf8, hashBytes } from "../../content/content";
-import type { CommitMutationPayload } from "../../test-support/remote/session-contracts";
 import { wireRuntime, replyToRequest } from "../../remote/realtime/__tests__/helpers";
 import { createVaultAdapter } from "../../test-support/scenarios/pull";
 import { createPushService, createPushSession, staleRevision } from "./helpers";
@@ -67,11 +65,8 @@ describe("Push stale revisions", () => {
     await expect(createPushService(store).pushNow(session)).rejects.toThrow("Invalid unsigned integer");
   });
 
-  it.each([
-    ["top-level", { expectedBaseRevision: 0, receivedBaseRevision: 1 }],
-    ["nested", { details: { expectedBaseRevision: 0, receivedBaseRevision: 1 } }],
-  ])("creates a conflict copy beside taken names when %s revisions show the server is behind", async (_, revisions) => {
-    const store = createTestSyncStore();
+  it("passes nested stale revisions and conditional copy results through Wasm", async ({ store }) => {
+    const revisions = { details: { expectedBaseRevision: 0, receivedBaseRevision: 1 } };
     const hash = await hashBytes(encodeUtf8("local body"));
     await store.upsertEntry(syncedEntry({ entryId: "entry-note", path: "Welcomed.md", blobId: "blob-note-current", hash }));
     await queueMutation(store, {
@@ -106,63 +101,6 @@ describe("Push stale revisions", () => {
       "Welcomed.sync-conflict-20260422-101112-3.md",
     ]);
     expect(await store.listDirtyEntries()).toEqual([]);
-    await store.close();
-  });
-
-  it("creates a conflict copy when stale rejection shows the server is behind", async ({ store }) => {
-    const upsertHash = await hashBytes(encodeUtf8("local body"));
-    const upsertBlobId = "blob-note-next";
-    await store.setCursor(17);
-    await store.upsertEntry(
-      syncedEntry({
-        entryId: "entry-note",
-        path: "Welcomed.md",
-        blobId: "blob-note-current",
-        hash: upsertHash,
-      }),
-    );
-    await queueMutation(store, {
-      mutationId: "mutation-note",
-      entryId: "entry-note",
-      baseRevision: 1,
-      blobId: upsertBlobId,
-      hash: upsertHash,
-      createdAt: 2,
-      path: "Welcomed.md",
-    });
-
-    const committed: Array<CommitMutationPayload> = [];
-    const written: Array<{ path: string; bytes: string }> = [];
-    const session = createPushSession(async (mutation) => {
-      committed.push(mutation);
-      throw staleRevision(0, 1);
-    });
-    const service = createPushService(store, {
-      fileReader: {
-        async readBytes(path) {
-          expect(path).toBe("Welcomed.md");
-          return new TextEncoder().encode("local body");
-        },
-      },
-      blobClient: { async uploadBlob() {} },
-      conflictFileWriter: {
-        async exists() {
-          return false;
-        },
-        async mkdir() {},
-        async writeBinary(path, content) {
-          written.push({ path, bytes: new TextDecoder().decode(content) });
-        },
-      },
-      now: conflictTimestamp,
-    });
-
-    await service.pushNow(session);
-    expect(committed.map(({ baseRevision }) => baseRevision)).toEqual([1]);
-    expect(written).toEqual([{ path: "Welcomed.sync-conflict-20260422-101112.md", bytes: "local body" }]);
-    expect(await store.listDirtyEntries()).toEqual([]);
-    expect(await store.getCursor()).toBe(17);
-    expect((await store.getEntryById("entry-note"))?.revision).toBe(1);
   });
 
   it("preserves a stale rejected mutation for pull/rebase", async ({ store }) => {

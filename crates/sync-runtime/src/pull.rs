@@ -155,3 +155,6 @@ fn plan_pull(input: &PullInput) -> Vec<PullAction> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use window::Owners;

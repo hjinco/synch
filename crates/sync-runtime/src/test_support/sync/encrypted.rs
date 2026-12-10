@@ -19,10 +19,10 @@ pub(super) struct Host<T> {
 }
 
 impl Disk {
-    pub fn host<T>(&self, context: T) -> Host<T> {
+    pub(super) fn host<T>(&self, context: T) -> Host<T> {
         Host {
             context,
-            files: self.files.clone(),
+            files: self.writer.files.clone(),
             cached: self.cached.clone(),
             tables: self.tables.clone(),
             next: self.next.clone(),

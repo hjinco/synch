@@ -12,14 +12,6 @@ import { createToken, queueMutation, syncedEntry, TEST_VAULT_KEY } from "../fixt
 import type { SyncStore } from "../../store/ports";
 import { applyLocalState } from "../entries";
 
-export type PullConflictSummary = {
-  entryId: string;
-  reason: "local_pending_mutation" | "remote_path_collision";
-  originalPath: string;
-  conflictPath: string | null;
-};
-
-
 export async function arrangePendingUpsertWithCachedBase(
   store: SyncStore,
   input: {
@@ -89,14 +81,6 @@ export function createPullService(
     blobClient: createBlobClient({}),
     ...options,
   });
-}
-
-export const conflictTimestamp = () => new Date(2026, 3, 22, 10, 11, 12).getTime();
-
-export function collectConflicts(conflicts: PullConflictSummary[]) {
-  return ({ entryId, reason, originalPath, conflictPath }: PullConflictSummary) => {
-    conflicts.push({ entryId, reason, originalPath, conflictPath });
-  };
 }
 
 export { createToken, TEST_VAULT_KEY };

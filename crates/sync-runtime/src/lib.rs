@@ -63,6 +63,8 @@ fn host_count(value: Option<f64>, default: usize, invalid: usize) -> usize {
 }
 
 #[cfg(test)]
+mod concurrent_edits;
+#[cfg(test)]
 mod local_fixture;
 #[cfg(test)]
 mod test_support;

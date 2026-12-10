@@ -5,8 +5,8 @@ use crate::store::fixture::apply;
 fn failed_install_preserves_pending_and_blocked_edits_until_retry() {
     for (blocked, notify) in [(false, false), (true, false), (true, true)] {
         let incoming = || page(2, false, vec![at("a", "note.md", 2, 2)]);
-        let mut v = Vault::live(vec![incoming(), incoming()], &[("a", "remote")]);
-        v.prefer_remote = true;
+        let v = Vault::live(vec![incoming(), incoming()], &[("a", "remote")]);
+        v.prefer_remote.set(true);
         v.disk.seed("a", "note.md", 1, Some("base"));
         v.disk.edit("a", "note.md", "local", 1);
         if blocked {
@@ -122,11 +122,11 @@ fn a_failed_download_cannot_change_a_pending_edit_or_its_base() {
 
 #[test]
 fn failure_after_install_restores_store_state_and_releases_suppression() {
-    let mut v = Vault::live(
+    let v = Vault::live(
         vec![page(2, false, vec![at("a", "note.md", 2, 2)])],
         &[("a", "remote")],
     );
-    v.prefer_remote = true;
+    v.prefer_remote.set(true);
     v.disk.seed("a", "note.md", 1, Some("base"));
     v.disk.edit("a", "note.md", "local", 1);
     let before = v.disk.state("a");

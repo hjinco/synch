@@ -178,7 +178,7 @@ fn native_pull_installs_authenticated_bytes_and_checkpoints_after_the_write() {
     let mut work = Box::pin(d.pull().unwrap());
     assert!(work.as_mut().now_or_never().is_none());
     assert_eq!(d.vault.cursor.get(), 4);
-    assert!(d.vault.disk.files.borrow().is_empty());
+    assert!(d.vault.disk.writer.files.borrow().is_empty());
     assert!(d.pull().is_err());
     assert!(d.engine.core.schedule.borrow_mut().start().is_err());
     d.vault.write.open();
@@ -222,7 +222,7 @@ fn authentication_failure_closes_the_socket_without_installing_or_checkpointing(
             "{error}"
         );
         assert_eq!(d.server.closed.get(), 1);
-        assert!(d.vault.disk.files.borrow().is_empty());
+        assert!(d.vault.disk.writer.files.borrow().is_empty());
         assert!(d.vault.disk.state("note").is_null());
         assert_eq!(d.vault.cursor.get(), 4);
         assert!(!d.engine.core.sync_busy());
@@ -246,7 +246,7 @@ fn authenticated_blob_with_the_wrong_hash_never_reaches_disk_or_cache() {
                 .unwrap_err()
                 .contains("Entry state note@1 hash does not match metadata.")
         );
-        assert!(d.vault.disk.files.borrow().is_empty());
+        assert!(d.vault.disk.writer.files.borrow().is_empty());
         assert!(d.vault.disk.state("note").is_null());
         assert!(
             d.vault
@@ -338,7 +338,7 @@ fn dropping_a_suspended_write_closes_the_socket_and_releases_reservations() {
     drop(work);
     assert_eq!(d.server.closed.get(), 1);
     assert_eq!(d.vault.cursor.get(), 4);
-    assert!(d.vault.disk.files.borrow().is_empty());
+    assert!(d.vault.disk.writer.files.borrow().is_empty());
     assert!(!d.engine.core.sync_busy());
     d.vault.drained();
     assert!(d.pull().is_ok());

@@ -29,9 +29,9 @@ impl Device {
         self.engine.core.invalidate();
     }
 
-    pub(super) async fn rename(&self, from: &str, to: &str) {
+    pub(crate) async fn rename(&self, from: &str, to: &str) {
         {
-            let mut files = self.disk().files.borrow_mut();
+            let mut files = self.disk().writer.files.borrow_mut();
             let bytes = files.remove(from).unwrap();
             assert!(files.insert(to.into(), bytes).is_none());
         }
@@ -44,13 +44,14 @@ impl Device {
     }
 
     async fn remove(&self, path: &str) {
-        self.disk().files.borrow_mut().remove(path).unwrap();
+        self.disk().writer.files.borrow_mut().remove(path).unwrap();
         self.scan().await.unwrap();
     }
 
     fn copies(&self) -> Vec<String> {
         let mut copies: Vec<_> = self
             .disk()
+            .writer
             .files
             .borrow()
             .iter()

@@ -124,6 +124,20 @@ Test sync decisions, ordering and recovery in Rust. The shared
 same transaction plans as the platform stores. Use controlled futures to
 exercise concurrent edits and interrupted writes.
 
+For multi-device tests, use [pair()](../../crates/sync-runtime/src/test_support/sync/roundtrip.rs).
+Each device has its own Rust runtime, files, store and recovery journals.
+The devices share an in-memory server that receives encrypted blobs and metadata.
+Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
+`restart` to replace the runtime while retaining the device's files and store.
+
+| Behavior | Rust examples |
+| --- | --- |
+| Edits during downloads, journal writes and scans | [Concurrent edits](../../crates/sync-runtime/src/concurrent_edits.rs) |
+| Interrupted merges, partial downloads and replay | [Recovery across devices](../../crates/sync-runtime/src/test_support/sync/roundtrip/merge.rs) |
+| Missing blobs and stale revisions | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
+| Rename and delete ordering | [Watcher events](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
+| Conflict names and concurrent writes to the same path | [Scripted pull pages](../../crates/sync-runtime/src/test_support/sync/paths.rs) |
+
 Keep TypeScript coverage for Wasm values, JavaScript errors, callbacks and
 platform I/O. All suites load the same Wasm module as the applications.
 Drive uploads and downloads through the Rust scheduler. Check the vault,

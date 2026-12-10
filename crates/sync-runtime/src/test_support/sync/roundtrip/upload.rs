@@ -24,7 +24,7 @@ impl sync_platform::Content for &Device {
     }
     fn release(&self, _: &()) {}
     async fn read(&self, p: &str) -> Result<Vec<u8>> {
-        Ok(self.disk().files.borrow()[p].clone())
+        Ok(self.disk().writer.files.borrow()[p].clone())
     }
     async fn hash(&self, b: Vec<u8>) -> Result<(String, Vec<u8>)> {
         Ok((disk::hash(&b), b))
@@ -136,13 +136,19 @@ impl workspace::Files for Disk {
         Ok(a == b)
     }
     async fn lookup(&self, p: &str) -> Result<Option<String>> {
-        Ok(self.files.borrow().contains_key(p).then(|| p.into()))
+        Ok(self.writer.files.borrow().contains_key(p).then(|| p.into()))
     }
-    async fn copy(&self, _: &str) -> Result<String> {
-        unreachable!()
+    async fn copy(&self, path: &str) -> Result<String> {
+        crate::vault::conflict_copy(&self.writer, path, TEST_TIME, "copy", async || {
+            Ok(self.writer.files.borrow()[path].clone())
+        })
+        .await
     }
-    fn conflict(&self, _: &str, _: crate::Operation, _: &str, _: Option<&str>) -> Result<()> {
-        unreachable!()
+    fn conflict(&self, id: &str, _: crate::Operation, _: &str, copy: Option<&str>) -> Result<()> {
+        self.push_copies
+            .borrow_mut()
+            .push((id.into(), copy.map(str::to_owned)));
+        Ok(())
     }
     fn rejected(&self, _: &push::commit::ServerRejection) -> String {
         "rejected".into()

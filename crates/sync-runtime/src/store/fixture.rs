@@ -13,6 +13,8 @@ use super::*;
 /// A store that enforces unique path keys the way IndexedDB does.
 #[derive(Default)]
 pub(crate) struct Memory {
+    /// Simulate loss of the store between writes, including any attempted rollback.
+    pub(crate) offline: std::cell::Cell<bool>,
     pub(super) entries: RefCell<BTreeMap<String, Record>>,
     /// Cached blob hashes that operations requiring a base blob check.
     pub(crate) blobs: RefCell<BTreeMap<String, Option<String>>>,
@@ -70,6 +72,9 @@ impl Tables for Memory {
             .collect())
     }
     async fn transact(&self, plan: Plan) -> Result<bool, String> {
+        if self.offline.get() {
+            return Err("store offline".into());
+        }
         self.transact_with(plan, |_| {})
     }
 }

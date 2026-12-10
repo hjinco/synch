@@ -9,7 +9,6 @@ import { encodeBase64 } from "@synch/vault-crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTestContentRuntime, holdFileRead } from "../../test-support/fixtures/content-runtime";
 import { createTestSyncStore } from "../../test-support/memory/in-memory-sync-store";
-import { testEvents } from "../../test-support/events";
 import {
   createBlobClient,
   createToken,
@@ -20,7 +19,6 @@ import {
   singlePageSession,
   TEST_VAULT_KEY,
 } from "../../test-support/scenarios/pull";
-import { getLocalStateById } from "../../test-support/entries";
 
 const chunkBytes = fileChunkBytes();
 
@@ -77,7 +75,6 @@ async function fixture(path: string, create = false, contentRuntime = createTest
       else vi.spyOn(adapter, "writeText").mockImplementationOnce(interrupt);
       await expect(testPull(deps).pullOnce(singlePageSession(3, [commit]))).rejects.toThrow("interrupted write");
     },
-    recorder: testEvents(deps),
     session: () => singlePageSession(3, [commit]),
   };
 }
@@ -234,37 +231,5 @@ describe("interrupted download recovery", () => {
     await t.service().recoverPendingWrites();
     expect(t.adapter.text(path)).toBe(remote);
     expect(await t.store.textMerges.listEntryIds()).toEqual([]);
-  });
-
-  it("repairs a partial file at its new name before queueing the rename", async () => {
-    const path = "note.md";
-    const renamed = "renamed.md";
-    const t = await fixture(path);
-    await t.interruptDownload();
-    await t.adapter.rename(path, renamed);
-    await t.recorder.rename(path, renamed, await t.adapter.readBytes(renamed));
-
-    const restarted = t.service();
-    await restarted.recoverPendingWrites();
-    await restarted.pullOnce(t.session());
-    expect(t.adapter.text(path)).toBeNull();
-    expect(t.adapter.text(renamed)).toBe(remote);
-    expect(await t.store.listDirtyEntries()).toMatchObject([
-      { entryId: "entry", op: "upsert", baseRevision: 3, hash: await hashText(remote) },
-    ]);
-    expect(await getLocalStateById(t.store, "entry")).toMatchObject({ path: renamed });
-  });
-
-  it("replans an ordinary write when an edit arrives during journal persistence", async () => {
-    const path = "note.md";
-    const t = await fixture(path);
-    const put = t.store.textMerges.put.bind(t.store.textMerges);
-    vi.spyOn(t.store.textMerges, "put").mockImplementationOnce(async (intent) => {
-      await put(intent);
-      t.adapter.files.set(path, encode(base.replace("e", "E")));
-    });
-    await t.service().pullOnce(t.session());
-    expect(t.adapter.text(path)).toBe(remote.replace("e", "E"));
-    expect(await t.store.getDirtyEntryMutation("entry")).toMatchObject({ baseRevision: 3 });
   });
 });

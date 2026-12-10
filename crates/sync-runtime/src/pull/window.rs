@@ -1,7 +1,7 @@
 use super::run::Totals;
 use crate::coordinator::{self, Resources, Watch};
 
-pub(super) struct Owners<'a, I>(pub(super) &'a I);
+pub(crate) struct Owners<'a, I>(pub(crate) &'a I);
 impl<I: Workspace> coordinator::Store for Owners<'_, I> {
     type Error = I::Error;
     async fn owner(&self, path: &str) -> Result<Option<String>, Self::Error> {

@@ -146,7 +146,7 @@ fn interrupted_remote_text_preserves_partial_bytes_and_clears_the_included_edit(
         assert_eq!(state["remote"]["revision"], 2);
         assert_eq!(state["remote"]["hash"], disk::hash(remote.as_bytes()));
         assert!(state["dirty"].is_null());
-        assert_eq!(b.disk().files.borrow().len(), 2);
+        assert_eq!(b.disk().writer.files.borrow().len(), 2);
         let copy = b.disk().conflicts.borrow()[0]
             .conflict_path
             .clone()
@@ -283,4 +283,266 @@ fn targeted_conflict_preserves_both_edits_and_leaves_the_cursor_for_regular_pull
     recover_stale("Title\n\nconflicting remote line\n", false)
         .now_or_never()
         .unwrap()
+}
+
+#[test]
+fn interrupted_merge_reopens_the_store_and_uploads_exactly_once() {
+    use crate::recovery::host::Intent;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stop {
+        BeforeWrite,
+        AfterWrite,
+        DuringCommit,
+        AfterCommit,
+        Watcher,
+        LaterEdit,
+    }
+    use Stop::*;
+    for stop in [
+        BeforeWrite,
+        AfterWrite,
+        DuringCommit,
+        AfterCommit,
+        Watcher,
+        LaterEdit,
+    ] {
+        async {
+            let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
+            b.disk().writes.borrow_mut().clear();
+            match stop {
+                BeforeWrite => b.disk().fail_write.set(Some(NOTE)),
+                DuringCommit => b.disk().interrupt_commit.set(true),
+                AfterCommit => b.disk().fail_cleanup.set(true),
+                _ => b.disk().fail_rebase.set(true),
+            }
+            b.pull(PullMode::Scheduled)
+                .await
+                .expect_err("interrupted merge");
+            assert_eq!(b.disk().tables.offline.get(), stop == DuringCommit);
+            b.disk().tables.offline.set(false);
+            b.disk().interrupt_commit.set(false);
+            let mutation = {
+                let journals = b.disk().journals.borrow();
+                let Intent::Merge(intent) = &journals[&id].intent else {
+                    panic!("expected merge journal at {stop:?}")
+                };
+                assert_eq!(intent.source_hash, disk::hash(LOCAL.as_bytes()));
+                intent.mutation.mutation_id.clone()
+            };
+            assert_eq!(
+                b.disk().text(NOTE).unwrap(),
+                if stop == BeforeWrite { LOCAL } else { MERGED }
+            );
+            let expected = if stop == LaterEdit {
+                format!("{MERGED}later edit\n")
+            } else {
+                MERGED.to_owned()
+            };
+            if stop == LaterEdit {
+                b.disk().put(NOTE, &expected);
+            }
+            if stop == Watcher {
+                b.notify(NOTE, crate::local::events::Change::Modify).await;
+            }
+            b.restart();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.disk().text(NOTE).unwrap(), expected, "{stop:?}");
+            assert!(b.disk().journals.borrow().is_empty());
+            let state = b.disk().state(&id);
+            assert_eq!(state["dirty"]["baseRevision"], 2);
+            assert_eq!(state["dirty"]["hash"], disk::hash(expected.as_bytes()));
+            if !matches!(stop, BeforeWrite | LaterEdit) {
+                assert_eq!(state["dirty"]["mutationId"], mutation);
+                assert_eq!(b.disk().writes.borrow().len(), 1);
+            }
+            a.remote
+                .expected_bases
+                .borrow_mut()
+                .insert(id.clone(), [2].into());
+            assert_eq!(b.push().await.unwrap().mutations_pushed, 1);
+            assert_eq!(b.push().await.unwrap().mutations_pushed, 0);
+            assert!(b.vault.mutations().await.unwrap().is_empty());
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(a.disk().text(NOTE).unwrap(), expected);
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn changes_after_a_failed_merge_commit_survive_replay_and_the_next_page() {
+    use crate::local::events::Change;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum After {
+        Edit,
+        Rename,
+        Delete,
+        Folder,
+    }
+    for after in [After::Edit, After::Rename, After::Delete, After::Folder] {
+        async {
+            let (a, mut b, id) = divergent(BASE, LOCAL, REMOTE).await;
+            b.disk().fail_rebase.set(true);
+            assert_eq!(
+                b.pull(PullMode::Scheduled).await.unwrap_err(),
+                "rebase failed"
+            );
+            assert_eq!(b.disk().text(NOTE).unwrap(), MERGED);
+            b.disk().writer.files.borrow_mut().remove(NOTE);
+            match after {
+                After::Edit => {
+                    b.disk().put(NOTE, "later edit");
+                    b.notify(NOTE, Change::Modify).await;
+                }
+                After::Rename => {
+                    b.disk().put("moved.md", MERGED);
+                    b.notify(
+                        "moved.md",
+                        Change::Rename {
+                            old_path: NOTE.into(),
+                            from_included: true,
+                            has_file: true,
+                        },
+                    )
+                    .await;
+                }
+                After::Delete => b.notify(NOTE, Change::Delete).await,
+                After::Folder => b.disk().put("Folder/note.md/child.md", "child"),
+            }
+            b.restart();
+            b.vault.prefer_remote.set(true);
+            // Replay without seeing the remote revision again, then fetch it with a later edit.
+            b.vault
+                .recover(&b.engine.coordinator().unwrap())
+                .await
+                .unwrap();
+            assert!(b.disk().journals.borrow().is_empty());
+            a.edit("other.md", "other").await;
+            a.push().await.unwrap();
+            b.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(b.cursor(), 3);
+            assert_eq!(b.disk().text("other.md").as_deref(), Some("other"));
+            assert!(b.disk().journals.borrow().is_empty());
+            assert!(b.disk().conflicts.borrow().is_empty());
+            let state = b.disk().state(&id);
+            assert_eq!(state["dirty"]["baseRevision"], 2, "{after:?}");
+            if after != After::Edit {
+                assert!(b.disk().text(NOTE).is_none());
+            }
+            if after == After::Folder {
+                assert_eq!(
+                    b.disk().text("Folder/note.md/child.md").as_deref(),
+                    Some("child")
+                );
+            }
+            if matches!(after, After::Delete | After::Folder) {
+                assert_eq!(state["dirty"]["op"], "delete");
+                assert!(state["local"]["path"].is_null());
+            }
+            b.push().await.unwrap();
+            a.pull(PullMode::Scheduled).await.unwrap();
+            assert_eq!(
+                a.disk().text(NOTE).as_deref(),
+                (after == After::Edit).then_some("later edit")
+            );
+            assert_eq!(
+                a.disk().text("moved.md").as_deref(),
+                (after == After::Rename).then_some(MERGED)
+            );
+        }
+        .now_or_never()
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_file_replacing_the_parent_moves_the_recovered_merge_to_the_surviving_directory() {
+    async {
+        let path = "parent/notes/note.md";
+        let (a, b) = pair();
+        a.edit(path, BASE).await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id(path).await;
+        b.edit(path, LOCAL).await;
+        a.edit(path, REMOTE).await;
+        a.push().await.unwrap();
+        b.disk().fail_write.set(Some(path));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "write failed"
+        );
+        b.disk().writer.files.borrow_mut().remove(path);
+        b.disk().put("parent/notes", "replacement");
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(
+            b.disk().text("parent/notes").as_deref(),
+            Some("replacement")
+        );
+        assert_eq!(
+            b.disk()
+                .text("parent/note.sync-conflict-20260102-030405.md")
+                .as_deref(),
+            Some(MERGED)
+        );
+        assert_eq!(b.disk().writer.files.borrow().len(), 2);
+        let state = b.disk().state(&id);
+        assert_eq!(state["dirty"]["op"], "delete");
+        assert_eq!(state["dirty"]["baseRevision"], 2);
+    }
+    .now_or_never()
+    .unwrap()
+}
+
+#[test]
+fn replay_repairs_the_renamed_partial_download_before_uploading_it() {
+    async {
+        let (a, mut b) = pair();
+        a.edit(NOTE, BASE).await;
+        a.push().await.unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        let id = b.entry_id(NOTE).await;
+        a.edit(NOTE, REMOTE).await;
+        a.push().await.unwrap();
+        b.disk().truncate_write.set(Some(REMOTE.len() - 2));
+        assert_eq!(
+            b.pull(PullMode::Scheduled).await.unwrap_err(),
+            "interrupted write"
+        );
+        let partial = b.disk().writer.files.borrow_mut().remove(NOTE).unwrap();
+        assert_eq!(partial, &REMOTE.as_bytes()[..REMOTE.len() - 2]);
+        b.disk()
+            .writer
+            .files
+            .borrow_mut()
+            .insert("renamed.md".into(), partial);
+        b.notify(
+            "renamed.md",
+            crate::local::events::Change::Rename {
+                old_path: NOTE.into(),
+                from_included: true,
+                has_file: true,
+            },
+        )
+        .await;
+        b.restart();
+        b.vault
+            .recover(&b.engine.coordinator().unwrap())
+            .await
+            .unwrap();
+        b.pull(PullMode::Scheduled).await.unwrap();
+        assert!(b.disk().text(NOTE).is_none());
+        assert_eq!(b.disk().text("renamed.md").as_deref(), Some(REMOTE));
+        let state = b.disk().state(&id);
+        assert_eq!(state["local"]["path"], "renamed.md");
+        assert_eq!(state["dirty"]["op"], "upsert");
+        assert_eq!(state["dirty"]["baseRevision"], 2);
+        assert_eq!(state["dirty"]["hash"], disk::hash(REMOTE.as_bytes()));
+        b.push().await.unwrap();
+        a.pull(PullMode::Scheduled).await.unwrap();
+        assert_eq!(a.disk().text("renamed.md").as_deref(), Some(REMOTE));
+    }
+    .now_or_never()
+    .unwrap()
 }

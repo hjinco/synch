@@ -32,10 +32,15 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(())
     }
     async fn kind(&self, path: &str) -> Result<Option<PathKind>> {
-        Ok(self.exists(path).await?.then_some(PathKind::File))
+        if self.exists(path).await? {
+            Ok(Some(PathKind::File))
+        } else {
+            Ok(self.folder(path).await?.then_some(PathKind::Folder))
+        }
     }
     async fn folder(&self, path: &str) -> Result<bool> {
-        Ok(path.is_empty())
+        let prefix = format!("{path}/");
+        Ok(path.is_empty() || self.files.borrow().keys().any(|p| p.starts_with(&prefix)))
     }
     async fn seal_stream(&self, _: &(), _: &str, _: f64, _: &str) -> Result<(String, Vec<u8>)> {
         unreachable!()
@@ -92,6 +97,7 @@ impl host::Host for encrypted::Host<&Disk> {
             .journals
             .borrow_mut()
             .insert(j.intent.entry_id().into(), copy(j));
+        self.context.journal_saved.wait().await;
         Ok(())
     }
     async fn remove_journal(&self, id: &str) -> Result<()> {
@@ -106,6 +112,11 @@ impl host::Host for encrypted::Host<&Disk> {
         Ok(())
     }
     async fn run(&self, op: store::Op) -> Result<()> {
+        // Simulate termination between store writes, including the attempted rollback.
+        if self.context.interrupt_commit.get() && matches!(op, store::Op::ApplyLocal(_)) {
+            self.context.tables.offline.set(true);
+            return Err("commit interrupted".into());
+        }
         if matches!(
             op,
             store::Op::MarkDirty {
