@@ -21,8 +21,7 @@ import { getOrCreateStoredLocalVaultId } from "@synch/sync-runtime/store";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 import {
-  createSyncRuntime,
-  type SyncRuntime,
+  SyncRuntime,
   type SyncTerminalStopReason,
   type UserVisibleSyncProgress,
   type UserVisibleSyncState,
@@ -169,7 +168,7 @@ export class CliAppContext {
       },
     });
 
-    this.runtime = createSyncRuntime({
+    this.runtime = new SyncRuntime({
       maxBytesInFlight: resolveSyncMemoryBudget({ totalMemoryBytes: totalmem(), isMobile: false }),
       vaultAdapter: this.vaultAdapter,
       vaultConfigSource,
@@ -185,13 +184,13 @@ export class CliAppContext {
       getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
       getSyncFileRules: () => this.getSyncFileRules(),
       getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
-      shouldDeferSyncWork: () => false,
       hasActiveRemoteVaultSession: () =>
         this.remoteVaultManager.getActiveSession() !== null,
       diagnostics: this.diagnostics,
       onSyncError: (error, phase) => {
         this.lastSyncError = error;
-        this.logger.error(`sync failed (${phase}): ${describeError(error)}`);
+        const message = phase === "reconcile" ? "reconcile failed" : `sync failed (${phase})`;
+        this.logger.error(`${message}: ${describeError(error)}`);
       },
       onSyncTerminalStop: (reason) => {
         this.onSyncTerminalStop?.(reason);
@@ -316,18 +315,14 @@ export class CliAppContext {
 
   async close(): Promise<void> {
     this.changeSource.stop();
-    this.runtime.stopAutoSync();
-    // Finish writes while the store is open and the vault lock is still held.
-    await this.runtime.flushDebouncedPushAndWaitForInFlight();
-    await this.runtime.dispose();
-    if (this.runtime.hasStore()) {
-      await this.runtime.closeStore();
-    } else {
-      await this.store?.close();
+    try {
+      // Finish queued writes before closing SQLite and releasing the vault lock.
+      await this.runtime.dispose({ drain: true });
+    } finally {
+      this.store = null;
+      await this.lock?.release();
+      this.lock = null;
     }
-    this.store = null;
-    await this.lock?.release();
-    this.lock = null;
   }
 }
 

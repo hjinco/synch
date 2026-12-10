@@ -91,7 +91,7 @@ it("finishes queued local writes before closing the store and disposes the conte
     readBytes: () => { reading.resolve(); return read.promise; },
   }]);
 
-  const reconcile = ctx.runtime.reconcileOnce();
+  const reconcile = ctx.runtime.requestReconcile();
   await reading.promise;
   const closing = ctx.close();
   try {
@@ -101,7 +101,7 @@ it("finishes queued local writes before closing the store and disposes the conte
     await Promise.allSettled([closing, reconcile]);
   }
   await closing;
-  await expect(reconcile).resolves.toMatchObject({ filesQueuedForUpsert: 1 });
+  await expect(reconcile).resolves.toBeUndefined();
   expect(dispose).toHaveBeenCalledTimes(1);
 
   const reopened = SqliteSyncStore.open(dbPath);

@@ -12,6 +12,7 @@ export type SyncFailurePhase =
   | "auto_sync_initialization"
   | "auto_sync_resume"
   | "auto_sync"
+  | "reconcile"
   | "sync_event_handling"
   | "file_rule_update"
   | "local_state_reset"

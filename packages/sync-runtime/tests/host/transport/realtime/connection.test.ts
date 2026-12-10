@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import frames from "../../../fixtures/realtime.json";
 import { createTestSyncStore } from "../../../support/memory/in-memory-sync-store";
 import { testPlatform } from "../../../support/platform";
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 import { SyncRealtimeConnectionError, SyncRealtimeError } from "../../../../src/transport/realtime/contracts";
 import {
   MockWebSocket,
@@ -17,7 +17,7 @@ describe("SyncRealtimeClient connection health", () => {
     const create = vi.fn(() => socket);
     const store = createTestSyncStore();
     await store.setCursor(frames.hello.lastKnownCursor);
-    const runtime = createSyncRuntime(testPlatform({
+    const runtime = createSyncEngine(testPlatform({
       createWebSocket: create,
       getApiBaseUrl: () => frames.apiBaseUrl,
       getSyncToken: async () => ({ vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" }),

@@ -1,6 +1,6 @@
 import { AuthClient } from "@synch/sync-client/auth";
 import { hashBytes } from "@synch/sync-runtime/content";
-import { SyncRuntime } from "@synch/sync-runtime/testing";
+import { WasmRuntime } from "@synch/sync-runtime/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDexieSyncStore } from "../adapters/dexie-store";
 import * as browser from "../adapters/external-browser";
@@ -53,8 +53,8 @@ it("keeps the synced entry and revision when a note is renamed and edited before
       status: "approved", accessToken: "renewed-token", expiresIn: 60, scope: "",
     });
     vi.spyOn(browser, "openExternalUrl").mockImplementation(() => {});
-    vi.spyOn(SyncRuntime.prototype, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(SyncRuntime.prototype, "syncNow").mockResolvedValue(true);
+    vi.spyOn(WasmRuntime.prototype, "startAutoSync").mockResolvedValue(true);
+    vi.spyOn(WasmRuntime.prototype, "syncNow").mockResolvedValue(true);
     await controller.beginDeviceLogin();
 
     expect(controller.getAuthReadiness().state).toBe("verified");

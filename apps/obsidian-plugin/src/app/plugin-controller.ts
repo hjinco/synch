@@ -176,17 +176,19 @@ export class SynchPluginController implements SynchSettingsController {
   });
   private readonly syncController = new SyncController({
     plugin: this.plugin,
-    getApiBaseUrl: () => this.getApiBaseUrl(),
-    getSyncToken: async () => await this.getSyncTokenForActiveRemoteVault(),
-    invalidateSyncToken: () => {
-      this.clearSyncTokenState();
+    runtime: {
+      getApiBaseUrl: () => this.getApiBaseUrl(),
+      getSyncToken: async () => await this.getSyncTokenForActiveRemoteVault(),
+      invalidateSyncToken: () => {
+        this.clearSyncTokenState();
+      },
+      getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
+      getSyncFileRules: () => this.getSyncFileRules(),
+      getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
+      getSyncIntervalMs: () => this.getSyncIntervalMs(),
+      getConflictPolicy: () => this.getConflictPolicy(),
+      hasActiveRemoteVaultSession: () => this.hasActiveRemoteVaultSession(),
     },
-    getRemoteVaultKey: () => this.getActiveRemoteVaultKey(),
-    getSyncFileRules: () => this.getSyncFileRules(),
-    getVaultConfigSyncRules: () => this.getVaultConfigSyncRules(),
-    getSyncIntervalMs: () => this.getSyncIntervalMs(),
-    getConflictPolicy: () => this.getConflictPolicy(),
-    hasActiveRemoteVaultSession: () => this.hasActiveRemoteVaultSession(),
     hasConnectedRemoteVault: () => this.hasConnectedRemoteVault(),
     hasAuthenticatedSession: () => this.hasAuthenticatedSession(),
     diagnostics: this.diagnostics,
@@ -1007,6 +1009,7 @@ function getErrorContextKeyForPhase(
       return "error.autoSyncInitialization";
     case "auto_sync_resume":
       return "error.autoSyncResume";
+    case "reconcile":
     case "sync_event_handling":
       return "error.syncEventHandling";
     case "file_rule_update":

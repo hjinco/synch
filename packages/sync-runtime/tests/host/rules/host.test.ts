@@ -12,7 +12,7 @@ import {
   shouldSyncVaultConfigPath,
   vaultPathAliasKey,
 } from "@synch/sync-runtime/rules";
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 import { testPlatform, testSessionRuntime } from "../../support/platform";
 
 const rules = {
@@ -65,7 +65,7 @@ it("passes current file and configuration settings to Wasm", () => {
 it("reads updated device rules from the host on the same runtime", async () => {
   const fileRules = { ...rules.fileRules, excludedFolders: ["Private"] };
   const vaultConfigRules = { ...rules.vaultConfigRules, enabled: true, mainSettings: true };
-  const runtime = createSyncRuntime(testPlatform({
+  const runtime = createSyncEngine(testPlatform({
     getConfigDir: () => ".settings",
     getSyncFileRules: () => fileRules,
     getVaultConfigSyncRules: () => vaultConfigRules,

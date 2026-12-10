@@ -6,7 +6,7 @@ import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { SyncRealtimeClient } from "../../src/transport/realtime/client";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import { testPlatform } from "../support/platform";
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 
 type SessionOptions = {
   uploadBlob?: SyncBlobClient["uploadBlob"];
@@ -36,7 +36,7 @@ export async function syncOnce(
   const errors: unknown[] = [];
   const rollback = vi.fn();
   const conflict = vi.fn();
-  const runtime = createSyncRuntime(
+  const runtime = createSyncEngine(
     testPlatform({
       vaultAdapter: {
         ...vault,

@@ -1,3 +1,4 @@
+import type { SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { VaultPlatform } from "../../src/host/vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createRuntimeHost } from "../../src/host/index";
@@ -11,7 +12,7 @@ import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import { InMemoryVaultAdapter } from "./memory/in-memory-vault-adapter";
-import type { SyncChangeSourceContext, SyncRuntimeDeps } from "@synch/sync-runtime";
+import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 
 export const CONFIG_DIR = ".obsidian";
 
@@ -36,12 +37,12 @@ export function testSelection(
 }
 
 export function testPlatform(
-  overrides: Partial<SyncRuntimeDeps> = {},
+  overrides: Partial<SyncEngineDeps> = {},
   vault = new InMemoryVaultAdapter(),
   httpHandler: (input: HttpRequestInput) => Promise<HttpResponseLike> = async () => {
     throw new Error("http mock is not configured");
   },
-): SyncRuntimeDeps {
+): SyncEngineDeps {
   return {
     vaultAdapter: vault,
     vaultConfigSource: { listFiles: () => vault.listFilesUnder(CONFIG_DIR) },
@@ -84,7 +85,7 @@ export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {
   blobs?: Partial<VaultPlatform["blobs"]>;
 };
 
-type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncRuntimeDeps, "contentRuntime"> & {
+type TestHost = Partial<Omit<RuntimeHost, "vault">> & Pick<SyncEngineDeps, "contentRuntime"> & {
   vault?: TestVault;
 };
 

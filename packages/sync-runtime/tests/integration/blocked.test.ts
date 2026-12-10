@@ -1,11 +1,11 @@
 import { expect, vi } from "vitest";
 import { createEmptyEntryRecord } from "@synch/sync-runtime/store";
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 import { it } from "../support/memory/store-test";
 import { testPlatform } from "../support/platform";
 
 it("rejects an unpaired surrogate before it can turn into another vault path", async ({ store }) => {
-  const runtime = createSyncRuntime(testPlatform());
+  const runtime = createSyncEngine(testPlatform());
   runtime.setStore(store);
   const row = {
     ...createEmptyEntryRecord("bad"),

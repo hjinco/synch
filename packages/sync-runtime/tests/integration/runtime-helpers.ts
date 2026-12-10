@@ -1,13 +1,8 @@
 import type { HttpRequestInput, HttpResponseLike } from "@synch/sync-transport/http";
 import { testPlatform } from "../support/platform";
 import type { InMemoryVaultAdapter } from "../support/memory/in-memory-vault-adapter";
-import {
-  type SyncChangeSource,
-  type SyncChangeSourceContext,
-  type SyncRuntimeDeps,
-  createSyncRuntime,
-  type SyncRuntime,
-} from "@synch/sync-runtime";
+import { createSyncEngine, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
+import type { SyncChangeSource, SyncChangeSourceContext } from "@synch/sync-runtime";
 
 export { CONFIG_DIR } from "../support/platform";
 
@@ -28,20 +23,20 @@ class TestSyncChangeSource implements SyncChangeSource {
 }
 
 interface TestRuntimeContext {
-  syncRuntime: SyncRuntime;
+  syncRuntime: SyncEngine;
   changeSource: TestSyncChangeSource;
   setHttpHandler: (handler: (input: HttpRequestInput) => Promise<HttpResponseLike>) => void;
 }
 
 export function createTestRuntime(
   vault: InMemoryVaultAdapter,
-  overrides: Partial<SyncRuntimeDeps> = {},
+  overrides: Partial<SyncEngineDeps> = {},
 ): TestRuntimeContext {
   let httpHandler: (input: HttpRequestInput) => Promise<HttpResponseLike> = async () => {
     throw new Error("http mock is not configured");
   };
   const changeSource = new TestSyncChangeSource();
-  const syncRuntime = createSyncRuntime(testPlatform(
+  const syncRuntime = createSyncEngine(testPlatform(
     { changeSource, ...overrides }, vault, input => httpHandler(input),
   ));
 

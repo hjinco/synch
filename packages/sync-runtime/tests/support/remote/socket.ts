@@ -1,6 +1,6 @@
 import { createTestSyncStore } from "../memory/in-memory-sync-store";
 import { testPlatform, testSessionRuntime } from "../platform";
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 import type { SyncStore } from "@synch/sync-runtime/store";
 import { expect, onTestFinished } from "vitest";
 import { SyncRealtimeClient } from "../../../src/transport/realtime/client";
@@ -144,7 +144,7 @@ export async function replyToRequest(
 /** Exercise the production client, including isolated history sessions. */
 export function wireRuntime(store: SyncStore, overrides: Parameters<typeof testPlatform>[0] = {}) {
   const sockets: MockWebSocket[] = [];
-  const runtime = createSyncRuntime(testPlatform({
+  const runtime = createSyncEngine(testPlatform({
     ...overrides,
     createWebSocket() {
       const socket = new MockWebSocket();

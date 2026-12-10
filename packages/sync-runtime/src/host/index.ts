@@ -3,13 +3,13 @@ import { localStateErrors } from "../errors";
 import type { SyncContentRuntime } from "../content/runtime";
 import { DeviceFileRulesChangedError } from "../rules/device-file-rules-version";
 import { socketIO, type SessionClient } from "./connection";
-import type { SyncChangeSourceContext, SyncRuntimeDeps } from "./platform";
+import type { SyncChangeSourceContext, SyncEngineDeps } from "./platform";
 
 // Stable resources supplied once. Rust selects the store and socket for each operation.
 export interface RuntimeHost extends ReturnType<typeof socketIO> {
   staleLocal: typeof localStateErrors.staleLocal;
   isStaleLocal: typeof localStateErrors.isStaleLocal;
-  app: SyncRuntimeDeps;
+  app: SyncEngineDeps;
   vault: VaultPlatform;
   resolvePath?: (path: string) => Promise<string>;
   rules(): string;
@@ -25,7 +25,7 @@ export interface RuntimeHost extends ReturnType<typeof socketIO> {
 }
 
 export function createRuntimeHost(
-  deps: SyncRuntimeDeps,
+  deps: SyncEngineDeps,
   content: SyncContentRuntime,
   client: SessionClient,
   release: RuntimeHost["release"],

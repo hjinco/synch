@@ -1,4 +1,4 @@
-import type { SyncRuntimeDeps } from "./platform";
+import type { SyncEngineDeps } from "./platform";
 import { isRemoteVaultUnavailableError, remoteVaultUnavailableFromWebSocketClose, type SyncTokenResponse } from "@synch/sync-transport/access";
 import { RecoveryPendingDependenciesError } from "../errors";
 import { serverErrorFields } from "../transport/sync-pause";
@@ -11,7 +11,7 @@ import { isOffline } from "@synch/sync-transport/http";
 export type SessionClient = Pick<SyncRealtimeClient, "openSession">;
 
 export function socketIO(
-  deps: SyncRuntimeDeps,
+  deps: SyncEngineDeps,
   client: SessionClient,
 ) {
   return {

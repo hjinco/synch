@@ -2,7 +2,8 @@ import { createSyncAccess, type SyncRequestDeps } from "@synch/sync-transport/ac
 import * as fs from "node:fs/promises";
 import * as crypto from "node:crypto";
 import * as runtime from "@synch/sync-runtime";
-import type { SyncRuntime, SyncRuntimeDeps } from "@synch/sync-runtime";
+import * as testing from "@synch/sync-runtime/testing";
+import type { SyncEngine as SyncRuntime, SyncEngineDeps } from "@synch/sync-runtime/testing";
 import { createTestSyncStore, listEntries, replaceDirtyEntry } from "@synch/sync-runtime/testing";
 import type { TestVault } from "@synch/sync-testkit/account";
 import { createTransport } from "@synch/sync-testkit/transport";
@@ -12,19 +13,18 @@ import { SyncMetrics } from "./metrics";
 import { directScenario, type Scenario } from "./profiles";
 
 // The comparison driver runs this same file against historical checkouts.
-type LegacyConstructor = new (deps: SyncRuntimeDeps) => SyncRuntime;
-function runtimeFactory(exports: {
-  createSyncRuntime?: (deps: SyncRuntimeDeps) => SyncRuntime;
+type LegacyConstructor = new (deps: SyncEngineDeps) => SyncRuntime;
+function runtimeFactory(exports: { createSyncRuntime: (deps: SyncEngineDeps) => SyncRuntime } | {
   SyncRuntime?: LegacyConstructor;
   SyncEngine?: LegacyConstructor;
 }) {
-  if (exports.createSyncRuntime) return exports.createSyncRuntime;
-  const Runtime = exports.SyncRuntime ?? exports.SyncEngine;
+  if ("createSyncRuntime" in exports && exports.createSyncRuntime) return exports.createSyncRuntime;
+  const Runtime = ("SyncRuntime" in exports && exports.SyncRuntime) || ("SyncEngine" in exports && exports.SyncEngine);
   if (!Runtime) throw new Error("This checkout has no supported sync runtime.");
-  return (deps: SyncRuntimeDeps) => new Runtime(deps);
+  return (deps: SyncEngineDeps) => new Runtime(deps);
 }
 
-const createRuntime = runtimeFactory(runtime);
+const createRuntime = runtimeFactory({ createSyncRuntime: testing.createSyncEngine, ...runtime });
 
 export class Device {
   readonly store = createTestSyncStore();
@@ -121,7 +121,7 @@ export class Device {
       onSyncError: e => { error(e); return Promise.resolve(); }, notifySyncConflict: () => error("Unexpected conflict"),
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
-    } satisfies SyncRuntimeDeps);
+    } satisfies SyncEngineDeps);
     this.runtime.setStore(this.store);
   }
   async initialize(remote: TestVault) {

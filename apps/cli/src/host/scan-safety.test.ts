@@ -7,12 +7,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { SyncContentRuntime, hashBytes } from "@synch/sync-runtime/content";
-import type { CliAppContext } from "../app/context";
+import { CliAppContext } from "../app/context";
 import { runSync } from "../commands/sync";
 import { SqliteSyncStore } from "./sqlite-store";
 import { NodeSyncVaultAdapter } from "./vault-adapter";
 import { NodeVaultConfigSource } from "./vault-config-source";
-import { listReconcileEntryStates } from "@synch/sync-runtime/testing";
+import { listReconcileEntryStates, WasmRuntime } from "@synch/sync-runtime/testing";
 
 let temporary: string;
 let vault: string;
@@ -79,27 +79,29 @@ async function seedSynced(filePath: string) {
 function command() {
   // Keep the real scan/reconcile and command ordering; fail if networking starts
   // after a failed scan. main.ts turns a rejected runSync into exit code 1.
-  const startAutoSync = vi.fn(async () => {});
-  const syncNow = vi.fn(async () => true);
+  const engine = WasmRuntime.prototype;
+  const startAutoSync = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
+  const syncNow = vi.spyOn(engine, "syncNow").mockResolvedValue(true);
   const log = vi.fn();
-  const ctx = {
+  const ctx = new CliAppContext({
     vaultPath: vault,
-    initializeAuth: async () => {},
-    requireVerifiedAuth: () => {},
-    openVaultSession: async () => {},
+    credentialsPath: path.join(temporary, "credentials.json"),
     logger: { log, error: vi.fn() },
-    syncProgress: { completedEntries: 0, totalEntries: 0 },
-    runtime: {
-      reconcileOnce: () => reconcile.reconcileOnce(),
-      waitForLocalMutationWork: async () => {},
-      startAutoSync,
-      syncNow,
-      hasPendingMutations: async () => (await store.listDirtyEntries()).length > 0,
-      stopAutoSync: () => {},
-    },
-    takeLastSyncError: () => null,
-  } as unknown as CliAppContext;
-  return { run: () => runSync(ctx), startAutoSync, syncNow, log };
+  });
+  vi.spyOn(ctx, "initializeAuth").mockResolvedValue({ state: "verified", token: "test-token" });
+  vi.spyOn(ctx, "requireVerifiedAuth").mockImplementation(() => {});
+  vi.spyOn(ctx, "openVaultSession").mockResolvedValue();
+  vi.spyOn(ctx, "getVaultConfigSyncRules").mockReturnValue({ ...DEFAULT_VAULT_CONFIG_SYNC_RULES, enabled: true });
+  vi.spyOn(ctx.remoteVaultManager, "getActiveSession").mockReturnValue({
+    summary: { vaultId: "vault", vaultName: "vault", activeKeyVersion: 1, bootstrappedAt: null },
+    remoteVaultKey: new Uint8Array(32).fill(7),
+  });
+  ctx.runtime.setStore(store);
+  const run = () => runSync(ctx).finally(async () => {
+    ctx.runtime.detachStore();
+    await ctx.close();
+  });
+  return { run, startAutoSync, syncNow, log };
 }
 
 const paths = ["restricted/important.md", ".obsidian/app.json"];

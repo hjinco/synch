@@ -14,6 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { CliAppContext } from "../app/context";
+import { vaultSyncStorePath } from "../host/paths";
+import { SqliteSyncStore } from "../host/sqlite-store";
 import { runPull } from "./pull";
 
 it("replaces local edits with the remote version and can pull again from the saved cursor", async () => {
@@ -64,10 +66,15 @@ it("replaces local edits with the remote version and can pull again from the sav
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[0]);
     fs.writeFileSync(note, "Title\n\nLocal edit\n");
-    ctx.runtime.invalidateDeviceFileRules();
+    await ctx.runtime.refreshDeviceState();
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[1]);
-    expect(await ctx.runtime.hasPendingMutations()).toBe(false);
+    const store = SqliteSyncStore.open(vaultSyncStorePath(vaultPath));
+    try {
+      expect(await store.listDirtyEntries()).toEqual([]);
+    } finally {
+      await store.close();
+    }
     await expect(runPull(ctx)).resolves.toBe(0);
     expect(open.mock.calls.map(([, , cursor]) => cursor)).toEqual([0, 1, 2]);
     expect(scan).not.toHaveBeenCalled();

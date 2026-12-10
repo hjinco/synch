@@ -1,3 +1,4 @@
+import type { SyncEngineDeps } from "@synch/sync-runtime/testing";
 import { scriptedEvents, testSession } from "./remote/realtime-session";
 import { createToken, TEST_VAULT_KEY } from "./fixtures/sync";
 import type { SyncRealtimeCallbacks, SyncRealtimeSession } from "./remote/session-contracts";
@@ -8,14 +9,14 @@ import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../../src/wasm/bindings.js";
 import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
-import type { SyncRuntimeDeps } from "@synch/sync-runtime";
 
-export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
+
+export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
   "setSyncProgress" | "shouldDeferSyncWork" | "onSyncError" | "onLocalChangeQueued" | "onPresenceUpdated" |
   "onPresenceCleared" | "onPresenceAvailabilityChanged" | "onPresenceSessionReset" |
   "onRemoteVaultUnavailable" | "onStorageQuotaExceeded" | "onBlockedSyncFilesChange">> {
-  getApiBaseUrl?: SyncRuntimeDeps["getApiBaseUrl"];
-  getSyncToken?: SyncRuntimeDeps["getSyncToken"];
+  getApiBaseUrl?: SyncEngineDeps["getApiBaseUrl"];
+  getSyncToken?: SyncEngineDeps["getSyncToken"];
   realtimeClient: { openSession(url: string, token: ReturnType<typeof createToken>, cursor: number, callbacks: SyncRealtimeCallbacks): Promise<SyncRealtimeSession> };
   pushDebounceMs?: number;
   reconnectDelayMs?: number;
@@ -23,15 +24,15 @@ export interface LoopHooks extends Partial<Pick<SyncRuntimeDeps,
   syncRetryBaseDelayMs?: number;
   syncRetryMaxDelayMs?: number;
   onConnectionStateChange?: (state: "connecting" | "live" | "reconnecting") => void;
-  onStorageStatusChange?: SyncRuntimeDeps["setStorageStatus"];
+  onStorageStatusChange?: SyncEngineDeps["setStorageStatus"];
   onSyncDeferred?: () => void;
   onIdle?: () => void;
   onRetryScheduled?: (input: { attempt: number; delayMs: number }) => void;
   onError?: (error: unknown) => void;
-  onTerminalStop?: SyncRuntimeDeps["onSyncTerminalStop"];
+  onTerminalStop?: SyncEngineDeps["onSyncTerminalStop"];
 }
 
-export type Pipeline = Pick<SyncRuntimeDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
+export type Pipeline = Pick<SyncEngineDeps, "contentRuntime"> & Partial<Pick<RuntimeHost,
   "rules" | "resolvePath" | "release" | "timer">> & { vault?: TestVault };
 
 export function scheduledRuntime(deps: LoopHooks, pipeline: Pipeline) {

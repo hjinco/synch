@@ -1,23 +1,31 @@
 # Rust sync runtime
 
-The Obsidian plugin and the TypeScript CLI each pass one
-[SyncRuntimeDeps](src/host/platform.ts) object to
-[createSyncRuntime](src/runtime.ts). The factory registers one host with Wasm and
-returns the generated instance typed with the application operations in `SyncRuntime`. The host keeps the original
-application callbacks.
+The Obsidian plugin and TypeScript CLI use [SyncRuntime](src/runtime.ts).
+The runtime schedules scans and transfers, combines overlapping requests, and
+invalidates queued work when a vault session ends.
+
+Use `syncOnce` for a single bidirectional sync. Its optional callback reports the
+scan before transfers start. Check `complete` on the result before reporting success.
+Use `pullOnce` to download without scanning or uploading local changes.
+
+For a foreground watcher, `startWatching` registers file events and forces an
+initial transfer. Startup errors propagate to the caller. Use `requestReconcile`
+when a filesystem event requires a fresh scan. Stop the event source and await
+`stopWatching` before releasing the vault. The plugin registers events when
+Obsidian is ready and uses `startAutoSync` for realtime or periodic sync.
 
 ## JavaScript host
 
-The [factory](src/runtime.ts) owns the lifetime of the content runtime it creates.
+The [engine factory](src/engine.ts) owns the lifetime of the content runtime it creates.
 The [host adapter](src/host/index.ts) supplies JavaScript callbacks to Wasm.
-The [Rust engine](../../crates/sync-runtime) owns scheduling, recovery and sync decisions.
+The [Rust engine](../../crates/sync-runtime) owns transfer scheduling, recovery and sync decisions.
 The [native CLI design](../../docs/native-sync-cli.md) maps its ports to OS adapters.
 
 Import the [public entry points](package.json) from applications.
 
 | Entry point | Purpose |
 | --- | --- |
-| `@synch/sync-runtime` | Create a runtime and use its application, history and presence types. |
+| `@synch/sync-runtime` | Run one-shot, watched or scheduled sync and access history and presence. |
 | `/content` | Read and hash content, manage memory budgets and use workers. |
 | `/vault` | Implement vault access, write files safely and claim conflict paths. |
 | `/store` | Implement transactions and convert persisted entry and blob records. |
@@ -36,7 +44,7 @@ Run `pnpm -C packages/sync-testkit test` to check module boundaries and import c
 Keep JavaScript tests under [tests](tests). Use [integration](tests/integration)
 for runtime calls, [host](tests/host) for adapters and [compatibility](tests/compatibility)
 for bindings and cross-language checks. Shared vectors live in [fixtures](tests/fixtures).
-The `/testing` export supplies in-memory stores and vaults for tests and benchmarks.
+The `/testing` export supplies the low-level engine, in-memory stores and vaults for tests and benchmarks.
 Use `/testing/integration` for Vitest contracts and scripted sessions, and
 `/testing/crypto` for encryption fixtures.
 

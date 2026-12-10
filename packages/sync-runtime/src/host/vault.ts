@@ -9,7 +9,7 @@ import { SyncBlobClient, SyncBlobUploadError } from "../transport/transfer/blob-
 import { fileReads, vaultFiles } from "./files";
 import { splitJournal } from "../store/journal";
 import { openEvent, listing, type ChangedFile } from "./local";
-import type { SyncRuntimeDeps } from "./platform";
+import type { SyncEngineDeps } from "./platform";
 
 class PushNoProgressError extends Error {
   constructor() {
@@ -20,7 +20,7 @@ class PushNoProgressError extends Error {
 
 // The same vault supplies all operations. Rust owns operation lifetimes, store
 // selection and authorization timing. Never capture a token, key or file here.
-export function vaultPlatform(deps: SyncRuntimeDeps, contentRuntime: SyncContentRuntime) {
+export function vaultPlatform(deps: SyncEngineDeps, contentRuntime: SyncContentRuntime) {
   const vault = deps.vaultAdapter;
   const blobs: Pick<SyncBlobClient, "uploadBlob" | "downloadBlob"> = new SyncBlobClient(deps.authorizedRequests);
   const timers = hostTimers();

@@ -1,10 +1,16 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import type { SyncRuntime as WasmRuntime } from "../../src/wasm/bindings.js";
 import type { SyncRuntime } from "@synch/sync-runtime";
+import type { SyncEngine } from "@synch/sync-runtime/testing";
 
-it("exports only application operations on the generated runtime", () => {
+it("keeps individual scan and transfer steps internal to the engine", () => {
+  type Internal = "reconcileOnce" | "hasPendingMutations" | "waitForLocalMutationWork" | "notifyLocalChange";
+  expectTypeOf<Extract<keyof SyncRuntime, Internal>>().toEqualTypeOf<never>();
+});
+
+it("covers the generated engine operations", () => {
   type Operations = Exclude<keyof WasmRuntime, "free" | typeof Symbol.dispose>;
-  expectTypeOf<Operations>().toEqualTypeOf<keyof SyncRuntime>();
+  expectTypeOf<Operations>().toEqualTypeOf<keyof SyncEngine>();
 });
 
 afterEach(() => {

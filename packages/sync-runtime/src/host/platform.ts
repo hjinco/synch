@@ -34,7 +34,7 @@ export type SyncTerminalStopReason =
   | { type: "sync_history_mismatch"; error: Error }
   | { type: "storage_quota_exceeded" };
 
-export interface SyncRuntimeDeps extends SyncAccess {
+export interface SyncEngineDeps extends SyncAccess {
   /** Caller-owned when supplied; otherwise SyncRuntime creates and disposes it. */
   contentRuntime?: SyncContentRuntime;
   maxBytesInFlight?: number;

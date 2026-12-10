@@ -1,4 +1,4 @@
-import { createSyncRuntime } from "@synch/sync-runtime";
+import { createSyncEngine } from "@synch/sync-runtime/testing";
 import { testPlatform } from "../support/platform";
 import { SyncBlobClient } from "../../src/transport/transfer/blob-client";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
@@ -121,7 +121,7 @@ describe("SyncRuntime", () => {
 
   it("calls the current callback on the original application object", async () => {
     const app = testPlatform();
-    const runtime = createSyncRuntime(app);
+    const runtime = createSyncEngine(app);
     try {
       const queued = vi.fn();
       app.onLocalChangeQueued = queued;
@@ -415,7 +415,7 @@ describe("SyncRuntime", () => {
     }
   });
 
-  it("leaves a caller-owned runtime usable after SyncRuntime is disposed", async () => {
+  it("leaves a caller-owned runtime usable after SyncEngine is disposed", async () => {
     const contentRuntime = new SyncContentRuntime();
     const dispose = vi.spyOn(contentRuntime, "dispose");
     const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter(), { contentRuntime });

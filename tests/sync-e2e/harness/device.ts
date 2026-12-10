@@ -1,18 +1,18 @@
 import { createSyncAccess } from "@synch/sync-transport/access";
 import { DEFAULT_SYNC_FILE_RULES, DEFAULT_VAULT_CONFIG_SYNC_RULES } from "@synch/sync-runtime/rules";
-import { createSyncRuntime, type SyncRuntime, type SyncChangeSourceContext, type SyncRuntimeDeps } from "@synch/sync-runtime";
+import type { SyncChangeSourceContext } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
-import { createTestSyncStore, InMemoryVaultAdapter } from "@synch/sync-runtime/testing";
+import { createSyncEngine, createTestSyncStore, InMemoryVaultAdapter, type SyncEngine, type SyncEngineDeps } from "@synch/sync-runtime/testing";
 import type { TestVault } from "./account";
 import { DeviceNetwork } from "./network";
 
-export type DeviceRuntime = Pick<SyncRuntime,
+export type DeviceRuntime = Pick<SyncEngine,
   | "setStore" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
   | "flushDebouncedPushAndWaitForInFlight" | "stopAutoSync" | "syncNow" | "dispose"
   | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
 >;
-export type RuntimeFactory = (deps: SyncRuntimeDeps) => DeviceRuntime;
-export const createWasmRuntime: RuntimeFactory = createSyncRuntime;
+export type RuntimeFactory = (deps: SyncEngineDeps) => DeviceRuntime;
+export const createWasmRuntime: RuntimeFactory = createSyncEngine;
 
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
@@ -21,7 +21,7 @@ export class Device {
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
-  readonly conflicts: Parameters<SyncRuntimeDeps["notifySyncConflict"]>[0][] = [];
+  readonly conflicts: Parameters<SyncEngineDeps["notifySyncConflict"]>[0][] = [];
   readonly runtime: DeviceRuntime;
   key: Uint8Array;
   private events!: SyncChangeSourceContext;
