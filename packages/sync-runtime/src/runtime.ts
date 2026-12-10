@@ -124,18 +124,8 @@ export class SyncRuntime {
   }
 
   /** Run a complete cycle and release its connection before returning to a one-shot caller. */
-  async syncOnce(onScan?: (scan: ReconcileOnceResult) => void): Promise<SyncResult> {
-    const session = this.session;
-    try {
-      const scan = await this.reconcileForSync("manual");
-      onScan?.(scan);
-      const drained = await this.transfer(session, scan, { startAutoSync: true, forceSync: true });
-      const complete = drained && !await this.engine.hasPendingMutations() && session === this.session;
-      if (complete) this.recordSyncCompleted("manual");
-      return { scan, complete };
-    } finally {
-      if (session === this.session) this.stopAutoSync();
-    }
+  syncOnce(onScan?: (scan: ReconcileOnceResult) => void): Promise<SyncResult> {
+    return this.engine.syncOnce(onScan);
   }
 
   pullOnce(): Promise<void> {

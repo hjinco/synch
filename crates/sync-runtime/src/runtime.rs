@@ -184,6 +184,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 /// One session owns its queues and socket across starts, stops and store changes.
 /// The host owns the store handle and may close it after shutdown has drained.
 pub struct SyncRuntime<S: Socket, T> {
+    pub(crate) session: crate::application::Session,
     pub core: Operations,
     pub links: Connections<S>,
     pub(crate) activities: RefCell<crate::diagnostics::activity::Activities>,
@@ -194,6 +195,7 @@ pub struct SyncRuntime<S: Socket, T> {
 impl<S: Socket, T> Default for SyncRuntime<S, T> {
     fn default() -> Self {
         Self {
+            session: Default::default(),
             core: Operations::default(),
             links: Connections::default(),
             activities: RefCell::default(),
@@ -232,6 +234,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     }
 
     fn change_store(&self) {
+        self.session.invalidate();
         self.activities.borrow_mut().invalidate();
         self.core.change_store();
     }
@@ -371,6 +374,7 @@ impl<S: Socket, T> SyncRuntime<S, T> {
     }
 
     pub fn stop<H: SessionHost<S>>(&self, host: &H, all: bool) -> Result<(), S::Error> {
+        self.session.invalidate();
         self.core.stop_sync(host);
         if all {
             host.lifetimes().cancel_history();

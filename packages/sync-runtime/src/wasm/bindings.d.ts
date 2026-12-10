@@ -51,6 +51,7 @@ export class SyncRuntime {
     startAutoSync(): Promise<boolean>;
     stopAutoSync(scope?: import('../types').SyncStopScope | null): void;
     syncNow(): Promise<boolean>;
+    syncOnce(scanned?: Function | null): Promise<import('../runtime').SyncResult>;
     updatePresence(id: string, selection: import('../transport/realtime/contracts').PresenceSelection): void;
     waitForLocalMutationWork(): Promise<void>;
     waitForSyncWork(): Promise<void>;
@@ -222,6 +223,7 @@ export interface InitOutput {
     readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_stopAutoSync: (a: number, b: number) => [number, number];
     readonly syncruntime_syncNow: (a: number) => unknown;
+    readonly syncruntime_syncOnce: (a: number, b: number) => unknown;
     readonly syncruntime_updatePresence: (a: number, b: number, c: number, d: unknown) => [number, number];
     readonly syncruntime_waitForLocalMutationWork: (a: number) => unknown;
     readonly syncruntime_waitForSyncWork: (a: number) => unknown;

@@ -1,3 +1,4 @@
+pub mod application;
 pub mod blob;
 pub mod checkpoint;
 pub mod conflict;

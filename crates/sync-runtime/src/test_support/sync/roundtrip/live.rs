@@ -1,6 +1,7 @@
 //! Run a connected sync batch with real encrypted pushes, pulls and targeted recovery.
 //! Tests fire scheduler timers explicitly so retries never depend on wall time.
 mod admission;
+mod application;
 mod connection;
 mod failures;
 mod sessions;

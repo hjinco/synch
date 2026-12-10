@@ -3,15 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 
-import { WasmRuntime } from "@synch/sync-runtime/testing";
 import { CliAppContext } from "../app/context";
 import { runSync } from "./sync";
 
 it.each([
-  { drained: true, pending: false, exit: 0 },
-  { drained: false, pending: false, exit: 1 },
-  { drained: true, pending: true, exit: 1 },
-])("returns $exit after a scan with drained=$drained and pending=$pending", async ({ drained, pending, exit }) => {
+  { complete: true, exit: 0 },
+  { complete: false, exit: 1 },
+])("returns $exit for complete=$complete", async ({ complete, exit }) => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "synch-sync-command-"));
   const vaultPath = path.join(temporary, "vault");
   fs.mkdirSync(vaultPath);
@@ -24,15 +22,12 @@ it.each([
   try {
     vi.spyOn(ctx, "initializeAuth").mockResolvedValue({ state: "verified", token: "test-token" });
     vi.spyOn(ctx, "requireVerifiedAuth").mockImplementation(() => {});
-    vi.spyOn(ctx.remoteVaultManager, "getActiveSession").mockReturnValue({
-      summary: { vaultId: "vault", vaultName: "vault", activeKeyVersion: 1, bootstrappedAt: null },
-      remoteVaultKey: new Uint8Array(32),
+    vi.spyOn(ctx, "openVaultSession").mockResolvedValue();
+    vi.spyOn(ctx.runtime, "syncOnce").mockImplementation(async report => {
+      const scan = { filesScanned: 0, filesQueuedForUpsert: 0, filesQueuedForDelete: 0 };
+      report?.(scan);
+      return { scan, complete };
     });
-    vi.spyOn(ctx.remoteVaultManager, "getRemoteVaultId").mockReturnValue("vault");
-    const engine = WasmRuntime.prototype;
-    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(engine, "syncNow").mockResolvedValue(drained);
-    vi.spyOn(engine, "hasPendingMutations").mockResolvedValue(pending);
 
     await expect(runSync(ctx)).resolves.toBe(exit);
     expect(logger.log).toHaveBeenCalledWith("Scanned 0 files (0 to upload, 0 to delete).");

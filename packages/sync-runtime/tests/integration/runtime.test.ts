@@ -1,3 +1,5 @@
+import { createTestSyncStore } from "../support";
+import { SyncRealtimeClient, createRealtimeSession } from "../support/integration";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncRuntime, type SyncRuntimeDeps } from "@synch/sync-runtime";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
@@ -30,33 +32,17 @@ describe("SyncRuntime", () => {
     for (const runtime of runtimes.splice(0)) await runtime.dispose();
   });
 
-  it.each([
-    { drained: true, pending: false, complete: true },
-    { drained: false, pending: false, complete: false },
-    { drained: true, pending: true, complete: false },
-  ])("reports one-shot completion for drained=$drained and pending=$pending", async ({ drained, pending, complete }) => {
+  it("reports the scan before opening a one-shot connection", async () => {
     const runtime = createRuntime();
-    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
+    runtime.setStore(createTestSyncStore());
+    const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
+      createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] }),
+    );
     const report = vi.fn();
-    const start = vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    const sync = vi.spyOn(engine, "syncNow").mockResolvedValue(drained);
-    vi.spyOn(engine, "hasPendingMutations").mockResolvedValue(pending);
-    const stop = vi.spyOn(engine, "stopAutoSync");
-    await expect(runtime.syncOnce(report)).resolves.toEqual({ scan: unchangedScan, complete });
-    expect(report).toHaveBeenCalledWith(unchangedScan);
-    expect(report).toHaveBeenCalledBefore(start);
-    expect(start).toHaveBeenCalledBefore(sync);
-    expect(sync).toHaveBeenCalledBefore(stop);
-  });
-
-  it("closes the one-shot connection when transfer fails", async () => {
-    const runtime = createRuntime();
-    vi.spyOn(engine, "reconcileOnce").mockResolvedValue(unchangedScan);
-    vi.spyOn(engine, "startAutoSync").mockResolvedValue(true);
-    vi.spyOn(engine, "syncNow").mockRejectedValue(new Error("offline"));
-    const stop = vi.spyOn(engine, "stopAutoSync");
-    await expect(runtime.syncOnce()).rejects.toThrow("offline");
-    expect(stop).toHaveBeenCalledOnce();
+    const result = await runtime.syncOnce(report);
+    expect(result.complete).toBe(true);
+    expect(report).toHaveBeenCalledWith(result.scan);
+    expect(report).toHaveBeenCalledBefore(open);
   });
 
   it("saves rapid rule changes before draining transfers and scans the latest selection once", async () => {
