@@ -6,6 +6,18 @@ Keep command parsing, account selection, prompts and exit codes in the CLI.
 Put reusable OS adapters alongside [NativeCrypto](../crates/sync-native/src/crypto.rs).
 The Obsidian plugin continues to use the JS host.
 
+Implement [ApplicationHost](../crates/sync-runtime/src/application.rs) for the
+native session. Supply file scans, watcher registration, session availability
+and diagnostic callbacks. Deliver timer callbacks to `SyncRuntime::tick`.
+The [native tests](../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs)
+exercise the same operations that the TypeScript CLI calls through Wasm.
+
+| Command | Rust entry point |
+| --- | --- |
+| Bidirectional sync | `sync_once` reports the scan before connecting. Check `SyncResult.complete` before returning success. |
+| Read-only replica | `pull_only` checks pending local mutations and owns the isolated socket. |
+| Watch | `start_watching` registers events before the initial scan. Send ambiguous events to `request_reconcile` and await `stop_watching` on exit. |
+
 ## One session per open vault
 
 Run the core on a local executor. Its futures can hold `Rc` across awaits.
@@ -16,9 +28,9 @@ transaction across a network request or a prompt.
 The command opens credentials, resolves the vault and takes the existing
 [process lock](../apps/cli/src/host/lock.ts) before opening a writable store.
 Both CLIs must recognize each other's live locks and stale lock recovery.
-Attach the store and coordinator together. On shutdown stop the watcher,
-cancel timers and sockets, await outstanding work, close SQLite and release
-the lock last. Preserve unfinished journals for the next run.
+Attach the store and coordinator together. On shutdown stop the event source
+and await `SyncRuntime::dispose` with the SQLite close and host release callbacks.
+Release the lock last. Preserve unfinished journals for the next run.
 
 ## Adapter contracts
 

@@ -1,8 +1,10 @@
 # Rust sync runtime
 
-The Obsidian plugin and TypeScript CLI use [SyncRuntime](src/runtime.ts).
-The runtime schedules scans and transfers, combines overlapping requests, and
-invalidates queued work when a vault session ends.
+The Obsidian plugin and TypeScript CLI call [SyncRuntime](src/runtime.ts).
+Each call crosses the [Wasm adapter](../../crates/sync-runtime-wasm/src/application.rs)
+into the same [Rust operations](../../crates/sync-runtime/src/application.rs)
+available to native hosts. Rust combines overlapping requests, schedules scans
+and transfers, and invalidates queued work when a vault session ends.
 
 Use `syncOnce` for a single bidirectional sync. Its optional callback reports the
 scan before transfers start. Check `complete` on the result before reporting success.
@@ -13,6 +15,10 @@ initial transfer. Startup errors propagate to the caller. Use `requestReconcile`
 when a filesystem event requires a fresh scan. Stop the event source and await
 `stopWatching` before releasing the vault. The plugin registers events when
 Obsidian is ready and uses `startAutoSync` for realtime or periodic sync.
+
+When saving device file rules, call the callback passed to `updateDeviceFileRules`
+as soon as readers can see the new selection. Rust invalidates the previous
+scan and defers automatic transfers while it reconciles the latest selection.
 
 ## JavaScript host
 
@@ -166,10 +172,12 @@ counts. Switching stores retires outstanding reports and count requests, even
 when the same store is reattached. Wasm reads the counts and forwards updates
 to the application.
 
-On shutdown the runtime rejects queued transfers
-and waits for admitted requests to settle. Call `dispose()` to stop the session and drain pending work.
-The caller can then close the store with `closeStore()` or take it back with
-`detachStore()`.
+Stop the host event source before calling `dispose()`. The runtime cancels queued
+transfers, waits for admitted work, closes the attached store and releases the
+content runtime it owns. Repeated calls share the same promise. The CLI uses
+`dispose({ drain: true })` to wait for queued local writes before shutdown and
+releases the vault lock last. Use `drain()` to wait while keeping a session open.
+To keep a store open, detach it after work settles and before disposal.
 
 ## Data across Wasm
 
@@ -240,6 +248,7 @@ Call `edit` to scan a saved file or `notify` to deliver a watcher event. Call
 | Paged downloads, store and rule changes during replay, authenticated replays and historical deletes | [Replication](../../crates/sync-runtime/src/test_support/sync/roundtrip/replication.rs) |
 | Reordered batch replies, interrupted uploads and file size limits | [Push queue](../../crates/sync-runtime/src/test_support/sync/roundtrip/drain.rs) |
 | Missing blobs, partial batch acceptance and edits during retries | [Push retries](../../crates/sync-runtime/src/test_support/sync/roundtrip/retry.rs) |
+| One-shot sync, overlapping scans, periodic timers, rule changes and disposal | [Native application tests](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/application.rs) and [Wasm integration tests](tests/integration/runtime.test.ts) |
 | Queued history, remote detach, late sockets and shutdown during transfers | [Session admission](../../crates/sync-runtime/src/test_support/sync/roundtrip/live/admission.rs) |
 | File events during scans, flushes and remote writes | [Watcher ordering](../../crates/sync-runtime/src/test_support/sync/roundtrip/watcher.rs) |
 | Timer replacement, cancellation and reentrant callbacks | [Scheduler timers](../../crates/sync-runtime/src/scheduler/timers.rs) |
