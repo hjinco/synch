@@ -12,15 +12,15 @@ export type PullDeps = WithStore<Downloads> & Pick<LoopHooks, "setSyncProgress" 
 export type ScanDeps = WithStore<Scan> & { getRemoteVaultKey(): Uint8Array };
 
 // Exercise the same recovery gate as local vault events, without a second WASM entry point.
-function replayJournal(store: SyncStore, pipeline: Pipeline) {
+async function replayJournal(store: SyncStore, pipeline: Pipeline) {
   const { ops, handleLocalChange } = testEventRuntime(pipeline);
-  ops.setStore(store);
+  await attachTestStore(ops, store);
   return handleLocalChange({ operation: "delete", path: "" }, () => false);
 }
 
 type Hooks = Pick<LoopHooks, "onError" | "onRetryScheduled" | "onTerminalStop">;
 
-function sessionLoop(
+async function sessionLoop(
   store: SyncStore | null,
   session: () => Partial<SyncRealtimeSession>,
   pipeline: Pipeline,
@@ -35,16 +35,16 @@ function sessionLoop(
       },
     },
   }, pipeline);
-  attachTestStore(loop, store);
+  await attachTestStore(loop, store);
   return loop;
 }
 
 async function runSync(
-  open: (hooks: Hooks) => ReturnType<typeof scheduledRuntime>,
+  open: (hooks: Hooks) => ReturnType<typeof sessionLoop>,
   work: (loop: ReturnType<typeof scheduledRuntime>, checkErrors: () => void) => Promise<void>,
 ) {
   const errors: unknown[] = [];
-  const loop = open({
+  const loop = await open({
     onError: error => { errors.push(error); },
     onRetryScheduled: () => { errors.push(new Error("Unexpected sync retry")); },
     onTerminalStop: reason => { errors.push(new Error(reason.type)); },
@@ -132,7 +132,7 @@ export function testScan(deps: ScanDeps) {
   return {
     deps,
     async reconcileOnce() {
-      attachTestStore(ops, deps.getSyncStore());
+      await attachTestStore(ops, deps.getSyncStore());
       return ops.reconcileOnce();
     },
   };

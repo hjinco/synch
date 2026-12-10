@@ -5,7 +5,7 @@ import { it } from "./helpers";
 it("starts one JS polling timer and clears it on stop", async ({ sync }) => {
   useTestTimers();
   const listFiles = vi.fn(async () => []);
-  const loop = sync.create({ scanner: { listFiles }, poll: true });
+  const loop = await sync.create({ scanner: { listFiles }, poll: true });
   await loop.startAutoSync();
   await loop.startAutoSync();
   await vi.advanceTimersByTimeAsync(59_999);

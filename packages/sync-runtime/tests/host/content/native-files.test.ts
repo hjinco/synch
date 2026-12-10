@@ -98,7 +98,7 @@ it("uses one native reader per upload attempt and verifies the staged file on re
     return { cursor: 1, entryId: mutation.entryId, revision: 1 };
   });
   session.maxFileSizeBytes = encryptedSyncBlobSize(size);
-  const attempt = pushAcrossReconnects(service, session);
+  const attempt = await pushAcrossReconnects(service, session);
   await expect(attempt()).rejects.toThrow("connection lost");
   expect(load).toHaveBeenCalledOnce();
   await attempt();

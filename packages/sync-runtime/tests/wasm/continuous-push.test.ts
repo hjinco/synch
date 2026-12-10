@@ -52,7 +52,7 @@ describe("continuous push", () => {
       return { cursor, results: results.reverse() };
     };
     const errors: unknown[] = [];
-    const loop = createAutoLoop(store, {
+    const loop = await createAutoLoop(store, {
       realtimeClient: createRealtimeClient(undefined, next => { next.commitMutations = session.commitMutations; }, end - 3),
       pushDeps: { ...deps, onFileSyncCompleted: completed, prepareConcurrency: 1, blobClient: { uploadBlob: async () => {} } },
       onError: error => { errors.push(error); },
@@ -79,7 +79,7 @@ describe("continuous push", () => {
   it.each([0, 1])("maps HTTP 413 to the quota callback with %i bytes left in the last JS usage report", async remaining => {
     const { store, deps } = await fixture(1);
     const onTerminalStop = vi.fn();
-    const loop = createAutoLoop(store, {
+    const loop = await createAutoLoop(store, {
       realtimeClient: createRealtimeClient(undefined, session => {
         session.storageLimitBytes = 100;
         session.storageUsedBytes = 100 - remaining;

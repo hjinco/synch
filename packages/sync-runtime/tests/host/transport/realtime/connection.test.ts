@@ -22,7 +22,7 @@ describe("SyncRealtimeClient connection health", () => {
       getApiBaseUrl: () => frames.apiBaseUrl,
       getSyncToken: async () => ({ vaultId: frames.vaultId, token: frames.token, expiresAt: 100, localVaultId: "local" }),
     }));
-    runtime.setStore(store);
+    await runtime.attachVault(store, "vault-1");
     const opening = runtime.startAutoSync();
     await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create).toHaveBeenCalledWith(frames.url, frames.protocols);
@@ -94,7 +94,7 @@ describe("SyncRealtimeClient connection health", () => {
   it("ignores non-text frames and detaches listeners on close", async () => {
     const onError = vi.fn();
     const store = createTestSyncStore();
-    const { runtime, sockets } = wireRuntime(store, { onSyncError: onError });
+    const { runtime, sockets } = await wireRuntime(store, { onSyncError: onError });
     await runtime.startAutoSync();
     const socket = sockets[0]!;
     socket.emit("message", { data: new Uint8Array([1]) });

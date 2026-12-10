@@ -17,7 +17,7 @@ describe("Push stale revisions", () => {
       baseRevision: 9, blobId: null, hash: null,
     });
     const errors: unknown[] = [];
-    const { runtime, sockets } = wireRuntime(store, { onSyncError: error => { errors.push(error); } });
+    const { runtime, sockets } = await wireRuntime(store, { onSyncError: error => { errors.push(error); } });
     try {
       await runtime.startAutoSync();
       runtime.notifyLocalChange();

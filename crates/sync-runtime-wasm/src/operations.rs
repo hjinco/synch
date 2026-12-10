@@ -64,34 +64,16 @@ impl SyncRuntime {
         })
     }
 
-    #[wasm_bindgen(js_name=setStore)]
-    pub fn set_store(&self, store: Store) -> Result<(), JsValue> {
-        self.assert_open()?;
-        let state = crate::coordinator::for_store(&store);
-        self.engine.set_store(store, state);
-        Ok(())
-    }
-
     #[wasm_bindgen(js_name=hasStore)]
     pub fn has_store(&self) -> bool {
         self.store().is_some()
     }
 
-    #[wasm_bindgen(js_name=detachStore, unchecked_return_type="import('../store/ports').SyncStore | null")]
-    pub fn detach_store(&self) -> JsValue {
-        self.engine
-            .detach_store()
-            .map(JsValue::from)
-            .unwrap_or(JsValue::NULL)
-    }
-
     #[wasm_bindgen(js_name=closeStore, unchecked_return_type="Promise<void>")]
     pub fn close_store(&self) -> Promise {
-        let store = self.engine.detach_store();
+        let engine = self.engine.clone();
         crate::connection::start(async move {
-            if let Some(store) = store {
-                store.close().await?;
-            }
+            engine.close_store().await?;
             Ok(JsValue::UNDEFINED)
         })
     }

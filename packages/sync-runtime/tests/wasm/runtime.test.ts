@@ -27,7 +27,7 @@ describe("SyncRuntime", () => {
 
   it("reports the scan before opening a one-shot connection", async () => {
     const runtime = createRuntime();
-    runtime.setStore(createTestSyncStore());
+    await runtime.attachVault(createTestSyncStore(), "vault-1");
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
       createRealtimeSession({ pages: [{ cursor: 0, commits: [], hasMore: false }] }),
     );
@@ -42,7 +42,7 @@ describe("SyncRuntime", () => {
     const platform = testPlatform();
     const scan = vi.spyOn(platform.vaultAdapter, "listFiles");
     const runtime = createRuntime(platform);
-    runtime.setStore(createTestSyncStore());
+    await runtime.attachVault(createTestSyncStore(), "vault-1");
     await runtime.updateDeviceFileRules(async changed => {
       await Promise.resolve();
       changed();
@@ -62,7 +62,7 @@ describe("SyncRuntime", () => {
     const platform = testPlatform();
     const scan = vi.spyOn(platform.vaultAdapter, "listFiles");
     const runtime = createRuntime({ ...platform, getSyncIntervalMs: () => 180_000 });
-    runtime.setStore(createTestSyncStore());
+    await runtime.attachVault(createTestSyncStore(), "vault-1");
     const open = vi.spyOn(SyncRealtimeClient.prototype, "openSession").mockResolvedValue(
       createRealtimeSession({ pages: Array.from({ length: 4 }, () => ({ cursor: 0, commits: [], hasMore: false })) }),
     );
@@ -81,7 +81,7 @@ describe("SyncRuntime", () => {
     const failure = new Error("reporting failed");
     vi.spyOn(platform.vaultAdapter, "listFiles").mockRejectedValue(new Error("scan failed"));
     const runtime = createRuntime({ ...platform, onSyncError: () => { throw failure; } });
-    runtime.setStore(createTestSyncStore());
+    await runtime.attachVault(createTestSyncStore(), "vault-1");
     await expect(runtime.syncNow()).rejects.toBe(failure);
   });
 });

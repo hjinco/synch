@@ -1,61 +1,120 @@
+import { createDeferred } from "../../support/clock/deferred";
 import { describe, expect, it, vi } from "vitest";
+import { SyncRuntime } from "@synch/sync-runtime";
+import { createTestSyncStore } from "@synch/sync-runtime/testing";
+import { testPlatform } from "../../support/platform";
 
-import {
-  getOrCreateStoredLocalVaultId,
-  type SyncConnection,
-  type SyncConnectionStore,
-} from "@synch/sync-runtime/store";
-
-describe("local vault id storage", () => {
-  it("keeps the first binding when two remote vaults open the same store", async () => {
-    const store = createStore();
-    const first = getOrCreateStoredLocalVaultId(store, "  remote-a  ");
-    const competing = getOrCreateStoredLocalVaultId(store, "remote-b");
+describe("vault attachment", () => {
+  it("reserves the first binding and preserves the local ID and cursor on reopen", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore(undefined, null);
+    const close = vi.spyOn(store, "close");
+    const first = runtime.attachVault(store, "  remote-a  ");
+    const competing = runtime.attachVault(store, "remote-b");
     await expect(competing).rejects.toThrow("different remote vault");
-    await expect(getOrCreateStoredLocalVaultId(store, "remote-a")).resolves.toBe(await first);
-    expect((await store.readSyncConnection())?.remoteVaultId).toBe("remote-a");
+    const id = await first;
+    expect(id).toBeTruthy();
+    await store.setCursor(42);
+    expect(await runtime.attachVault(store, "remote-a")).toBe(id);
+    expect(await runtime.readLocalVaultId()).toBe(id);
+    expect(await store.readSyncConnection()).toEqual({
+      localVaultId: id, remoteVaultId: "remote-a", lastPulledCursor: 42,
+    });
+    expect(close).not.toHaveBeenCalled();
+    await runtime.dispose();
+    expect(close).toHaveBeenCalledOnce();
   });
 
-  it("releases a failed binding to the next caller and preserves the storage error", async () => {
-    const store = createStore();
+  it("preserves the write error, releases the failed handle and allows retry", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore(undefined, null);
     const failure = new Error("write failed");
     vi.spyOn(store, "writeSyncConnection").mockRejectedValueOnce(failure);
-    const first = getOrCreateStoredLocalVaultId(store, "remote-a");
-    const next = getOrCreateStoredLocalVaultId(store, "remote-b");
-    await expect(first).rejects.toBe(failure);
-    await expect(next).resolves.toBe(await store.readLocalVaultId());
-    expect((await store.readSyncConnection())?.remoteVaultId).toBe("remote-b");
+    const close = vi.spyOn(store, "close").mockRejectedValueOnce(new Error("close failed"));
+    await expect(runtime.attachVault(store, "remote-a")).rejects.toBe(failure);
+    expect(close).toHaveBeenCalledOnce();
+    expect(runtime.hasStore()).toBe(false);
+    const next = createTestSyncStore(undefined, null);
+    await expect(runtime.attachVault(next, "remote-b")).resolves.toBe(await next.readLocalVaultId());
+    await runtime.dispose();
   });
 
-  it("creates and persists a local vault id once", async () => {
-    const store = createStore();
+  it("hands the store to a queued caller when the first binding fails", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore(undefined, null);
+    const close = vi.spyOn(store, "close");
+    vi.spyOn(store, "writeSyncConnection").mockRejectedValueOnce(new Error("write failed"));
+    const first = runtime.attachVault(store, "remote-a");
+    const next = runtime.attachVault(store, "remote-b");
+    await expect(first).rejects.toThrow("write failed");
+    await expect(next).resolves.toBe(await store.readLocalVaultId());
+    expect(close).not.toHaveBeenCalled();
+    await runtime.dispose();
+    expect(close).toHaveBeenCalledOnce();
+  });
 
-    const first = await getOrCreateStoredLocalVaultId(store, "remote-vault-a");
-    const second = await getOrCreateStoredLocalVaultId(store, "remote-vault-a");
-
-    expect(first).toBeTruthy();
-    expect(second).toBe(first);
-    expect(await store.readSyncConnection()).toEqual({
-      localVaultId: first,
-      remoteVaultId: "remote-vault-a",
-      lastPulledCursor: 0,
+  it("does not persist a binding cancelled while reading the local ID", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore(undefined, null);
+    const controller = new AbortController();
+    vi.spyOn(store, "readLocalVaultId").mockImplementationOnce(async () => {
+      controller.abort();
+      return "local";
     });
+    await expect(runtime.attachVault(store, "remote", controller.signal)).rejects.toThrow("cancelled");
+    expect(await store.readSyncConnection()).toBeNull();
+    expect(runtime.hasStore()).toBe(false);
+    await runtime.dispose();
+  });
+
+  it("rejects malformed remote IDs without closing the active store", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore();
+    const close = vi.spyOn(store, "close");
+    await runtime.attachVault(store, "vault-1");
+    await expect(runtime.attachVault(store, "\ud800")).rejects.toThrow("Invalid Unicode");
+    expect(close).not.toHaveBeenCalled();
+    await runtime.dispose();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("never exposes a store whose initial progress read failed", async () => {
+    const runtime = new SyncRuntime(testPlatform());
+    const store = createTestSyncStore();
+    const close = vi.spyOn(store, "close");
+    vi.spyOn(store, "countSyncProgress").mockRejectedValueOnce(new Error("counts failed"));
+    await expect(runtime.attachVault(store, "vault-1")).rejects.toThrow("counts failed");
+    expect(runtime.hasStore()).toBe(false);
+    expect(close).toHaveBeenCalledOnce();
+    await runtime.dispose();
+  });
+
+  it.each(["abort", "close", "dispose"] as const)("discards late progress after %s", async action => {
+    const publish = vi.fn();
+    const runtime = new SyncRuntime(testPlatform({ setSyncProgress: publish }));
+    const store = createTestSyncStore();
+    const close = vi.spyOn(store, "close");
+    const controller = new AbortController();
+    const reading = createDeferred();
+    const resume = createDeferred();
+    const counts = await store.countSyncProgress();
+    vi.spyOn(store, "countSyncProgress").mockImplementationOnce(async () => {
+      reading.resolve();
+      await resume.promise;
+      return counts;
+    });
+    const pending = runtime.attachVault(store, "vault-1", controller.signal);
+    await reading.promise;
+    expect(runtime.hasStore()).toBe(false);
+    if (action === "abort") controller.abort();
+    if (action === "close") await runtime.closeStore();
+    const disposing = action === "dispose" ? runtime.dispose() : undefined;
+    resume.resolve();
+    await expect(pending).rejects.toThrow();
+    await disposing;
+    expect(runtime.hasStore()).toBe(false);
+    expect(publish).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    await runtime.dispose();
   });
 });
-
-function createStore(): SyncConnectionStore {
-  let identity: SyncConnection | null = null;
-  const localVaultId = crypto.randomUUID();
-
-  return {
-    async readLocalVaultId(): Promise<string> {
-      return localVaultId;
-    },
-    async readSyncConnection(): Promise<SyncConnection | null> {
-      return identity;
-    },
-    async writeSyncConnection(nextIdentity: SyncConnection): Promise<void> {
-      identity = { ...nextIdentity };
-    },
-  };
-}

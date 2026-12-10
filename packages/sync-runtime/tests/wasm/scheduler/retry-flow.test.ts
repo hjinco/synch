@@ -14,7 +14,7 @@ describe("SyncRuntime retry flow", () => {
     const states: string[] = [];
     const onError = vi.fn();
 
-    const autoLoop = sync.create({
+    const autoLoop = await sync.create({
       onError,
       onConnectionStateChange(state) {
         states.push(state);
@@ -39,7 +39,7 @@ describe("SyncRuntime retry flow", () => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
-    const autoLoop = sync.create({ onRemoteVaultUnavailable });
+    const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
     await autoLoop.startAutoSync();
 
@@ -58,7 +58,7 @@ describe("SyncRuntime retry flow", () => {
     useTestTimers();
 
     const onRemoteVaultUnavailable = vi.fn();
-    const autoLoop = sync.create({ onRemoteVaultUnavailable });
+    const autoLoop = await sync.create({ onRemoteVaultUnavailable });
 
     await autoLoop.startAutoSync();
 
@@ -75,7 +75,7 @@ describe("SyncRuntime retry flow", () => {
   it.for([1013, 4403])("maps repair close code %i to the pause callback", async (code, { sync }) => {
     const onRemoteVaultUnavailable = vi.fn();
     const onTerminalStop = vi.fn();
-    const loop = sync.create({ onRemoteVaultUnavailable, onTerminalStop });
+    const loop = await sync.create({ onRemoteVaultUnavailable, onTerminalStop });
     await loop.startAutoSync();
     sync.callbacks[0]!.onClose({ code, reason: "sync paused for vault repair" });
     expect(onTerminalStop).toHaveBeenCalledExactlyOnceWith({
@@ -95,7 +95,7 @@ describe("server pause terminal handling", () => {
   it.for(errors)("passes the original token error to the pause callback", async (error, { sync }) => {
     const onTerminalStop = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
-    const loop = sync.create({
+    const loop = await sync.create({
       getSyncToken: async () => { throw error; },
       onTerminalStop,
       onRemoteVaultUnavailable,

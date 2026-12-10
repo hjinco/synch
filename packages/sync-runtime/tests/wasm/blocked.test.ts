@@ -6,7 +6,7 @@ import { testPlatform } from "../support/platform";
 
 it("rejects an unpaired surrogate before it can turn into another vault path", async ({ store }) => {
   const runtime = createSyncEngine(testPlatform());
-  runtime.setStore(store);
+  await runtime.attachVault(store, "vault-1");
   const row = {
     ...createEmptyEntryRecord("bad"),
     remoteKnown: true, remotePath: "bad:" + String.fromCharCode(0xd800) + ".md",

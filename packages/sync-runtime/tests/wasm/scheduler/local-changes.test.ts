@@ -7,7 +7,7 @@ describe("SyncRuntime local changes", () => {
     const onStorageStatusChange = vi.fn();
 
     const onSyncDeferred = vi.fn();
-    const autoLoop = sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
+    const autoLoop = await sync.create({ shouldDeferSyncWork: () => true, onSyncDeferred, onStorageStatusChange });
 
     autoLoop.setStorageStatusWatching(true);
     await autoLoop.startAutoSync();
@@ -23,7 +23,7 @@ describe("SyncRuntime in-flight drain", () => {
   it("cancels the JS debounce timer when flushing a pending push", async ({ sync }) => {
     useTestTimers();
 
-    const autoLoop = sync.create();
+    const autoLoop = await sync.create();
 
     await autoLoop.startAutoSync();
     const timers = vi.getTimerCount();

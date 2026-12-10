@@ -143,7 +143,7 @@ async function push(
   onFileSyncFailed?: () => void,
 ) {
   const errors: unknown[] = [];
-  const loop = createAutoLoop(store, {
+  const loop = await createAutoLoop(store, {
     realtimeClient: createRealtimeClient(undefined, session => {
       session.commitMutations = commitMutations;
     }, await store.getCursor()),

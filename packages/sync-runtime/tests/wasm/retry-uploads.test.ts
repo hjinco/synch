@@ -18,7 +18,7 @@ describe("Push retry uploads", () => {
     });
     const offline = new Error("offline");
     const commit = vi.fn(accept).mockRejectedValueOnce(offline);
-    const attempt = pushAcrossReconnects(service, createPushSession(commit));
+    const attempt = await pushAcrossReconnects(service, createPushSession(commit));
     await expect(attempt()).rejects.toBe(offline);
     commit.mockRejectedValueOnce(new SyncRealtimeError("blob_not_staged", "missing blob"));
     await expect(attempt()).rejects.toMatchObject({ code: "blob_not_staged" });
@@ -37,7 +37,7 @@ describe("Push retry uploads", () => {
       fileReader: readFiles({ "Folder/note.md": bytes }),
       blobClient: { async uploadBlob() {} },
     });
-    const attempt = pushAcrossReconnects(service, createPushSession(accept));
+    const attempt = await pushAcrossReconnects(service, createPushSession(accept));
     const failure = new Error("local write failed");
     const transact = store.transactEntries.bind(store);
     const spy = vi.spyOn(store, "transactEntries").mockImplementation(async (reads, decide) => {

@@ -8,11 +8,11 @@ import { createRuntimeHost } from "./host/index";
 export type SyncEngine = Pick<WasmRuntime,
   | "startScheduledSync" | "resumeScheduledSync" | "syncFiles" | "stopSession" | "disposeSession" | "drain"
   | "updateDeviceFileRules" | "reconcileAfterFileRuleChange" | "startWatching" | "requestReconcile" | "stopWatching"
-  | "syncOnce" | "setStore" | "hasStore" | "detachStore" | "closeStore" | "dispose"
+  | "syncOnce" | "hasStore" | "attachVault" | "closeStore" | "dispose"
   | "readLocalVaultId" | "detachLocalVaultFromServer" | "registerVaultEvents"
   | "startAutoSync" | "stopAutoSync" | "syncNow" | "pullOnlyOnce"
   | "notifyLocalChange" | "waitForSyncWork"
-  | "hasInFlightSyncWork" | "hasPendingMutations" | "refreshDeviceState" | "listBlockedSyncFiles"
+  | "hasInFlightSyncWork" | "hasPendingMutations" | "listBlockedSyncFiles"
   | "reconcileOnce"
   | "invalidateDeviceFileRules" | "shouldSyncPath"
   | "getEntryIdForPath" | "getPathForEntryId" | "listEntryVersionsForPath" | "listDeletedEntries"

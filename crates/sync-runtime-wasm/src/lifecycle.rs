@@ -58,11 +58,6 @@ impl SyncRuntime {
         self.run()?.register_vault_events()
     }
 
-    #[wasm_bindgen(js_name=refreshDeviceState)]
-    pub async fn refresh_device_state(&self) -> Result<(), JsValue> {
-        self.engine.refresh_device_state(&self.run()?.app).await
-    }
-
     #[wasm_bindgen(unchecked_return_type = "Promise<void>")]
     pub fn dispose(&self) -> Result<Promise, JsValue> {
         self.release(None)

@@ -4,7 +4,7 @@ import { encryptTestMetadata, syncedEntry, testFile } from "../../../support/fix
 import { waitForSentMessage, wireRuntime } from "../../../support/remote/socket";
 
 it("routes reversed history replies on the live socket and keeps vault paths off the wire", async ({ store }) => {
-  const { runtime, sockets } = wireRuntime(store);
+  const { runtime, sockets } = await wireRuntime(store);
   for (const name of ["a", "b"]) {
     await store.upsertEntry(syncedEntry({ ...testFile(name), revision: 3, hash: "hash" }));
   }
@@ -29,7 +29,7 @@ it("routes reversed history replies on the live socket and keeps vault paths off
 });
 
 it("opens and closes an isolated socket for deleted history", async ({ store }) => {
-  const { runtime, sockets } = wireRuntime(store);
+  const { runtime, sockets } = await wireRuntime(store);
   const before = { deletedAt: 10, entryId: "older" };
   const entry = { entryId: "deleted", revision: 3, deletedAt: 9 };
   const nextBefore = { deletedAt: entry.deletedAt, entryId: entry.entryId };
@@ -53,7 +53,7 @@ it("opens and closes an isolated socket for deleted history", async ({ store }) 
 });
 
 it("pulls a delta page over the live socket", async ({ store }) => {
-  const { runtime, sockets } = wireRuntime(store);
+  const { runtime, sockets } = await wireRuntime(store);
   await runtime.startAutoSync();
   const socket = sockets[0]!;
   socket.emitMessage({ type: "cursor_advanced", cursor: 10 });
@@ -72,7 +72,7 @@ it("pulls a delta page over the live socket", async ({ store }) => {
 
 it("rejects an overflowing blob size before advancing the cursor", async ({ store }) => {
   const errors: unknown[] = [];
-  const { runtime, sockets } = wireRuntime(store, {
+  const { runtime, sockets } = await wireRuntime(store, {
     onSyncError: error => { errors.push(error); },
   });
   await runtime.startAutoSync();

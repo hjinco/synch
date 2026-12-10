@@ -12,10 +12,10 @@ export class SharedBudget {
 export class SyncRuntime {
     free(): void;
     [Symbol.dispose](): void;
+    attachVault(store: import('../store/ports').SyncStore, remote: string, options?: { signal?: AbortSignal; reconciled?: boolean } | null): Promise<string>;
     clearPresence(): void;
     closeStore(): Promise<void>;
     detachLocalVaultFromServer(): Promise<void>;
-    detachStore(): import('../store/ports').SyncStore | null;
     disposeSession(drain: boolean): Promise<void>;
     dispose(): Promise<void>;
     drain(): Promise<void>;
@@ -37,7 +37,6 @@ export class SyncRuntime {
     readLocalVaultId(): Promise<string>;
     reconcileAfterFileRuleChange(): Promise<void>;
     reconcileOnce(): Promise<import('../host/local').ScanResult>;
-    refreshDeviceState(): Promise<void>;
     registerVaultEvents(): void;
     requestReconcile(): Promise<void>;
     restoreDeletedEntries(entries: import('../types').RestorableEntry[]): Promise<import('../types').SyncDeletedEntriesRestoreResult>;
@@ -46,7 +45,6 @@ export class SyncRuntime {
     setPresenceWatchEntryIds(ids: string[]): void;
     setPresenceWatching(enabled: boolean): void;
     setStorageStatusWatching(enabled: boolean): void;
-    setStore(store: import('../store/ports').SyncStore): void;
     shouldSyncPath(path: string): boolean;
     startAutoSync(): Promise<boolean>;
     startScheduledSync(): Promise<void>;
@@ -73,8 +71,6 @@ export function availableConflictCopyPath(path: string, timestamp: number, taken
 export function blobError(direction: import('../diagnostics/types').SyncDiagnosticFileDirection, status: string, error?: string | null, message?: string | null): { code: string, message: string };
 
 export function blobPath(vault: string, blob: string): string;
-
-export function connectVault(store: import('../store/ports').SyncConnectionStore, remote: string): Promise<string>;
 
 export function countEntryProgress(rows: import('../store/entry-record').EntryRecord[]): import('../store/records').SyncProgressCounts;
 
@@ -154,7 +150,6 @@ export interface InitOutput {
     readonly availableConflictCopyPath: (a: number, b: number, c: number, d: unknown, e: number) => unknown;
     readonly blobError: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly blobPath: (a: unknown, b: unknown) => [number, number, number, number];
-    readonly connectVault: (a: unknown, b: unknown) => unknown;
     readonly countEntryProgress: (a: unknown) => [number, number, number];
     readonly createEmptyEntryRecord: (a: unknown) => [number, number, number];
     readonly ensureParentDirectories: (a: unknown, b: unknown) => unknown;
@@ -189,10 +184,10 @@ export interface InitOutput {
     readonly socketDefaults: () => [number, number, number];
     readonly socketUrl: (a: unknown, b: unknown) => [number, number, number, number];
     readonly syncPercent: (a: number, b: number, c: number) => [number, number];
+    readonly syncruntime_attachVault: (a: number, b: unknown, c: unknown, d: number) => unknown;
     readonly syncruntime_clearPresence: (a: number) => [number, number];
     readonly syncruntime_closeStore: (a: number) => unknown;
     readonly syncruntime_detachLocalVaultFromServer: (a: number) => unknown;
-    readonly syncruntime_detachStore: (a: number) => unknown;
     readonly syncruntime_dispose: (a: number) => [number, number, number];
     readonly syncruntime_disposeSession: (a: number, b: number) => [number, number, number];
     readonly syncruntime_drain: (a: number) => unknown;
@@ -214,7 +209,6 @@ export interface InitOutput {
     readonly syncruntime_readLocalVaultId: (a: number) => unknown;
     readonly syncruntime_reconcileAfterFileRuleChange: (a: number) => unknown;
     readonly syncruntime_reconcileOnce: (a: number) => unknown;
-    readonly syncruntime_refreshDeviceState: (a: number) => unknown;
     readonly syncruntime_registerVaultEvents: (a: number) => [number, number];
     readonly syncruntime_requestReconcile: (a: number) => unknown;
     readonly syncruntime_restoreDeletedEntries: (a: number, b: unknown) => unknown;
@@ -223,7 +217,6 @@ export interface InitOutput {
     readonly syncruntime_setPresenceWatchEntryIds: (a: number, b: number, c: number) => [number, number];
     readonly syncruntime_setPresenceWatching: (a: number, b: number) => [number, number];
     readonly syncruntime_setStorageStatusWatching: (a: number, b: number) => [number, number];
-    readonly syncruntime_setStore: (a: number, b: unknown) => [number, number];
     readonly syncruntime_shouldSyncPath: (a: number, b: unknown) => [number, number, number];
     readonly syncruntime_startAutoSync: (a: number) => unknown;
     readonly syncruntime_startScheduledSync: (a: number) => unknown;

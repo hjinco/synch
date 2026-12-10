@@ -10,7 +10,7 @@ describe("SyncRuntime pull-only", () => {
       vi.spyOn(session, "commitMutations");
     }, 7);
     const openSession = vi.fn(realtimeClient.openSession);
-    const autoLoop = sync.create({ realtimeClient: { openSession } });
+    const autoLoop = await sync.create({ realtimeClient: { openSession } });
 
     await autoLoop.pullOnlyOnce();
 
@@ -26,7 +26,7 @@ describe("SyncRuntime pull-only", () => {
   });
 
   it("rejects incomplete host reads and preserves the original store error on retry", async ({ store, sync }) => {
-    const runtime = sync.create();
+    const runtime = await sync.create();
     const failure = new Error("store unavailable");
     vi.spyOn(store, "readEntries").mockResolvedValueOnce([[]]).mockRejectedValueOnce(failure);
 
@@ -39,7 +39,7 @@ describe("SyncRuntime pull-only", () => {
 
   it("preserves the JS session error from the opening callback", async ({ sync }) => {
     const error = new Error("session failed");
-    const runtime = sync.create({
+    const runtime = await sync.create({
       realtimeClient: createRealtimeClient(callbacks => callbacks.onError(error)),
     });
     await expect(runtime.pullOnlyOnce()).rejects.toBe(error);

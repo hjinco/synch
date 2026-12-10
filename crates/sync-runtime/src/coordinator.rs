@@ -178,6 +178,15 @@ impl Coordinator {
         self.enqueue(HashSet::from([Key::Connection]))
     }
 
+    // Called while holding the binding at the front of this queue.
+    pub(crate) fn has_waiting_binding(&self) -> bool {
+        self.0
+            .borrow()
+            .queues
+            .get(&Key::Connection)
+            .is_some_and(|queue| queue.len() > 1)
+    }
+
     fn enqueue(&self, keys: HashSet<Key>) -> impl Future<Output = Guard> + use<> {
         let guard = Guard {
             coordinator: self.clone(),

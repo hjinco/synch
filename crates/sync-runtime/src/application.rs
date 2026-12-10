@@ -18,6 +18,7 @@ pub use runtime::{Replica, SessionHost, SyncRuntime};
 mod command;
 mod lifecycle;
 mod local;
+mod vault;
 pub use command::{CommandHost, sync_once};
 pub use resources::JournalSource;
 mod periodic;

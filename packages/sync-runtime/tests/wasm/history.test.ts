@@ -1,3 +1,4 @@
+import { attachTestStore } from "../support/platform";
 import { describe, expect, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../support/clock/deferred";
 import { encryptedBlobs } from "../support/remote/blob-client";
@@ -64,7 +65,7 @@ describe("Version history", () => {
       }),
       restoreEntryVersions,
     });
-    const service = createService(store, { session });
+    const service = await createService(store, { session });
 
     // A local authentication error and a server rejection both cross Wasm as failure messages.
     const entries = ["wrong", "good", "stale"].map((entryId) => ({ entryId, revision: 3 }));
@@ -82,7 +83,7 @@ describe("Version history", () => {
     const error = new Error("Connection closed");
     const restoreEntryVersions = vi.fn().mockRejectedValue(error);
     const session = testSession({ listEntryVersions: deletedHistory(version), restoreEntryVersions });
-    const service = createService(store, { session });
+    const service = await createService(store, { session });
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }])).rejects.toBe(error);
   });
 
@@ -94,7 +95,7 @@ describe("Version history", () => {
         revision: Number.NaN, cursor: 4,
       }),
     });
-    const service = createService(store, { session });
+    const service = await createService(store, { session });
     await expect(service.restoreEntryVersionForPath("Folder/active.md", await createEntryVersion()))
       .rejects.toThrow("Restore confirmation does not match");
     expect(session.listEntryStates).toHaveBeenCalledOnce();
@@ -107,7 +108,7 @@ describe("Version history", () => {
       restoreEntryVersions: async () => ({ cursor: 4, results: [] }),
     });
     const pullError = new Error("offline");
-    const service = createService(store, { session });
+    const service = await createService(store, { session });
     vi.mocked(session.listEntryStates).mockRejectedValueOnce(pullError);
     await expect(service.restoreDeletedEntries([{ entryId: "entry-deleted", revision: 3 }]))
       .rejects.toMatchObject({ message: expect.stringContaining("Restore results do not match"), pullError });
@@ -118,7 +119,7 @@ describe("Version history", () => {
     await store.upsertEntry(activeEntry);
     const error = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
     Object.defineProperty(error, "status", { get() { throw new Error("unreadable status"); } });
-    const service = createService(store, {
+    const service = await createService(store, {
       blobClient: { downloadBlob: async () => { throw error; } },
     });
     await expect(service.previewEntryVersionForPath("Folder/active.md", await createEntryVersion()))
@@ -130,7 +131,7 @@ describe("Version history", () => {
     const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
     const version = await createEntryVersion({ path: "Images/photo.png", bytes });
     const blobClient = await encryptedBlobs({ "blob-old": bytes });
-    const service = createService(store, { blobClient });
+    const service = await createService(store, { blobClient });
     await expect(service.previewEntryVersionForPath("Images/photo.png", version)).resolves.toEqual({
       status: "image",
       path: "Images/photo.png",
@@ -144,7 +145,7 @@ describe("Version history", () => {
   it("rejects invalid UTF-16 before a path can resolve to a different file in WASM", async ({ store }) => {
     await store.upsertEntry({ ...activeEntry, path: "\ufffd.md" });
     const open = vi.fn();
-    const service = createService(store, { open });
+    const service = await createService(store, { open });
     await expect(service.restoreEntryVersionForPath("\ud800.md", await createEntryVersion()))
       .rejects.toThrow("Invalid Unicode in vault path");
     expect(open).not.toHaveBeenCalled();
@@ -158,7 +159,7 @@ describe("Version history", () => {
     const listEntryVersions = vi.fn()
       .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [deletedVersion], hasMore: true, nextBefore: cursor })
       .mockResolvedValueOnce({ entryId: "entry-deleted", versions: [version], hasMore: false, nextBefore: null });
-    const service = createService(store, {
+    const service = await createService(store, {
       blobClient: await encryptedBlobs({ "blob-old": body }),
       session: testSession({ listEntryVersions }),
     });
@@ -184,7 +185,7 @@ describe("Version history", () => {
       listEntryVersions: async ({ entryId }) => ({ entryId, versions: [version], hasMore: false, nextBefore: null }),
       restoreEntryVersion,
     });
-    const service = createService(store, { session });
+    const service = await createService(store, { session });
     const page = await service.listEntryVersionsForPath("Folder/active.md", null, 25);
     expect(page).toMatchObject({ path: "Folder/active.md", dirty: false, versions: [version] });
     if (!page?.versions[0]) throw new Error("Missing listed version");
@@ -216,7 +217,7 @@ describe("History sessions", () => {
         return { entries: [], hasMore: false, nextBefore: null };
       },
     });
-    const runtime = createService(store, { session });
+    const runtime = await createService(store, { session });
     const rejected = expect(runtime.listDeletedEntries(null, 25)).rejects.toThrow("websocket closed");
     await started.promise;
     runtime.stopAutoSync();
@@ -227,13 +228,13 @@ describe("History sessions", () => {
   });
 });
 
-function createService(store: SyncStore, options: {
+async function createService(store: SyncStore, options: {
   session?: SyncRealtimeSession;
   blobClient?: Pick<SyncBlobClient, "downloadBlob">;
   open?: () => Promise<SyncRealtimeSession>;
 } = {}) {
   const { syncRuntime } = createTestRuntime(new InMemoryVaultAdapter());
-  syncRuntime.setStore(store);
+  await attachTestStore(syncRuntime, store);
   const session = options.session ?? testSession();
   session.listEntryStates = vi.fn(async () => ({
     targetCursor: 0, totalEntries: 0, hasMore: false, nextAfter: null, entries: [],

@@ -7,7 +7,7 @@ import type { TestVault } from "./account";
 import { DeviceNetwork } from "./network";
 
 export type DeviceRuntime = Pick<SyncEngine,
-  | "setStore" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
+  | "attachVault" | "registerVaultEvents" | "invalidateDeviceFileRules" | "startAutoSync"
   | "drain" | "stopAutoSync" | "syncNow" | "dispose"
   | "hasPendingMutations" | "getEntryIdForPath" | "getPathForEntryId" | "reconcileOnce"
 >;
@@ -17,7 +17,7 @@ export const createWasmRuntime: RuntimeFactory = createSyncEngine;
 export class Device {
   private fileRules = { ...DEFAULT_SYNC_FILE_RULES };
   readonly vault = new InMemoryVaultAdapter();
-  readonly store = createTestSyncStore();
+  readonly store = createTestSyncStore(undefined, null);
   readonly network = new DeviceNetwork();
   readonly diagnostics = new InMemorySyncDiagnostics("sync-e2e");
   readonly errors: unknown[] = [];
@@ -47,13 +47,11 @@ export class Device {
       notifyRollbackDetected: event => { this.errors.push(event); },
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     });
-    this.runtime.setStore(this.store);
-    this.runtime.registerVaultEvents();
   }
 
   async initialize(remote: TestVault) {
-    this.localVaultId = await this.store.readLocalVaultId();
-    await this.store.writeSyncConnection({ localVaultId: this.localVaultId, remoteVaultId: remote.id, lastPulledCursor: 0 });
+    this.localVaultId = await this.runtime.attachVault(this.store, remote.id);
+    this.runtime.registerVaultEvents();
   }
   updateFileRules(changes: Partial<typeof this.fileRules>) {
     this.fileRules = { ...this.fileRules, ...changes };

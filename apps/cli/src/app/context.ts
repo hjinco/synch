@@ -17,7 +17,6 @@ import {
 } from "@synch/sync-client/remote";
 
 
-import { getOrCreateStoredLocalVaultId } from "@synch/sync-runtime/store";
 import { InMemorySyncDiagnostics } from "@synch/sync-runtime/diagnostics";
 
 import {
@@ -307,10 +306,10 @@ export class CliAppContext {
     this.lock ??= await VaultLock.acquire(vaultLockPath(this.options.vaultPath));
     if (!this.store) {
       await this.vaultAdapter.recoverInterruptedWrites();
-      this.store = SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
-      this.runtime.setStore(this.store);
     }
-    await getOrCreateStoredLocalVaultId(this.store, remoteVaultId);
+    const store = this.store ?? SqliteSyncStore.open(vaultSyncStorePath(this.options.vaultPath));
+    await this.runtime.attachVault(store, remoteVaultId);
+    this.store = store;
   }
 
   async close(): Promise<void> {

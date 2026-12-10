@@ -186,7 +186,7 @@ impl<S: Socket, T: SessionStore<Error = S::Error>> SyncRuntime<S, T> {
 }
 
 /// One session owns its queues and socket across starts, stops and store changes.
-/// The host owns the store handle and may close it after shutdown has drained.
+/// An attached store stays with the session until close or disposal.
 pub struct SyncRuntime<S: Socket, T> {
     pub(crate) session: super::Session<S::Error>,
     pub(crate) core: Operations,
@@ -212,7 +212,7 @@ impl<S: Socket, T> Default for SyncRuntime<S, T> {
 }
 
 impl<S: Socket, T> SyncRuntime<S, T> {
-    pub fn set_store(&self, store: T, coordinator: Coordinator) {
+    pub(crate) fn set_store(&self, store: T, coordinator: Coordinator) {
         if !self
             .coordinator()
             .is_some_and(|current| current.same_store(&coordinator))
@@ -233,8 +233,12 @@ impl<S: Socket, T> SyncRuntime<S, T> {
         self.store.borrow().as_ref().map(|(_, state)| state.clone())
     }
 
-    pub fn detach_store(&self) -> Option<T> {
-        let (store, _) = self.store.take()?;
+    pub(crate) fn detach_store(&self) -> Option<T> {
+        let Some((store, _)) = self.store.take() else {
+            // A close also cancels a first attachment still reading the store.
+            self.core.scheduler.change_store();
+            return None;
+        };
         self.change_store();
         Some(store)
     }

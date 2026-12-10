@@ -39,7 +39,7 @@ export async function openRealtimeSession(
     },
   }, { heartbeatIntervalMs: 0, ...input.clientOptions });
   const session = testSessionRuntime({}, app, client);
-  session.setStore(store);
+  await session.attachVault(store, "vault-1");
   onTestFinished(async () => { await session.dispose(); await store.close(); });
   const opening = session.startAutoSync();
   if (!input.closeBeforeHello) {
@@ -142,7 +142,7 @@ export async function replyToRequest(
 }
 
 /** Exercise the production client, including isolated history sessions. */
-export function wireRuntime(store: SyncStore, overrides: Parameters<typeof testPlatform>[0] = {}) {
+export async function wireRuntime(store: SyncStore, overrides: Parameters<typeof testPlatform>[0] = {}) {
   const sockets: MockWebSocket[] = [];
   const runtime = createSyncEngine(testPlatform({
     ...overrides,
@@ -161,7 +161,7 @@ export function wireRuntime(store: SyncStore, overrides: Parameters<typeof testP
       return socket;
     },
   }));
-  runtime.setStore(store);
+  await runtime.attachVault(store, "vault-1");
   onTestFinished(() => runtime.dispose());
   return { runtime, sockets };
 }

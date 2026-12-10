@@ -73,6 +73,35 @@ it("binds a legacy session URL only after successful verification", async () => 
   }
 });
 
+it("reopens SQLite after a failed binding and reuses the successful handle", async () => {
+  const ctx = new CliAppContext({
+    vaultPath: tempDir,
+    credentialsPath: path.join(tempDir, "credentials.json"),
+  });
+  vi.spyOn(ctx.remoteVaultManager, "getActiveSession").mockReturnValue({
+    summary: { vaultId: "vault", vaultName: "vault", activeKeyVersion: 1, bootstrappedAt: null },
+    remoteVaultKey: new Uint8Array(32),
+  });
+  vi.spyOn(ctx.remoteVaultManager, "getRemoteVaultId").mockReturnValue("vault");
+  const open = vi.spyOn(SqliteSyncStore, "open");
+  const close = vi.spyOn(SqliteSyncStore.prototype, "close");
+  vi.spyOn(SqliteSyncStore.prototype, "writeSyncConnection").mockRejectedValueOnce(new Error("write failed"));
+  try {
+    await expect(ctx.openVaultSession()).rejects.toThrow("write failed");
+    expect(ctx.runtime.hasStore()).toBe(false);
+    expect(close).toHaveBeenCalledOnce();
+    await ctx.openVaultSession();
+    const id = await ctx.runtime.readLocalVaultId();
+    expect(id).toBeTruthy();
+    await ctx.openVaultSession();
+    expect(await ctx.runtime.readLocalVaultId()).toBe(id);
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    await ctx.close();
+  }
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
 it("finishes queued local writes before closing the store and disposes the content runtime", async () => {
   const ctx = new CliAppContext({
     vaultPath: tempDir,
@@ -80,7 +109,7 @@ it("finishes queued local writes before closing the store and disposes the conte
   });
   const dbPath = path.join(tempDir, "sync.sqlite");
   const store = SqliteSyncStore.open(dbPath);
-  ctx.runtime.setStore(store);
+  await ctx.runtime.attachVault(store, "vault");
   const read = Promise.withResolvers<Uint8Array>();
   const reading = Promise.withResolvers<void>();
   const dispose = vi.spyOn(SyncContentRuntime.prototype, "dispose");

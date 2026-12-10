@@ -66,7 +66,6 @@ it("replaces local edits with the remote version and can pull again from the sav
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[0]);
     fs.writeFileSync(note, "Title\n\nLocal edit\n");
-    await ctx.runtime.refreshDeviceState();
     await runPull(ctx);
     expect(fs.readFileSync(note, "utf8")).toBe(bodies[1]);
     const store = SqliteSyncStore.open(vaultSyncStorePath(vaultPath));

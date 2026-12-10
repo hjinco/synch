@@ -8,7 +8,7 @@ describe("SyncRuntime remote cursors", () => {
   it("maps a locally detected cursor mismatch to a realtime error", async ({ store, sync }) => {
     await store.setCursor(10);
     const onError = vi.fn();
-    const loop = sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 9), onError });
+    const loop = await sync.create({ realtimeClient: createRealtimeClient(undefined, undefined, 9), onError });
     await loop.startAutoSync();
     expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(SyncRealtimeError));
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "cursor_ahead_of_server" });
@@ -29,7 +29,7 @@ describe("SyncRuntime remote cursors", () => {
     });
     const onError = vi.fn();
     const onTerminalStop = vi.fn();
-    const autoLoop = sync.create({
+    const autoLoop = await sync.create({
       realtimeClient: { openSession },
       onError,
       onTerminalStop,

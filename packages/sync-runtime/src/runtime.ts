@@ -25,10 +25,11 @@ export class SyncRuntime {
   get history(): SyncHistory { return this.engine; }
 
   hasStore() { return this.engine.hasStore(); }
-  setStore(store: SyncStore) { this.engine.setStore(store); }
-  detachStore() { return this.engine.detachStore(); }
+  /** Takes ownership of the store, closing a new handle if initialization fails. */
+  attachVault(store: SyncStore, remoteVaultId: string, signal?: AbortSignal): Promise<string> {
+    return this.engine.attachVault(store, remoteVaultId, signal ? { signal } : undefined);
+  }
   closeStore() { return this.engine.closeStore(); }
-  refreshDeviceState() { return this.engine.refreshDeviceState(); }
   readLocalVaultId() { return this.engine.readLocalVaultId(); }
   detachLocalVaultFromServer() { return this.engine.detachLocalVaultFromServer(); }
   registerVaultEvents() { this.engine.registerVaultEvents(); }

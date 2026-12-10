@@ -71,11 +71,11 @@ describe("device file selection", () => {
     const realtime = session(0);
     const send = vi.spyOn(realtime, "commitMutations");
     const onError = vi.fn();
-    const loop = push().openLoop(realtime, { onError });
+    const loop = await push().openLoop(realtime, { onError });
     uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
       beforeRequest!();
-      loop.detachStore();
-      loop.setStore(store);
+      await loop.closeStore();
+      await loop.attachVault(store, "vault-1");
       expect(beforeRequest).toThrow("Sync store changed during push.");
       beforeRequest!();
     });
@@ -95,11 +95,11 @@ describe("device file selection", () => {
     const { commit, pull, download, store, vault } = setup();
     const remote = await commit("note.md", "x", 1, "remote");
     const onError = vi.fn();
-    const loop = pull().openLoop(session(1, [remote]), { onError });
+    const loop = await pull().openLoop(session(1, [remote]), { onError });
     download.mockImplementationOnce(async (_vaultId, _blobId, beforeRequest) => {
       beforeRequest!();
-      loop.detachStore();
-      loop.setStore(store);
+      await loop.closeStore();
+      await loop.attachVault(store, "vault-1");
       expect(beforeRequest).toThrow("Sync store changed during pull.");
       beforeRequest!();
       throw new Error("Retry should have stopped before sending");
@@ -126,7 +126,7 @@ describe("device file selection", () => {
     const send = vi.spyOn(realtime, "commitMutations");
     const onError = vi.fn();
     const onRetryScheduled = vi.fn();
-    const loop = push().openLoop(realtime, { onError, onRetryScheduled });
+    const loop = await push().openLoop(realtime, { onError, onRetryScheduled });
     uploadBlob.mockImplementationOnce(async (_vault, _id, _bytes, beforeRequest) => {
       beforeRequest!();
       fileRules.includePdf = true;
@@ -164,7 +164,7 @@ describe("device file selection", () => {
     const onError = vi.fn();
     useTestTimers();
     const onRetryScheduled = vi.fn();
-    const loop = service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
+    const loop = await service.openLoop(session(1, [pdf], [pdf]), { onError, onRetryScheduled });
     try {
       await loop.startAutoSync();
       loop.advanceCursor();

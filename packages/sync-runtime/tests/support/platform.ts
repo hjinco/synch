@@ -76,9 +76,12 @@ function unexpected(): never {
 
 export type RuntimeHost = ConstructorParameters<typeof SyncRuntime>[0];
 
-export function attachTestStore(runtime: SyncRuntime, store: SyncStore | null) {
+export async function attachTestStore(runtime: Pick<SyncRuntime, "attachVault">, store: SyncStore | null) {
   if (!store) throw new Error("Sync store is not initialized.");
-  runtime.setStore(store);
+  const remote = (await store.readSyncConnection())?.remoteVaultId ?? "vault-1";
+  // Pipeline fixtures seed the reconciled index directly. Scanning their
+  // partial vault adapters would turn omitted fixture files into deletions.
+  await runtime.attachVault(store, remote, { reconciled: true });
 }
 
 export type TestVault = Partial<Omit<VaultPlatform, "blobs">> & {

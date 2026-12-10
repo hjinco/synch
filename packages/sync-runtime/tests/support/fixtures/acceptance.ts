@@ -35,7 +35,7 @@ export async function pushWithConcurrentEdit(
   let before: SyncEntryStateRow | null = null;
   const errors: unknown[] = [];
   let completed = 0;
-  const loop = createAutoLoop(store, {
+  const loop = await createAutoLoop(store, {
     onError: (error) => {
       errors.push(error);
     },

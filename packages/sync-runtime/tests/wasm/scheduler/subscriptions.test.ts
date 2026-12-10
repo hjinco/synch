@@ -5,7 +5,7 @@ it("forwards policy and presence callbacks and resets host state on disconnect",
   const storage = vi.fn();
   const availability = vi.fn();
   const reset = vi.fn();
-  const runtime = sync.create({
+  const runtime = await sync.create({
     onStorageStatusChange: storage,
     onPresenceAvailabilityChanged: availability,
     onPresenceSessionReset: reset,
@@ -33,7 +33,7 @@ it("forwards the original JS subscription error", async ({ sync }) => {
   const { realtimeClient } = observeSessions(session => {
     session.watchPresence = () => { throw error; };
   });
-  const runtime = sync.create({ realtimeClient, onError });
+  const runtime = await sync.create({ realtimeClient, onError });
   runtime.setPresenceWatching(true);
   await runtime.startAutoSync();
   expect(onError).toHaveBeenCalledExactlyOnceWith(error);

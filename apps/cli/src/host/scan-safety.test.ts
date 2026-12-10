@@ -94,11 +94,15 @@ function command() {
     summary: { vaultId: "vault", vaultName: "vault", activeKeyVersion: 1, bootstrappedAt: null },
     remoteVaultKey: new Uint8Array(32).fill(7),
   });
-  ctx.runtime.setStore(store);
-  const run = () => runSync(ctx).finally(async () => {
-    ctx.runtime.detachStore();
-    await ctx.close();
-  });
+  // Keep the assertion handle open after the command disposes its own connection.
+  const run = async () => {
+    try {
+      await ctx.runtime.attachVault(SqliteSyncStore.open(path.join(temporary, "sync.sqlite")), "vault");
+      return await runSync(ctx);
+    } finally {
+      await ctx.close();
+    }
+  };
   return { run, open, log };
 }
 

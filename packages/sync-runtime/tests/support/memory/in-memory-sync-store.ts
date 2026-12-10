@@ -43,11 +43,12 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
     remove: async (ids) => { for (const id of ids) this.deferred.delete(id); },
   };
 
-  constructor(private readonly localVaultId: string = crypto.randomUUID()) {
+  constructor(private readonly localVaultId: string = crypto.randomUUID(), remoteVaultId: string | null = "vault-1") {
     super();
+    if (remoteVaultId === null) return;
     this.connection = {
       localVaultId,
-      remoteVaultId: "vault-1",
+      remoteVaultId,
       lastPulledCursor: 0,
     };
   }
@@ -135,8 +136,8 @@ export class InMemorySyncStore extends EntryStore implements SyncStore {
   }
 }
 
-export function createTestSyncStore(localVaultId?: string): InMemorySyncStore {
-  return new InMemorySyncStore(localVaultId);
+export function createTestSyncStore(localVaultId?: string, remoteVaultId?: string | null): InMemorySyncStore {
+  return new InMemorySyncStore(localVaultId, remoteVaultId);
 }
 
 function cloneBlob(blob: CachedSyncBlobRow): CachedSyncBlobRow {

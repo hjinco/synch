@@ -58,7 +58,7 @@ export async function syncOnce(
     }),
   );
   onTestFinished(() => runtime.dispose());
-  runtime.setStore(store);
+  await runtime.attachVault(store, "vault-1");
   await runtime.startAutoSync();
   await runtime.syncNow();
   return { runtime, errors, rollback, conflict, download };

@@ -204,20 +204,25 @@ pub fn count_entry_progress(
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(typescript_type = "import('../store/ports').SyncConnectionStore")]
-    pub type ConnectionStore;
+    #[wasm_bindgen(typescript_type = "{ signal?: AbortSignal; reconciled?: boolean }")]
+    pub type AttachOptions;
+    #[wasm_bindgen(method, getter)]
+    fn signal(this: &AttachOptions) -> Option<AbortSignal>;
+    #[wasm_bindgen(method, getter)]
+    fn reconciled(this: &AttachOptions) -> Option<bool>;
+    #[wasm_bindgen(typescript_type = "AbortSignal")]
+    pub type AbortSignal;
+    #[wasm_bindgen(method, getter)]
+    fn aborted(this: &AbortSignal) -> bool;
     #[wasm_bindgen(method, catch, js_name = readSyncConnection)]
-    async fn read_connection(this: &ConnectionStore) -> Result<JsValue, JsValue>;
+    async fn read_connection(this: &Store) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = readLocalVaultId)]
-    async fn read_id(this: &ConnectionStore) -> Result<JsValue, JsValue>;
+    async fn read_id(this: &Store) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch, js_name = writeSyncConnection)]
-    async fn write_connection(
-        this: &ConnectionStore,
-        connection: JsValue,
-    ) -> Result<JsValue, JsValue>;
+    async fn write_connection(this: &Store, connection: JsValue) -> Result<JsValue, JsValue>;
 }
 
-impl connection::Store for ConnectionStore {
+impl connection::Store for Store {
     type Error = JsValue;
     fn invalid(message: &str) -> JsValue {
         js_sys::Error::new(message).into()
@@ -228,31 +233,65 @@ impl connection::Store for ConnectionStore {
     async fn local_id(&self) -> Result<String, JsValue> {
         decode(self.read_id().await?)
     }
+    async fn close(&self) -> Result<(), JsValue> {
+        Store::close(self).await
+    }
     async fn write(&self, connection: &Connection) -> Result<(), JsValue> {
         self.write_connection(encode(connection)?).await.map(drop)
     }
 }
 
-#[wasm_bindgen(js_name = connectVault, unchecked_return_type="Promise<string>")]
-pub fn connect_vault(store: ConnectionStore, remote: js_sys::JsString) -> Promise {
-    if !remote.is_valid_utf16() {
-        return Promise::reject(&js_sys::Error::new("Invalid Unicode in remote vault ID"));
-    }
-    // Reserve the binding before yielding to the JS executor.
-    let coordinator = crate::coordinator::for_store(&store);
-    let binding = connection::connect(&coordinator, store, remote.into());
-    wasm_bindgen_futures::future_to_promise(async move { binding.await.map(Into::into) })
-}
-
-use crate::operations::SyncRuntime;
+use crate::operations::{Store, SyncRuntime};
 #[wasm_bindgen]
 impl SyncRuntime {
+    #[wasm_bindgen(js_name=attachVault, unchecked_return_type="Promise<string>")]
+    pub fn attach_vault(
+        &self,
+        store: Store,
+        remote: js_sys::JsString,
+        options: Option<AttachOptions>,
+    ) -> Promise {
+        let engine = self.engine.clone();
+        let run = self.run();
+        let coordinator = crate::coordinator::for_store(&store);
+        let signal = options.as_ref().and_then(AttachOptions::signal);
+        let reconciled = options
+            .as_ref()
+            .and_then(AttachOptions::reconciled)
+            .unwrap_or(false);
+        let remote = if remote.is_valid_utf16() {
+            Ok(String::from(remote))
+        } else {
+            Err(js_sys::Error::new("Invalid Unicode in remote vault ID").into())
+        };
+        // Poll immediately to reserve the binding in caller order.
+        crate::connection::start(async move {
+            let run = match run {
+                Ok(run) => run,
+                Err(error) => {
+                    if !engine
+                        .store()
+                        .is_some_and(|current| js_sys::Object::is(&current, &store))
+                    {
+                        let _ = store.close().await;
+                    }
+                    return Err(error);
+                }
+            };
+            engine
+                .attach_vault(store, coordinator, remote, &run.app, reconciled, || {
+                    signal.as_ref().is_some_and(AbortSignal::aborted)
+                })
+                .await
+                .map(Into::into)
+        })
+    }
+
     #[wasm_bindgen(js_name=readLocalVaultId)]
     pub async fn read_local_vault_id(&self) -> Result<String, JsValue> {
         self.engine
             .read_attached(async |store| {
-                let connection =
-                    connection::Store::read(store.unchecked_ref::<ConnectionStore>()).await?;
+                let connection = connection::Store::read(&store).await?;
                 Ok(connection.map(|c| c.local_vault_id).unwrap_or_default())
             })
             .await?
@@ -288,7 +327,6 @@ impl SyncRuntime {
     }
 }
 
-use crate::operations::Store;
 use sync_runtime::pull::Marker;
 
 #[wasm_bindgen]

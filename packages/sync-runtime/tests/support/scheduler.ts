@@ -8,7 +8,7 @@ import { uploadFixture, type PushDeps } from "./vault";
 import { createTestContentRuntime } from "./fixtures/content-runtime";
 import { createVaultAdapter } from "./memory/recording-vault";
 import type { SyncRuntime } from "../../src/wasm/bindings.js";
-import { testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
+import { attachTestStore, testPlatform, testSelection, testSessionRuntime, type RuntimeHost, type TestVault } from "./platform";
 
 
 export interface LoopHooks extends Partial<Pick<SyncEngineDeps,
@@ -105,7 +105,7 @@ export function createRealtimeClient(
   };
 }
 
-export function createAutoLoop(
+export async function createAutoLoop(
   store: SyncStore | null,
   options: LoopOptions = {},
 ) {
@@ -133,6 +133,6 @@ export function createAutoLoop(
       },
     },
   });
-  if (store) loop.setStore(store);
+  if (store) await attachTestStore(loop, store);
   return loop;
 }

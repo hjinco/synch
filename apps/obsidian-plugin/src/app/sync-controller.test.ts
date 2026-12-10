@@ -184,7 +184,6 @@ describe("SyncController", () => {
   it("stops periodic sync on a server pause without disconnecting or deleting the store", async () => {
     const scan = vi.spyOn(ObsidianSyncVaultAdapter.prototype, "listFiles").mockRejectedValue(new ApiRequestError(503, "sync_paused", "paused"));
     const stop = vi.spyOn(engine, "stopSession");
-    const detach = vi.spyOn(engine, "detachStore");
     const onSyncPaused = vi.fn();
     const onRemoteVaultUnavailable = vi.fn();
     const controller = createController({ getSyncIntervalMs: () => 1_000, onSyncPaused, onRemoteVaultUnavailable });
@@ -198,7 +197,7 @@ describe("SyncController", () => {
     expect(stop).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(scan).toHaveBeenCalledTimes(1);
-    expect(detach).not.toHaveBeenCalled();
+    expect(controller.hasStore()).toBe(true);
     expect(onRemoteVaultUnavailable).not.toHaveBeenCalled();
     vi.useRealTimers();
     await controller.stop();
@@ -378,7 +377,6 @@ describe("SyncController", () => {
 
   it("clears storage watching when local sync state is reset", async () => {
     const stopAutoSync = vi.spyOn(engine, "stopSession").mockImplementation(() => {});
-    vi.spyOn(engine, "detachStore").mockReturnValue(null);
     const controller = createController();
 
     await controller.resetLocalSyncState();

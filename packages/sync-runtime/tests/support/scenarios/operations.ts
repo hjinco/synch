@@ -88,9 +88,9 @@ export function createPushService(
 }
 
 // Reconnect the same runtime so Rust retains staged blob IDs between attempts.
-export function pushAcrossReconnects(service: ReturnType<typeof testPush>, session: SyncRealtimeSession) {
+export async function pushAcrossReconnects(service: ReturnType<typeof testPush>, session: SyncRealtimeSession) {
   let failure: { error: unknown } | undefined;
-  const loop = service.openLoop(session, {
+  const loop = await service.openLoop(session, {
     onError: error => { failure = { error }; },
     onRetryScheduled: () => { failure ??= { error: new Error("Unexpected sync retry") }; },
     onTerminalStop: reason => { failure ??= { error: new Error(reason.type) }; },

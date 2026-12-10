@@ -27,7 +27,7 @@ export function testEvents(deps: LocalEventDeps) {
     },
   });
   const send = async (event: LocalChangeEvent) => {
-    attachTestStore(ops, deps.getSyncStore());
+    await attachTestStore(ops, deps.getSyncStore());
     return await handleLocalChange(event) === "queued";
   };
   function file(content: Uint8Array | ChangedFile["readBytes"], stat?: LocalFileStat | null, currentFile?: ChangedFile["currentFile"]): ChangedFile {

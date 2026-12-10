@@ -9,7 +9,7 @@ describe("SyncRuntime lifecycle", () => {
     const finish = createDeferred<void>();
     const release = vi.fn(async () => {});
     let closing: Promise<void> | undefined;
-    const autoLoop = sync.create({ release });
+    const autoLoop = await sync.create({ release });
     await autoLoop.startAutoSync();
     const cursor = store.getCursor.bind(store);
     vi.spyOn(store, "getCursor").mockImplementationOnce(async () => {
@@ -36,7 +36,7 @@ describe("SyncRuntime lifecycle", () => {
 
   it("rejects a pending detach when its peer triggers shutdown", async ({ sync }) => {
     const release = vi.fn(async () => {});
-    const autoLoop = sync.create({ release });
+    const autoLoop = await sync.create({ release });
     await autoLoop.startAutoSync();
     let shutdown: Promise<void> | undefined;
     sync.sessions[0].detachLocalVault = async () => {
@@ -51,7 +51,7 @@ describe("SyncRuntime lifecycle", () => {
     const failure = new SyncRealtimeError("sync_paused", "old session paused");
     const openSession = vi.fn(createRealtimeClient().openSession).mockRejectedValueOnce(failure);
     const onTerminalStop = vi.fn();
-    const autoLoop = sync.create({ realtimeClient: { openSession }, onTerminalStop });
+    const autoLoop = await sync.create({ realtimeClient: { openSession }, onTerminalStop });
     let restarted: Promise<boolean> | undefined;
     Object.defineProperty(failure, "code", {
       get() {
@@ -73,7 +73,7 @@ describe("SyncRuntime lifecycle", () => {
     const onPull = vi.fn(() => pulled.promise);
     const onTerminalStop = vi.fn();
     const onError = vi.fn();
-    const autoLoop = sync.create({ onTerminalStop, onError });
+    const autoLoop = await sync.create({ onTerminalStop, onError });
     await autoLoop.startAutoSync();
     sync.sessions[0]!.listEntryStates = onPull;
     const pending = autoLoop.syncNow();

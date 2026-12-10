@@ -31,8 +31,21 @@ function drain(runtime: SyncRuntime | { flushDebouncedPushAndWaitForInFlight(): 
   return "drain" in runtime ? runtime.drain() : runtime.flushDebouncedPushAndWaitForInFlight();
 }
 
+// The same benchmark runs against historical checkouts that only expose setStore.
+async function attachBenchmarkVault(
+  runtime: SyncRuntime | { setStore(store: Device["store"]): void },
+  store: Device["store"],
+  remoteVaultId: string,
+) {
+  if ("attachVault" in runtime) return runtime.attachVault(store, remoteVaultId);
+  runtime.setStore(store);
+  const localVaultId = await store.readLocalVaultId();
+  await store.writeSyncConnection({ localVaultId, remoteVaultId, lastPulledCursor: 0 });
+  return localVaultId;
+}
+
 export class Device {
-  readonly store = createTestSyncStore();
+  readonly store = createTestSyncStore(undefined, null);
   readonly vault: FilesystemVault;
   private readonly scan = new SyncMetrics();
   readonly metrics = new SyncMetrics();
@@ -127,11 +140,9 @@ export class Device {
       notifyRollbackDetected: () => error("Unexpected rollback"),
       setSyncProgress() {}, setSyncStatus() {}, setStorageStatus() {},
     } satisfies SyncEngineDeps);
-    this.runtime.setStore(this.store);
   }
   async initialize(remote: TestVault) {
-    this.localId = await this.store.readLocalVaultId();
-    await this.store.writeSyncConnection({ localVaultId: this.localId, remoteVaultId: remote.id, lastPulledCursor: 0 });
+    this.localId = await attachBenchmarkVault(this.runtime, this.store, remote.id);
   }
   async connect() {
     if (!(await this.runtime.startAutoSync()) || !this.policy) throw new Error(`Session setup failed: ${this.errors.join("; ")}`);

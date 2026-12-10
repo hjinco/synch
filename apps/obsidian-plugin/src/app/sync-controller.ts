@@ -39,7 +39,7 @@ import {
   createDexieSyncStore,
   readDexieSyncStoreConnection,
 } from "../adapters/dexie-store";
-import { getOrCreateStoredLocalVaultId, type SyncConnection, type SyncStore } from "@synch/sync-runtime/store";
+import type { SyncConnection } from "@synch/sync-runtime/store";
 
 import { VaultEventReadiness } from "../adapters/startup-vault-changes";
 import { createObsidianSyncRuntime, type ObsidianSyncRuntimeDeps } from "../adapters/sync-runtime";
@@ -134,24 +134,16 @@ export class SyncController {
   }
 
   async initializeStore(remoteVaultId: string, signal: AbortSignal): Promise<void> {
-    let openingStore: SyncStore | undefined;
     try {
       await this.syncRuntime.closeStore();
       if (signal.aborted) return;
-      openingStore = await createDexieSyncStore(this.deps.plugin);
-      if (signal.aborted) return;
-      await getOrCreateStoredLocalVaultId(openingStore, remoteVaultId);
-      if (signal.aborted) return;
-      this.syncRuntime.setStore(openingStore);
-      openingStore = undefined;
-      await this.syncRuntime.refreshDeviceState();
+      const store = await createDexieSyncStore(this.deps.plugin);
+      await this.syncRuntime.attachVault(store, remoteVaultId, signal);
     } catch (error) {
       if (signal.aborted) return;
       this.setSyncStatus("attention_needed");
       await this.handleSyncError(error, "store_initialization");
       throw error;
-    } finally {
-      await openingStore?.close();
     }
   }
 
@@ -221,9 +213,8 @@ export class SyncController {
 
   async resetLocalSyncState(): Promise<void> {
     this.syncRuntime.stopAutoSync();
-    const store = this.syncRuntime.detachStore();
     try {
-      await store?.close();
+      await this.syncRuntime.closeStore();
     } catch {
       // Continue clearing persisted sync state even if flushing the old store fails.
     }

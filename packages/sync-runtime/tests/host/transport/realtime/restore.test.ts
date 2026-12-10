@@ -5,7 +5,7 @@ import { wireRuntime } from "../../../support/remote/socket";
 
 it.for([true, false])("routes a purge reply to its caller (accepted=%s)", async (accepted, { store }) => {
   const errors: unknown[] = [];
-  const { runtime, sockets } = wireRuntime(store, { onSyncError: error => { errors.push(error); } });
+  const { runtime, sockets } = await wireRuntime(store, { onSyncError: error => { errors.push(error); } });
   const entries = [{ entryId: "entry-1", revision: 3 }, { entryId: "entry-2", revision: 3 }];
   const pending = runtime.purgeDeletedEntries(entries);
   await expect.poll(() => sockets[0]?.sent.length).toBe(2);

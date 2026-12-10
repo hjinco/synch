@@ -31,8 +31,8 @@ function autoSyncFixture(
   const connection = observeSessions();
   return {
     ...connection,
-    create(options: LoopOptions = {}) {
-      const loop = createAutoLoop(store, {
+    async create(options: LoopOptions = {}) {
+      const loop = await createAutoLoop(store, {
         realtimeClient: connection.realtimeClient,
         ...options,
       });
